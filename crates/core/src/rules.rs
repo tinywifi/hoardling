@@ -115,13 +115,6 @@ fn app_names(list: &[String]) -> Vec<AppName> {
     list.iter().filter_map(|s| AppName::new(s)).collect()
 }
 
-fn first_chars(text: &str, limit: usize) -> &str {
-    if text.len() <= limit {
-        return text;
-    }
-    &text[..text.floor_char_boundary(limit)]
-}
-
 impl Rules {
     pub fn compile(spec: &RuleSpec) -> Result<Rules, RuleError> {
         let mut patterns = Vec::new();
@@ -129,7 +122,7 @@ impl Rules {
             if p.pattern.trim().is_empty() {
                 continue;
             }
-            let regex = RegexBuilder::new(p.pattern.trim())
+            let regex = RegexBuilder::new(&p.pattern)
                 .size_limit(REGEX_SIZE_LIMIT)
                 .dfa_size_limit(REGEX_SIZE_LIMIT)
                 .build()
@@ -163,16 +156,21 @@ impl Rules {
     }
 
     fn pattern_hit(&self, c: &Capture, app: Option<&str>) -> bool {
-        let Some(text) = c.text() else {
+        let Some(bytes) = c
+            .formats
+            .iter()
+            .find(|f| f.name == "text/plain")
+            .map(|f| &f.data[..])
+        else {
             return false;
         };
-        let text = first_chars(text, SCAN_LIMIT);
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(SCAN_LIMIT)]);
         self.patterns.iter().any(|p| {
             let applies = match &p.app {
                 None => true,
                 Some(name) => app.is_some_and(|a| name.matches(a)),
             };
-            applies && p.regex.is_match(text)
+            applies && p.regex.is_match(&text)
         })
     }
 }
@@ -338,27 +336,75 @@ mod tests {
         assert!(r.allows(&image));
     }
 
-    #[test]
-    fn invalid_utf8_skips_patterns_but_not_apps() {
-        let bad = Capture {
+    fn raw(data: Vec<u8>) -> Capture {
+        Capture {
             formats: vec![Format {
                 name: "text/plain".into(),
-                data: vec![0xff, 0xfe, b'a'],
+                data,
             }],
-            source_app: Some("keepass.exe".into()),
+            source_app: None,
             at: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn secret_before_invalid_byte_is_caught() {
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("sk-abc", None)],
+            ..Default::default()
+        });
+        assert!(!r.allows(&raw(b"sk-abc\xfftail".to_vec())));
+        assert!(r.allows(&raw(b"nothing\xfftail".to_vec())));
+    }
+
+    #[test]
+    fn invalid_byte_past_the_limit_does_not_disable_patterns() {
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("sk-abc", None)],
+            ..Default::default()
+        });
+        let mut data = b"sk-abc".to_vec();
+        data.resize(SCAN_LIMIT, b'a');
+        data.push(0xff);
+        assert!(!r.allows(&raw(data)));
+    }
+
+    #[test]
+    fn character_split_by_the_cut_is_handled() {
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("sk-abc", None)],
+            ..Default::default()
+        });
+        let mut data = b"sk-abc".to_vec();
+        data.resize(SCAN_LIMIT - 1, b'a');
+        data.extend_from_slice("é tail".as_bytes());
+        assert!(!r.allows(&raw(data.clone())));
+        let only_tail = rules(RuleSpec {
+            skip_patterns: vec![pat("tail", None)],
+            ..Default::default()
+        });
+        assert!(only_tail.allows(&raw(data)));
+    }
+
+    #[test]
+    fn pattern_keeps_its_spaces() {
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat(" b", None)],
+            ..Default::default()
+        });
+        assert!(r.allows(&clip("ab", None)));
+        assert!(!r.allows(&clip("a b", None)));
+    }
+
+    #[test]
+    fn invalid_utf8_still_gets_app_rules() {
+        let mut bad = raw(vec![0xff, 0xfe, b'a']);
+        bad.source_app = Some("keepass.exe".into());
         let r = rules(RuleSpec {
             skip_apps: strs(&["keepass"]),
-            skip_patterns: vec![pat("a", None)],
             ..Default::default()
         });
         assert!(!r.allows(&bad));
-        let r = rules(RuleSpec {
-            skip_patterns: vec![pat("a", None)],
-            ..Default::default()
-        });
-        assert!(r.allows(&bad));
     }
 
     #[test]
@@ -372,19 +418,5 @@ mod tests {
         assert!(r.allows(&clip(&text, None)));
         let early = format!("needle{}", "a".repeat(SCAN_LIMIT));
         assert!(!r.allows(&clip(&early, None)));
-    }
-
-    #[test]
-    fn cut_lands_on_char_boundary() {
-        let mut text = "a".repeat(SCAN_LIMIT - 1);
-        text.push('é');
-        text.push('z');
-        let cut = first_chars(&text, SCAN_LIMIT);
-        assert_eq!(cut.len(), SCAN_LIMIT - 1);
-        let r = rules(RuleSpec {
-            skip_patterns: vec![pat("é", None)],
-            ..Default::default()
-        });
-        assert!(r.allows(&clip(&text, None)));
     }
 }
