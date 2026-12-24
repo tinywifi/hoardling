@@ -146,6 +146,7 @@ pub(crate) fn normalize(chord: &str) -> Option<String> {
     let mut key: Option<String> = None;
     let chord = chord.trim();
     let (mod_text, plus) = match chord.strip_suffix("++") {
+        Some("") => return None,
         Some(rest) => (rest, true),
         None if chord == "+" => ("", true),
         None => (chord, false),
@@ -254,6 +255,7 @@ mod tests {
         assert!(map.set(Action::Down, "+"));
         assert_eq!(map.action("+"), Some(Action::Down));
         assert!(!map.set(Action::Down, "Ctrl+++"));
+        assert!(!map.set(Action::Down, "++"));
     }
 
     #[test]

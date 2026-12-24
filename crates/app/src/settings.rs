@@ -211,10 +211,18 @@ fn parse(bytes: &[u8]) -> Option<DocumentMut> {
 }
 
 fn set_like(table: &mut dyn TableLike, key: &str, mut value: Value) {
-    if let Some(old) = table.get(key).and_then(Item::as_value) {
-        *value.decor_mut() = old.decor().clone();
+    // Replacing through get_mut keeps the key's own comments; insert would drop them.
+    match table.get_mut(key) {
+        Some(item) => {
+            if let Some(old) = item.as_value() {
+                *value.decor_mut() = old.decor().clone();
+            }
+            *item = Item::Value(value);
+        }
+        None => {
+            table.insert(key, Item::Value(value));
+        }
     }
-    table.insert(key, Item::Value(value));
 }
 
 fn number(value: &Item) -> Option<u32> {
@@ -577,5 +585,20 @@ mod tests {
         let got = linux_data_dir(Some("/xdg".into()), home);
         assert_eq!(got, Some(PathBuf::from("/xdg/hoardling")));
         assert_eq!(linux_data_dir(None, None), None);
+    }
+
+    #[test]
+    fn comments_above_changed_keys_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "# how many to keep\nmax_clips = 50 # tuned\n\n# dark at night\ntheme = \"dark\"\n\n[keys]\n# my delete key\ndelete = \"Ctrl+D\" # careful\n";
+        write(dir.path(), body);
+        let mut s = Settings::load(dir.path()).settings;
+        s.max_clips = Some(75);
+        s.theme = Theme::Light;
+        assert!(s.keys.set(Action::Delete, "Ctrl+X"));
+        s.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let want = "# how many to keep\nmax_clips = 75 # tuned\n\n# dark at night\ntheme = \"light\"\n\n[keys]\n# my delete key\ndelete = \"Ctrl+X\" # careful\n";
+        assert_eq!(text, want);
     }
 }
