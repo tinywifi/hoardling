@@ -12,6 +12,8 @@ license = "MIT"
 hoardling-core = { path = "crates/core" }
 blake3 = { version = "1", features = ["pure"] }
 qrcode = { version = "0.15", default-features = false }
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
 similar = { version = "3.3", default-features = false, features = ["std"] }
 unicode-segmentation = "1"
 
