@@ -128,16 +128,19 @@ pub fn open(
 }
 
 /// Removes what an earlier run left below `dir` and returns the files that stay,
-/// because they hold changes that were not taken over. Call it once at the start,
+/// because they hold changes that were not taken over. Like the end of a session, it
+/// also removes `dir` itself when that is empty. Call it once at the start,
 /// before the first `open`.
 pub fn sweep(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(std::path::absolute(dir)?.join(FOLDER)) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
+    let editing = std::path::absolute(dir)?.join(FOLDER);
+    match fs::symlink_metadata(&editing) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        // Not there, or a link to something that is not ours.
+        _ => return Ok(Vec::new()),
+    }
     let mut kept = Vec::new();
-    for entry in entries.flatten() {
+    for entry in fs::read_dir(&editing)?.flatten() {
         let path = entry.path();
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             kept.extend(remove_session(&path, &read_record(&path)));
@@ -145,6 +148,7 @@ pub fn sweep(dir: &Path) -> io::Result<Vec<PathBuf>> {
             remove_stray_record(&path.with_extension(""));
         }
     }
+    remove_empty(&editing);
     Ok(kept)
 }
 
@@ -158,9 +162,8 @@ impl Session {
         if !is_valid(kind, bytes) {
             return Err(Error::Unsupported);
         }
-        let folder = private_folder(dir)
-            .map_err(Error::Folder)?
-            .join(hoardling_core::transform::guid());
+        let editing = private_folder(dir).map_err(Error::Folder)?;
+        let folder = editing.join(hoardling_core::transform::guid());
         let file = folder.join(name);
         let digest = digest(bytes);
         let written = fs::create_dir(&folder)
@@ -169,6 +172,7 @@ impl Session {
         if let Err(e) = written {
             let _ = fs::remove_dir_all(&folder);
             remove_stray_record(&folder);
+            remove_empty(&editing);
             return Err(Error::Folder(e));
         }
         let stamp = Stamp::of(&file);
@@ -260,7 +264,15 @@ impl Session {
             return Ok(Status::Unchanged);
         }
         self.closed = true;
-        Ok(Status::Finished(remove_session(&self.folder, &self.known)))
+        Ok(Status::Finished(self.remove_files()))
+    }
+
+    fn remove_files(&self) -> Vec<PathBuf> {
+        let kept = remove_session(&self.folder, &self.known);
+        if let Some(editing) = self.folder.parent() {
+            remove_empty(editing);
+        }
+        kept
     }
 
     fn judge_process(&mut self, running: bool, stamp: Option<Stamp>, now: Instant) {
@@ -303,7 +315,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        remove_session(&self.folder, &self.known);
+        self.remove_files();
     }
 }
 
@@ -356,6 +368,17 @@ fn private_folder(dir: &Path) -> io::Result<PathBuf> {
     }
     system::make_private(&folder)?;
     Ok(folder)
+}
+
+/// Removes the folder of all sessions, and then the one that holds it, if nothing
+/// is left in them.
+fn remove_empty(editing: &Path) {
+    for folder in editing.ancestors().take(2) {
+        // Windows removes a link even when the folder behind it is full.
+        if fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
+            let _ = fs::remove_dir(folder);
+        }
+    }
 }
 
 /// The record lies beside the session's folder and tells the next start which
@@ -694,8 +717,8 @@ mod tests {
             stop(self.session.process.as_mut().unwrap());
         }
 
-        fn left(&self) -> usize {
-            fs::read_dir(self.dir.path().join(FOLDER)).unwrap().count()
+        fn left_nothing(&self) -> bool {
+            !self.dir.path().exists()
         }
     }
 
@@ -941,7 +964,7 @@ mod tests {
         desk.quiet(LONG_RUN * 10);
         desk.session.finish();
         assert!(finished(desk.after(MOMENT)).is_empty());
-        assert_eq!(desk.left(), 0);
+        assert!(desk.left_nothing());
     }
 
     #[test]
@@ -964,7 +987,7 @@ mod tests {
         desk.quiet(SECOND);
         desk.end_process();
         assert!(finished(desk.after(SECOND)).is_empty());
-        assert_eq!(desk.left(), 0);
+        assert!(desk.left_nothing());
     }
 
     #[test]
@@ -978,7 +1001,7 @@ mod tests {
         assert!(desk.session.file.exists());
         desk.session.taken_over();
         assert!(finished(desk.after(MOMENT)).is_empty());
-        assert_eq!(desk.left(), 0);
+        assert!(desk.left_nothing());
     }
 
     #[test]
@@ -1007,10 +1030,10 @@ mod tests {
     #[test]
     fn a_dropped_session_leaves_nothing_behind() {
         let desk = Desk::text("one");
-        assert_eq!(desk.left(), 2);
+        assert!(desk.session.file.exists());
         let Desk { dir, session, .. } = desk;
         drop(session);
-        assert_eq!(fs::read_dir(dir.path().join(FOLDER)).unwrap().count(), 0);
+        assert!(!dir.path().exists());
     }
 
     #[test]
@@ -1034,8 +1057,7 @@ mod tests {
         desk.takes("one two");
         std::mem::forget(desk.session);
         assert!(sweep(desk.dir.path()).unwrap().is_empty());
-        let folder = desk.dir.path().join(FOLDER);
-        assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+        assert!(!desk.dir.path().exists());
     }
 
     #[test]
@@ -1064,6 +1086,53 @@ mod tests {
         assert_eq!(sweep(dir.path()).unwrap(), [file]);
     }
 
+    fn link(target: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+        #[cfg(windows)]
+        {
+            let start = ["/C", "mklink", "/J"].map(std::ffi::OsStr::new);
+            let paths = [at.as_os_str(), target.as_os_str()];
+            output("cmd", &[start.as_slice(), &paths].concat());
+        }
+    }
+
+    #[test]
+    fn only_folders_that_are_empty_are_removed() {
+        let desk = Desk::text("one");
+        let other = desk.dir.path().join("settings.toml");
+        fs::write(&other, "x").unwrap();
+        let second = Session::prepare(desk.dir.path(), b"two", Kind::Text).unwrap();
+        drop(desk.session);
+        assert!(second.file.exists());
+        drop(second);
+        assert!(!desk.dir.path().join(FOLDER).exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn a_link_to_the_folder_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, at) = (dir.path().join("real"), dir.path().join("link"));
+        fs::create_dir(&real).unwrap();
+        link(&real, &at);
+        drop(Session::prepare(&at, b"one", Kind::Text).unwrap());
+        assert!(!real.join(FOLDER).exists());
+        assert!(real.exists() && fs::symlink_metadata(&at).is_ok());
+    }
+
+    #[test]
+    fn the_next_start_does_not_follow_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let (record, empty) = (other.path().join("a.known"), other.path().join("b"));
+        fs::write(&record, "x").unwrap();
+        fs::create_dir(&empty).unwrap();
+        link(other.path(), &dir.path().join(FOLDER));
+        assert!(sweep(dir.path()).unwrap().is_empty());
+        assert!(record.exists() && empty.exists());
+    }
+
     #[test]
     fn copies_by_the_editor_go_and_new_files_stay() {
         let mut desk = Desk::text("one");
@@ -1085,7 +1154,7 @@ mod tests {
         let program = dir.path().join("no such editor");
         let result = open(dir.path(), b"one", Kind::Text, Some(&program));
         assert!(matches!(result, Err(Error::Start(_))));
-        assert_eq!(fs::read_dir(dir.path().join(FOLDER)).unwrap().count(), 0);
+        assert!(!dir.path().exists());
     }
 
     #[cfg(unix)]
@@ -1108,7 +1177,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_the_user_can_look_into_the_folder() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join(FOLDER);
         fs::create_dir(&folder).unwrap();
@@ -1118,7 +1187,7 @@ mod tests {
         assert_eq!(mode & 0o777, 0o700);
 
         let other = tempfile::tempdir().unwrap();
-        symlink(dir.path(), other.path().join(FOLDER)).unwrap();
+        link(dir.path(), &other.path().join(FOLDER));
         let result = Session::prepare(other.path(), b"one", Kind::Text);
         assert!(matches!(result, Err(Error::Folder(_))));
     }
