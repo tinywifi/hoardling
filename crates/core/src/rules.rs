@@ -17,7 +17,7 @@ const TEXTS: [&str; 4] = ["text/plain", "text/html", "text/rtf", "text/uri-list"
 const TIME_LIMIT: Duration = Duration::from_millis(100);
 
 /// An app, by what the system tells about it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct App {
     /// The file name on Windows, the name that people see on macOS.
     pub program: Option<String>,
@@ -39,7 +39,7 @@ pub enum Seen {
     NotAllowed,
 }
 
-/// Where a copy came from. Titles and addresses are private, so `Debug` hides them.
+/// Where a copy came from.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Source {
     /// The program that owns the clipboard, with the same names as in `App`.
@@ -54,21 +54,8 @@ pub struct Source {
     pub guessed: bool,
 }
 
-impl fmt::Debug for Source {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let hidden = |text: &Seen| matches!(text, Seen::Text(_)).then_some("hidden");
-        f.debug_struct("Source")
-            .field("program", &self.program)
-            .field("path", &self.path)
-            .field("window_title", &hidden(&self.window_title))
-            .field("page_address", &hidden(&self.page_address))
-            .field("guessed", &self.guessed)
-            .finish()
-    }
-}
-
 /// Everywhere but in patterns, `*` and `?` stand for any letters and case does not matter.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleSpec {
     /// Names of apps, or full paths if they contain a slash. A folder stands for
@@ -88,7 +75,7 @@ pub struct RuleSpec {
     pub file_rules: Vec<FileRule>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternSpec {
     /// A regular expression. The line break at the end of a copy is not looked
     /// at, so that `$` fits in front of it.
@@ -101,7 +88,7 @@ pub struct PatternSpec {
 /// Which formats to keep: `text`, `html`, `rtf`, `image`, `files`, or a name from
 /// `Format` such as `win:*`. With both lists filled, a format has to be in `only`
 /// and not in `without`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppFormats {
     pub app: String,
@@ -110,7 +97,7 @@ pub struct AppFormats {
 }
 
 /// Puts copies into a group. With an app and a pattern, both have to fit.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileRule {
     pub app: Option<String>,
@@ -199,7 +186,7 @@ impl fmt::Display for Problem {
 }
 
 /// What to do with the formats of a copy.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Wanted {
     Nothing {
         rule: String,
@@ -243,7 +230,7 @@ impl Wanted {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Verdict {
     Yes,
     No {
@@ -258,7 +245,7 @@ pub enum Verdict {
 }
 
 /// A rule that applies to a copy, and what it found there.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Matched {
     /// As it was written. All of them, separated by commas, for `only_apps`.
     pub rule: String,
@@ -295,7 +282,6 @@ pub enum RulePart {
     Stopped,
 }
 
-#[derive(Debug)]
 pub struct Rules {
     skip_apps: Vec<AppName>,
     only_apps: Option<OnlyApps>,
@@ -307,14 +293,105 @@ pub struct Rules {
     time: Duration,
 }
 
+/// People type passwords, titles and addresses into rules, and paths hold their
+/// names. `Debug` therefore shows only how much there is and of what kind.
+macro_rules! show_counts {
+    ($($type:ident |$it:ident| { $($field:ident: $shown:expr),+ $(,)? })+) => {$(
+        impl fmt::Debug for $type {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let $it = self;
+                f.debug_struct(stringify!($type))
+                    $(.field(stringify!($field), &$shown))+
+                    .finish()
+            }
+        }
+    )+};
+}
+
+show_counts! {
+    App |a| { program: a.program.is_some(), path: a.path.is_some() }
+    Source |s| {
+        program: s.program.is_some(),
+        path: s.path.is_some(),
+        front: s.front,
+        window_title: s.window_title,
+        page_address: s.page_address,
+        guessed: s.guessed,
+    }
+    RuleSpec |s| {
+        skip_apps: s.skip_apps.len(),
+        only_apps: s.only_apps.len(),
+        skip_windows: s.skip_windows.len(),
+        skip_pages: s.skip_pages.len(),
+        skip_patterns: s.skip_patterns.len(),
+        app_formats: s.app_formats.len(),
+        file_rules: s.file_rules.len(),
+    }
+    PatternSpec |p| { app: p.app.is_some() }
+    AppFormats |a| { only: a.only.len(), without: a.without.len() }
+    FileRule |r| {
+        app: r.app.is_some(),
+        pattern: r.pattern.is_some(),
+        group: r.group.len(),
+    }
+    Matched |m| { effect: m.effect, part: m.part, guessed: m.guessed }
+    Rules |r| {
+        skip_apps: r.skip_apps.len(),
+        only_apps: r.only_apps.as_ref().map(|only| only.apps.len()),
+        skip_windows: r.skip_windows.len(),
+        skip_pages: r.skip_pages.len(),
+        patterns: r.patterns.len(),
+        app_formats: r.app_formats.len(),
+        file_rules: r.file_rules.len(),
+    }
+}
+
+impl fmt::Debug for Seen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Seen::Missing => "Missing",
+            Seen::Text(_) => "Text",
+            Seen::Unreadable => "Unreadable",
+            Seen::NotAllowed => "NotAllowed",
+        })
+    }
+}
+
+impl fmt::Debug for Verdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Verdict::Yes => "Yes",
+            Verdict::No { .. } => "No",
+            Verdict::Stopped { .. } => "Stopped",
+        })
+    }
+}
+
+impl fmt::Debug for Wanted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Wanted::Nothing { .. } => f.write_str("Nothing"),
+            Wanted::All => f.write_str("All"),
+            Wanted::Chosen {
+                only,
+                without,
+                judge,
+            } => f
+                .debug_struct("Chosen")
+                .field("only", &only.len())
+                .field("without", &without.len())
+                .field("judge", judge)
+                .finish(),
+        }
+    }
+}
+
 /// With entries of which none can be used, `apps` is empty and nothing is saved.
-#[derive(Debug)]
 struct OnlyApps {
     rule: String,
     apps: Vec<AppName>,
 }
 
-#[derive(Debug)]
 struct Pattern {
     rule: String,
     regex: bounded::Pattern,
@@ -402,7 +479,6 @@ impl Pattern {
 }
 
 /// What a file rule goes by.
-#[derive(Debug)]
 enum Test {
     App(AppName),
     Pattern(Pattern),
@@ -436,7 +512,6 @@ fn fits_nothing(pattern: &str) -> bool {
     syntax::parse(pattern).is_ok_and(|p| p.properties().minimum_len().is_none())
 }
 
-#[derive(Debug)]
 struct AppName {
     rule: String,
     /// The ways to write it, of which one has to fit.
@@ -564,7 +639,6 @@ fn why_no_path_fits(rule: &str) -> Option<Reason> {
 }
 
 /// Words that may stand anywhere in a title or an address.
-#[derive(Debug)]
 struct Phrase {
     rule: String,
     glob: Vec<char>,
@@ -2166,14 +2240,47 @@ mod tests {
     }
 
     #[test]
-    fn title_and_address_stay_out_of_debug_output() {
-        let s = Source {
-            window_title: Seen::Text("payroll".into()),
-            page_address: Seen::Text("https://bank.example".into()),
-            ..from("a.exe", r"C:\a.exe")
+    fn debug_output_shows_only_counts_and_kinds() {
+        let typed = "Typed";
+        let spec = RuleSpec {
+            skip_apps: strs(&[typed]),
+            only_apps: strs(&[typed, r"C:\Typed"]),
+            skip_windows: strs(&[typed]),
+            skip_pages: strs(&[typed]),
+            skip_patterns: vec![pat(typed, Some(typed))],
+            app_formats: vec![formats(typed, &["win:Typed"], &["win:Typed"])],
+            file_rules: vec![file(Some(typed), Some(typed), &[typed])],
         };
-        let shown = format!("{s:?}");
-        assert!(shown.contains("a.exe") && shown.contains("hidden"));
-        assert!(!shown.contains("payroll") && !shown.contains("bank"));
+        let (rules, _) = Rules::compile(&spec);
+        let typed_app = || app(typed, r"C:\Users\Typed\a.exe");
+        let s = Source {
+            window_title: Seen::Text(typed.into()),
+            page_address: Seen::Text(typed.into()),
+            front: typed_app(),
+            ..from(typed, r"C:\Users\Typed\a.exe")
+        };
+        let rule = || typed.to_string();
+        let shown = [
+            format!("{spec:?}"),
+            format!("{:?}", spec.skip_patterns[0]),
+            format!("{:?}", spec.app_formats[0]),
+            format!("{:?}", spec.file_rules[0]),
+            format!("{rules:?}"),
+            format!("{s:?}"),
+            format!("{:?}", typed_app()),
+            format!("{:?}", s.window_title),
+            format!("{:?}", rules.explain(&clip(typed, None), &s)),
+            format!("{:?}", rules.before_reading(&s)),
+            format!("{:?}", rules.app_formats[0].1),
+            format!("{:?}", Verdict::No { rule: rule() }),
+            format!("{:?}", Verdict::Stopped { rule: rule() }),
+        ];
+        for text in &shown {
+            assert!(!text.to_lowercase().contains("typed"), "{text}");
+        }
+        assert!(shown[0].contains("only_apps: 2"));
+        assert!(shown[4].contains("only_apps: "));
+        assert!(shown[5].contains("window_title: Text"));
+        assert!(shown[8].contains("Program") && shown[11].starts_with("No"));
     }
 }
