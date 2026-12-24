@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use super::lines::segments;
 use crate::bounded::{Clock, Exceeded, Pattern};
 
 const MAX_PARTS: usize = 1_000;
@@ -38,7 +39,7 @@ impl std::error::Error for SplitError {}
 /// Lines without text are left out, and the others keep their own spaces.
 pub fn split_lines(text: &str) -> Result<Vec<&str>, SplitError> {
     let mut parts = Vec::new();
-    for line in text.lines() {
+    for (line, _) in segments(text) {
         add_part(&mut parts, line)?;
     }
     Ok(parts)

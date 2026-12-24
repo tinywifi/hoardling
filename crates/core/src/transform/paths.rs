@@ -3,7 +3,7 @@ use std::iter::once;
 
 use super::TransformError;
 use super::encode::url_decode;
-use super::lines::split_break;
+use super::lines::segments;
 
 const FILE_URL: &str = "file://";
 
@@ -14,7 +14,7 @@ pub(super) fn convert_paths(
     convert: fn(&str, bool) -> Result<String, usize>,
 ) -> Result<String, TransformError> {
     let mut out = String::with_capacity(input.len());
-    for (index, (line, ending)) in input.split_inclusive('\n').map(split_break).enumerate() {
+    for (index, (line, ending)) in segments(input).enumerate() {
         let indent = line.len() - line.trim_start().len();
         let trimmed = line.trim();
         let path = unquote(trimmed);

@@ -1,28 +1,44 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-fn line_ending(input: &str) -> &'static str {
-    match input.find('\n') {
-        Some(i) if input[..i].ends_with('\r') => "\r\n",
-        _ => "\n",
-    }
+const BREAKS: [char; 3] = ['\n', '\r', '\u{2028}'];
+
+/// Each line with the break that ends it, which only the last one can lack.
+pub(super) fn segments(input: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = input;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (line, after) = rest.split_at(rest.find(BREAKS).unwrap_or(rest.len()));
+        let length = if after.starts_with("\r\n") {
+            2
+        } else {
+            after.chars().next().map_or(0, char::len_utf8)
+        };
+        let (ending, after) = after.split_at(length);
+        rest = after;
+        Some((line, ending))
+    })
 }
 
+fn line_ending(input: &str) -> &str {
+    let first = segments(input).next().map_or("", |(_, ending)| ending);
+    if first.is_empty() { "\n" } else { first }
+}
+
+// Unlike `segments`, this also gives the empty line after a last break.
 fn lines_of(input: &str) -> impl Iterator<Item = &str> {
-    input
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-}
-
-pub(super) fn split_break(segment: &str) -> (&str, &str) {
-    let (line, _) = trailing_break_split(segment);
-    segment.split_at(line.len())
+    let open = input.is_empty() || input.ends_with(BREAKS);
+    segments(input)
+        .map(|(line, _)| line)
+        .chain(open.then_some(""))
 }
 
 // Each line keeps the break it came with, so a file with mixed endings stays mixed.
 pub(super) fn per_line(input: &str, f: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(input.len());
-    for (line, ending) in input.split_inclusive('\n').map(split_break) {
+    for (line, ending) in segments(input) {
         out.push_str(&f(line));
         out.push_str(ending);
     }
@@ -98,9 +114,12 @@ fn is_cjk(c: char) -> bool {
 fn joins_without_space(before: &str, after: &str) -> bool {
     let mut back = before.chars().rev();
     let last = back.next();
+    // In "in- and outgoing" the hyphen stands for the rest of a word, and the space stays.
+    let next = after.split(char::is_whitespace).next();
     let hyphenated = matches!(last, Some('-' | '\u{2010}'))
         && back.next().is_some_and(char::is_alphabetic)
-        && after.starts_with(char::is_alphabetic);
+        && after.starts_with(char::is_alphabetic)
+        && !next.is_some_and(|word| ["and", "or", "und", "oder"].contains(&word));
     hyphenated || (last.is_some_and(is_cjk) && after.starts_with(is_cjk))
 }
 
@@ -108,7 +127,7 @@ pub(super) fn join_wrapped(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut last_break = "";
     let mut in_paragraph = false;
-    for (line, ending) in input.split_inclusive('\n').map(split_break) {
+    for (line, ending) in segments(input) {
         let blank = line.trim().is_empty();
         let alone = stands_alone(line);
         if in_paragraph && !blank && !alone && !starts_list_item(line) {
@@ -134,7 +153,7 @@ pub(super) fn join_lines(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut after_break = false;
     for c in input.chars() {
-        if c == '\n' || c == '\r' {
+        if BREAKS.contains(&c) {
             after_break = true;
             continue;
         }
@@ -159,11 +178,12 @@ pub(super) fn join_non_empty(input: &str, breaks: usize) -> String {
     rebuild(&kept, &eol.repeat(breaks), eol, trailing)
 }
 
+// The last break, if any, is not part of the body.
 fn trailing_break_split(input: &str) -> (&str, bool) {
-    match input.strip_suffix('\n') {
-        Some(body) => (body.strip_suffix('\r').unwrap_or(body), true),
-        None => (input, false),
-    }
+    let body = input
+        .strip_suffix("\r\n")
+        .or_else(|| input.strip_suffix(BREAKS));
+    (body.unwrap_or(input), body.is_some())
 }
 
 fn rebuild(lines: &[&str], separator: &str, eol: &str, trailing: bool) -> String {
@@ -398,5 +418,36 @@ mod tests {
     fn headings_and_tables_keep_their_lines() {
         let text = "# Title\nsome\n| a | b |\n| - | - |\n## Next\n#tag";
         assert_eq!(run(Transform::JoinWrapped, text), text);
+    }
+
+    #[test]
+    fn a_suspended_hyphen_keeps_its_space() {
+        let cases = [
+            ("in-\nand out", "in- and out"),
+            ("pre-\nor post-war", "pre- or post-war"),
+            ("Haupt-\nund Nebensache", "Haupt- und Nebensache"),
+            ("drag-\nand-drop", "drag-and-drop"),
+            ("an-\ndroid", "an-droid"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(run(Transform::JoinWrapped, input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_lone_return_and_a_line_separator_end_a_line() {
+        assert_eq!(run(Transform::SortLines, "c\rb\ra\r"), "a\rb\rc\r");
+        assert_eq!(run(Transform::UniqueLines, "a\u{2028}a"), "a");
+        assert_eq!(run(Transform::UniqueLines, "a\n\n"), "a\n\n");
+        assert_eq!(
+            run(Transform::TrimLines, " a \r b \u{2028} c "),
+            "a\rb\u{2028}c"
+        );
+        assert_eq!(run(Transform::JoinLines, "a\u{2028}b"), "a b");
+        assert_eq!(run(Transform::OneBreakBetween, "a\r\rb\r"), "a\rb\r");
+        assert_eq!(
+            crate::transform::split_lines("a\rb\u{2028}c").unwrap(),
+            ["a", "b", "c"]
+        );
     }
 }
