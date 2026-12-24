@@ -627,11 +627,29 @@ fn ages_end_before_the_text() {
 }
 
 #[test]
+fn a_chosen_theme_can_go_back_to_the_system() {
+    let fixture = Fixture::new(clips(1));
+    let theme = fixture.window.global::<Theme>();
+    let system = fixture.window.global::<Palette>();
+    let is_dark = || luminance(theme.get_surface()) < 0.2;
+    for (from_system, dark) in [(ColorScheme::Dark, true), (ColorScheme::Light, false)] {
+        system.set_color_scheme(from_system);
+        assert_eq!(is_dark(), dark);
+        theme.set_wanted(ColorScheme::Light);
+        assert!(!is_dark());
+        theme.set_wanted(ColorScheme::Dark);
+        assert!(is_dark());
+        theme.set_wanted(ColorScheme::Unknown);
+        assert_eq!(is_dark(), dark);
+    }
+}
+
+#[test]
 fn text_is_readable_in_both_themes() {
     let fixture = Fixture::new(clips(1));
     let theme = fixture.window.global::<Theme>();
     for scheme in [ColorScheme::Light, ColorScheme::Dark] {
-        fixture.window.global::<Palette>().set_color_scheme(scheme);
+        theme.set_wanted(scheme);
         let dark = luminance(theme.get_surface()) < 0.2;
         assert_eq!(dark, scheme == ColorScheme::Dark);
 

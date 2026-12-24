@@ -1,3 +1,4 @@
+pub mod direction;
 pub mod footer;
 pub mod help;
 pub mod keymap;
