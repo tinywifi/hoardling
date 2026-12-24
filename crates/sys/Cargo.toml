@@ -18,9 +18,9 @@ objc2 = { workspace = true }
 block2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "NSScreen", "NSGraphics", "libc", "objc2-core-graphics"] }
 objc2-application-services = { workspace = true, features = ["HIServices", "AXUIElement", "AXError", "AXValue", "libc"] }
-objc2-core-foundation = { workspace = true, features = ["CFData", "CFDictionary", "CFNumber", "CFString", "CFUUID"] }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSObject", "NSEnumerator", "NSValue", "block2", "NSError", "NSOperation", "NSURL", "NSURLCache", "NSURLCredentialStorage", "NSURLError", "NSHTTPCookieStorage", "NSURLRequest", "NSURLResponse", "NSURLSession"] }
-objc2-core-graphics = { workspace = true, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }
+objc2-core-foundation = { workspace = true, features = ["CFData", "CFDictionary", "CFNumber", "CFString", "CFUUID", "CFArray"] }
+objc2-core-graphics = { workspace = true, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSObject", "NSEnumerator", "NSValue", "block2", "NSError", "NSOperation", "NSURL", "NSURLCache", "NSURLCredentialStorage", "NSURLError", "NSHTTPCookieStorage", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSPropertyList"] }
 
 [target.'cfg(windows)'.dependencies]
 png = { workspace = true }

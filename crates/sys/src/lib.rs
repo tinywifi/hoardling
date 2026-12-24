@@ -9,6 +9,7 @@ pub mod http;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod ocr;
+pub mod origin;
 pub mod place;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shell;

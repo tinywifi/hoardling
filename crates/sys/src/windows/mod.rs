@@ -3,6 +3,7 @@ pub mod clipboard;
 pub mod elevate;
 pub(crate) mod http;
 pub mod ocr;
+pub mod origin;
 pub mod paste;
 pub mod place;
 pub(crate) mod volume;
