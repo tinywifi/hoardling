@@ -31,7 +31,8 @@ url = "https://github.com/tinywifi/hoardling/releases/download/v1.10.0/Hoardling
 ```
 
 - `version` follows [semver](https://semver.org) without a leading `v`. So 1.10
-  comes after 1.9, and `1.2.0-rc.1` before `1.2.0`.
+  comes after 1.9, and `1.2.0-rc.1` before `1.2.0`. A pre-release is only offered
+  to someone who already runs one.
 - `date` is a TOML date, without quotes.
 - The platforms are `windows-x86_64`, `windows-aarch64` and `macos`, where one
   file serves both kinds of Mac. A platform that is left out sees no update.
@@ -49,9 +50,9 @@ Once, by the project owner, on a machine of their own:
 minisign -G -E
 ```
 
-`-E` asks for an Ed25519 key. The secret key stays with the owner, with a
-password and a backup, and is never put in the repository or in a build service.
-Use it for nothing except this manifest.
+This needs minisign 2.0 or later, where `-E` asks for an Ed25519 key. The secret
+key stays with the owner, with a password and a backup, and is never put in the
+repository or in a build service. Use it for nothing except this manifest.
 
 The public key is the second line of `minisign.pub`. Release builds get it from
 the environment:
@@ -66,25 +67,29 @@ update they will accept, and users have to be told some other way.
 
 ## Signing a release
 
-1. Upload the finished files to the release.
+Every release needs a manifest, except pre-releases. Hoardling reads it from the
+release GitHub calls "latest", so once a release without one takes that place,
+every check fails.
+
+1. Make the release as a draft and upload the finished files to it.
 2. Write the manifest with the size and SHA-256 of the files you built and
    tested (`shasum -a 256`, or `Get-FileHash` in PowerShell), not of whatever
-   the releases page hands back.
+   the releases page hands back. The address uses the tag, as above, because
+   files in a draft have a different one.
 3. Sign it: `minisign -E -Sm hoardling-update.toml`
-4. Check it as users will: `minisign -Vm hoardling-update.toml -P RW...`
-5. Upload the manifest and its signature together, last. Any later change to the
+4. Check it as Hoardling will: `minisign -H -Vm hoardling-update.toml -P RW...`
+   Without `-H`, minisign also accepts its old signature format, which Hoardling
+   refuses.
+5. Upload the manifest and its signature to the draft. Any later change to the
    manifest, even a line ending, needs a new signature.
-
-Hoardling reads both from the release GitHub calls "latest", which leaves out
-drafts and pre-releases. In the moment between the two uploads a check can fail.
-The next one works.
+6. Publish the draft.
 
 ## What is checked
 
 | Check | What it stops |
 | --- | --- |
 | Signature over the exact bytes of the manifest, before any of it is read | A changed or invented manifest, or one signed with another key |
-| Older and equal versions are ignored | Being moved back to an old release with a known hole |
+| Versions older than the running one, or equal to it, are ignored | Being moved back to an older release |
 | A version that cannot be read is an error | A broken manifest passing for "up to date" |
 | Size and SHA-256 from the signed manifest | A download that was changed, cut short or swapped |
 | The download has a temporary name until both match, and is deleted if they do not | Opening a file that failed, or losing the good one it would have replaced |
@@ -95,10 +100,14 @@ The next one works.
 ## What is not
 
 - **Being held back.** Whoever controls the server can keep sending an old
-  manifest with its old, valid signature. Hoardling then finds nothing newer.
-  It cannot tell this from a quiet project, so the date of the manifest is there
-  to be shown. A date that is months old while the project is active is the only
-  sign.
+  manifest with its old, valid signature. Someone who runs that version or a
+  newer one is then told there is nothing new. Someone on an even older one is
+  offered the old release as the update, even if it has a hole that was fixed
+  since. Hoardling cannot tell this from a quiet project, so the date of the
+  manifest is there to be shown. A date that is months old while the project is
+  active is the only sign.
+- **Unfinished downloads.** If Hoardling is closed during a download, a file
+  ending in `.partial` stays in the folder and can be deleted.
 - **The system's own checks.** Browsers mark what they download, which makes
   Windows and macOS look at it more closely when it is first opened. Hoardling
   does not add that mark.
