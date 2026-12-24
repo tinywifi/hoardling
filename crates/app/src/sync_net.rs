@@ -140,10 +140,11 @@ fn read_files(formats: &[Format]) -> Result<Vec<Format>, WhyNot> {
     let mut files = Vec::new();
     let mut left = MAX_BYTES;
     for uri in uris {
-        let mut path = to_path(uri).ok_or(WhyNot::Unreadable)?;
-        // Finder names a copied file by its number.
+        let path = to_path(uri).ok_or(WhyNot::Unreadable)?;
+        // macOS can name a file by a number, as `/.file/id=1.2`. Only the system's own URL type
+        // turns that into a path, and without one the file would arrive under a wrong name.
         if path.starts_with("/.file") {
-            path = fs::canonicalize(path).map_err(|_| WhyNot::Unreadable)?;
+            return Err(WhyNot::Unreadable);
         }
         let name = path.file_name().and_then(OsStr::to_str);
         let name = format!("{FILE}{}", name.ok_or(WhyNot::Unreadable)?);
@@ -1313,7 +1314,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn file_copied_in_finder_keeps_its_name() {
+    fn file_named_by_a_number_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("my notes.txt");
         fs::write(&path, "hello").unwrap();
@@ -1328,7 +1329,7 @@ mod tests {
         let uri = String::from_utf8(out.stdout).unwrap();
         assert!(uri.starts_with("file:///.file/id="), "{uri}");
         let files = read_files(&[format(FILE_LIST, uri.as_bytes())]);
-        assert_eq!(files, Ok(vec![format("file:my notes.txt", b"hello")]));
+        assert_eq!(files, Err(WhyNot::Unreadable));
     }
 
     #[test]
