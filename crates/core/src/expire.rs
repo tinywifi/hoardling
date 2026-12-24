@@ -4,7 +4,8 @@ use rusqlite::{TransactionBehavior, params};
 
 const DAY_MS: i64 = 86_400_000;
 // Clips that nothing protects from the limits.
-const UNPROTECTED: &str = "keep = 0 AND pin IS NULL AND group_id IS NULL AND hotkey IS NULL";
+const UNPROTECTED: &str =
+    "deleted_at IS NULL AND keep = 0 AND pin IS NULL AND group_id IS NULL AND hotkey IS NULL";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Expiry {
@@ -15,7 +16,7 @@ pub struct Expiry {
 impl Store {
     pub fn set_keep(&mut self, id: ClipId, keep: bool) -> Result<(), Error> {
         self.conn
-            .prepare_cached("UPDATE clips SET keep = ?2 WHERE id = ?1")?
+            .prepare_cached("UPDATE clips SET keep = ?2 WHERE id = ?1 AND deleted_at IS NULL")?
             .execute(params![id.0, keep])?;
         Ok(())
     }

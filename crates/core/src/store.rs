@@ -19,7 +19,8 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         parent INTEGER REFERENCES clip_groups(id),
         name TEXT NOT NULL,
-        hotkey TEXT
+        hotkey TEXT,
+        deleted_at INTEGER
     );
     CREATE TABLE clips (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -32,15 +33,18 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         used_at INTEGER NOT NULL,
         size INTEGER NOT NULL,
         keep INTEGER NOT NULL DEFAULT 0,
-        group_id INTEGER REFERENCES clip_groups(id),
+        deleted_at INTEGER,
+        group_id INTEGER REFERENCES clip_groups(id) ON DELETE SET NULL,
         pin INTEGER,
         pin_order INTEGER,
         hotkey TEXT,
         title TEXT
     );
     CREATE UNIQUE INDEX clips_hash ON clips(hash);
-    CREATE UNIQUE INDEX clips_seq ON clips(seq);
-    CREATE INDEX clips_group ON clips(group_id) WHERE group_id IS NOT NULL;
+    CREATE UNIQUE INDEX clips_seq ON clips(seq) WHERE deleted_at IS NULL;
+    CREATE INDEX clips_deleted ON clips(deleted_at) WHERE deleted_at IS NOT NULL;
+    CREATE INDEX clips_deleted_seq ON clips(seq) WHERE deleted_at IS NOT NULL;
+    CREATE INDEX clips_group ON clips(group_id, deleted_at) WHERE group_id IS NOT NULL;
     CREATE UNIQUE INDEX clips_hotkey ON clips(hotkey) WHERE hotkey IS NOT NULL;
     CREATE INDEX clips_pin ON clips(pin, pin_order) WHERE pin IS NOT NULL;
     CREATE TABLE formats (
@@ -212,6 +216,8 @@ impl Store {
         self.max_clip_bytes = n;
     }
 
+    /// A clip that is already stored moves to the top, and one that was deleted
+    /// comes back. Both count as `Moved`.
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
         let size = total_size(&c.formats);
         if size > self.max_clip_bytes {
@@ -233,7 +239,10 @@ impl Store {
         let (id, moved) = match existing {
             Some(id) => {
                 tx.prepare_cached(
-                    "UPDATE clips SET seq = ?2, used_at = ?3, preview = ?4, source_app = ?5, size = ?6
+                    "UPDATE clips SET seq = ?2, used_at = ?3, preview = ?4, source_app = ?5, size = ?6,
+                        deleted_at = NULL,
+                        group_id = (SELECT g.id FROM clip_groups g
+                                    WHERE g.id = group_id AND g.deleted_at IS NULL)
                      WHERE id = ?1",
                 )?
                 .execute(params![id, seq, c.at, preview, c.source_app, size])?;
@@ -268,16 +277,18 @@ impl Store {
 
     pub fn recent(&self, limit: u32, before_seq: Option<i64>) -> Result<Vec<Row>, Error> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {ROW_COLUMNS} FROM clips c WHERE c.seq < ?2 ORDER BY c.seq DESC LIMIT ?1"
+            "SELECT {ROW_COLUMNS} FROM clips c WHERE c.deleted_at IS NULL AND c.seq < ?2
+             ORDER BY c.seq DESC LIMIT ?1"
         ))?;
         let rows = stmt.query_map(params![limit, before_seq.unwrap_or(i64::MAX)], row_from)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn formats(&self, id: ClipId) -> Result<Vec<Format>, Error> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT name, data FROM formats WHERE clip_id = ?1 ORDER BY id")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.name, f.data FROM clips c JOIN formats f ON f.clip_id = c.id
+             WHERE c.id = ?1 AND c.deleted_at IS NULL ORDER BY f.id",
+        )?;
         let rows = stmt.query_map([id.0], |r| {
             Ok(Format {
                 name: r.get(0)?,
@@ -292,13 +303,16 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let seq = next_seq(&tx)?;
-        tx.prepare_cached("UPDATE clips SET seq = ?2, used_at = ?3 WHERE id = ?1")?
-            .execute(params![id.0, seq, at])?;
+        tx.prepare_cached(
+            "UPDATE clips SET seq = ?2, used_at = ?3 WHERE id = ?1 AND deleted_at IS NULL",
+        )?
+        .execute(params![id.0, seq, at])?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn delete(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+    /// Removes the clips for good. `delete` leaves room for an undo.
+    pub fn delete_now(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
         if ids.is_empty() {
             return Ok(0);
         }
@@ -313,10 +327,10 @@ impl Store {
         Ok(removed)
     }
 
-    /// Finishes the clean-up that `delete` and `expire` leave for idle time and
-    /// returns how many free pages are still in the file.
+    /// Finishes the clean-up that `delete_now`, `purge_deleted` and `expire` leave
+    /// for idle time and returns how many free pages are still in the file.
     ///
-    /// Right after `delete` the clip is gone from every query, its rows are
+    /// Right after those the clip is gone from every query, its rows are
     /// zeroed on their pages, and up to 256 free pages go back to the file
     /// system. Two copies can remain on disk until this runs: older page
     /// images in the write-ahead log, and the clip's trigrams in the search
@@ -374,6 +388,7 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
         let mut store = Self::setup(conn)?;
+        store.purge_deleted(i64::MAX)?;
         store.finish_pending()?;
         Ok(store)
     }
@@ -492,8 +507,20 @@ pub(crate) fn index_text(conn: &Connection, id: i64) -> Result<(), Error> {
 }
 
 fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.prepare_cached("SELECT COALESCE(MAX(seq), 0) + 1 FROM clips")?
-        .query_row([], |r| r.get(0))
+    // A deleted clip may come back to its old place, so that stays taken.
+    conn.prepare_cached(
+        "SELECT MAX(
+            COALESCE((SELECT MAX(seq) FROM clips WHERE deleted_at IS NULL), 0),
+            COALESCE((SELECT MAX(seq) FROM clips WHERE deleted_at IS NOT NULL), 0)
+         ) + 1",
+    )?
+    .query_row([], |r| r.get(0))
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 fn is_damage(e: &rusqlite::Error) -> bool {
@@ -506,9 +533,7 @@ fn is_damage(e: &rusqlite::Error) -> bool {
 // The -wal and -shm files go with the main file, or the new database would
 // replay a log that belongs to the old one.
 fn set_aside(path: &Path) -> Result<PathBuf, Error> {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
+    let ms = now_ms();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let kept = path.with_file_name(format!("{name}.damaged-{ms}"));
     std::fs::rename(path, &kept)?;

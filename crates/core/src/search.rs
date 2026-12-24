@@ -257,7 +257,7 @@ struct Sql {
 impl Sql {
     fn new(q: &Query) -> Sql {
         let mut sql = Sql {
-            conds: Vec::new(),
+            conds: vec!["c.deleted_at IS NULL".to_string()],
             values: Vec::new(),
         };
         if let Some(kind) = q.kind {
@@ -273,7 +273,7 @@ impl Sql {
             let n = sql.bind(fold(name).into());
             sql.conds.push(format!(
                 "c.group_id IN (WITH RECURSIVE named(id) AS (
-                     SELECT id FROM clip_groups WHERE fold(name) = ?{n}
+                     SELECT id FROM clip_groups WHERE fold(name) = ?{n} AND deleted_at IS NULL
                      UNION SELECT g.id FROM clip_groups g JOIN named ON g.parent = named.id
                  ) SELECT id FROM named)"
             ));
@@ -303,11 +303,7 @@ impl Sql {
     }
 
     fn where_clause(&self) -> String {
-        if self.conds.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", self.conds.join(" AND "))
-        }
+        format!("WHERE {}", self.conds.join(" AND "))
     }
 }
 

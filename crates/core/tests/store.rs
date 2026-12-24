@@ -128,7 +128,7 @@ fn delete_removes_formats() {
     let a = new_id(store.add(&text("a", 1)).unwrap());
     let b = new_id(store.add(&text("b", 2)).unwrap());
     store.add(&text("c", 3)).unwrap();
-    assert_eq!(store.delete(&[a, b, ClipId(9999)]).unwrap(), 2);
+    assert_eq!(store.delete_now(&[a, b, ClipId(9999)]).unwrap(), 2);
     assert_eq!(previews(&store, 10), ["c"]);
     assert!(store.formats(a).unwrap().is_empty());
     let side = rusqlite::Connection::open(&path).unwrap();
@@ -140,7 +140,7 @@ fn delete_removes_formats() {
         .query_row("SELECT count(*) FROM clip_text_docsize", [], |r| r.get(0))
         .unwrap();
     assert_eq!(indexed, 1);
-    assert_eq!(store.delete(&[]).unwrap(), 0);
+    assert_eq!(store.delete_now(&[]).unwrap(), 0);
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn deleting_gives_space_back_in_steps() {
         at: 1,
     };
     let id = new_id(store.add(&big).unwrap());
-    store.delete(&[id]).unwrap();
+    store.delete_now(&[id]).unwrap();
     let mut left = store.compact(0).unwrap();
     assert!(left > 0, "a bounded delete leaves some pages for later");
     while left > 0 {
@@ -253,7 +253,7 @@ fn clip_ids_are_never_reused() {
     let mut store = Store::in_memory().unwrap();
     let a = new_id(store.add(&text("a", 1)).unwrap());
     let b = new_id(store.add(&text("b", 2)).unwrap());
-    store.delete(&[b]).unwrap();
+    store.delete_now(&[b]).unwrap();
     let c = new_id(store.add(&text("c", 3)).unwrap());
     assert!(c.0 > b.0 && b.0 > a.0, "{a:?} {b:?} {c:?}");
 }
@@ -290,7 +290,7 @@ fn deleted_text_leaves_the_disk_after_compact() {
         assert!(contains(&before, p), "probe must be visible before delete");
     }
 
-    store.delete(&[doomed]).unwrap();
+    store.delete_now(&[doomed]).unwrap();
     while store.compact(1000).unwrap() > 0 {}
 
     let after = disk_bytes(&path);
@@ -307,7 +307,7 @@ fn pending_scrub_is_finished_at_open() {
     let mut store = Store::open(&path).unwrap().store;
     let id = new_id(store.add(&text("zzqjxk-gone zzqjxk-gone", 1)).unwrap());
     store.add(&text("stays", 2)).unwrap();
-    store.delete(&[id]).unwrap();
+    store.delete_now(&[id]).unwrap();
     drop(store);
 
     let reopened = Store::open(&path).unwrap().store;
