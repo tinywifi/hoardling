@@ -10,7 +10,7 @@ use toml_edit::{
 
 const FILE: &str = "settings.toml";
 const MAX_BACKUPS: u32 = 99;
-const MOST_BACKUPS: u32 = 100;
+pub(crate) const MOST_BACKUPS: u32 = 100;
 
 // What must not be recorded or shown. Recording waits when one of these could not be read whole.
 const PRIVACY: [&str; 7] = [
@@ -259,6 +259,11 @@ macro_rules! parts {
             }
         }
     )+};
+}
+
+/// The values of a part of a table that takes only some.
+pub(crate) fn part_choices(part: &str) -> Option<&'static [&'static str]> {
+    (part == "every").then_some(Every::NAMES)
 }
 
 parts! {
@@ -903,7 +908,7 @@ fn set_like(table: &mut dyn TableLike, key: &str, mut value: Value) {
     }
 }
 
-fn number(value: &Value) -> Option<u32> {
+pub(crate) fn number(value: &Value) -> Option<u32> {
     value.as_integer().and_then(|n| u32::try_from(n).ok())
 }
 

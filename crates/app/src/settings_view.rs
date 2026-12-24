@@ -1,7 +1,7 @@
 //! The settings screen without its window: what it lists, and what a change does.
 
 use crate::help::{self, Area, Control, Cost};
-use crate::settings::{Every, Settings};
+use crate::settings::{self, Settings};
 use hoardling_core::transform::Transform;
 use toml_edit::{Array, InlineTable, Value};
 
@@ -23,13 +23,21 @@ pub struct Section {
 
 #[derive(Clone, PartialEq)]
 pub struct Item {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub text: &'static str,
-    pub cost: Option<&'static str>,
+    pub entry: &'static help::Entry,
     pub widget: Widget,
     /// Why the setting has no effect, or cannot be changed, right now.
     pub held: Option<&'static str>,
+}
+
+impl Item {
+    /// What stands beside the description about cost.
+    pub fn cost(&self) -> Option<&'static str> {
+        match self.entry.cost {
+            Cost::None => None,
+            Cost::NotMeasured => Some("not measured yet"),
+            Cost::Measured(text) => Some(text),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -58,8 +66,12 @@ pub enum Widget {
 #[derive(Clone, PartialEq)]
 pub enum Part {
     Text(String),
-    /// 0 means no limit.
-    Number(u32),
+    Number {
+        value: u32,
+        min: u32,
+        max: u32,
+        zero_means_none: bool,
+    },
     Choice {
         names: &'static [&'static str],
         chosen: usize,
@@ -82,14 +94,7 @@ pub fn sections(settings: &Settings, state: State) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
     for entry in help::ALL.iter().filter(|e| e.control != Control::None) {
         let found = Item {
-            id: entry.id,
-            label: entry.label,
-            text: entry.text,
-            cost: match entry.cost {
-                Cost::None => None,
-                Cost::NotMeasured => Some("not measured yet"),
-                Cost::Measured(text) => Some(text),
-            },
+            entry,
             widget: widget(settings, entry),
             held: held(settings, state, entry.id),
         };
@@ -106,9 +111,10 @@ pub fn sections(settings: &Settings, state: State) -> Vec<Section> {
 
 fn screen(id: &str) -> Option<&'static str> {
     match id {
-        "skip-patterns" | "app-formats" | "file-rules" | "clean-replace" | "text-chain" => {
-            Some("rules")
-        }
+        "skip-patterns" | "app-formats" | "file-rules" | "clean-replace" => Some("rules"),
+        "text-chain" => Some("chains"),
+        // One path of group names, which a list would invite to read as several groups.
+        "active-group" => Some("groups"),
         "keys" | "command-hotkeys" | "app-keystrokes" => Some("keys"),
         "programs" => Some("scripts"),
         // What goes to a machine is kept with that machine, not in the settings.
@@ -126,7 +132,7 @@ fn widget(settings: &Settings, entry: &help::Entry) -> Widget {
         let text = value.as_ref().and_then(Value::as_str);
         text.unwrap_or_default().to_string()
     };
-    let number = || value.as_ref().and_then(as_number).unwrap_or(0);
+    let number = || value.as_ref().and_then(settings::number).unwrap_or(0);
     match entry.control {
         Control::Switch => Widget::Switch(value.as_ref().and_then(Value::as_bool) == Some(true)),
         Control::Number {
@@ -159,42 +165,63 @@ fn widget(settings: &Settings, entry: &help::Entry) -> Widget {
 
 fn parts(table: &InlineTable) -> Vec<(String, Part)> {
     let part = |(name, value): (&str, &Value)| {
-        let part = match value.as_str() {
-            // The only part with a fixed set of values.
-            Some(text) if name == "every" => Part::Choice {
-                names: Every::NAMES,
-                chosen: position(Every::NAMES, text),
+        let part = match (value.as_str(), settings::part_choices(name)) {
+            (Some(text), Some(names)) => Part::Choice {
+                names,
+                chosen: position(names, text),
             },
-            Some(text) => Part::Text(text.to_string()),
-            None => Part::Number(as_number(value).unwrap_or(0)),
+            (Some(text), None) => Part::Text(text.to_string()),
+            (None, _) => {
+                // The number of backups has its own range; every other number is an age.
+                let keep = name == "keep";
+                Part::Number {
+                    value: settings::number(value).unwrap_or(0),
+                    min: 1,
+                    max: if keep {
+                        settings::MOST_BACKUPS
+                    } else {
+                        help::NO_LIMIT
+                    },
+                    zero_means_none: !keep,
+                }
+            }
         };
         (name.to_string(), part)
     };
     table.iter().map(part).collect()
 }
 
-fn as_number(value: &Value) -> Option<u32> {
-    value.as_integer().and_then(|n| u32::try_from(n).ok())
-}
-
 fn position(names: &[&str], name: &str) -> usize {
     names.iter().position(|n| *n == name).unwrap_or(0)
 }
 
+// The notes name other settings by their labels in help.rs.
 fn held(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
+    let cleans = settings.clean_links
+        || settings.clean_empty_lines
+        || settings.clean_line_ends
+        || !settings.clean_replace.is_empty();
     match id {
         "private-copies" => Some("This is always on."),
         "win-v" | "elevated-mode" if state.macos => Some("Windows only."),
         "command-line" if state.elevated => Some(
             "Hoardling is running as administrator, so it takes only show, hide and quit from the command line.",
         ),
-        "outside-programs" | "programs" | "outside-editor" if state.elevated => {
-            Some("Hoardling is running as administrator, so it does not start other programs.")
+        "outside-programs" | "programs" | "outside-editor" if state.elevated => Some(
+            "Hoardling is running as administrator, so scripts cannot start programs and \"Edit in another program\" is refused.",
+        ),
+        "outside-programs" | "programs" if !settings.scripts => {
+            Some("Does nothing while \"Scripts\" is off.")
         }
-        "outside-programs" if !settings.scripts => Some("Does nothing while \"Scripts\" is off."),
         "programs" if !settings.outside_programs => {
             Some("Does nothing while \"Let scripts start programs\" is off.")
         }
+        "peer-send" | "peer-receive" | "sync-every-copy" | "never-send-apps" if !settings.sync => {
+            Some("Does nothing while \"Sync with your other machines\" is off.")
+        }
+        "clean-clipboard" if !cleans => Some(
+            "Does nothing while \"Remove trackers on copy\", \"Remove empty lines on copy\" and \"Trim line ends on copy\" are off and \"Replace text on copy\" is empty.",
+        ),
         _ => None,
     }
 }
@@ -202,17 +229,21 @@ fn held(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
 /// The entry whose description and cost stand on the right.
 pub fn item<'a>(sections: &'a [Section], id: &str) -> Option<&'a Item> {
     let mut items = sections.iter().flat_map(|s| &s.items);
-    items.find(|i| i.id == id)
+    items.find(|i| i.entry.id == id)
 }
 
-/// The entries that hold every typed word in their label, description or area.
+/// The entries that hold every typed word in their id, label, description or area.
 pub fn search(sections: &[Section], typed: &str) -> Vec<Section> {
     let words: Vec<String> = typed.split_whitespace().map(fold).collect();
     let found = sections.iter().filter_map(|section| {
         let mut section = section.clone();
         let area = section.area.label();
         section.items.retain(|item| {
-            let about = fold(&format!("{} {} {area}", item.label, item.text));
+            let entry = item.entry;
+            let about = fold(&format!(
+                "{} {} {} {area}",
+                entry.id, entry.label, entry.text
+            ));
             words.iter().all(|word| about.contains(word.as_str()))
         });
         (!section.items.is_empty()).then_some(section)
@@ -225,7 +256,7 @@ fn fold(text: &str) -> String {
     // It drops what has no plain form, and a word in Hebrew must not come out empty.
     let lost = text
         .chars()
-        .any(|c| c.is_alphabetic() && plain(&c.to_string()).is_empty());
+        .any(|c| !c.is_ascii() && c.is_alphabetic() && plain(&c.to_string()).is_empty());
     if lost {
         text.to_lowercase()
     } else {
@@ -266,7 +297,11 @@ fn plain_value(new: New) -> Option<Value> {
         New::Switch(on) => Some(Value::from(on)),
         New::Number(n) => Some(Value::from(n)),
         New::Text(text) => Some(Value::from(text)),
-        New::List(list) => Some(Value::Array(list.into_iter().collect::<Array>())),
+        // A blank row would count as an entry: in "Only these apps" it stops all recording.
+        New::List(list) => {
+            let filled = list.into_iter().filter(|line| !line.trim().is_empty());
+            Some(Value::Array(filled.collect::<Array>()))
+        }
         New::Part(..) => None,
     }
 }
@@ -275,7 +310,11 @@ fn plain_value(new: New) -> Option<Value> {
 fn sentence(why: &str, key: &str, label: &str) -> String {
     let said = match why.strip_prefix(key) {
         Some(rest) => match rest.strip_prefix('.') {
-            Some(part) => format!("{label}: {part}"),
+            // The only part whose key says nothing to a person.
+            Some(part) => match part.strip_prefix("keep ") {
+                Some(rest) => format!("{label}: the number of backups to keep {rest}"),
+                None => format!("{label}: {part}"),
+            },
             None => format!("{label}{rest}"),
         },
         None => why.to_string(),
@@ -286,6 +325,7 @@ fn sentence(why: &str, key: &str, label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::CleanReplace;
 
     // Naming every field: a new one does not compile until it stands here.
     macro_rules! ids {
@@ -385,7 +425,7 @@ mod tests {
         let entries = help::ALL.iter().filter(|e| e.control != Control::None);
         assert_eq!(items(&list).count(), entries.count());
         for found in items(&list) {
-            let entry = help::entry(found.id).unwrap();
+            let entry = found.entry;
             let fits = matches!(
                 (&found.widget, entry.control),
                 (Widget::Screen(_), _)
@@ -396,11 +436,11 @@ mod tests {
                     | (Widget::List(_) | Widget::Parts(_), Control::List)
                     | (Widget::Key(_), Control::Key)
             );
-            assert!(fits, "{}", found.id);
+            assert!(fits, "{}", entry.id);
         }
         for section in &list {
             for found in &section.items {
-                assert_eq!(help::entry(found.id).unwrap().area, section.area);
+                assert_eq!(found.entry.area, section.area);
             }
         }
         let areas: Vec<_> = list.iter().map(|s| s.area.label()).collect();
@@ -411,6 +451,47 @@ mod tests {
     }
 
     #[test]
+    fn blank_lines_in_a_list_are_dropped() {
+        let typed = ["", " ", "word", "\t"].map(str::to_string).to_vec();
+        for id in ["only-apps", "skip-apps"] {
+            let after = change(&Settings::default(), id, New::List(typed.clone())).unwrap();
+            let shown = item(&all(&after), id).unwrap().widget.clone();
+            assert!(shown == Widget::List(vec!["word".to_string()]), "{id}");
+        }
+        let blank = New::List(vec![String::new(), " ".to_string()]);
+        let after = change(&Settings::default(), "only-apps", blank).unwrap();
+        assert!(after.only_apps.is_empty());
+    }
+
+    #[test]
+    fn a_value_out_of_range_in_the_file_shows_what_is_in_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = "row_height = 99\nmax_clips = -5\n\n[scheduled_backup]\nkeep = 0\n";
+        std::fs::write(dir.path().join("settings.toml"), file).unwrap();
+        let list = all(&Settings::load(dir.path()).settings);
+        for (id, want) in [("row-height", 1), ("max-clips", 0)] {
+            let shown = &item(&list, id).unwrap().widget;
+            assert!(
+                matches!(shown, Widget::Number { value, .. } if *value == want),
+                "{id}"
+            );
+        }
+        let Widget::Parts(parts) = &item(&list, "scheduled-backup").unwrap().widget else {
+            panic!("no parts");
+        };
+        let keep = &parts.iter().find(|(name, _)| name == "keep").unwrap().1;
+        assert!(matches!(
+            keep,
+            Part::Number {
+                value: 100,
+                min: 1,
+                max: 100,
+                zero_means_none: false
+            }
+        ));
+    }
+
+    #[test]
     fn what_has_its_own_screen_names_it() {
         let list = all(&Settings::default());
         for (id, screen) in [
@@ -418,7 +499,8 @@ mod tests {
             ("app-formats", "rules"),
             ("file-rules", "rules"),
             ("clean-replace", "rules"),
-            ("text-chain", "rules"),
+            ("text-chain", "chains"),
+            ("active-group", "groups"),
             ("keys", "keys"),
             ("command-hotkeys", "keys"),
             ("app-keystrokes", "keys"),
@@ -430,7 +512,7 @@ mod tests {
             let found = item(&list, id).unwrap();
             assert!(found.widget == Widget::Screen(screen), "{id}");
             let refused = change(&Settings::default(), id, New::Switch(true)).unwrap_err();
-            assert!(refused.contains(found.label), "{refused}");
+            assert!(refused.contains(found.entry.label), "{refused}");
         }
     }
 
@@ -439,22 +521,15 @@ mod tests {
         let list = all(&Settings::default());
         let shown = item(&list, "paste-delay").unwrap();
         let entry = help::entry("paste-delay").unwrap();
-        assert_eq!((shown.label, shown.text), (entry.label, entry.text));
+        assert!(shown.entry == entry);
         assert!(item(&list, "paste").is_none(), "a command has no control");
     }
 
     #[test]
     fn cost_without_a_number_says_so() {
         let list = all(&Settings::default());
-        for found in items(&list) {
-            let want = match help::entry(found.id).unwrap().cost {
-                Cost::None => None,
-                Cost::NotMeasured => Some("not measured yet"),
-                Cost::Measured(text) => Some(text),
-            };
-            assert_eq!(found.cost, want, "{}", found.id);
-        }
-        assert_eq!(item(&list, "ocr").unwrap().cost, Some("not measured yet"));
+        assert_eq!(item(&list, "ocr").unwrap().cost(), Some("not measured yet"));
+        assert_eq!(item(&list, "paste-delay").unwrap().cost(), None);
     }
 
     fn another(widget: &Widget) -> Option<New> {
@@ -479,7 +554,7 @@ mod tests {
                 let (name, part) = parts.last()?;
                 let new = match part {
                     Part::Text(old) => text(&format!("{old}x")),
-                    Part::Number(old) => New::Number(i64::from(old + 1)),
+                    Part::Number { value, .. } => New::Number(i64::from(value + 1)),
                     Part::Choice { names, chosen } => text(names[(chosen + 1) % names.len()]),
                 };
                 New::Part(name.clone(), Box::new(new))
@@ -495,23 +570,20 @@ mod tests {
         let before = all(&Settings::default());
         let mut changed = 0;
         for found in items(&before) {
-            if found.id == "private-copies" {
+            if found.entry.id == "private-copies" {
                 continue;
             }
             let Some(new) = another(&found.widget) else {
                 continue;
             };
+            let id = found.entry.id;
             let mut file = Settings::load(dir.path());
-            file.settings = change(&file.settings, found.id, new).unwrap();
-            let want = item(&all(&file.settings), found.id).unwrap().widget.clone();
-            assert!(want != found.widget, "{} did not change", found.id);
+            file.settings = change(&file.settings, id, new).unwrap();
+            let want = item(&all(&file.settings), id).unwrap().widget.clone();
+            assert!(want != found.widget, "{id} did not change");
             file.save(dir.path()).unwrap();
             let back = all(&Settings::load(dir.path()).settings);
-            assert!(
-                item(&back, found.id).unwrap().widget == want,
-                "{}",
-                found.id
-            );
+            assert!(item(&back, id).unwrap().widget == want, "{id}");
             changed += 1;
         }
         assert!(changed > 40, "{changed}");
@@ -556,7 +628,7 @@ mod tests {
             (
                 "scheduled-backup",
                 part("keep", New::Number(101)),
-                "Back up regularly: keep must be a whole number from 1 to 100.",
+                "Back up regularly: the number of backups to keep must be a whole number from 1 to 100.",
             ),
             (
                 "hotkey",
@@ -594,7 +666,7 @@ mod tests {
         let ids = |typed: &str| -> Vec<&'static str> {
             let found = search(&list, typed);
             assert!(found.iter().all(|s| !s.items.is_empty()), "{typed}");
-            items(&found).map(|i| i.id).collect()
+            items(&found).map(|i| i.entry.id).collect()
         };
         assert_eq!(ids("").len(), items(&list).count());
         assert_eq!(ids("  ROW   height "), ["row-height"]);
@@ -602,9 +674,14 @@ mod tests {
         assert!(ids("privacy").contains(&"hide-text"));
         assert_eq!(ids("dárk"), ids("dark"));
         assert!(ids("dark").contains(&"theme"));
+        assert!(ids("theme").contains(&"theme"));
         for nothing in ["qqqq", "жжж", "שלום", "row qqqq"] {
             assert!(ids(nothing).is_empty(), "{nothing}");
         }
+    }
+
+    fn label(id: &str) -> &'static str {
+        help::entry(id).unwrap().label
     }
 
     #[test]
@@ -630,28 +707,75 @@ mod tests {
             held(&plain, normal, "private-copies"),
             Some("This is always on.")
         );
-        for id in [
-            "command-line",
-            "outside-programs",
-            "programs",
-            "outside-editor",
-        ] {
+        assert_eq!(held(&on, normal, "command-line"), None);
+        assert!(
+            held(&on, admin, "command-line")
+                .unwrap()
+                .contains("administrator")
+        );
+        for id in ["outside-programs", "programs", "outside-editor"] {
             assert_eq!(held(&on, normal, id), None, "{id}");
+            let note = held(&on, admin, id).unwrap();
             assert!(
-                held(&on, admin, id).unwrap().contains("administrator"),
-                "{id}"
+                note.contains("scripts") && note.contains(label("edit-outside")),
+                "{note}"
             );
         }
-        assert!(
-            held(&plain, normal, "outside-programs")
-                .unwrap()
-                .contains("\"Scripts\"")
-        );
-        assert!(
-            held(&plain, normal, "programs")
-                .unwrap()
-                .contains("\"Let scripts start programs\"")
-        );
+        let scripts_only = Settings {
+            scripts: true,
+            ..Settings::default()
+        };
+        let programs_only = Settings {
+            outside_programs: true,
+            ..Settings::default()
+        };
+        for (settings, id, off) in [
+            (&plain, "outside-programs", "scripts"),
+            (&plain, "programs", "scripts"),
+            (&programs_only, "programs", "scripts"),
+            (&scripts_only, "programs", "outside-programs"),
+            (&plain, "peer-send", "sync"),
+            (&plain, "peer-receive", "sync"),
+            (&plain, "sync-every-copy", "sync"),
+            (&plain, "never-send-apps", "sync"),
+        ] {
+            let note = held(settings, normal, id).unwrap();
+            assert!(note.contains(label(off)), "{id}: {note}");
+        }
+        let syncing = Settings {
+            sync: true,
+            ..Settings::default()
+        };
+        assert_eq!(held(&syncing, normal, "never-send-apps"), None);
+        let note = held(&plain, normal, "clean-clipboard").unwrap();
+        for off in [
+            "clean-links",
+            "clean-empty-lines",
+            "clean-line-ends",
+            "clean-replace",
+        ] {
+            assert!(note.contains(label(off)), "{note}");
+        }
+        for settings in [
+            Settings {
+                clean_links: true,
+                ..Settings::default()
+            },
+            Settings {
+                clean_empty_lines: true,
+                ..Settings::default()
+            },
+            Settings {
+                clean_line_ends: true,
+                ..Settings::default()
+            },
+            Settings {
+                clean_replace: vec![CleanReplace::default()],
+                ..Settings::default()
+            },
+        ] {
+            assert_eq!(held(&settings, normal, "clean-clipboard"), None);
+        }
         for id in ["win-v", "elevated-mode"] {
             assert_eq!(held(&plain, normal, id), None);
             assert_eq!(held(&plain, mac, id), Some("Windows only."));
