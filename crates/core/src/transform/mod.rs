@@ -1,4 +1,5 @@
 mod case;
+mod colour;
 mod encode;
 mod json;
 mod lines;
@@ -9,6 +10,7 @@ mod stamp;
 use std::fmt;
 
 use case::{camel_line, invert_case, join_words, sentence_case, slug_line, title_case, to_ascii};
+pub use colour::hex_colour;
 use encode::{base64_decode, base64_encode, url_decode, url_encode};
 use json::reformat_json;
 use lines::{
