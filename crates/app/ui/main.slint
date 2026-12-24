@@ -57,16 +57,35 @@ component QuietLabel inherits Label {
 component ScrollMark inherits Rectangle {
     in property <length> view;
     in property <length> content;
-    in property <length> offset;
+    in-out property <length> offset;
+    callback dragged();
     property <length> hidden: root.content - root.view;
 
-    if root.hidden > 0: Rectangle {
+    if root.hidden > 0: touch := TouchArea {
+        property <length> grip;
+
+        // Wider than the mark, which would be hard to catch.
         x: parent.width - self.width;
-        y: -root.offset / root.hidden * (parent.height - self.height);
-        width: 3px;
-        height: max(Theme.row, root.height * (root.view / root.content));
-        border-radius: self.width / 2;
-        background: Theme.mark;
+        width: Theme.gap + 3px;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                self.grip = self.mouse-y - mark.y;
+            }
+        }
+        moved => {
+            let share = (self.mouse-y - self.grip) / (self.height - mark.height);
+            root.offset = -share.clamp(0, 1) * root.hidden;
+            root.dragged();
+        }
+
+        mark := Rectangle {
+            x: parent.width - self.width;
+            y: -root.offset / root.hidden * (parent.height - self.height);
+            width: 3px;
+            height: max(Theme.row, root.height * (root.view / root.content));
+            border-radius: self.width / 2;
+            background: touch.has-hover || touch.pressed ? Theme.quiet : Theme.mark;
+        }
     }
 }
 
@@ -220,7 +239,7 @@ component Preview inherits Rectangle {
                 height: parent.height - Theme.gap;
                 view: scroll.height;
                 content: scroll.content-height;
-                offset: scroll.content-y;
+                offset <=> root.content-y;
             }
         }
 
@@ -287,7 +306,7 @@ component Preview inherits Rectangle {
                 height: parent.height - Theme.gap;
                 view: files.height;
                 content: files.content-height;
-                offset: files.content-y;
+                offset <=> root.content-y;
             }
         }
     }
@@ -592,7 +611,8 @@ export component MainWindow inherits Window {
                     height: parent.height - 2 * Theme.gap;
                     view: clips.height;
                     content: clips.content-height;
-                    offset: clips.content-y;
+                    offset <=> clips.content-y;
+                    dragged => { root.follow = false; }
                 }
             }
 
