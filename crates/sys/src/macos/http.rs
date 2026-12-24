@@ -38,16 +38,18 @@ define_class!(
         fn redirected(
             &self,
             _session: &NSURLSession,
-            _task: &NSURLSessionTask,
-            response: &NSHTTPURLResponse,
+            task: &NSURLSessionTask,
+            _response: &NSHTTPURLResponse,
             request: &NSURLRequest,
             follow: &DynBlock<dyn Fn(*mut NSURLRequest)>,
         ) {
-            if is_https(response.URL()) && !is_https(request.URL()) {
+            // Only tests start from plain http. A missing address is refused.
+            let first = task.originalRequest().and_then(|first| first.URL());
+            if has_scheme(request.URL(), "https") || has_scheme(first, "http") {
+                follow.call((std::ptr::from_ref(request).cast_mut(),));
+            } else {
                 self.send(Step::Done(Err(HttpError::Redirect)));
                 follow.call((null_mut(),));
-            } else {
-                follow.call((std::ptr::from_ref(request).cast_mut(),));
             }
         }
 
@@ -166,9 +168,9 @@ fn receive(inbox: Receiver<Step>, deadline: Instant, body: &mut Body) -> Result<
     }
 }
 
-fn is_https(url: Option<Retained<NSURL>>) -> bool {
+fn has_scheme(url: Option<Retained<NSURL>>, wanted: &str) -> bool {
     url.and_then(|url| url.scheme())
-        .is_some_and(|scheme| scheme.to_string().eq_ignore_ascii_case("https"))
+        .is_some_and(|scheme| scheme.to_string().eq_ignore_ascii_case(wanted))
 }
 
 fn http_error(error: &NSError) -> HttpError {
