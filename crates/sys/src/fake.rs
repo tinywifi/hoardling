@@ -1,12 +1,15 @@
 //! In-memory platform for tests and for working on the interface under Linux.
 
-use crate::{Blocked, Error, Pasted, Platform};
-use hoardling_core::{Capture, Format};
+use crate::clipboard::assemble;
+use crate::{Blocked, Copied, Error, Fields, Pasted, Platform};
+use hoardling_core::{Capture, Format, Seen, Source, Wanted};
 use std::cell::{Cell, RefCell};
+use std::mem;
 
 #[derive(Default)]
 pub struct Fake {
-    copied: RefCell<Option<Capture>>,
+    /// With the apps that can have made the copy.
+    copied: RefCell<Option<(Capture, Vec<Source>)>>,
     written: RefCell<Vec<Format>>,
     has_target: Cell<bool>,
     number: Cell<i64>,
@@ -15,9 +18,11 @@ pub struct Fake {
 }
 
 impl Fake {
-    /// Stands in for the user copying something in another app.
-    pub fn copy(&self, capture: Capture) {
-        *self.copied.borrow_mut() = Some(capture);
+    /// Stands in for the user copying something in one of these apps, the likeliest
+    /// first. Without any, the read fails: that nobody has said where a copy came
+    /// from must not pass for a source that the system does not know.
+    pub fn copy(&self, capture: Capture, sources: Vec<Source>) {
+        *self.copied.borrow_mut() = Some((capture, sources));
         self.count_change();
     }
 
@@ -36,8 +41,45 @@ impl Fake {
 }
 
 impl Platform for Fake {
-    fn read_clipboard(&self) -> Result<Option<Capture>, Error> {
-        Ok(self.copied.borrow().clone())
+    fn read_clipboard(
+        &self,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Option<Copied>, Error> {
+        let Some((capture, mut sources)) = self.copied.borrow().clone() else {
+            return Ok(None);
+        };
+        if sources.is_empty() {
+            return Err(Error::Os("nobody said where this copy came from".into()));
+        }
+        let formats = capture.formats.iter();
+        let offered: Vec<&str> = formats.map(|format| &*format.name).collect();
+        let mut reads: Vec<String> = Vec::new();
+        let mut addresses = Vec::new();
+        for source in &mut sources {
+            if !with.title {
+                source.window_title = Seen::Missing;
+            }
+            addresses.push(mem::replace(&mut source.page_address, Seen::Missing));
+            let wanted = want(source);
+            if matches!(wanted, Wanted::Nothing { .. }) {
+                return Ok(None);
+            }
+            reads.extend(wanted.reads(&offered).into_iter().map(String::from));
+        }
+        if with.address {
+            for (source, address) in sources.iter_mut().zip(addresses) {
+                source.page_address = address;
+            }
+        }
+        let mut formats = capture.formats;
+        formats.retain(|format| reads.contains(&format.name));
+        let source = sources.remove(0);
+        let mut copied = assemble(formats, &reads, source, sources)?;
+        if let Some(copied) = &mut copied {
+            copied.capture.at = capture.at;
+        }
+        Ok(copied)
     }
 
     fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error> {
@@ -89,12 +131,28 @@ impl Platform for Fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hoardling_core::App;
 
     fn text() -> Format {
         Format {
             name: "text/plain".into(),
             data: b"hi".to_vec(),
         }
+    }
+
+    fn source(program: &str) -> Source {
+        Source {
+            program: Some(program.into()),
+            path: None,
+            front: App::default(),
+            window_title: Seen::Text("Inbox".into()),
+            page_address: Seen::Text("https://example.com/".into()),
+            guessed: false,
+        }
+    }
+
+    fn read(fake: &Fake) -> Result<Option<Copied>, Error> {
+        fake.read_clipboard(&|_| Wanted::All, Fields::default())
     }
 
     fn capture() -> Capture {
@@ -113,15 +171,15 @@ mod tests {
         assert!(fake.holds_own_copy());
         let ours = fake.clipboard_number();
 
-        fake.copy(capture());
+        fake.copy(capture(), vec![source("Mail")]);
         assert!(!fake.holds_own_copy());
         assert!(!fake.clear_clipboard(ours).unwrap());
-        assert!(fake.read_clipboard().unwrap().is_some());
+        assert!(read(&fake).unwrap().is_some());
 
         let theirs = fake.clipboard_number();
         assert_ne!(theirs, ours);
         assert!(fake.clear_clipboard(theirs).unwrap());
-        assert!(fake.read_clipboard().unwrap().is_none());
+        assert!(read(&fake).unwrap().is_none());
         assert_ne!(fake.clipboard_number(), theirs);
 
         fake.write_clipboard(&[text()]).unwrap();
@@ -133,13 +191,68 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_without_a_source_is_a_fault() {
+        let fake = Fake::default();
+        fake.copy(capture(), Vec::new());
+        assert!(matches!(read(&fake), Err(Error::Os(_))));
+    }
+
+    #[test]
+    fn every_source_is_asked_about_and_only_what_is_needed_is_told() {
+        let fake = Fake::default();
+        let mut both = capture();
+        both.formats.push(Format {
+            name: "image/png".into(),
+            data: b"png".to_vec(),
+        });
+        fake.copy(both, vec![source("Mail"), source("Vault")]);
+
+        let asked = RefCell::new(Vec::new());
+        let text_only = |source: &Source| {
+            asked.borrow_mut().push(source.clone());
+            Wanted::Chosen {
+                only: vec!["text/*".into()],
+                without: Vec::new(),
+                judge: false,
+            }
+        };
+        let with = Fields {
+            title: false,
+            address: true,
+        };
+        let copied = fake.read_clipboard(&text_only, with).unwrap().unwrap();
+        assert_eq!(copied.capture.formats, [text()]);
+        assert_eq!(copied.capture.at, 1);
+        assert_eq!(copied.capture.source_app.as_deref(), Some("Mail"));
+        let asked = asked.into_inner();
+        assert_eq!(asked.len(), 2);
+        for source in &asked {
+            assert_eq!(source.window_title, Seen::Missing);
+            assert_eq!(source.page_address, Seen::Missing);
+        }
+        for source in copied.sources() {
+            assert_eq!(source.window_title, Seen::Missing);
+            assert!(matches!(source.page_address, Seen::Text(_)));
+        }
+
+        let but_vault = |source: &Source| match source.program.as_deref() {
+            Some("Vault") => Wanted::Nothing {
+                rule: "Vault".into(),
+            },
+            _ => Wanted::All,
+        };
+        let read = fake.read_clipboard(&but_vault, Fields::default());
+        assert_eq!(read.unwrap(), None);
+    }
+
+    #[test]
     fn own_write_is_not_read_back() {
         let fake = Fake::default();
         let text = text();
-        fake.copy(capture());
-        assert!(fake.read_clipboard().unwrap().is_some());
+        fake.copy(capture(), vec![source("Mail")]);
+        assert!(read(&fake).unwrap().is_some());
         fake.write_clipboard(std::slice::from_ref(&text)).unwrap();
-        assert!(fake.read_clipboard().unwrap().is_none());
+        assert!(read(&fake).unwrap().is_none());
         assert_eq!(fake.written(), vec![text]);
     }
 }

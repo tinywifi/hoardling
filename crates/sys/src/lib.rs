@@ -1,4 +1,4 @@
-use hoardling_core::{Capture, Format};
+use hoardling_core::{Format, Source, Wanted};
 use std::fmt;
 
 pub mod autostart;
@@ -106,8 +106,17 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub trait Platform {
-    /// `None` when the clipboard is empty, marked private, or was last written by us.
-    fn read_clipboard(&self) -> Result<Option<Capture>, Error>;
+    /// `None` when the clipboard is empty, marked private, was last written by us or
+    /// is not wanted.
+    ///
+    /// `want` stands for `Rules::before_reading`. It is asked before any data is, for
+    /// every app that can have made the copy, and it can be asked again. The address
+    /// of the page is only known afterwards, so `Copied` still has to be judged.
+    fn read_clipboard(
+        &self,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Option<Copied>, Error>;
     /// Without any formats it empties the clipboard.
     fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error>;
     /// The system's count of clipboard changes, or 0 if it cannot be asked. Take it
