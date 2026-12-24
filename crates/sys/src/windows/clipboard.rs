@@ -6,28 +6,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hoardling_core::{Capture, Format};
 use windows::Win32::Foundation::{
-    CloseHandle, GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows::Win32::System::DataExchange::{
-    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, EnumClipboardFormats,
-    GetClipboardData, GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber,
-    OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
+    AddClipboardFormatListener, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber,
+    RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, IsHungAppWindow, RegisterClassW,
-    SetWindowLongPtrW, WM_CLIPBOARDUPDATE, WNDCLASSW,
+    GetWindowLongPtrW, HWND_MESSAGE, IsHungAppWindow, RegisterClassW, SetWindowLongPtrW,
+    WM_CLIPBOARDUPDATE, WNDCLASSW,
 };
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{PCWSTR, w};
 
+use super::owner::{OpenedClipboard, executable, file_name, process_of};
 use crate::Error;
 
 const CF_DIB: u32 = 8;
@@ -38,8 +36,6 @@ const REGISTERED: std::ops::RangeInclusive<u32> = 0xC000..=0xFFFF;
 
 const MAX_FORMAT_BYTES: usize = 64 << 20;
 const MAX_TOTAL_BYTES: usize = 128 << 20;
-const OPEN_TRIES: u32 = 10;
-const OPEN_WAIT: Duration = Duration::from_millis(20);
 // Covers the open retries plus a slow owner rendering or releasing its data.
 const DEADLINE: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
@@ -123,30 +119,6 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
-}
-
-struct OpenClipboardGuard;
-
-impl OpenClipboardGuard {
-    fn acquire(owner: Option<HWND>) -> Result<Self, Error> {
-        for attempt in 0..OPEN_TRIES {
-            if unsafe { OpenClipboard(owner) }.is_ok() {
-                return Ok(Self);
-            }
-            if attempt + 1 < OPEN_TRIES {
-                thread::sleep(OPEN_WAIT);
-            }
-        }
-        Err(Error::Busy)
-    }
-}
-
-impl Drop for OpenClipboardGuard {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseClipboard();
-        }
-    }
 }
 
 struct RawFormat {
@@ -258,10 +230,7 @@ fn run_with_deadline<T: Send + 'static>(
 }
 
 fn snapshot(ids: &Ids, cancelled: &AtomicBool) -> Result<Option<Snapshot>, Error> {
-    // Without an owner window every opener counts as the same one, so two
-    // programs could hold the clipboard at once.
-    let owner = OwnerWindow::create()?;
-    let _open = OpenClipboardGuard::acquire(Some(owner.0))?;
+    let _open = OpenedClipboard::acquire()?;
     let available = list_formats();
     if available.is_empty() {
         return Ok(None);
@@ -391,38 +360,12 @@ fn copy_format(id: u32, limit: usize) -> Option<Vec<u8>> {
 }
 
 fn source_app() -> Option<String> {
+    let program = |window| file_name(&executable(process_of(window)?)?);
     unsafe {
         let owner = GetClipboardOwner().ok();
         owner
-            .and_then(executable_of_window)
-            .or_else(|| executable_of_window(GetForegroundWindow()))
-    }
-}
-
-fn executable_of_window(window: HWND) -> Option<String> {
-    if window.0.is_null() {
-        return None;
-    }
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(window, Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let queried = QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        );
-        let _ = CloseHandle(process);
-        queried.ok()?;
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        let name = path.rsplit('\\').next()?;
-        (!name.is_empty()).then(|| name.to_string())
+            .and_then(program)
+            .or_else(|| program(GetForegroundWindow()))
     }
 }
 
@@ -495,9 +438,7 @@ pub fn write(formats: &[Format]) -> Result<(), Error> {
 
 fn put_items(ids: &Ids, items: &[(u32, Vec<u8>)], cancelled: &AtomicBool) -> Result<(), Error> {
     let stopped = || cancelled.load(Ordering::SeqCst);
-    // EmptyClipboard only lets us set data when the clipboard has an owner window.
-    let owner = OwnerWindow::create()?;
-    let _open = OpenClipboardGuard::acquire(Some(owner.0))?;
+    let _open = OpenedClipboard::acquire()?;
     if stopped() {
         return Err(Error::Busy);
     }
@@ -569,40 +510,6 @@ fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-struct OwnerWindow(HWND);
-
-impl OwnerWindow {
-    fn create() -> Result<Self, Error> {
-        let window = unsafe {
-            CreateWindowExW(
-                Default::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                Default::default(),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                None,
-                None,
-            )
-        };
-        window
-            .map(Self)
-            .map_err(|e| os_error("cannot create the clipboard owner window", e))
-    }
-}
-
-impl Drop for OwnerWindow {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DestroyWindow(self.0);
-        }
-    }
 }
 
 type Callback = Box<dyn Fn()>;

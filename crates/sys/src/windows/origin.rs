@@ -2,28 +2,20 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HGLOBAL, HWND, LPARAM};
+use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW,
+    GetClipboardData, GetClipboardOwner, IsClipboardFormatAvailable, RegisterClipboardFormatW,
 };
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
-};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, EnumWindows, FindWindowExW, GetForegroundWindow,
-    GetWindowThreadProcessId, HWND_MESSAGE, InternalGetWindowText, IsHungAppWindow,
-    IsWindowVisible,
+    EnumWindows, GetForegroundWindow, InternalGetWindowText, IsHungAppWindow, IsWindowVisible,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, w};
 
+use super::owner::{OpenedClipboard, executable, file_name, process_of};
 use crate::origin::{MAX_TITLE, Origin, address_in_html, clean_title};
 
-const MAX_PATH_UNITS: usize = 1 << 15;
-const OPEN_TRIES: u32 = 10;
-const OPEN_WAIT: Duration = Duration::from_millis(20);
 const DEADLINE: Duration = Duration::from_secs(1);
 
 /// What `look` found, to hand to `origin` on the worker thread.
@@ -40,9 +32,8 @@ pub fn look() -> Seen {
     let owner = clipboard_owner();
     // SAFETY: plain queries with no pointers.
     let (front, own_pid) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
-    let front = (!front.is_invalid()).then_some(front);
     Seen {
-        origin: judge(owner, front, own_pid),
+        origin: judge(owner, Some(front), own_pid),
         owner: number(owner),
     }
 }
@@ -61,9 +52,7 @@ pub fn origin(seen: Seen) -> Origin {
 
 fn clipboard_owner() -> Option<HWND> {
     // SAFETY: plain query. It fails when nobody owns the clipboard.
-    unsafe { GetClipboardOwner() }
-        .ok()
-        .filter(|owner| !owner.is_invalid())
+    unsafe { GetClipboardOwner() }.ok()
 }
 
 fn number(window: Option<HWND>) -> usize {
@@ -72,9 +61,9 @@ fn number(window: Option<HWND>) -> usize {
 
 fn judge(owner: Option<HWND>, front: Option<HWND>, own_pid: u32) -> Origin {
     let front = front
-        .map(|window| (window, process_of(window)))
-        .filter(|(_, pid)| *pid != 0 && *pid != own_pid);
-    let owner = owner.map(process_of).filter(|pid| *pid != 0).map(|pid| {
+        .and_then(|window| Some((window, process_of(window)?)))
+        .filter(|(_, pid)| *pid != own_pid);
+    let owner = owner.and_then(process_of).map(|pid| {
         // Clipboard owners are mostly hidden windows, so look for the one the
         // user sees.
         let window = match front {
@@ -90,32 +79,11 @@ fn judge(owner: Option<HWND>, front: Option<HWND>, own_pid: u32) -> Origin {
 fn describe(pid: u32, window: Option<HWND>) -> Origin {
     let path = executable(pid);
     Origin {
-        program: path
-            .as_deref()
-            .and_then(|path| path.rsplit('\\').next())
-            .map(str::to_string),
+        program: path.as_deref().and_then(file_name),
         path,
         window_title: window.and_then(title),
         ..Origin::default()
     }
-}
-
-/// The window must exist: a null parent would search the whole desktop.
-fn process_of(window: HWND) -> u32 {
-    let mut pid = 0u32;
-    // SAFETY: stale handles are allowed, and `pid` outlives the call. No title
-    // is given to search for, so no window is asked for its text.
-    unsafe {
-        // Store apps sit in a frame that belongs to another process.
-        let app = FindWindowExW(
-            Some(window),
-            None,
-            w!("Windows.UI.Core.CoreWindow"),
-            PCWSTR::null(),
-        );
-        GetWindowThreadProcessId(app.unwrap_or(window), Some(&mut pid));
-    }
-    pid
 }
 
 fn title(window: HWND) -> Option<String> {
@@ -140,7 +108,7 @@ fn titled_window_of(pid: u32) -> Option<HWND> {
         let search = unsafe { &mut *(search.0 as *mut Search) };
         // SAFETY: plain query.
         let visible = unsafe { IsWindowVisible(window) }.as_bool();
-        if visible && process_of(window) == search.pid && title(window).is_some() {
+        if visible && process_of(window) == Some(search.pid) && title(window).is_some() {
             search.found = Some(window);
         }
         search.found.is_none().into()
@@ -151,26 +119,6 @@ fn titled_window_of(pid: u32) -> Option<HWND> {
     // SAFETY: the callback runs only during this call.
     let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
     search.found
-}
-
-fn executable(pid: u32) -> Option<String> {
-    let mut buf = vec![0u16; MAX_PATH_UNITS];
-    let mut len = buf.len() as u32;
-    // SAFETY: the buffer and its length outlive the call, and the handle is
-    // closed before returning.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let queried = QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        );
-        let _ = CloseHandle(process);
-        queried.ok()?;
-    }
-    let path = String::from_utf16_lossy(buf.get(..len as usize)?);
-    (!path.is_empty()).then_some(path)
 }
 
 // Asking for data can block for as long as the owner likes if it has not
@@ -194,7 +142,7 @@ fn page_address(owner: usize) -> Option<String> {
 }
 
 fn read_address(html: u32, owner: usize) -> Option<String> {
-    let _open = OpenedClipboard::acquire()?;
+    let _open = OpenedClipboard::acquire().ok()?;
     if number(clipboard_owner()) != owner {
         return None;
     }
@@ -212,55 +160,6 @@ fn read_address(html: u32, owner: usize) -> Option<String> {
     }
 }
 
-/// The clipboard, opened for a window of ours. Without a window every opener
-/// counts as the same one, and we could take it from a program still writing.
-struct OpenedClipboard(HWND);
-
-impl OpenedClipboard {
-    fn acquire() -> Option<Self> {
-        // SAFETY: the class is one of the system's and the strings are static.
-        let window = unsafe {
-            CreateWindowExW(
-                Default::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                Default::default(),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                None,
-                None,
-            )
-        }
-        .ok()?;
-        for attempt in 0..OPEN_TRIES {
-            if attempt > 0 {
-                thread::sleep(OPEN_WAIT);
-            }
-            // SAFETY: the window is ours.
-            if unsafe { OpenClipboard(Some(window)) }.is_ok() {
-                return Some(Self(window));
-            }
-        }
-        // SAFETY: the window is ours.
-        let _ = unsafe { DestroyWindow(window) };
-        None
-    }
-}
-
-impl Drop for OpenedClipboard {
-    fn drop(&mut self) {
-        // SAFETY: this thread opened the clipboard and made the window.
-        unsafe {
-            let _ = CloseClipboard();
-            let _ = DestroyWindow(self.0);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,14 +169,17 @@ mod tests {
     use std::time::Instant;
     use std::{env, fs};
     use windows::Win32::Foundation::{HANDLE, LRESULT, WPARAM};
-    use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, DispatchMessageW, HWND_BOTTOM, MSG, PM_REMOVE, PeekMessageW,
-        RegisterClassW, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
-        SetWindowPos, WINDOW_EX_STYLE, WM_NULL, WNDCLASSW, WS_CHILD, WS_EX_NOPARENTNOTIFY,
-        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_BOTTOM,
+        HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SMTO_NORMAL, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, WINDOW_EX_STYLE, WM_NULL,
+        WNDCLASSW, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
+    use windows::core::PCWSTR;
 
     const ROLE: &str = "HOARDLING_ORIGIN_TEST";
     const HELPER: &str = "origin-helper.exe";
@@ -455,7 +357,7 @@ mod tests {
             let opened = (0..100).any(|_| {
                 let opened = OpenClipboard(Some(owner)).is_ok();
                 if !opened {
-                    thread::sleep(OPEN_WAIT);
+                    thread::sleep(Duration::from_millis(20));
                 }
                 opened
             });
@@ -641,7 +543,7 @@ mod tests {
         assert_eq!(origin.page_address, None);
 
         drop(program);
-        let free = (0..50).any(|_| OpenedClipboard::acquire().is_some());
+        let free = (0..50).any(|_| OpenedClipboard::acquire().is_ok());
         assert!(free, "the clipboard stayed open after the owner was gone");
     }
 }
