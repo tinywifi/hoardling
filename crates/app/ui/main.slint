@@ -222,6 +222,9 @@ component Preview inherits Rectangle {
         }
 
         if root.data.kind == PreviewKind.files: Rectangle {
+            property <PreviewData> data: root.data;
+            changed data => { files.content-y = 0; }
+
             files := ListView {
                 for file[index] in root.data.files: VerticalLayout {
                     property <bool> new-folder: index == 0 || root.data.files[index - 1].folder != file.folder;

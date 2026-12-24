@@ -6,7 +6,7 @@ use hoardling::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewK
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
 use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
-use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, LogicalPosition, ModelRc, SharedString, VecModel};
 
 #[derive(Debug, PartialEq)]
 enum Call {
@@ -58,6 +58,21 @@ impl Fixture {
         for letter in text.chars() {
             self.press(letter);
         }
+    }
+
+    fn scroll(&self, x: f32, y: f32, by: f32) {
+        self.send(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(x, y),
+            delta_x: 0.0,
+            delta_y: by,
+        });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+    }
+
+    fn top_of(&self, label: &str) -> f32 {
+        let mut found = ElementHandle::find_by_accessible_label(&self.window, label);
+        let element = found.next().unwrap_or_else(|| panic!("no {label}"));
+        element.absolute_position().y
     }
 
     fn calls(&self) -> Vec<Call> {
@@ -298,6 +313,42 @@ fn selection_stays_in_view() {
         .expect("the selected row is built");
     let top = row.absolute_position().y;
     assert!(top > 0.0 && top + row.size().height < height, "at {top}");
+}
+
+#[test]
+fn every_preview_starts_at_the_top() {
+    let fixture = Fixture::new(clips(1));
+    let long = |kind, name: &str| {
+        let files = (0..200).map(|n| PreviewFile {
+            name: format!("{name} {n}").into(),
+            folder: "/tmp".into(),
+        });
+        PreviewData {
+            kind,
+            text: format!("{name}\n").repeat(200).into(),
+            files: ModelRc::new(files.collect::<VecModel<_>>()),
+            ..Default::default()
+        }
+    };
+    let show = |preview| {
+        fixture.window.set_preview(preview);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    };
+
+    show(long(PreviewKind::Files, "old"));
+    let top = fixture.top_of("old 0");
+    let tenth = fixture.top_of("old 10");
+    fixture.scroll(500.0, 200.0, -100.0);
+    assert!(fixture.top_of("old 10") < tenth);
+    show(long(PreviewKind::Files, "new"));
+    assert_eq!(fixture.top_of("new 0"), top);
+
+    show(long(PreviewKind::Prose, "old"));
+    let top = fixture.top_of(&"old\n".repeat(200));
+    fixture.scroll(500.0, 200.0, -300.0);
+    assert!(fixture.top_of(&"old\n".repeat(200)) < top);
+    show(long(PreviewKind::Prose, "new"));
+    assert_eq!(fixture.top_of(&"new\n".repeat(200)), top);
 }
 
 #[test]
