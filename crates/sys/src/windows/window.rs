@@ -1,12 +1,13 @@
 use crate::Error;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
-    STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongW,
-    SetWindowPos, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, STYLESTRUCT, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongW, SetWindowPos, WM_NCDESTROY,
+    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 // Any number that no other subclass with the same function uses.
@@ -33,24 +34,63 @@ pub fn prepare(window: WindowHandle<'_>) -> Result<(), Error> {
 /// unless `activate` is set.
 pub fn raise(window: WindowHandle<'_>, on_top: bool, activate: bool) -> Result<(), Error> {
     let hwnd = own_window(window)?;
-    let put = |place| {
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-        // SAFETY: changes only the order of the windows.
-        unsafe { SetWindowPos(hwnd, Some(place), 0, 0, 0, 0, flags) }
-            .map_err(|e| Error::Os(format!("cannot put the window above the others: {e}")))
-    };
-    put(HWND_TOPMOST)?;
+    place(hwnd, HWND_TOPMOST)?;
     if !on_top {
         // Only in this order does it end up above the app in front.
-        put(HWND_NOTOPMOST)?;
+        place(hwnd, HWND_NOTOPMOST)?;
     }
     // SAFETY: the window is ours.
-    if activate && !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+    let refused = activate && !unsafe { SetForegroundWindow(hwnd) }.as_bool();
+    if on_top {
+        place_over_the_front(hwnd)?;
+    }
+    if refused {
         return Err(Error::Os(
             "Windows did not give the window the keyboard".into(),
         ));
     }
     Ok(())
+}
+
+fn place(hwnd: HWND, place: HWND) -> Result<(), Error> {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: changes only the order of the windows.
+    unsafe { SetWindowPos(hwnd, Some(place), 0, 0, 0, 0, flags) }
+        .map_err(|e| Error::Os(format!("cannot put the window above the others: {e}")))
+}
+
+// If the window in front stays on top as well, as that of a game can, Windows
+// keeps those of other programs under it. Sharing its input for a moment makes
+// us count as the program in front, without taking the keyboard.
+fn place_over_the_front(hwnd: HWND) -> Result<(), Error> {
+    // SAFETY: plain query.
+    let front = unsafe { GetForegroundWindow() };
+    if !is_under(hwnd, front) {
+        return Ok(());
+    }
+    // SAFETY: plain queries, and the two threads are parted again at once.
+    unsafe {
+        let ours = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(front, None);
+        if AttachThreadInput(ours, theirs, true).as_bool() {
+            let placed = place(hwnd, HWND_TOPMOST);
+            let _ = AttachThreadInput(ours, theirs, false);
+            placed?;
+        }
+    }
+    if is_under(hwnd, front) {
+        return Err(Error::Os("the window is under the app in front".into()));
+    }
+    Ok(())
+}
+
+fn is_under(hwnd: HWND, other: HWND) -> bool {
+    // SAFETY: plain query.
+    let above = |window: &HWND| unsafe { GetWindow(*window, GW_HWNDPREV) }.ok();
+    // The order can change on the way, so the walk needs an end of its own.
+    std::iter::successors(above(&hwnd), above)
+        .take(10_000)
+        .any(|window| window == other)
 }
 
 fn own_window(window: WindowHandle<'_>) -> Result<HWND, Error> {

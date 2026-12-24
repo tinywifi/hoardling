@@ -297,7 +297,7 @@ mod system {
                 pump(Duration::from_millis(300));
                 assert_eq!(on_top_at(IN_OURS), ours.0.0 as isize, "over a {kind} one");
                 assert_eq!(in_front(), cover.window, "the front app changed, {kind}");
-                assert!(ours.has(WS_EX_TOPMOST));
+                assert!(ours.has(WS_EX_TOPMOST) && ours.is_out_of_the_taskbar());
                 ours.hide();
                 pump(Duration::from_millis(50));
                 assert_eq!(in_front(), cover.window);
@@ -359,6 +359,7 @@ mod system {
         assert_eq!(in_front(), cover.window);
         raise(ours.handle(), true, true).unwrap();
         assert!(wait_for(|| in_front() == ours.0.0 as isize));
+        assert_eq!(on_top_at(IN_OURS), ours.0.0 as isize);
         raise(ours.handle(), true, true).expect("it is in front already");
         assert!(ours.is_out_of_the_taskbar());
     }
