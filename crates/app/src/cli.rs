@@ -1,3 +1,4 @@
+use hoardling_core::ClipId;
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
@@ -21,7 +22,9 @@ Without a command it starts, or shows the window if it is already running.
   paste <n>       Paste clip n into the app in front
   add [text]      Add text as a clip, read from standard input if not given
   search <words>  List the clips that match
-  export <file>   Write the clips to a file
+  list            List the newest clips with their ids
+  print <id>      Print a clip, or write an image to a file or a pipe
+  export <file>   Write the clips to a file, or one clip with --id <id>
   import <file>   Add the clips from a file
   backup <file>   Write a copy of the whole history
   quit            Close Hoardling
@@ -31,9 +34,9 @@ Without a command it starts, or shows the window if it is already running.
   --version       Show the version
 ";
 
-const NAMES: [&str; 12] = [
-    "show", "hide", "pause", "resume", "copy", "paste", "add", "search", "export", "import",
-    "backup", "quit",
+const NAMES: [&str; 14] = [
+    "show", "hide", "pause", "resume", "copy", "paste", "add", "search", "list", "print", "export",
+    "import", "backup", "quit",
 ];
 
 /// The longest text that `add` takes.
@@ -55,6 +58,10 @@ pub enum Command {
     Paste(u32),
     Add(String),
     Search(String),
+    List,
+    Print(ClipId),
+    /// One clip to a file.
+    ExportClip(ClipId, PathBuf),
     Export(PathBuf),
     Import(PathBuf),
     Backup(PathBuf),
@@ -82,6 +89,12 @@ impl Command {
                 return Err("search needs the words to look for".into());
             }
             "search" => Command::Search(argument),
+            "list" => Command::List,
+            "print" => Command::Print(clip_id(name, &argument)?),
+            "export-id" => {
+                let (id, path) = argument.split_once(' ').unwrap_or_default();
+                Command::ExportClip(clip_id("export --id", id)?, file("export", path.into())?)
+            }
             "export" => Command::Export(file(name, argument)?),
             "import" => Command::Import(file(name, argument)?),
             "backup" => Command::Backup(file(name, argument)?),
@@ -101,6 +114,9 @@ impl Command {
             Command::Paste(_) => "paste",
             Command::Add(_) => "add",
             Command::Search(_) => "search",
+            Command::List => "list",
+            Command::Print(_) => "print",
+            Command::ExportClip(..) => "export-id",
             Command::Export(_) => "export",
             Command::Import(_) => "import",
             Command::Backup(_) => "backup",
@@ -116,6 +132,8 @@ impl Command {
             Command::Start { hidden: true } => "hidden".into(),
             Command::Copy(n) | Command::Paste(n) => n.to_string().into(),
             Command::Add(text) | Command::Search(text) => text.into(),
+            Command::Print(id) => id.0.to_string().into(),
+            Command::ExportClip(id, path) => format!("{} {}", id.0, path.to_str()?).into(),
             Command::Export(path) | Command::Import(path) | Command::Backup(path) => {
                 path.to_str()?.into()
             }
@@ -129,6 +147,14 @@ fn clip_number(name: &str, text: &str) -> Result<u32, String> {
         .ok()
         .filter(|&n| n > 0)
         .ok_or_else(|| format!("{name} needs the number of a clip, starting at 1"))
+}
+
+fn clip_id(name: &str, text: &str) -> Result<ClipId, String> {
+    text.parse()
+        .ok()
+        .filter(|&id| id > 0)
+        .map(ClipId)
+        .ok_or_else(|| format!("{name} needs the id of a clip, as hoardling list shows it"))
 }
 
 fn file(name: &str, path: String) -> Result<PathBuf, String> {
@@ -227,13 +253,23 @@ fn parse_with(
     let argument = match (name.as_str(), rest) {
         ("add", []) => read_text(input)?,
         ("add" | "search", words) => words.join(" "),
+        ("export", words) if words.iter().any(|word| word == "--id") => return export_clip(words),
         ("export" | "import" | "backup", []) => return Err(format!("{name} needs a file")),
         ("export" | "import" | "backup", [path]) => full_path(name, path)?,
-        ("copy" | "paste", [number]) => number.clone(),
+        ("copy" | "paste" | "print", [number]) => number.clone(),
         (_, []) => String::new(),
         _ => return Err(format!("there are too many words after {name}")),
     };
     Command::from_parts(name, argument)
+}
+
+fn export_clip(words: &[String]) -> Result<Command, String> {
+    let (id, path) = match words {
+        [option, id, path] | [path, option, id] if option == "--id" => (id, path),
+        _ => return Err("export --id needs the id of a clip and a file".into()),
+    };
+    let path = full_path("export", path)?;
+    Command::from_parts("export-id", format!("{id} {path}"))
 }
 
 fn read_text(input: &mut impl Read) -> Result<String, String> {
@@ -304,7 +340,17 @@ mod tests {
 
     #[test]
     fn every_command_parses() {
-        let cases: [(&[&str], Command); 12] = [
+        let cases: [(&[&str], Command); 16] = [
+            (&["list"], Command::List),
+            (&["print", "42"], Command::Print(ClipId(42))),
+            (
+                &["export", "--id", "7", "a.png"],
+                Command::ExportClip(ClipId(7), here("a.png")),
+            ),
+            (
+                &["export", "a.png", "--id", "7"],
+                Command::ExportClip(ClipId(7), here("a.png")),
+            ),
             (&["show"], Command::Show),
             (&["hide"], Command::Hide),
             (&["pause"], Command::Pause),
@@ -390,6 +436,17 @@ mod tests {
             &["export", ""],
             &["import", "one", "two"],
             &["show", "now"],
+            &["list", "3"],
+            &["print"],
+            &["print", "0"],
+            &["print", "-2"],
+            &["print", "two"],
+            &["print", "1", "2"],
+            &["export", "--id"],
+            &["export", "--id", "3"],
+            &["export", "--id", "x", "a"],
+            &["export", "--id", "3", ""],
+            &["export", "a", "--id"],
         ] {
             let message = parsed(args).unwrap_err();
             assert!(message.contains(args[0]), "{args:?}: {message}");
@@ -445,6 +502,9 @@ mod tests {
             Command::Paste(u32::MAX),
             Command::Add("a\nb\0c \u{1f980}".into()),
             Command::Search(" x ".into()),
+            Command::List,
+            Command::Print(ClipId(i64::MAX)),
+            Command::ExportClip(ClipId(3), here("x y")),
             Command::Export(here("x y")),
             Command::Import(here("x")),
             Command::Backup(here("x")),

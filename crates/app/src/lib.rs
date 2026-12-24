@@ -1,5 +1,6 @@
 pub mod backup_plan;
 pub mod cli;
+pub mod cli_output;
 pub mod external;
 pub mod health;
 pub mod help;
