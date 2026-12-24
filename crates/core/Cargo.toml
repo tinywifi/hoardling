@@ -8,11 +8,12 @@ license.workspace = true
 
 [features]
 default = ["store"]
-store = ["dep:rusqlite"]
+store = ["dep:rusqlite", "dep:regex"]
 
 [dependencies]
 blake3.workspace = true
 rusqlite = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
