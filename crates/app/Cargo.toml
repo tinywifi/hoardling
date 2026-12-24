@@ -14,7 +14,7 @@ name = "hoardling"
 path = "src/main.rs"
 
 [dependencies]
-hoardling-core = { workspace = true, features = ["scripts"] }
+hoardling-core = { workspace = true, features = ["scripts", "store"] }
 toml_edit.workspace = true
 
 [dev-dependencies]

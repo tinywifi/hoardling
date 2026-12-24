@@ -5,7 +5,11 @@ pub mod qr;
 mod rules;
 #[cfg(feature = "scripts")]
 pub mod script;
+#[cfg(feature = "store")]
+mod store;
 pub mod transform;
 
 pub use clip::{Capture, ClipId, Format, Kind};
 pub use rules::{PatternSpec, RuleError, RuleSpec, Rules};
+#[cfg(feature = "store")]
+pub use store::{Added, Error, Opened, Row, Store};

@@ -1,0 +1,343 @@
+use crate::{Capture, ClipId, Format, Kind};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
+const FREE_PAGES_PER_DELETE: u32 = 256;
+
+// One entry per schema version. Nothing has shipped yet, so version 1 is
+// still edited in place; once it ships, changes go in a new entry.
+const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
+        id INTEGER PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        hash BLOB NOT NULL,
+        kind INTEGER NOT NULL,
+        preview TEXT NOT NULL,
+        source_app TEXT,
+        created_at INTEGER NOT NULL,
+        used_at INTEGER NOT NULL,
+        size INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX clips_hash ON clips(hash);
+    CREATE UNIQUE INDEX clips_seq ON clips(seq);
+    CREATE TABLE formats (
+        id INTEGER PRIMARY KEY,
+        clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        data BLOB NOT NULL
+    );
+    CREATE UNIQUE INDEX formats_clip ON formats(clip_id, name);"];
+
+#[derive(Debug)]
+pub enum Error {
+    Db(rusqlite::Error),
+    Io(std::io::Error),
+    NewerSchema { found: i64, supported: i64 },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Db(e) => write!(f, "database error: {e}"),
+            Error::Io(e) => write!(f, "file error: {e}"),
+            Error::NewerSchema { found, supported } => write!(
+                f,
+                "the history was written by a newer Hoardling (schema {found}, this one reads {supported})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Db(e) => Some(e),
+            Error::Io(e) => Some(e),
+            Error::NewerSchema { .. } => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Error::Db(e)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub id: ClipId,
+    pub seq: i64,
+    pub kind: Kind,
+    pub preview: String,
+    pub source_app: Option<String>,
+    pub used_at: i64,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Added {
+    New(ClipId),
+    Moved(ClipId),
+    TooLarge,
+}
+
+pub struct Opened {
+    pub store: Store,
+    pub recovered_from: Option<PathBuf>,
+}
+
+pub struct Store {
+    conn: Connection,
+    max_clip_bytes: u64,
+}
+
+pub(crate) const ROW_COLUMNS: &str = "id, seq, kind, preview, source_app, used_at, size";
+
+pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        id: ClipId(r.get(0)?),
+        seq: r.get(1)?,
+        kind: kind_from(r.get(2)?),
+        preview: r.get(3)?,
+        source_app: r.get(4)?,
+        used_at: r.get(5)?,
+        size: r.get::<_, i64>(6)?.max(0) as u64,
+    })
+}
+
+fn kind_from(n: i64) -> Kind {
+    match n {
+        0 => Kind::Text,
+        1 => Kind::Image,
+        2 => Kind::Files,
+        _ => Kind::Other,
+    }
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Opened, Error> {
+        match Self::open_file(path) {
+            Ok(store) => Ok(Opened {
+                store,
+                recovered_from: None,
+            }),
+            Err(Error::Db(e)) if is_damage(&e) => {
+                let kept = set_aside(path)?;
+                Ok(Opened {
+                    store: Self::open_file(path)?,
+                    recovered_from: Some(kept),
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn in_memory() -> Result<Store, Error> {
+        Self::setup(Connection::open_in_memory()?)
+    }
+
+    pub fn set_max_clip_bytes(&mut self, n: u64) {
+        self.max_clip_bytes = n;
+    }
+
+    pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
+        let size: u64 = c.formats.iter().map(|f| f.data.len() as u64).sum();
+        if size > self.max_clip_bytes {
+            return Ok(Added::TooLarge);
+        }
+        let hash = c.hash();
+        let kind = c.kind() as u8;
+        let preview = c.preview();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<i64> = tx
+            .prepare_cached("SELECT id FROM clips WHERE hash = ?1")?
+            .query_row([&hash[..]], |r| r.get(0))
+            .optional()?;
+        let seq = next_seq(&tx)?;
+        let size = size as i64;
+        let (id, moved) = match existing {
+            Some(id) => {
+                tx.prepare_cached(
+                    "UPDATE clips SET seq = ?2, used_at = ?3, preview = ?4, source_app = ?5, size = ?6
+                     WHERE id = ?1",
+                )?
+                .execute(params![id, seq, c.at, preview, c.source_app, size])?;
+                tx.prepare_cached("DELETE FROM formats WHERE clip_id = ?1")?
+                    .execute([id])?;
+                (id, true)
+            }
+            None => {
+                tx.prepare_cached(
+                    "INSERT INTO clips (seq, hash, kind, preview, source_app, created_at, used_at, size)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+                )?
+                .execute(params![seq, &hash[..], kind, preview, c.source_app, c.at, size])?;
+                (tx.last_insert_rowid(), false)
+            }
+        };
+        {
+            // The first format of a name wins, matching how kind detection looks them up.
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO formats (clip_id, name, data) VALUES (?1, ?2, ?3)",
+            )?;
+            for f in &c.formats {
+                insert.execute(params![id, f.name, f.data])?;
+            }
+        }
+        tx.commit()?;
+
+        let id = ClipId(id);
+        Ok(if moved {
+            Added::Moved(id)
+        } else {
+            Added::New(id)
+        })
+    }
+
+    pub fn recent(&self, limit: u32, before_seq: Option<i64>) -> Result<Vec<Row>, Error> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ROW_COLUMNS} FROM clips WHERE seq < ?2 ORDER BY seq DESC LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map(params![limit, before_seq.unwrap_or(i64::MAX)], row_from)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn formats(&self, id: ClipId) -> Result<Vec<Format>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT name, data FROM formats WHERE clip_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([id.0], |r| {
+            Ok(Format {
+                name: r.get(0)?,
+                data: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn touch(&mut self, id: ClipId, at: i64) -> Result<(), Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let seq = next_seq(&tx)?;
+        tx.prepare_cached("UPDATE clips SET seq = ?2, used_at = ?3 WHERE id = ?1")?
+            .execute(params![id.0, seq, at])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut removed = 0;
+        {
+            let mut stmt = tx.prepare_cached("DELETE FROM clips WHERE id = ?1")?;
+            for id in ids {
+                removed += stmt.execute([id.0])?;
+            }
+        }
+        tx.commit()?;
+        if removed > 0 {
+            self.compact(FREE_PAGES_PER_DELETE)?;
+        }
+        Ok(removed)
+    }
+
+    /// Returns up to `pages` free pages to the file system and reports how many
+    /// are still free. Zero pages only reports.
+    pub fn compact(&mut self, pages: u32) -> Result<u32, Error> {
+        // incremental_vacuum(0) would free everything at once.
+        if pages > 0 {
+            self.conn
+                .execute_batch(&format!("PRAGMA incremental_vacuum({pages})"))?;
+        }
+        let left: i64 = self
+            .conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        Ok(left.max(0) as u32)
+    }
+
+    fn open_file(path: &Path) -> Result<Store, Error> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_millis(2000))?;
+        // Has to come before anything is written; it cannot be changed later.
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        Self::setup(conn)
+    }
+
+    fn setup(conn: Connection) -> Result<Store, Error> {
+        conn.pragma_update(None, "cache_size", -256)?;
+        conn.pragma_update(None, "mmap_size", 0)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrate(&conn)?;
+        Ok(Store {
+            conn,
+            max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
+        })
+    }
+}
+
+fn migrate(conn: &Connection) -> Result<(), Error> {
+    let supported = MIGRATIONS.len() as i64;
+    let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if found > supported {
+        return Err(Error::NewerSchema { found, supported });
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", i as i64 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.prepare_cached("SELECT COALESCE(MAX(seq), 0) + 1 FROM clips")?
+        .query_row([], |r| r.get(0))
+}
+
+fn is_damage(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
+}
+
+// The -wal and -shm files go with the main file, or the new database would
+// replay a log that belongs to the old one.
+fn set_aside(path: &Path) -> Result<PathBuf, Error> {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let kept = path.with_file_name(format!("{name}.damaged-{ms}"));
+    std::fs::rename(path, &kept)?;
+    for suffix in ["-wal", "-shm"] {
+        let side = path.with_file_name(format!("{name}{suffix}"));
+        let to = path.with_file_name(format!("{name}.damaged-{ms}{suffix}"));
+        match std::fs::rename(&side, &to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(kept)
+}
