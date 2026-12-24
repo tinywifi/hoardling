@@ -52,6 +52,8 @@ pub struct RuleSpec {
     pub skip_patterns: Vec<PatternSpec>,
     /// The first one for an app is used.
     pub app_formats: Vec<AppFormats>,
+    /// The first one that fits a copy is used.
+    pub file_rules: Vec<FileRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +71,16 @@ pub struct AppFormats {
     pub app: String,
     pub only: Vec<String>,
     pub without: Vec<String>,
+}
+
+/// Puts copies into a group. With an app and a pattern, both have to fit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileRule {
+    pub app: Option<String>,
+    pub pattern: Option<String>,
+    /// The outermost group comes first.
+    pub group: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +163,7 @@ pub struct Matched {
 pub enum RuleEffect {
     LeaveOut,
     ChooseFormats,
+    File,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +186,7 @@ pub struct Rules {
     skip_pages: Vec<Phrase>,
     patterns: Vec<Pattern>,
     app_formats: Vec<(AppName, Wanted)>,
+    file_rules: Vec<(Test, Vec<String>)>,
     dead: Vec<DeadRule>,
 }
 
@@ -209,17 +223,45 @@ impl Pattern {
         }))
     }
 
-    fn find(&self, text: &str, s: &Source) -> Option<Matched> {
+    fn find(&self, text: &str, s: &Source, effect: RuleEffect) -> Option<Matched> {
         if let Some(app) = &self.app {
             app.find(s)?;
         }
         let found = self.regex.find(text)?;
         Some(Matched {
             rule: self.rule.clone(),
-            effect: RuleEffect::LeaveOut,
+            effect,
             part: RulePart::Text(found.range()),
             guessed: s.guessed && self.app.is_some(),
         })
+    }
+}
+
+/// What a file rule goes by.
+#[derive(Debug)]
+enum Test {
+    App(AppName),
+    Pattern(Pattern),
+}
+
+impl Test {
+    fn new(spec: &FileRule, dead: &mut Vec<DeadRule>) -> Result<Option<Test>, RuleError> {
+        let pattern = PatternSpec {
+            pattern: spec.pattern.clone().unwrap_or_default(),
+            app: spec.app.clone(),
+        };
+        if let Some(pattern) = Pattern::new(&pattern, dead)? {
+            return Ok(Some(Test::Pattern(pattern)));
+        }
+        let app = spec.app.as_deref().and_then(|a| AppName::new(a, dead));
+        Ok(app.map(Test::App))
+    }
+
+    fn find(&self, text: Option<&str>, s: &Source) -> Option<Matched> {
+        match self {
+            Test::App(app) => app.matched(s, RuleEffect::File),
+            Test::Pattern(pattern) => pattern.find(text?, s, RuleEffect::File),
+        }
     }
 }
 
@@ -276,6 +318,15 @@ impl AppName {
         path.filter(|p| !p.contains(['\\', '/']))
             .is_some_and(|p| self.matches(&letters(p)))
             .then_some(RulePart::Path)
+    }
+
+    fn matched(&self, s: &Source, effect: RuleEffect) -> Option<Matched> {
+        Some(Matched {
+            part: self.find(s)?,
+            rule: self.rule.clone(),
+            effect,
+            guessed: s.guessed,
+        })
     }
 
     fn matches(&self, name: &[char]) -> bool {
@@ -382,11 +433,12 @@ fn glob_match(glob: &[char], name: &[char]) -> bool {
     glob[g..].iter().all(|&c| c == '*')
 }
 
+fn filled(list: &[String]) -> Vec<String> {
+    let names = list.iter().map(|s| s.trim()).filter(|s| !s.is_empty());
+    names.map(String::from).collect()
+}
+
 fn chosen_formats(spec: &AppFormats) -> Option<Wanted> {
-    let filled = |list: &[String]| -> Vec<String> {
-        let names = list.iter().map(|f| f.trim()).filter(|f| !f.is_empty());
-        names.map(String::from).collect()
-    };
     let (only, without) = (filled(&spec.only), filled(&spec.without));
     if !only.is_empty() {
         Some(Wanted::Only(only))
@@ -411,6 +463,13 @@ impl Rules {
         for p in &spec.skip_patterns {
             patterns.extend(Pattern::new(p, &mut dead)?);
         }
+        let mut file_rules = Vec::new();
+        for f in &spec.file_rules {
+            let group = filled(&f.group);
+            if !group.is_empty() {
+                file_rules.extend(Test::new(f, &mut dead)?.map(|test| (test, group)));
+            }
+        }
         let mut app_names = |list: &[String]| -> Vec<AppName> {
             list.iter()
                 .filter_map(|s| AppName::new(s, &mut dead))
@@ -429,6 +488,7 @@ impl Rules {
             skip_windows: phrases(&spec.skip_windows),
             skip_pages: phrases(&spec.skip_pages),
             patterns,
+            file_rules,
             dead,
         })
     }
@@ -452,7 +512,7 @@ impl Rules {
         match self.left_out_by(s).next() {
             Some(found) => Wanted::Nothing { rule: found.rule },
             None => match self.formats_for(s) {
-                Some((_, _, wanted)) => wanted.clone(),
+                Some((_, wanted)) => wanted.clone(),
                 None => Wanted::All,
             },
         }
@@ -462,7 +522,8 @@ impl Rules {
     pub fn allows(&self, c: &Capture, s: &Source) -> Verdict {
         let found = self.left_out_by(s).next().or_else(|| {
             let text = scanned_text(c)?;
-            self.patterns.iter().find_map(|p| p.find(&text, s))
+            let mut patterns = self.patterns.iter();
+            patterns.find_map(|p| p.find(&text, s, RuleEffect::LeaveOut))
         });
         match found {
             Some(found) => Verdict::No { rule: found.rule },
@@ -470,24 +531,33 @@ impl Rules {
         }
     }
 
+    /// The group for a copy, the outermost name first.
+    pub fn group_for(&self, c: &Capture, s: &Source) -> Option<Vec<String>> {
+        let (_, group) = self.filed_by(scanned_text(c).as_deref(), s)?;
+        Some(group.to_vec())
+    }
+
     /// Every rule that applies to a copy, for showing what the rules do.
     pub fn explain(&self, c: &Capture, s: &Source) -> Vec<Matched> {
+        let text = scanned_text(c);
         let mut found: Vec<Matched> = self.left_out_by(s).collect();
-        if let Some(text) = scanned_text(c) {
-            found.extend(self.patterns.iter().filter_map(|p| p.find(&text, s)));
+        if let Some(text) = &text {
+            let patterns = self.patterns.iter();
+            found.extend(patterns.filter_map(|p| p.find(text, s, RuleEffect::LeaveOut)));
         }
-        found.extend(self.formats_for(s).map(|(app, part, _)| Matched {
-            rule: app.rule.clone(),
-            effect: RuleEffect::ChooseFormats,
-            part,
-            guessed: s.guessed,
-        }));
+        found.extend(self.formats_for(s).map(|(rule, _)| rule));
+        found.extend(self.filed_by(text.as_deref(), s).map(|(rule, _)| rule));
         found
     }
 
-    fn formats_for(&self, s: &Source) -> Option<(&AppName, RulePart, &Wanted)> {
+    fn formats_for(&self, s: &Source) -> Option<(Matched, &Wanted)> {
         let mut rules = self.app_formats.iter();
-        rules.find_map(|(app, wanted)| Some((app, app.find(s)?, wanted)))
+        rules.find_map(|(app, wanted)| Some((app.matched(s, RuleEffect::ChooseFormats)?, wanted)))
+    }
+
+    fn filed_by(&self, text: Option<&str>, s: &Source) -> Option<(Matched, &[String])> {
+        let mut rules = self.file_rules.iter();
+        rules.find_map(|(test, group)| Some((test.find(text, s)?, &group[..])))
     }
 
     fn left_out_by(&self, s: &Source) -> impl Iterator<Item = Matched> {
@@ -567,6 +637,14 @@ mod tests {
         }
     }
 
+    fn file(app: Option<&str>, pattern: Option<&str>, group: &[&str]) -> FileRule {
+        FileRule {
+            app: app.map(String::from),
+            pattern: pattern.map(String::from),
+            group: strs(group),
+        }
+    }
+
     fn rules(spec: RuleSpec) -> Rules {
         Rules::compile(&spec).unwrap()
     }
@@ -628,10 +706,16 @@ mod tests {
                 formats(" ", &["text/plain"], &[]),
                 formats("*", &[" "], &[]),
             ],
+            file_rules: vec![
+                file(Some(""), Some(" "), &["Work"]),
+                file(None, Some("x"), &[" "]),
+            ],
         });
         assert!(saved(&r, &clip("x", Some("anything.exe"))));
         assert!(!r.needs_title() && !r.needs_address() && r.dead().is_empty());
         assert_eq!(r.before_reading(&Source::default()), Wanted::All);
+        let known = from("anything.exe", r"C:\anything.exe");
+        assert_eq!(r.group_for(&clip("x", None), &known), None);
     }
 
     #[test]
@@ -906,6 +990,7 @@ mod tests {
             skip_pages: strs(&["mail"]),
             skip_patterns: vec![pat("sk-", None), pat("-a", Some("chrome"))],
             app_formats: vec![formats("chr*", &["text/plain"], &[])],
+            file_rules: vec![file(None, Some("abc"), &["Keys"])],
         });
         let mut s = Source {
             window_title: Some("Inbox".into()),
@@ -933,6 +1018,10 @@ mod tests {
                     effect: RuleEffect::ChooseFormats,
                     ..of("chr*", RulePart::Program, true)
                 },
+                Matched {
+                    effect: RuleEffect::File,
+                    ..of("abc", RulePart::Text(7..10), false)
+                },
             ]
         );
         s.guessed = false;
@@ -957,6 +1046,7 @@ mod tests {
                 pat("a", Some(r"\a.exe")),
                 pat("", None),
             ],
+            file_rules: vec![file(Some(r"a\b"), None, &["Work"])],
             ..Default::default()
         });
         let dead: Vec<_> = r.dead().iter().map(|d| (&*d.rule, d.reason)).collect();
@@ -965,6 +1055,7 @@ mod tests {
             [
                 (r"a[^\s\S]", DeadReason::Pattern),
                 (r"\a.exe", DeadReason::NotAFullPath),
+                (r"a\b", DeadReason::NotAFullPath),
                 (r"KeePass\*.exe", DeadReason::NotAFullPath),
                 (r"C:\Apps\KeePass\", DeadReason::Folder),
                 ("/Applications/Notes.app", DeadReason::NotAFullPath),
@@ -1013,6 +1104,37 @@ mod tests {
         assert!(!wants("keepass.exe").takes("text/plain"));
         assert_eq!(r.before_reading(&Source::default()), Wanted::All);
         assert!(Wanted::All.takes("image/png"));
+    }
+
+    #[test]
+    fn file_rule_names_a_group() {
+        let r = rules(RuleSpec {
+            file_rules: vec![
+                file(Some("code"), Some("^fn "), &["Work", " Snippets"]),
+                file(Some("code"), None, &["Work"]),
+                file(None, Some("^https://"), &["Links"]),
+            ],
+            ..Default::default()
+        });
+        let group = |text: &str, app: &str| {
+            let c = clip(text, None);
+            let s = from(app, r"C:\app.exe");
+            assert_eq!(r.allows(&c, &s), Verdict::Yes);
+            r.group_for(&c, &s)
+        };
+        let named = |names: &[&str]| Some(strs(names));
+        assert_eq!(group("fn main", "Code.exe"), named(&["Work", "Snippets"]));
+        assert_eq!(group("https://a", "Code.exe"), named(&["Work"]));
+        assert_eq!(group("https://a", "chrome.exe"), named(&["Links"]));
+        assert_eq!(group("fn main", "chrome.exe"), None);
+
+        let image = Capture {
+            formats: Vec::new(),
+            ..clip("", None)
+        };
+        let code = from("Code.exe", r"C:\app.exe");
+        assert_eq!(r.group_for(&image, &code), named(&["Work"]));
+        assert_eq!(r.group_for(&image, &Source::default()), None);
     }
 
     #[test]
