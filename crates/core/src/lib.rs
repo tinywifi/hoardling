@@ -8,6 +8,8 @@ mod rules;
 #[cfg(feature = "scripts")]
 pub mod script;
 #[cfg(feature = "store")]
+mod search;
+#[cfg(feature = "store")]
 mod store;
 pub mod text_export;
 pub mod transform;
@@ -16,5 +18,7 @@ pub use clip::{Capture, ClipId, Format, Kind};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 pub use rules::{PatternSpec, RuleError, RuleSpec, Rules};
+#[cfg(feature = "store")]
+pub use search::{Match, Query, QueryError};
 #[cfg(feature = "store")]
 pub use store::{Added, Error, Opened, Row, Store};

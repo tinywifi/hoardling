@@ -136,6 +136,10 @@ fn delete_removes_formats() {
         .query_row("SELECT count(*) FROM formats", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 1);
+    let indexed: i64 = side
+        .query_row("SELECT count(*) FROM clip_text_docsize", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(indexed, 1);
     assert_eq!(store.delete(&[]).unwrap(), 0);
 }
 
