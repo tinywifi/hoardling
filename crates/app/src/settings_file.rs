@@ -1,0 +1,671 @@
+use crate::help::{self, Control, Entry};
+use crate::keymap::global_hotkey;
+use crate::settings::Settings;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::Path;
+use toml_edit::{DocumentMut, InlineTable, Item, Value};
+
+const HEADER: &str = "# Hoardling settings, written by version ";
+const MAX_BYTES: u64 = 1 << 20;
+const MAX_ENTRIES: usize = 1000;
+const SHOWN_ENTRIES: usize = 20;
+const SHOWN_CHARS: usize = 60;
+
+// Paths, and groups of this history. They are not exported either.
+const OF_THIS_COMPUTER: [&str; 5] = [
+    "programs",
+    "outside_editor",
+    "theme_file",
+    "scheduled_backup",
+    "active_group",
+];
+
+// What acts by itself, opens the computer to others, or decides what is typed or recorded.
+const ACTS: [&str; 13] = [
+    "scripts",
+    "outside_programs",
+    "command_line",
+    "sync",
+    "elevated_mode",
+    "update_check",
+    "win_v",
+    "autostart",
+    "clean_clipboard",
+    "clean_replace",
+    "app_keystrokes",
+    "command_hotkeys",
+    "record_origin",
+];
+
+// These remove or lock the history, and turning them off keeps more of it.
+const HISTORY: [&str; 2] = ["clear_on_quit", "encrypted_database"];
+
+const LIMITS: [&str; 4] = ["max_clips", "max_age_days", "max_history_mb", "kind_limits"];
+
+pub struct Change {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub old: String,
+    pub new: String,
+    pub weakens_privacy: bool,
+    value: Value,
+}
+
+pub struct LeftOut {
+    pub label: &'static str,
+    pub why: &'static str,
+}
+
+/// What an import would do. It shows rules, so it has no `Debug` and must not be logged.
+pub struct Plan {
+    /// Set when the file is from a newer version.
+    pub note: Option<&'static str>,
+    /// Those that weaken privacy come first.
+    pub changes: Vec<Change>,
+    pub left_out: Vec<LeftOut>,
+    /// Names this version does not know, safe to show.
+    pub unknown: Vec<String>,
+}
+
+// Every setting with its name in the file, but the one that cannot be changed.
+fn settings_of(settings: &Settings) -> impl Iterator<Item = (&'static Entry, String, Value)> {
+    help::ALL
+        .iter()
+        .filter(|e| e.control != Control::None && e.id != "private-copies")
+        .filter_map(|e| Some((e, e.id.replace('-', "_"), settings.get(e.id)?)))
+}
+
+pub fn export(settings: &Settings, path: &Path) -> Result<(), String> {
+    let mut doc = DocumentMut::new();
+    for (_, key, value) in settings_of(settings) {
+        if !OF_THIS_COMPUTER.contains(&key.as_str()) {
+            doc.insert(&key, Item::Value(value));
+        }
+    }
+    let text = format!("{HEADER}{}\n{doc}", env!("CARGO_PKG_VERSION"));
+    replace(path, text.as_bytes()).map_err(|_| {
+        "The settings could not be written. Choose another folder and try again.".to_string()
+    })
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    // `create_new` does not follow a link that someone put there.
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+// The version that wrote the file, and what it holds.
+fn open(path: &Path) -> Result<(semver::Version, DocumentMut), &'static str> {
+    const UNREADABLE: &str = "The file could not be read. Check that it is there and try again.";
+    const FOREIGN: &str = "This file is not a Hoardling settings file. Choose one that was made with Export settings.";
+    const DAMAGED: &str = "The file is damaged, so nothing was changed. Export the settings again and use the new file.";
+
+    // Opening a pipe would wait for ever.
+    if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err(UNREADABLE);
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| UNREADABLE)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("The file is larger than 1 MB, so it is not a settings file from Hoardling.");
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let version = bytes
+        .strip_prefix(HEADER.as_bytes())
+        .and_then(|rest| rest.split(|&b| b == b'\n').next())
+        .and_then(|line| std::str::from_utf8(line).ok())
+        .and_then(|line| semver::Version::parse(line.trim_end()).ok())
+        .ok_or(FOREIGN)?;
+    let doc = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or(DAMAGED)?;
+    Ok((version, doc))
+}
+
+pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
+    let (version, doc) = open(path)?;
+    let ours = semver::Version::parse(env!("CARGO_PKG_VERSION"));
+    let note = ours.is_ok_and(|ours| version > ours).then_some(
+        "The file is from a newer version of Hoardling. Only what this version understands is listed.",
+    );
+
+    let mut plan = Plan {
+        note,
+        changes: Vec::new(),
+        left_out: Vec::new(),
+        unknown: Vec::new(),
+    };
+    let known: Vec<String> = settings_of(current).map(|(_, key, _)| key).collect();
+    for (name, _) in doc.iter() {
+        if name != "private_copies" && !known.iter().any(|key| key == name) {
+            plan.unknown.push(name.to_string());
+        }
+    }
+    for (entry, key, old) in settings_of(current) {
+        let Some(Ok(mut value)) = doc.get(&key).cloned().map(Item::into_value) else {
+            continue;
+        };
+        if key == "keys" {
+            keep_known_keys(&mut value, current, &mut plan.unknown);
+        }
+        let mut changed = current.clone();
+        let fits = !too_long(&value) && changed.set(entry.id, value).is_ok();
+        let new = changed.get(entry.id).filter(|_| fits);
+        if new.as_ref().is_some_and(|new| same(new, &old)) {
+            continue;
+        }
+        match (refusal(&key, &old, new.as_ref()), new) {
+            (None, Some(value)) => plan.changes.push(Change {
+                id: entry.id,
+                label: entry.label,
+                old: words(&key, &old, &value),
+                new: words(&key, &value, &old),
+                weakens_privacy: weakens(&key, &old, &value),
+                value,
+            }),
+            (why, _) => plan.left_out.push(LeftOut {
+                label: entry.label,
+                why: why.unwrap_or(NOT_UNDERSTOOD),
+            }),
+        }
+    }
+    plan.changes.sort_by_key(|change| !change.weakens_privacy);
+    name_safely(&mut plan.unknown);
+    Ok(plan)
+}
+
+/// Changes what the plan lists and nothing else.
+pub fn apply(plan: &Plan, settings: &mut Settings) {
+    for change in &plan.changes {
+        // `read` has set each of these already, on a copy.
+        let _ = settings.set(change.id, change.value.clone());
+    }
+}
+
+const NOT_UNDERSTOOD: &str =
+    "The file holds something here that this version cannot use. Set it yourself if you need it.";
+
+// Why a value from a file is not taken over. `new` is `None` when it cannot be used at all.
+fn refusal(key: &str, old: &Value, new: Option<&Value>) -> Option<&'static str> {
+    // Turning this off is always safe.
+    let off = key == "record_origin" && new.and_then(Value::as_bool) == Some(false);
+    if OF_THIS_COMPUTER.contains(&key) {
+        return Some("It belongs to the computer it was set on.");
+    }
+    if ACTS.contains(&key) && !off {
+        return Some(
+            "A file must not change what runs, listens, types or records on this computer. Change it here if you want it.",
+        );
+    }
+    if HISTORY.contains(&key) {
+        return Some("It can delete or lock your history. Change it here if you want it.");
+    }
+    let new = new?;
+    let text = new.as_str().unwrap_or("");
+    if LIMITS.contains(&key) && stricter(old, new) {
+        return Some("It could delete clips that you have now. Set the limit here if you want it.");
+    }
+    let typed = match key {
+        "paste_separator" => text.chars().any(char::is_alphanumeric),
+        "timestamp_format" => text.chars().any(char::is_control),
+        _ => false,
+    };
+    if typed {
+        return Some(
+            "It holds text that would be pasted into other apps. Type it here if you want it.",
+        );
+    }
+    if key == "hotkey" && global_hotkey(text).is_ok_and(|found| found.warning.is_some()) {
+        return Some("It would take a key away from other apps. Set it here if you want it.");
+    }
+    None
+}
+
+// A limit is a number where 0 means none, or a table of those.
+fn stricter(old: &Value, new: &Value) -> bool {
+    if let (Some(old), Some(new)) = (old.as_inline_table(), new.as_inline_table()) {
+        return new
+            .iter()
+            .any(|(key, new)| old.get(key).is_some_and(|old| stricter(old, new)));
+    }
+    let limit = |v: &Value| v.as_integer().filter(|&n| n > 0).unwrap_or(i64::MAX);
+    limit(new) < limit(old)
+}
+
+fn weakens(key: &str, old: &Value, new: &Value) -> bool {
+    let list = |v: &Value| -> Vec<String> {
+        let entries = v.as_array().into_iter().flatten();
+        entries
+            .map(Value::to_string)
+            .map(|s| s.trim().to_string())
+            .collect()
+    };
+    let (was, is) = (list(old), list(new));
+    let lost = was.iter().any(|entry| !is.contains(entry));
+    match key {
+        "skip_apps" | "skip_windows" | "skip_pages" | "skip_patterns" | "never_send_apps" => lost,
+        // An empty list records every app.
+        "only_apps" => !was.is_empty() && (is.is_empty() || is.iter().any(|e| !was.contains(e))),
+        // The order can matter, so only adding at the end is known to be harmless.
+        "app_formats" => !is.starts_with(&was),
+        "hide_text" => old.as_bool() == Some(true) && new.as_bool() == Some(false),
+        "clear_clipboard_after" => stricter(new, old),
+        _ => false,
+    }
+}
+
+fn same(a: &Value, b: &Value) -> bool {
+    a.to_string() == b.to_string()
+}
+
+fn too_long(value: &Value) -> bool {
+    match value {
+        Value::Array(list) => list.len() > MAX_ENTRIES || list.iter().any(too_long),
+        Value::InlineTable(table) => {
+            table.len() > MAX_ENTRIES || table.iter().any(|(_, v)| too_long(v))
+        }
+        _ => false,
+    }
+}
+
+// Takes out the commands this version does not know, and keeps those that this computer has.
+fn keep_known_keys(value: &mut Value, current: &Settings, unknown: &mut Vec<String>) {
+    let Some(table) = value.as_inline_table_mut() else {
+        return;
+    };
+    let command = |key: &str| key.split(':').next().unwrap_or("").replace('_', "-");
+    let ours = |key: &str| help::entry(&command(key)).is_some_and(|e| e.control == Control::None);
+    let newer: Vec<String> = table
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .filter(|key| !ours(key))
+        .collect();
+    for key in newer {
+        table.remove(&key);
+        unknown.push(format!("keys.{key}"));
+    }
+    for id in current.keys.unknown() {
+        let (name, which) = id.split_at(id.find(':').unwrap_or(id.len()));
+        let key = name.replace('-', "_") + which;
+        table.insert(key, current.keys.chord(id).into());
+    }
+}
+
+// A value for people. Of a table only what differs from `other` is told, and of a long list what
+// differs comes first.
+fn words(key: &str, value: &Value, other: &Value) -> String {
+    let none_is_zero = matches!(
+        help::entry(&key.replace('_', "-")).map(|e| e.control),
+        Some(Control::Number {
+            zero_means_none: true,
+            ..
+        })
+    ) || key == "kind_limits";
+    match value {
+        Value::String(text) => match help::entry(&key.replace('_', "-")).map(|e| e.control) {
+            Some(Control::Choice(_)) => shown(text.value()),
+            _ => one(value, false),
+        },
+        Value::Array(list) if !list.is_empty() => {
+            let had: Vec<String> = other
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| one(v, false))
+                .collect();
+            let mut entries: Vec<String> = list.iter().map(|v| one(v, false)).collect();
+            entries.sort_by_key(|entry| had.contains(entry));
+            let count = entries.len();
+            let noun = if count == 1 { "entry" } else { "entries" };
+            format!("{count} {noun}: {}", cut(entries, "; "))
+        }
+        Value::InlineTable(table) => {
+            let empty = InlineTable::new();
+            let other = other.as_inline_table().unwrap_or(&empty);
+            let differs = table
+                .iter()
+                .filter(|(name, v)| other.get(name).is_none_or(|o| !same(o, v)))
+                .map(|(name, v)| format!("{}: {}", shown(name), one(v, none_is_zero)))
+                .collect::<Vec<_>>();
+            if differs.is_empty() {
+                "not set".to_string()
+            } else {
+                cut(differs, ", ")
+            }
+        }
+        _ => one(value, none_is_zero),
+    }
+}
+
+fn one(value: &Value, none_is_zero: bool) -> String {
+    match value {
+        Value::Boolean(on) => if *on.value() { "on" } else { "off" }.to_string(),
+        Value::Integer(n) if none_is_zero && *n.value() == 0 => "no limit".to_string(),
+        Value::Integer(n) => n.value().to_string(),
+        Value::String(text) if text.value().is_empty() => "not set".to_string(),
+        Value::String(text) => format!("\"{}\"", shown(text.value())),
+        Value::Array(list) if list.is_empty() => "none".to_string(),
+        Value::Array(list) => cut(list.iter().map(|v| one(v, false)).collect(), ", "),
+        Value::InlineTable(table) => {
+            let parts = table
+                .iter()
+                .map(|(name, v)| format!("{} {}", shown(name), one(v, none_is_zero)))
+                .filter(|part| !part.ends_with(" not set") && !part.ends_with(" none"));
+            shown(&parts.collect::<Vec<_>>().join(" "))
+        }
+        _ => "?".to_string(),
+    }
+}
+
+fn cut(mut entries: Vec<String>, between: &str) -> String {
+    let more = entries.len().saturating_sub(SHOWN_ENTRIES);
+    entries.truncate(SHOWN_ENTRIES);
+    if more > 0 {
+        entries.push(format!("and {more} more"));
+    }
+    entries.join(between)
+}
+
+// Text from a file, made fit to show: one line, not too long, and nothing that is invisible or
+// turns the line around.
+fn shown(text: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in text.chars().enumerate() {
+        if i == SHOWN_CHARS {
+            out.push('…');
+            break;
+        }
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' => out.push('\u{fffd}'),
+            '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => out.push('\u{fffd}'),
+            '\u{e0000}'..='\u{e007f}' => out.push('\u{fffd}'),
+            c if c.is_control() => out.push('\u{fffd}'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn name_safely(names: &mut Vec<String>) {
+    let more = names.len().saturating_sub(SHOWN_ENTRIES);
+    names.truncate(SHOWN_ENTRIES);
+    for name in names.iter_mut() {
+        *name = shown(name);
+    }
+    if more > 0 {
+        names.push(format!("and {more} more"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const HEAD: &str = "# Hoardling settings, written by version 0.0.1\n";
+
+    fn plan_of(body: &str, current: &Settings) -> Plan {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("in.toml");
+        fs::write(&path, format!("{HEAD}{body}")).unwrap();
+        read(&path, current).ok().unwrap()
+    }
+
+    fn refusal(bytes: &[u8]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("in.toml");
+        fs::write(&path, bytes).unwrap();
+        read(&path, &Settings::default()).err().unwrap()
+    }
+
+    fn set(settings: &mut Settings, body: &str) {
+        let plan = plan_of(body, settings);
+        apply(&plan, settings);
+    }
+
+    fn ids(plan: &Plan) -> Vec<&str> {
+        plan.changes.iter().map(|c| c.id).collect()
+    }
+
+    #[test]
+    fn an_export_can_be_imported() {
+        let mut from = Settings::default();
+        from.max_clips = None;
+        from.ocr = true;
+        from.skip_apps = vec!["KeePass".into()];
+        from.keys.bind("delete", Some("Ctrl+D")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.toml");
+        fs::write(&path, "old").unwrap();
+        export(&from, &path).unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        let text = fs::read_to_string(&path).unwrap();
+        let first = text.lines().next().unwrap();
+        assert!(
+            first.starts_with("# Hoardling settings, written by version "),
+            "{first}"
+        );
+
+        let mut to = Settings::default();
+        let plan = read(&path, &to).ok().unwrap();
+        assert!(plan.note.is_none() && plan.left_out.is_empty() && plan.unknown.is_empty());
+        apply(&plan, &mut to);
+        assert!(to == from);
+        assert!(read(&path, &to).ok().unwrap().changes.is_empty());
+    }
+
+    #[test]
+    fn export_holds_no_paths_of_this_computer() {
+        let mut s = Settings::default();
+        s.theme_file = Some("/home/me/warm.toml".into());
+        s.outside_editor.text = Some("/home/me/editor".into());
+        s.scheduled_backup.folder = "/home/me/backup".into();
+        s.active_group = vec!["homework".into()];
+        s.programs = vec![crate::settings::Program {
+            name: "jq".into(),
+            path: "/home/me/jq".into(),
+            args: Vec::new(),
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.toml");
+        export(&s, &path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("home"), "{text}");
+    }
+
+    #[test]
+    fn a_failed_export_says_so_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.toml");
+        fs::create_dir(&path).unwrap();
+        assert!(export(&Settings::default(), &path).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn import_cannot_switch_on_what_acts_or_opens() {
+        let body = "scripts = true\noutside_programs = true\nprograms = [{ name = 'a', path = '/a' }]\n\
+            command_line = true\nsync = true\nelevated_mode = true\nupdate_check = true\nwin_v = true\n\
+            autostart = true\nrecord_origin = true\nclear_on_quit = true\nencrypted_database = true\n\
+            clean_clipboard = true\nclean_replace = [{ pattern = 'a', replace = 'b' }]\n\
+            app_keystrokes = [{ app = 'term', paste = ['Enter'] }]\n\
+            command_hotkeys = [{ command = 'quit', keys = 'Ctrl+Q' }]\ntheme_file = '//host/x'\n\
+            scheduled_backup = { every = 'day', folder = '//host/x' }\noutside_editor = { text = '/a' }\n\
+            active_group = ['g']\nmax_clips = 5\nmax_age_days = 1\nmax_history_mb = 1\n\
+            kind_limits = { image = 1 }\npaste_separator = \"; rm x\\n\"\n\
+            timestamp_format = \"YYYY\\nx\"\nhotkey = 'Ctrl+Alt+E'\nsync = 'broken'\n";
+        let body = body.replace("sync = true\n", "");
+        let mut now = Settings::default();
+        let plan = plan_of(&body, &now);
+        assert_eq!(ids(&plan), Vec::<&str>::new());
+        let hotkey_warns = !cfg!(target_os = "macos");
+        assert_eq!(plan.left_out.len(), 27 - usize::from(!hotkey_warns));
+        apply(&plan, &mut now);
+        if hotkey_warns {
+            assert!(now == Settings::default());
+        }
+    }
+
+    #[test]
+    fn import_may_switch_off_recording_of_origin_and_loosen_limits() {
+        let mut now = Settings::default();
+        now.record_origin = true;
+        now.max_age_days = Some(3);
+        set(
+            &mut now,
+            "record_origin = false\nmax_age_days = 9\nmax_clips = 0\n",
+        );
+        assert!(!now.record_origin);
+        assert_eq!((now.max_age_days, now.max_clips), (Some(9), None));
+    }
+
+    #[test]
+    fn import_lists_changes_first_and_applies_only_those() {
+        let now = Settings::default();
+        let plan = plan_of("theme = 'dark'\nocr = true\nmax_age_days = 0\n", &now);
+        let c = &plan.changes[0];
+        assert_eq!(
+            (c.label, c.old.as_str(), c.new.as_str()),
+            ("Light or dark", "system", "dark")
+        );
+        assert_eq!(
+            (plan.changes[1].old.as_str(), plan.changes[1].new.as_str()),
+            ("off", "on")
+        );
+        assert_eq!(ids(&plan), ["theme", "ocr"]);
+        assert!(now == Settings::default());
+    }
+
+    #[test]
+    fn weaker_privacy_stands_first_and_is_marked() {
+        let mut now = Settings::default();
+        now.skip_apps = vec!["a".into(), "b".into()];
+        now.only_apps = vec!["word".into()];
+        now.hide_text = true;
+        now.clear_clipboard_after = Some(10);
+        set(
+            &mut now,
+            "skip_patterns = [{ pattern = 'x' }]\napp_formats = [{ app = 'w', skip = ['rtf'] }]\n",
+        );
+        for body in [
+            "skip_apps = ['a']",
+            "only_apps = []",
+            "only_apps = ['word', 'x']",
+            "hide_text = false",
+            "skip_patterns = []",
+            "app_formats = [{ app = 'w' }]",
+            "clear_clipboard_after = 0",
+            "clear_clipboard_after = 60",
+        ] {
+            let plan = plan_of(&format!("theme = 'dark'\n{body}\n"), &now);
+            assert!(plan.changes[0].weakens_privacy, "{body}");
+            assert!(!plan.changes[1].weakens_privacy, "{body}");
+        }
+        for body in [
+            "skip_apps = ['b', 'a', 'c']",
+            "skip_windows = ['x']",
+            "clear_clipboard_after = 5",
+        ] {
+            let plan = plan_of(body, &now);
+            assert!(!plan.changes[0].weakens_privacy, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_whole_is_left_out() {
+        let mut now = Settings::default();
+        now.skip_apps = vec!["a".into()];
+        let many = format!("skip_windows = [{}]", "'x',".repeat(1001));
+        for body in [
+            "skip_apps = ['a', 5]",
+            "skip_patterns = [{ pattern = 'x', new = 1 }]",
+            &many,
+        ] {
+            let plan = plan_of(body, &now);
+            assert!(plan.changes.is_empty(), "{body}");
+            assert_eq!(plan.left_out.len(), 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn unknown_entries_are_kept_out_and_named() {
+        let now = Settings::default();
+        let plan = plan_of(
+            "\"bad\\u202ename\" = 1\n[keys]\ndelete = 'Ctrl+D'\nfold_clip = 'Ctrl+J'\n[newer]\nx = 1\n",
+            &now,
+        );
+        assert_eq!(plan.unknown, ["bad\u{fffd}name", "newer", "keys.fold_clip"]);
+        assert_eq!(ids(&plan), ["keys"]);
+        assert_eq!(plan.changes[0].new, "delete: \"Ctrl+D\"");
+        let many: String = (0..100)
+            .map(|n| format!("k{n}{} = 1\n", "x".repeat(200)))
+            .collect();
+        let plan = plan_of(&many, &now);
+        assert_eq!(plan.unknown.len(), 21);
+        assert!(plan.unknown.iter().all(|name| name.chars().count() <= 61));
+    }
+
+    #[test]
+    fn keys_of_a_newer_version_here_stay() {
+        let mut now = Settings::default();
+        now.keys.bind("fold-clip", Some("Ctrl+J")).unwrap();
+        set(&mut now, "[keys]\ndelete = 'Ctrl+D'\n");
+        assert_eq!(now.keys.chord("fold-clip"), "Ctrl+J");
+        assert_eq!(now.keys.chord("delete"), "Ctrl+D");
+    }
+
+    #[test]
+    fn a_newer_version_is_read_as_far_as_understood() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("in.toml");
+        fs::write(
+            &path,
+            "\u{feff}# Hoardling settings, written by version 99.0.0\r\nocr = true\r\n",
+        )
+        .unwrap();
+        let plan = read(&path, &Settings::default()).ok().unwrap();
+        assert!(plan.note.unwrap().contains("newer"));
+        assert_eq!(ids(&plan), ["ocr"]);
+    }
+
+    #[test]
+    fn hostile_files_are_refused_with_a_sentence() {
+        for bytes in [
+            &b""[..],
+            b"ocr = true\n",
+            b"# Hoardling settings, written by version x\n",
+        ] {
+            assert!(refusal(bytes).contains("not a Hoardling settings file"));
+        }
+        assert!(refusal(&[HEAD.as_bytes(), b"ocr = [\n"].concat()).contains("damaged"));
+        assert!(refusal(&[HEAD.as_bytes(), &[0xff]].concat()).contains("damaged"));
+        for deep in [
+            format!("x = {}", "[".repeat(500_000)),
+            format!("x = {}", "{a=".repeat(200_000)),
+            format!("[{}a]\n", "a.".repeat(400_000)),
+            format!("{}a = 1\n", "a.".repeat(400_000)),
+        ] {
+            assert!(refusal(format!("{HEAD}{deep}").as_bytes()).contains("damaged"));
+        }
+        let large = format!("{HEAD}#{}", "x".repeat(1 << 20));
+        assert!(refusal(large.as_bytes()).contains("larger than 1 MB"));
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read(dir.path(), &Settings::default()).is_err());
+    }
+}
