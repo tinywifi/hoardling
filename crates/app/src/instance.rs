@@ -39,7 +39,8 @@ pub struct Client(os::Client);
 
 /// Finds out whether a Hoardling with this data folder is already running, and
 /// takes its place if not. The place is free again when the server is dropped
-/// or the process ends.
+/// or the process ends. A folder has one instance even if its user is signed in
+/// twice, on the screen and over remote desktop.
 pub fn claim(dir: &Path) -> io::Result<Claim> {
     fs::create_dir_all(dir)?;
     // The same folder can be written in many ways. Some Windows drives cannot
@@ -141,6 +142,12 @@ impl Client {
             )
         })?;
         let mut stream = self.connect()?;
+        // Its window would open where the person who asked cannot see it.
+        if matches!(command, Command::Start { .. }) && self.0.is_elsewhere(&stream) {
+            return Ok(Err(
+                "Hoardling is already running in another session of this user".into(),
+            ));
+        }
         let mut version = [0];
         stream.read_exact(&mut version)?;
         if version != [PROTOCOL] {
