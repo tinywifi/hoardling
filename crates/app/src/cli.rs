@@ -51,8 +51,9 @@ pub enum Command {
         hidden: bool,
     },
     /// The visible start of a copy that Hoardling restarted as administrator,
-    /// with the data folder of the old one. A running copy does not take it.
-    Elevated(PathBuf),
+    /// with the data folder and the process id of the old one. A running copy
+    /// does not take it.
+    Elevated(PathBuf, u32),
     Show,
     Hide,
     Pause,
@@ -112,7 +113,7 @@ impl Command {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Command::Start { .. } => "start",
-            Command::Elevated(_) => "--elevated",
+            Command::Elevated(..) => "--elevated",
             Command::Show => "show",
             Command::Hide => "hide",
             Command::Pause => "pause",
@@ -286,10 +287,17 @@ fn parse_with(
 // A restart as administrator begins in another working folder, so only the
 // full path names the same data.
 fn elevated(rest: &[String]) -> Result<Command, String> {
-    match rest {
-        [folder] if Path::new(folder).is_absolute() => Ok(Command::Elevated(folder.into())),
-        _ => Err("--elevated needs the full path of the data folder".into()),
+    if let [folder, starter] = rest
+        && Path::new(folder).is_absolute()
+        && let Ok(starter @ 1..) = starter.parse()
+    {
+        return Ok(Command::Elevated(folder.into(), starter));
     }
+    Err(
+        "--elevated needs the full path of the data folder and the number of the process \
+         that started it"
+            .into(),
+    )
 }
 
 fn read_text(input: &mut impl Read) -> Result<String, String> {
@@ -398,32 +406,39 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_names_the_data_folder() {
+    fn a_restart_names_the_data_folder_and_the_starter() {
         let folder = here("data");
-        let restarted = parsed(&["--elevated", folder.to_str().unwrap()]);
-        assert_eq!(restarted, Ok(Command::Elevated(folder)));
+        let restarted = parsed(&["--elevated", folder.to_str().unwrap(), "4312"]);
+        assert_eq!(restarted, Ok(Command::Elevated(folder, 4312)));
         assert!(!HELP.contains("--elevated"));
     }
 
     #[test]
-    fn a_restart_without_a_folder_is_refused() {
+    fn a_restart_with_a_part_missing_or_wrong_is_refused() {
+        let data = here("data");
+        let data = data.to_str().unwrap();
         for args in [
             &["--elevated"][..],
-            &["--elevated", ""],
-            &["--elevated", "relative"],
+            &["--elevated", data],
+            &["--elevated", "", "4312"],
+            &["--elevated", "relative", "4312"],
+            &["--elevated", "4312"],
+            &["--elevated", data, ""],
+            &["--elevated", data, "0"],
+            &["--elevated", data, "-4"],
+            &["--elevated", data, "quit"],
+            &["--elevated", data, "99999999999"],
+            &["--elevated", data, "4312", "quit"],
         ] {
             let message = parsed(args).unwrap_err();
             assert!(message.contains("folder"), "{args:?}: {message}");
         }
-        let extra = here("data");
-        let extra = extra.to_str().unwrap();
-        assert!(parsed(&["--elevated", extra, "quit"]).is_err());
     }
 
     // A running copy builds every command it is sent with `from_parts`.
     #[test]
     fn a_running_copy_takes_no_restart() {
-        let command = Command::Elevated(here("data"));
+        let command = Command::Elevated(here("data"), 4312);
         let argument = command.argument().unwrap().into_owned();
         assert!(Command::from_parts(command.name(), argument).is_err());
         let folder = here("data").to_str().unwrap().to_owned();
