@@ -47,7 +47,8 @@ pub fn get(url: &str, max: u64, out: &mut dyn Write) -> Result<(), HttpError> {
     system::fetch(url, time_limit(max), &mut Body { out, left: max })
 }
 
-// A minute, and enough on top for a full reply at 16 KiB a second.
+// A minute, and enough on top for a full reply at 16 KiB a second. Windows
+// only looks at it once an answer has begun, so slow redirects can take longer.
 fn time_limit(max: u64) -> Duration {
     Duration::from_secs(60 + max / (16 * 1024))
 }
@@ -72,6 +73,8 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::{self, JoinHandle};
     use std::time::Instant;
 
@@ -178,6 +181,38 @@ mod tests {
     }
 
     #[test]
+    fn endless_redirects_are_given_up() {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&seen);
+        // Not joined, because it goes on waiting for requests that never come.
+        let (url, _server) = serve(100, move |_, stream| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            send(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: /file\r\nContent-Length: 0\r\n\
+                 Connection: close\r\n\r\n",
+            );
+        });
+        let (_, result) = fetch(&url, 10, LONG);
+        assert!(result.is_err());
+        if cfg!(windows) {
+            assert!(matches!(result, Err(HttpError::Redirect)), "{result:?}");
+            assert!(seen.load(Ordering::Relaxed) <= 6);
+        }
+    }
+
+    #[test]
+    fn address_without_a_path_asks_for_the_root() {
+        let (url, server) = serve(1, |_, stream| {
+            send(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        });
+        let (body, result) = fetch(url.trim_end_matches("/file"), 10, LONG);
+        result.unwrap();
+        assert_eq!(body, b"ok");
+        assert!(server.join().unwrap()[0].starts_with("GET / "));
+    }
+
+    #[test]
     fn error_page_is_not_stored() {
         let (url, server) = serve(1, |_, stream| {
             send(
@@ -216,6 +251,17 @@ mod tests {
         let (_, result) = fetch(&url, 100_000, Duration::from_secs(2));
         assert!(matches!(result, Err(HttpError::Timeout)), "{result:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn late_answer_runs_out_of_time() {
+        let (url, server) = serve(1, |_, stream| {
+            thread::sleep(Duration::from_secs(2));
+            send(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        });
+        let (_, result) = fetch(&url, 10, Duration::from_secs(1));
+        assert!(matches!(result, Err(HttpError::Timeout)), "{result:?}");
         server.join().unwrap();
     }
 

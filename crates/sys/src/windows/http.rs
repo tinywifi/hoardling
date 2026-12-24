@@ -8,7 +8,8 @@ use windows::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_CANNOT_CONNECT, ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_REDIRECT_FAILED,
     ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_TIMEOUT, URL_COMPONENTS,
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES,
-    WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
     WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
@@ -18,6 +19,8 @@ use windows::Win32::System::LibraryLoader::{
 use windows::core::{BOOL, Error, PCSTR, PCWSTR, s, w};
 
 const CHUNK: usize = 16 * 1024;
+const MAX_REDIRECTS: u32 = 5;
+const SLASH: u16 = b'/' as u16;
 
 type Raw = *mut c_void;
 type Open = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, u32) -> Raw;
@@ -89,6 +92,11 @@ pub(crate) fn fetch(url: &str, limit: Duration, body: &mut Body) -> Result<(), H
             &request,
             WINHTTP_OPTION_REDIRECT_POLICY,
             WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+        )?;
+        library.set_option(
+            &request,
+            WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
+            MAX_REDIRECTS,
         )?;
         // With authentication on, Windows may answer a server with the user's own login.
         library.set_option(
@@ -175,6 +183,9 @@ impl WinHttp {
             let available: QueryDataAvailable = self.function(s!("WinHttpQueryDataAvailable"))?;
             let read: ReadData = self.function(s!("WinHttpReadData"))?;
             loop {
+                if Instant::now() > deadline {
+                    return Err(HttpError::Timeout);
+                }
                 // Asking for more than has arrived could wait past the deadline.
                 let mut ready = 0u32;
                 check(available(request.raw, &mut ready))?;
@@ -185,9 +196,6 @@ impl WinHttp {
                     return Ok(());
                 }
                 body.push(&chunk[..got as usize])?;
-                if Instant::now() > deadline {
-                    return Err(HttpError::Timeout);
-                }
             }
         }
     }
@@ -236,13 +244,22 @@ impl Address {
         unsafe {
             let crack: CrackUrl = library.function(s!("WinHttpCrackUrl"))?;
             check(crack(PCWSTR(url_text.as_ptr()), 0, 0, &mut parts))?;
+            if parts.lpszHostName.is_null() {
+                return Err(HttpError::Failed("the address is not valid".into()));
+            }
             let host =
                 std::slice::from_raw_parts(parts.lpszHostName.0, parts.dwHostNameLength as usize);
             // The query follows the path in our text, so this keeps it.
             let path = PCWSTR(parts.lpszUrlPath.0);
+            let path = if path.is_null() { &[] } else { path.as_wide() };
+            let slash = (!path.starts_with(&[SLASH])).then_some(SLASH);
             Ok(Address {
                 host: host.iter().copied().chain([0]).collect(),
-                path: path.as_wide().iter().copied().chain([0]).collect(),
+                path: slash
+                    .into_iter()
+                    .chain(path.iter().copied())
+                    .chain([0])
+                    .collect(),
                 port: parts.nPort,
                 secure: url.starts_with("https://"),
             })
