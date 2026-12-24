@@ -577,6 +577,8 @@ mod tests {
         assert!(problem.contains("delete"), "{problem}");
     }
 
+    // "/xdg" is not an absolute path on Windows.
+    #[cfg(unix)]
     #[test]
     fn relative_xdg_data_home_is_ignored() {
         let home = Some(OsString::from("/home/u"));
