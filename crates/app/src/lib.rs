@@ -15,6 +15,7 @@ pub mod log;
 pub mod notices;
 pub mod opening;
 pub mod palette;
+pub mod paste_run;
 pub mod peers;
 pub mod programs;
 pub mod reader;
