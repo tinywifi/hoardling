@@ -89,13 +89,17 @@ pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
 }
 
 /// The program that owns the remembered window, such as `putty.exe`.
-/// `None` once that window has closed.
+/// `None` once that window has closed, or when it is the frame of a Store app
+/// that is not showing.
 pub fn target_app() -> Option<String> {
     let target = lock_target().clone()?;
     if Target::capture(target.handle()).as_ref() != Some(&target) {
         return None;
     }
-    owner::file_name(&owner::executable(owner::process_of(target.handle())?)?)
+    let name = owner::file_name(&owner::executable(owner::process_of(target.handle())?)?)?;
+    // This one holds the frames of all Store apps, and says nothing about the
+    // app itself while that is still loading.
+    (!name.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then_some(name)
 }
 
 // A window handle can be reused by another window after the first closes, so
