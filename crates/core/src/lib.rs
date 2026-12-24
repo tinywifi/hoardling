@@ -16,6 +16,7 @@ pub mod script;
 mod search;
 #[cfg(feature = "store")]
 mod store;
+pub mod template;
 pub mod text_export;
 pub mod transform;
 #[cfg(feature = "windows-formats")]
