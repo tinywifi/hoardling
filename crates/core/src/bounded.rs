@@ -82,6 +82,36 @@ impl Pattern {
         clock.check()?;
         Search::new(self, text, 0).find(0, &mut [], clock)
     }
+
+    /// Gives the start and end of every match, the same ones as `Regex::find_iter`,
+    /// until `each` returns false.
+    pub fn each_match(
+        &self,
+        text: &str,
+        clock: &mut Clock,
+        mut each: impl FnMut(usize, usize) -> bool,
+    ) -> Result<(), Exceeded> {
+        clock.check()?;
+        let mut slots = [None; 2];
+        let mut search = Search::new(self, text, slots.len());
+        let mut from = 0;
+        let mut last_end = None;
+        while search.find(from, &mut slots, clock)? {
+            let [Some(start), Some(end)] = slots.map(|slot| slot.map(NonMaxUsize::get)) else {
+                break;
+            };
+            if start == end && last_end == Some(end) {
+                from = end + 1;
+                continue;
+            }
+            if !each(start, end) {
+                break;
+            }
+            from = end;
+            last_end = Some(end);
+        }
+        Ok(())
+    }
 }
 
 /// A pattern and the text that takes the place of its matches.
@@ -384,6 +414,21 @@ mod tests {
     }
 
     #[test]
+    fn matches_end_when_asked_or_when_time_is_up() {
+        let pattern = Pattern::new("a").unwrap();
+        let mut ends = Vec::new();
+        let first_two = |_, end| {
+            ends.push(end);
+            ends.len() < 2
+        };
+        assert_eq!(pattern.each_match("aaaa", &mut minute(), first_two), Ok(()));
+        assert_eq!(ends, [1, 2]);
+        let mut clock = Clock::until(Instant::now());
+        let stopped = pattern.each_match("a", &mut clock, |_, _| true);
+        assert_eq!(stopped, Err(Exceeded));
+    }
+
+    #[test]
     fn a_result_has_to_fit_the_room() {
         let text = "a".repeat(1000);
         let fits = |pattern: &str, with: &str, room| {
@@ -506,6 +551,14 @@ mod tests {
         for text in texts {
             let found = bounded.is_match(text, &mut minute()).unwrap();
             assert_eq!(found, expected.is_match(text), "{pattern} on {text:?}");
+            let mut matches = Vec::new();
+            let mut keep = |start, end| {
+                matches.push(start..end);
+                true
+            };
+            bounded.each_match(text, &mut minute(), &mut keep).unwrap();
+            let expected_matches: Vec<_> = expected.find_iter(text).map(|m| m.range()).collect();
+            assert_eq!(matches, expected_matches, "{pattern} on {text:?}");
             let replaced = replacer.replace_all(text, usize::MAX, &mut minute());
             assert_eq!(
                 replaced.unwrap(),
