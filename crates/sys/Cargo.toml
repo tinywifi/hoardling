@@ -11,4 +11,6 @@ hoardling-core = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
 objc2 = { workspace = true }
-objc2-foundation = { workspace = true }
+block2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSObject", "NSEnumerator", "block2"] }
+objc2-app-kit = { workspace = true, features = ["NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "objc2-core-graphics"] }
