@@ -150,7 +150,7 @@ impl Step {
             Action::TrimLineEnds => Work::TrimLineEnds,
             Action::Replace { pattern, .. } if pattern.is_empty() => return Ok(None),
             Action::Replace { pattern, with } => {
-                Work::Replace(Replacer::new(pattern, with).map_err(Reason::BadPattern)?)
+                Work::Replace(Replacer::new(pattern, with).map_err(Reason::bad_pattern)?)
             }
         };
         let apps = match &rule.app {
@@ -663,7 +663,7 @@ mod tests {
         let mut nameless = rule(Action::TrimLineEnds);
         nameless.app = Some("\"\"".into());
         let rules = [
-            rule(replace("(unclosed", "")),
+            rule(replace("(unclosed,", "")),
             rule(replace(r"(\w+\s*){1000}{1000}", "")),
             rule(replace("a+", &"${".repeat(50_000))),
             nameless,
@@ -674,6 +674,8 @@ mod tests {
         assert_eq!(found, [0, 1, 2, 3]);
         let reason = |at: usize| problems[at].1.to_string();
         assert!((0..4).all(|at| !reason(at).is_empty()));
+        // The pattern can be a password.
+        assert!(!reason(0).contains("unclosed,"), "{}", reason(0));
         assert!(reason(2).contains("replacement"), "{}", reason(2));
         let cleaned = cleaner.clean("a ", &App::default()).unwrap();
         assert_eq!(cleaned.as_deref(), Some("b "));

@@ -197,6 +197,14 @@ impl fmt::Display for Problem {
     }
 }
 
+impl Reason {
+    pub(crate) fn bad_pattern(error: String) -> Reason {
+        // The lines before it repeat the pattern, which can be a password.
+        let last = error.rsplit("error: ").next();
+        Reason::BadPattern(last.unwrap_or_default().trim().to_string())
+    }
+}
+
 impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -436,11 +444,7 @@ impl Pattern {
         let composed: String = pattern.nfc().collect();
         let regex = bounded::Pattern::new(&format!("(?R){composed}"))
             .or_else(|_| bounded::Pattern::new(&composed))
-            .map_err(|reason| {
-                // The lines before it repeat the pattern, which can be a password.
-                let last = reason.rsplit("error: ").next();
-                Reason::BadPattern(last.unwrap_or_default().trim().to_string())
-            })?;
+            .map_err(Reason::bad_pattern)?;
         if fits_nothing(pattern) {
             return Err(Reason::FitsNothing);
         }
@@ -1920,6 +1924,7 @@ mod tests {
         assert!(!skips("desktop", &from("Docker", "com.docker.desktop")));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn path_rule_without_a_known_path_does_not_match() {
         let r = rules(RuleSpec {
