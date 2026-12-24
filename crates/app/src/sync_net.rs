@@ -1445,7 +1445,8 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let told = desk.start_send(&to, text("hello"), cancel.clone());
         thread::sleep(Duration::from_millis(300));
-        assert!(socket.accept().is_ok());
+        // Kept open, or the send could end by itself before it is cancelled.
+        let _open = socket.accept().unwrap();
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(told.recv_timeout(LONG), Ok(Err(SendError::Cancelled)));
     }
