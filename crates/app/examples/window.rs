@@ -5,8 +5,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use hoardling::cues::hints;
 use hoardling::direction::is_rtl;
-use hoardling::footer::hints;
 use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
 use slint::language::ColorScheme;
@@ -259,6 +259,7 @@ fn clip(kind: PreviewKind, source: &str, line: &str, detail: String) -> Clip {
     Clip {
         row: ClipRow {
             line: line.trim().into(),
+            kind,
             ..Default::default()
         },
         preview: PreviewData {

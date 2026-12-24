@@ -4,11 +4,15 @@ import { Theme } from "theme.slint";
 // The tests need Palette to stand in for the system. The app sets Theme.wanted.
 export { Palette, Theme }
 
+export enum PreviewKind { nothing, prose, code, colour, image, files }
+
 export struct ClipRow {
     // "14" and "m". Separate so that digits line up whatever the unit.
     age: string,
     age-unit: string,
     line: string,
+    // The same as in the preview of the clip.
+    kind: PreviewKind,
     pinned: bool,
     // The first of the kept clips, or the first one after them. The app sets it, so that no row has
     // to ask for the one before it.
@@ -17,8 +21,6 @@ export struct ClipRow {
     marked: bool,
     thumbnail: image,
 }
-
-export enum PreviewKind { nothing, prose, code, colour, image, files }
 
 export struct PreviewFile {
     name: string,
@@ -336,7 +338,8 @@ export component MainWindow inherits Window {
     out property <physical-length> preview-width: max(0px, preview-pane.measure);
     out property <physical-length> preview-height: max(0px, preview-pane.room);
     in property <string> notice;
-    // What the footer shows while there is no notice.
+    // What the footer shows while there is no notice, the most important first. Without room for all
+    // of them, the last ones are left out.
     in property <[KeyHint]> keys;
 
     // Every key press comes here first. True means that it is dealt with, false leaves it to the
@@ -651,11 +654,17 @@ export component MainWindow inherits Window {
                     accessible-live-region: polite;
                 }
 
-                if root.notice.is-empty: HorizontalLayout {
-                    alignment: start;
-                    spacing: 2 * Theme.gap;
+                if root.notice.is-empty: room := Rectangle {
+                    HorizontalLayout {
+                        x: 0;
+                        width: self.preferred-width;
+                        spacing: 2 * Theme.gap;
 
-                    for shown in root.keys: KeyHelp { hint: shown; }
+                        for shown in root.keys: KeyHelp {
+                            hint: shown;
+                            visible: self.x + self.width <= room.width;
+                        }
+                    }
                 }
             }
         }

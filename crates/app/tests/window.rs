@@ -2,9 +2,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::footer::hints;
+use hoardling::cues::hints;
 use hoardling::keymap::Keymap;
-use hoardling::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme};
+use hoardling::{
+    ClipRow, KeyHint, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme,
+};
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery};
 use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -127,6 +129,17 @@ impl Fixture {
             .filter_map(|text| text.accessible_label())
             .map(String::from)
             .collect()
+    }
+
+    fn set_rows(&self, rows: Vec<ClipRow>) {
+        self.window.set_rows(ModelRc::new(VecModel::from(rows)));
+    }
+
+    /// What the footer offers.
+    fn actions(&self) -> String {
+        let hints = hints(&self.window, &self.keys);
+        let actions = hints.iter().map(|hint| hint.action);
+        actions.collect::<Vec<_>>().join(", ")
     }
 
     fn with_role(&self, role: AccessibleRole) -> Vec<ElementHandle> {
@@ -488,26 +501,120 @@ fn empty_history_says_so() {
     assert!(!fixture.texts().contains(&"No matches".into()));
 }
 
+fn of_kind(kind: PreviewKind) -> ClipRow {
+    ClipRow {
+        kind,
+        ..clips(1).remove(0)
+    }
+}
+
 #[test]
-fn footer_lists_the_keys_that_apply() {
-    let fixture = Fixture::new(clips(1));
-    for action in ["paste", "paste plain", "remove", "close"] {
-        assert!(fixture.texts().contains(&action.into()), "{action}");
+fn footer_follows_the_selected_clip() {
+    use PreviewKind::{Code, Colour, Files, Image, Nothing, Prose};
+    let ctrl = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    let fixture = Fixture::new(Vec::new());
+    assert_eq!(fixture.actions(), "close");
+    for (kind, pinned, actions) in [
+        (Prose, false, "paste, paste plain, keep, remove, close"),
+        (
+            Prose,
+            true,
+            "paste, paste plain, stop keeping, remove, close",
+        ),
+        (Code, false, "paste, paste plain, keep, remove, close"),
+        (Colour, false, "paste, paste plain, keep, remove, close"),
+        (Files, false, "paste, paste paths, keep, remove, close"),
+        (Image, false, "paste, keep, remove, close"),
+        (Nothing, false, "paste, keep, remove, close"),
+    ] {
+        let mut row = of_kind(kind);
+        row.pinned = pinned;
+        fixture.set_rows(vec![of_kind(Prose), row]);
+        fixture.window.set_selected(1);
+        assert_eq!(fixture.actions(), actions, "{kind:?}");
+        assert!(fixture.texts().contains(&format!("{ctrl}+K")));
     }
 
-    fixture.window.set_preview(PreviewData {
-        kind: PreviewKind::Image,
-        ..Default::default()
-    });
-    assert!(!fixture.texts().contains(&"paste plain".into()));
-
+    fixture.set_rows(Vec::new());
     fixture.type_text("a");
-    assert!(fixture.texts().contains(&"clear search".into()));
+    assert_eq!(fixture.actions(), "clear search");
+}
 
-    fixture.window.set_rows(ModelRc::default());
-    let texts = fixture.texts();
-    assert!(!texts.contains(&"paste".into()));
-    assert!(!texts.contains(&"remove".into()));
+#[test]
+fn footer_speaks_of_all_selected_clips() {
+    use PreviewKind::{Code, Files, Image, Prose};
+    let fixture = Fixture::new(Vec::new());
+    for (kinds, kept, actions) in [
+        (
+            [Prose, Code, Prose],
+            [false; 3],
+            "paste 3, paste plain 3, keep 3, remove 3, close",
+        ),
+        (
+            [Files; 3],
+            [true; 3],
+            "paste 3, paste paths 3, stop keeping 3, remove 3, close",
+        ),
+        (
+            [Prose, Files, Prose],
+            [true, true, false],
+            "paste 3, remove 3, close",
+        ),
+        (
+            [Prose, Image, Prose],
+            [false; 3],
+            "paste 3, keep 3, remove 3, close",
+        ),
+    ] {
+        let mut rows: Vec<ClipRow> = kinds.map(of_kind).into();
+        for (row, pinned) in rows.iter_mut().zip(kept) {
+            row.pinned = pinned;
+            row.marked = true;
+        }
+        rows.push(of_kind(Image));
+        // The current row is one of the selection, marked or not.
+        rows[1].marked = false;
+        fixture.set_rows(rows);
+        fixture.window.set_selected(1);
+        assert_eq!(fixture.actions(), actions);
+    }
+}
+
+#[test]
+fn footer_leaves_out_whole_hints_from_the_end() {
+    let fixture = Fixture::new(vec![of_kind(PreviewKind::Prose)]);
+    let words = ["paste", "plain", "keep", "remove", "close"];
+    let mut last = 5;
+    for stretch in 1..13 {
+        let hints = words.map(|word| KeyHint {
+            key: "Ctrl+Shift+X".into(),
+            action: word.repeat(stretch).into(),
+        });
+        fixture
+            .window
+            .set_keys(ModelRc::new(VecModel::from(hints.to_vec())));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        let size = fixture.window.window().size();
+        assert_eq!(size.width, 720, "the hints must not widen the window");
+
+        let shown = fixture.with_role(AccessibleRole::Text).into_iter();
+        let shown: Vec<_> = shown
+            .filter(|text| text.absolute_position().y >= size.height as f32 - 32.0)
+            .collect();
+        let count = shown.len() / 2;
+        assert!((1..=last).contains(&count), "{count} after {last}");
+        last = count;
+        for (text, word) in shown.iter().skip(1).step_by(2).zip(words) {
+            let label = text.accessible_label().unwrap();
+            assert_eq!(label, word.repeat(stretch));
+            assert!(text.absolute_position().x + text.size().width <= 720.0 - 16.0);
+        }
+    }
+    assert_eq!(last, 1);
 }
 
 #[test]
