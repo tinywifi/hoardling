@@ -1,5 +1,7 @@
-use hoardling_core::{Added, Capture, ClipId, Error, Format, Kind, Store};
+use hoardling_core::{Added, Capture, ClipId, Error, Format, Kind, Query, Store};
 use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 fn text(s: &str, at: i64) -> Capture {
     Capture {
@@ -239,13 +241,10 @@ fn deleting_gives_space_back_in_steps() {
     };
     let id = new_id(store.add(&big).unwrap());
     store.delete(&[id]).unwrap();
-    let mut left = store.compact(0).unwrap();
-    assert!(left > 0, "a bounded delete leaves some pages for later");
-    while left > 0 {
-        let now = store.compact(200).unwrap();
-        assert!(now < left);
-        left = now;
-    }
+    let steps = compact_all(&mut store);
+    assert!(steps > 3, "1024 pages went back in {steps} steps");
+    let size = fs::metadata(&path).unwrap().len();
+    assert!(size < 256 * 1024, "{size} bytes left");
 }
 
 #[test]
@@ -258,11 +257,20 @@ fn clip_ids_are_never_reused() {
     assert!(c.0 > b.0 && b.0 > a.0, "{a:?} {b:?} {c:?}");
 }
 
+fn compact_all(store: &mut Store) -> usize {
+    let mut steps = 1;
+    while store.compact(200).unwrap() {
+        steps += 1;
+        assert!(steps < 5000, "the clean-up never ends");
+    }
+    steps
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-fn disk_bytes(path: &std::path::Path) -> Vec<u8> {
+fn disk_bytes(path: &Path) -> Vec<u8> {
     let mut all = fs::read(path).unwrap();
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
@@ -291,7 +299,7 @@ fn deleted_text_leaves_the_disk_after_compact() {
     }
 
     store.delete(&[doomed]).unwrap();
-    while store.compact(1000).unwrap() > 0 {}
+    compact_all(&mut store);
 
     let after = disk_bytes(&path);
     for p in probes {
@@ -301,7 +309,7 @@ fn deleted_text_leaves_the_disk_after_compact() {
 }
 
 #[test]
-fn pending_scrub_is_finished_at_open() {
+fn a_pending_clean_up_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     let mut store = Store::open(&path).unwrap().store;
@@ -310,9 +318,319 @@ fn pending_scrub_is_finished_at_open() {
     store.delete(&[id]).unwrap();
     drop(store);
 
-    let reopened = Store::open(&path).unwrap().store;
-    drop(reopened);
+    let mut store = Store::open(&path).unwrap().store;
+    assert!(store.compact(200).unwrap(), "work must be left");
+    compact_all(&mut store);
     let after = disk_bytes(&path);
     assert!(!contains(&after, b"zzq"));
     assert!(!contains(&after, b"jxk"));
+}
+
+// Enough different text that the search index takes many steps to rewrite.
+fn filler(i: u64) -> String {
+    let mut n = i.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut out = format!("filler {i}");
+    for _ in 0..40 {
+        n ^= n << 13;
+        n ^= n >> 7;
+        n ^= n << 17;
+        out.push_str(&format!(" {:x}", n >> 24));
+    }
+    out
+}
+
+fn filled_store(path: &Path, clips: u64) -> Store {
+    let mut store = Store::open(path).unwrap().store;
+    for i in 0..clips {
+        store.add(&text(&filler(i), i as i64)).unwrap();
+    }
+    store
+}
+
+fn hits(store: &Store, word: &str) -> usize {
+    let q = Query::parse(word, 0, 0).unwrap();
+    store.search(&q, 100).unwrap().len()
+}
+
+#[test]
+fn clean_up_leaves_room_for_adds_and_deletes_between_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 600);
+    let first = new_id(store.add(&text("qjzxkwvq-first", 1000)).unwrap());
+    let second = new_id(store.add(&text("xvvqzzkj-second", 1001)).unwrap());
+    // The index is one large segment from here on.
+    let old = new_id(store.add(&text("old", 1002)).unwrap());
+    store.delete(&[old]).unwrap();
+    compact_all(&mut store);
+
+    let mut other = Store::open(&path).unwrap().store;
+    store.delete(&[first]).unwrap();
+    let mut steps = 0;
+    while store.compact(200).unwrap() {
+        steps += 1;
+        assert!(steps < 1000, "adds keep the clean-up from finishing");
+        let word = format!("between-{steps}-");
+        other.add(&text(&word, 2000 + steps)).unwrap();
+        assert_eq!(hits(&store, &word), 1);
+        assert_eq!(hits(&store, "filler").min(1), 1);
+        if steps == 5 {
+            other.delete(&[second]).unwrap();
+        }
+    }
+    assert!(steps > 10, "the index was rewritten in {steps} steps");
+
+    let after = disk_bytes(&path);
+    for p in [&b"qjz"[..], b"kwv", b"xvv", b"qzz"] {
+        let shown = String::from_utf8_lossy(p).into_owned();
+        assert!(!contains(&after, p), "{shown} is still on disk");
+    }
+    assert_eq!(hits(&store, &filler(7)), 1);
+    assert_eq!(hits(&store, "between-3-"), 1);
+}
+
+#[test]
+fn one_compact_step_writes_little() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 1500);
+    let id = new_id(store.add(&text("qjzxkwvq", 2000)).unwrap());
+    store.delete(&[id]).unwrap();
+
+    // The log is emptied before each step and a reader keeps it from being
+    // truncated after, so its size is what the step wrote.
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let wal = dir.path().join("clips.db-wal");
+    let limit = 300 * 4096;
+    let mut steps = 0;
+    loop {
+        side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); BEGIN; SELECT count(*) FROM clips;")
+            .unwrap();
+        let more = store.compact(u32::MAX).unwrap();
+        side.execute_batch("COMMIT").unwrap();
+        let wrote = fs::metadata(&wal).unwrap().len();
+        if !more || wrote == 0 {
+            break;
+        }
+        assert!(wrote < limit, "a step wrote {wrote} bytes");
+        steps += 1;
+        assert!(steps < 1000, "the clean-up never ends");
+    }
+    assert!(steps > 10, "the index was rewritten in {steps} steps");
+    compact_all(&mut store);
+    assert!(!contains(&disk_bytes(&path), b"qjz"));
+}
+
+#[test]
+fn an_add_during_the_clean_up_does_not_do_its_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 1500);
+    let mut other = Store::open(&path).unwrap().store;
+    let old = store.recent(1, Some(100)).unwrap()[0].id;
+    store.delete(&[old]).unwrap();
+
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let wal = dir.path().join("clips.db-wal");
+    let mut i = 5000;
+    while store.compact(200).unwrap() {
+        side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let long: String = (i..i + 10).map(filler).collect();
+        other.add(&text(&long, i as i64)).unwrap();
+        let pages = fs::metadata(&wal).unwrap().len() / 4096;
+        assert!(pages < 100, "add {i} wrote {pages} pages");
+        i += 1;
+        assert!(i < 6000, "the clean-up never ends");
+    }
+    assert!(i > 5010);
+}
+
+#[test]
+fn long_gaps_take_no_room_in_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let gap = " ".repeat(100_000);
+    store
+        .add(&text(&format!("left{gap}right one gap\n\n\nnext"), 1))
+        .unwrap();
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let size: i64 = side
+        .query_row("SELECT sum(length(block)) FROM clip_text_data", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(size < 10_000, "{size} bytes of index");
+
+    for found in ["left", "right one", "one gap", "next"] {
+        assert_eq!(hits(&store, found), 1, "{found}");
+    }
+    // A space in a query is one space, as it is without the shortening.
+    for missed in ["left right", "gap next"] {
+        assert_eq!(hits(&store, missed), 0, "{missed}");
+    }
+}
+
+#[test]
+fn compact_gives_up_at_once_when_it_cannot_get_a_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let id = new_id(store.add(&text("qjzxkwvq", 1)).unwrap());
+    let side = rusqlite::Connection::open(&path).unwrap();
+
+    // A reader keeps the log from being truncated.
+    side.execute_batch("BEGIN; SELECT count(*) FROM clips;")
+        .unwrap();
+    store.delete(&[id]).unwrap();
+    let mut slowest = Duration::ZERO;
+    for _ in 0..10 {
+        let t = Instant::now();
+        assert!(store.compact(200).unwrap(), "the log still has the text");
+        slowest = slowest.max(t.elapsed());
+    }
+    side.execute_batch("COMMIT").unwrap();
+
+    // A writer keeps every step out.
+    side.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let t = Instant::now();
+    assert!(store.compact(200).unwrap());
+    slowest = slowest.max(t.elapsed());
+    side.execute_batch("COMMIT").unwrap();
+    assert!(slowest < Duration::from_millis(1000), "took {slowest:?}");
+
+    compact_all(&mut store);
+    assert!(!contains(&disk_bytes(&path), b"qjz"));
+}
+
+#[test]
+fn compact_with_nothing_to_do_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 3);
+    let before = disk_bytes(&path);
+    assert!(!store.compact(200).unwrap());
+    assert!(before == disk_bytes(&path));
+}
+
+fn percentile(sorted: &[Duration], p: usize) -> Duration {
+    sorted[(sorted.len() - 1) * p / 100]
+}
+
+fn report(name: &str, mut times: Vec<Duration>) {
+    times.sort();
+    println!(
+        "{name}: n {} median {:?} p99 {:?} longest {:?}",
+        times.len(),
+        percentile(&times, 50),
+        percentile(&times, 99),
+        times[times.len() - 1]
+    );
+}
+
+// Runs on a file of 50,000 clips in the build folder, since /tmp may be held in
+// memory. COMPACT_TEXT names a file to cut the clips from, instead of random
+// words.
+#[test]
+#[ignore]
+fn compact_speed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = dir.path().join("speed.db");
+    let sample = std::env::var("COMPACT_TEXT").map(|p| fs::read(p).unwrap());
+    let body = |i: u64| match &sample {
+        Ok(bytes) => {
+            let start = i as usize * 500 % (bytes.len() - 500);
+            format!(
+                "{i} {}",
+                String::from_utf8_lossy(&bytes[start..start + 500])
+            )
+        }
+        Err(_) => filler(i),
+    };
+    let mut store = Store::open(&path).unwrap().store;
+    let clips = 50_000;
+    for i in 0..clips {
+        store.add(&text(&body(i), i as i64)).unwrap();
+    }
+    println!(
+        "{clips} clips, {} MB",
+        fs::metadata(&path).unwrap().len() >> 20
+    );
+
+    let busy = AtomicBool::new(true);
+    let mut next = clips;
+    let mut others = |run: &mut dyn FnMut()| {
+        busy.store(true, Ordering::Relaxed);
+        let first = next;
+        next += 100_000;
+        std::thread::scope(|s| {
+            let adder = s.spawn(|| {
+                let mut other = Store::open(&path).unwrap().store;
+                let mut times = Vec::new();
+                for i in first.. {
+                    if !busy.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let clip = text(&body(i), i as i64);
+                    let t = Instant::now();
+                    other.add(&clip).unwrap();
+                    times.push(t.elapsed());
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                times
+            });
+            // No such clip: this takes the write lock and writes nothing, so it
+            // times only the wait.
+            let prober = s.spawn(|| {
+                let mut other = Store::open(&path).unwrap().store;
+                let mut times = Vec::new();
+                while busy.load(Ordering::Relaxed) {
+                    let t = Instant::now();
+                    other.touch(ClipId(0), 0).unwrap();
+                    times.push(t.elapsed());
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                times
+            });
+            run();
+            busy.store(false, Ordering::Relaxed);
+            report("  add", adder.join().unwrap());
+            report("  lock wait", prober.join().unwrap());
+        });
+    };
+
+    println!("no clean-up");
+    others(&mut || std::thread::sleep(Duration::from_secs(10)));
+
+    for pause in [5, 0] {
+        // An old clip, so the largest segment of the index has to be rewritten.
+        let doomed = store.recent(1, Some(1000)).unwrap()[0].id;
+        store.delete(&[doomed]).unwrap();
+        println!("clean-up, {pause} ms between steps");
+        others(&mut || {
+            let started = Instant::now();
+            let mut steps = Vec::new();
+            loop {
+                let t = Instant::now();
+                let more = store.compact(256).unwrap();
+                steps.push(t.elapsed());
+                if !more {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(pause));
+            }
+            println!("  took {:?}", started.elapsed());
+            report("  step", steps);
+        });
+    }
+
+    compact_all(&mut store);
+    let t = Instant::now();
+    for _ in 0..10_000 {
+        assert!(!store.compact(256).unwrap());
+    }
+    println!("nothing to do: {:?} a call", t.elapsed() / 10_000);
 }
