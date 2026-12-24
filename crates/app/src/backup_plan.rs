@@ -24,13 +24,14 @@ const FULL: &str =
 const NOT_READABLE: &str =
     "The new backup could not be read back, so the older ones were kept. It will be tried again.";
 const FAILED: &str = "The backup could not be made. Check the backup folder or choose another. It will be tried again.";
+const NOT_FLUSHED: &str = "The backup was made, but its folder could not be saved to disk, so older backups were not removed. Check the backup folder or choose another.";
 const OWN_FOLDER: &str = "The backup could not be made because Hoardling cannot write to its own data folder. It will be tried again.";
 
 /// How long until a backup is due, given when the good ones were made. `None` means never.
 ///
 /// A backup less than one interval away from `now`, before or after it, holds the next one back.
 /// So one dated far in the future by a wrong clock stops nothing, and the one made now counts.
-pub fn due_in(
+fn due_in(
     made: impl IntoIterator<Item = SystemTime>,
     every: Every,
     now: SystemTime,
@@ -62,13 +63,15 @@ pub enum Step {
     Off,
     /// All is well and nothing is due.
     Waiting,
-    Made(PathBuf),
+    /// `tell` is set the first time the old backups could not be removed safely.
+    Made {
+        path: PathBuf,
+        tell: Option<&'static str>,
+    },
     /// Another run has not finished.
     Busy,
     /// `tell` is set the first time only.
-    Failed {
-        tell: Option<&'static str>,
-    },
+    Failed { tell: Option<&'static str> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,27 +91,35 @@ struct Failure {
 /// Keep one for as long as the app runs.
 pub struct BackupPlan {
     data_dir: PathBuf,
+    machine: String,
     failure: Option<Failure>,
+    /// The backup folder about which `NOT_FLUSHED` was told.
+    unflushed: Option<String>,
 }
 
 impl BackupPlan {
-    pub fn new(data_dir: PathBuf) -> Self {
+    /// `machine` is any text that stays the same on this computer and differs on another. Only
+    /// a hash of it is used.
+    pub fn new(data_dir: PathBuf, machine: &str) -> Self {
         Self {
             data_dir,
+            machine: machine.to_string(),
             failure: None,
+            unflushed: None,
         }
     }
 
     /// Makes a backup if one is due and then removes the ones that are too many.
     ///
-    /// `write` writes the whole history to a path that does not exist yet. `check` says whether a
-    /// path opens as a history of ours and must not change it or create anything.
+    /// `write` writes the whole history to a path that does not exist yet. `check` gives the
+    /// number of clips of a path that opens as a history of ours, and must not change it or create
+    /// anything.
     pub fn run(
         &mut self,
         settings: &ScheduledBackup,
         now: SystemTime,
         write: impl FnMut(&Path) -> io::Result<()>,
-        check: impl Fn(&Path) -> bool,
+        check: impl Fn(&Path) -> Option<u64>,
     ) -> Ran {
         self.run_on(&RealDisk, settings, now, write, check)
     }
@@ -119,7 +130,7 @@ impl BackupPlan {
         settings: &ScheduledBackup,
         now: SystemTime,
         mut write: impl FnMut(&Path) -> io::Result<()>,
-        check: impl Fn(&Path) -> bool,
+        check: impl Fn(&Path) -> Option<u64>,
     ) -> Ran {
         let Some(interval) = interval(settings.every) else {
             self.failure = None;
@@ -172,13 +183,13 @@ impl BackupPlan {
     }
 
     fn attempt(
-        &self,
+        &mut self,
         disk: &impl Disk,
         settings: &ScheduledBackup,
         interval: Duration,
         now: SystemTime,
         write: &mut impl FnMut(&Path) -> io::Result<()>,
-        check: &impl Fn(&Path) -> bool,
+        check: &impl Fn(&Path) -> Option<u64>,
     ) -> Result<(Step, Duration), &'static str> {
         // A relative path would depend on where the app was started from.
         let folder = Path::new(&settings.folder);
@@ -186,7 +197,9 @@ impl BackupPlan {
             return Err(NO_FOLDER);
         }
         // Locked until the end of this function, or until the process dies.
-        let Some((_lock, tag)) = lock_and_tag(&self.data_dir).map_err(|_| OWN_FOLDER)? else {
+        let Some((_lock, tag)) =
+            lock_and_tag(&self.data_dir, &self.machine).map_err(|_| OWN_FOLDER)?
+        else {
             return Ok((Step::Busy, FIRST_PAUSE));
         };
         let prefix = format!("hoardling-backup-{tag}-");
@@ -202,7 +215,7 @@ impl BackupPlan {
         ours.sort_by_key(|b| std::cmp::Reverse(b.number));
 
         let holds_back = |b: &&Backup| {
-            due_in([b.made], settings.every, now) > Some(Duration::ZERO) && check(&b.path)
+            due_in([b.made], settings.every, now) > Some(Duration::ZERO) && check(&b.path).is_some()
         };
         let recent = ours.iter().filter(holds_back).map(|b| b.made);
         if let Some(wait) = due_in(recent, settings.every, now).filter(|d| !d.is_zero()) {
@@ -215,44 +228,90 @@ impl BackupPlan {
         let path = folder.join(&name);
         let temporary = folder.join(format!("{name}.tmp"));
         let written = write(&temporary).map_err(|e| sentence(&e)).and_then(|()| {
-            if !check(&temporary) {
-                return Err(NOT_READABLE);
-            }
+            let clips = check(&temporary).ok_or(NOT_READABLE)?;
             disk.flush(&temporary)
+                .or_else(without_flushing)
                 .and_then(|()| disk.rename(&temporary, &path))
-                .map_err(|e| sentence(&e))
+                .map_err(|e| sentence(&e))?;
+            Ok(clips)
         });
-        if let Err(sentence) = written {
-            for suffix in LEFTOVERS {
-                let _ = disk.remove(&folder.join(format!("{name}{suffix}")));
+        let clips = match written {
+            Ok(clips) => clips,
+            Err(sentence) => {
+                for suffix in LEFTOVERS {
+                    let _ = disk.remove(&folder.join(format!("{name}{suffix}")));
+                }
+                return Err(sentence);
             }
-            return Err(sentence);
-        }
+        };
 
         // Old ones go only once the new name is on the disk. Some file systems cannot say.
-        let lasting = match disk.flush_folder(folder) {
-            Ok(()) => true,
-            Err(e) => matches!(
-                e.kind(),
-                io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
-            ),
-        };
-        if lasting {
-            let keep = match settings.keep {
-                n @ 1..=MOST_KEPT => n,
-                _ => MOST_KEPT,
-            };
-            let too_many = ours
-                .iter()
-                .filter(|b| check(&b.path))
-                .skip(keep as usize - 1);
-            for old in too_many {
-                // One that stays now is tried again after the next backup.
-                let _ = disk.remove(&old.path);
-            }
+        if disk.flush_folder(folder).or_else(without_flushing).is_err() {
+            let told = self.unflushed.replace(settings.folder.clone());
+            let tell = (told.as_ref() != Some(&settings.folder)).then_some(NOT_FLUSHED);
+            return Ok((Step::Made { path, tell }, interval));
         }
-        Ok((Step::Made(path), interval))
+        self.unflushed = None;
+        prune(disk, &ours, clips, settings.keep, check);
+        Ok((Step::Made { path, tell: None }, interval))
     }
+}
+
+/// Removes the backups that are too many. `ours` is newest first and lacks the one just made,
+/// which holds `clips`.
+fn prune(
+    disk: &impl Disk,
+    ours: &[Backup],
+    clips: u64,
+    keep: u32,
+    check: &impl Fn(&Path) -> Option<u64>,
+) {
+    let keep = match keep {
+        n @ 1..=MOST_KEPT => n,
+        _ => MOST_KEPT,
+    };
+    let good: Vec<(&Backup, u64)> = ours
+        .iter()
+        .filter_map(|b| Some((b, check(&b.path)?)))
+        .collect();
+    // A history that lost most of its clips by mistake must not push out the last backup that
+    // still has them.
+    let before_the_loss = good
+        .iter()
+        .position(|&(_, held)| held > clips.saturating_mul(2) && held >= clips.saturating_add(20));
+    for (at, (old, _)) in good.iter().enumerate().skip(keep as usize - 1) {
+        if Some(at) != before_the_loss {
+            // One that stays now is tried again after the next backup.
+            let _ = disk.remove(&old.path);
+        }
+    }
+}
+
+fn without_flushing(e: io::Error) -> io::Result<()> {
+    if cannot_flush(&e) { Ok(()) } else { Err(e) }
+}
+
+fn cannot_flush(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+    )
+}
+
+/// `sync_all`, or plain `fsync` where the stronger call that macOS makes is refused, as on many
+/// network shares.
+fn sync(file: &File) -> io::Result<()> {
+    let synced = file.sync_all();
+    #[cfg(unix)]
+    if synced.as_ref().is_err_and(cannot_flush) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is open for as long as `file` lives.
+        return match unsafe { libc::fsync(file.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        };
+    }
+    synced
 }
 
 /// What a backup in the making can leave behind, the database's own side files included.
@@ -301,9 +360,9 @@ impl Drop for Lock {
     }
 }
 
-/// `None` when another run holds the lock. The tag depends on the data folder's own path too, so
-/// that a copy of that folder is a different copy of the app.
-fn lock_and_tag(data_dir: &Path) -> io::Result<Option<(Lock, String)>> {
+/// `None` when another run holds the lock. The tag depends on the machine and the data folder's
+/// own path too, so that a copy of that folder is a different copy of the app.
+fn lock_and_tag(data_dir: &Path, machine: &str) -> io::Result<Option<(Lock, String)>> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -324,7 +383,10 @@ fn lock_and_tag(data_dir: &Path) -> io::Result<Option<(Lock, String)>> {
         file.write_all(&bytes)?;
         file.sync_all()?;
     }
-    bytes.extend_from_slice(data_dir.as_os_str().as_encoded_bytes());
+    bytes.extend_from_slice(machine.as_bytes());
+    bytes.push(0);
+    // One spelling for each folder, whatever way the app was started.
+    bytes.extend_from_slice(data_dir.canonicalize()?.as_os_str().as_encoded_bytes());
     let tag = blake3::hash(&bytes).to_hex()[..16].to_string();
     Ok(Some((Lock(file), tag)))
 }
@@ -364,7 +426,7 @@ impl Disk for RealDisk {
     }
 
     fn flush(&self, file: &Path) -> io::Result<()> {
-        OpenOptions::new().write(true).open(file)?.sync_all()
+        sync(&OpenOptions::new().write(true).open(file)?)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -374,7 +436,7 @@ impl Disk for RealDisk {
     // Windows cannot open a folder this way.
     fn flush_folder(&self, folder: &Path) -> io::Result<()> {
         if cfg!(unix) {
-            File::open(folder)?.sync_all()?;
+            sync(&File::open(folder)?)?;
         }
         Ok(())
     }
@@ -386,7 +448,7 @@ impl Disk for RealDisk {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::io::ErrorKind;
 
     use super::*;
@@ -401,8 +463,10 @@ mod tests {
         Duration::from_secs(n * DAY)
     }
 
-    fn check(path: &Path) -> bool {
-        fs::read_to_string(path).is_ok_and(|text| text.starts_with(GOOD))
+    /// A good file says `ours`, and may say how many clips it holds after that.
+    fn check(path: &Path) -> Option<u64> {
+        let text = fs::read_to_string(path).ok()?;
+        Some(text.strip_prefix(GOOD)?.trim().parse().unwrap_or(0))
     }
 
     fn write(path: &Path) -> io::Result<()> {
@@ -421,7 +485,7 @@ mod tests {
             let data = tempfile::tempdir().unwrap();
             let folder = tempfile::tempdir().unwrap();
             Setup {
-                plan: BackupPlan::new(data.path().to_path_buf()),
+                plan: BackupPlan::new(data.path().to_path_buf(), "this machine"),
                 settings: ScheduledBackup {
                     every: Every::Day,
                     folder: folder.path().to_str().unwrap().to_string(),
@@ -438,7 +502,16 @@ mod tests {
 
         fn made(&mut self, day: u64) -> PathBuf {
             match self.run(day).step {
-                Step::Made(path) => path,
+                Step::Made { path, .. } => path,
+                other => panic!("day {day}: {other:?}"),
+            }
+        }
+
+        /// A backup of a history with this many clips.
+        fn holding(&mut self, day: u64, clips: u64) -> PathBuf {
+            let write = |path: &Path| fs::write(path, format!("{GOOD} {clips}"));
+            match self.plan.run(&self.settings, at(day), write, check).step {
+                Step::Made { path, .. } => path,
                 other => panic!("day {day}: {other:?}"),
             }
         }
@@ -528,6 +601,8 @@ mod tests {
             "notes.txt".to_string(),
             "history.db".to_string(),
             "x.tmp".to_string(),
+            "other.db.tmp".to_string(),
+            "hoardling-backup-0000000000000000-000001-5.db.tmp".to_string(),
             format!("copy of {name}"),
             name.replace(".db", " (2).db"),
         ];
@@ -615,7 +690,7 @@ mod tests {
         assert!(!folder.exists());
         fs::create_dir(&folder).unwrap();
         let ran = s.plan.run(&s.settings, now, write, check);
-        assert!(matches!(ran.step, Step::Made(_)));
+        assert!(matches!(ran.step, Step::Made { .. }));
     }
 
     #[test]
@@ -686,6 +761,158 @@ mod tests {
         assert_eq!(s.names().len(), 1);
     }
 
+    #[test]
+    fn one_backup_from_before_the_history_shrank_stays() {
+        let mut s = Setup::new(5);
+        let older = s.holding(0, 100);
+        let newest_big = s.holding(1, 90);
+        s.settings.keep = 1;
+        let small: Vec<_> = (2..5).map(|day| s.holding(day, 1)).collect();
+        assert!(!older.exists() && newest_big.exists());
+        assert!(!small[0].exists() && !small[1].exists() && small[2].exists());
+        assert_eq!(s.names().len(), 2);
+    }
+
+    #[test]
+    fn a_small_loss_keeps_nothing_extra() {
+        for (before, after, stays) in [(20, 0, true), (19, 0, false), (100, 50, false)] {
+            let mut s = Setup::new(1);
+            let old = s.holding(0, before);
+            s.holding(1, after);
+            assert_eq!(old.exists(), stays, "{before} {after}");
+        }
+    }
+
+    /// Writes down what happens, and can make either flush fail.
+    #[derive(Default)]
+    struct Recording {
+        log: RefCell<Vec<&'static str>>,
+        flush: Option<ErrorKind>,
+        flush_folder: Option<ErrorKind>,
+    }
+
+    impl Recording {
+        fn note(&self, call: &'static str, fails: Option<ErrorKind>) -> io::Result<()> {
+            self.log.borrow_mut().push(call);
+            fails.map_or(Ok(()), |kind| Err(kind.into()))
+        }
+
+        fn run(&self, s: &mut Setup, day: u64) -> Step {
+            let writes = |path: &Path| {
+                self.note("write", None)?;
+                write(path)
+            };
+            let checks = |path: &Path| {
+                self.log.borrow_mut().push("check");
+                check(path)
+            };
+            s.plan
+                .run_on(self, &s.settings, at(day), writes, checks)
+                .step
+        }
+    }
+
+    impl Disk for Recording {
+        fn list(&self, folder: &Path) -> io::Result<Vec<String>> {
+            self.note("list", None)?;
+            RealDisk.list(folder)
+        }
+        fn flush(&self, _: &Path) -> io::Result<()> {
+            self.note("flush", self.flush)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.note("rename", None)?;
+            RealDisk.rename(from, to)
+        }
+        fn flush_folder(&self, _: &Path) -> io::Result<()> {
+            self.note("flush_folder", self.flush_folder)
+        }
+        fn remove(&self, file: &Path) -> io::Result<()> {
+            self.note("remove", None)?;
+            RealDisk.remove(file)
+        }
+    }
+
+    #[test]
+    fn old_ones_go_only_after_the_new_one_is_on_the_disk() {
+        let mut s = Setup::new(1);
+        s.made(0);
+        let disk = Recording::default();
+        disk.run(&mut s, 1);
+        assert_eq!(
+            *disk.log.borrow(),
+            [
+                "list",
+                "write",
+                "check",
+                "flush",
+                "rename",
+                "flush_folder",
+                "check",
+                "remove"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_flushed_removes_nothing_and_is_told_once() {
+        let mut s = Setup::new(1);
+        let old = s.made(0);
+        let disk = Recording {
+            flush_folder: Some(ErrorKind::Other),
+            ..Recording::default()
+        };
+        for (day, tell) in [(1, Some(NOT_FLUSHED)), (2, None)] {
+            let step = disk.run(&mut s, day);
+            assert!(
+                matches!(step, Step::Made { tell: said, .. } if said == tell),
+                "{step:?}"
+            );
+        }
+        assert!(old.exists());
+        assert_eq!(s.names().len(), 3);
+    }
+
+    #[test]
+    fn a_file_system_that_cannot_flush_still_gets_backups() {
+        for kind in [ErrorKind::Unsupported, ErrorKind::InvalidInput] {
+            let mut s = Setup::new(1);
+            let old = s.made(0);
+            let disk = Recording {
+                flush: Some(kind),
+                flush_folder: Some(kind),
+                ..Recording::default()
+            };
+            let step = disk.run(&mut s, 1);
+            assert!(matches!(step, Step::Made { tell: None, .. }), "{step:?}");
+            assert!(!old.exists());
+        }
+    }
+
+    #[test]
+    fn another_machine_has_its_own_backups() {
+        let mut s = Setup::new(1);
+        let first = s.made(0);
+        s.plan = BackupPlan::new(s.data.path().to_path_buf(), "that machine");
+        s.made(1);
+        assert!(first.exists());
+    }
+
+    #[test]
+    fn another_spelling_of_the_data_folder_is_the_same_copy() {
+        let mut s = Setup::new(1);
+        let first = s.made(0);
+        s.plan = BackupPlan::new(
+            s.data
+                .path()
+                .join("..")
+                .join(s.data.path().file_name().unwrap()),
+            "this machine",
+        );
+        s.made(1);
+        assert!(!first.exists());
+    }
+
     /// Fails the nth call, or with `dead` every call from the nth on, as after a crash.
     struct FailingDisk {
         nth: usize,
@@ -743,14 +970,14 @@ mod tests {
                     disk.step()?;
                     write(path)
                 };
-                let checks = |path: &Path| disk.step().is_ok() && check(path);
+                let checks = |path: &Path| disk.step().ok().and_then(|()| check(path));
                 let ran = s.plan.run_on(&disk, &s.settings, at(1), writes, checks);
                 let new = match &ran.step {
-                    Step::Made(path) => Some(path.clone()),
+                    Step::Made { path, .. } => Some(path.clone()),
                     _ => None,
                 };
                 assert!(
-                    new.as_deref().is_some_and(check) || check(&old),
+                    new.as_deref().and_then(check).is_some() || check(&old).is_some(),
                     "{nth} {dead}"
                 );
                 // The next good run tidies up and leaves exactly the newest one.

@@ -293,7 +293,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Transfer, "export-text", "Export as text or CSV", "Writes text clips to one text or CSV file, and images to a folder with the time in their names. The files are not encrypted."),
     command(Area::Transfer, "backup-now", "Back up now", "Writes a copy of the whole history to a file you choose."),
     command(Area::Transfer, "restore-backup", "Restore a backup", "Replaces the history with a backup. The history you have now is kept beside it."),
-    setting(Area::Transfer, "scheduled-backup", "Back up regularly", "Writes a copy of the history to a folder you choose, every day or every week, and keeps the newest few.", Control::List).not_measured(),
+    setting(Area::Transfer, "scheduled-backup", "Back up regularly", "Writes a copy of the history to a folder you choose, every day or every week, and keeps the newest few. One backup from before the history shrank is kept on top of the number, also when you cleared the history on purpose, so if you clear it for privacy, delete the backups too.", Control::List).not_measured(),
     command(Area::Transfer, "export-settings", "Export settings", "Writes settings, keys and rules to one file. Passwords and paired machines are left out."),
     command(Area::Transfer, "import-settings", "Import settings", "Takes over settings from a file and shows what changes first. It does not turn on scripts, sync or anything that runs programs or opens this computer to others."),
     setting(Area::Sync, "sync", "Sync with your other machines", "Lets you send clips to machines you paired, over the local network and encrypted. While it is on, this computer listens for them.", Control::Switch).not_measured(),
