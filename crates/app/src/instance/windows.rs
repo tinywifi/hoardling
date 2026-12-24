@@ -559,15 +559,16 @@ mod tests {
     }
 
     #[test]
-    fn a_start_in_another_session_is_told_so() {
+    fn another_session_cannot_ask_for_the_window() {
         let dir = tempfile::tempdir().unwrap();
         first(dir.path()).serve(echo).unwrap();
         let mut client = running(dir.path());
         // Saying that we are elsewhere makes our own session the other one.
         client.0.session += 1;
-        let start = Command::Start { hidden: false };
-        let answer = client.send(&start).unwrap().unwrap_err();
-        assert!(answer.contains("another session"), "{answer}");
+        for command in [Command::Start { hidden: false }, Command::Show] {
+            let answer = client.send(&command).unwrap().unwrap_err();
+            assert!(answer.contains("another session"), "{answer}");
+        }
         assert_eq!(client.send(&Command::Quit).unwrap(), Ok("quit".into()));
     }
 

@@ -143,7 +143,8 @@ impl Client {
         })?;
         let mut stream = self.connect()?;
         // Its window would open where the person who asked cannot see it.
-        if matches!(command, Command::Start { .. }) && self.0.is_elsewhere(&stream) {
+        if matches!(command, Command::Start { .. } | Command::Show) && self.0.is_elsewhere(&stream)
+        {
             return Ok(Err(
                 "Hoardling is already running in another session of this user".into(),
             ));
