@@ -119,8 +119,12 @@ fn hang(port: &str) -> ! {
 
 #[cfg(unix)]
 fn lower_priority() -> bool {
-    // SAFETY: reads this process's own nice value.
-    unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) > 0 }
+    // The test itself may have been started with any nice value.
+    // SAFETY: reads the nice values of this process and its parent.
+    unsafe {
+        let parent = libc::getppid() as libc::id_t;
+        libc::getpriority(libc::PRIO_PROCESS, 0) > libc::getpriority(libc::PRIO_PROCESS, parent)
+    }
 }
 
 #[cfg(windows)]

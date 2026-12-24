@@ -1,0 +1,192 @@
+# Releasing Hoardling
+
+`.github/workflows/release.yml` builds these files and checks them on real
+machines. It publishes nothing.
+
+| File | What it is |
+| --- | --- |
+| `Hoardling-<version>-x64-setup.exe` | Windows installer for one user, no administrator needed |
+| `Hoardling-<version>-x64-portable.zip` | Windows program that keeps its data in its own folder |
+| `Hoardling-<version>-macos.dmg` | macOS 11 or later, Apple silicon and Intel |
+| `SHA256SUMS` | SHA-256 of each file above |
+
+## Making a release
+
+1. Set `version` in the workspace `Cargo.toml`, build once so `Cargo.lock`
+   follows, and commit.
+2. Tag that commit `v<version>` and push the tag. The workflow stops if the tag
+   and `Cargo.toml` disagree. It can also be started by hand from the Actions
+   page, without a tag, to try a build.
+3. Download the artifact called `Hoardling-<version>`. It holds all the files.
+4. Install it on a real desktop of each system and try the hotkey, the tray icon
+   and pasting. The workflow cannot test those.
+5. Create a draft release on GitHub for the tag and upload the files and
+   `SHA256SUMS`.
+6. Write and sign the update manifest as [updates.md](updates.md) says, and
+   upload it and its signature to the same draft.
+7. Publish the draft.
+
+Every normal release needs that manifest. Copies already installed read it from
+whatever GitHub calls the latest release, so a release without one breaks every
+update check from the moment it is published. That is why it stays a draft until
+the manifest and the signature are both there. A pre-release never becomes the
+latest one and gets no manifest.
+
+## Update key
+
+Set the repository variable `HOARDLING_UPDATE_KEY` to the public key from
+[updates.md](updates.md). It is a variable and not a secret, because it is in
+every copy of the program anyway. The secret key never goes to GitHub.
+
+While the variable is empty, the workflow still builds but shows a warning. Such
+a build has no update check, and people who install it can never be told about a
+newer version.
+
+If an antivirus program flags a build, report it to the maker as a false
+positive. Microsoft takes reports at
+<https://www.microsoft.com/wdsi/filesubmission>.
+
+## Signing
+
+A build without certificates still works, and the log says "Not signed". Windows
+SmartScreen and macOS Gatekeeper then warn people who download it. Signing starts
+as soon as these secrets exist in the `release` environment:
+
+| Secret | Contents |
+| --- | --- |
+| `WINDOWS_CERTIFICATE` | PFX file with the certificate and its key, in base64 |
+| `WINDOWS_CERTIFICATE_PASSWORD` | Password of that file |
+| `MACOS_CERTIFICATE` | `.p12` file with a Developer ID Application certificate, in base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | Password of that file |
+| `MACOS_NOTARY_KEY` | App Store Connect API key, the text of the `.p8` file |
+| `MACOS_NOTARY_KEY_ID` | Id of that key |
+| `MACOS_NOTARY_ISSUER` | Issuer id shown next to it |
+
+Do not store them as ordinary repository secrets. Anyone who can push a branch
+can change the workflow on it and read those. The Windows and macOS jobs belong
+to an environment called `release`, which the owner sets up once, before the
+first run:
+
+1. In the repository, open Settings, Environments, and create `release`. If it
+   does not exist, the first run creates it without any protection.
+2. Under deployment branches and tags, choose "Selected branches and tags" and
+   add the branch `main` and the tag `v*`.
+3. Turn on "Required reviewers" and add the owner. Each run then waits until the
+   owner approves it. Look at what is being built before approving.
+4. Add the secrets above as the environment's own secrets.
+5. Under Settings, Rules, add a tag ruleset for `v*`, so that only the owner can
+   create those tags.
+
+In a private repository, GitHub offers environments only on paid plans, and
+required reviewers only on Enterprise. In a public one everybody has both.
+
+The build runs code from Hoardling's dependencies on the same machine before the
+signing step. The certificates are only handed to the signing step, but a
+dependency that turned hostile could still wait for them. `Cargo.lock` pins the
+versions, so read its changes before approving.
+
+Certificate authorities now keep new Windows signing keys on a hardware token or
+in their own cloud service, so there may be no PFX file to upload. In that case
+replace the `signtool` options in `packaging/windows/package.ps1` with the ones
+the service gives. The program, the installer and the uninstaller all go through
+them.
+
+Without a Developer ID certificate the macOS app is signed ad hoc. macOS ties the
+Accessibility permission to the signature, so people have to grant it again after
+every unsigned update.
+
+## Windows
+
+| What | Where |
+| --- | --- |
+| Program | `%LOCALAPPDATA%\Programs\Hoardling`, or the folder picked in Setup |
+| Clips and settings | `%APPDATA%\Hoardling` |
+| Clips and settings of a portable copy | `data`, beside `hoardling.exe` |
+| Start menu entry | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Hoardling.lnk` |
+| Login entry, if turned on | `Hoardling` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| Uninstall entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall` |
+
+If the environment variable `HOARDLING_DATA` is set, clips and settings are in the
+folder it names instead, for installed and portable copies alike.
+
+Installing over an older version replaces the program and leaves the data folder
+alone. The portable copy is any folder with a file called `portable` in it.
+Extracting a newer zip over it keeps `data`. Setup refuses to install into such a
+folder.
+
+If Hoardling is running, Setup and the uninstaller ask first and then close it
+with `hoardling quit`. They never end it by force on their own.
+
+Silent use:
+
+```
+Hoardling-<version>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES
+Hoardling-<version>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /FORCECLOSEAPPLICATIONS
+"%LOCALAPPDATA%\Programs\Hoardling\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES
+```
+
+The first fails with an exit code other than 0 if Hoardling does not close. The
+second ends it by force in that case, and is meant for silent updates. The third
+always keeps clips and settings. Only the box in the uninstaller's window, which
+starts empty, deletes them. The box is only there when they are in the usual
+folder. With `HOARDLING_DATA`, in a folder with a `portable` file, or when the
+usual folder is a link to another one, the uninstaller says where they are and
+leaves them.
+
+Before it removes the program, the uninstaller runs `hoardling give-back-win-v`,
+which returns Win+V to Windows if Hoardling had taken it.
+
+ARM64 needs one more row in the `windows` matrix, `{ arch: arm64, runner: <an
+ARM64 runner> }`. The scripts take `arm64` already, but no ARM64 build has been
+made or tested yet. In December 2026 GitHub's `windows-11-arm` machines had Rust
+1.92, which is too old for Hoardling, so that row needs `rustup update stable`.
+
+## macOS
+
+| What | Where |
+| --- | --- |
+| Bundle identifier | `io.github.tinywifi.hoardling` |
+| Clips and settings | `~/Library/Application Support/Hoardling` |
+| Login entry, if turned on | `~/Library/LaunchAgents/app.hoardling.plist` |
+
+The identifier must stay the same for good, because macOS files permissions under
+it. There is no uninstaller: quit Hoardling, move the app to the Bin, and delete
+the two paths above if they should go too.
+
+## Building the files locally
+
+On Windows, with Rust, the Windows SDK, Inno Setup 6.6 or later and PowerShell
+7.4 or later:
+
+```
+python packaging\notices.py THIRD-PARTY-NOTICES.txt
+packaging\windows\build.ps1 -Version 0.1.0
+packaging\windows\package.ps1 -Version 0.1.0 -Notices THIRD-PARTY-NOTICES.txt
+```
+
+On macOS, with Rust for both targets and the Xcode command line tools:
+
+```
+python3 packaging/notices.py THIRD-PARTY-NOTICES.txt
+packaging/macos/build.sh
+packaging/macos/package.sh 0.1.0 THIRD-PARTY-NOTICES.txt
+```
+
+The files end up in `target/dist`. `packaging/windows/test.ps1` installs and
+removes Hoardling for real, so it refuses to start where Hoardling is in use.
+
+## Licences
+
+`packaging/notices.py` collects the licence texts of everything linked into the
+program. It fails if a dependency is under a licence that is not on its list. The
+Rust standard library has a fixed entry, `packaging/licences/rust-std.txt`. Check
+it when a new Rust version changes what the library is built from.
+Slint's royalty-free licence also asks for a visible credit in the app or on the
+download page.
+
+## Icon
+
+The drawings are the SVG files in `packaging/icon`. The main one sits on a 16
+pixel grid. 20 and 24 pixels have their own drawings, because the main one blurs
+there, and so has 16 pixels on macOS. After a change, run
+`uv run packaging/icon/render.py` and commit what it writes.

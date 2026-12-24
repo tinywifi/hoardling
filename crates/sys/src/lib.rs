@@ -6,9 +6,13 @@ pub mod fake;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod http;
+// Only the Windows and macOS code sends the steps.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub mod keystroke;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod ocr;
+pub mod origin;
 pub mod place;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shell;

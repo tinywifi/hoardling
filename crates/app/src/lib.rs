@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod clipboard;
 pub mod direction;
+pub mod external;
 pub mod features;
 pub mod footer;
 pub mod help;
