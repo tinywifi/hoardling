@@ -1,8 +1,8 @@
 # Hoardling design
 
-Hoardling is a clipboard history manager for Windows and macOS (Intel and Apple
-silicon). It should cover what a heavy Ditto user relies on, use less memory at
-idle than SparkClip, and have an interface of its own.
+Hoardling is a clipboard history manager for Windows (x64 and ARM64) and macOS
+(Intel and Apple silicon). It should cover what a heavy Ditto user relies on, use
+less memory at idle than SparkClip, and have an interface of its own.
 
 ## Goals
 
@@ -12,6 +12,7 @@ idle than SparkClip, and have an interface of its own.
 - No measurable CPU use at idle. Capture is event driven on Windows. macOS has no
   clipboard event, so there it polls a change counter.
 - No network traffic unless sync or update checks are turned on.
+- No low-level keyboard or mouse hooks. Hotkeys are registered with the system.
 
 These are targets. The README only ever quotes measured numbers, together with
 the script and machine that produced them.
@@ -22,6 +23,10 @@ the script and machine that produced them.
 - Cloud accounts, telemetry, or a hosted sync service.
 - Reusing any of Ditto's code. Ditto is GPL-3.0 and Hoardling is MIT. Work from
   its public documentation and observed behaviour, never its source.
+- Other database engines, a database shared over a network drive, a keystroke log,
+  double-tap hotkeys, blocking other programs from reading the clipboard, audio
+  clips, visual effects, and import from managers other than Ditto. These need a
+  hook or an undocumented interface, cost memory, or put the history at risk.
 
 ## Approaches considered
 
@@ -51,48 +56,101 @@ the hotkeys, the tray icon and a small SQLite page cache.
 
 ### Optional features
 
-Sync, OCR, scripting and update checks can each be turned off. A feature that is
-off starts no thread, opens no socket and loads no library, and its commands are
-hidden. Turning one off takes effect at once, without a restart.
+These start switched off, and each has a switch of its own: sync, OCR, scripts,
+outside programs, update checks, the encrypted database, window titles and page
+addresses, scheduled backups, the notice on copy, the sound on copy, command line
+control, Win+V and elevated mode.
+
+A feature that is off starts no thread, opens no socket and loads no library, and
+its commands are hidden. Turning one off takes effect at once, without a restart.
 
 Features that are on follow nearly the same rule: they load on first use and are
 released after two idle minutes. The exception is receiving over sync, which has
 to keep listening. Small tools such as text changes and QR codes have no switch,
 because unused code costs no memory worth saving.
 
+Starting Hoardling a second time shows the window that is already running, so the
+local channel for that is always open. With command line control off, it accepts
+showing and hiding the window, and quitting, which an installer needs. Nothing else.
+
 ## Storage
 
 SQLite in WAL mode. A clip row holds kind, a short preview, source app, times,
-content hash, group, pin position and flags. Raw formats live in their own table
-and are read only when pasting or previewing. A trigram index covers full text.
-Copying something already stored moves it to the top.
+content hash, title, group, pin position and flags, and the window title and page
+address when those are recorded. Raw formats live in their own table and are read
+only when pasting or previewing. A trigram index covers full text. Copying
+something already stored moves it to the top.
 
-Expiry by age and by count runs when idle. Pinned clips, grouped clips, clips
-with a hotkey and clips marked "keep" never expire.
+When a clean-up rule changes a copy, the formats as copied are kept beside the
+cleaned text, so the original can be brought back.
+
+History can be limited by age, by count, by total size and by kind, for example
+images older than 30 days. Limits are applied when idle. Pinned clips, grouped
+clips, clips with a hotkey and clips marked "keep" never expire. A clip can also
+have an expiry time of its own, or be marked to be wiped after one paste, and both
+of those win over "keep". History can be cleared when Hoardling quits.
+
+The database is checked once after each start, when idle, and copied before its
+layout changes. Settings show where it is, how large it is, and a button that
+compacts it.
 
 ## Features
 
 1. **Base.** Capture text, HTML, RTF, images, files and unknown formats. History
-   list, live preview, paste to the previous app, paste as plain text, tray, start
-   at login, settings.
-2. **Search.** Plain, wildcard and regex. Filters for kind, app, group and date.
-3. **Organise.** Nested groups, pins at top or bottom, clip titles, multi-select,
-   joined paste, undo for deletes.
-4. **Keys.** Global hotkeys for the window, single clips and groups. Three copy
-   buffers. Rebindable keys. Different copy and paste keystrokes per app.
-5. **Text tools.** Case changes, trim, line-break cleanup, slug, ASCII only, path
-   slashes, JSON formatting, timestamp, GUID. Clip editor, compare two clips, QR
-   code, counts.
+   list, live preview, paste to the previous app, paste as plain text, copy without
+   pasting, tray, start at login, settings. Pause and resume by key, or skip only
+   the next copy.
+2. **Search.** Plain, wildcard and regex. Filters for kind, app, group, date and
+   time, kept clips, window title and page address. One key clears the search and
+   keeps the clip selected in the full history, next to what was copied around it.
+3. **Organise.** Nested groups, an active group for new clips, filing by rule, pins
+   at top or bottom, kept clips on their own or first, clip titles, multi-select.
+   Deletes can be undone, so they ask nothing first. Clear the history in one step,
+   except for clips that never expire.
+4. **Keys and pasting.** Global hotkeys for the window, single clips, groups and
+   any command, such as a text change, a script or the next clip. Three copy
+   buffers. Rebindable keys with a warning for duplicates. Different copy and paste
+   keystrokes per app, and apps in which Hoardling's hotkeys are off. Joined paste
+   with a separator chosen at the time, or several clips one per key press. Type a
+   clip as keystrokes where paste is refused. Templates with date, time, cursor
+   position and a prompt. Copied files as paths or names, or open their folder.
+5. **Text tools.** Case changes, trim, line-break cleanup, joining wrapped lines,
+   splitting into clips, duplicate lines, slug, ASCII only, path slashes, Windows
+   and POSIX paths, JSON, base64 and URL encoding, timestamp, GUID, and chains of
+   these. Clean-up rules on copy: regex replace, trackers in links, empty lines. The
+   cleaned text can also replace what is on the system clipboard. Clip editor with
+   find and replace, editing in an outside program, compare two clips, HTML source,
+   fixed-width text, colour swatch, QR code, counts.
 6. **Privacy.** Skip clips that password managers mark as private. Include and
-   exclude rules by app and by regex. Pause recording. Optional encrypted database.
+   exclude rules by app, program path, window title, page address and regex, judged
+   by the program that owns the clipboard. Choose which formats are kept per app.
+   Pause recording. Wipe a clip after one paste, and clear the system clipboard after
+   some seconds. Hide clip text for screen sharing. Optional encrypted database.
 7. **OCR.** Offline, through Windows.Media.Ocr and Apple Vision.
-8. **Sync.** Send to paired machines on the local network. Pairing uses a short
-   code and all traffic is encrypted. Off by default.
-9. **Extras.** Import from Ditto, import and export, backup and restore, on-copy and on-paste scripts,
-   command line control, themes, translations, portable mode, optional Win+V
-   replacement, image export.
+8. **Sync.** Send to paired machines on the local network with one key. Pairing uses
+   a short code and all traffic is encrypted. Each machine has its own switches for
+   sending, receiving, images and files, and clips from chosen apps are never sent.
+   Off by default.
+9. **Extras.** Import from Ditto or another Hoardling database, import and export,
+   text and CSV export, backup, restore and scheduled backups, on-copy and on-paste
+   scripts that may call outside programs when that is allowed, settings and keys in
+   one file for another machine, command line control including list, print, find and
+   compact, a notice or sound on copy, themes, translations, portable mode, optional
+   Win+V replacement, image export.
 10. **Release.** Windows installer and portable zip, universal macOS disk image,
-    update check with signature verification.
+    update check with signature verification. The Windows installer needs no
+    administrator, can run silently, and registers its version for deployment tools.
+
+### Later
+
+- Finding clips despite typos. It has to stay within 30 ms on a large history, and
+  that has not been shown.
+- Tags and short aliases. Groups, titles and filters come first, and a second way of
+  sorting clips needs its own place in the interface.
+- Converting or resizing an image while pasting. It needs encoders for more formats,
+  and image export covers the most common need.
+- Dragging clips in and out. It needs separate code on each system, and everything
+  it would do has a key.
 
 ### Moving from Ditto
 
@@ -115,17 +173,43 @@ Every action has a key, and the footer shows the ones that apply right now. Typi
 `>` in the search field switches to commands, so there is no toolbar.
 
 Flat neutral surfaces, one accent colour, system font, light and dark. The list
-shows age, content and nothing else; source app and size belong to the preview.
-Pinned clips sit under a "kept" divider. No tabs, gradients, badges or
-decorative icons. Text scales with the system and every control has an
-accessible name.
+shows age, content and nothing else; source app, date, time and size belong to the
+preview. Only images get a thumbnail. Pinned clips sit under a "kept" divider. No
+tabs, gradients, badges or decorative icons. Text scales with the system and every
+control has an accessible name. Emoji, large character sets and right-to-left text
+are shown correctly.
+
+The window opens at the text caret, at the pointer, centred, or where it last was
+on that monitor. It opens on the newest clip, or on the clip or group used last.
+Pasting moves a clip to the top, unless that is switched off to keep the order. The
+window can stay open after a paste, which the footer says in words, and that is
+separate from staying above other windows. The window hotkey closes it again, or
+steps through the clips if that is chosen, with Shift to step back. Row height,
+preview size and image zoom can be changed, and so can what Enter, a click and a
+double-click do.
+
+### Descriptions and costs
+
+Every feature and setting has a description of one or two plain sentences. It shows
+on hover and on keyboard focus, and screen readers read it with the name. In
+settings and in the command list it fills the right-hand side, so nothing covers
+the choice being read. Elsewhere it is a small flat box beside the control.
+
+Features that use noticeable memory, disk, time or network also show an estimated
+cost. An estimate always comes from a measurement in `docs/performance.md` and names
+the kind of machine. A feature that has not been measured says "not measured yet".
 
 ## Platform limits
 
 - macOS needs the Accessibility permission to paste into other apps. Without it,
-  Hoardling puts the clip on the clipboard and says so.
+  Hoardling puts the clip on the clipboard and says so. Window titles and the caret
+  position need the same permission.
 - On Windows a normal process cannot paste into an elevated window. An opt-in
   elevated mode covers that.
+- Page addresses are known only when the browser puts them on the clipboard. Some
+  apps do not report their caret, and then the window opens at the pointer.
+- A hotkey works with the left and the right modifier key alike. Binding one side
+  only would need a low-level hook.
 - Unsigned builds trigger SmartScreen and Gatekeeper warnings until there are
   signing certificates.
 
@@ -140,4 +224,5 @@ desktop before each release.
 `scripts/bench` fills a database with 1,000 clips, starts the release build, lets
 it settle, then records private working set, private bytes, CPU time, time to show
 the window and search time. It runs once with every optional feature on and once
-with all of them off. SparkClip gets the same run on the same machine.
+with all of them off, and measures each feature that shows a cost. SparkClip gets
+the same run on the same machine.
