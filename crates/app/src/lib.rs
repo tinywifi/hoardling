@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod clipboard;
 pub mod features;
 pub mod help;
