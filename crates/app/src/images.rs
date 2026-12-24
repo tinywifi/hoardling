@@ -7,6 +7,8 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -163,6 +165,10 @@ pub enum SaveError {
     NoPicture,
     /// Ask the person, then call `save` again with `replace`.
     Exists,
+    /// The chosen name is that of a folder.
+    Folder,
+    /// The file that is there could not be replaced.
+    NotReplaced(io::Error),
     Failed(io::Error),
 }
 
@@ -174,10 +180,21 @@ impl fmt::Display for SaveError {
                 f,
                 "A file of that name is already there. Choose another name, or replace it."
             ),
+            SaveError::Folder => write!(
+                f,
+                "There is a folder of that name. Choose another name for the picture."
+            ),
+            SaveError::NotReplaced(_) => write!(
+                f,
+                "The file could not be replaced. Close the program that has it open, \
+                 or choose another name."
+            ),
+            // Only the kind: the error itself can name the temporary file.
             SaveError::Failed(e) => write!(
                 f,
-                "The picture was not saved: {e}. Check the folder and its free space, \
-                 then try again."
+                "The picture was not saved: {}. Check the folder and its free space, \
+                 then try again.",
+                io::Error::from(e.kind())
             ),
         }
     }
@@ -207,6 +224,11 @@ fn write_whole(
     replace: bool,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result<(), SaveError> {
+    #[cfg(windows)]
+    let path = &verbatim(path);
+    if path.symlink_metadata().is_ok_and(|found| found.is_dir()) {
+        return Err(SaveError::Folder);
+    }
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
     let mut builder = tempfile::Builder::new();
     builder.prefix(".hoardling-").suffix(".tmp");
@@ -243,8 +265,23 @@ fn write_whole(
         Err(e) if !replace && e.error.kind() == io::ErrorKind::AlreadyExists => {
             Err(SaveError::Exists)
         }
+        Err(e) if replace && is_held(&e.error) => Err(SaveError::NotReplaced(e.error)),
         Err(e) => Err(SaveError::Failed(e.error)),
     }
+}
+
+fn is_held(e: &io::Error) -> bool {
+    // 32 is how Windows says that another program has the file open.
+    e.kind() == io::ErrorKind::PermissionDenied || cfg!(windows) && e.raw_os_error() == Some(32)
+}
+
+// `tempfile` hands paths to Windows as they are, which fails over 260
+// characters. A canonical folder starts with `\\?\`, which lifts that limit.
+#[cfg(windows)]
+fn verbatim(path: &Path) -> PathBuf {
+    let full = std::path::absolute(path).ok();
+    full.and_then(|full| Some(full.parent()?.canonicalize().ok()?.join(full.file_name()?)))
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -329,6 +366,110 @@ mod tests {
             mode(&dir.path().join("a.png")),
             mode(&dir.path().join("plain"))
         );
+    }
+
+    #[test]
+    fn a_folder_with_the_chosen_name_has_its_own_sentence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        fs::create_dir(&path).unwrap();
+        for replace in [false, true] {
+            let error = save(&path, &picture(), replace).unwrap_err();
+            assert!(matches!(error, SaveError::Folder), "{error:?}");
+            assert!(error.to_string().contains("folder"), "{error}");
+        }
+        assert_eq!(names(dir.path()), ["a.png"]);
+    }
+
+    // Only root may mark a file as unchangeable, and not every drive can.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_cannot_be_replaced_has_its_own_sentence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        fs::write(&path, "mine").unwrap();
+        let chattr = |flag| {
+            let mut chattr = std::process::Command::new("chattr");
+            chattr
+                .arg(flag)
+                .arg(&path)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if !chattr("+i") {
+            eprintln!("not tried: this machine cannot lock a file");
+            return;
+        }
+        let saved = save(&path, &picture(), true);
+        assert!(chattr("-i"));
+        assert_refused(saved, &path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_open_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        fs::write(&path, "mine").unwrap();
+        // Shared for reading only, so nobody may delete or replace it.
+        let held = File::options().read(true).share_mode(1).open(&path);
+        let held = held.unwrap();
+        let saved = save(&path, &picture(), true);
+        drop(held);
+        assert_refused(saved, &path);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn assert_refused(saved: Result<(), SaveError>, path: &Path) {
+        let error = saved.unwrap_err();
+        assert!(matches!(error, SaveError::NotReplaced(_)), "{error:?}");
+        assert!(
+            error.to_string().contains("could not be replaced"),
+            "{error}"
+        );
+        assert_eq!(fs::read(path).unwrap(), b"mine");
+        assert_eq!(names(path.parent().unwrap()), ["a.png"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_over_260_characters_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("a".repeat(150)).join("b".repeat(150));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("a.png");
+        save(&path, &picture(), false).unwrap();
+        assert!(matches!(
+            save(&path, &picture(), false),
+            Err(SaveError::Exists)
+        ));
+        save(&path, &picture(), true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), BYTES);
+        assert_eq!(names(&folder), ["a.png"]);
+    }
+
+    #[test]
+    fn an_error_shows_no_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone").join("a.png");
+        let sentence = save(&path, &picture(), false).unwrap_err().to_string();
+        assert!(!sentence.contains(".hoardling"), "{sentence}");
+        assert!(!sentence.contains("gone"), "{sentence}");
+    }
+
+    #[test]
+    fn a_cancelled_job_is_over_before_the_next_one_starts() {
+        let mut reading = Reading::default();
+        let job = reading.start(CLIP, picture()).unwrap();
+        reading.cancel();
+        let second = reading.start(ClipId(8), picture());
+        assert!(matches!(second, Err(Refused::Busy)));
+        let finished = job.run(|_, _| Ok("words".into()));
+        assert_eq!(finished.outcome(AT), Outcome::Cancelled);
+        let job = reading.start(ClipId(8), picture()).unwrap();
+        let outcome = job.run(|_, _| Ok("words".into())).outcome(AT);
+        assert!(matches!(outcome, Outcome::Clip { picture, .. } if picture == ClipId(8)));
     }
 
     #[test]
