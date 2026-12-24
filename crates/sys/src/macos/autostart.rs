@@ -1,12 +1,12 @@
 use crate::Error;
+use crate::autostart::Entry;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const LABEL: &str = "app.hoardling";
 
 pub fn set(on: bool) -> Result<(), Error> {
-    let home = std::env::var_os("HOME").ok_or_else(|| Error::Os("HOME is not set".into()))?;
-    let dir = Path::new(&home).join("Library/LaunchAgents");
+    let dir = agents_dir()?;
     if on {
         let exe = std::env::current_exe().map_err(io_error)?;
         enable(&dir, &exe)
@@ -15,15 +15,38 @@ pub fn set(on: bool) -> Result<(), Error> {
     }
 }
 
+pub(crate) fn current() -> Result<Entry, Error> {
+    let exe = std::env::current_exe().map_err(io_error)?;
+    entry(&agents_dir()?, &exe)
+}
+
+fn entry(dir: &Path, exe: &Path) -> Result<Entry, Error> {
+    match fs::read(plist_path(dir)) {
+        Ok(found) if found == body(exe)?.as_bytes() => Ok(Entry::Current),
+        Ok(_) => Ok(Entry::Other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Entry::Missing),
+        Err(e) => Err(io_error(e)),
+    }
+}
+
+fn agents_dir() -> Result<PathBuf, Error> {
+    let home = std::env::var_os("HOME").ok_or_else(|| Error::Os("HOME is not set".into()))?;
+    Ok(Path::new(&home).join("Library/LaunchAgents"))
+}
+
+fn body(exe: &Path) -> Result<String, Error> {
+    let exe = exe
+        .to_str()
+        .ok_or_else(|| Error::Os("the program path is not valid text".into()))?;
+    plist(exe)
+}
+
 fn plist_path(dir: &Path) -> PathBuf {
     dir.join(format!("{LABEL}.plist"))
 }
 
 fn enable(dir: &Path, exe: &Path) -> Result<(), Error> {
-    let exe = exe
-        .to_str()
-        .ok_or_else(|| Error::Os("the program path is not valid text".into()))?;
-    let body = plist(exe)?;
+    let body = body(exe)?;
     fs::create_dir_all(dir).map_err(io_error)?;
     let path = plist_path(dir);
     // Written next to the target and renamed, so launchd never reads half a file.
@@ -138,6 +161,31 @@ mod tests {
         disable(&dir).unwrap();
         assert!(!path.exists());
         disable(&dir).unwrap();
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn the_entry_is_told_apart() {
+        let dir = temp_dir("autostart-read").join("LaunchAgents");
+        let exe = Path::new("/Applications/Hoardling.app/Contents/MacOS/hoardling");
+        assert_eq!(entry(&dir, exe).unwrap(), Entry::Missing);
+        // Reading made nothing.
+        assert!(!dir.exists());
+
+        enable(&dir, exe).unwrap();
+        assert_eq!(entry(&dir, exe).unwrap(), Entry::Current);
+        let other = Path::new("/tmp/other");
+        assert_eq!(entry(&dir, other).unwrap(), Entry::Other);
+
+        let path = plist_path(&dir);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("<string>--hidden</string>", "")).unwrap();
+        assert_eq!(entry(&dir, exe).unwrap(), Entry::Other);
+
+        // A folder in the place of the file cannot be read.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(entry(&dir, exe).is_err());
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 
