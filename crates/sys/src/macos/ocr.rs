@@ -69,7 +69,7 @@ fn run(png: &[u8]) -> Result<String, OcrError> {
     }
 }
 
-// Linking the Vision crate would load the framework when the app starts.
+// Linking Vision would load it at start even on systems where AppKit does not.
 fn load_vision() -> Result<(), OcrError> {
     static LOADED: OnceLock<bool> = OnceLock::new();
     let loaded = *LOADED.get_or_init(|| {
