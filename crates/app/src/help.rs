@@ -311,7 +311,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::System, "sound-on-copy", "Play a sound on copy", "Plays a short system sound when a clip is saved.", Control::Switch).not_measured(),
     setting(Area::System, "command-line", "Command line control", "Lets commands such as hoardling list read and change the history. Any program you run could then do the same.", Control::Switch).not_measured(),
     setting(Area::System, "update-check", "Look for updates", "Asks the download server once a day if there is a new version, and installs nothing by itself. The server sees your IP address but no clips.", Control::Switch).not_measured(),
-    setting(Area::System, "elevated-mode", "Paste into administrator windows", "Runs Hoardling as administrator, because Windows blocks pasting into such windows otherwise, and Windows asks you each time it starts. Windows only.", Control::Switch).not_measured(),
+    setting(Area::System, "elevated-mode", "Paste into administrator windows", "Runs Hoardling as administrator, because Windows blocks pasting into such windows otherwise; the programs of your account are then trusted with those rights, and scheduled backups pause. Windows only, and it asks you at each start.", Control::Switch).not_measured(),
     command(Area::System, "status", "Status", "Shows if recording, hotkeys and pasting work, and what to do if one of them does not."),
     command(Area::System, "quit", "Quit", "Closes Hoardling. Nothing is recorded until you start it again."),
     command(Area::CommandLine, "cli-show", "hoardling show", "Opens the window."),
