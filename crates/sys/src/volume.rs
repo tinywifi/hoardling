@@ -2,9 +2,9 @@ use std::io;
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
-use crate::macos::volume::{keeps_owners, on_network};
+use crate::macos::volume::{keeps_owners, on_network, on_removable};
 #[cfg(windows)]
-use crate::windows::volume::{keeps_owners, on_network};
+use crate::windows::volume::{keeps_owners, on_network, on_removable};
 
 // Development builds have no drives to tell apart.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -17,6 +17,9 @@ fn keeps_owners(path: &Path) -> io::Result<bool> {
     path.metadata().map(|_| true)
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
+use on_network as on_removable;
+
 /// Answers for the nearest folder that exists, since the one asked about may not
 /// be made yet. An error means that nobody can tell, for example because a drive
 /// is not connected, so it must not be taken for "local". A server that does not
@@ -24,9 +27,20 @@ fn keeps_owners(path: &Path) -> io::Result<bool> {
 /// folder of a share is gone while it is not mounted, so a "local" for a folder
 /// that does not exist yet holds only until it is made.
 pub fn is_remote(path: &Path) -> io::Result<bool> {
+    nearest(path, on_network)
+}
+
+/// Whether the drive can be taken out, asked like `is_remote` and with the same
+/// limits: an error means that nobody can tell, and it can block. A disk that
+/// the system calls fixed, such as many on USB, is not seen as removable.
+pub fn is_removable(path: &Path) -> io::Result<bool> {
+    nearest(path, on_removable)
+}
+
+fn nearest(path: &Path, ask: fn(&Path) -> io::Result<bool>) -> io::Result<bool> {
     let path = std::path::absolute(path)?;
     for folder in path.ancestors() {
-        let answer = on_network(folder);
+        let answer = ask(folder);
         let missing = matches!(&answer, Err(e) if e.kind() == io::ErrorKind::NotFound);
         // A link that leads nowhere is there all the same, and the folder it is
         // in cannot answer for it. Neither can the parents of a lost share, and
@@ -86,6 +100,14 @@ mod tests {
         let missing = dir.path().join("not made yet").join("history.db");
         assert!(!is_remote(&missing).unwrap());
         assert!(!is_remote(Path::new("not made yet")).unwrap());
+        assert!(!is_removable(&missing).unwrap());
+    }
+
+    #[test]
+    fn the_folder_for_temporary_files_is_not_removable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_removable(dir.path()).unwrap());
+        assert!(!is_removable(Path::new(".")).unwrap());
     }
 
     #[test]
@@ -109,5 +131,6 @@ mod tests {
         symlink(dir.path().join("gone"), &link).unwrap();
         assert!(is_remote(&link).is_err());
         assert!(is_remote(&link.join("history.db")).is_err());
+        assert!(is_removable(&link).is_err());
     }
 }

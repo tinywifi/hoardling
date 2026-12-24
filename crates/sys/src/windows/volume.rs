@@ -1,5 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, Prefix};
@@ -7,10 +8,11 @@ use windows::Wdk::Storage::FileSystem::{FileFsDeviceInformation, NtQueryVolumeIn
 use windows::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, GetVolumeInformationByHandleW,
+    FILE_FLAG_BACKUP_SEMANTICS, GetDriveTypeW, GetVolumeInformationByHandleW, GetVolumePathNameW,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+use windows::core::PCWSTR;
 
 pub(crate) fn on_network(path: &Path) -> io::Result<bool> {
     // The name says enough, and a server that is off can take long to not answer.
@@ -57,6 +59,38 @@ fn open(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+pub(crate) fn on_removable(path: &Path) -> io::Result<bool> {
+    // Follows links and substituted drives to the volume that holds the files.
+    let path: Vec<u16> = path
+        .canonicalize()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    // The root is never longer than the path it was taken from.
+    let mut root = vec![0u16; path.len() + 1];
+    // SAFETY: `path` ends in a zero and `root` outlives both calls.
+    let kind = unsafe {
+        GetVolumePathNameW(PCWSTR(path.as_ptr()), &mut root)?;
+        GetDriveTypeW(PCWSTR(root.as_ptr()))
+    };
+    removable(kind)
+}
+
+// The numbers are those of the `DRIVE_` constants. 0 is unknown and 1 is a
+// root without a volume.
+fn removable(kind: u32) -> io::Result<bool> {
+    match kind {
+        // Removable and CD-ROM.
+        2 | 5 => Ok(true),
+        // Fixed, remote and RAM disk.
+        3 | 4 | 6 => Ok(false),
+        _ => Err(io::Error::other(
+            "Windows cannot tell what kind of drive it is",
+        )),
+    }
+}
+
 fn names_a_share(path: &Path) -> bool {
     matches!(
         path.components().next(),
@@ -67,7 +101,8 @@ fn names_a_share(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::volume::is_remote;
+    use super::removable;
+    use crate::volume::{is_remote, is_removable};
     use std::os::windows::fs::symlink_dir;
     use std::path::Path;
     use std::process::Command;
@@ -86,6 +121,22 @@ mod tests {
         ] {
             assert!(is_remote(Path::new(path)).unwrap(), "{path}");
         }
+    }
+
+    #[test]
+    fn only_drives_that_can_be_taken_out_are_removable() {
+        for (kind, want) in [(2, true), (5, true), (3, false), (4, false), (6, false)] {
+            assert_eq!(removable(kind).unwrap(), want, "{kind}");
+        }
+        for unknown in [0, 1, 7] {
+            assert!(removable(unknown).is_err(), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_share_is_not_a_removable_drive() {
+        assert!(!is_removable(Path::new(SHARE)).unwrap());
+        assert!(!is_removable(Path::new(r"C:\Windows")).unwrap());
     }
 
     #[test]

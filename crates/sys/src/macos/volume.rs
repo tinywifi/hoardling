@@ -4,6 +4,9 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+// From sys/mount.h. The libc crate does not have it.
+const MNT_REMOVABLE: u32 = 0x0000_0200;
+
 pub(crate) fn on_network(path: &Path) -> io::Result<bool> {
     Ok(flags(path)? & libc::MNT_LOCAL as u32 == 0)
 }
@@ -12,6 +15,10 @@ pub(crate) fn on_network(path: &Path) -> io::Result<bool> {
 /// macOS turns that on for external drives, whatever their format is.
 pub(crate) fn keeps_owners(path: &Path) -> io::Result<bool> {
     Ok(flags(path)? & libc::MNT_IGNORE_OWNERSHIP as u32 == 0)
+}
+
+pub(crate) fn on_removable(path: &Path) -> io::Result<bool> {
+    Ok(flags(path)? & MNT_REMOVABLE != 0)
 }
 
 fn flags(path: &Path) -> io::Result<u32> {
@@ -29,9 +36,64 @@ fn flags(path: &Path) -> io::Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use crate::volume::{is_remote, keeps_private};
-    use std::path::Path;
+    use super::flags;
+    use crate::volume::{is_remote, is_removable, keeps_private};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
+
+    struct Attached(PathBuf);
+
+    impl Drop for Attached {
+        fn drop(&mut self) {
+            hdiutil(&["detach".as_ref(), self.0.as_ref(), "-force".as_ref()]);
+        }
+    }
+
+    fn hdiutil(args: &[&std::ffi::OsStr]) {
+        let status = Command::new("/usr/bin/hdiutil")
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "hdiutil {args:?}");
+    }
+
+    #[test]
+    fn the_system_volume_is_not_removable() {
+        assert!(!is_removable(Path::new("/")).unwrap());
+    }
+
+    // A disk image is the only drive a runner can put in. What macOS calls it is
+    // written to the log, past the capture of the test harness.
+    #[test]
+    fn an_attached_image_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (image, mount) = (dir.path().join("t.dmg"), dir.path().join("mount"));
+        std::fs::create_dir(&mount).unwrap();
+        hdiutil(&[
+            "create".as_ref(),
+            "-size".as_ref(),
+            "2m".as_ref(),
+            "-fs".as_ref(),
+            "HFS+".as_ref(),
+            image.as_ref(),
+        ]);
+        hdiutil(&[
+            "attach".as_ref(),
+            "-nobrowse".as_ref(),
+            "-mountpoint".as_ref(),
+            mount.as_ref(),
+            image.as_ref(),
+        ]);
+        let _attached = Attached(mount.clone());
+        let removable = is_removable(&mount).unwrap();
+        let flags = flags(&mount).unwrap();
+        writeln!(
+            std::io::stderr(),
+            "disk image: flags {flags:#010x}, removable {removable}"
+        )
+        .unwrap();
+    }
 
     // The map of network home folders is mounted on every Mac and is not local,
     // so there is one of each kind without a server.
