@@ -161,6 +161,45 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     parse_with(args, &mut io::stdin().lock())
 }
 
+/// Lets a program without a console of its own print to the one it was started
+/// from. Output that goes to a file or a pipe is left alone.
+///
+/// Call it after `parse` and only to print something and end: closing that
+/// console would end Hoardling too.
+#[cfg(windows)]
+pub fn attach_console() {
+    use std::fs::File;
+    use std::os::windows::io::IntoRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        SetStdHandle,
+    };
+
+    // SAFETY: only asks about handles, and a wrong one has no type.
+    let given = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|stream| unsafe {
+        let handle = GetStdHandle(stream).ok();
+        let usable = handle.filter(|&handle| GetFileType(handle) != FILE_TYPE_UNKNOWN);
+        (stream, usable)
+    });
+    if given.iter().all(|(_, handle)| handle.is_some()) {
+        return;
+    }
+    // SAFETY: takes no pointers. It fails if there is no console to print to.
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_err() {
+        return;
+    }
+    for (stream, handle) in given {
+        let screen = || File::options().read(true).write(true).open("CONOUT$").ok();
+        // Attaching may have replaced a handle that was given to us.
+        if let Some(handle) = handle.or_else(|| Some(HANDLE(screen()?.into_raw_handle()))) {
+            // SAFETY: the handle stays open until the process ends.
+            let _ = unsafe { SetStdHandle(stream, handle) };
+        }
+    }
+}
+
 fn parse_with(
     args: impl IntoIterator<Item = OsString>,
     input: &mut impl Read,

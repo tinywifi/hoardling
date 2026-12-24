@@ -34,6 +34,7 @@ windows = { workspace = true, features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",
@@ -57,4 +58,8 @@ windows = { workspace = true, features = ["Win32_System_Console"] }
 # standard harness does not allow.
 [[test]]
 name = "reader"
+harness = false
+
+[[test]]
+name = "console"
 harness = false
