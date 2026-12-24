@@ -44,7 +44,7 @@ impl Store {
         let removed = delete_in(&tx, &doomed)?;
         tx.commit()?;
         if removed > 0 {
-            self.compact(crate::store::FREE_PAGES_PER_DELETE)?;
+            self.release_pages(crate::store::FREE_PAGES_PER_DELETE)?;
         }
         Ok(removed)
     }

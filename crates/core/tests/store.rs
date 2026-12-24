@@ -247,3 +247,72 @@ fn deleting_gives_space_back_in_steps() {
         left = now;
     }
 }
+
+#[test]
+fn clip_ids_are_never_reused() {
+    let mut store = Store::in_memory().unwrap();
+    let a = new_id(store.add(&text("a", 1)).unwrap());
+    let b = new_id(store.add(&text("b", 2)).unwrap());
+    store.delete(&[b]).unwrap();
+    let c = new_id(store.add(&text("c", 3)).unwrap());
+    assert!(c.0 > b.0 && b.0 > a.0, "{a:?} {b:?} {c:?}");
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn disk_bytes(path: &std::path::Path) -> Vec<u8> {
+    let mut all = fs::read(path).unwrap();
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    all.extend(fs::read(wal).unwrap_or_default());
+    all
+}
+
+#[test]
+fn deleted_text_leaves_the_disk_after_compact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let marker = "qjzxkwvq-secret";
+    let mut body = format!("password is {marker} ");
+    body.push_str(&"lorem ipsum dolor sit amet ".repeat(400));
+    let doomed = new_id(store.add(&text(&body, 1)).unwrap());
+    for i in 0..30 {
+        store
+            .add(&text(&format!("filler clip number {i} lorem ipsum"), 2 + i))
+            .unwrap();
+    }
+    let probes: [&[u8]; 4] = [b"qjzxkwvq-secret", b"qjz", b"jzx", b"wvq-"];
+    let before = disk_bytes(&path);
+    for p in probes {
+        assert!(contains(&before, p), "probe must be visible before delete");
+    }
+
+    store.delete(&[doomed]).unwrap();
+    while store.compact(1000).unwrap() > 0 {}
+
+    let after = disk_bytes(&path);
+    for p in probes {
+        let shown = String::from_utf8_lossy(p).into_owned();
+        assert!(!contains(&after, p), "{shown} is still on disk");
+    }
+}
+
+#[test]
+fn pending_scrub_is_finished_at_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let id = new_id(store.add(&text("zzqjxk-gone zzqjxk-gone", 1)).unwrap());
+    store.add(&text("stays", 2)).unwrap();
+    store.delete(&[id]).unwrap();
+    drop(store);
+
+    let reopened = Store::open(&path).unwrap().store;
+    drop(reopened);
+    let after = disk_bytes(&path);
+    assert!(!contains(&after, b"zzq"));
+    assert!(!contains(&after, b"jxk"));
+}
