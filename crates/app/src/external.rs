@@ -13,7 +13,7 @@
 use hoardling_core::Kind;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use system::Process;
@@ -48,7 +48,7 @@ pub enum Status {
 
 #[derive(Debug)]
 pub enum Error {
-    /// Only text and PNG images can be edited.
+    /// Only text and PNG images can be edited, and only within the size limit.
     Unsupported,
     Folder(io::Error),
     Start(io::Error),
@@ -56,12 +56,17 @@ pub enum Error {
     NotUtf8(PathBuf),
     /// The person saved something else than a PNG image. Their file stays here.
     NotPng(PathBuf),
+    /// The person saved more than the app takes. Their file stays here.
+    TooLarge(PathBuf),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unsupported => write!(f, "only text and images can be edited"),
+            Error::Unsupported => write!(
+                f,
+                "only text and images within the size limit can be edited"
+            ),
             Error::Folder(e) => write!(f, "cannot make a private file for editing: {e}"),
             Error::Start(e) => write!(f, "cannot start the editor: {e}"),
             Error::NotUtf8(path) => write!(
@@ -72,6 +77,11 @@ impl fmt::Display for Error {
             Error::NotPng(path) => write!(
                 f,
                 "the saved image is not a PNG, so the clip was not changed. It is still in {}",
+                path.display()
+            ),
+            Error::TooLarge(path) => write!(
+                f,
+                "the saved file is too large, so the clip was not changed. It is still in {}",
                 path.display()
             ),
         }
@@ -92,6 +102,7 @@ pub struct Session {
     file: PathBuf,
     /// The text began with a byte order mark when it was opened.
     bom: bool,
+    max_bytes: u64,
     /// What the app has, oldest first. The last one is the clip as it is now.
     known: Vec<Digest>,
     /// Reported, but not taken over yet.
@@ -110,7 +121,7 @@ pub struct Session {
 }
 
 /// Writes the clip to a private file below `dir` and starts `program`, or the
-/// system's default for the file type.
+/// system's default for the file type. A clip or a save over `max_bytes` is refused.
 ///
 /// On Windows, call it on the window's thread, since the default may be started
 /// through COM. There `dir` should also be outside AppData: Windows moves new files
@@ -121,8 +132,9 @@ pub fn open(
     bytes: &[u8],
     kind: Kind,
     program: Option<&Path>,
+    max_bytes: u64,
 ) -> Result<Session, Error> {
-    let mut session = Session::prepare(dir, bytes, kind)?;
+    let mut session = Session::prepare(dir, bytes, kind, max_bytes)?;
     session.process = system::start(&session.file, program).map_err(Error::Start)?;
     Ok(session)
 }
@@ -131,7 +143,7 @@ pub fn open(
 /// because they hold changes that were not taken over. Like the end of a session, it
 /// also removes `dir` itself when that is empty. Call it once at the start,
 /// before the first `open`.
-pub fn sweep(dir: &Path) -> io::Result<Vec<PathBuf>> {
+pub fn sweep(dir: &Path, max_bytes: u64) -> io::Result<Vec<PathBuf>> {
     let editing = std::path::absolute(dir)?.join(FOLDER);
     match fs::symlink_metadata(&editing) {
         Ok(meta) if meta.is_dir() => {}
@@ -143,7 +155,7 @@ pub fn sweep(dir: &Path) -> io::Result<Vec<PathBuf>> {
     for entry in fs::read_dir(&editing)?.flatten() {
         let path = entry.path();
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            kept.extend(remove_session(&path, &read_record(&path)));
+            kept.extend(remove_session(&path, &read_record(&path), max_bytes));
         } else if path.extension().is_some_and(|e| e == RECORD) {
             remove_stray_record(&path.with_extension(""));
         }
@@ -153,13 +165,13 @@ pub fn sweep(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 impl Session {
-    fn prepare(dir: &Path, bytes: &[u8], kind: Kind) -> Result<Session, Error> {
+    fn prepare(dir: &Path, bytes: &[u8], kind: Kind, max_bytes: u64) -> Result<Session, Error> {
         let name = match kind {
             Kind::Text => TEXT_FILE,
             Kind::Image => IMAGE_FILE,
             Kind::Files | Kind::Other => return Err(Error::Unsupported),
         };
-        if !is_valid(kind, bytes) {
+        if bytes.len() as u64 > max_bytes || !is_valid(kind, bytes) {
             return Err(Error::Unsupported);
         }
         let editing = private_folder(dir).map_err(Error::Folder)?;
@@ -182,6 +194,7 @@ impl Session {
             folder,
             file,
             bom: bytes.starts_with(BOM),
+            max_bytes,
             known: vec![digest],
             waiting: None,
             first: stamp,
@@ -248,9 +261,10 @@ impl Session {
         let over = self.closed || self.process.is_none() && quiet >= IDLE_LIMIT;
 
         if stamp.is_some() && stamp != self.read {
-            match fs::read(&self.file) {
+            match read_file(&self.file, self.max_bytes) {
                 Ok(bytes) if Stamp::of(&self.file) == stamp => {
                     self.read = stamp;
+                    let bytes = bytes.ok_or_else(|| Error::TooLarge(self.file.clone()))?;
                     if let Some(new) = self.judge_content(bytes)? {
                         return Ok(Status::Saved(new));
                     }
@@ -268,7 +282,7 @@ impl Session {
     }
 
     fn remove_files(&self) -> Vec<PathBuf> {
-        let kept = remove_session(&self.folder, &self.known);
+        let kept = remove_session(&self.folder, &self.known, self.max_bytes);
         if let Some(editing) = self.folder.parent() {
             remove_empty(editing);
         }
@@ -321,7 +335,8 @@ impl Drop for Session {
 
 impl Stamp {
     fn of(file: &Path) -> Option<Stamp> {
-        let meta = fs::metadata(file).ok()?;
+        // Reading a pipe would block, and a folder is not a save.
+        let meta = fs::metadata(file).ok().filter(fs::Metadata::is_file)?;
         Some(Stamp {
             len: meta.len(),
             modified: meta.modified().ok(),
@@ -381,6 +396,18 @@ fn remove_empty(editing: &Path) {
     }
 }
 
+/// `None` when the file is larger than the app takes.
+fn read_file(path: &Path, max_bytes: u64) -> io::Result<Option<Vec<u8>>> {
+    let file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > max_bytes {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(max_bytes).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
 /// The record lies beside the session's folder and tells the next start which
 /// content the app already has.
 fn add_to_record(folder: &Path, digest: &Digest) -> io::Result<()> {
@@ -402,21 +429,21 @@ fn remove_stray_record(folder: &Path) {
     }
 }
 
-fn remove_session(folder: &Path, known: &[Digest]) -> Vec<PathBuf> {
+fn remove_session(folder: &Path, known: &[Digest], max_bytes: u64) -> Vec<PathBuf> {
     let mut kept = Vec::new();
-    remove_known(folder, known, &mut kept);
+    remove_known(folder, known, max_bytes, &mut kept);
     remove_stray_record(folder);
     kept
 }
 
 /// Editors put backups beside the file, and people save under a new name there. The
 /// content tells them apart: what the app already has may go.
-fn remove_known(folder: &Path, known: &[Digest], kept: &mut Vec<PathBuf>) {
+fn remove_known(folder: &Path, known: &[Digest], max_bytes: u64, kept: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
         match entry.file_type() {
-            Ok(kind) if kind.is_dir() => remove_known(&path, known, kept),
-            Ok(kind) if kind.is_file() && has_changes(&path, known) => kept.push(path),
+            Ok(kind) if kind.is_dir() => remove_known(&path, known, max_bytes, kept),
+            Ok(kind) if kind.is_file() && has_changes(&path, known, max_bytes) => kept.push(path),
             Err(_) => kept.push(path),
             Ok(_) => {
                 let _ = fs::remove_file(&path);
@@ -426,13 +453,13 @@ fn remove_known(folder: &Path, known: &[Digest], kept: &mut Vec<PathBuf>) {
     let _ = fs::remove_dir(folder);
 }
 
-fn has_changes(path: &Path, known: &[Digest]) -> bool {
+fn has_changes(path: &Path, known: &[Digest], max_bytes: u64) -> bool {
     let name = path.file_name().unwrap_or_default();
     // Finder leaves this in every folder it shows.
     if name == ".DS_Store" {
         return false;
     }
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(Some(bytes)) = read_file(path, max_bytes) else {
         return true;
     };
     let digest = digest(&bytes);
@@ -660,6 +687,7 @@ mod tests {
 
     const MOMENT: Duration = Duration::from_millis(100);
     const SECOND: Duration = Duration::from_secs(1);
+    const LIMIT: u64 = 1000;
 
     /// One open session with a clock that the test moves by hand.
     struct Desk {
@@ -671,7 +699,7 @@ mod tests {
     impl Desk {
         fn new(bytes: &[u8], kind: Kind) -> Desk {
             let dir = tempfile::tempdir().unwrap();
-            let session = Session::prepare(dir.path(), bytes, kind).unwrap();
+            let session = Session::prepare(dir.path(), bytes, kind, LIMIT).unwrap();
             let now = Instant::now();
             Desk { dir, now, session }
         }
@@ -911,7 +939,7 @@ mod tests {
         assert_eq!(finished(desk.after(SECOND)), [file.as_path()]);
         drop(desk.session);
         assert_eq!(fs::read(&file).unwrap(), b"caf\xe9 au lait");
-        assert_eq!(sweep(desk.dir.path()).unwrap(), [file]);
+        assert_eq!(sweep(desk.dir.path(), LIMIT).unwrap(), [file]);
     }
 
     #[test]
@@ -922,7 +950,7 @@ mod tests {
         desk.save("café");
         desk.takes("café");
         drop(desk.session);
-        assert!(sweep(desk.dir.path()).unwrap().is_empty());
+        assert!(sweep(desk.dir.path(), LIMIT).unwrap().is_empty());
     }
 
     #[test]
@@ -939,6 +967,62 @@ mod tests {
     }
 
     #[test]
+    fn a_save_over_the_limit_is_kept_and_named() {
+        let mut desk = Desk::text("one");
+        let file = desk.session.file.clone();
+        let most = "x".repeat(LIMIT as usize);
+        desk.save(&most);
+        desk.takes(&most);
+        desk.save(most.clone() + "x");
+        assert!(matches!(desk.settled(), Err(Error::TooLarge(path)) if path == file));
+        desk.quiet(SECOND);
+        desk.save("short");
+        desk.takes("short");
+        desk.save(most + "x");
+        assert!(desk.settled().is_err());
+        desk.session.finish();
+        assert_eq!(finished(desk.after(MOMENT)), [file.as_path()]);
+    }
+
+    #[test]
+    fn a_clip_over_the_limit_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = Session::prepare(dir.path(), b"four", Kind::Text, 3);
+        assert!(matches!(result, Err(Error::Unsupported)));
+        assert!(Session::prepare(dir.path(), b"four", Kind::Text, 4).is_ok());
+    }
+
+    #[test]
+    fn the_next_start_keeps_a_file_over_the_limit() {
+        let desk = Desk::text("four");
+        let file = desk.session.file.clone();
+        std::mem::forget(desk.session);
+        assert_eq!(sweep(desk.dir.path(), 3).unwrap(), [file.as_path()]);
+        assert!(sweep(desk.dir.path(), 4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_a_real_file_counts_as_the_clip() {
+        let mut desk = Desk::text("one");
+        let file = desk.session.file.clone();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(Stamp::of(&file).is_none());
+        #[cfg(unix)]
+        {
+            fs::remove_dir(&file).unwrap();
+            let made = Command::new("mkfifo").arg(&file).status();
+            assert!(made.unwrap().success());
+            // Reading it would wait for somebody who writes.
+            assert!(Stamp::of(&file).is_none());
+        }
+        desk.session.finish();
+        desk.quiet(MOMENT);
+        assert!(finished(desk.after(GAP)).is_empty());
+        assert!(desk.left_nothing());
+    }
+
+    #[test]
     fn other_kinds_and_broken_content_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         for (bytes, kind) in [
@@ -947,7 +1031,7 @@ mod tests {
             (b"not a png", Kind::Image),
             (b"\xff\xfe", Kind::Text),
         ] {
-            let result = open(dir.path(), bytes, kind, None);
+            let result = open(dir.path(), bytes, kind, None, LIMIT);
             assert!(matches!(result, Err(Error::Unsupported)));
         }
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -1056,7 +1140,7 @@ mod tests {
         desk.save("one two");
         desk.takes("one two");
         std::mem::forget(desk.session);
-        assert!(sweep(desk.dir.path()).unwrap().is_empty());
+        assert!(sweep(desk.dir.path(), LIMIT).unwrap().is_empty());
         assert!(!desk.dir.path().exists());
     }
 
@@ -1070,7 +1154,7 @@ mod tests {
         desk.save("one");
         std::mem::forget(desk.session);
         for _ in 0..2 {
-            assert_eq!(sweep(desk.dir.path()).unwrap(), [file.as_path()]);
+            assert_eq!(sweep(desk.dir.path(), LIMIT).unwrap(), [file.as_path()]);
             assert_eq!(fs::read(&file).unwrap(), b"one");
         }
     }
@@ -1078,12 +1162,12 @@ mod tests {
     #[test]
     fn a_folder_we_know_nothing_about_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(sweep(dir.path()).unwrap().is_empty());
+        assert!(sweep(dir.path(), LIMIT).unwrap().is_empty());
         let folder = dir.path().join(FOLDER).join("made-again-by-an-editor");
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("clip.txt");
         fs::write(&file, "late").unwrap();
-        assert_eq!(sweep(dir.path()).unwrap(), [file]);
+        assert_eq!(sweep(dir.path(), LIMIT).unwrap(), [file]);
     }
 
     fn link(target: &Path, at: &Path) {
@@ -1102,7 +1186,7 @@ mod tests {
         let desk = Desk::text("one");
         let other = desk.dir.path().join("settings.toml");
         fs::write(&other, "x").unwrap();
-        let second = Session::prepare(desk.dir.path(), b"two", Kind::Text).unwrap();
+        let second = Session::prepare(desk.dir.path(), b"two", Kind::Text, LIMIT).unwrap();
         drop(desk.session);
         assert!(second.file.exists());
         drop(second);
@@ -1116,7 +1200,7 @@ mod tests {
         let (real, at) = (dir.path().join("real"), dir.path().join("link"));
         fs::create_dir(&real).unwrap();
         link(&real, &at);
-        drop(Session::prepare(&at, b"one", Kind::Text).unwrap());
+        drop(Session::prepare(&at, b"one", Kind::Text, LIMIT).unwrap());
         assert!(!real.join(FOLDER).exists());
         assert!(real.exists() && fs::symlink_metadata(&at).is_ok());
     }
@@ -1129,7 +1213,7 @@ mod tests {
         fs::write(&record, "x").unwrap();
         fs::create_dir(&empty).unwrap();
         link(other.path(), &dir.path().join(FOLDER));
-        assert!(sweep(dir.path()).unwrap().is_empty());
+        assert!(sweep(dir.path(), LIMIT).unwrap().is_empty());
         assert!(record.exists() && empty.exists());
     }
 
@@ -1152,7 +1236,7 @@ mod tests {
     fn an_editor_that_does_not_start_leaves_nothing_behind() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("no such editor");
-        let result = open(dir.path(), b"one", Kind::Text, Some(&program));
+        let result = open(dir.path(), b"one", Kind::Text, Some(&program), LIMIT);
         assert!(matches!(result, Err(Error::Start(_))));
         assert!(!dir.path().exists());
     }
@@ -1168,7 +1252,7 @@ mod tests {
     fn the_program_gets_the_path_as_one_argument() {
         let dir = tempfile::tempdir().unwrap();
         let odd = dir.path().join("a b; $(touch c) 'd' \"e\" *");
-        let mut session = open(&odd, b"one", Kind::Text, Some(Path::new("rm"))).unwrap();
+        let mut session = open(&odd, b"one", Kind::Text, Some(Path::new("rm")), LIMIT).unwrap();
         let mut rm = session.process.take().unwrap();
         assert!(rm.0.wait().unwrap().success());
         assert!(session.folder.exists() && !session.file.exists());
@@ -1182,13 +1266,13 @@ mod tests {
         let folder = dir.path().join(FOLDER);
         fs::create_dir(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
-        let _session = Session::prepare(dir.path(), b"one", Kind::Text).unwrap();
+        let _session = Session::prepare(dir.path(), b"one", Kind::Text, LIMIT).unwrap();
         let mode = fs::metadata(&folder).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
 
         let other = tempfile::tempdir().unwrap();
         link(dir.path(), &other.path().join(FOLDER));
-        let result = Session::prepare(other.path(), b"one", Kind::Text);
+        let result = Session::prepare(other.path(), b"one", Kind::Text, LIMIT);
         assert!(matches!(result, Err(Error::Folder(_))));
     }
 
@@ -1218,7 +1302,7 @@ mod tests {
         output("icacls", &args);
         // It may be there already, made by something else.
         fs::create_dir(dir.path().join(FOLDER)).unwrap();
-        let session = Session::prepare(dir.path(), b"one", Kind::Text).unwrap();
+        let session = Session::prepare(dir.path(), b"one", Kind::Text, LIMIT).unwrap();
         let user = output("whoami", &[]).trim().to_lowercase();
         for path in [&dir.path().join(FOLDER), &session.folder, &session.file] {
             let list = output("icacls", &[path.as_os_str()]).to_lowercase();
@@ -1261,7 +1345,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for name in ["edit.cmd", "edit.BAT", "edit.bat. "] {
             let program = dir.path().join(name);
-            let result = open(dir.path(), b"one", Kind::Text, Some(&program));
+            let result = open(dir.path(), b"one", Kind::Text, Some(&program), LIMIT);
             let Err(Error::Start(e)) = result else {
                 panic!("{name} was started");
             };
@@ -1274,7 +1358,7 @@ mod tests {
     fn opens_in_notepad(program: Option<&Path>) {
         let dir = tempfile::tempdir().unwrap();
         let odd = dir.path().join("a b & %PATH% é");
-        let mut session = open(&odd, b"one", Kind::Text, program).unwrap();
+        let mut session = open(&odd, b"one", Kind::Text, program, LIMIT).unwrap();
         let script = "Get-Process notepad | Where-Object MainWindowTitle -like '*clip*' \
                       | ForEach-Object Id";
         let mut found = String::new();
