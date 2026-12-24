@@ -80,7 +80,8 @@ pub struct Source {
 pub struct RuleSpec {
     /// Names of apps, or full paths if they contain a slash. A folder stands for
     /// every app in it. On macOS an app also goes by its bundle identifier. The
-    /// app in front counts as well as the one that owns the clipboard.
+    /// app in front counts as well as the one that owns the clipboard. If neither
+    /// is known, every entry counts as a match.
     pub skip_apps: Vec<String>,
     /// The app in front counts only if the owner is unknown or a helper of it.
     pub only_apps: Vec<String>,
@@ -298,8 +299,8 @@ pub enum RulePart {
     /// Bytes of the plain text, or of what is left of it after replacing invalid
     /// UTF-8. `None` if there is a match, but no place in the plain text to show.
     Text(Option<Range<usize>>),
-    /// The title, the address or the text of the copy could not be read. That
-    /// counts as a match.
+    /// The app, the title, the address or the text of the copy could not be found
+    /// out. That counts as a match.
     Unreadable,
     /// The pattern took too long. It leaves a copy out all the same, but files nothing.
     Stopped,
@@ -630,6 +631,10 @@ impl AppName {
     fn matches(&self, name: &[char]) -> bool {
         self.globs.iter().any(|glob| glob_match(glob, name))
     }
+}
+
+fn owner_is_unknown(s: &Source) -> bool {
+    s.program.is_none() && s.path.is_none()
 }
 
 /// Some apps leave the copying to a small program of their own. It lies next to
@@ -1089,9 +1094,14 @@ impl Rules {
     }
 
     fn left_out_by(&self, s: &Source) -> impl Iterator<Item = Matched> {
-        let apps = self.skip_apps.iter();
-        apps.filter_map(|a| Some((a.rule.clone(), a.find(s).or_else(|| a.find_front(s))?)))
-            .chain(self.missing_from_only_apps(s))
+        // Any app could be the one to leave out if nobody can tell which it was.
+        let nowhere = owner_is_unknown(s) && s.front == App::default();
+        let in_doubt = nowhere.then_some(RulePart::Unreadable);
+        let apps = self.skip_apps.iter().filter_map(move |a| {
+            let part = a.find(s).or_else(|| a.find_front(s));
+            Some((a.rule.clone(), part.or(in_doubt.clone())?))
+        });
+        apps.chain(self.missing_from_only_apps(s))
             .chain(find_phrases(
                 &self.skip_windows,
                 &s.window_title,
@@ -1112,8 +1122,7 @@ impl Rules {
 
     fn missing_from_only_apps(&self, s: &Source) -> Option<(String, RulePart)> {
         let only = self.only_apps.as_ref()?;
-        let nobody = s.program.is_none() && s.path.is_none();
-        let front_counts = nobody || is_helper_of_front(s);
+        let front_counts = owner_is_unknown(s) || is_helper_of_front(s);
         let fits = |a: &AppName| a.find(s).is_some() || front_counts && a.find_front(s).is_some();
         let listed = only.apps.iter().any(fits);
         (!listed).then(|| (only.rule.clone(), RulePart::OtherApp))
@@ -1217,7 +1226,6 @@ mod tests {
         assert!(!saved(&r, &clip("x", Some("1password.exe"))));
         assert!(saved(&r, &clip("x", Some("1Password"))));
         assert!(saved(&r, &clip("x", Some("notepad.exe"))));
-        assert!(saved(&r, &clip("x", None)));
     }
 
     #[test]
@@ -1299,17 +1307,45 @@ mod tests {
     }
 
     #[test]
-    fn unknown_app_with_only_list() {
-        let only = rules(RuleSpec {
-            only_apps: strs(&["code.exe"]),
-            ..Default::default()
-        });
-        assert!(!saved(&only, &clip("x", None)));
+    fn copy_from_nowhere_is_refused_by_any_list_of_apps() {
+        let nowhere = Source::default();
+        let c = clip("x", None);
+        for (skip_apps, only_apps) in [(strs(&["code.exe"]), vec![]), (vec![], strs(&["code.exe"]))]
+        {
+            let r = rules(RuleSpec {
+                skip_apps,
+                only_apps,
+                ..Default::default()
+            });
+            let rule = "code.exe".to_string();
+            let nothing = Wanted::Nothing { rule: rule.clone() };
+            assert_eq!(r.before_reading(&nowhere), nothing);
+            assert_eq!(r.allows(&c, &nowhere), Verdict::No { rule });
+        }
+
         let skip = rules(RuleSpec {
-            skip_apps: strs(&["code.exe"]),
+            skip_apps: strs(&["", "code.exe"]),
             ..Default::default()
         });
-        assert!(saved(&skip, &clip("x", None)));
+        assert_eq!(skip.explain(&c, &nowhere)[0].part, RulePart::Unreadable);
+        // One of the two is enough to go by.
+        let other = || app("a.exe", r"C:\a.exe");
+        let in_front = Source {
+            front: other(),
+            ..Default::default()
+        };
+        for s in [in_front, from("a.exe", r"C:\a.exe")] {
+            assert_eq!(skip.allows(&c, &s), Verdict::Yes);
+        }
+        for skip_apps in [vec![], strs(&[" "])] {
+            let r = rules(RuleSpec {
+                skip_apps,
+                skip_patterns: vec![pat("y", None)],
+                ..Default::default()
+            });
+            assert_eq!(r.before_reading(&nowhere), Wanted::All);
+            assert_eq!(r.allows(&c, &nowhere), Verdict::Yes);
+        }
     }
 
     #[test]
@@ -1528,8 +1564,10 @@ mod tests {
             ..Default::default()
         });
         assert!(!saved(&r, &clip("x", Some("KeePass.exe"))));
-        assert!(!saved(&r, &clip("a fine day", None)));
-        assert!(!saved(&r, &clip("sk-abc", None)));
+        let notes = Some("notes.exe");
+        assert!(saved(&r, &clip("x", notes)));
+        assert!(!saved(&r, &clip("a fine day", notes)));
+        assert!(!saved(&r, &clip("sk-abc", notes)));
         let group = r.group_for(&clip("x", None), &Source::default());
         assert_eq!(group, Some(strs(&["Work"])));
 
@@ -2103,7 +2141,6 @@ mod tests {
         );
         assert!(wants("winword.exe").keeps("mac:com.example"));
         assert!(reads("keepass.exe").is_empty());
-        assert_eq!(r.before_reading(&Source::default()), Wanted::All);
         assert_eq!(Wanted::All.reads(&offered), offered);
     }
 
