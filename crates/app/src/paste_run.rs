@@ -6,6 +6,7 @@ use hoardling_core::template::{self, TooLarge, Values};
 use hoardling_core::transform::Transform;
 use hoardling_core::{Capture, ClipId, Format, Kind};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
+use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Pasted, Platform};
 use std::collections::VecDeque;
 use std::iter;
@@ -31,6 +32,7 @@ const TAKING: Duration = Duration::from_millis(100);
 const CHECKS: u32 = 3;
 const BETWEEN_CHECKS: Duration = Duration::from_millis(50);
 const MOST_LEFT: usize = 500;
+const TYPED_UNASKED: usize = 2000;
 
 /// What the system does for a paste. The app passes the functions of `hoardling_sys`, and
 /// `thread::sleep` for `pause`.
@@ -40,6 +42,7 @@ pub struct Desk<'a> {
     /// Returns once the remembered window is in front.
     pub bring_forward: &'a dyn Fn() -> Result<(), Blocked>,
     pub paste_with: &'a dyn Fn(&[Keystroke]) -> Result<Pasted, Error>,
+    pub type_text: &'a dyn Fn(&str, Duration, &AtomicBool) -> Result<Typed, Error>,
     pub pause: &'a dyn Fn(Duration),
 }
 
@@ -48,6 +51,7 @@ pub struct Target {
     app: Option<String>,
     keys: Result<Vec<Keystroke>, ParseError>,
     delay: Duration,
+    type_delay: Duration,
 }
 
 impl Target {
@@ -57,6 +61,7 @@ impl Target {
             keys: paste_keys(app.as_deref().unwrap_or_default(), settings),
             app,
             delay: Duration::from_millis(settings.paste_delay.into()),
+            type_delay: Duration::from_millis(settings.type_delay.into()),
         }
     }
 
@@ -434,6 +439,56 @@ pub fn fill(clip: Vec<Format>, values: &Values) -> Result<Filled, TooLarge> {
     })
 }
 
+#[derive(Debug)]
+pub enum Typing {
+    Done,
+    /// So many characters take a while, and nobody has agreed to it yet. Nothing was typed.
+    Ask(usize),
+    Stopped {
+        typed: usize,
+        total: usize,
+    },
+    /// The error says why, and if a part had been typed before.
+    Refused(Error),
+    /// Another app has become the target since the command. Nothing was typed.
+    TargetChanged,
+    /// The clip has no text.
+    Nothing,
+}
+
+/// How many characters there are to type, if that is so many that the person has to agree first.
+pub fn typing_question(clip: &[Format]) -> Option<usize> {
+    let count = text_of(clip)?.chars().count();
+    (count > TYPED_UNASKED).then_some(count)
+}
+
+/// Types the text of a clip and leaves the clipboard alone.
+pub fn type_out(
+    clip: &[Format],
+    agreed: bool,
+    target: &Target,
+    stop: &AtomicBool,
+    desk: &Desk,
+) -> Typing {
+    let Some(text) = text_of(clip) else {
+        return Typing::Nothing;
+    };
+    if let Some(count) = typing_question(clip).filter(|_| !agreed) {
+        return Typing::Ask(count);
+    }
+    if target.has_changed(desk) {
+        return Typing::TargetChanged;
+    }
+    match (desk.type_text)(text, target.type_delay, stop) {
+        Ok(Typed { finished: true, .. }) => Typing::Done,
+        Ok(Typed { typed, .. }) => Typing::Stopped {
+            typed,
+            total: text.chars().count(),
+        },
+        Err(error) => Typing::Refused(error),
+    }
+}
+
 fn format(name: &str, data: impl Into<Vec<u8>>) -> Format {
     Format {
         name: name.into(),
@@ -688,6 +743,8 @@ mod desk_tests {
         busy_checks: Cell<u32>,
         /// What happens during the coming waits, one after another.
         meanwhile: RefCell<VecDeque<Event>>,
+        typed: RefCell<Vec<(String, Duration)>>,
+        typing: RefCell<Option<Result<Typed, Error>>>,
     }
 
     impl Platform for World {
@@ -754,6 +811,14 @@ mod desk_tests {
                         self.taking.set(true);
                     }
                     result
+                },
+                type_text: &|text, delay, _| {
+                    self.typed.borrow_mut().push((text.into(), delay));
+                    let all = Typed {
+                        typed: text.chars().count(),
+                        finished: true,
+                    };
+                    self.typing.take().unwrap_or(Ok(all))
                 },
                 pause: &|time| {
                     self.did.borrow_mut().push(Did::Wait(time));
@@ -1205,5 +1270,66 @@ mod desk_tests {
             .with_desk(|desk| line.queue.next(|_| Err("broken"), &target, desk));
         assert_eq!(failed.err(), Some("broken"));
         assert_eq!(line.press().unwrap().progress, progress(4, 1, 0, 3));
+    }
+
+    fn type_clip(world: &World, clip: &[Format], agreed: bool) -> Typing {
+        let target = world.target(&Settings::default());
+        let stop = AtomicBool::new(false);
+        world.with_desk(|desk| type_out(clip, agreed, &target, &stop, desk))
+    }
+
+    #[test]
+    fn long_text_asks_before_typing() {
+        let world = World::new();
+        let short = text("é".repeat(2000));
+        assert_eq!(typing_question(&short), None);
+        assert!(matches!(type_clip(&world, &short, false), Typing::Done));
+        let long = text("é".repeat(2001));
+        assert_eq!(typing_question(&long), Some(2001));
+        assert!(matches!(type_clip(&world, &long, false), Typing::Ask(2001)));
+        assert_eq!(world.typed.borrow().len(), 1);
+        assert!(matches!(type_clip(&world, &long, true), Typing::Done));
+        let delay = Duration::from_millis(10);
+        assert_eq!(world.typed.borrow()[1], ("é".repeat(2001), delay));
+        // The clipboard is not touched.
+        assert!(world.did.borrow().is_empty());
+    }
+
+    #[test]
+    fn stopped_typing_says_how_far_it_got() {
+        let world = World::new();
+        let stopped = Typed {
+            typed: 3,
+            finished: false,
+        };
+        world.typing.replace(Some(Ok(stopped)));
+        assert!(matches!(
+            type_clip(&world, &text("a\r\nbé"), false),
+            Typing::Stopped { typed: 3, total: 5 }
+        ));
+    }
+
+    #[test]
+    fn refused_typing_gives_the_reason() {
+        let world = World::new();
+        world.typing.replace(Some(Err(Error::Os("let go".into()))));
+        let Typing::Refused(error) = type_clip(&world, &text("a"), false) else {
+            panic!("not refused");
+        };
+        assert_eq!(error.to_string(), "let go");
+        let image = [format("image/png", b"picture")];
+        assert!(matches!(type_clip(&world, &image, false), Typing::Nothing));
+        assert_eq!(world.typed.borrow().len(), 1);
+    }
+
+    #[test]
+    fn nothing_is_typed_into_another_app() {
+        let world = World::new();
+        let target = world.target(&Settings::default());
+        world.app.replace(Some("other.exe".into()));
+        let stop = AtomicBool::new(false);
+        let typing = world.with_desk(|desk| type_out(&text("a"), true, &target, &stop, desk));
+        assert!(matches!(typing, Typing::TargetChanged));
+        assert!(world.typed.borrow().is_empty());
     }
 }
