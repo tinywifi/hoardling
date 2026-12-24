@@ -26,6 +26,25 @@ pub struct App {
     pub path: Option<String>,
 }
 
+/// A list of apps for other features, with entries written as in `RuleSpec::skip_apps`.
+pub struct AppList(Vec<AppName>);
+
+impl AppList {
+    /// Tells the positions of entries that cannot be used, too.
+    pub fn new(entries: &[String]) -> (AppList, Vec<(usize, Reason)>) {
+        let mut problems = Vec::new();
+        let list = RuleList::SkipApps;
+        let apps = usable(list, entries, &mut problems, |entry| AppName::new(entry));
+        let unusable = problems.into_iter().filter_map(|p| Some((p.at?, p.reason)));
+        (AppList(apps), unusable.collect())
+    }
+
+    pub fn has(&self, app: &App) -> bool {
+        let mut entries = self.0.iter();
+        entries.any(|entry| entry.find_in(&app.program, &app.path).is_some())
+    }
+}
+
 /// A title or an address, as far as it is known.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub enum Seen {
@@ -1861,6 +1880,20 @@ mod tests {
             });
             assert_eq!(r.before_reading(&s), Wanted::Nothing { rule: rule.into() });
         }
+    }
+
+    #[test]
+    fn app_list_goes_by_name_and_identifier() {
+        let desktop = app("Microsoft Remote Desktop", "com.microsoft.rdc.macos");
+        for entry in ["microsoft remote desktop.app", "com.microsoft.rdc.*"] {
+            let (list, unusable) = AppList::new(&strs(&["", entry]));
+            assert!(unusable.is_empty() && list.has(&desktop), "{entry}");
+            assert!(!list.has(&app("Notes", "com.apple.Notes")));
+            assert!(!list.has(&App::default()));
+        }
+        let (list, unusable) = AppList::new(&strs(&["notes", "\"\""]));
+        assert_eq!(unusable, [(1, Reason::NamesNoApp)]);
+        assert!(list.has(&app("Notes", "com.apple.Notes")));
     }
 
     #[test]
