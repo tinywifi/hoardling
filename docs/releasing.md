@@ -30,7 +30,7 @@ positive. Microsoft takes reports at
 
 A build without certificates still works, and the log says "Not signed". Windows
 SmartScreen and macOS Gatekeeper then warn people who download it. Signing starts
-as soon as these repository secrets exist:
+as soon as these secrets exist in the `release` environment:
 
 | Secret | Contents |
 | --- | --- |
@@ -41,6 +41,29 @@ as soon as these repository secrets exist:
 | `MACOS_NOTARY_KEY` | App Store Connect API key, the text of the `.p8` file |
 | `MACOS_NOTARY_KEY_ID` | Id of that key |
 | `MACOS_NOTARY_ISSUER` | Issuer id shown next to it |
+
+Do not store them as ordinary repository secrets. Anyone who can push a branch
+can change the workflow on it and read those. The Windows and macOS jobs belong
+to an environment called `release`, which the owner sets up once, before the
+first run:
+
+1. In the repository, open Settings, Environments, and create `release`. If it
+   does not exist, the first run creates it without any protection.
+2. Under deployment branches and tags, choose "Selected branches and tags" and
+   add the branch `main` and the tag `v*`.
+3. Turn on "Required reviewers" and add the owner. Each run then waits until the
+   owner approves it. Look at what is being built before approving.
+4. Add the secrets above as the environment's own secrets.
+5. Under Settings, Rules, add a tag ruleset for `v*`, so that only the owner can
+   create those tags.
+
+In a private repository, GitHub offers environments only on paid plans, and
+required reviewers only on Enterprise. In a public one everybody has both.
+
+The build runs code from Hoardling's dependencies on the same machine before the
+signing step. The certificates are only handed to the signing step, but a
+dependency that turned hostile could still wait for them. `Cargo.lock` pins the
+versions, so read its changes before approving.
 
 Certificate authorities now keep new Windows signing keys on a hardware token or
 in their own cloud service, so there may be no PFX file to upload. In that case

@@ -49,6 +49,8 @@ jobs:
         include:
           - { arch: x64, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
+    # Holds the signing secrets. docs/releasing.md says how to protect it.
+    environment: release
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -82,6 +84,7 @@ jobs:
   macos:
     needs: prepare
     runs-on: macos-latest
+    environment: release
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
