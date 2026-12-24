@@ -379,7 +379,7 @@ fn a_spent_budget_returns_what_was_found_and_says_so() {
     let cut = store.search_report(&q, 10).unwrap();
     assert!(cut.cut_short);
     assert!(cut.rows.len() < 3);
-    // Indexed searches never scan, so they are never cut.
+    // Indexed searches never scan, so time cannot cut them short.
     let plain = Query::parse("abc", NOW, 0).unwrap();
     assert!(!store.search_report(&plain, 10).unwrap().cut_short);
 }
@@ -548,4 +548,51 @@ fn a_slow_clip_does_not_hide_the_ones_after_it() {
     assert!(report.cut_short);
     assert_eq!(report.rows.len(), 1);
     assert_eq!(report.rows[0].preview, "abz");
+}
+
+#[test]
+fn text_past_the_cut_that_was_not_searched_is_reported() {
+    let long = padded(CUT + 10, "needle", 0);
+    for query in ["/needle/", "need*e", "dl", "needle"] {
+        let report = found(&long, query);
+        assert!(report.rows.is_empty(), "{query}");
+        assert!(report.cut_short, "{query}");
+
+        let report = found("hello", query);
+        assert!(!report.cut_short, "{query} in a short clip");
+
+        // Found in the part that is searched, so nothing was lost.
+        let report = found(&padded(10, "needle", CUT), query);
+        assert_eq!(report.rows.len(), 1, "{query}");
+        assert!(!report.cut_short, "{query} before the cut");
+    }
+    assert!(!found(&long, "").cut_short);
+}
+
+#[test]
+fn only_clips_the_search_asked_about_count_as_cut() {
+    let mut store = Store::in_memory().unwrap();
+    let long = padded(CUT + 10, "needle", 0);
+    store.add(&clip(&long, Some("old"), NOW - 5 * DAY)).unwrap();
+    store.add(&clip("needle one", Some("new"), NOW)).unwrap();
+    store.add(&clip("needle two", Some("new"), NOW)).unwrap();
+    let mut picture = clip("", Some("new"), NOW);
+    picture.formats[0].name = "image/png".into();
+    picture.formats[0].data = vec![1; 2 * CUT];
+    store.add(&picture).unwrap();
+    store.set_search_budget(Duration::from_secs(60));
+
+    for word in ["needle", "/needle/"] {
+        let cut = |filters: &str, limit| {
+            let q = Query::parse(&format!("{word} {filters}"), NOW, 0).unwrap();
+            store.search_report(&q, limit).unwrap().cut_short
+        };
+        assert!(cut("", 10), "{word}");
+        assert!(cut("app:old", 10), "{word}");
+        assert!(cut("until:4d kind:text", 10), "{word}");
+        assert!(!cut("app:new", 10), "{word}");
+        assert!(!cut("since:1d", 10), "{word}");
+        // Two newer clips fill the list before the long one is reached.
+        assert!(!cut("", 2), "{word}");
+    }
 }
