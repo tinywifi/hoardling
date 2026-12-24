@@ -1,4 +1,4 @@
-use toml::{Table, Value};
+use toml_edit::TableLike;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -71,7 +71,6 @@ impl Action {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Keymap {
     bindings: Vec<(Action, String)>,
-    unknown: Table,
 }
 
 impl Default for Keymap {
@@ -80,10 +79,7 @@ impl Default for Keymap {
             .iter()
             .map(|&a| (a, a.default_chord().to_string()))
             .collect();
-        Keymap {
-            bindings,
-            unknown: Table::new(),
-        }
+        Keymap { bindings }
     }
 }
 
@@ -125,28 +121,22 @@ impl Keymap {
         found
     }
 
-    pub fn from_table(table: &Table, problems: &mut Vec<String>) -> Keymap {
+    pub fn from_table(table: &dyn TableLike, problems: &mut Vec<String>) -> Keymap {
         let mut map = Keymap::default();
-        for (key, value) in table {
-            let action = Action::ALL.iter().find(|a| a.name() == key);
-            let Some(&action) = action else {
-                map.unknown.insert(key.clone(), value.clone());
+        for action in Action::ALL {
+            let Some(item) = table.get(action.name()) else {
                 continue;
             };
-            let ok = value.as_str().is_some_and(|text| map.set(action, text));
-            if !ok {
-                problems.push(format!("keys.{key} is not a valid key chord"));
+            let name = action.name();
+            if !item.as_str().is_some_and(|text| map.set(action, text)) {
+                problems.push(format!("keys.{name} is not a valid key chord"));
             }
         }
-        map
-    }
-
-    pub fn to_table(&self) -> Table {
-        let mut table = self.unknown.clone();
-        for (action, chord) in &self.bindings {
-            table.insert(action.name().to_string(), Value::String(chord.clone()));
+        for (chord, actions) in map.conflicts() {
+            let names: Vec<_> = actions.iter().map(|a| a.name()).collect();
+            problems.push(format!("{chord} is bound to {}", names.join(" and ")));
         }
-        table
+        map
     }
 }
 
@@ -154,7 +144,21 @@ impl Keymap {
 pub(crate) fn normalize(chord: &str) -> Option<String> {
     let mut mods = [false; 4];
     let mut key: Option<String> = None;
-    for part in chord.split('+') {
+    let chord = chord.trim();
+    let (mod_text, plus) = match chord.strip_suffix("++") {
+        Some(rest) => (rest, true),
+        None if chord == "+" => ("", true),
+        None => (chord, false),
+    };
+    if plus {
+        key = Some("+".to_string());
+    }
+    let parts = if plus && mod_text.is_empty() {
+        Vec::new()
+    } else {
+        mod_text.split('+').collect()
+    };
+    for part in parts {
         let part = part.trim();
         let lower = part.to_lowercase();
         let slot = match lower.as_str() {
@@ -240,6 +244,44 @@ mod tests {
             assert!(!map.set(Action::Paste, bad), "{bad}");
         }
         assert_eq!(map.chord(Action::Paste), "Enter");
+    }
+
+    #[test]
+    fn plus_key_can_be_bound() {
+        let mut map = Keymap::default();
+        assert!(map.set(Action::Up, "ctrl++"));
+        assert_eq!(map.chord(Action::Up), "Ctrl++");
+        assert!(map.set(Action::Down, "+"));
+        assert_eq!(map.action("+"), Some(Action::Down));
+        assert!(!map.set(Action::Down, "Ctrl+++"));
+    }
+
+    #[test]
+    fn default_key_table_is_complete() {
+        let keep = if cfg!(target_os = "macos") {
+            "Cmd+K"
+        } else {
+            "Ctrl+K"
+        };
+        let expect = [
+            (Action::Paste, "Enter"),
+            (Action::PastePlain, "Shift+Enter"),
+            (Action::Delete, "Delete"),
+            (Action::Clear, "Escape"),
+            (Action::Up, "Up"),
+            (Action::Down, "Down"),
+            (Action::PageUp, "PageUp"),
+            (Action::PageDown, "PageDown"),
+            (Action::First, "Home"),
+            (Action::Last, "End"),
+            (Action::Preview, "Space"),
+            (Action::Keep, keep),
+        ];
+        let map = Keymap::default();
+        for (action, chord) in expect {
+            assert_eq!(map.chord(action), chord);
+            assert_eq!(map.action(chord), Some(action));
+        }
     }
 
     #[test]

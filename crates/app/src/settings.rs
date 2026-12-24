@@ -1,11 +1,12 @@
-use crate::keymap::{Keymap, normalize};
+use crate::keymap::{Action, Keymap, normalize};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use toml::{Table, Value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 const FILE: &str = "settings.toml";
+const MAX_BACKUPS: u32 = 99;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
@@ -46,7 +47,6 @@ pub struct Settings {
     pub ocr: bool,
     pub scripts: bool,
     pub update_check: bool,
-    unknown: Table,
 }
 
 impl Default for Settings {
@@ -63,7 +63,6 @@ impl Default for Settings {
             ocr: false,
             scripts: false,
             update_check: false,
-            unknown: Table::new(),
         }
     }
 }
@@ -77,8 +76,8 @@ impl Settings {
     pub fn load(dir: &Path) -> Loaded {
         let mut problems = Vec::new();
         let settings = match fs::read_to_string(dir.join(FILE)) {
-            Ok(text) => match text.parse::<Table>() {
-                Ok(table) => Settings::from_table(table, &mut problems),
+            Ok(text) => match text.parse::<DocumentMut>() {
+                Ok(doc) => Settings::from_table(doc.as_table(), &mut problems),
                 Err(err) => {
                     problems.push(format!("{FILE} could not be read: {}", err.message()));
                     Settings::default()
@@ -94,86 +93,136 @@ impl Settings {
         Loaded { settings, problem }
     }
 
+    // Edits the file as it is now, so comments, order, unknown keys and
+    // values we could not read stay as the user left them.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let path = dir.join(FILE);
-        keep_unreadable_copy(&path);
-        let text = toml::to_string(&self.to_table()).map_err(io::Error::other)?;
-        let tmp = dir.join(format!("{FILE}.tmp"));
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, &path)
+        let (mut doc, fresh) = match fs::read(&path) {
+            Ok(bytes) => match parse(&bytes) {
+                Some(doc) => (doc, false),
+                None => {
+                    back_up(&path, &bytes)?;
+                    (DocumentMut::new(), true)
+                }
+            },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (DocumentMut::new(), true),
+            Err(err) => return Err(err),
+        };
+        let before = doc.to_string();
+        let on_disk = Settings::from_table(doc.as_table(), &mut Vec::new());
+        self.write_changes(doc.as_table_mut(), &on_disk, fresh);
+        let text = doc.to_string();
+        if !fresh && text == before {
+            return Ok(());
+        }
+        replace_file(dir, &path, text.as_bytes())
     }
 
-    fn from_table(mut table: Table, problems: &mut Vec<String>) -> Settings {
+    fn write_changes(&self, t: &mut Table, old: &Settings, all: bool) {
+        let differs = |changed: bool| all || changed;
+        if differs(self.hotkey != old.hotkey) {
+            set_like(t, "hotkey", Value::from(self.hotkey.as_str()));
+        }
+        if differs(self.max_clips != old.max_clips) {
+            set_like(t, "max_clips", limit_value(self.max_clips));
+        }
+        if differs(self.max_age_days != old.max_age_days) {
+            set_like(t, "max_age_days", limit_value(self.max_age_days));
+        }
+        if differs(self.max_clip_mb != old.max_clip_mb) {
+            set_like(t, "max_clip_mb", Value::from(i64::from(self.max_clip_mb)));
+        }
+        let flags = [
+            ("autostart", self.autostart, old.autostart),
+            ("sync", self.sync, old.sync),
+            ("ocr", self.ocr, old.ocr),
+            ("scripts", self.scripts, old.scripts),
+            ("update_check", self.update_check, old.update_check),
+        ];
+        for (name, new, was) in flags {
+            if differs(new != was) {
+                set_like(t, name, Value::from(new));
+            }
+        }
+        if differs(self.theme != old.theme) {
+            set_like(t, "theme", Value::from(self.theme.name()));
+        }
+        let changed: Vec<Action> = Action::ALL
+            .into_iter()
+            .filter(|&a| differs(self.keys.chord(a) != old.keys.chord(a)))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        if t.get("keys").is_none_or(|k| k.as_table_like().is_none()) {
+            t.insert("keys", Item::Table(Table::new()));
+        }
+        if let Some(keys) = t.get_mut("keys").and_then(Item::as_table_like_mut) {
+            for action in changed {
+                set_like(keys, action.name(), Value::from(self.keys.chord(action)));
+            }
+        }
+    }
+
+    fn from_table(table: &Table, problems: &mut Vec<String>) -> Settings {
         let mut s = Settings::default();
-        if let Some(v) = table.remove("hotkey") {
+        if let Some(v) = table.get("hotkey") {
             match v.as_str().and_then(normalize) {
                 Some(chord) => s.hotkey = chord,
                 None => problems.push("hotkey is not a valid key chord".to_string()),
             }
         }
-        if let Some(v) = table.remove("max_clips") {
-            read_limit(&v, "max_clips", &mut s.max_clips, problems);
+        if let Some(v) = table.get("max_clips") {
+            read_limit(v, "max_clips", &mut s.max_clips, problems);
         }
-        if let Some(v) = table.remove("max_age_days") {
-            read_limit(&v, "max_age_days", &mut s.max_age_days, problems);
+        if let Some(v) = table.get("max_age_days") {
+            read_limit(v, "max_age_days", &mut s.max_age_days, problems);
         }
-        if let Some(v) = table.remove("max_clip_mb") {
-            match number(&v).filter(|&n| n > 0) {
+        if let Some(v) = table.get("max_clip_mb") {
+            match number(v).filter(|&n| n > 0) {
                 Some(n) => s.max_clip_mb = n,
                 None => problems.push("max_clip_mb must be a positive number".to_string()),
             }
         }
-        read_flag(&mut table, "autostart", &mut s.autostart, problems);
-        read_flag(&mut table, "sync", &mut s.sync, problems);
-        read_flag(&mut table, "ocr", &mut s.ocr, problems);
-        read_flag(&mut table, "scripts", &mut s.scripts, problems);
-        read_flag(&mut table, "update_check", &mut s.update_check, problems);
-        if let Some(v) = table.remove("theme") {
+        read_flag(table, "autostart", &mut s.autostart, problems);
+        read_flag(table, "sync", &mut s.sync, problems);
+        read_flag(table, "ocr", &mut s.ocr, problems);
+        read_flag(table, "scripts", &mut s.scripts, problems);
+        read_flag(table, "update_check", &mut s.update_check, problems);
+        if let Some(v) = table.get("theme") {
             match v.as_str().and_then(Theme::parse) {
                 Some(theme) => s.theme = theme,
                 None => problems.push("theme must be system, light or dark".to_string()),
             }
         }
-        if let Some(v) = table.remove("keys") {
-            match v.as_table() {
+        if let Some(v) = table.get("keys") {
+            match v.as_table_like() {
                 Some(keys) => s.keys = Keymap::from_table(keys, problems),
                 None => problems.push("keys must be a table".to_string()),
             }
         }
-        s.unknown = table;
         s
-    }
-
-    fn to_table(&self) -> Table {
-        let mut t = self.unknown.clone();
-        t.insert("hotkey".into(), Value::String(self.hotkey.clone()));
-        t.insert("max_clips".into(), limit_value(self.max_clips));
-        t.insert("max_age_days".into(), limit_value(self.max_age_days));
-        t.insert(
-            "max_clip_mb".into(),
-            Value::Integer(self.max_clip_mb.into()),
-        );
-        t.insert("autostart".into(), Value::Boolean(self.autostart));
-        t.insert("theme".into(), Value::String(self.theme.name().into()));
-        t.insert("sync".into(), Value::Boolean(self.sync));
-        t.insert("ocr".into(), Value::Boolean(self.ocr));
-        t.insert("scripts".into(), Value::Boolean(self.scripts));
-        t.insert("update_check".into(), Value::Boolean(self.update_check));
-        t.insert("keys".into(), Value::Table(self.keys.to_table()));
-        t
     }
 }
 
-fn number(value: &Value) -> Option<u32> {
+fn parse(bytes: &[u8]) -> Option<DocumentMut> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+fn set_like(table: &mut dyn TableLike, key: &str, mut value: Value) {
+    if let Some(old) = table.get(key).and_then(Item::as_value) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    table.insert(key, Item::Value(value));
+}
+
+fn number(value: &Item) -> Option<u32> {
     value.as_integer().and_then(|n| u32::try_from(n).ok())
 }
 
 // TOML has no null, so 0 stands for "no limit".
-fn read_limit(value: &Value, name: &str, slot: &mut Option<u32>, problems: &mut Vec<String>) {
+fn read_limit(value: &Item, name: &str, slot: &mut Option<u32>, problems: &mut Vec<String>) {
     match number(value) {
         Some(0) => *slot = None,
         Some(n) => *slot = Some(n),
@@ -182,11 +231,11 @@ fn read_limit(value: &Value, name: &str, slot: &mut Option<u32>, problems: &mut 
 }
 
 fn limit_value(limit: Option<u32>) -> Value {
-    Value::Integer(limit.unwrap_or(0).into())
+    Value::from(i64::from(limit.unwrap_or(0)))
 }
 
-fn read_flag(table: &mut Table, name: &str, slot: &mut bool, problems: &mut Vec<String>) {
-    if let Some(v) = table.remove(name) {
+fn read_flag(table: &Table, name: &str, slot: &mut bool, problems: &mut Vec<String>) {
+    if let Some(v) = table.get(name) {
         match v.as_bool() {
             Some(on) => *slot = on,
             None => problems.push(format!("{name} must be true or false")),
@@ -194,13 +243,46 @@ fn read_flag(table: &mut Table, name: &str, slot: &mut bool, problems: &mut Vec<
     }
 }
 
-// A file we could not parse is the user's last copy of their settings.
-fn keep_unreadable_copy(path: &Path) {
-    let Ok(bytes) = fs::read(path) else { return };
-    let readable = std::str::from_utf8(&bytes).is_ok_and(|t| t.parse::<Table>().is_ok());
-    if !readable {
-        let _ = fs::write(path.with_extension("toml.bad"), bytes);
+// A file we cannot parse may be the user's only copy of their settings.
+fn back_up(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    for n in 1..=MAX_BACKUPS {
+        let suffix = if n == 1 {
+            "bad".to_string()
+        } else {
+            format!("bad{n}")
+        };
+        let target = path.with_extension(format!("toml.{suffix}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                return file.sync_all();
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
     }
+    Err(io::Error::other(
+        "no free name for a backup of the settings file",
+    ))
+}
+
+fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = dir.join(format!("{FILE}.tmp"));
+    let result = write_synced(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 pub fn data_dir() -> PathBuf {
@@ -231,18 +313,21 @@ fn os_data_dir() -> PathBuf {
     } else if cfg!(target_os = "macos") {
         var("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/Hoardling"))
     } else {
-        var("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            .map(|d| d.join("hoardling"))
+        linux_data_dir(var("XDG_DATA_HOME"), var("HOME"))
     };
     base.unwrap_or_else(|| PathBuf::from("data"))
+}
+
+// The XDG spec says a relative XDG_DATA_HOME must be ignored.
+fn linux_data_dir(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let xdg = xdg.map(PathBuf::from).filter(|p| p.is_absolute());
+    xdg.or_else(|| home.map(|h| PathBuf::from(h).join(".local/share")))
+        .map(|d| d.join("hoardling"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keymap::Action;
 
     fn write(dir: &Path, text: &str) {
         fs::write(dir.join(FILE), text).unwrap();
@@ -322,10 +407,9 @@ mod tests {
         let loaded = Settings::load(dir.path());
         loaded.settings.save(dir.path()).unwrap();
         let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
-        let table: Table = text.parse().unwrap();
-        assert_eq!(table["flavour"].as_str(), Some("mint"));
-        assert_eq!(table["extra"]["n"].as_integer(), Some(3));
-        assert_eq!(table["theme"].as_str(), Some("light"));
+        assert!(text.contains("flavour = \"mint\""));
+        assert!(text.contains("[extra]\nn = 3"));
+        assert!(text.contains("theme = \"light\""));
     }
 
     #[test]
@@ -382,5 +466,116 @@ mod tests {
         assert_eq!(got, PathBuf::from("/custom"));
         let empty = resolve_data_dir(Some("".into()), None, "/os".into());
         assert_eq!(empty, PathBuf::from("/os"));
+    }
+
+    #[test]
+    fn comments_and_order_survive_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = "# my notes\nzeta = 1\ntheme = \"dark\" # keep\nalpha = 2\n";
+        write(dir.path(), head);
+        let mut s = Settings::load(dir.path()).settings;
+        s.autostart = true;
+        s.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.starts_with(head), "{text}");
+        assert!(text.contains("autostart = true"));
+    }
+
+    #[test]
+    fn invalid_value_survives_saving_another_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "theme = \"purple\"\nkeys = 3\n");
+        let mut s = Settings::load(dir.path()).settings;
+        s.ocr = true;
+        s.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.contains("theme = \"purple\""), "{text}");
+        assert!(text.contains("keys = 3"), "{text}");
+        assert!(text.contains("ocr = true"));
+    }
+
+    #[test]
+    fn saving_nothing_changed_leaves_the_bytes_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "# c\n\ntheme = 'dark'   # x\nmax_clips=0\nhotkey = \"alt+shift+v\"\nbad = [1,\n 2]\nocr = \"yes\"\n";
+        write(dir.path(), body);
+        Settings::load(dir.path())
+            .settings
+            .save(dir.path())
+            .unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), body);
+    }
+
+    #[test]
+    fn failed_backup_refuses_to_save() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "this is [not toml");
+        fs::write(dir.path().join("settings.toml.bad"), "old").unwrap();
+        for n in 2..=99 {
+            fs::write(dir.path().join(format!("settings.toml.bad{n}")), "old").unwrap();
+        }
+        let loaded = Settings::load(dir.path());
+        assert!(loaded.settings.save(dir.path()).is_err());
+        let kept = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(kept, "this is [not toml");
+    }
+
+    #[test]
+    fn backup_takes_the_next_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "broken [");
+        fs::write(dir.path().join("settings.toml.bad"), "older").unwrap();
+        Settings::default().save(dir.path()).unwrap();
+        let first = fs::read_to_string(dir.path().join("settings.toml.bad")).unwrap();
+        let second = fs::read_to_string(dir.path().join("settings.toml.bad2")).unwrap();
+        assert_eq!((first.as_str(), second.as_str()), ("older", "broken ["));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_makes_save_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(FILE)).unwrap();
+        assert!(Settings::default().save(dir.path()).is_err());
+        assert!(dir.path().join(FILE).is_dir());
+    }
+
+    #[test]
+    fn changed_key_is_written_beside_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "[keys]\n# mine\npaste = \"Ctrl+Enter\"\n");
+        let mut s = Settings::load(dir.path()).settings;
+        assert!(s.keys.set(Action::Delete, "Ctrl+D"));
+        s.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(
+            text.starts_with("[keys]\n# mine\npaste = \"Ctrl+Enter\"\n"),
+            "{text}"
+        );
+        assert!(text.contains("delete = \"Ctrl+D\""));
+        let back = Settings::load(dir.path()).settings;
+        assert_eq!(back.keys.chord(Action::Paste), "Ctrl+Enter");
+        assert_eq!(back.keys.chord(Action::Delete), "Ctrl+D");
+    }
+
+    #[test]
+    fn conflicting_chords_are_named_at_load() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "[keys]\ndelete = \"Enter\"\n");
+        let problem = Settings::load(dir.path()).problem.unwrap();
+        assert!(
+            problem.contains("Enter") && problem.contains("paste"),
+            "{problem}"
+        );
+        assert!(problem.contains("delete"), "{problem}");
+    }
+
+    #[test]
+    fn relative_xdg_data_home_is_ignored() {
+        let home = Some(OsString::from("/home/u"));
+        let got = linux_data_dir(Some("rel/dir".into()), home.clone());
+        assert_eq!(got, Some(PathBuf::from("/home/u/.local/share/hoardling")));
+        let got = linux_data_dir(Some("/xdg".into()), home);
+        assert_eq!(got, Some(PathBuf::from("/xdg/hoardling")));
+        assert_eq!(linux_data_dir(None, None), None);
     }
 }

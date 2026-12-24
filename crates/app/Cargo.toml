@@ -14,7 +14,7 @@ name = "hoardling"
 path = "src/main.rs"
 
 [dependencies]
-toml.workspace = true
+toml_edit.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
