@@ -78,6 +78,8 @@ mod tests {
         }
         assert_eq!((notices.count, notices.last), (0, None));
         assert_eq!(text(notices.copied(true, false, at(30))), "1 clip saved");
+        notices.copied(false, false, at(40));
+        assert_eq!(text(notices.copied(true, false, at(50))), "1 clip saved");
     }
 
     #[test]

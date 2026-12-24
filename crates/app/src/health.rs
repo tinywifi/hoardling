@@ -341,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn hotkeys_come_back_after_waking() {
+    fn a_new_round_replaces_the_hotkey_problems() {
         let mut health = seen(1);
         health.handle(Event::Hotkeys(vec![(
             "status".into(),
@@ -394,14 +394,15 @@ mod tests {
     #[test]
     fn status_says_what_to_do() {
         let mut health = Health::default();
-        for why in [
-            Blocked::NeedsPermission,
-            Blocked::ElevatedTarget,
-            Blocked::NoTarget,
-            Blocked::NotInFront,
+        for (why, word) in [
+            (Blocked::NeedsPermission, "not allowed"),
+            (Blocked::ElevatedTarget, "administrator"),
+            (Blocked::NoTarget, "no window"),
+            (Blocked::NotInFront, "to the front"),
         ] {
             health.handle(Event::Pasted(Pasted::OnlyCopied(why)));
             let problem = health.status().pasting.clone().unwrap();
+            assert!(problem.sentence.contains(word), "{why:?}");
             assert!(problem.sentence.ends_with('.') && problem.todo.ends_with('.'));
         }
         health.handle(Event::Hotkeys(vec![(
@@ -414,5 +415,6 @@ mod tests {
                 .sentence
                 .starts_with("The hotkey Ctrl+9 does not work")
         );
+        assert!(health.status().hotkeys[0].todo.contains("other keys"));
     }
 }

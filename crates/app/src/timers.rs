@@ -193,7 +193,8 @@ mod tests {
         timers.clear_clipboard(6, secs(30), at(20));
         timers.used("ocr", at(0));
         timers.used("ocr", at(100));
-        assert_eq!(timers.take(at(30), 6), []);
+        // Were the first clearing still there, this would run it.
+        assert_eq!(timers.take(at(30), 5), []);
         assert_eq!(timers.take(at(120), 6), [Due::ClearClipboard]);
         assert_eq!(timers.take(at(220), 6), [Due::Release("ocr")]);
     }
@@ -234,6 +235,7 @@ mod tests {
             at(0),
         );
         assert_eq!(timers.next(at(0)), None);
+        timers.pasted(clips, Pasted::Sent, at(0));
         timers.pasted(clips, Pasted::Sent, at(0));
         assert_eq!(timers.next(at(0)), Some(Duration::ZERO));
         // Also when the clock went back in between.
