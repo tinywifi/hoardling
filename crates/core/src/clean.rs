@@ -643,6 +643,12 @@ mod tests {
             assert_eq!(named, pattern);
             assert!(!reason.is_empty());
         }
+        let long = rule(replace("a+", &"${".repeat(50_000)));
+        let error = Cleaner::compile(&[long]).unwrap_err().to_string();
+        assert!(
+            error.contains("`a+`") && error.contains("replacement"),
+            "{error}"
+        );
         let email = r"[\w.+-]+@[\w-]+\.[\w.-]+";
         assert_eq!(
             run(&[replace(email, "x")], "to a.b@c.de").as_deref(),
@@ -709,8 +715,13 @@ mod tests {
             ("searches again", &[replace("a*b|a", "x")], &run_of_a),
             (
                 "long replacement",
-                &[replace("a", &"$9".repeat(500_000))],
+                &[replace("a", &"${".repeat(2048))],
                 &run_of_a[..2000],
+            ),
+            (
+                "long replacement, once",
+                &[replace("a", &"${".repeat(2048))],
+                &run_of_a[..1],
             ),
             (
                 "wide class",

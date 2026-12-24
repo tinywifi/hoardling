@@ -46,7 +46,7 @@ there, `\n` or `\r\n`.
 Patterns use the Rust `regex` syntax. `^` and `$` mean the start and the end of the whole
 text, or of each line after `(?m)`. In the replacement, `$1` or `${name}` inserts a group,
 `$0` the whole match, and `$$` a dollar sign. A pattern that needs more than 1 MiB, or a
-replacement that is longer than that, is refused when it is saved.
+replacement longer than 4 KiB, is refused when it is saved.
 
 ## Limits
 

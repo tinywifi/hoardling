@@ -9,8 +9,9 @@ use regex_automata::util::primitives::{NonMaxUsize, PatternID, StateID};
 use regex_automata::util::syntax;
 
 const PATTERN_SIZE_LIMIT: usize = 1 << 20;
-// It is read once for every match, and the clock can't be checked while it is.
-const REPLACEMENT_SIZE_LIMIT: usize = 1 << 20;
+// It is read once for every match, and the clock can't be checked while it is. The
+// time grows with the square of the length when it has many `${` without a `}`.
+const REPLACEMENT_SIZE_LIMIT: usize = 4 * 1024;
 // Pattern states times group positions, which is what a search may have to hold.
 const SLOT_LIMIT: usize = 1 << 18;
 
@@ -131,7 +132,7 @@ pub struct Replacer {
 impl Replacer {
     pub fn new(pattern: &str, with: &str) -> Result<Replacer, String> {
         if with.len() > REPLACEMENT_SIZE_LIMIT {
-            return Err("its replacement is longer than 1 MiB".to_owned());
+            return Err("its replacement is longer than 4 KiB".to_owned());
         }
         let groups = if with.contains('$') {
             WhichCaptures::All
@@ -400,7 +401,7 @@ mod tests {
         assert!(Pattern::new(&groups).is_ok());
         assert!(Replacer::new(&groups, "x").is_ok());
         assert!(Replacer::new(&groups, "$1").is_err());
-        assert!(Replacer::new("a", &"$9".repeat(600_000)).is_err());
+        assert!(Replacer::new("a", &"${".repeat(2049)).is_err());
         assert!(Replacer::new(r"([\w.+-]+)@([\w-]+)\.([\w.-]+)", "$1").is_ok());
     }
 
@@ -443,7 +444,7 @@ mod tests {
     #[test]
     fn a_long_replacement_is_stopped() {
         let started = Instant::now();
-        let replacer = Replacer::new("a", &"$9".repeat(500_000)).unwrap();
+        let replacer = Replacer::new("a", &"${".repeat(2048)).unwrap();
         let mut clock = Clock::until(Instant::now() + Duration::from_millis(50));
         let replaced = replacer.replace_all(&"a".repeat(2000), usize::MAX, &mut clock);
         assert_eq!(replaced, Err(Exceeded));
