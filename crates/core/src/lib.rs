@@ -19,7 +19,7 @@ pub mod transform;
 #[cfg(feature = "store")]
 mod undo;
 
-pub use clip::{Capture, ClipId, Format, Kind};
+pub use clip::{Capture, ClipId, Format, Kind, Origin};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 #[cfg(feature = "store")]
@@ -28,6 +28,6 @@ pub use rules::{PatternSpec, RuleError, RuleSpec, Rules};
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
-pub use store::{Added, Error, Opened, Row, Store};
+pub use store::{Added, Details, Error, Opened, Row, Store};
 #[cfg(feature = "store")]
 pub use undo::UNDO_MS;

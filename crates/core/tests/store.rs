@@ -1,4 +1,4 @@
-use hoardling_core::{Added, Capture, ClipId, Error, Format, Kind, Store};
+use hoardling_core::{Added, Capture, ClipId, Error, Format, Kind, Origin, Store};
 use std::fs;
 
 fn text(s: &str, at: i64) -> Capture {
@@ -9,6 +9,7 @@ fn text(s: &str, at: i64) -> Capture {
         }],
         source_app: Some("notes".into()),
         at,
+        origin: Origin::default(),
     }
 }
 
@@ -100,6 +101,7 @@ fn formats_round_trip() {
         }],
         source_app: None,
         at: 1,
+        origin: Origin::default(),
     };
     let id = new_id(store.add(&capture).unwrap());
     let back = store.formats(id).unwrap();
@@ -236,6 +238,7 @@ fn deleting_gives_space_back_in_steps() {
         }],
         source_app: None,
         at: 1,
+        origin: Origin::default(),
     };
     let id = new_id(store.add(&big).unwrap());
     store.delete_now(&[id]).unwrap();

@@ -22,12 +22,20 @@ pub struct Format {
     pub data: Vec<u8>,
 }
 
+/// Where a copy was made, as far as that is known and recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub window_title: Option<String>,
+    pub page_address: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capture {
     pub formats: Vec<Format>,
     pub source_app: Option<String>,
     /// Unix time in milliseconds.
     pub at: i64,
+    pub origin: Origin,
 }
 
 impl Capture {
@@ -257,6 +265,7 @@ mod tests {
             formats,
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         }
     }
 

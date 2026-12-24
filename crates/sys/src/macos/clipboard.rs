@@ -1,6 +1,6 @@
 use crate::Error;
 use block2::RcBlock;
-use hoardling_core::{Capture, Format};
+use hoardling_core::{Capture, Format, Origin};
 use objc2::AnyThread;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
@@ -207,6 +207,7 @@ fn read_pasteboard() -> Result<Option<Capture>, Error> {
         formats,
         source_app: source_app(&items, &types),
         at: now_millis(),
+        origin: Origin::default(),
     }))
 }
 

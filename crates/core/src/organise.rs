@@ -4,7 +4,7 @@ use crate::store::{
     total_size,
 };
 use crate::undo::next_step;
-use crate::{Capture, ClipId, Format};
+use crate::{Capture, ClipId, Format, Origin};
 use rusqlite::types::Value;
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
@@ -278,6 +278,7 @@ impl Store {
             }],
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         };
         self.replace_content(id, &edited)
     }

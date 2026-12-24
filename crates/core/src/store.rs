@@ -1,5 +1,5 @@
 use crate::search::read_head;
-use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Pin, QueryError};
+use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
@@ -39,7 +39,9 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         pin INTEGER,
         pin_order INTEGER,
         hotkey TEXT,
-        title TEXT
+        title TEXT,
+        window_title TEXT,
+        page_address TEXT
     );
     CREATE UNIQUE INDEX clips_hash ON clips(hash);
     CREATE UNIQUE INDEX clips_seq ON clips(seq) WHERE deleted_at IS NULL;
@@ -152,6 +154,13 @@ pub struct Row {
     pub hotkey: Option<String>,
 }
 
+/// What the preview shows about a clip and the list does not need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Details {
+    pub created_at: i64,
+    pub origin: Origin,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Added {
     New(ClipId),
@@ -257,22 +266,42 @@ impl Store {
             Some(id) => {
                 tx.prepare_cached(
                     "UPDATE clips SET seq = ?2, used_at = ?3, preview = ?4, source_app = ?5, size = ?6,
-                        deleted_at = NULL,
+                        window_title = ?7, page_address = ?8, deleted_at = NULL,
                         group_id = (SELECT g.id FROM clip_groups g
                                     WHERE g.id = group_id AND g.deleted_at IS NULL)
                      WHERE id = ?1",
                 )?
-                .execute(params![id, seq, c.at, preview, c.source_app, size])?;
+                .execute(params![
+                    id,
+                    seq,
+                    c.at,
+                    preview,
+                    c.source_app,
+                    size,
+                    c.origin.window_title,
+                    c.origin.page_address
+                ])?;
                 tx.prepare_cached("DELETE FROM formats WHERE clip_id = ?1")?
                     .execute([id])?;
                 (id, true)
             }
             None => {
                 tx.prepare_cached(
-                    "INSERT INTO clips (seq, hash, kind, preview, source_app, created_at, used_at, size)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+                    "INSERT INTO clips (seq, hash, kind, preview, source_app, created_at, used_at, size,
+                        window_title, page_address)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9)",
                 )?
-                .execute(params![seq, &hash[..], kind, preview, c.source_app, c.at, size])?;
+                .execute(params![
+                    seq,
+                    &hash[..],
+                    kind,
+                    preview,
+                    c.source_app,
+                    c.at,
+                    size,
+                    c.origin.window_title,
+                    c.origin.page_address
+                ])?;
                 (tx.last_insert_rowid(), false)
             }
         };
@@ -308,6 +337,25 @@ impl Store {
                 "SELECT {ROW_COLUMNS} FROM clips c WHERE c.id = ?1 AND c.deleted_at IS NULL"
             ))?
             .query_row([id.0], row_from)
+            .optional()?)
+    }
+
+    pub fn details(&self, id: ClipId) -> Result<Option<Details>, Error> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT created_at, window_title, page_address
+                 FROM clips WHERE id = ?1 AND deleted_at IS NULL",
+            )?
+            .query_row([id.0], |r| {
+                Ok(Details {
+                    created_at: r.get(0)?,
+                    origin: Origin {
+                        window_title: r.get(1)?,
+                        page_address: r.get(2)?,
+                    },
+                })
+            })
             .optional()?)
     }
 

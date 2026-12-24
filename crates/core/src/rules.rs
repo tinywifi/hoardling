@@ -178,7 +178,7 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Format;
+    use crate::{Format, Origin};
 
     fn clip(text: &str, app: Option<&str>) -> Capture {
         Capture {
@@ -188,6 +188,7 @@ mod tests {
             }],
             source_app: app.map(String::from),
             at: 0,
+            origin: Origin::default(),
         }
     }
 
@@ -328,6 +329,7 @@ mod tests {
             }],
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         };
         let r = rules(RuleSpec {
             skip_patterns: vec![pat(".*", None)],
@@ -344,6 +346,7 @@ mod tests {
             }],
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         }
     }
 

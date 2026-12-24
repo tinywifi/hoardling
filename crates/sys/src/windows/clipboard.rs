@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hoardling_core::{Capture, Format};
+use hoardling_core::{Capture, Format, Origin};
 use windows::Win32::Foundation::{
     CloseHandle, GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
@@ -193,6 +193,7 @@ pub fn read() -> Result<Option<Capture>, Error> {
         formats,
         source_app: snapshot.source_app,
         at: now_ms(),
+        origin: Origin::default(),
     }))
 }
 

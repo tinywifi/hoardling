@@ -1,6 +1,6 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Pin, Query, Row, Store,
-    UNDO_MS,
+    Added, Capture, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Origin, Pin, Query, Row,
+    Store, UNDO_MS,
 };
 use std::fs;
 use std::path::Path;
@@ -17,6 +17,7 @@ fn text(s: &str) -> Capture {
         }],
         source_app: Some("notes".into()),
         at: NOW,
+        origin: Origin::default(),
     }
 }
 
@@ -389,6 +390,7 @@ fn titles_are_shown_and_searched() {
         }],
         source_app: None,
         at: NOW,
+        origin: Origin::default(),
     };
     let Added::New(picture) = store.add(&image).unwrap() else {
         panic!("not new")
@@ -440,6 +442,7 @@ fn a_title_stays_when_the_clip_is_copied_again() {
         ],
         source_app: None,
         at: NOW,
+        origin: Origin::default(),
     };
     let Added::New(id) = store.add(&files("first")).unwrap() else {
         panic!("not new")
@@ -860,12 +863,19 @@ fn purged_text_is_not_in_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     let mut store = Store::open(&path).unwrap().store;
-    let id = add(&mut store, "the word is qjzxkwvq");
+    let copied = from_page(
+        "the word is qjzxkwvq",
+        "Vault zqvjwxky",
+        "https://x.example/wqzjvkyx",
+    );
+    let Added::New(id) = store.add(&copied).unwrap() else {
+        panic!("not new")
+    };
     store.set_title(id, Some("bank vzqxjkyw")).unwrap();
     for i in 0..50 {
         add(&mut store, &format!("filler {i}"));
     }
-    let secrets = ["qjzxkwvq", "vzqxjkyw", "jzx", "qxj"];
+    let secrets = ["qjzxkwvq", "vzqxjkyw", "zqvjwxky", "wqzjvkyx", "jzx", "qxj"];
     for part in secrets {
         assert!(file_holds(&path, part), "{part}");
     }
@@ -1008,4 +1018,42 @@ fn around_shows_neighbours_in_order() {
     assert_eq!(store.row(c).unwrap(), Some(row(&store, c)));
     store.undo_delete().unwrap();
     assert_eq!(around(&store, b, 1), ["c", "b", "a"]);
+}
+
+fn from_page(s: &str, window: &str, page: &str) -> Capture {
+    Capture {
+        origin: Origin {
+            window_title: Some(window.into()),
+            page_address: Some(page.into()),
+        },
+        ..text(s)
+    }
+}
+
+#[test]
+fn details_tell_where_a_clip_came_from() {
+    let mut store = Store::in_memory().unwrap();
+    let first = from_page("a", "Inbox", "https://mail.example/1");
+    let Added::New(id) = store.add(&first).unwrap() else {
+        panic!("not new")
+    };
+    let details = store.details(id).unwrap().unwrap();
+    assert_eq!(details.origin, first.origin);
+    assert_eq!(details.created_at, NOW);
+
+    let mut again = from_page("a", "Drafts", "https://mail.example/2");
+    again.at = NOW + 5;
+    store.add(&again).unwrap();
+    let details = store.details(id).unwrap().unwrap();
+    assert_eq!(details.origin, again.origin);
+    assert_eq!(details.created_at, NOW);
+
+    // The newest copy counts, also when nothing is known about it.
+    store.add(&text("a")).unwrap();
+    let details = store.details(id).unwrap().unwrap();
+    assert_eq!(details.origin, Origin::default());
+
+    store.delete(&[id]).unwrap();
+    assert_eq!(store.details(id).unwrap(), None);
+    assert_eq!(store.details(ClipId(999)).unwrap(), None);
 }

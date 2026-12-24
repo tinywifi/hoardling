@@ -1,4 +1,6 @@
-use hoardling_core::{Added, Capture, Expiry, Format, Kind, Match, Query, QueryError, Store};
+use hoardling_core::{
+    Added, Capture, Expiry, Format, Kind, Match, Origin, Query, QueryError, Store,
+};
 
 const DAY: i64 = 86_400_000;
 const NOW: i64 = 1_800_000_000_000;
@@ -11,6 +13,7 @@ fn clip(text: &str, app: Option<&str>, at: i64) -> Capture {
         }],
         source_app: app.map(str::to_string),
         at,
+        origin: Origin::default(),
     }
 }
 
@@ -147,6 +150,7 @@ fn filters_combine() {
         }],
         source_app: Some("firefox.exe".into()),
         at: NOW - DAY,
+        origin: Origin::default(),
     };
     assert!(matches!(store.add(&png).unwrap(), Added::New(_)));
 
@@ -239,6 +243,7 @@ fn file_lists_are_searched_by_name() {
         }],
         source_app: None,
         at: NOW,
+        origin: Origin::default(),
     };
     store.add(&files).unwrap();
     assert_eq!(find(&store, "budget-2026").len(), 1);

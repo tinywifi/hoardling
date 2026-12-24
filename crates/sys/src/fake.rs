@@ -57,6 +57,7 @@ impl Platform for Fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hoardling_core::Origin;
 
     #[test]
     fn own_write_is_not_read_back() {
@@ -69,6 +70,7 @@ mod tests {
             formats: vec![text.clone()],
             source_app: None,
             at: 1,
+            origin: Origin::default(),
         });
         assert!(fake.read_clipboard().unwrap().is_some());
         fake.write_clipboard(std::slice::from_ref(&text)).unwrap();

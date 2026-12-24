@@ -1,4 +1,4 @@
-use hoardling_core::{Capture, ClipId, Expiry, Format, Store};
+use hoardling_core::{Capture, ClipId, Expiry, Format, Origin, Store};
 
 const DAY: i64 = 86_400_000;
 
@@ -10,6 +10,7 @@ fn text(s: &str, at: i64) -> Capture {
         }],
         source_app: None,
         at,
+        origin: Origin::default(),
     }
 }
 
