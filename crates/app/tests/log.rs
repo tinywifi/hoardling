@@ -10,7 +10,9 @@ fn panic_entry_holds_no_clip_text() {
     unsafe { std::env::set_var("HOARDLING_DATA", dir.path()) };
     log::watch_panics();
     assert!(log::recent().is_empty());
+    log::note("start", "before the folder is known");
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    log::keep_in(&dir.path().join("kept"));
 
     let clip = String::from("correct horse battery staple");
     let copy = clip.clone();
@@ -19,11 +21,11 @@ fn panic_entry_holds_no_clip_text() {
     // The standard library quotes the text all by itself.
     catch_unwind(move || copy[..100].len()).unwrap_err();
 
-    let file = std::fs::read_to_string(dir.path().join("log.txt")).unwrap();
+    let file = std::fs::read_to_string(dir.path().join("kept").join("log.txt")).unwrap();
     let entries = log::recent();
-    assert_eq!(file.lines().collect::<Vec<_>>(), entries);
-    assert_eq!(entries.len(), 2);
-    for entry in entries {
+    assert_eq!(file.lines().collect::<Vec<_>>(), entries[1..]);
+    assert_eq!(entries.len(), 3);
+    for entry in &entries[1..] {
         assert!(entry.contains("panic: "), "{entry}");
         assert!(entry.contains(file!()), "{entry}");
         for word in clip.split(' ') {

@@ -1,14 +1,13 @@
 //! What went wrong lately, for the status page and for bug reports. Nothing out
 //! of a clip, no title, address or typed text may ever be passed to it.
 
-use crate::settings::data_dir;
 use hoardling_core::transform::timestamp;
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError, TryLockError};
+use std::sync::{Mutex, OnceLock, PoisonError, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE: &str = "log.txt";
@@ -17,6 +16,16 @@ const LONGEST_NOTE: usize = 500;
 const MOST_BYTES: u64 = 256 * 1024;
 
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
+static PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Writes the log into this folder from now on. Until then, and for good if it
+/// is never called, notes stay in memory: the folder may be one that must not be
+/// written to. The first call counts.
+pub fn keep_in(dir: &Path) {
+    let path = PATH.get_or_init(|| dir.join(FILE));
+    let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+    log.get_or_insert_with(Log::open).path = Some(path.clone());
+}
 
 pub fn note(area: &str, message: &str) {
     let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
@@ -57,7 +66,9 @@ fn note_panic(panic: &PanicHookInfo) {
         }
         // This very thread may hold it, and then waiting would never end.
         Err(TryLockError::WouldBlock) => {
-            let _ = append(&data_dir().join(FILE), &line);
+            if let Some(path) = PATH.get() {
+                let _ = append(path, &line);
+            }
         }
     }
 }
@@ -72,16 +83,16 @@ fn leave_heap_out_of_reports() {
 }
 
 struct Log {
-    path: PathBuf,
+    path: Option<PathBuf>,
     lines: VecDeque<String>,
 }
 
 impl Log {
     fn open() -> Log {
-        Log::at(data_dir().join(FILE))
+        Log::at(PATH.get().cloned())
     }
 
-    fn at(path: PathBuf) -> Log {
+    fn at(path: Option<PathBuf>) -> Log {
         Log {
             path,
             lines: VecDeque::new(),
@@ -90,7 +101,9 @@ impl Log {
 
     fn add(&mut self, line: String) {
         // There is nowhere left to report this to.
-        let _ = append(&self.path, &line);
+        if let Some(path) = &self.path {
+            let _ = append(path, &line);
+        }
         if self.lines.len() == MOST_LINES {
             self.lines.pop_front();
         }
@@ -142,7 +155,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // The folder does not exist on the first start.
         let path = dir.path().join("data").join(FILE);
-        let mut log = Log::at(path.clone());
+        let mut log = Log::at(Some(path.clone()));
         for n in 0..2_000 {
             log.add(line("test", &format!("{n}\nlong {}", "é".repeat(n))));
             assert!(fs::metadata(&path).unwrap().len() <= MOST_BYTES);
@@ -164,8 +177,8 @@ mod tests {
     fn a_file_from_before_is_continued() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
-        Log::at(path.clone()).add(line("test", "first"));
-        Log::at(path.clone()).add(line("test", "second"));
+        Log::at(Some(path.clone())).add(line("test", "first"));
+        Log::at(Some(path.clone())).add(line("test", "second"));
         let text = fs::read_to_string(&path).unwrap();
         let notes: Vec<_> = text.lines().map(|l| l.rsplit(' ').next()).collect();
         assert_eq!(notes, [Some("first"), Some("second")]);
@@ -176,7 +189,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let in_the_way = dir.path().join("file");
         fs::write(&in_the_way, "").unwrap();
-        let mut log = Log::at(in_the_way.join(FILE));
+        let mut log = Log::at(Some(in_the_way.join(FILE)));
         log.add(line("test", "still here"));
         assert!(log.lines[0].ends_with("test: still here"));
     }
