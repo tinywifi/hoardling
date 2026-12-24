@@ -122,8 +122,10 @@ these functions away from the thread that draws the window.
   never store one.
 - Keep the private key somewhere only the user can read, and wipe the copy that
   `to_bytes` gives. A stick with FAT or exFAT has no access lists, and Windows reports no
-  error when one is set there. Hoardling looks at the drive first and does not start sync on
-  such a stick.
+  error when one is set there. macOS ignores the owner of a file on external drives until
+  the user changes that. Hoardling looks at the drive first and does not start sync on such
+  a one. For a folder on a network share it believes what the server says about access lists,
+  and whoever runs that server can read the key in any case.
 - Limit how many connections it handles at once, and let one that has not shown whose it
   is never keep a paired machine out.
 - Treat a received clip as untrusted. Nothing here is written to disk, and names of

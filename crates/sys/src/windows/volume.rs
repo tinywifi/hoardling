@@ -1,4 +1,4 @@
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
@@ -6,20 +6,18 @@ use std::path::{Component, Path, Prefix};
 use windows::Wdk::Storage::FileSystem::{FileFsDeviceInformation, NtQueryVolumeInformationFile};
 use windows::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, GetVolumeInformationByHandleW,
+};
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
+use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 
 pub(crate) fn on_network(path: &Path) -> io::Result<bool> {
     // The name says enough, and a server that is off can take long to not answer.
     if names_a_share(path) {
         return Ok(true);
     }
-    // Opening follows links, substituted drives and connected ones alike.
-    // Without the flag a folder cannot be opened.
-    let file = OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
-        .open(path)?;
+    let file = open(path)?;
     let mut status = IO_STATUS_BLOCK::default();
     let mut device = FILE_FS_DEVICE_INFORMATION::default();
     // SAFETY: the handle is open, both structs outlive the call, and the size
@@ -35,6 +33,28 @@ pub(crate) fn on_network(path: &Path) -> io::Result<bool> {
     }
     .ok()?;
     Ok(device.Characteristics & FILE_REMOTE_DEVICE != 0)
+}
+
+/// A question by name is of no use here: for a relative path the system answers for
+/// the drive that it started from.
+pub(crate) fn keeps_owners(path: &Path) -> io::Result<bool> {
+    let folder = open(path)?;
+    let mut flags = 0;
+    // SAFETY: the handle is open, and `flags` outlives the call.
+    unsafe {
+        let folder = HANDLE(folder.as_raw_handle());
+        GetVolumeInformationByHandleW(folder, None, None, None, Some(&mut flags), None)?;
+    }
+    Ok(flags & FILE_PERSISTENT_ACLS != 0)
+}
+
+/// Opening follows links, substituted drives and connected ones alike.
+fn open(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(0)
+        // Without the flag a folder cannot be opened.
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
 }
 
 fn names_a_share(path: &Path) -> bool {

@@ -12,6 +12,7 @@
 //!   `IDLE_LIMIT`.
 
 use hoardling_core::Kind;
+use hoardling_sys::volume::{keeps_private, not_private};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -413,6 +414,9 @@ fn private_folder(dir: &Path) -> io::Result<PathBuf> {
     if !fs::symlink_metadata(&folder)?.is_dir() {
         return Err(io::Error::other("the folder for editing is a link"));
     }
+    if !keeps_private(&folder)? {
+        return Err(not_private());
+    }
     system::make_private(&folder)?;
     Ok(folder)
 }
@@ -576,7 +580,7 @@ mod system {
     pub fn make_private(folder: &Path) -> io::Result<()> {
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
         if fs::metadata(folder)?.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::other("this drive cannot keep a file private"));
+            return Err(hoardling_sys::volume::not_private());
         }
         Ok(())
     }
@@ -628,8 +632,6 @@ mod system {
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetFileSecurityW, TOKEN_QUERY,
         TOKEN_USER, TokenUser,
     };
-    use windows::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
-    use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
     use windows::Win32::System::Threading::{
         GetCurrentProcess, OpenProcessToken, WaitForSingleObject,
     };
@@ -668,9 +670,6 @@ mod system {
     pub fn make_private(folder: &Path) -> io::Result<()> {
         let path = wide(folder.as_os_str());
         let path = PCWSTR(path.as_ptr());
-        if !keeps_permissions(path, folder.as_os_str().len())? {
-            return Err(io::Error::other("this drive cannot keep a file private"));
-        }
         let user = user_sid()?;
         let rules = wide(OsStr::new(&format!("O:{user}D:P(A;OICI;FA;;;{user})")));
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
@@ -692,18 +691,6 @@ mod system {
             LocalFree(Some(HLOCAL(descriptor.0)));
             Ok(done?)
         }
-    }
-
-    fn keeps_permissions(path: PCWSTR, len: usize) -> io::Result<bool> {
-        let mut root = vec![0u16; len.max(260) + 1];
-        let mut flags = 0;
-        // SAFETY: the root ends in a zero and outlives the second call.
-        unsafe {
-            GetVolumePathNameW(path, &mut root)?;
-            let root = PCWSTR(root.as_ptr());
-            GetVolumeInformationW(root, None, None, None, Some(&mut flags), None)?;
-        }
-        Ok(flags & FILE_PERSISTENT_ACLS != 0)
     }
 
     fn user_sid() -> io::Result<String> {
@@ -1503,6 +1490,37 @@ mod tests {
             assert_eq!(list.matches(":(").count(), 1, "{list}");
             assert!(list.contains(&format!("{user}:(")), "{user} {list}");
         }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn check_refused(dir: &Path) {
+        match Session::prepare(dir, b"one", Kind::Text, LIMIT).err() {
+            Some(Error::Folder(e)) => assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{e}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fs::read_dir(dir.join(FOLDER)).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a drive with exFAT, and its path in HOARDLING_EXFAT"]
+    fn drive_without_access_lists_gets_no_clip() {
+        let drive = std::env::var("HOARDLING_EXFAT").unwrap();
+        let dir = tempfile::tempdir_in(drive).unwrap();
+        check_refused(dir.path());
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("link");
+        std::os::windows::fs::symlink_dir(dir.path(), &link).unwrap();
+        check_refused(&link);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn drive_that_ignores_owners_gets_no_clip() {
+        use crate::peers::tests::Image;
+        check_refused(&Image::new("ExFAT", "off").path());
+        let drive = Image::new("APFS", "on");
+        Session::prepare(&drive.path(), b"one", Kind::Text, LIMIT).unwrap();
     }
 
     #[cfg(windows)]

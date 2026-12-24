@@ -1,5 +1,6 @@
 use hoardling_core::{Capture, Kind, RuleSpec, Rules};
 use hoardling_sync::{Identity, Peer};
+use hoardling_sys::volume::{keeps_private, not_private};
 use std::{
     fmt, fs,
     io::{self, Write},
@@ -249,10 +250,15 @@ impl Peers {
     /// It is asked for here so that it cannot be forgotten.
     pub fn load(dir: &Path, never_send: &[String]) -> io::Result<Peers> {
         fs::create_dir_all(dir)?;
-        #[cfg(windows)]
-        if !keeps_access_lists(dir)? {
-            let why = "sync needs a drive that can keep its key private, and the one with the data folder cannot. Move Hoardling to a drive with NTFS";
-            return Err(io::Error::new(io::ErrorKind::Unsupported, why));
+        if !keeps_private(dir)? {
+            let err = not_private();
+            if !dir.join(KEY_FILE).exists() {
+                return Err(err);
+            }
+            let why = format!(
+                "{err}. Others may have read the key for sync there, so delete {KEY_FILE} and {FILE} and pair again"
+            );
+            return Err(io::Error::new(err.kind(), why));
         }
         let text = match fs::read_to_string(dir.join(FILE)) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
@@ -512,37 +518,18 @@ pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> io::Result<()> {
 fn make_private(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = if path.is_dir() { 0o700 } else { 0o600 };
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    // Some drives take a new mode without an error and keep the old one.
+    if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
+        return Err(not_private());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
 fn wide(path: &Path) -> Vec<u16> {
     let text = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str());
     text.chain(std::iter::once(0)).collect()
-}
-
-/// FAT and exFAT have no access lists. Windows still reports that it has set one there.
-#[cfg(windows)]
-fn keeps_access_lists(path: &Path) -> io::Result<bool> {
-    use windows::{
-        Win32::{
-            Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW},
-            System::SystemServices::FILE_PERSISTENT_ACLS,
-        },
-        core::PCWSTR,
-    };
-    let path = wide(path);
-    // The root of a drive can be a folder, and it is no longer than the path or `MAX_PATH`.
-    let mut root = vec![0; path.len().max(260) + 1];
-    let mut flags = 0;
-    // SAFETY: both texts end with a zero, and the calls write only into the buffers they are
-    // given.
-    unsafe {
-        GetVolumePathNameW(PCWSTR(path.as_ptr()), &mut root)?;
-        let root = PCWSTR(root.as_ptr());
-        GetVolumeInformationW(root, None, None, None, Some(&mut flags), None)?;
-    }
-    Ok(flags & FILE_PERSISTENT_ACLS != 0)
 }
 
 /// Leaves the user as the only one on the access list, without what the folder would add. A
@@ -777,15 +764,112 @@ pub(crate) mod tests {
         );
     }
 
+    /// A drive that others can read gets no key, and one that has a key already is not used.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn check_refused(dir: &Path) {
+        let refused = || {
+            let err = Peers::load(dir, &[]).err().unwrap();
+            assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+            err.to_string()
+        };
+        assert!(!refused().contains(KEY_FILE));
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+        fs::write(dir.join(KEY_FILE), [1; 32]).unwrap();
+        assert!(refused().contains("delete sync.key and peers.toml"));
+        fs::remove_file(dir.join(KEY_FILE)).unwrap();
+    }
+
+    // The drive that the program runs from can keep files private, and for a relative path
+    // Windows would answer for that one if it was asked by name.
     #[cfg(windows)]
     #[test]
     #[ignore = "needs a drive with exFAT, and its path in HOARDLING_EXFAT"]
     fn drive_without_access_lists_gets_no_key() {
         let drive = std::env::var("HOARDLING_EXFAT").unwrap();
         let dir = tempfile::tempdir_in(drive).unwrap();
-        let err = Peers::load(dir.path(), &[]).err().unwrap();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        check_refused(&dir.path().join("full"));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("link");
+        std::os::windows::fs::symlink_dir(dir.path(), &link).unwrap();
+        check_refused(&link.join("linked"));
+        let before = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        check_refused(Path::new("relative"));
+        std::env::set_current_dir(before).unwrap();
+        assert!(dir.path().join("relative").is_dir());
+    }
+
+    /// A drive in a file, which is gone again at the end of the test.
+    #[cfg(target_os = "macos")]
+    pub(crate) struct Image(tempfile::TempDir);
+
+    #[cfg(target_os = "macos")]
+    impl Image {
+        pub(crate) fn new(format: &str, owners: &str) -> Image {
+            let image = Image(tempfile::tempdir().unwrap());
+            let file = image.0.path().join("drive.dmg");
+            let drive = image.path();
+            fs::create_dir(&drive).unwrap();
+            let (file, drive) = (file.to_str().unwrap(), drive.to_str().unwrap());
+            hdiutil(&[
+                "create", "-size", "20m", "-volname", "drive", "-fs", format, file,
+            ]);
+            hdiutil(&[
+                "attach",
+                "-nobrowse",
+                "-owners",
+                owners,
+                "-mountpoint",
+                drive,
+                file,
+            ]);
+            image
+        }
+
+        pub(crate) fn path(&self) -> std::path::PathBuf {
+            self.0.path().join("drive")
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Image {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("hdiutil")
+                .args(["detach", "-force"])
+                .arg(self.path())
+                .output();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hdiutil(args: &[&str]) {
+        let mut why = String::new();
+        // The system looks into every new drive, and is in the way now and then.
+        for _ in 0..5 {
+            let out = std::process::Command::new("hdiutil").args(args).output();
+            let out = out.unwrap();
+            if out.status.success() {
+                return;
+            }
+            why = String::from_utf8_lossy(&out.stderr).into_owned();
+            thread::sleep(std::time::Duration::from_secs(1));
+        }
+        panic!("hdiutil {}: {why}", args[0]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn drive_that_ignores_owners_gets_no_key() {
+        for format in ["APFS", "ExFAT"] {
+            let drive = Image::new(format, "off");
+            check_refused(&drive.path().join("data"));
+            let link = drive.0.path().join("link");
+            std::os::unix::fs::symlink(drive.path(), &link).unwrap();
+            check_refused(&link.join("linked"));
+        }
+        let drive = Image::new("APFS", "on");
+        Peers::load(&drive.path().join("data"), &[]).unwrap();
+        assert!(drive.path().join("data").join(KEY_FILE).exists());
     }
 
     // With a file that is half read, a save would drop the other half.

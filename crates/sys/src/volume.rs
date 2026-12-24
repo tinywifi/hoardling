@@ -2,14 +2,19 @@ use std::io;
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
-use crate::macos::volume::on_network;
+use crate::macos::volume::{keeps_owners, on_network};
 #[cfg(windows)]
-use crate::windows::volume::on_network;
+use crate::windows::volume::{keeps_owners, on_network};
 
 // Development builds have no drives to tell apart.
 #[cfg(not(any(windows, target_os = "macos")))]
 fn on_network(path: &Path) -> io::Result<bool> {
     path.metadata().map(|_| false)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn keeps_owners(path: &Path) -> io::Result<bool> {
+    path.metadata().map(|_| true)
 }
 
 /// Answers for the nearest folder that exists, since the one asked about may not
@@ -31,6 +36,27 @@ pub fn is_remote(path: &Path) -> io::Result<bool> {
         }
     }
     Err(io::ErrorKind::NotFound.into())
+}
+
+/// Whether the drive keeps other people out of files that only their owner may
+/// open. FAT and exFAT do not, and neither the change of the permissions nor a
+/// look at them afterwards has to fail there. The folder has to exist, and it is
+/// the folder itself that is asked, so its path may be relative or lead through a
+/// link. For a share the answer is what its server says.
+pub fn keeps_private(folder: &Path) -> io::Result<bool> {
+    keeps_owners(folder)
+}
+
+/// What to tell when `keeps_private` says no.
+pub fn not_private() -> io::Error {
+    let why = if cfg!(target_os = "macos") {
+        "the drive with the data folder cannot keep files private. Turn off \"Ignore ownership on this volume\" in the Finder's info window for that drive, or move the data folder to the internal drive"
+    } else if cfg!(windows) {
+        "the drive with the data folder cannot keep files private. Move the data folder to a drive with NTFS"
+    } else {
+        "the drive with the data folder cannot keep files private. Move the data folder to another drive"
+    };
+    io::Error::new(io::ErrorKind::Unsupported, why)
 }
 
 fn is_lost_share(answer: &io::Result<bool>) -> bool {
@@ -60,6 +86,14 @@ mod tests {
         let missing = dir.path().join("not made yet").join("history.db");
         assert!(!is_remote(&missing).unwrap());
         assert!(!is_remote(Path::new("not made yet")).unwrap());
+    }
+
+    #[test]
+    fn drive_of_the_system_keeps_files_private() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(keeps_private(dir.path()).unwrap());
+        assert!(keeps_private(Path::new(".")).unwrap());
+        assert!(keeps_private(&dir.path().join("not made yet")).is_err());
     }
 
     // Where it would lead is unknown, so the folder it is in must not answer.
