@@ -2,6 +2,7 @@
 //! for other programs, so it belongs on the worker thread.
 
 use crate::settings::Settings;
+use hoardling_core::transform::Transform;
 use hoardling_core::{Capture, ClipId, Format, Kind};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
 use hoardling_sys::{Blocked, Error, Pasted, Platform};
@@ -13,12 +14,15 @@ use std::time::Duration;
 
 const TEXT: &str = "text/plain";
 const HTML: &str = "text/html";
+const FILES: &str = "text/uri-list";
 
 const USUAL_KEYS: &str = if cfg!(target_os = "macos") {
     "Cmd+V"
 } else {
     "Ctrl+V"
 };
+// Some Windows programs show a lone line feed as nothing at all.
+const LINE_END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 // The system only tells that the keys were sent. The program takes the clip from the clipboard a
 // moment later, and until then nothing may replace the clip or move the cursor.
@@ -341,6 +345,59 @@ impl Queue {
     }
 }
 
+/// The full paths of copied files, one per line, in the way of the system they come from.
+/// Addresses that give no path are left out.
+pub fn file_paths(clip: &[Format]) -> Combined {
+    file_lines(clip, |path, _| path)
+}
+
+pub fn file_names(clip: &[Format]) -> Combined {
+    file_lines(clip, |path, separator| {
+        let name = path.trim_end_matches(separator).rsplit(separator).next();
+        name.filter(|name| !name.is_empty()).unwrap_or(path)
+    })
+}
+
+// `part` gets a path and the separator of its folders.
+fn file_lines(clip: &[Format], part: fn(&str, char) -> &str) -> Combined {
+    let list = std::str::from_utf8(data(clip, FILES).unwrap_or_default()).unwrap_or_default();
+    let addresses = list
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let mut lines = Vec::new();
+    let mut left_out = 0;
+    for address in addresses {
+        match path_of(address) {
+            Some((path, separator)) => lines.push(part(&path, separator).to_string()),
+            None => left_out += 1,
+        }
+    }
+    let text = (!lines.is_empty()).then(|| format(TEXT, lines.join(LINE_END)));
+    Combined {
+        formats: text.into_iter().collect(),
+        left_out,
+    }
+}
+
+fn path_of(address: &str) -> Option<(String, char)> {
+    let rest = address.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    // Only Windows has servers and drives in its addresses.
+    let is_windows = !rest.starts_with('/') || rest.get(2..3) == Some(":");
+    let (tool, separator) = if is_windows {
+        (Transform::WindowsPath, '\\')
+    } else {
+        (Transform::PosixPath, '/')
+    };
+    let mut path = tool.apply(address).ok()?;
+    if !is_windows && path.len() > 1 {
+        path.truncate(path.trim_end_matches('/').len());
+    }
+    // A line break in a name would make two lines of it, and start a command in a terminal.
+    (!path.contains(char::is_control)).then_some((path, separator))
+}
+
 fn format(name: &str, data: impl Into<Vec<u8>>) -> Format {
     Format {
         name: name.into(),
@@ -377,6 +434,14 @@ mod tests {
         join::<Infallible>(clips, separator).unwrap()
     }
 
+    fn lines(combined: &Combined) -> Vec<&str> {
+        assert_eq!(combined.formats.len(), 1);
+        text_of(&combined.formats)
+            .unwrap()
+            .split(LINE_END)
+            .collect()
+    }
+
     #[test]
     fn plain_text_is_all_that_stays_when_chosen() {
         let copied = clip(&[(HTML, "<b>a</b>"), (TEXT, " a\r\n"), (PNG, "picture")]);
@@ -394,10 +459,7 @@ mod tests {
         for formats in [
             &[(PNG, "picture")][..],
             &[(PNG, "picture"), (TEXT, " \n")],
-            &[
-                ("text/uri-list", "file:///Users/ann/a.txt"),
-                (TEXT, "a.txt"),
-            ],
+            &[(FILES, "file:///Users/ann/a.txt"), (TEXT, "a.txt")],
             &[("win:Shapes", "shape")],
         ] {
             let copied = clip(formats);
@@ -463,6 +525,43 @@ mod tests {
     fn a_clip_that_cannot_be_read_stops_the_join() {
         let clips = [Ok(clip(&[(TEXT, "a")])), Err("broken")];
         assert_eq!(join(clips, ",").err(), Some("broken"));
+    }
+
+    #[test]
+    fn files_become_paths_and_names() {
+        let windows =
+            "file:///C:/a%20b/%C3%A9%23.txt\r\nfile:///D:/\r\nfile://server/share/c++.txt";
+        let copied = clip(&[(FILES, windows)]);
+        assert_eq!(
+            lines(&file_paths(&copied)),
+            [r"C:\a b\é#.txt", r"D:\", r"\\server\share\c++.txt"]
+        );
+        assert_eq!(lines(&file_names(&copied)), ["é#.txt", "D:", "c++.txt"]);
+        let mac = "# list\r\nfile:///Users/ann/a%5Cb.txt\r\n\r\nfile:///Users/ann/My%20Docs/\r\n\
+                   file://localhost/x\r\nfile:///";
+        let copied = clip(&[(FILES, mac), (TEXT, "a")]);
+        assert_eq!(
+            lines(&file_paths(&copied)),
+            [r"/Users/ann/a\b.txt", "/Users/ann/My Docs", "/x", "/"]
+        );
+        assert_eq!(
+            lines(&file_names(&copied)),
+            [r"a\b.txt", "My Docs", "x", "/"]
+        );
+    }
+
+    #[test]
+    fn addresses_that_give_no_path_are_left_out_and_counted() {
+        let list = "https://example.org/a\nfile:///Users/a%FF\nfile:///Users/a%0Arm%20b\n\
+                    file:///C:/100%\nfile:///Users/ok";
+        let copied = clip(&[(FILES, list)]);
+        for combined in [file_paths(&copied), file_names(&copied)] {
+            assert_eq!(combined.left_out, 4);
+            assert_eq!(lines(&combined).len(), 1);
+        }
+        let none = file_paths(&clip(&[(TEXT, "/Users/ann")]));
+        assert!(none.formats.is_empty());
+        assert_eq!(none.left_out, 0);
     }
 }
 
@@ -658,7 +757,7 @@ mod desk_tests {
                 format("image/png", [0, 159, 146, 150]),
                 format("win:X", [0]),
             ],
-            vec![format("text/uri-list", b"file:///C:/a%20b\r\n# c")],
+            vec![format(FILES, b"file:///C:/a%20b\r\n# c")],
         ];
         for clip in &clips {
             let id = add(&mut store, clip.clone());
@@ -878,7 +977,7 @@ mod desk_tests {
                 vec![format(TEXT, b"one"), format(HTML, b"<b>one</b>")],
                 vec![format("image/png", b"picture")],
                 text("https://example.org/"),
-                vec![format("text/uri-list", b"file:///Users/ann/a.txt")],
+                vec![format(FILES, b"file:///Users/ann/a.txt")],
             ];
             let ids: Vec<_> = clips.iter().map(|c| add(&mut store, c.clone())).collect();
             let ended = Arc::new(AtomicBool::new(false));
