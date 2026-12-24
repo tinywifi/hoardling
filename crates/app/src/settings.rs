@@ -444,16 +444,20 @@ pub struct Loaded {
     /// Set when it is not known what must be left out. The app then records nothing until the
     /// person chooses to go on, and sets this to false.
     pub pause_recording: bool,
+    /// The settings that could not be read whole and say what must be left out. Empty while
+    /// recording is paused when the whole file could not be read.
+    pub unread: Vec<String>,
     saved: Settings,
 }
 
 impl Loaded {
-    fn new(settings: Settings, problems: Vec<String>, pause_recording: bool) -> Loaded {
+    fn new(settings: Settings, problems: Vec<String>, unread: Option<Vec<String>>) -> Loaded {
         Loaded {
             saved: settings.clone(),
             settings,
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
-            pause_recording,
+            pause_recording: unread.is_some(),
+            unread: unread.unwrap_or_default(),
         }
     }
 
@@ -517,7 +521,7 @@ impl Settings {
                 let problem = format!(
                     "recording is paused and no clip is removed, because {FILE} could not be read: {why}"
                 );
-                Loaded::new(settings, vec![problem], true)
+                Loaded::new(settings, vec![problem], Some(Vec::new()))
             }
         }
     }
@@ -569,7 +573,8 @@ impl Settings {
             let why = format!("recording is paused, because {names} could not be read whole");
             problems.insert(0, why);
         }
-        Loaded::new(settings, problems, !unread.is_empty())
+        let unread = (!unread.is_empty()).then_some(unread);
+        Loaded::new(settings, problems, unread)
     }
 
     /// What is sent to a paired machine and accepted from it is kept with that machine, so
@@ -1088,7 +1093,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), DAMAGED);
         let mut file = Settings::load(dir.path());
-        assert!(file.pause_recording);
+        assert!(file.pause_recording && file.unread.is_empty());
         assert_eq!(file.settings.max_clips, None);
         let problem = file.problem.clone().unwrap();
         assert!(problem.contains("recording is paused"), "{problem}");
@@ -1167,6 +1172,8 @@ mod tests {
             write(dir.path(), &format!("{name} = {value}\n"));
             let file = Settings::load(dir.path());
             assert!(file.pause_recording, "{name} = {value}");
+            assert!(file.unread.iter().all(|id| id.contains(name)));
+            assert!(!file.unread.is_empty());
             let problem = file.problem.unwrap();
             let start = format!("recording is paused, because {name} could not be read");
             assert!(problem.starts_with(&start), "{problem}");
