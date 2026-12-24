@@ -1,0 +1,189 @@
+; package.ps1 compiles this and passes Version, Arch and Stage.
+#define Numbers Copy(Version, 1, Pos("-", Version + "-") - 1)
+
+[Setup]
+; Upgrades and the uninstaller find the program by this id, so it never changes.
+AppId={{CBC0E224-E587-409B-9F73-76330F875D70}
+AppName=Hoardling
+AppVersion={#Version}
+AppPublisher=Hoardling contributors
+VersionInfoVersion={#Numbers}
+DefaultDirName={autopf}\Hoardling
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+MinVersion=10.0
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+#endif
+RestartApplications=no
+WizardStyle=modern dynamic
+SetupIconFile=..\icon\hoardling.ico
+UninstallDisplayIcon={app}\hoardling.exe
+OutputBaseFilename=Hoardling-{#Version}-{#Arch}-setup
+Compression=lzma2/max
+SolidCompression=yes
+#ifdef Sign
+SignTool=sign
+#endif
+
+[Messages]
+ConfirmUninstall=Remove %1 from this computer?
+
+[Files]
+Source: "{#Stage}\hoardling.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Hoardling"; Filename: "{app}\hoardling.exe"
+
+[Run]
+Filename: "{app}\hoardling.exe"; Description: "Start Hoardling"; Flags: nowait postinstall skipifsilent
+
+[Code]
+var
+  DeleteClips: Boolean;
+
+function IsRunning: Boolean;
+var
+  Exe: String;
+  Opened: TFileStream;
+begin
+  Exe := ExpandConstant('{app}\hoardling.exe');
+  Result := FileExists(Exe);
+  if Result then
+  try
+    Opened := TFileStream.Create(Exe, fmOpenReadWrite or fmShareDenyNone);
+    Opened.Free;
+    Result := False;
+  except
+    { Windows never opens a running program for writing. }
+  end;
+end;
+
+{ Closes Hoardling through its own quit command. Never ends it by force. }
+function CloseHoardling(Silent: Boolean): Boolean;
+var
+  Code, Tries: Integer;
+begin
+  while IsRunning do
+  begin
+    if not Silent and (MsgBox('Hoardling is running. Click OK to close it and continue.',
+      mbConfirmation, MB_OKCANCEL) <> IDOK) then
+      Break;
+    Exec(ExpandConstant('{app}\hoardling.exe'), 'quit', '', SW_HIDE, ewNoWait, Code);
+    Tries := 0;
+    while IsRunning and (Tries < 100) do
+    begin
+      Sleep(100);
+      Tries := Tries + 1;
+    end;
+    if Silent then
+      Break;
+  end;
+  Result := not IsRunning;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  { After a silent failure Setup still asks through the Restart Manager, }
+  { which only ends the program if it was told to with /FORCECLOSEAPPLICATIONS. }
+  if not CloseHoardling(WizardSilent) and not WizardSilent then
+    Result := 'Hoardling is still running. Quit it, then run Setup again.';
+end;
+
+function AskWhatToRemove: Boolean;
+var
+  Form: TSetupForm;
+  Note: TNewStaticText;
+  Box: TNewCheckBox;
+  Next, Stop: TNewButton;
+begin
+  Form := CreateCustomForm(ScaleX(400), ScaleY(136), False, True);
+  try
+    Form.Caption := 'Uninstall Hoardling';
+
+    Note := TNewStaticText.Create(Form);
+    Note.Parent := Form;
+    Note.AutoSize := False;
+    Note.WordWrap := True;
+    Note.SetBounds(ScaleX(16), ScaleY(16), Form.ClientWidth - ScaleX(32), ScaleY(34));
+    Note.Caption := 'Your clips and settings stay on this computer unless you tick the box. ' +
+      'Hoardling finds them again if you install it later.';
+
+    Box := TNewCheckBox.Create(Form);
+    Box.Parent := Form;
+    Box.SetBounds(ScaleX(16), ScaleY(58), Form.ClientWidth - ScaleX(32), ScaleY(20));
+    Box.Caption := '&Delete my clips and settings too';
+
+    Next := TNewButton.Create(Form);
+    Next.Parent := Form;
+    Next.SetBounds(Form.ClientWidth - ScaleX(182), Form.ClientHeight - ScaleY(39), ScaleX(80), ScaleY(23));
+    Next.Caption := '&Continue';
+    Next.ModalResult := mrOk;
+    Next.Default := True;
+
+    Stop := TNewButton.Create(Form);
+    Stop.Parent := Form;
+    Stop.SetBounds(Form.ClientWidth - ScaleX(96), Next.Top, Next.Width, Next.Height);
+    Stop.Caption := 'Cancel';
+    Stop.ModalResult := mrCancel;
+    Stop.Cancel := True;
+
+    Form.ActiveControl := Next;
+    Result := Form.ShowModal = mrOk;
+    DeleteClips := Result and Box.Checked;
+  finally
+    Form.Free;
+  end;
+end;
+
+{ A portable copy uses the same name for its entry, and that one stays. }
+procedure RemoveLoginEntry;
+var
+  Command: String;
+begin
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Hoardling', Command)
+    and (Pos(Lowercase(ExpandConstant('"{app}\hoardling.exe"')), Lowercase(Command)) = 1) then
+  begin
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Hoardling');
+    { Where Task Manager remembers that the entry was switched off. }
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'Hoardling');
+  end;
+end;
+
+{ If Hoardling took Win+V from Windows, only Hoardling knows how to hand it back. }
+{ Once the program has a command line switch that does it, run it here with Exec, }
+{ hidden, and wait for it to end. Until then Win+V stays dead after an uninstall. }
+procedure GiveBackWinV;
+begin
+  Log('Win+V was not handed back: hoardling.exe has no switch for it yet.');
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := UninstallSilent or AskWhatToRemove;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+begin
+  case Step of
+    { After the confirmation, before anything is removed. }
+    usAppMutexCheck:
+      if not CloseHoardling(UninstallSilent) then
+        Abort;
+    { The program has quit and its files are still there. }
+    usUninstall:
+      GiveBackWinV;
+    usPostUninstall:
+      begin
+        RemoveLoginEntry;
+        if DeleteClips then
+          DelTree(ExpandConstant('{userappdata}\Hoardling'), True, True, True);
+      end;
+  end;
+end;

@@ -1,0 +1,216 @@
+# Installs, updates and removes Hoardling for real, clicking through the
+# uninstaller's windows. Needs a machine and a desktop without Hoardling.
+param(
+    [Parameter(Mandatory)] [string] $Version,
+    [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64'
+)
+$ErrorActionPreference = 'Stop'
+Set-Location "$PSScriptRoot\..\.."
+
+$name = "Hoardling-$Version-$Arch"
+$setup = "$PWD\target\dist\$name-setup.exe"
+$work = "$PWD\target\packaging\test"
+$app = "$env:LOCALAPPDATA\Programs\Hoardling"
+$exe = "$app\hoardling.exe"
+$data = "$env:APPDATA\Hoardling"
+$menu = "$([Environment]::GetFolderPath('Programs'))\Hoardling.lnk"
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+$entries = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+
+foreach ($key in $run, $approved) {
+    if (-not (Test-Path $key)) { $null = New-Item -Force $key }
+}
+if ((Test-Path $app) -or (Test-Path $data) -or (Get-ItemProperty $run).Hoardling) {
+    throw 'Hoardling is installed here, and this test would delete its clips.'
+}
+if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+$null = New-Item -ItemType Directory $work
+
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class Desktop {
+    delegate bool Each(IntPtr window, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Each each, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr window, int message, IntPtr w, StringBuilder l, int flags, int wait, out IntPtr answer);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+
+    static string Text(IntPtr window) {
+        var text = new StringBuilder(512);
+        IntPtr length;
+        SendMessageTimeout(window, 0x000D, (IntPtr)text.Capacity, text, 2, 500, out length);
+        return text.ToString();
+    }
+    // The control with this text, in a visible window with this title.
+    public static IntPtr Find(string title, string control) {
+        var found = IntPtr.Zero;
+        EnumWindows((top, _) => {
+            if (!IsWindowVisible(top) || Text(top) != title) return true;
+            EnumChildWindows(top, (child, __) => {
+                if (Text(child).Replace("&", "") != control) return true;
+                found = child;
+                return false;
+            }, IntPtr.Zero);
+            return found == IntPtr.Zero;
+        }, IntPtr.Zero);
+        return found;
+    }
+    public static bool Ticked(IntPtr box) { return SendMessage(box, 0x00F0, IntPtr.Zero, IntPtr.Zero) == (IntPtr)1; }
+    public static void Click(IntPtr button) { PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); }
+}
+'@
+
+# Stands in for a running Hoardling. It quits when told to, unless it is stubborn.
+Set-Content "$work\stand-in.cs" @'
+using System.Threading;
+static class StandIn {
+    static void Main(string[] args) {
+        var quit = new EventWaitHandle(false, EventResetMode.ManualReset, "HoardlingStandIn");
+        if (args.Length > 0 && args[0] == "quit") quit.Set();
+        else if (args.Length > 0 && args[0] == "stubborn") Thread.Sleep(300000);
+        else quit.WaitOne(300000);
+    }
+}
+'@
+& "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$work\stand-in.exe" "$work\stand-in.cs"
+
+$failed = 0
+function Check([string] $what, [bool] $passed) {
+    if ($passed) { "ok: $what" } else { "FAILED: $what"; $script:failed++ }
+}
+
+function Run([string] $program, [string[]] $options) {
+    $process = Start-Process $program $options -PassThru
+    $null = $process.Handle
+    if (-not $process.WaitForExit(180000)) { throw "$program did not finish" }
+    $process.ExitCode
+}
+
+function Install([string[]] $more = @()) {
+    Run $setup (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$work\setup.log`"") + $more)
+}
+
+# The uninstaller works from a copy of itself, which outlives the first process.
+function WaitForCopy { Get-Process '_unins*' | Wait-Process -Timeout 60 }
+
+function Uninstall {
+    Run "$app\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$work\uninstall.log`""
+    WaitForCopy
+}
+
+function StartStandIn([string] $mood = 'patient') {
+    Copy-Item "$work\stand-in.exe" $exe -Force
+    Start-Process $exe $mood -PassThru
+    Start-Sleep 1
+}
+
+function WaitFor([string] $title, [string] $control) {
+    foreach ($try in 1..150) {
+        $found = [Desktop]::Find($title, $control)
+        if ($found -ne [IntPtr]::Zero) { return $found }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "no '$control' in a window called '$title'"
+}
+
+function UninstallByHand([bool] $tick) {
+    Start-Process "$app\unins000.exe"
+    $box = WaitFor 'Uninstall Hoardling' 'Delete my clips and settings too'
+    Check 'the box starts empty' (-not [Desktop]::Ticked($box))
+    if ($tick) {
+        [Desktop]::Click($box)
+        Start-Sleep 1
+        Check 'the box can be ticked' ([Desktop]::Ticked($box))
+    }
+    [Desktop]::Click((WaitFor 'Uninstall Hoardling' 'Continue'))
+    [Desktop]::Click((WaitFor 'Hoardling Uninstall' 'Yes'))
+    [Desktop]::Click((WaitFor 'Hoardling Uninstall' 'OK'))
+    WaitForCopy
+}
+
+function Hashes { (Get-ChildItem -Recurse -File $data | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }) -join "`n" }
+
+function LoginEntry { (Get-ItemProperty $run).Hoardling }
+
+function CheckRemoved {
+    Check 'the program folder is gone' (-not (Test-Path $app))
+    Check 'the Start menu entry is gone' (-not (Test-Path $menu))
+    Check 'the uninstall entry is gone' (-not (Get-ChildItem "HKCU:\$entries" -ErrorAction Ignore | Where-Object { $_.GetValue('DisplayName') -like 'Hoardling*' }))
+}
+
+'== a first install'
+$null = New-Item -ItemType Directory "$data\backups"
+Set-Content "$data\hoardling.db" 'clips'
+Set-Content "$data\backups\old.db" 'older clips'
+$before = Hashes
+Check 'setup succeeds' ((Install) -eq 0)
+Check 'it installed for this user only' ([bool](Select-String 'Administrative install mode: No' "$work\setup.log"))
+Check 'the program is there' (Test-Path $exe)
+Check 'the licences are there' ((Test-Path "$app\LICENSE.txt") -and (Test-Path "$app\THIRD-PARTY-NOTICES.txt"))
+Check 'it is not a portable copy' (-not (Test-Path "$app\portable"))
+Check 'the Start menu entry opens it' ((New-Object -ComObject WScript.Shell).CreateShortcut($menu).TargetPath -eq $exe)
+$entry = @(Get-ChildItem "HKCU:\$entries" | Where-Object { $_.GetValue('DisplayName') -like 'Hoardling*' })
+Check 'there is one uninstall entry' ($entry.Count -eq 1)
+Check 'it names the version' ($entry[0].GetValue('DisplayVersion') -eq $Version)
+Check 'it names the publisher' ($entry[0].GetValue('Publisher') -eq 'Hoardling contributors')
+Check 'nothing is registered for the whole machine' (-not (Get-ChildItem "HKLM:\$entries", "HKLM:\$($entries -replace 'Software', 'Software\WOW6432Node')" | Where-Object { $_.GetValue('DisplayName') -like 'Hoardling*' }))
+Check 'the program has its version details' ((Get-Item $exe).VersionInfo.ProductVersion -eq $Version)
+Check 'the program needs no separate C runtime' (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).ToLower().Contains('vcruntime140'))
+Check 'the program runs' ((Run $exe '--version') -eq 0)
+$packaged = (Get-FileHash $exe).Hash
+
+'== updating a running copy'
+$process = StartStandIn
+Check 'setup succeeds' ((Install) -eq 0)
+Check 'the running copy quit' $process.HasExited
+Check 'the program was replaced' ((Get-FileHash $exe).Hash -eq $packaged)
+
+'== updating a copy that will not quit'
+$process = StartStandIn 'stubborn'
+Check 'setup gives up' ((Install) -ne 0)
+Check 'the running copy was left alone' (-not $process.HasExited)
+Check 'uninstalling gives up' ((Uninstall) -ne 0)
+Check 'the running copy was left alone' (-not $process.HasExited)
+Check 'the program is still there' ((Test-Path $exe) -and (Test-Path $menu))
+Check 'a forced update succeeds' ((Install '/FORCECLOSEAPPLICATIONS') -eq 0)
+Check 'the running copy was closed' ($process.WaitForExit(5000))
+Check 'the program was replaced' ((Get-FileHash $exe).Hash -eq $packaged)
+Check 'no update touched the clips' ((Hashes) -eq $before)
+
+'== a silent uninstall'
+Set-ItemProperty $run Hoardling "`"$exe`" --hidden"
+Set-ItemProperty $approved Hoardling ([byte[]](3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+$process = StartStandIn
+Check 'the uninstaller succeeds' ((Uninstall) -eq 0)
+Check 'the running copy quit' $process.HasExited
+CheckRemoved
+Check 'the login entry is gone' (-not (LoginEntry) -and -not (Get-ItemProperty $approved).Hoardling)
+Check 'the clips were kept' ((Hashes) -eq $before)
+
+'== uninstalling by hand, box left empty'
+$null = Install
+Set-ItemProperty $run Hoardling '"D:\Portable\hoardling.exe" --hidden'
+UninstallByHand $false
+CheckRemoved
+Check 'the clips were kept' ((Hashes) -eq $before)
+Check "a portable copy's login entry was kept" ([bool](LoginEntry))
+Remove-ItemProperty $run Hoardling
+
+'== uninstalling by hand, box ticked'
+$null = Install
+UninstallByHand $true
+CheckRemoved
+Check 'the clips are gone' (-not (Test-Path $data))
+
+'== the portable zip'
+Expand-Archive "target\dist\$name-portable.zip" "$work\bärbar"
+$files = (Get-ChildItem -Recurse -File "$work\bärbar\Hoardling").Name | Sort-Object
+Check 'it has the program, both licence files and the marker' (($files -join ' ') -eq 'hoardling.exe LICENSE.txt portable THIRD-PARTY-NOTICES.txt')
+
+if ($failed) { throw "$failed checks failed" }
