@@ -355,9 +355,13 @@ fn take_clip(
         let clip = incoming(receives(&from), folder, formats, &stopped)?;
         let kept = clip.is_ok();
         on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
-        kept.then_some(())
-    })?;
-    wire.release().ok()
+        if !kept {
+            return None;
+        }
+        // This goes past `Wire`, which writes nothing after a stop. The app has the clip, so the
+        // sender has to hear that even if the app stopped us just now.
+        wire.stream.stream.write_all(&wire.held).ok()
+    })
 }
 
 /// Whether a format that has been announced can belong to a clip that these switches let in.
@@ -1780,8 +1784,10 @@ mod tests {
         let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
         let to = desk.knows(&laptop, listener.port());
         hand_over.send(listener).unwrap();
-        let _sending = desk.start_send(&to, text("hello"), Arc::default());
+        let sending = desk.start_send(&to, text("hello"), Arc::default());
         assert!(told.recv_timeout(Duration::from_secs(5)).unwrap() == from);
+        // The clip was kept, so sending it again would give it twice.
+        assert_eq!(sending.recv_timeout(LONG), Ok(Ok(())));
     }
 
     #[test]
