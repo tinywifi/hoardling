@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::bounded::{Clock, Exceeded, Replacer};
-use crate::{Capture, RuleError, RuleSpec, Rules};
+use crate::{App, AppList, Reason};
 
 /// For all rules together, however long the text is.
 const TIME_LIMIT: Duration = Duration::from_millis(80);
@@ -84,19 +84,17 @@ impl fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-#[derive(Debug)]
 pub struct Cleaner {
     steps: Vec<Step>,
 }
 
-#[derive(Debug)]
 struct Step {
     rule: usize,
-    apps: Rules,
+    /// `None` stands for every app.
+    apps: Option<AppList>,
     work: Work,
 }
 
-#[derive(Debug)]
 enum Work {
     StripTrackers,
     DropEmptyLines,
@@ -105,33 +103,18 @@ enum Work {
 }
 
 impl Cleaner {
-    /// Replacements with an empty pattern are left out.
-    pub fn compile(rules: &[Rule]) -> Result<Cleaner, RuleError> {
+    /// Tells the positions of rules that cannot be used, too. They are left out, and
+    /// so are replacements with an empty pattern.
+    pub fn compile(rules: &[Rule]) -> (Cleaner, Vec<(usize, Reason)>) {
         let mut steps = Vec::new();
+        let mut problems = Vec::new();
         for (index, rule) in rules.iter().enumerate() {
-            let work = match &rule.action {
-                Action::StripTrackers => Work::StripTrackers,
-                Action::DropEmptyLines => Work::DropEmptyLines,
-                Action::TrimLineEnds => Work::TrimLineEnds,
-                Action::Replace { pattern, .. } if pattern.is_empty() => continue,
-                Action::Replace { pattern, with } => {
-                    let replacer = Replacer::new(pattern, with);
-                    Work::Replace(replacer.map_err(|reason| RuleError::BadPattern {
-                        pattern: pattern.clone(),
-                        reason,
-                    })?)
-                }
-            };
-            steps.push(Step {
-                rule: index,
-                apps: Rules::compile(&RuleSpec {
-                    only_apps: rule.app.iter().cloned().collect(),
-                    ..RuleSpec::default()
-                })?,
-                work,
-            });
+            match Step::new(index, rule) {
+                Ok(step) => steps.extend(step),
+                Err(reason) => problems.push((index, reason)),
+            }
         }
-        Ok(Cleaner { steps })
+        (Cleaner { steps }, problems)
     }
 
     /// Runs the rules in order. `None` means that nothing changed.
@@ -139,25 +122,15 @@ impl Cleaner {
     /// Callers must run the capture rules first, on the text as it was copied. A
     /// replacement can take out just the part by which a rule knows a password.
     /// The cleaned text can be empty, and callers decide what to store then.
-    pub fn clean(&self, text: &str, app: Option<&str>) -> Result<Option<String>, Stopped> {
+    pub fn clean(&self, text: &str, app: &App) -> Result<Option<String>, Stopped> {
         self.clean_until(text, app, Instant::now() + TIME_LIMIT)
     }
 
-    fn clean_until(
-        &self,
-        text: &str,
-        app: Option<&str>,
-        end: Instant,
-    ) -> Result<Option<String>, Stopped> {
-        let source = Capture {
-            formats: Vec::new(),
-            source_app: app.map(str::to_owned),
-            at: 0,
-        };
+    fn clean_until(&self, text: &str, app: &App, end: Instant) -> Result<Option<String>, Stopped> {
         let room = text.len().saturating_add(MAX_GROWTH);
         let mut clock = Clock::until(end);
         let mut cleaned: Option<String> = None;
-        for step in self.steps.iter().filter(|s| s.apps.allows(&source)) {
+        for step in self.steps.iter().filter(|s| s.is_for(app)) {
             let input = cleaned.as_deref().unwrap_or(text);
             let output = step
                 .work
@@ -166,6 +139,39 @@ impl Cleaner {
             cleaned = Some(output);
         }
         Ok(cleaned.filter(|c| c != text))
+    }
+}
+
+impl Step {
+    fn new(index: usize, rule: &Rule) -> Result<Option<Step>, Reason> {
+        let work = match &rule.action {
+            Action::StripTrackers => Work::StripTrackers,
+            Action::DropEmptyLines => Work::DropEmptyLines,
+            Action::TrimLineEnds => Work::TrimLineEnds,
+            Action::Replace { pattern, .. } if pattern.is_empty() => return Ok(None),
+            Action::Replace { pattern, with } => {
+                Work::Replace(Replacer::new(pattern, with).map_err(Reason::BadPattern)?)
+            }
+        };
+        let apps = match &rule.app {
+            Some(app) if !app.trim().is_empty() => {
+                let (apps, problems) = AppList::new(std::slice::from_ref(app));
+                if let Some((_, reason)) = problems.into_iter().next() {
+                    return Err(reason);
+                }
+                Some(apps)
+            }
+            _ => None,
+        };
+        Ok(Some(Step {
+            rule: index,
+            apps,
+            work,
+        }))
+    }
+
+    fn is_for(&self, app: &App) -> bool {
+        self.apps.as_ref().is_none_or(|apps| apps.has(app))
     }
 }
 
@@ -393,13 +399,17 @@ mod tests {
 
     fn cleaner(actions: &[Action]) -> Cleaner {
         let rules: Vec<Rule> = actions.iter().cloned().map(rule).collect();
-        Cleaner::compile(&rules).unwrap()
+        let (cleaner, problems) = Cleaner::compile(&rules);
+        assert_eq!(problems, []);
+        cleaner
     }
 
     // Far more time than any of these needs, so a busy machine can't fail them.
     fn run(actions: &[Action], text: &str) -> Option<String> {
         let end = Instant::now() + Duration::from_secs(60);
-        cleaner(actions).clean_until(text, None, end).unwrap()
+        cleaner(actions)
+            .clean_until(text, &App::default(), end)
+            .unwrap()
     }
 
     fn links(text: &str) -> String {
@@ -632,33 +642,45 @@ mod tests {
             action: Action::TrimLineEnds,
             app: Some(app.into()),
         };
-        let clean = |app: &str, from: Option<&str>| {
-            let cleaner = Cleaner::compile(&[only(app)]).unwrap();
+        let clean = |app: &str, from: &App| {
+            let (cleaner, problems) = Cleaner::compile(&[only(app)]);
+            assert_eq!(problems, []);
             cleaner.clean("a ", from).unwrap().is_some()
         };
-        assert!(clean("chrome", Some("Chrome.exe")));
-        assert!(clean("com.apple.*", Some("com.apple.Notes")));
-        assert!(!clean("chrome", Some("firefox.exe")));
-        assert!(!clean("chrome", None));
-        assert!(clean(" ", None));
+        let app = |program: &str, path: Option<&str>| App {
+            program: Some(program.into()),
+            path: path.map(str::to_owned),
+        };
+        assert!(clean("chrome", &app("Chrome.exe", None)));
+        assert!(clean("com.apple.*", &app("Notes", Some("com.apple.Notes"))));
+        assert!(!clean("chrome", &app("firefox.exe", None)));
+        assert!(!clean("chrome", &App::default()));
+        assert!(clean(" ", &App::default()));
     }
 
     #[test]
-    fn a_bad_pattern_names_itself() {
-        for pattern in ["(unclosed", r"(\w+\s*){1000}{1000}"] {
-            let RuleError::BadPattern {
-                pattern: named,
-                reason,
-            } = Cleaner::compile(&[rule(replace(pattern, ""))]).unwrap_err();
-            assert_eq!(named, pattern);
-            assert!(!reason.is_empty());
-        }
-        let long = rule(replace("a+", &"${".repeat(50_000)));
-        let error = Cleaner::compile(&[long]).unwrap_err().to_string();
-        assert!(
-            error.contains("`a+`") && error.contains("replacement"),
-            "{error}"
-        );
+    fn a_rule_that_cannot_be_used_is_told_and_the_others_run() {
+        let mut nameless = rule(Action::TrimLineEnds);
+        nameless.app = Some("\"\"".into());
+        let rules = [
+            rule(replace("(unclosed", "")),
+            rule(replace(r"(\w+\s*){1000}{1000}", "")),
+            rule(replace("a+", &"${".repeat(50_000))),
+            nameless,
+            rule(replace("a", "b")),
+        ];
+        let (cleaner, problems) = Cleaner::compile(&rules);
+        let found: Vec<usize> = problems.iter().map(|(at, _)| *at).collect();
+        assert_eq!(found, [0, 1, 2, 3]);
+        let reason = |at: usize| problems[at].1.to_string();
+        assert!((0..4).all(|at| !reason(at).is_empty()));
+        assert!(reason(2).contains("replacement"), "{}", reason(2));
+        let cleaned = cleaner.clean("a ", &App::default()).unwrap();
+        assert_eq!(cleaned.as_deref(), Some("b "));
+    }
+
+    #[test]
+    fn an_email_address_can_be_replaced() {
         let email = r"[\w.+-]+@[\w-]+\.[\w.-]+";
         assert_eq!(
             run(&[replace(email, "x")], "to a.b@c.de").as_deref(),
@@ -670,7 +692,7 @@ mod tests {
     fn a_hostile_pattern_is_stopped_and_named() {
         let actions = [Action::TrimLineEnds, replace(HOSTILE, ""), replace("a", "")];
         let started = Instant::now();
-        let result = cleaner(&actions).clean(&"a".repeat(256 * 1024), None);
+        let result = cleaner(&actions).clean(&"a".repeat(256 * 1024), &App::default());
         assert_eq!(result, Err(Stopped { rule: 1 }));
         assert!(started.elapsed() < Duration::from_secs(2));
     }
@@ -683,7 +705,7 @@ mod tests {
             Action::TrimLineEnds,
             replace("a", "b"),
         ] {
-            let result = cleaner(&[action]).clean_until(&text, None, Instant::now());
+            let result = cleaner(&[action]).clean_until(&text, &App::default(), Instant::now());
             assert_eq!(result, Err(Stopped { rule: 0 }));
         }
     }
@@ -692,7 +714,7 @@ mod tests {
     fn a_result_that_grows_too_much_is_stopped() {
         let end = Instant::now() + Duration::from_secs(60);
         let grow = cleaner(&[replace("a", &"b".repeat(1000))]);
-        let result = grow.clean_until(&"a".repeat(100_000), None, end);
+        let result = grow.clean_until(&"a".repeat(100_000), &App::default(), end);
         assert_eq!(result, Err(Stopped { rule: 0 }));
     }
 
@@ -744,7 +766,7 @@ mod tests {
             let mut times: Vec<_> = (0..20)
                 .map(|_| {
                     let started = Instant::now();
-                    let result = cleaner.clean(text, None);
+                    let result = cleaner.clean(text, &App::default());
                     (started.elapsed(), result.is_ok())
                 })
                 .collect();

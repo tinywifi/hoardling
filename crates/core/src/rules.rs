@@ -193,8 +193,13 @@ impl fmt::Display for Problem {
         if let Some(at) = self.at {
             write!(f, ", rule {}", at + 1)?;
         }
-        f.write_str(": ")?;
-        f.write_str(match &self.reason {
+        write!(f, ": {}", self.reason)
+    }
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
             Reason::NamesNoApp => "it names no app",
             Reason::BadPattern(reason) => reason,
             Reason::FitsNothing => "no text fits the pattern",
