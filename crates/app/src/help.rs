@@ -1,3 +1,5 @@
+use crate::settings::{ClickDoes, DoubleClickDoes, EnterDoes, HotkeyAgain, OpenAt, OpenOn, Theme};
+
 /// Where the settings screen and the command list show an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Area {
@@ -259,19 +261,19 @@ pub const ALL: &[Entry] = &[
     setting(Area::Privacy, "encrypted-database", "Encrypt the history", "Protects the history file with a password that you enter when Hoardling starts. A forgotten password cannot be recovered.", Control::Switch).not_measured(),
     command(Area::Privacy, "change-password", "Change the password", "Encrypts the history again with a new password."),
     setting(Area::Window, "hotkey", "Hotkey for the window", "Opens Hoardling from any app.", Control::Key),
-    setting(Area::Window, "hotkey-again", "Pressing the hotkey again", "Closes the window, or moves to the next clip if you choose that. Then adding Shift moves back, unless the hotkey already has Shift in it.", Control::Choice(&["close", "next"])),
-    setting(Area::Window, "open-at", "Where the window opens", "At the text caret, at the pointer, in the middle of the screen, or where it was last. If an app does not report its caret, the pointer is used.", Control::Choice(&["caret", "pointer", "centre", "last"])),
-    setting(Area::Window, "open-on", "What is selected first", "Starts on the newest clip, or on the clip or group you used last.", Control::Choice(&["newest", "last"])),
+    setting(Area::Window, "hotkey-again", "Pressing the hotkey again", "Closes the window, or moves to the next clip if you choose that. Then adding Shift moves back, unless the hotkey already has Shift in it.", Control::Choice(HotkeyAgain::NAMES)),
+    setting(Area::Window, "open-at", "Where the window opens", "At the text caret, at the pointer, in the middle of the screen, or where it was last. If an app does not report its caret, the pointer is used.", Control::Choice(OpenAt::NAMES)),
+    setting(Area::Window, "open-on", "What is selected first", "Starts on the newest clip, or on the clip or group you used last.", Control::Choice(OpenOn::NAMES)),
     command(Area::Window, "reset-place", "Reset window size and place", "Puts the window back in the middle of this screen at its normal size."),
     setting(Area::Window, "stay-open", "Stay open", "Keeps the window open after a paste and when you click elsewhere. Esc still closes it.", Control::Switch),
     setting(Area::Window, "on-top", "Stay above other windows", "Keeps the window in front of other windows while it is open.", Control::Switch),
-    setting(Area::Window, "enter-does", "Enter", "Choose if Enter pastes, pastes plain text, pastes and presses Enter, or only copies.", Control::Choice(&["paste", "paste-plain", "paste-enter", "copy-only"])),
-    setting(Area::Window, "click-does", "Click", "Choose if a click selects, copies or pastes a clip.", Control::Choice(&["select", "copy-only", "paste"])),
-    setting(Area::Window, "double-click-does", "Double-click", "Choose if a double-click copies or pastes a clip.", Control::Choice(&["copy-only", "paste"])),
+    setting(Area::Window, "enter-does", "Enter", "Choose if Enter pastes, pastes plain text, pastes and presses Enter, or only copies.", Control::Choice(EnterDoes::NAMES)),
+    setting(Area::Window, "click-does", "Click", "Choose if a click selects, copies or pastes a clip.", Control::Choice(ClickDoes::NAMES)),
+    setting(Area::Window, "double-click-does", "Double-click", "Choose if a double-click copies or pastes a clip.", Control::Choice(DoubleClickDoes::NAMES)),
     setting(Area::Window, "row-height", "Row height", "Shows one line per clip, or more.", Control::Number { min: 1, max: 10, zero_means_none: false }).not_measured(),
     setting(Area::Window, "preview-width", "Preview size", "Sets how much of the window the preview takes.", Control::Number { min: 20, max: 80, zero_means_none: false }),
     command(Area::Window, "image-zoom", "Zoom", "Makes an image in the preview larger or smaller.").not_measured(),
-    setting(Area::Window, "theme", "Light or dark", "Follows the system, or is always light or always dark.", Control::Choice(&["system", "light", "dark"])),
+    setting(Area::Window, "theme", "Light or dark", "Follows the system, or is always light or always dark.", Control::Choice(Theme::NAMES)),
     setting(Area::Window, "theme-file", "Colours from a file", "Reads colours from a file you made. Colours that would make text unreadable are refused.", Control::Text),
     setting(Area::Window, "language", "Language", "Changes the language at once. Translations have not been checked by native speakers.", Control::Text),
     command(Area::Window, "settings", "Settings", "Opens the settings."),

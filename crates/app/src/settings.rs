@@ -1,68 +1,417 @@
-use crate::keymap::{Action, Keymap, normalize};
+use crate::help::{self, Control};
+use crate::keymap::{Keymap, normalize};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 const FILE: &str = "settings.toml";
 const MAX_BACKUPS: u32 = 99;
 
+/// A value that can stand in the settings file.
+pub(crate) trait Stored {
+    fn value(&self) -> Value;
+    /// Takes over what can be read, and adds a sentence for each part that cannot.
+    /// `name` says where the value stands.
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>);
+}
+
+fn take<T>(slot: &mut T, found: Option<T>, problems: &mut Vec<String>, problem: String) {
+    match found {
+        Some(value) => *slot = value,
+        None => problems.push(problem),
+    }
+}
+
+impl Stored for bool {
+    fn value(&self) -> Value {
+        Value::from(*self)
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let problem = format!("{name} must be true or false");
+        take(self, value.as_bool(), problems, problem);
+    }
+}
+
+impl Stored for u32 {
+    fn value(&self) -> Value {
+        Value::from(i64::from(*self))
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let problem = format!("{name} must be a whole number");
+        take(self, number(value), problems, problem);
+    }
+}
+
+// TOML has no null, so 0 stands for "no limit" and an empty text for "not set".
+impl Stored for Option<u32> {
+    fn value(&self) -> Value {
+        self.unwrap_or(0).value()
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let found = number(value).map(|n| (n > 0).then_some(n));
+        let problem = format!("{name} must be a whole number, or 0 for no limit");
+        take(self, found, problems, problem);
+    }
+}
+
+impl Stored for String {
+    fn value(&self) -> Value {
+        Value::from(self.as_str())
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let found = value.as_str().map(str::to_string);
+        take(self, found, problems, format!("{name} must be text"));
+    }
+}
+
+impl Stored for Option<String> {
+    fn value(&self) -> Value {
+        Value::from(self.as_deref().unwrap_or(""))
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let found = value
+            .as_str()
+            .map(|text| (!text.is_empty()).then(|| text.to_string()));
+        take(self, found, problems, format!("{name} must be text"));
+    }
+}
+
+impl<T: Stored + Default> Stored for Vec<T> {
+    fn value(&self) -> Value {
+        Value::Array(self.iter().map(Stored::value).collect())
+    }
+
+    // One bad entry must not switch off the others: they may keep passwords out.
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let entries = match value.as_array() {
+            Some(array) => array.iter().collect(),
+            None => vec![value],
+        };
+        self.clear();
+        for (i, entry) in entries.into_iter().enumerate() {
+            let before = problems.len();
+            let mut one = T::default();
+            one.read(&format!("{name}[{}]", i + 1), entry, problems);
+            if problems.len() == before {
+                self.push(one);
+            }
+        }
+    }
+}
+
+/// A struct whose fields are the keys of a table.
+trait Parts {
+    const KEYS: &'static [&'static str];
+    /// Keys without which the table means nothing.
+    const NEEDED: &'static [&'static str];
+    fn part(&self, key: &str) -> Option<&dyn Stored>;
+    fn part_mut(&mut self, key: &str) -> Option<&mut dyn Stored>;
+}
+
+fn table_of<T: Parts>(parts: &T) -> InlineTable {
+    let values = T::KEYS.iter().filter_map(|&key| {
+        let part = parts.part(key)?;
+        Some((key, part.value()))
+    });
+    values.collect()
+}
+
+impl<T: Parts> Stored for T {
+    fn value(&self) -> Value {
+        Value::InlineTable(table_of(self))
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let Some(table) = value.as_inline_table() else {
+            problems.push(format!("{name} must be a table"));
+            return;
+        };
+        for key in T::KEYS {
+            if let (Some(value), Some(part)) = (table.get(key), self.part_mut(key)) {
+                part.read(&format!("{name}.{key}"), value, problems);
+            }
+        }
+        for key in T::NEEDED {
+            let empty = match self.part(key).map(Stored::value) {
+                Some(Value::String(text)) => text.value().is_empty(),
+                Some(Value::Array(list)) => list.is_empty(),
+                _ => false,
+            };
+            if empty {
+                problems.push(format!("{name} needs {key}"));
+            }
+        }
+    }
+}
+
+macro_rules! choices {
+    ($($name:ident { $($variant:ident = $text:literal),+ $(,)? })+) => {$(
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub const NAMES: &'static [&'static str] = &[$($text),+];
+
+            pub fn name(self) -> &'static str {
+                match self {
+                    $($name::$variant => $text),+
+                }
+            }
+        }
+
+        impl Stored for $name {
+            fn value(&self) -> Value {
+                Value::from(self.name())
+            }
+
+            fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+                let found = match value.as_str() {
+                    $(Some($text) => Some($name::$variant),)+
+                    _ => None,
+                };
+                let problem = format!("{name} must be one of {}", Self::NAMES.join(", "));
+                take(self, found, problems, problem);
+            }
+        }
+    )+};
+}
+
+// Where a choice is a command, its name is the id of that command.
+choices! {
+    Theme { System = "system", Light = "light", Dark = "dark" }
+    HotkeyAgain { Close = "close", Next = "next" }
+    OpenAt { Caret = "caret", Pointer = "pointer", Centre = "centre", Last = "last" }
+    OpenOn { Newest = "newest", Last = "last" }
+    EnterDoes {
+        Paste = "paste",
+        PastePlain = "paste-plain",
+        PasteEnter = "paste-enter",
+        CopyOnly = "copy-only",
+    }
+    ClickDoes { Select = "select", CopyOnly = "copy-only", Paste = "paste" }
+    DoubleClickDoes { CopyOnly = "copy-only", Paste = "paste" }
+    Every { Off = "off", Day = "day", Week = "week" }
+}
+
+macro_rules! parts {
+    ($(
+        $(#[$about:meta])*
+        $name:ident needs [$($needed:ident),*] {
+            $($(#[$note:meta])* $field:ident: $type:ty = $default:expr,)+
+        }
+    )+) => {$(
+        $(#[$about])*
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct $name {
+            $($(#[$note])* pub $field: $type,)+
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                $name { $($field: $default,)+ }
+            }
+        }
+
+        impl Parts for $name {
+            const KEYS: &'static [&'static str] = &[$(stringify!($field)),+];
+            const NEEDED: &'static [&'static str] = &[$(stringify!($needed)),*];
+
+            fn part(&self, key: &str) -> Option<&dyn Stored> {
+                match key {
+                    $(stringify!($field) => Some(&self.$field),)+
+                    _ => None,
+                }
+            }
+
+            fn part_mut(&mut self, key: &str) -> Option<&mut dyn Stored> {
+                match key {
+                    $(stringify!($field) => Some(&mut self.$field),)+
+                    _ => None,
+                }
+            }
+        }
+    )+};
+}
+
+parts! {
+    /// Text that is not recorded. Without an app it counts everywhere.
+    PatternRule needs [pattern] {
+        pattern: String = String::new(),
+        app: Option<String> = None,
+    }
+
+    /// Which formats of a copy are read. An empty `keep` stands for all of them.
+    AppFormats needs [app] {
+        app: String = String::new(),
+        keep: Vec<String> = Vec::new(),
+        skip: Vec<String> = Vec::new(),
+    }
+
+    FileRule needs [group] {
+        app: Option<String> = None,
+        pattern: Option<String> = None,
+        /// Names from the top level down.
+        group: Vec<String> = Vec::new(),
+    }
+
+    CleanReplace needs [pattern] {
+        pattern: String = String::new(),
+        replace: String = String::new(),
+        app: Option<String> = None,
+    }
+
+    /// Keystrokes to send one after another. An empty list stands for the usual keys.
+    AppKeystrokes needs [app] {
+        app: String = String::new(),
+        copy: Vec<String> = Vec::new(),
+        paste: Vec<String> = Vec::new(),
+    }
+
+    CommandHotkey needs [command, keys] {
+        command: String = String::new(),
+        keys: String = String::new(),
+    }
+
+    Program needs [name, path] {
+        name: String = String::new(),
+        path: String = String::new(),
+        args: Vec<String> = Vec::new(),
+    }
+
+    /// The steps are ids of text tools, without `text-` in front.
+    TextChain needs [name, steps] {
+        name: String = String::new(),
+        steps: Vec<String> = Vec::new(),
+    }
+
+    /// Paths of programs. `None` stands for the one the system would open.
+    OutsideEditor needs [] {
+        text: Option<String> = None,
+        image: Option<String> = None,
+    }
+
+    /// Ages in days.
+    KindLimits needs [] {
+        image: Option<u32> = None,
+        files: Option<u32> = None,
+        other: Option<u32> = None,
+    }
+
+    ScheduledBackup needs [] {
+        every: Every = Every::Off,
+        folder: String = String::new(),
+        /// How many of the newest backups stay.
+        keep: u32 = 5,
+    }
+
+    /// The key in the file is the name of the field. The id is the same with hyphens.
+    Settings needs [] {
+        hotkey: String = "Alt+Shift+V".to_string(),
+        hotkey_again: HotkeyAgain = HotkeyAgain::Close,
+        open_at: OpenAt = OpenAt::Caret,
+        open_on: OpenOn = OpenOn::Newest,
+        stay_open: bool = false,
+        on_top: bool = true,
+        enter_does: EnterDoes = EnterDoes::Paste,
+        click_does: ClickDoes = ClickDoes::Select,
+        double_click_does: DoubleClickDoes = DoubleClickDoes::Paste,
+        /// Lines per clip.
+        row_height: u32 = 1,
+        /// Percent of the window.
+        preview_width: u32 = 60,
+        fixed_width: bool = false,
+        theme: Theme = Theme::System,
+        /// `None` stands for the built-in colours.
+        theme_file: Option<String> = None,
+        /// A language code, or "system".
+        language: String = "system".to_string(),
+
+        /// Group names from the top level down. Empty while new clips go into no group.
+        active_group: Vec<String> = Vec::new(),
+        paste_separator: String = "\n".to_string(),
+        /// Milliseconds.
+        type_delay: u32 = 10,
+        plain_by_default: bool = false,
+        paste_moves_up: bool = true,
+        /// Milliseconds, on top of the usual wait.
+        paste_delay: u32 = 0,
+        app_keystrokes: Vec<AppKeystrokes> = Vec::new(),
+        text_chain: Vec<TextChain> = Vec::new(),
+        outside_editor: OutsideEditor = OutsideEditor::default(),
+
+        skip_apps: Vec<String> = Vec::new(),
+        only_apps: Vec<String> = Vec::new(),
+        skip_windows: Vec<String> = Vec::new(),
+        skip_pages: Vec<String> = Vec::new(),
+        skip_patterns: Vec<PatternRule> = Vec::new(),
+        app_formats: Vec<AppFormats> = Vec::new(),
+        record_origin: bool = false,
+        file_rules: Vec<FileRule> = Vec::new(),
+        clean_links: bool = false,
+        clean_empty_lines: bool = false,
+        clean_line_ends: bool = false,
+        clean_replace: Vec<CleanReplace> = Vec::new(),
+        clean_clipboard: bool = false,
+
+        max_clips: Option<u32> = Some(1000),
+        max_age_days: Option<u32> = None,
+        max_history_mb: Option<u32> = None,
+        kind_limits: KindLimits = KindLimits::default(),
+        max_clip_mb: u32 = 64,
+        clear_on_quit: bool = false,
+        kept_first: bool = false,
+
+        private_copies: AlwaysOn = AlwaysOn,
+        hide_text: bool = false,
+        /// Seconds.
+        clear_clipboard_after: Option<u32> = None,
+        encrypted_database: bool = false,
+
+        keys: Keymap = Keymap::default(),
+        command_hotkeys: Vec<CommandHotkey> = Vec::new(),
+        hotkeys_off_in: Vec<String> = Vec::new(),
+        win_v: bool = false,
+
+        scripts: bool = false,
+        outside_programs: bool = false,
+        programs: Vec<Program> = Vec::new(),
+        scheduled_backup: ScheduledBackup = ScheduledBackup::default(),
+
+        sync: bool = false,
+        never_send_apps: Vec<String> = Vec::new(),
+
+        autostart: bool = false,
+        tray_icon: bool = true,
+        ocr: bool = false,
+        notice_on_copy: bool = false,
+        sound_on_copy: bool = false,
+        command_line: bool = false,
+        update_check: bool = false,
+        elevated_mode: bool = false,
+    }
+}
+
+/// Shown among the settings, so that people know about it, but not theirs to turn off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Theme {
-    System,
-    Light,
-    Dark,
-}
+pub struct AlwaysOn;
 
-impl Theme {
-    fn name(self) -> &'static str {
-        match self {
-            Theme::System => "system",
-            Theme::Light => "light",
-            Theme::Dark => "dark",
-        }
+impl Stored for AlwaysOn {
+    fn value(&self) -> Value {
+        Value::from(true)
     }
 
-    fn parse(text: &str) -> Option<Theme> {
-        match text {
-            "system" => Some(Theme::System),
-            "light" => Some(Theme::Light),
-            "dark" => Some(Theme::Dark),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Settings {
-    pub hotkey: String,
-    pub max_clips: Option<u32>,
-    pub max_age_days: Option<u32>,
-    pub max_clip_mb: u32,
-    pub autostart: bool,
-    pub theme: Theme,
-    pub keys: Keymap,
-    pub sync: bool,
-    pub ocr: bool,
-    pub scripts: bool,
-    pub update_check: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            hotkey: "Alt+Shift+V".to_string(),
-            max_clips: Some(1000),
-            max_age_days: None,
-            max_clip_mb: 64,
-            autostart: false,
-            theme: Theme::System,
-            keys: Keymap::default(),
-            sync: false,
-            ocr: false,
-            scripts: false,
-            update_check: false,
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        if value.as_bool() != Some(true) {
+            problems.push(format!("{name} is always on"));
         }
     }
 }
@@ -93,12 +442,69 @@ impl Settings {
         Loaded { settings, problem }
     }
 
+    /// What is sent to a paired machine and accepted from it is kept with that machine, so
+    /// `peer-send`, `peer-receive` and `sync-every-copy` have no value here.
+    pub fn get(&self, id: &str) -> Option<Value> {
+        self.part(&id.replace('-', "_")).map(Stored::value)
+    }
+
+    /// Changes nothing when the value does not fit.
+    pub fn set(&mut self, id: &str, v: Value) -> Result<(), String> {
+        let key = id.replace('-', "_");
+        if self.part(&key).is_none() {
+            return Err(format!("there is no setting called {id}"));
+        }
+        let mut changed = self.clone();
+        let mut problems = Vec::new();
+        changed.put(&key, &v, &mut problems);
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
+        }
+        *self = changed;
+        Ok(())
+    }
+
+    fn put(&mut self, key: &str, value: &Value, problems: &mut Vec<String>) {
+        let mut value = value.clone();
+        match help::entry(&key.replace('_', "-")).map(|e| e.control) {
+            Some(Control::Number {
+                min,
+                max,
+                zero_means_none,
+            }) => {
+                let fits = |n: u32| (min..=max).contains(&n) || (zero_means_none && n == 0);
+                if !number(&value).is_some_and(fits) {
+                    let none = if zero_means_none {
+                        ", or 0 for no limit"
+                    } else {
+                        ""
+                    };
+                    problems.push(format!(
+                        "{key} must be a whole number from {min} to {max}{none}"
+                    ));
+                    return;
+                }
+            }
+            Some(Control::Key) => match value.as_str().and_then(normalize) {
+                Some(chord) => value = Value::from(chord),
+                None => {
+                    problems.push(format!("{key} is not a valid key chord"));
+                    return;
+                }
+            },
+            _ => {}
+        }
+        if let Some(part) = self.part_mut(key) {
+            part.read(key, &value, problems);
+        }
+    }
+
     // Edits the file as it is now, so comments, order, unknown keys and
-    // values we could not read stay as the user left them.
+    // values we could not read stay as the user left them. A default is not
+    // written, so that a better one in a later version reaches everybody.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
-        fs::create_dir_all(dir)?;
         let path = dir.join(FILE);
-        let (mut doc, fresh) = match fs::read(&path) {
+        let (mut doc, broken) = match fs::read(&path) {
             Ok(bytes) => match parse(&bytes) {
                 Some(doc) => (doc, false),
                 None => {
@@ -106,103 +512,49 @@ impl Settings {
                     (DocumentMut::new(), true)
                 }
             },
-            Err(err) if err.kind() == io::ErrorKind::NotFound => (DocumentMut::new(), true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (DocumentMut::new(), false),
             Err(err) => return Err(err),
         };
         let before = doc.to_string();
         let on_disk = Settings::from_table(doc.as_table(), &mut Vec::new());
-        self.write_changes(doc.as_table_mut(), &on_disk, fresh);
+        write_changes(doc.as_table_mut(), &table_of(&on_disk), &table_of(self));
         let text = doc.to_string();
-        if !fresh && text == before {
+        if !broken && text == before {
             return Ok(());
         }
+        fs::create_dir_all(dir)?;
         replace_file(dir, &path, text.as_bytes())
-    }
-
-    fn write_changes(&self, t: &mut Table, old: &Settings, all: bool) {
-        let differs = |changed: bool| all || changed;
-        if differs(self.hotkey != old.hotkey) {
-            set_like(t, "hotkey", Value::from(self.hotkey.as_str()));
-        }
-        if differs(self.max_clips != old.max_clips) {
-            set_like(t, "max_clips", limit_value(self.max_clips));
-        }
-        if differs(self.max_age_days != old.max_age_days) {
-            set_like(t, "max_age_days", limit_value(self.max_age_days));
-        }
-        if differs(self.max_clip_mb != old.max_clip_mb) {
-            set_like(t, "max_clip_mb", Value::from(i64::from(self.max_clip_mb)));
-        }
-        let flags = [
-            ("autostart", self.autostart, old.autostart),
-            ("sync", self.sync, old.sync),
-            ("ocr", self.ocr, old.ocr),
-            ("scripts", self.scripts, old.scripts),
-            ("update_check", self.update_check, old.update_check),
-        ];
-        for (name, new, was) in flags {
-            if differs(new != was) {
-                set_like(t, name, Value::from(new));
-            }
-        }
-        if differs(self.theme != old.theme) {
-            set_like(t, "theme", Value::from(self.theme.name()));
-        }
-        let changed: Vec<Action> = Action::ALL
-            .into_iter()
-            .filter(|&a| differs(self.keys.chord(a) != old.keys.chord(a)))
-            .collect();
-        if changed.is_empty() {
-            return;
-        }
-        if t.get("keys").is_none_or(|k| k.as_table_like().is_none()) {
-            t.insert("keys", Item::Table(Table::new()));
-        }
-        if let Some(keys) = t.get_mut("keys").and_then(Item::as_table_like_mut) {
-            for action in changed {
-                set_like(keys, action.name(), Value::from(self.keys.chord(action)));
-            }
-        }
     }
 
     fn from_table(table: &Table, problems: &mut Vec<String>) -> Settings {
         let mut s = Settings::default();
-        if let Some(v) = table.get("hotkey") {
-            match v.as_str().and_then(normalize) {
-                Some(chord) => s.hotkey = chord,
-                None => problems.push("hotkey is not a valid key chord".to_string()),
-            }
-        }
-        if let Some(v) = table.get("max_clips") {
-            read_limit(v, "max_clips", &mut s.max_clips, problems);
-        }
-        if let Some(v) = table.get("max_age_days") {
-            read_limit(v, "max_age_days", &mut s.max_age_days, problems);
-        }
-        if let Some(v) = table.get("max_clip_mb") {
-            match number(v).filter(|&n| n > 0) {
-                Some(n) => s.max_clip_mb = n,
-                None => problems.push("max_clip_mb must be a positive number".to_string()),
-            }
-        }
-        read_flag(table, "autostart", &mut s.autostart, problems);
-        read_flag(table, "sync", &mut s.sync, problems);
-        read_flag(table, "ocr", &mut s.ocr, problems);
-        read_flag(table, "scripts", &mut s.scripts, problems);
-        read_flag(table, "update_check", &mut s.update_check, problems);
-        if let Some(v) = table.get("theme") {
-            match v.as_str().and_then(Theme::parse) {
-                Some(theme) => s.theme = theme,
-                None => problems.push("theme must be system, light or dark".to_string()),
-            }
-        }
-        if let Some(v) = table.get("keys") {
-            match v.as_table_like() {
-                Some(keys) => s.keys = Keymap::from_table(keys, problems),
-                None => problems.push("keys must be a table".to_string()),
+        for key in Settings::KEYS {
+            if let Some(Ok(value)) = table.get(key).cloned().map(Item::into_value) {
+                s.put(key, &value, problems);
             }
         }
         s
+    }
+}
+
+fn write_changes(table: &mut dyn TableLike, old: &InlineTable, new: &InlineTable) {
+    for (key, value) in new {
+        let was = old.get(key);
+        if was.is_some_and(|w| w.to_string() == value.to_string()) {
+            continue;
+        }
+        let Value::InlineTable(parts) = value else {
+            set_like(table, key, value.clone());
+            continue;
+        };
+        if table.get(key).is_none_or(|item| !item.is_table_like()) {
+            table.insert(key, Item::Table(Table::new()));
+        }
+        if let Some(inner) = table.get_mut(key).and_then(Item::as_table_like_mut) {
+            let none = InlineTable::new();
+            let was = was.and_then(Value::as_inline_table).unwrap_or(&none);
+            write_changes(inner, was, parts);
+        }
     }
 }
 
@@ -225,30 +577,8 @@ fn set_like(table: &mut dyn TableLike, key: &str, mut value: Value) {
     }
 }
 
-fn number(value: &Item) -> Option<u32> {
+fn number(value: &Value) -> Option<u32> {
     value.as_integer().and_then(|n| u32::try_from(n).ok())
-}
-
-// TOML has no null, so 0 stands for "no limit".
-fn read_limit(value: &Item, name: &str, slot: &mut Option<u32>, problems: &mut Vec<String>) {
-    match number(value) {
-        Some(0) => *slot = None,
-        Some(n) => *slot = Some(n),
-        None => problems.push(format!("{name} must be a whole number, or 0 for no limit")),
-    }
-}
-
-fn limit_value(limit: Option<u32>) -> Value {
-    Value::from(i64::from(limit.unwrap_or(0)))
-}
-
-fn read_flag(table: &Table, name: &str, slot: &mut bool, problems: &mut Vec<String>) {
-    if let Some(v) = table.get(name) {
-        match v.as_bool() {
-            Some(on) => *slot = on,
-            None => problems.push(format!("{name} must be true or false")),
-        }
-    }
 }
 
 // A file we cannot parse may be the user's only copy of their settings.
@@ -336,6 +666,7 @@ fn linux_data_dir(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keymap::Action;
 
     fn write(dir: &Path, text: &str) {
         fs::write(dir.join(FILE), text).unwrap();
@@ -451,7 +782,11 @@ mod tests {
     fn save_creates_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let nested = dir.path().join("a/b");
-        Settings::default().save(&nested).unwrap();
+        let s = Settings {
+            ocr: true,
+            ..Settings::default()
+        };
+        s.save(&nested).unwrap();
         assert!(nested.join(FILE).is_file());
     }
 
@@ -575,6 +910,282 @@ mod tests {
             "{problem}"
         );
         assert!(problem.contains("delete"), "{problem}");
+    }
+
+    #[test]
+    fn every_setting_has_an_entry() {
+        for key in Settings::KEYS {
+            let id = key.replace('_', "-");
+            let control = help::entry(&id).map(|e| e.control);
+            assert!(
+                control.is_some_and(|c| c != Control::None),
+                "{id}: {control:?}"
+            );
+        }
+    }
+
+    // What the first version of this file wrote, with a few values changed.
+    #[test]
+    fn old_settings_file_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "hotkey = \"Ctrl+Alt+H\"\nmax_clips = 5000000\nmax_age_days = 0\nmax_clip_mb = 2000\nautostart = true\nsync = false\nocr = true\nscripts = false\nupdate_check = false\ntheme = \"dark\"\n\n[keys]\npaste = \"Enter\"\npaste_plain = \"Ctrl+Enter\"\npage_up = \"PageUp\"\npreview = \"Space\"\nkeep = \"Ctrl+K\"\n";
+        write(dir.path(), body);
+        let loaded = Settings::load(dir.path());
+        assert_eq!(loaded.problem, None);
+        let s = loaded.settings;
+        assert_eq!(s.hotkey, "Ctrl+Alt+H");
+        assert_eq!((s.max_clips, s.max_age_days), (Some(5_000_000), None));
+        assert_eq!(s.max_clip_mb, 2000);
+        assert!(s.autostart && s.ocr && !s.sync);
+        assert_eq!(s.theme, Theme::Dark);
+        assert_eq!(s.keys.action("Ctrl+Enter"), Some(Action::PastePlain));
+        assert_eq!(s.keys.action("Space"), Some(Action::Preview));
+        s.save(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), body);
+    }
+
+    fn texts(list: &[&str]) -> Vec<String> {
+        list.iter().map(|text| text.to_string()).collect()
+    }
+
+    fn everything_changed() -> Settings {
+        let mut keys = Keymap::default();
+        assert!(keys.set(Action::Delete, "Ctrl+D"));
+        Settings {
+            hotkey: "Ctrl+Alt+H".to_string(),
+            hotkey_again: HotkeyAgain::Next,
+            open_at: OpenAt::Last,
+            open_on: OpenOn::Last,
+            stay_open: true,
+            on_top: false,
+            enter_does: EnterDoes::CopyOnly,
+            click_does: ClickDoes::Paste,
+            double_click_does: DoubleClickDoes::CopyOnly,
+            row_height: 3,
+            preview_width: 40,
+            fixed_width: true,
+            theme: Theme::Light,
+            theme_file: Some("C:\\themes\\warm \"2\".toml".to_string()),
+            language: "pt-BR".to_string(),
+            active_group: texts(&["Büro", "Rechnungen"]),
+            paste_separator: "\t|\r\n".to_string(),
+            type_delay: 0,
+            plain_by_default: true,
+            paste_moves_up: false,
+            paste_delay: 250,
+            app_keystrokes: vec![AppKeystrokes {
+                app: "putty.exe".to_string(),
+                copy: texts(&["Ctrl+Insert"]),
+                paste: texts(&["Ctrl+B", "]"]),
+            }],
+            text_chain: vec![TextChain {
+                name: "tidy_up".to_string(),
+                steps: texts(&["trim-lines", "unique-lines"]),
+            }],
+            outside_editor: OutsideEditor {
+                text: Some("/usr/local/bin/my editor".to_string()),
+                image: None,
+            },
+            skip_apps: texts(&["KeePass*", "C:\\tools\\*"]),
+            only_apps: texts(&["word"]),
+            skip_windows: texts(&["*приватное*"]),
+            skip_pages: texts(&["*.bank.example/*"]),
+            skip_patterns: vec![PatternRule {
+                pattern: "^\\d{16}$".to_string(),
+                app: Some("excel".to_string()),
+            }],
+            app_formats: vec![AppFormats {
+                app: "word".to_string(),
+                keep: texts(&["text"]),
+                skip: texts(&["rtf"]),
+            }],
+            record_origin: true,
+            file_rules: vec![FileRule {
+                app: None,
+                pattern: Some("(?i)invoice".to_string()),
+                group: texts(&["Work", "Invoices"]),
+            }],
+            clean_links: true,
+            clean_empty_lines: true,
+            clean_line_ends: true,
+            clean_replace: vec![CleanReplace {
+                pattern: "“|”".to_string(),
+                replace: "\"".to_string(),
+                app: None,
+            }],
+            clean_clipboard: true,
+            max_clips: None,
+            max_age_days: Some(90),
+            max_history_mb: Some(500),
+            kind_limits: KindLimits {
+                image: Some(30),
+                files: None,
+                other: Some(7),
+            },
+            max_clip_mb: 8,
+            clear_on_quit: true,
+            kept_first: true,
+            private_copies: AlwaysOn,
+            hide_text: true,
+            clear_clipboard_after: Some(45),
+            encrypted_database: true,
+            keys,
+            command_hotkeys: vec![CommandHotkey {
+                command: "text-chain:tidy_up".to_string(),
+                keys: "Ctrl+Alt+T".to_string(),
+            }],
+            hotkeys_off_in: texts(&["mstsc.exe"]),
+            win_v: true,
+            scripts: true,
+            outside_programs: true,
+            programs: vec![Program {
+                name: "jq".to_string(),
+                path: "C:\\bin\\jq.exe".to_string(),
+                args: texts(&["-r", ".a b"]),
+            }],
+            scheduled_backup: ScheduledBackup {
+                every: Every::Week,
+                folder: "D:\\backup".to_string(),
+                keep: 3,
+            },
+            sync: true,
+            never_send_apps: texts(&["signal"]),
+            autostart: true,
+            tray_icon: false,
+            ocr: true,
+            notice_on_copy: true,
+            sound_on_copy: true,
+            command_line: true,
+            update_check: true,
+            elevated_mode: true,
+        }
+    }
+
+    #[test]
+    fn every_value_survives_a_restart() {
+        let (changed, default) = (everything_changed(), Settings::default());
+        for key in Settings::KEYS.iter().filter(|k| **k != "private_copies") {
+            let text = |s: &Settings| s.get(key).map(|v| v.to_string());
+            assert_ne!(text(&changed), text(&default), "{key} is not covered");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for settings in [&changed, &default, &changed] {
+            settings.save(dir.path()).unwrap();
+            let loaded = Settings::load(dir.path());
+            assert_eq!(loaded.problem, None);
+            assert_eq!(&loaded.settings, settings);
+        }
+    }
+
+    #[test]
+    fn values_pass_through_get_and_set() {
+        let from = everything_changed();
+        let mut to = Settings::default();
+        for key in Settings::KEYS {
+            let id = key.replace('_', "-");
+            to.set(&id, from.get(&id).unwrap()).unwrap();
+        }
+        assert_eq!(to, from);
+    }
+
+    #[test]
+    fn nothing_is_written_when_nothing_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("new");
+        Settings::default().save(&new).unwrap();
+        assert!(!new.exists());
+
+        write(
+            dir.path(),
+            "theme = \"dark\"\n[[skip_patterns]]\npattern = 'x'\n",
+        );
+        let path = dir.path().join(FILE);
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(long_ago).unwrap();
+        drop(file);
+        Settings::load(dir.path())
+            .settings
+            .save(dir.path())
+            .unwrap();
+        let written = fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(written, long_ago);
+    }
+
+    #[test]
+    fn only_changes_are_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings {
+            max_clips: None,
+            kind_limits: KindLimits {
+                image: Some(30),
+                ..KindLimits::default()
+            },
+            ..Settings::default()
+        };
+        s.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(text, "max_clips = 0\n\n[kind_limits]\nimage = 30\n");
+    }
+
+    #[test]
+    fn a_bad_rule_leaves_the_others_in_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "skip_apps = [\"KeePass\", 5]\n\n[[skip_patterns]]\npattern = 'a'\n\n[[skip_patterns]]\npatern = 'b'\n\n[[skip_patterns]]\npattern = 'c'\napp = 'word'\n";
+        write(dir.path(), body);
+        let loaded = Settings::load(dir.path());
+        let mut s = loaded.settings;
+        assert_eq!(s.skip_apps, ["KeePass"]);
+        let patterns: Vec<_> = s.skip_patterns.iter().map(|p| p.pattern.as_str()).collect();
+        assert_eq!(patterns, ["a", "c"]);
+        let problem = loaded.problem.unwrap();
+        assert!(problem.contains("skip_apps[2]"), "{problem}");
+        assert!(
+            problem.contains("skip_patterns[2] needs pattern"),
+            "{problem}"
+        );
+        s.ocr = true;
+        s.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.contains("patern = 'b'"), "{text}");
+    }
+
+    #[test]
+    fn a_refused_value_changes_nothing() {
+        let mut s = everything_changed();
+        let bad: [(&str, Value); 8] = [
+            ("max-clip-mb", 0.into()),
+            ("row-height", (-1).into()),
+            ("hotkey", "Ctrl+".into()),
+            ("theme", "purple".into()),
+            ("private-copies", false.into()),
+            ("skip-patterns", ["x"].into_iter().collect()),
+            ("programs", InlineTable::from_iter([("name", "jq")]).into()),
+            ("no-such-thing", true.into()),
+        ];
+        for (id, value) in bad {
+            let message = s.set(id, value).unwrap_err();
+            assert!(!message.is_empty(), "{id}");
+            assert_eq!(s, everything_changed(), "{id}");
+        }
+    }
+
+    #[test]
+    fn comments_in_a_section_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "# weekly\n[scheduled_backup]\n# the big disk\nfolder = 'D:' # mine\nevery = 'week'\n",
+        );
+        let mut s = Settings::load(dir.path()).settings;
+        assert_eq!(s.scheduled_backup.every, Every::Week);
+        s.scheduled_backup.every = Every::Day;
+        s.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(
+            text,
+            "# weekly\n[scheduled_backup]\n# the big disk\nfolder = 'D:' # mine\nevery = \"day\"\n"
+        );
     }
 
     // "/xdg" is not an absolute path on Windows.
