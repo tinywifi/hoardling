@@ -21,6 +21,10 @@ const NO_LANGUAGE: &str = "Windows has no language installed for reading text. O
 const NO_LANGUAGE: &str = "No language for reading text is installed. Open the system settings \
     and add the language of the text under Language & Region.";
 
+/// For the caller to show when the rules of "Text to leave out" match the text.
+pub const LEFT_OUT: &str = "The text was not stored, because of a rule in Text to leave out. \
+    Change the rule if this text should be kept.";
+
 /// The one reading that may be under way. The app keeps it, not the window, so
 /// that closing the window leaves a job alone.
 #[derive(Default)]
@@ -29,19 +33,24 @@ pub struct Reading(Option<(ClipId, Weak<AtomicBool>)>);
 /// Holds the picture until the text is read. Dropping it frees the place for
 /// the next job.
 pub struct Job {
+    picture: ClipId,
     png: Vec<u8>,
     cancel: Arc<AtomicBool>,
 }
 
 pub struct Finished {
+    picture: ClipId,
     text: Result<String, OcrError>,
     cancel: Arc<AtomicBool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// A new clip to store.
-    Clip(Incoming),
+    /// A new clip to store, read from the picture of the clip `picture`.
+    Clip {
+        picture: ClipId,
+        clip: Incoming,
+    },
     NoText,
     Cancelled,
     /// A sentence for the person.
@@ -75,7 +84,11 @@ impl Reading {
         let png = picture.ok_or(Refused::NoPicture)?.data;
         let cancel = Arc::new(AtomicBool::new(false));
         self.0 = Some((clip, Arc::downgrade(&cancel)));
-        Ok(Job { png, cancel })
+        Ok(Job {
+            picture: clip,
+            png,
+            cancel,
+        })
     }
 
     /// The clip that is being read, from `start` until `Finished::outcome`.
@@ -99,6 +112,7 @@ impl Job {
         read: impl FnOnce(&[u8], &AtomicBool) -> Result<String, OcrError>,
     ) -> Finished {
         Finished {
+            picture: self.picture,
             text: read(&self.png, &self.cancel),
             cancel: self.cancel,
         }
@@ -107,30 +121,34 @@ impl Job {
 
 impl Finished {
     /// Call it on the thread that calls `Reading::cancel`, just before storing,
-    /// so that a cancel that came late still leaves no clip.
+    /// so that a cancel that came late still leaves no clip. Before storing a
+    /// `Clip`, check that the clip it was read from is still there.
     pub fn outcome(self, at: i64) -> Outcome {
         if self.cancel.load(Ordering::Relaxed) {
             return Outcome::Cancelled;
         }
         match self.text {
             Ok(text) if text.trim().is_empty() => Outcome::NoText,
-            Ok(text) => Outcome::Clip(Incoming {
-                capture: Capture {
-                    formats: vec![Format {
-                        name: "text/plain".into(),
-                        data: text.into_bytes(),
-                    }],
-                    source_app: None,
-                    at,
+            Ok(text) => Outcome::Clip {
+                picture: self.picture,
+                clip: Incoming {
+                    capture: Capture {
+                        formats: vec![Format {
+                            name: "text/plain".into(),
+                            data: text.into_bytes(),
+                        }],
+                        source_app: None,
+                        at,
+                    },
+                    group: Vec::new(),
+                    keep: false,
+                    title: Some(TITLE.into()),
                 },
-                group: Vec::new(),
-                keep: false,
-                title: Some(TITLE.into()),
-            }),
+            },
             Err(OcrError::NoLanguage) => Outcome::Failed(NO_LANGUAGE.into()),
             Err(OcrError::BadImage) => Outcome::Failed(
-                "This picture could not be read, or it is too large. Save it as a file, \
-                 make it smaller and copy it again."
+                "This picture could not be read, or it is too large. Open it in a picture \
+                 program, make it smaller and copy the picture again."
                     .into(),
             ),
             Err(OcrError::Failed(reason)) => {
@@ -339,9 +357,10 @@ mod tests {
 
     #[test]
     fn read_text_becomes_a_new_clip() {
-        let Outcome::Clip(clip) = outcome_of(Ok("first\nsecond".into())) else {
+        let Outcome::Clip { picture, clip } = outcome_of(Ok("first\nsecond".into())) else {
             panic!("no clip");
         };
+        assert_eq!(picture, CLIP);
         assert_eq!(clip.title.as_deref(), Some("Text from image"));
         assert_eq!(clip.capture.text(), Some("first\nsecond"));
         assert_eq!(clip.capture.at, AT);
@@ -378,6 +397,8 @@ mod tests {
             panic!("not a failure");
         };
         assert!(sentence.contains("too large"), "{sentence}");
+        // A copied file holds no picture, so the advice is not to save one.
+        assert!(sentence.contains("picture program"), "{sentence}");
     }
 
     #[test]
@@ -395,7 +416,7 @@ mod tests {
         });
         assert!(matches!(
             worker.join().unwrap().outcome(AT),
-            Outcome::Clip(_)
+            Outcome::Clip { .. }
         ));
     }
 
