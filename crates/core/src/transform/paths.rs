@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::iter::once;
 
 use super::TransformError;
 use super::encode::url_decode;
@@ -27,12 +28,11 @@ pub(super) fn convert_paths(
         out.push_str(&match path.get(..FILE_URL.len()) {
             Some(scheme) if scheme.eq_ignore_ascii_case(FILE_URL) => {
                 let url = &path[FILE_URL.len()..];
-                let end = url.find(['?', '#']).unwrap_or(url.len());
-                // This may as well be a folder called `C#` that the program did not encode.
-                if url[end..].contains(['/', '.']) {
-                    return Err(unclear(FILE_URL.len() + end));
+                let (address, extra) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+                if !extra.is_empty() && !is_place_in_page(address, extra) {
+                    return Err(unclear(FILE_URL.len() + address.len()));
                 }
-                let local = file_url_path(&url[..end]).map_err(|e| match e {
+                let local = file_url_path(address).map_err(|e| match e {
                     TransformError::InvalidPercent { column: at, .. } => {
                         TransformError::InvalidPercent {
                             line: index + 1,
@@ -56,6 +56,15 @@ fn unquote(text: &str) -> &str {
         .into_iter()
         .find_map(|quote| text.strip_prefix(quote)?.strip_suffix(quote))
         .unwrap_or(text)
+}
+
+// Only then is a `#` or `?` surely not part of a name, such as `C#`, that was left unencoded.
+fn is_place_in_page(address: &str, extra: &str) -> bool {
+    let address = address.to_ascii_lowercase();
+    [".html", ".htm", ".pdf"]
+        .iter()
+        .any(|end| address.ends_with(end))
+        && !extra.contains(['/', '.'])
 }
 
 // Takes what follows `file://`: an optional server name, then the encoded path.
@@ -100,7 +109,27 @@ fn without_escapes(path: &str) -> Option<String> {
     Some(out)
 }
 
-// Decides if a `\` separates folders or was put there by a shell. The error is its offset.
+// Looks for a `\` that no shell writes, or for a sign that a shell would not leave bare.
+fn is_surely_windows(path: &str, quoted: bool) -> bool {
+    let escapable: &[u8] = if quoted {
+        b"!\"$\\`"
+    } else {
+        b" !\"#$&'()*,:;<=>?@[\\]^`{|}~"
+    };
+    // A plain letter stands in for what is before the first and after the last character.
+    let before = once(b'a').chain(path.bytes());
+    let after = path.bytes().chain(once(b'a'));
+    before.zip(after).any(|(before, after)| {
+        if before == b'\\' {
+            !escapable.contains(&after)
+        } else {
+            !quoted && b" &'();".contains(&after)
+        }
+    })
+}
+
+// Decides if a `\` separates folders or was put there by a shell. The error is the offset of
+// one that could be either.
 fn unescape(path: &str, quoted: bool) -> Result<Cow<'_, str>, usize> {
     let Some(first) = path.find('\\') else {
         return Ok(path.into());
@@ -109,15 +138,16 @@ fn unescape(path: &str, quoted: bool) -> Result<Cow<'_, str>, usize> {
     if path.starts_with(r"\\") || (rooted.len() < path.len() && rooted.starts_with('\\')) {
         return Ok(path.into());
     }
-    if !quoted && let Some(plain) = without_escapes(path) {
-        return Ok(plain.into());
+    // Hardly any Windows name starts with a space, so a shell wrote this one.
+    let space = path.find("\\ ");
+    if space.is_some() || path.starts_with('/') || path.starts_with("~/") {
+        let plain = without_escapes(path).filter(|_| !quoted);
+        return plain.map(Cow::from).ok_or(space.unwrap_or(first));
     }
-    if path.starts_with('/') || path.starts_with("~/") {
-        return Err(first);
-    }
-    match path.find("\\ ") {
-        Some(at) => Err(at),
-        None => Ok(path.into()),
+    if is_surely_windows(path, quoted) {
+        Ok(path.into())
+    } else {
+        Err(first)
     }
 }
 
@@ -261,7 +291,7 @@ mod tests {
                 r"\\server\share\a",
             ),
             ("file:////server/share", "//server/share", r"\\server\share"),
-            ("file:///home/me/a%23b#top", "/home/me/a#b", r"\home\me\a#b"),
+            ("file:///srv/a%23b.htm#top", "/srv/a#b.htm", r"\srv\a#b.htm"),
             ("file:///mnt/c/a", "/mnt/c/a", r"C:\a"),
         ] {
             assert_eq!(posix(url), unix);
@@ -344,15 +374,53 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_path_is_read_one_way_or_not_at_all() {
+        for path in [
+            r"Music\'Til.mp3",
+            r"a/b\!c",
+            r"a/\$x",
+            r"src\@types",
+            r"pages\[id]",
+            r#""src\$lib""#,
+        ] {
+            assert!(unclear(Transform::WindowsPath, path), "{path}");
+            assert!(unclear(Transform::PosixPath, path), "{path}");
+        }
+        // One separator that no shell would write, or one sign it would not leave bare, is enough.
+        for (win, unix) in [
+            (r"D\Music\'Til.mp3", "D/Music/'Til.mp3"),
+            (r"My Music\'Til.mp3", "My Music/'Til.mp3"),
+            (r"src\$lib\a.ts", "src/$lib/a.ts"),
+            (r"src\$lib\", "src/$lib/"),
+            (r"app\(group)", "app/(group)"),
+            (r"a\é\_b\.git", "a/é/_b/.git"),
+            (r#""Music\'Til.mp3""#, r#""Music/'Til.mp3""#),
+        ] {
+            assert_eq!(windows(win), win);
+            assert_eq!(posix(win), unix);
+        }
+    }
+
+    #[test]
     fn a_file_address_with_a_bare_hash_in_a_name_is_an_error() {
         for url in [
             "file:///C:/C#/a.txt",
             "file:///C:/in C#.txt",
             "file:///C:/a?/b",
+            "file:///C:/dev/C#",
+            "file:///C:/Track #2",
+            "file:///C:/v1.5 #2",
+            "file:///C:/what?",
+            "file:///C:/a.html#b.txt",
         ] {
             assert!(unclear(Transform::WindowsPath, url), "{url}");
         }
-        assert_eq!(windows("file:///C:/a.html?x=1#top"), r"C:\a.html");
+        for (url, path) in [
+            ("file:///C:/a.html?x=1#top", r"C:\a.html"),
+            ("file:///C:/a.b/c.PDF#page=2", r"C:\a.b\c.PDF"),
+        ] {
+            assert_eq!(windows(url), path);
+        }
     }
 
     #[test]
