@@ -3,6 +3,7 @@ use std::fmt;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub mod fake;
+pub mod front;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod http;
