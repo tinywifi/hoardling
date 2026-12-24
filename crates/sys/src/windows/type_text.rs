@@ -33,7 +33,8 @@ const LEAVE_STATE: u32 = 4;
 const IMC_GETCONVERSIONMODE: usize = 1;
 const IMC_GETOPENSTATUS: usize = 5;
 const COMPOSING_MODES: usize = 1 | 8;
-const ANSWER_MS: u32 = 200;
+// A busy program can take a while, and giving up leaves half of the text there.
+const ANSWER_MS: u32 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stroke {
@@ -125,9 +126,7 @@ fn refuse_composing(focus: HWND) -> Result<(), Error> {
             )
         };
         if sent.0 == 0 {
-            return Err(Error::Os(
-                "the other program did not answer, so nothing was typed".into(),
-            ));
+            return Err(Error::Os("the other program did not answer".into()));
         }
         Ok(answer)
     };
