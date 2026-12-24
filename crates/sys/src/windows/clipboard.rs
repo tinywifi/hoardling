@@ -145,6 +145,8 @@ struct Available {
     name: String,
 }
 
+/// Meant for the worker thread: blocks for up to a few seconds when another
+/// program holds the clipboard or renders slowly.
 pub fn read() -> Result<Option<Capture>, Error> {
     let Some(snapshot) = snapshot_with_deadline()? else {
         return Ok(None);
@@ -396,6 +398,7 @@ fn ansi_to_string(bytes: &[u8]) -> String {
     }
 }
 
+/// Meant for the worker thread: may block while retrying to open the clipboard.
 pub fn write(formats: &[Format]) -> Result<(), Error> {
     let ids = ids();
     let mut items: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -506,6 +509,8 @@ impl Drop for OwnerWindow {
 
 type Callback = Box<dyn Fn()>;
 
+/// Belongs to the main thread: the window is pumped by that thread's message
+/// loop and the callback runs there, so keep the callback short.
 pub struct Listener {
     window: HWND,
     callback: *mut Callback,
