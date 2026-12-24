@@ -3,6 +3,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::canonical_combining_class;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Transform {
     Upper,
@@ -192,7 +195,8 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 fn is_mark(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+    canonical_combining_class(c) != 0
+        || matches!(c, '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
 }
 
 fn is_apostrophe(c: char) -> bool {
@@ -200,7 +204,10 @@ fn is_apostrophe(c: char) -> bool {
 }
 
 fn line_ending(input: &str) -> &'static str {
-    if input.contains("\r\n") { "\r\n" } else { "\n" }
+    match input.find('\n') {
+        Some(i) if input[..i].ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
 }
 
 fn lines_of(input: &str) -> impl Iterator<Item = &str> {
@@ -209,9 +216,21 @@ fn lines_of(input: &str) -> impl Iterator<Item = &str> {
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
 }
 
+// Each line keeps the break it came with, so a file with mixed endings stays mixed.
 fn per_line(input: &str, f: impl Fn(&str) -> String) -> String {
-    let lines: Vec<String> = lines_of(input).map(f).collect();
-    lines.join(line_ending(input))
+    let mut out = String::with_capacity(input.len());
+    for segment in input.split_inclusive('\n') {
+        let (text, ending) = match segment.strip_suffix("\r\n") {
+            Some(text) => (text, "\r\n"),
+            None => match segment.strip_suffix('\n') {
+                Some(text) => (text, "\n"),
+                None => (segment, ""),
+            },
+        };
+        out.push_str(&f(text));
+        out.push_str(ending);
+    }
+    out
 }
 
 fn capitalise(word: &str) -> String {
@@ -266,23 +285,12 @@ fn push_lower(out: &mut String, c: char, word_end: bool) {
 fn sentence_case(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut capital_next = true;
-    let mut prev_letter = false;
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c.is_alphabetic() {
-            if capital_next {
-                out.extend(c.to_uppercase());
-                capital_next = false;
-            } else {
-                let word_end = is_word_end(prev_letter, &mut chars);
-                push_lower(&mut out, c, word_end);
-            }
-            prev_letter = true;
+    for c in input.chars() {
+        if c.is_alphabetic() && capital_next {
+            out.extend(c.to_uppercase());
+            capital_next = false;
         } else {
             out.push(c);
-            if !is_mark(c) {
-                prev_letter = false;
-            }
             if matches!(c, '.' | '!' | '?' | '\n' | '\r') {
                 capital_next = true;
             }
@@ -334,7 +342,7 @@ fn words(line: &str) -> Vec<String> {
         }
         if let Some(p) = prev {
             let next = chars[i + 1..].iter().find(|&&n| !is_mark(n));
-            let after_lower = (p.is_lowercase() || p.is_numeric()) && c.is_uppercase();
+            let after_lower = p.is_lowercase() && c.is_uppercase();
             let acronym_end =
                 p.is_uppercase() && c.is_uppercase() && next.is_some_and(|n| n.is_lowercase());
             if after_lower || acronym_end {
@@ -368,70 +376,53 @@ fn camel_line(line: &str) -> String {
 }
 
 fn slug_line(line: &str) -> String {
-    let folded = to_ascii(&line.replace(is_apostrophe, ""));
-    join_words(&folded, '-')
+    let folded: Vec<String> = words(&line.replace(is_apostrophe, ""))
+        .iter()
+        .map(|word| to_ascii(word).to_lowercase())
+        .filter(|word| !word.is_empty())
+        .collect();
+    folded.join("-")
 }
 
+// Letters with no canonical decomposition, plus punctuation that has a plain twin.
 const FOLDS: &[(&str, &str)] = &[
-    ("ÀÁÂÃÄÅĀĂĄǍ", "A"),
-    ("àáâãäåāăąǎ", "a"),
-    ("ÆǼ", "AE"),
-    ("æǽ", "ae"),
-    ("ÇĆĈĊČ", "C"),
-    ("çćĉċč", "c"),
-    ("ĎĐÐ", "D"),
-    ("ďđð", "d"),
-    ("ÈÉÊËĒĔĖĘĚ", "E"),
-    ("èéêëēĕėęě", "e"),
-    ("ĜĞĠĢ", "G"),
-    ("ĝğġģ", "g"),
-    ("ĤĦ", "H"),
-    ("ĥħ", "h"),
-    ("ÌÍÎÏĨĪĬĮİǏ", "I"),
-    ("ìíîïĩīĭįıǐ", "i"),
-    ("Ĳ", "IJ"),
-    ("ĳ", "ij"),
-    ("Ĵ", "J"),
-    ("ĵ", "j"),
-    ("Ķ", "K"),
-    ("ķ", "k"),
-    ("ĹĻĽĿŁ", "L"),
-    ("ĺļľŀł", "l"),
-    ("ÑŃŅŇ", "N"),
-    ("ñńņň", "n"),
-    ("ÒÓÔÕÖØŌŎŐǑǾ", "O"),
-    ("òóôõöøōŏőǒǿ", "o"),
+    ("Æǽ", "AE"),
+    ("æ", "ae"),
     ("Œ", "OE"),
     ("œ", "oe"),
-    ("ŔŖŘ", "R"),
-    ("ŕŗř", "r"),
-    ("ŚŜŞŠȘ", "S"),
-    ("śŝşšș", "s"),
-    ("ß", "ss"),
-    ("ŢŤŦȚ", "T"),
-    ("ţťŧț", "t"),
+    ("Ĳ", "IJ"),
+    ("ĳ", "ij"),
+    ("ØǾ", "O"),
+    ("øǿ", "o"),
+    ("ĐÐ", "D"),
+    ("đð", "d"),
+    ("Ħ", "H"),
+    ("ħ", "h"),
+    ("ŁĿ", "L"),
+    ("łŀ", "l"),
+    ("Ŧ", "T"),
+    ("ŧ", "t"),
+    ("Ŋ", "N"),
+    ("ŋ", "n"),
+    ("ı", "i"),
+    ("ĸ", "k"),
+    ("ſ", "s"),
     ("Þ", "Th"),
     ("þ", "th"),
-    ("ÙÚÛÜŨŪŬŮŰŲǓ", "U"),
-    ("ùúûüũūŭůűųǔ", "u"),
-    ("Ŵ", "W"),
-    ("ŵ", "w"),
-    ("ÝŶŸ", "Y"),
-    ("ýÿŷ", "y"),
-    ("ŹŻŽ", "Z"),
-    ("źżž", "z"),
+    ("ß", "ss"),
     ("‘’‚′", "'"),
     ("“”„″", "\""),
     ("‐‑‒–—―−", "-"),
     ("…", "..."),
-    ("\u{a0}\u{2002}\u{2003}\u{2009}\u{202f}\u{3000}", " "),
 ];
 
 fn to_ascii(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    for c in input.chars() {
+    for c in input.nfd() {
         if c.is_ascii() {
             out.push(c);
+        } else if c.is_whitespace() {
+            out.push(' ');
         } else if let Some((_, plain)) = FOLDS.iter().find(|(from, _)| from.contains(c)) {
             out.push_str(plain);
         }
@@ -439,6 +430,7 @@ fn to_ascii(input: &str) -> String {
     out
 }
 
+// Breaks at either end are dropped: a joined paste that ends in a space or a newline helps nobody.
 fn join_lines(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut after_break = false;
@@ -457,11 +449,15 @@ fn join_lines(input: &str) -> String {
 }
 
 fn join_non_empty(input: &str, breaks: usize) -> String {
-    let separator = line_ending(input).repeat(breaks);
-    let kept: Vec<&str> = lines_of(input)
+    let eol = line_ending(input);
+    let (body, trailing) = trailing_break_split(input);
+    let kept: Vec<&str> = lines_of(body)
         .filter(|line| !line.trim().is_empty())
         .collect();
-    kept.join(&separator)
+    if kept.is_empty() {
+        return String::new();
+    }
+    rebuild(&kept, &eol.repeat(breaks), eol, trailing)
 }
 
 fn trailing_break_split(input: &str) -> (&str, bool) {
@@ -471,8 +467,8 @@ fn trailing_break_split(input: &str) -> (&str, bool) {
     }
 }
 
-fn rebuild(lines: &[&str], eol: &str, trailing: bool) -> String {
-    let mut out = lines.join(eol);
+fn rebuild(lines: &[&str], separator: &str, eol: &str, trailing: bool) -> String {
+    let mut out = lines.join(separator);
     if trailing {
         out.push_str(eol);
     }
@@ -483,14 +479,14 @@ fn sort_lines(input: &str) -> String {
     let (body, trailing) = trailing_break_split(input);
     let mut lines: Vec<&str> = lines_of(body).collect();
     lines.sort_by_cached_key(|line| (line.to_lowercase(), line.to_string()));
-    rebuild(&lines, line_ending(input), trailing)
+    rebuild(&lines, line_ending(input), line_ending(input), trailing)
 }
 
 fn unique_lines(input: &str) -> String {
     let (body, trailing) = trailing_break_split(input);
     let mut seen = HashSet::new();
     let lines: Vec<&str> = lines_of(body).filter(|line| seen.insert(*line)).collect();
-    rebuild(&lines, line_ending(input), trailing)
+    rebuild(&lines, line_ending(input), line_ending(input), trailing)
 }
 
 const MAX_JSON_DEPTH: usize = 128;
@@ -763,13 +759,13 @@ mod tests {
     }
 
     #[test]
-    fn sentence_capitalises_after_terminators_and_breaks() {
+    fn sentence_only_raises_the_target_letter() {
         assert_eq!(
             run(
                 Transform::Sentence,
-                "hello world. how ARE you? fine!\nnext line"
+                "hello NASA. i'm on iPhone? ok!\nhttps://x/Y"
             ),
-            "Hello world. How are you? Fine!\nNext line"
+            "Hello NASA. I'm on iPhone? Ok!\nHttps://x/Y"
         );
     }
 
@@ -783,6 +779,15 @@ mod tests {
             run(Transform::Camel, "first line\nsecond one"),
             "firstLine\nsecondOne"
         );
+        assert_eq!(run(Transform::Camel, "H2O 4K"), "h2o4k");
+        assert_eq!(run(Transform::Snake, "H2O 4K fooBar"), "h2o_4k_foo_bar");
+    }
+
+    #[test]
+    fn words_keep_marks_from_every_script() {
+        assert_eq!(run(Transform::Snake, "हिन्दी Test"), "हिन्दी_test");
+        assert_eq!(run(Transform::Camel, "हिन्दी test"), "हिन्दीTest");
+        assert_eq!(run(Transform::Kebab, "हिन्दी Test"), "हिन्दी-test");
     }
 
     #[test]
@@ -822,16 +827,19 @@ mod tests {
     fn one_break_between_non_empty_lines() {
         assert_eq!(
             run(Transform::OneBreakBetween, "a\n\n\n b \n  \nc\n"),
-            "a\n b \nc"
+            "a\n b \nc\n"
         );
+        assert_eq!(run(Transform::OneBreakBetween, "a\n\nb"), "a\nb");
+        assert_eq!(run(Transform::OneBreakBetween, " \n\n"), "");
     }
 
     #[test]
     fn two_breaks_between_non_empty_lines() {
         assert_eq!(
             run(Transform::TwoBreaksBetween, "a\nb\n\n\nc\n"),
-            "a\n\nb\n\nc"
+            "a\n\nb\n\nc\n"
         );
+        assert_eq!(run(Transform::TwoBreaksBetween, "a\r\nb"), "a\r\n\r\nb");
     }
 
     #[test]
@@ -840,6 +848,11 @@ mod tests {
             run(Transform::Slug, "  Crème Brûlée — 100% Great!\nSecond Line"),
             "creme-brulee-100-great\nsecond-line"
         );
+        assert_eq!(run(Transform::Slug, "Việt Nam"), "viet-nam");
+        assert_eq!(run(Transform::Slug, "Œuvre"), "oeuvre");
+        assert_eq!(run(Transform::Slug, "Æsop"), "aesop");
+        assert_eq!(run(Transform::Slug, "\u{132}sselmeer"), "ijsselmeer");
+        assert_eq!(run(Transform::Slug, "Don't stop"), "dont-stop");
     }
 
     #[test]
@@ -848,6 +861,12 @@ mod tests {
             run(Transform::Ascii, "Café “quoted” – naïve😀 ß…"),
             "Cafe \"quoted\" - naive ss..."
         );
+        assert_eq!(run(Transform::Ascii, "Việt Nam"), "Viet Nam");
+        assert_eq!(
+            run(Transform::Ascii, "a\u{2005}b\u{2007}c\u{205f}d"),
+            "a b c d"
+        );
+        assert_eq!(run(Transform::Ascii, "Øre Đà łódź þ"), "Ore Da lodz th");
     }
 
     #[test]
@@ -862,6 +881,16 @@ mod tests {
         let pretty = "{\n  \"b\": 1,\n  \"a\": [\n    1.0,\n    12345678901234567890,\n    {}\n  ],\n  \"s\": \"x\\u00e9\",\n  \"e\": []\n}";
         assert_eq!(run(Transform::PrettyJson, compact), pretty);
         assert_eq!(run(Transform::MinifyJson, pretty), compact);
+    }
+
+    #[test]
+    fn json_escapes_and_duplicate_keys_survive() {
+        let src = r#"{"a":"x\/y\"z","a":2}"#;
+        assert_eq!(run(Transform::MinifyJson, src), src);
+        assert_eq!(
+            run(Transform::PrettyJson, src),
+            "{\n  \"a\": \"x\\/y\\\"z\",\n  \"a\": 2\n}"
+        );
     }
 
     #[test]
@@ -902,27 +931,31 @@ mod tests {
     #[test]
     fn line_endings_are_kept() {
         let input = "  b \r\n\r\n a\r\n  b \r\n";
-        let by_line = [
-            Transform::TrimLines,
-            Transform::OneBreakBetween,
-            Transform::TwoBreaksBetween,
-            Transform::SortLines,
-            Transform::UniqueLines,
-            Transform::Camel,
-            Transform::Snake,
-            Transform::Kebab,
-            Transform::Slug,
+        let cases = [
+            (Transform::TrimLines, "b\r\n\r\na\r\nb\r\n"),
+            (Transform::OneBreakBetween, "  b \r\n a\r\n  b \r\n"),
+            (
+                Transform::TwoBreaksBetween,
+                "  b \r\n\r\n a\r\n\r\n  b \r\n",
+            ),
+            (Transform::SortLines, "\r\n  b \r\n  b \r\n a\r\n"),
+            (Transform::UniqueLines, "  b \r\n\r\n a\r\n"),
+            (Transform::Camel, "b\r\n\r\na\r\nb\r\n"),
+            (Transform::Snake, "b\r\n\r\na\r\nb\r\n"),
+            (Transform::Kebab, "b\r\n\r\na\r\nb\r\n"),
+            (Transform::Slug, "b\r\n\r\na\r\nb\r\n"),
         ];
-        for t in by_line {
-            let out = run(t, input);
-            assert!(
-                !out.replace("\r\n", "").contains('\n'),
-                "{} gave a bare LF",
-                t.id()
-            );
+        for (t, expected) in cases {
+            assert_eq!(run(t, input), expected, "{}", t.id());
         }
         assert_eq!(run(Transform::SortLines, "b\r\na\r\n"), "a\r\nb\r\n");
         assert_eq!(run(Transform::UniqueLines, "a\nb\na\n"), "a\nb\n");
+    }
+
+    #[test]
+    fn mixed_endings_stay_as_they_were() {
+        assert_eq!(run(Transform::Camel, "A b\r\nc d\ne f"), "aB\r\ncD\neF");
+        assert_eq!(run(Transform::TrimLines, " a \r\n b \n c "), "a\r\nb\nc");
     }
 
     #[test]
