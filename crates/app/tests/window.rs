@@ -545,22 +545,51 @@ fn selection_stays_in_view() {
 }
 
 #[test]
-fn new_rows_bring_the_selection_back_into_view() {
-    let fixture = Fixture::new(clips(1000));
-    let top = fixture.top_of("clip 1, 3m");
-    fixture.scroll(100.0, 200.0, -5000.0);
-    assert!(
-        fixture
-            .built_rows()
-            .iter()
-            .all(|row| row.accessible_item_index() != Some(0))
-    );
+fn a_scrolled_list_stays_until_the_person_goes_on() {
+    let fixture = Fixture::new(Vec::new());
+    let first_built = || fixture.built_rows()[0].accessible_label().unwrap();
+    let show = |selected| {
+        let rows = Rc::new(VecModel::from(clips(1000)));
+        fixture.window.set_rows(rows.clone().into());
+        fixture.window.set_selected(selected);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        rows
+    };
+    let search = || fixture.type_text("a");
+    let press = || fixture.press(Key::UpArrow);
+    let reopen = || {
+        fixture.send(WindowEvent::WindowActiveChanged(false));
+        fixture.send(WindowEvent::WindowActiveChanged(true));
+    };
+    for go_on in [&search as &dyn Fn(), &press, &reopen] {
+        let rows = show(0);
+        fixture.scroll(100.0, 200.0, -5000.0);
+        let first = first_built();
+        assert_ne!(first, "clip 1, 3m");
+        let top = fixture.top_of(&first);
 
-    fixture
-        .window
-        .set_rows(ModelRc::new(VecModel::from(clips(900))));
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-    assert!((fixture.top_of("clip 1, 3m") - top).abs() <= 8.0);
+        // Something was copied.
+        rows.insert(0, ClipRow::default());
+        fixture.window.set_selected(1);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        assert_eq!(first_built(), first);
+        assert_eq!(fixture.top_of(&first), top);
+        show(0);
+        assert_ne!(first_built(), "clip 1, 3m");
+
+        go_on();
+        show(0);
+        assert_eq!(first_built(), "clip 1, 3m");
+    }
+}
+
+#[test]
+fn a_key_shows_the_selection_even_if_it_stays() {
+    let fixture = Fixture::new(clips(1000));
+    fixture.scroll(100.0, 200.0, -5000.0);
+    fixture.press(Key::UpArrow);
+    let rows = fixture.built_rows();
+    assert_eq!(rows[0].accessible_item_index(), Some(0));
 }
 
 #[test]
