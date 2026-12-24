@@ -1,7 +1,7 @@
 use crate::search::fold;
 use crate::store::{
-    Error, ROW_COLUMNS, Row, Store, add_formats, ask_for_scrub, delete_in, index_text, row_from,
-    total_size,
+    Error, ROW_COLUMNS, Row, Store, add_formats, ask_for_scrub, delete_in, index_text, plain_text,
+    row_from, total_size,
 };
 use crate::undo::next_step;
 use crate::{Capture, ClipId, Format, Origin};
@@ -266,23 +266,30 @@ impl Store {
     /// is left to paste. If another clip already has this text, the two become
     /// one, and the id of that other clip is returned.
     pub fn set_text(&mut self, id: ClipId, text: &str) -> Result<ClipId, Error> {
-        let edited = Capture {
-            formats: vec![Format {
-                name: "text/plain".into(),
-                data: text.into(),
-            }],
+        if text.len() as u64 > self.max_clip_bytes {
+            return Err(Error::TooLarge);
+        }
+        self.replace_formats(id, vec![plain_text(text)])
+    }
+
+    /// Undoes the cleaning of a text. Like `set_text`, this can end in another
+    /// clip that already has the same text. Without an original nothing changes.
+    pub fn restore_original(&mut self, id: ClipId) -> Result<ClipId, Error> {
+        let formats = self.original(id)?;
+        if formats.is_empty() {
+            need_clip(&self.conn, id)?;
+            return Ok(id);
+        }
+        self.replace_formats(id, formats)
+    }
+
+    fn replace_formats(&mut self, id: ClipId, formats: Vec<Format>) -> Result<ClipId, Error> {
+        let c = Capture {
+            formats,
             source_app: None,
             at: 0,
             origin: Origin::default(),
         };
-        self.replace_content(id, &edited)
-    }
-
-    fn replace_content(&mut self, id: ClipId, c: &Capture) -> Result<ClipId, Error> {
-        let size = total_size(&c.formats);
-        if size > self.max_clip_bytes {
-            return Err(Error::TooLarge);
-        }
         let hash = c.hash();
         let tx = self.begin()?;
         need_clip(&tx, id)?;
@@ -311,11 +318,11 @@ impl Store {
             &hash[..],
             c.kind() as u8,
             c.preview(),
-            size as i64
+            total_size(&c.formats) as i64
         ])?;
         tx.prepare_cached("DELETE FROM formats WHERE clip_id = ?1")?
             .execute([target])?;
-        add_formats(&tx, target, &c.formats)?;
+        add_formats(&tx, target, &c.formats, false)?;
         index_text(&tx, target)?;
         ask_for_scrub(&tx)?;
         tx.commit()?;

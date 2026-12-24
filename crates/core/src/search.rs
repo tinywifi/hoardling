@@ -224,8 +224,8 @@ pub(crate) fn read_head(
 fn scan_sql(sql: &Sql) -> String {
     format!(
         "SELECT {ROW_COLUMNS}, p.id, u.id FROM clips c
-         LEFT JOIN formats p ON p.clip_id = c.id AND p.name = 'text/plain'
-         LEFT JOIN formats u ON u.clip_id = c.id AND u.name = 'text/uri-list'
+         LEFT JOIN formats p ON p.clip_id = c.id AND p.original = 0 AND p.name = 'text/plain'
+         LEFT JOIN formats u ON u.clip_id = c.id AND u.original = 0 AND u.name = 'text/uri-list'
          {} ORDER BY c.seq DESC",
         sql.where_clause()
     )

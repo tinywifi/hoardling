@@ -57,9 +57,10 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         id INTEGER PRIMARY KEY,
         clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
         name TEXT NOT NULL,
+        original INTEGER NOT NULL DEFAULT 0,
         data BLOB NOT NULL
     );
-    CREATE UNIQUE INDEX formats_clip ON formats(clip_id, name);
+    CREATE UNIQUE INDEX formats_clip ON formats(clip_id, original, name);
     CREATE TABLE buffers (
         id INTEGER PRIMARY KEY,
         slot INTEGER NOT NULL,
@@ -164,6 +165,8 @@ pub struct Details {
     pub origin: Origin,
     pub expires_at: Option<i64>,
     pub wipe_after_paste: bool,
+    /// The text was cleaned, and `restore_original` can undo that.
+    pub has_original: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,7 +253,32 @@ impl Store {
     /// A clip that is already stored moves to the top, and one that was deleted
     /// comes back. Both count as `Moved`.
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
-        let size = total_size(&c.formats);
+        self.put(c, &[])
+    }
+
+    /// Stores the cleaned text as the content of the clip and keeps the formats
+    /// as copied beside it. Those are neither shown, searched nor pasted, as
+    /// HTML or RTF would bring back what was cleaned away.
+    ///
+    /// Does the same as `add` if the capture is not text, or if the text did not
+    /// change or nothing is left of it.
+    pub fn add_cleaned(&mut self, copied: &Capture, cleaned: &str) -> Result<Added, Error> {
+        let is_text = copied.kind() == Kind::Text;
+        let changed = copied.text().is_some_and(|text| text != cleaned);
+        if !is_text || !changed || cleaned.trim().is_empty() {
+            return self.add(copied);
+        }
+        let shown = Capture {
+            formats: vec![plain_text(cleaned)],
+            source_app: copied.source_app.clone(),
+            at: copied.at,
+            origin: copied.origin.clone(),
+        };
+        self.put(&shown, &copied.formats)
+    }
+
+    fn put(&mut self, c: &Capture, original: &[Format]) -> Result<Added, Error> {
+        let size = total_size(&c.formats) + total_size(original);
         if size > self.max_clip_bytes {
             return Ok(Added::TooLarge);
         }
@@ -310,7 +338,8 @@ impl Store {
                 (tx.last_insert_rowid(), false)
             }
         };
-        add_formats(&tx, id, &c.formats)?;
+        add_formats(&tx, id, &c.formats, false)?;
+        add_formats(&tx, id, original, true)?;
         // A moved clip keeps its text unless it is a file list: those hash only
         // the uri list, so the plain text beside it can differ between copies.
         if !moved || kind == Kind::Files as u8 {
@@ -349,7 +378,8 @@ impl Store {
         Ok(self
             .conn
             .prepare_cached(
-                "SELECT created_at, window_title, page_address, expires_at, wipe_after_paste
+                "SELECT created_at, window_title, page_address, expires_at, wipe_after_paste,
+                    EXISTS (SELECT 1 FROM formats WHERE clip_id = clips.id AND original = 1)
                  FROM clips WHERE id = ?1 AND deleted_at IS NULL",
             )?
             .query_row([id.0], |r| {
@@ -361,6 +391,7 @@ impl Store {
                     },
                     expires_at: r.get(3)?,
                     wipe_after_paste: r.get(4)?,
+                    has_original: r.get(5)?,
                 })
             })
             .optional()?)
@@ -386,11 +417,20 @@ impl Store {
     }
 
     pub fn formats(&self, id: ClipId) -> Result<Vec<Format>, Error> {
+        self.format_set(id, false)
+    }
+
+    /// The formats as copied, if the text was cleaned. Empty if not.
+    pub fn original(&self, id: ClipId) -> Result<Vec<Format>, Error> {
+        self.format_set(id, true)
+    }
+
+    fn format_set(&self, id: ClipId, original: bool) -> Result<Vec<Format>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT f.name, f.data FROM clips c JOIN formats f ON f.clip_id = c.id
-             WHERE c.id = ?1 AND c.deleted_at IS NULL ORDER BY f.id",
+             WHERE c.id = ?1 AND c.deleted_at IS NULL AND f.original = ?2 ORDER BY f.id",
         )?;
-        let rows = stmt.query_map([id.0], format_from)?;
+        let rows = stmt.query_map(params![id.0, original], format_from)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -532,17 +572,29 @@ fn migrate(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+pub(crate) fn plain_text(text: &str) -> Format {
+    Format {
+        name: "text/plain".into(),
+        data: text.into(),
+    }
+}
+
 pub(crate) fn total_size(formats: &[Format]) -> u64 {
     formats.iter().map(|f| f.data.len() as u64).sum()
 }
 
-pub(crate) fn add_formats(conn: &Connection, id: i64, formats: &[Format]) -> rusqlite::Result<()> {
+pub(crate) fn add_formats(
+    conn: &Connection,
+    id: i64,
+    formats: &[Format],
+    original: bool,
+) -> rusqlite::Result<()> {
     // The first format of a name wins, matching how kind detection looks them up.
     let mut insert = conn.prepare_cached(
-        "INSERT OR IGNORE INTO formats (clip_id, name, data) VALUES (?1, ?2, ?3)",
+        "INSERT OR IGNORE INTO formats (clip_id, name, data, original) VALUES (?1, ?2, ?3, ?4)",
     )?;
     for f in formats {
-        insert.execute(params![id, f.name, f.data])?;
+        insert.execute(params![id, f.name, f.data, original])?;
     }
     Ok(())
 }
@@ -584,7 +636,9 @@ pub(crate) fn index_text(conn: &Connection, id: i64) -> Result<(), Error> {
     let mut head = Vec::new();
     for name in ["text/plain", "text/uri-list"] {
         let format: Option<i64> = conn
-            .prepare_cached("SELECT id FROM formats WHERE clip_id = ?1 AND name = ?2")?
+            .prepare_cached(
+                "SELECT id FROM formats WHERE clip_id = ?1 AND original = 0 AND name = ?2",
+            )?
             .query_row(params![id, name], |r| r.get(0))
             .optional()?;
         let Some(format) = format else {

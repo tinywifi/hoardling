@@ -863,19 +863,23 @@ fn purged_text_is_not_in_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     let mut store = Store::open(&path).unwrap().store;
-    let copied = from_page(
-        "the word is qjzxkwvq",
+    let mut copied = from_page(
+        "the word is qjzxkwvq kzvwqyjx",
         "Vault zqvjwxky",
         "https://x.example/wqzjvkyx",
     );
-    let Added::New(id) = store.add(&copied).unwrap() else {
+    copied.formats.push(format("text/html", "<b>yxqkwzjv</b>"));
+    let cleaned = "the word is qjzxkwvq";
+    let Added::New(id) = store.add_cleaned(&copied, cleaned).unwrap() else {
         panic!("not new")
     };
     store.set_title(id, Some("bank vzqxjkyw")).unwrap();
     for i in 0..50 {
         add(&mut store, &format!("filler {i}"));
     }
-    let secrets = ["qjzxkwvq", "vzqxjkyw", "zqvjwxky", "wqzjvkyx", "jzx", "qxj"];
+    let secrets = [
+        "qjzxkwvq", "vzqxjkyw", "zqvjwxky", "wqzjvkyx", "kzvwqyjx", "yxqkwzjv", "jzx", "qxj",
+    ];
     for part in secrets {
         assert!(file_holds(&path, part), "{part}");
     }
@@ -922,11 +926,11 @@ fn list_and_search_agree_after_every_change() {
         seed ^= seed << 17;
         (seed % n as u64) as usize
     };
-    for _ in 0..300 {
+    for _ in 0..400 {
         let body = format!("{} {}", words[pick(4)], words[pick(4)]);
         let rows = store.recent(1000, None).unwrap();
         let some = (!rows.is_empty()).then(|| rows[pick(rows.len())].id);
-        match (pick(8), some) {
+        match (pick(10), some) {
             (0..=2, _) | (_, None) => {
                 store.add(&text(&body)).unwrap();
             }
@@ -939,6 +943,12 @@ fn list_and_search_agree_after_every_change() {
                 assert_eq!(store.formats(merged).unwrap(), text(&body).formats);
             }
             (6, Some(id)) => store.set_title(id, Some(words[pick(4)])).unwrap(),
+            (7, _) => {
+                store.add_cleaned(&text(&body), words[pick(4)]).unwrap();
+            }
+            (8, Some(id)) => {
+                store.restore_original(id).unwrap();
+            }
             _ => {
                 store.purge_deleted(i64::MAX).unwrap();
             }
@@ -1129,4 +1139,159 @@ fn marks_stay_when_the_clip_is_copied_again() {
     assert_eq!(marks(&store, b), (Some(NOW + 10), true));
     store.set_wipe_after_paste(&[b], false).unwrap();
     assert_eq!(marks(&store, b), (Some(NOW + 10), false));
+}
+
+fn rich_link() -> Capture {
+    let mut link = from_page("see x.example/?id=1&spy=qjzxkwvq", "Inbox", "https://a.b/");
+    link.formats
+        .push(format("text/html", "<a href='?spy=vzqxjkyw'>see x</a>"));
+    link
+}
+
+const CLEAN: &str = "see x.example/?id=1";
+
+#[test]
+fn cleaned_clip_pastes_only_clean_text() {
+    let mut store = Store::in_memory().unwrap();
+    let Added::New(id) = store.add_cleaned(&rich_link(), CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(store.formats(id).unwrap(), [format("text/plain", CLEAN)]);
+    assert_eq!(store.original(id).unwrap(), rich_link().formats);
+    let shown = row(&store, id);
+    assert_eq!(shown.preview, CLEAN);
+    assert_eq!(shown.source_app.as_deref(), Some("notes"));
+    let details = store.details(id).unwrap().unwrap();
+    assert!(details.has_original);
+    assert_eq!(details.origin, rich_link().origin);
+
+    store.delete(&[id]).unwrap();
+    assert!(store.original(id).unwrap().is_empty());
+}
+
+#[test]
+fn search_does_not_find_the_original_text() {
+    let mut store = Store::in_memory().unwrap();
+    store.add_cleaned(&rich_link(), CLEAN).unwrap();
+    for query in ["spy=qjzxkwvq", "py", "/spy/", "s*py="] {
+        assert!(find(&store, query).is_empty(), "{query}");
+    }
+    for query in ["see x", "se", "/id=1$/", "x*id"] {
+        assert_eq!(find(&store, query), [CLEAN], "{query}");
+    }
+}
+
+#[test]
+fn original_comes_back_whole() {
+    let mut store = Store::in_memory().unwrap();
+    let Added::New(id) = store.add_cleaned(&rich_link(), CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(store.restore_original(id).unwrap(), id);
+    assert_eq!(store.formats(id).unwrap(), rich_link().formats);
+    assert!(store.original(id).unwrap().is_empty());
+    assert!(!store.details(id).unwrap().unwrap().has_original);
+    let whole = "see x.example/?id=1&spy=qjzxkwvq";
+    assert_eq!(list(&store), [whole]);
+    assert_eq!(find(&store, "spy"), [whole]);
+    assert_eq!(find(&store, "sp"), [whole]);
+
+    // Nothing left to restore, so nothing changes.
+    assert_eq!(store.restore_original(id).unwrap(), id);
+    assert_eq!(store.formats(id).unwrap(), rich_link().formats);
+    assert!(matches!(
+        store.restore_original(ClipId(999)),
+        Err(Error::Missing)
+    ));
+}
+
+#[test]
+fn an_original_restored_into_an_existing_clip_merges() {
+    let mut store = Store::in_memory().unwrap();
+    let plain = add(&mut store, "see x.example/?id=1&spy=qjzxkwvq");
+    let Added::New(id) = store.add_cleaned(&rich_link(), CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    add(&mut store, "newer");
+    assert_eq!(store.restore_original(id).unwrap(), plain);
+    assert_eq!(store.formats(plain).unwrap(), rich_link().formats);
+    assert_eq!(list(&store), ["newer", "see x.example/?id=1&spy=qjzxkwvq"]);
+    assert_eq!(find(&store, "id=1").len(), 1);
+}
+
+#[test]
+fn same_copy_cleaned_twice_is_one_clip() {
+    let mut store = Store::in_memory().unwrap();
+    let Added::New(id) = store.add_cleaned(&rich_link(), CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    add(&mut store, "newer");
+    let again = store.add_cleaned(&rich_link(), CLEAN).unwrap();
+    assert_eq!(again, Added::Moved(id));
+    assert_eq!(list(&store), [CLEAN, "newer"]);
+    assert_eq!(store.original(id).unwrap(), rich_link().formats);
+
+    // The clean text copied as such has nothing to restore.
+    assert_eq!(store.add(&text(CLEAN)).unwrap(), Added::Moved(id));
+    assert!(store.original(id).unwrap().is_empty());
+}
+
+#[test]
+fn an_edit_leaves_no_original_behind() {
+    let mut store = Store::in_memory().unwrap();
+    let Added::New(id) = store.add_cleaned(&rich_link(), CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    store.set_text(id, "edited").unwrap();
+    assert!(store.original(id).unwrap().is_empty());
+    assert_eq!(row(&store, id).size, 6);
+}
+
+#[test]
+fn size_counts_both_sets() {
+    let mut store = Store::in_memory().unwrap();
+    let copied = text("12345678");
+    let Added::New(id) = store.add_cleaned(&copied, "1234").unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(row(&store, id).size, 12);
+    store.restore_original(id).unwrap();
+    assert_eq!(row(&store, id).size, 8);
+
+    store.set_max_clip_bytes(10);
+    let over = store.add_cleaned(&copied, "123").unwrap();
+    assert_eq!(over, Added::TooLarge);
+    let fits = store.add_cleaned(&copied, "12").unwrap();
+    assert!(matches!(fits, Added::New(_)));
+}
+
+#[test]
+fn a_copy_with_nothing_to_clean_is_stored_as_it_is() {
+    let mut store = Store::in_memory().unwrap();
+    let files = Capture {
+        formats: vec![
+            format("text/uri-list", "file:///home/me/a.txt\r\n"),
+            format("text/plain", "/home/me/a.txt"),
+        ],
+        ..text("")
+    };
+    let raw = Capture {
+        formats: vec![Format {
+            name: "text/plain".into(),
+            data: b"ab\xffcd".to_vec(),
+        }],
+        ..text("")
+    };
+    for (copied, cleaned) in [
+        (text("same"), "same"),
+        (text("only trackers"), " \n"),
+        (files, "a.txt"),
+        (raw, "abcd"),
+    ] {
+        let Added::New(id) = store.add_cleaned(&copied, cleaned).unwrap() else {
+            panic!("not new")
+        };
+        assert_eq!(store.formats(id).unwrap(), copied.formats);
+        assert!(store.original(id).unwrap().is_empty());
+    }
 }
