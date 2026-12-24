@@ -1,3 +1,4 @@
+pub mod external;
 pub mod keymap;
 pub mod programs;
 pub mod reader;
