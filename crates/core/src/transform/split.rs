@@ -1,14 +1,10 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use regex::RegexBuilder;
+use crate::bounded::{Clock, Exceeded, Pattern};
 
 const MAX_PARTS: usize = 1_000;
 const MAX_PATTERN: usize = 1_000;
-const MAX_PROGRAM: usize = 1 << 20;
-// One search cannot be interrupted, and the worst one takes time in proportion to
-// the size of the compiled pattern times the size of the text. This bounds that product.
-const MAX_WORK: usize = 1 << 34;
 const TIME_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +13,6 @@ pub enum SplitError {
     PatternTooLong { limit: usize },
     BadPattern { reason: String },
     OnlyEmptyMatches,
-    TooComplex,
     TooSlow,
 }
 
@@ -33,7 +28,6 @@ impl fmt::Display for SplitError {
                 f,
                 "the pattern matches no characters, so there is nothing to cut out"
             ),
-            Self::TooComplex => write!(f, "the pattern is too complex for a text of this size"),
             Self::TooSlow => write!(f, "splitting took too long and was stopped"),
         }
     }
@@ -52,19 +46,11 @@ pub fn split_lines(text: &str) -> Result<Vec<&str>, SplitError> {
 
 /// Cuts out every match. Parts without text are left out, and an empty match cuts nothing.
 pub fn split_pattern<'t>(text: &'t str, pattern: &str) -> Result<Vec<&'t str>, SplitError> {
-    let start = Instant::now();
+    let mut clock = Clock::until(Instant::now() + TIME_LIMIT);
     if pattern.len() > MAX_PATTERN {
         return Err(SplitError::PatternTooLong { limit: MAX_PATTERN });
     }
-    let regex = RegexBuilder::new(pattern)
-        .size_limit(MAX_PROGRAM.min(MAX_WORK / text.len().max(1)))
-        .build()
-        .map_err(|e| match e {
-            regex::Error::CompiledTooBig(_) => SplitError::TooComplex,
-            other => SplitError::BadPattern {
-                reason: other.to_string(),
-            },
-        })?;
+    let compiled = Pattern::new(pattern).map_err(|reason| SplitError::BadPattern { reason })?;
     // A `\n` in the pattern also means the line break of Windows, so the search runs on a
     // text without the `\r`, unless the pattern asks for it.
     let unix = (text.contains("\r\n") && !pattern.contains(r"\r") && !pattern.contains('\r'))
@@ -85,17 +71,20 @@ pub fn split_pattern<'t>(text: &'t str, pattern: &str) -> Result<Vec<&'t str>, S
     let mut parts = Vec::new();
     let mut part_start = 0;
     let mut empty_match = false;
-    for cut in regex.find_iter(unix.as_deref().unwrap_or(text)) {
-        if start.elapsed() > TIME_LIMIT {
-            return Err(SplitError::TooSlow);
-        }
-        if cut.is_empty() {
-            empty_match = true;
-            continue;
-        }
-        add_part(&mut parts, &text[part_start..original(cut.start())])?;
-        part_start = original(cut.end());
-    }
+    let mut added = Ok(());
+    let searched = unix.as_deref().unwrap_or(text);
+    compiled
+        .each_match(searched, &mut clock, |start, end| {
+            if start == end {
+                empty_match = true;
+                return true;
+            }
+            added = add_part(&mut parts, &text[part_start..original(start)]);
+            part_start = original(end);
+            added.is_ok()
+        })
+        .map_err(|Exceeded| SplitError::TooSlow)?;
+    added?;
     if empty_match && part_start == 0 {
         return Err(SplitError::OnlyEmptyMatches);
     }
@@ -117,7 +106,6 @@ fn add_part<'t>(parts: &mut Vec<&'t str>, part: &'t str) -> Result<(), SplitErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     const FAMILY: &str = "👨\u{200d}👩\u{200d}👧";
 
@@ -205,32 +193,28 @@ mod tests {
             split_pattern("text", &long).unwrap_err(),
             SplitError::PatternTooLong { limit: MAX_PATTERN }
         );
-        assert_eq!(
-            split_pattern("text", r"(\w+\s*){1000}{1000}").unwrap_err(),
-            SplitError::TooComplex
-        );
+        let error = split_pattern("text", r"(\w+\s*){1000}{1000}").unwrap_err();
+        assert!(matches!(&error, SplitError::BadPattern { .. }), "{error:?}");
     }
 
     #[test]
-    fn a_long_text_needs_a_simpler_pattern() {
-        let text = format!("one,two\u{e9}{}", " ".repeat(4 * 1024 * 1024));
-        assert_eq!(split_pattern(&text, ",").unwrap().len(), 2);
-        assert_eq!(
-            split_pattern(&text, r"\w+").unwrap_err(),
-            SplitError::TooComplex
-        );
-        assert!(split_pattern(&text[..1024], r"\w+@\w+").is_ok());
+    fn a_long_text_can_be_split_by_letters_and_digits() {
+        let text = format!("one@é, Chapter 12, end{}", " ".repeat(512 * 1024));
+        assert_eq!(split_pattern(&text, r"(?i)chapter \d+").unwrap().len(), 2);
+        assert_eq!(split_pattern(&text, r"\w+@\w+").unwrap().len(), 1);
     }
 
-    // Each search runs to the end of the text before it settles for one letter.
+    // The first is one endless search, the second one long search for every letter.
     #[test]
     fn a_slow_pattern_is_stopped() {
-        let text = "A".repeat(1024 * 1024);
-        let start = Instant::now();
-        assert_eq!(
-            split_pattern(&text, "(?s)A.*[^A]|A").unwrap_err(),
-            SplitError::TooSlow
-        );
-        assert!(start.elapsed() < Duration::from_secs(10));
+        let text = "A".repeat(256 * 1024);
+        for pattern in ["A[AB]{900}[CD]", "(?s)A.*[^A]|A"] {
+            let start = Instant::now();
+            assert_eq!(
+                split_pattern(&text, pattern).unwrap_err(),
+                SplitError::TooSlow
+            );
+            assert!(start.elapsed() < 5 * TIME_LIMIT, "{pattern}");
+        }
     }
 }
