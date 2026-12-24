@@ -8,6 +8,18 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 const FILE: &str = "settings.toml";
 const MAX_BACKUPS: u32 = 99;
+const MOST_BACKUPS: u32 = 100;
+
+// What must not be recorded or shown. Recording waits when one of these could not be read whole.
+const PRIVACY: [&str; 7] = [
+    "skip_apps",
+    "only_apps",
+    "skip_windows",
+    "skip_pages",
+    "skip_patterns",
+    "app_formats",
+    "hide_text",
+];
 
 /// A value that can stand in the settings file.
 pub(crate) trait Stored {
@@ -314,7 +326,7 @@ parts! {
     ScheduledBackup needs [] {
         every: Every = Every::Off,
         folder: String = String::new(),
-        /// How many of the newest backups stay.
+        /// How many of the newest backups stay, from 1 to 100.
         keep: u32 = 5,
     }
 
@@ -423,34 +435,71 @@ impl Stored for AlwaysOn {
     }
 }
 
+/// The settings while the app runs.
 pub struct Loaded {
     pub settings: Settings,
     pub problem: Option<String>,
+    /// Set when it is not known what must be left out. The app then records nothing until the
+    /// person chooses to go on, and sets this to false.
+    pub pause_recording: bool,
+}
+
+impl Loaded {
+    fn new(settings: Settings, problems: Vec<String>, pause_recording: bool) -> Loaded {
+        Loaded {
+            settings,
+            problem: (!problems.is_empty()).then(|| problems.join("; ")),
+            pause_recording,
+        }
+    }
 }
 
 impl Settings {
     pub fn load(dir: &Path) -> Loaded {
-        let mut problems = Vec::new();
-        let settings = match fs::read_to_string(dir.join(FILE)) {
-            Ok(text) => match text.parse::<DocumentMut>() {
-                Ok(doc) => {
-                    let settings = Settings::from_table(doc.as_table(), &mut problems);
-                    problems.extend(settings.keys.warnings());
-                    settings
-                }
-                Err(err) => {
-                    problems.push(format!("{FILE} could not be read: {}", err.message()));
-                    Settings::default()
-                }
-            },
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Settings::default(),
-            Err(err) => {
-                problems.push(format!("{FILE} could not be read: {err}"));
-                Settings::default()
-            }
+        let doc = match fs::read_to_string(dir.join(FILE)) {
+            Ok(text) => text
+                .parse::<DocumentMut>()
+                .map_err(|err| err.message().to_string()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(DocumentMut::new()),
+            Err(err) => Err(err.to_string()),
         };
-        let problem = (!problems.is_empty()).then(|| problems.join("; "));
-        Loaded { settings, problem }
+        match doc {
+            Ok(doc) => Settings::from_table(doc.as_table()),
+            Err(why) => {
+                // Nobody knows which limits were set, and a wrong one removes clips for good.
+                let settings = Settings {
+                    max_clips: None,
+                    max_clip_mb: help::NO_LIMIT,
+                    ..Settings::default()
+                };
+                let problem = format!(
+                    "recording is paused and no clip is removed, because {FILE} could not be read: {why}"
+                );
+                Loaded::new(settings, vec![problem], true)
+            }
+        }
+    }
+
+    fn from_table(table: &Table) -> Loaded {
+        let mut settings = Settings::default();
+        let mut problems = Vec::new();
+        let mut unread = Vec::new();
+        for key in Settings::KEYS {
+            if let Some(Ok(value)) = table.get(key).cloned().map(Item::into_value) {
+                let before = problems.len();
+                settings.put(key, &value, &mut problems);
+                if problems.len() > before && PRIVACY.contains(key) {
+                    unread.push(*key);
+                }
+            }
+        }
+        problems.extend(settings.keys.warnings());
+        if !unread.is_empty() {
+            let names = unread.join(" and ");
+            let why = format!("recording is paused, because {names} could not be read whole");
+            problems.insert(0, why);
+        }
+        Loaded::new(settings, problems, !unread.is_empty())
     }
 
     /// What is sent to a paired machine and accepted from it is kept with that machine, so
@@ -494,7 +543,13 @@ impl Settings {
                     problems.push(format!(
                         "{key} must be a whole number from {min} to {max}{none}"
                     ));
-                    return;
+                    // `set` refuses it. From the file it counts as no limit: a typing error must
+                    // never cost a clip.
+                    value = match key {
+                        "max_clip_mb" => max.value(),
+                        _ if zero_means_none => 0.value(),
+                        _ => return,
+                    };
                 }
             }
             Some(Control::Key) => match global_hotkey(value.as_str().unwrap_or("")) {
@@ -505,6 +560,15 @@ impl Settings {
                 }
             },
             _ => {}
+        }
+        if key == "scheduled_backup"
+            && let Some(keep) = value.as_inline_table_mut().and_then(|t| t.get_mut("keep"))
+            && !number(keep).is_some_and(|n| (1..=MOST_BACKUPS).contains(&n))
+        {
+            problems.push(format!(
+                "{key}.keep must be a whole number from 1 to {MOST_BACKUPS}"
+            ));
+            *keep = MOST_BACKUPS.value();
         }
         if let Some(part) = self.part_mut(key) {
             part.read(key, &value, problems);
@@ -541,7 +605,7 @@ impl Settings {
             Err(err) => return Err(err),
         };
         let before = doc.to_string();
-        let on_disk = Settings::from_table(doc.as_table(), &mut Vec::new());
+        let on_disk = Settings::from_table(doc.as_table()).settings;
         write_changes(doc.as_table_mut(), &table_of(&on_disk), &table_of(self));
         let text = doc.to_string();
         if !broken && text == before {
@@ -549,16 +613,6 @@ impl Settings {
         }
         fs::create_dir_all(dir)?;
         replace_file(dir, &path, text.as_bytes())
-    }
-
-    fn from_table(table: &Table, problems: &mut Vec<String>) -> Settings {
-        let mut s = Settings::default();
-        for key in Settings::KEYS {
-            if let Some(Ok(value)) = table.get(key).cloned().map(Item::into_value) {
-                s.put(key, &value, problems);
-            }
-        }
-        s
     }
 }
 
@@ -701,6 +755,12 @@ mod tests {
         fs::write(dir.join(FILE), text).unwrap();
     }
 
+    fn change(dir: &Path, how: impl FnOnce(&mut Settings)) {
+        let mut settings = Settings::load(dir).settings;
+        how(&mut settings);
+        settings.save(dir).unwrap();
+    }
+
     #[test]
     fn missing_file_gives_defaults() {
         let dir = tempfile::tempdir().unwrap();
@@ -745,8 +805,7 @@ mod tests {
         );
         let loaded = Settings::load(dir.path());
         assert_eq!(loaded.settings.theme, Theme::System);
-        assert_eq!(loaded.settings.max_clip_mb, 64);
-        assert!(loaded.settings.ocr);
+        assert!(loaded.settings.ocr && !loaded.pause_recording);
         let problem = loaded.problem.unwrap();
         assert!(problem.contains("theme") && problem.contains("max_clip_mb"));
     }
@@ -785,11 +844,79 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "this is [not toml");
         let loaded = Settings::load(dir.path());
-        assert!(loaded.problem.is_some());
+        assert!(loaded.pause_recording);
+        assert_eq!(loaded.settings.max_clips, None);
+        let problem = loaded.problem.unwrap();
+        assert!(problem.contains("recording is paused"), "{problem}");
         loaded.settings.save(dir.path()).unwrap();
         let kept = fs::read_to_string(dir.path().join("settings.toml.bad")).unwrap();
         assert_eq!(kept, "this is [not toml");
-        assert!(Settings::load(dir.path()).problem.is_none());
+        let next = Settings::load(dir.path());
+        assert_eq!(next.problem, None);
+        assert_eq!(next.settings.max_clips, None, "limits stay off");
+        assert_eq!(next.settings.max_clip_mb, help::NO_LIMIT);
+    }
+
+    #[test]
+    fn a_limit_that_cannot_be_read_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["\"5000\"", "-1", "2147483648", "99999999999", "5.0", "[5]"] {
+            let body = format!(
+                "max_clips = {bad}\nmax_age_days = {bad}\nmax_history_mb = {bad}\nmax_clip_mb = {bad}\n\n[kind_limits]\nimage = \"30\"\n\n[scheduled_backup]\nkeep = {bad}\n"
+            );
+            write(dir.path(), &body);
+            let file = Settings::load(dir.path());
+            let s = &file.settings;
+            assert_eq!(s.max_clips, None, "{bad}");
+            assert_eq!((s.max_age_days, s.max_history_mb), (None, None), "{bad}");
+            assert_eq!(s.kind_limits, KindLimits::default());
+            assert_eq!(s.max_clip_mb, help::NO_LIMIT, "{bad}");
+            assert_eq!(s.scheduled_backup.keep, MOST_BACKUPS, "{bad}");
+            let problem = file.problem.unwrap();
+            for name in ["max_clips", "max_clip_mb", "scheduled_backup.keep"] {
+                assert!(problem.contains(name), "{name}: {problem}");
+            }
+            assert!(!file.pause_recording);
+            change(dir.path(), |s| s.ocr = true);
+            assert_eq!(Settings::load(dir.path()).settings.max_clips, None);
+        }
+        write(dir.path(), "[scheduled_backup]\nkeep = 0\n");
+        let kept = Settings::load(dir.path()).settings.scheduled_backup.keep;
+        assert_eq!(kept, MOST_BACKUPS);
+    }
+
+    #[test]
+    fn recording_pauses_when_a_privacy_rule_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, value) in [
+            ("skip_apps", "[\"KeePass\", 5]"),
+            ("only_apps", "[5]"),
+            ("skip_windows", "{ a = 1 }"),
+            ("skip_pages", "true"),
+            ("skip_patterns", "[{ pattern = 'x', app = 5 }]"),
+            ("skip_patterns", "[{ pattern = 'x', ap = 'word' }]"),
+            ("app_formats", "[{ app = 'word', skp = ['rtf'] }]"),
+            ("hide_text", "\"yes\""),
+        ] {
+            write(dir.path(), &format!("{name} = {value}\n"));
+            let file = Settings::load(dir.path());
+            assert!(file.pause_recording, "{name} = {value}");
+            let problem = file.problem.unwrap();
+            let start = format!("recording is paused, because {name} could not be read");
+            assert!(problem.starts_with(&start), "{problem}");
+        }
+        for fine in [
+            "",
+            "theme = 'purple'\n",
+            "skip_apps = 'KeePass'\nhide_text = true\n",
+            "[keys]\ndelete = 'Enter'\nfold_clip = 'Ctrl+J'\n",
+            "file_rules = [5]\n",
+        ] {
+            write(dir.path(), fine);
+            assert!(!Settings::load(dir.path()).pause_recording, "{fine}");
+        }
+        fs::remove_file(dir.path().join(FILE)).unwrap();
+        assert!(!Settings::load(dir.path()).pause_recording);
     }
 
     #[test]
@@ -1206,7 +1333,7 @@ mod tests {
     #[test]
     fn a_refused_value_changes_nothing() {
         let mut s = everything_changed();
-        let bad: [(&str, Value); 12] = [
+        let bad: [(&str, Value); 14] = [
             ("max-clip-mb", 0.into()),
             ("row-height", (-1).into()),
             ("hotkey", "Ctrl+".into()),
@@ -1218,6 +1345,14 @@ mod tests {
             ("programs", InlineTable::from_iter([("name", "jq")]).into()),
             ("no-such-thing", true.into()),
             ("kind-limits", InlineTable::from_iter([("imgae", 3)]).into()),
+            (
+                "scheduled-backup",
+                InlineTable::from_iter([("keep", 0)]).into(),
+            ),
+            (
+                "scheduled-backup",
+                InlineTable::from_iter([("keep", 101)]).into(),
+            ),
             ("max-clips", 3_000_000_000_i64.into()),
         ];
         for (id, value) in bad {

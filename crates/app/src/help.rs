@@ -120,7 +120,7 @@ pub fn entry(id: &str) -> Option<&'static Entry> {
 }
 
 // No useful upper bound, but number fields in the interface are signed 32-bit.
-const NO_LIMIT: u32 = i32::MAX as u32;
+pub(crate) const NO_LIMIT: u32 = i32::MAX as u32;
 
 pub const ALL: &[Entry] = &[
     command(Area::Clips, "paste", "Paste", "Pastes the selected clips into the app you came from, with their formatting."),
