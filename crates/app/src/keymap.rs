@@ -64,6 +64,11 @@ impl Keymap {
             }
             None => String::new(),
         };
+        if is_typed(&chord) {
+            return Err(format!(
+                "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
+            ));
+        }
         if chord.is_empty() && rank(id) == DEFAULTS.len() {
             self.bindings.remove(id);
         } else {
@@ -200,6 +205,12 @@ fn can_be_registered(key: &str) -> bool {
     }
 }
 
+// Whatever types a character belongs to the search field.
+fn is_typed(chord: &str) -> bool {
+    let (held, key) = split_chord(chord);
+    ["", "Shift+"].contains(&held) && (key == "Space" || key.chars().count() == 1)
+}
+
 // "Ctrl+Shift+" and "V". The key itself can be a plus sign.
 fn split_chord(chord: &str) -> (&str, &str) {
     let last = chord.char_indices().next_back().map_or(0, |(at, _)| at);
@@ -235,12 +246,13 @@ impl Stored for Keymap {
                 continue;
             }
             let id = command.replace('_', "-") + which;
-            let bound = chord.as_str().is_some_and(|text| {
-                let chord = (!text.is_empty()).then_some(text);
-                self.bind(&id, chord).is_ok()
-            });
-            if !bound {
-                problems.push(format!("{name}.{key} is not a valid key chord"));
+            let bound = match chord.as_str() {
+                Some("") => self.bind(&id, None),
+                Some(text) => self.bind(&id, Some(text)),
+                None => Err("must be text".to_string()),
+            };
+            if let Err(why) = bound {
+                problems.push(format!("{name}.{key}: {why}"));
             }
         }
     }
@@ -411,6 +423,18 @@ mod tests {
             assert_eq!(warning.is_some_and(|w| w.contains("AltGr")), expected);
         }
         assert_eq!(global_hotkey("Ctrl+Alt+F5").unwrap().warning, None);
+    }
+
+    #[test]
+    fn typing_keys_stay_with_the_search_field() {
+        let mut map = Keymap::default();
+        for typed in ["j", "7", "Space", "Shift+A", "Shift+Space", ">", "+"] {
+            assert!(map.bind("keep", Some(typed)).is_err(), "{typed}");
+        }
+        assert_eq!(map, Keymap::default());
+        for fine in ["Ctrl+Space", "Alt+7", "F5", "Shift+Tab", "Insert"] {
+            assert!(map.bind("keep", Some(fine)).is_ok(), "{fine}");
+        }
     }
 
     #[test]
