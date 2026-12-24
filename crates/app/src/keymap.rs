@@ -69,6 +69,9 @@ impl Keymap {
                 "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
             ));
         }
+        if ["Enter", "Numenter"].contains(&chord.as_str()) && !suits_enter(id) {
+            return Err(format!("{chord} only pastes, copies or opens"));
+        }
         if chord.is_empty() && default_chord(id).is_none() {
             self.bindings.remove(id);
         } else {
@@ -207,7 +210,17 @@ fn can_be_registered(key: &str) -> bool {
 // Whatever types a character belongs to the search field.
 fn is_typed(chord: &str) -> bool {
     let (held, key) = split_chord(chord);
-    ["", "Shift+"].contains(&held) && (key == "Space" || key.chars().count() == 1)
+    let on_number_pad = |rest: &str| !["enter", "lock"].contains(&rest);
+    let types = key == "Space"
+        || key.chars().count() == 1
+        || key.strip_prefix("Num").is_some_and(on_number_pad);
+    ["", "Shift+"].contains(&held) && types
+}
+
+// People press Enter without looking, so it must never remove a clip.
+fn suits_enter(id: &str) -> bool {
+    let verb = id.split(['-', ':']).next();
+    verb.is_some_and(|verb| ["paste", "copy", "open"].contains(&verb))
 }
 
 // "Ctrl+Shift+" and "V". The key itself can be a plus sign.
@@ -349,11 +362,28 @@ mod tests {
     #[test]
     fn conflicts_are_listed_with_the_winner_first() {
         let mut map = Keymap::default();
-        map.bind("delete", Some("enter")).unwrap();
+        map.bind("paste-plain", Some("enter")).unwrap();
         map.bind("copy-only", Some("Enter")).unwrap();
-        let ids = ["copy-only", "delete", "paste"].map(String::from).to_vec();
+        let ids = ["copy-only", "paste-plain", "paste"]
+            .map(String::from)
+            .to_vec();
         assert_eq!(map.conflicts(), [("Enter".to_string(), ids)]);
         assert_eq!(map.command("Enter"), Some("copy-only"));
+    }
+
+    #[test]
+    fn enter_only_pastes_copies_or_opens() {
+        let mut map = Keymap::default();
+        for id in ["delete", "clear-history", "wipe-after-paste", "newer"] {
+            for enter in ["Enter", "return", "NumEnter"] {
+                assert!(map.bind(id, Some(enter)).is_err(), "{id} on {enter}");
+            }
+        }
+        assert_eq!(map, Keymap::default());
+        for id in ["paste-plain", "copy-only", "open-group:Work"] {
+            map.bind(id, Some("Enter")).unwrap();
+        }
+        map.bind("delete", Some("Ctrl+Enter")).unwrap();
     }
 
     #[test]
@@ -427,11 +457,29 @@ mod tests {
     #[test]
     fn typing_keys_stay_with_the_search_field() {
         let mut map = Keymap::default();
-        for typed in ["j", "7", "Space", "Shift+A", "Shift+Space", ">", "+"] {
+        for typed in [
+            "j",
+            "7",
+            "Space",
+            "Shift+A",
+            "Shift+Space",
+            ">",
+            "+",
+            "Num5",
+            "Shift+num0",
+            "NumAdd",
+        ] {
             assert!(map.bind("keep", Some(typed)).is_err(), "{typed}");
         }
         assert_eq!(map, Keymap::default());
-        for fine in ["Ctrl+Space", "Alt+7", "F5", "Shift+Tab", "Insert"] {
+        for fine in [
+            "Ctrl+Space",
+            "Alt+7",
+            "Ctrl+Num5",
+            "F5",
+            "Shift+Tab",
+            "Insert",
+        ] {
             assert!(map.bind("keep", Some(fine)).is_ok(), "{fine}");
         }
     }

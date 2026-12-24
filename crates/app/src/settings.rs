@@ -1312,13 +1312,13 @@ mod tests {
     #[test]
     fn conflicting_chords_are_named_at_load() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "[keys]\ndelete = \"Enter\"\n");
+        write(dir.path(), "[keys]\ncopy_only = \"Enter\"\n");
         let problem = Settings::load(dir.path()).problem.unwrap();
         assert!(
             problem.contains("Enter") && problem.contains("paste"),
             "{problem}"
         );
-        assert!(problem.contains("delete"), "{problem}");
+        assert!(problem.contains("copy-only"), "{problem}");
     }
 
     #[test]
