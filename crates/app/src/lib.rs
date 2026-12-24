@@ -5,6 +5,7 @@ pub mod external;
 pub mod health;
 pub mod help;
 pub mod hotkeys;
+pub mod images;
 pub mod instance;
 pub mod keymap;
 pub mod lang;
