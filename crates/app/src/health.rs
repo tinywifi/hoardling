@@ -55,9 +55,9 @@ pub enum Event {
     Seen {
         change: i64,
     },
-    /// Every hotkey that could not be set in one round, by command id. Empty
-    /// when all of them work.
-    Hotkeys(Vec<(String, HotkeyProblem)>),
+    /// Every hotkey that could not be set in one round: command id, keys and
+    /// why. Empty when all of them work.
+    Hotkeys(Vec<(String, String, HotkeyProblem)>),
     Pasted(Pasted),
     Woke {
         change: i64,
@@ -120,8 +120,8 @@ impl Health {
             Event::Seen { change } => self.seen = known(change),
             Event::Hotkeys(failed) => {
                 self.status.hotkeys.clear();
-                for (command, why) in failed {
-                    let problem = hotkey_problem(&command, why);
+                for (command, keys, why) in failed {
+                    let problem = hotkey_problem(&command, &keys, why);
                     if !self.status.hotkeys.contains(&problem) {
                         self.status.hotkeys.push(problem);
                     }
@@ -205,9 +205,9 @@ fn listener_problem(fault: ListenerFault) -> Problem {
     }
 }
 
-fn hotkey_problem(command: &str, why: HotkeyProblem) -> Problem {
+fn hotkey_problem(command: &str, keys: &str, why: HotkeyProblem) -> Problem {
     let name = help::entry(command).map_or_else(
-        || "A hotkey".to_string(),
+        || format!("The hotkey {keys}"),
         |entry| format!("The hotkey for \"{}\"", entry.label),
     );
     let why = match why {
@@ -345,6 +345,7 @@ mod tests {
         let mut health = seen(1);
         health.handle(Event::Hotkeys(vec![(
             "status".into(),
+            "Ctrl+1".into(),
             HotkeyProblem::Taken,
         )]));
         assert_eq!(health.handle(Event::Woke { change: 1 }), Action::Nothing);
@@ -356,7 +357,11 @@ mod tests {
     #[test]
     fn one_problem_is_shown_once() {
         let mut health = Health::default();
-        let taken = ("status".to_string(), HotkeyProblem::Taken);
+        let taken = (
+            "status".to_string(),
+            "Ctrl+1".to_string(),
+            HotkeyProblem::Taken,
+        );
         for _ in 0..2 {
             health.handle(Event::Hotkeys(vec![taken.clone(), taken.clone()]));
             health.handle(Event::Pasted(Pasted::OnlyCopied(Blocked::NoTarget)));
@@ -401,12 +406,13 @@ mod tests {
         }
         health.handle(Event::Hotkeys(vec![(
             "no such command".into(),
+            "Ctrl+9".into(),
             HotkeyProblem::Reserved,
         )]));
         assert!(
             health.status().hotkeys[0]
                 .sentence
-                .starts_with("A hotkey does not work")
+                .starts_with("The hotkey Ctrl+9 does not work")
         );
     }
 }
