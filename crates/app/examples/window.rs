@@ -1,10 +1,11 @@
 //! Shows the window with made-up clips.
 //!
-//! cargo run --example window -- --clips 1000 --select 5 --query "" --notice ""
+//! cargo run --example window -- --theme dark --clips 1000 --select 5 --query "" --notice ""
 
 use std::rc::Rc;
 
-use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind};
+use hoardling::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind};
+use slint::language::ColorScheme;
 use slint::{
     Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel,
 };
@@ -20,6 +21,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut selected = None;
     let mut query = String::new();
     let mut notice = String::new();
+    let mut theme = ColorScheme::Unknown;
     let mut args = std::env::args().skip(1);
     while let (Some(name), Some(value)) = (args.next(), args.next()) {
         match name.as_str() {
@@ -27,7 +29,9 @@ fn main() -> Result<(), slint::PlatformError> {
             "--select" => selected = value.parse().ok(),
             "--query" => query = value,
             "--notice" => notice = value,
-            _ => panic!("unknown option {name}"),
+            "--theme" if value == "dark" => theme = ColorScheme::Dark,
+            "--theme" if value == "light" => theme = ColorScheme::Light,
+            _ => panic!("unknown option {name} {value}"),
         }
     }
 
@@ -36,6 +40,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let shown = Rc::new(VecModel::from(find(&clips, &query)));
 
     let window = MainWindow::new()?;
+    if theme != ColorScheme::Unknown {
+        window.global::<Palette>().set_color_scheme(theme);
+    }
     window.set_rows(ModelRc::new(MapModel::new(shown.clone(), |clip: Clip| {
         clip.row
     })));

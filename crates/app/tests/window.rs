@@ -2,10 +2,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind};
+use hoardling::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 
 #[derive(Debug, PartialEq)]
 enum Call {
@@ -331,6 +332,46 @@ fn ages_end_before_the_text() {
         checked += 1;
     }
     assert_eq!(checked, 3);
+}
+
+#[test]
+fn text_is_readable_in_both_themes() {
+    let fixture = Fixture::new(clips(1));
+    let theme = fixture.window.global::<Theme>();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        fixture.window.global::<Palette>().set_color_scheme(scheme);
+        let dark = luminance(theme.get_surface()) < 0.2;
+        assert_eq!(dark, scheme == ColorScheme::Dark);
+
+        for (text, behind) in [
+            (theme.get_text(), theme.get_surface()),
+            (theme.get_text(), theme.get_hover()),
+            (theme.get_quiet(), theme.get_surface()),
+            (theme.get_quiet(), theme.get_hover()),
+            (theme.get_on_accent(), theme.get_accent()),
+        ] {
+            let ratio = contrast(text, behind);
+            assert!(ratio >= 4.5, "{text:?} on {behind:?} is {ratio:.2}");
+        }
+    }
+}
+
+/// Contrast ratio as WCAG 2 defines it.
+fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn luminance(colour: Color) -> f32 {
+    let linear = |channel: u8| {
+        let value = f32::from(channel) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(colour.red()) + 0.7152 * linear(colour.green()) + 0.0722 * linear(colour.blue())
 }
 
 #[test]
