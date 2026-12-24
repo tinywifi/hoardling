@@ -549,4 +549,77 @@ mod tests {
         let mut w = Writer::new(Vec::new()).unwrap();
         assert!(w.add(&e).is_err());
     }
+
+    // An entry with no formats, so that each test can change one thing.
+    fn entry_with(levels: u8, names: &[&[u8]]) -> Vec<u8> {
+        let mut body = 0i64.to_le_bytes().to_vec();
+        body.extend([0, levels]);
+        for name in names {
+            body.extend((name.len() as u32).to_le_bytes());
+            body.extend(*name);
+        }
+        body.extend(0u16.to_le_bytes());
+        let mut file = write_all(&[]);
+        file.truncate(MAGIC.len() + 4);
+        file.push(TAG_ENTRY);
+        file.extend(&body);
+        file.extend(blake3::hash(&body).as_bytes());
+        file.push(TAG_END);
+        file.extend(1u64.to_le_bytes());
+        file
+    }
+
+    #[test]
+    fn group_levels_and_names_are_limited_on_reading() {
+        let name: &[u8] = b"g";
+        let deepest = vec![name; MAX_GROUP_LEVELS];
+        assert!(read_all(&entry_with(64, &deepest))[0].is_ok());
+        let items = read_all(&entry_with(65, &[]));
+        assert!(matches!(
+            items[0],
+            Err(ArchiveError::TooLarge("group depth"))
+        ));
+
+        let longest = vec![b'a'; 64 * 1024];
+        assert!(read_all(&entry_with(1, &[&longest]))[0].is_ok());
+        let longer = vec![b'a'; 64 * 1024 + 1];
+        let items = read_all(&entry_with(1, &[&longer]));
+        assert!(matches!(items[0], Err(ArchiveError::TooLarge("name"))));
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_is_reported() {
+        let items = read_all(&entry_with(1, &[b"\xff"]));
+        assert!(matches!(
+            items[0],
+            Err(ArchiveError::Corrupt("text is not valid UTF-8"))
+        ));
+    }
+
+    #[test]
+    fn a_wrong_end_count_is_reported() {
+        let mut bytes = write_all(&[bare()]);
+        let at = bytes.len() - 8;
+        bytes[at] = 2;
+        let items = read_all(&bytes);
+        assert!(matches!(
+            items[1],
+            Err(ArchiveError::Corrupt("entry count does not match"))
+        ));
+    }
+
+    #[test]
+    fn version_0_is_no_archive_and_reserved_or_trailing_bytes_are_ignored() {
+        let mut bytes = write_all(&[bare()]);
+        bytes[10..12].copy_from_slice(&[7, 7]);
+        bytes.extend(b"more");
+        let items = read_all(&bytes);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].is_ok());
+        bytes[8..10].copy_from_slice(&[0, 0]);
+        assert!(matches!(
+            Reader::new(&bytes[..]),
+            Err(ArchiveError::NotAnArchive)
+        ));
+    }
 }
