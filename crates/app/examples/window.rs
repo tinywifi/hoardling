@@ -43,9 +43,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if theme != ColorScheme::Unknown {
         window.global::<Palette>().set_color_scheme(theme);
     }
-    window.set_rows(ModelRc::new(MapModel::new(shown.clone(), |clip: Clip| {
-        clip.row
-    })));
+    show_rows(&window, &shown);
     window.set_selected(selected.or(first_recent).unwrap_or(0) as i32);
     window.set_query(query.into());
     window.set_notice(notice.into());
@@ -56,6 +54,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.on_search(move |query| {
         let window = weak.unwrap();
         model.set_vec(find(&clips, &query));
+        show_rows(&window, &model);
         window.set_selected(0);
         show_preview(&window, &model);
     });
@@ -90,6 +89,11 @@ fn find(clips: &[Clip], query: &str) -> Vec<Clip> {
     let query = query.to_lowercase();
     let matches = |clip: &&Clip| clip.row.line.to_lowercase().contains(&query);
     clips.iter().filter(matches).cloned().collect()
+}
+
+fn show_rows(window: &MainWindow, shown: &Rc<VecModel<Clip>>) {
+    let rows = MapModel::new(shown.clone(), |clip: Clip| clip.row);
+    window.set_rows(ModelRc::new(rows));
 }
 
 fn show_preview(window: &MainWindow, shown: &VecModel<Clip>) {

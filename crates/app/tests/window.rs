@@ -316,6 +316,25 @@ fn selection_stays_in_view() {
 }
 
 #[test]
+fn new_rows_bring_the_selection_back_into_view() {
+    let fixture = Fixture::new(clips(1000));
+    let top = fixture.top_of("clip 1, 3m");
+    fixture.scroll(100.0, 200.0, -5000.0);
+    assert!(
+        fixture
+            .built_rows()
+            .iter()
+            .all(|row| row.accessible_item_index() != Some(0))
+    );
+
+    fixture
+        .window
+        .set_rows(ModelRc::new(VecModel::from(clips(900))));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert!((fixture.top_of("clip 1, 3m") - top).abs() <= 8.0);
+}
+
+#[test]
 fn every_preview_starts_at_the_top() {
     let fixture = Fixture::new(clips(1));
     let long = |kind, name: &str| {

@@ -280,6 +280,7 @@ component KeyHelp inherits HorizontalLayout {
 }
 
 export component MainWindow inherits Window {
+    // Set a new model for every search, which also scrolls back to the selection.
     in property <[ClipRow]> rows;
     in-out property <int> selected;
     in-out property <string> query;
