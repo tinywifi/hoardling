@@ -1,5 +1,6 @@
-//! Hotkeys, the notice and the watch for waking only work on the main thread,
-//! which the test harness never gives to a test. So this is a program of its own.
+//! Hotkeys, the notice, the watch for waking and promised clipboard data only work
+//! on the main thread, which the test harness never gives to a test. So this is a
+//! program of its own.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
@@ -11,32 +12,52 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use hoardling_core::{Source, Wanted};
+    use hoardling_sys::macos::clipboard::{self, Listener};
     use hoardling_sys::shell::Shell;
-    use hoardling_sys::{Error, HotkeyProblem, contrast, notice, session_end, wake};
-    use objc2::MainThreadMarker;
-    use objc2::rc::autoreleasepool;
+    use hoardling_sys::{
+        Copied, Error, Fields, HotkeyProblem, contrast, notice, session_end, wake,
+    };
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{AnyThread, MainThreadMarker, define_class, msg_send};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification,
-        NSEventMask, NSStatusWindowLevel, NSWorkspace,
-        NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+        NSEventMask, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
+        NSPasteboardType, NSPasteboardWriting, NSRunningApplication, NSStatusWindowLevel,
+        NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+        NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
         NSWorkspaceDidWakeNotification,
     };
-    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSNotificationCenter};
-    use std::cell::Cell;
+    use objc2_foundation::{
+        NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotificationCenter, NSString,
+    };
+    use std::cell::{Cell, RefCell};
+    use std::io::{BufRead, BufReader};
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::process::{Command, Stdio};
     use std::rc::Rc;
+    use std::sync::mpsc;
+    use std::thread;
     use std::time::{Duration, Instant};
+
+    const PROMISE: &str = "HOARDLING_TEST_PROMISE";
+    const TEXT: &str = "public.utf8-plain-text";
+    const OTHER_TYPES: [&str; 3] = ["public.html", "public.png", "org.chromium.source-url"];
 
     type Test = fn(&NSApplication);
 
     pub fn main() {
+        if std::env::var_os(PROMISE).is_some() {
+            promise();
+        }
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 5] = [
+        let tests: [(&str, Test); 7] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -45,6 +66,14 @@ mod macos {
             (
                 "waking_is_reported_until_the_watch_is_dropped",
                 waking_is_reported_until_the_watch_is_dropped,
+            ),
+            (
+                "unread_formats_are_never_requested",
+                unread_formats_are_never_requested,
+            ),
+            (
+                "every_app_in_front_since_the_last_poll_is_judged",
+                every_app_in_front_since_the_last_poll_is_judged,
             ),
             (
                 "the_end_is_reported_until_the_watch_is_dropped",
@@ -147,6 +176,170 @@ mod macos {
         drop(watch);
         wake();
         assert_eq!(count.get(), 2);
+    }
+
+    define_class!(
+        // SAFETY: NSObject asks nothing of its subclasses, and there is no Drop.
+        #[unsafe(super(NSObject))]
+        struct Provider;
+
+        // SAFETY: nothing to uphold.
+        unsafe impl NSObjectProtocol for Provider {}
+
+        // SAFETY: the signature is that of the protocol.
+        unsafe impl NSPasteboardItemDataProvider for Provider {
+            #[unsafe(method(pasteboard:item:provideDataForType:))]
+            fn provide(
+                &self,
+                _: Option<&NSPasteboard>,
+                item: &NSPasteboardItem,
+                ty: &NSPasteboardType,
+            ) {
+                println!("asked {ty}");
+                item.setData_forType(&NSData::with_bytes(b"hi"), ty);
+            }
+        }
+    );
+
+    /// Another program that only promises its data, and says what it was asked for.
+    fn promise() -> ! {
+        let mtm = MainThreadMarker::new().unwrap();
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.finishLaunching();
+        // SAFETY: the plain initialiser of NSObject.
+        let provider: Retained<Provider> = unsafe { msg_send![Provider::alloc(), init] };
+        let types = [TEXT]
+            .into_iter()
+            .chain(OTHER_TYPES)
+            .map(NSString::from_str);
+        let types: Vec<_> = types.collect();
+        let item = NSPasteboardItem::new();
+        assert!(item.setDataProvider_forTypes(
+            ProtocolObject::from_ref(&*provider),
+            &NSArray::from_retained_slice(&types),
+        ));
+        write(item);
+        println!("ready");
+        // Longer than the test waits, in case it ends without stopping this.
+        run(&app, Duration::from_secs(60));
+        std::process::exit(0);
+    }
+
+    fn write(item: Retained<NSPasteboardItem>) {
+        let clipboard = NSPasteboard::generalPasteboard();
+        clipboard.clearContents();
+        let writers = [ProtocolObject::<dyn NSPasteboardWriting>::from_retained(
+            item,
+        )];
+        assert!(clipboard.writeObjects(&NSArray::from_retained_slice(&writers)));
+    }
+
+    /// What is read of a copy that is only promised, and what was asked of its app.
+    fn read_promised(wanted: Wanted, address: bool) -> (Option<Copied>, Vec<String>) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .env(PROMISE, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, lines) = mpsc::channel();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let ready = lines.recv_timeout(Duration::from_secs(20));
+
+        let (tx, read) = mpsc::channel();
+        thread::spawn(move || {
+            let with = Fields {
+                title: false,
+                address,
+            };
+            let _ = tx.send(clipboard::read(&|_| wanted.clone(), with));
+        });
+        let read = read.recv_timeout(Duration::from_secs(20));
+        // What it says arrives a moment later.
+        thread::sleep(Duration::from_millis(300));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(ready.as_deref(), Ok("ready"));
+        let asked = lines.iter().map(|line| line.replace("asked ", ""));
+        (read.unwrap().unwrap(), asked.collect())
+    }
+
+    fn unread_formats_are_never_requested(_: &NSApplication) {
+        let rule = String::new();
+        let (copied, asked) = read_promised(Wanted::Nothing { rule }, true);
+        assert_eq!(copied, None);
+        assert_eq!(asked, [""; 0]);
+
+        let text_only = || Wanted::Chosen {
+            only: vec!["text/plain".to_string()],
+            without: Vec::new(),
+            judge: false,
+        };
+        let (copied, asked) = read_promised(text_only(), false);
+        assert_eq!(copied.unwrap().capture.text(), Some("hi"));
+        assert_eq!(asked, [TEXT]);
+        let (_, asked) = read_promised(text_only(), true);
+        assert_eq!(asked, [TEXT, OTHER_TYPES[2]]);
+        let (_, asked) = read_promised(Wanted::All, false);
+        assert_eq!(asked.len(), 4, "{asked:?}");
+    }
+
+    fn every_app_in_front_since_the_last_poll_is_judged(app: &NSApplication) {
+        const FINDER: &str = "com.apple.finder";
+        let count = Rc::new(Cell::new(0));
+        let counter = count.clone();
+        let _listener = Listener::new(Box::new(move || counter.set(counter.get() + 1))).unwrap();
+        run(app, Duration::from_millis(600));
+
+        let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+            &NSString::from_str(FINDER),
+        );
+        let finder = finder.firstObject().expect("Finder is always running");
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        // SAFETY: constants of the framework, and the user info that it documents.
+        unsafe {
+            let info = NSDictionary::from_slices(&[NSWorkspaceApplicationKey], &[&*finder]);
+            center.postNotificationName_object_userInfo(
+                NSWorkspaceDidActivateApplicationNotification,
+                None,
+                Some(info.cast_unchecked()),
+            );
+        }
+        let item = NSPasteboardItem::new();
+        item.setData_forType(&NSData::with_bytes(b"hi"), &NSString::from_str(TEXT));
+        let before = count.get();
+        write(item);
+        let until = Instant::now() + Duration::from_secs(3);
+        while count.get() == before && Instant::now() < until {
+            run(app, Duration::from_millis(50));
+        }
+        assert_eq!(count.get(), before + 1);
+
+        let is_finder = |source: &Source| source.path.as_deref() == Some(FINDER);
+        let asked = RefCell::new(Vec::new());
+        let all = |source: &Source| {
+            asked.borrow_mut().push(source.clone());
+            Wanted::All
+        };
+        let copied = clipboard::read(&all, Fields::default()).unwrap().unwrap();
+        let sources: Vec<Source> = copied.sources().cloned().collect();
+        assert!(*asked.borrow() == sources);
+        assert!(sources.iter().any(is_finder), "{sources:?}");
+        let but_finder = |source: &Source| match is_finder(source) {
+            true => Wanted::Nothing {
+                rule: String::new(),
+            },
+            false => Wanted::All,
+        };
+        assert_eq!(
+            clipboard::read(&but_finder, Fields::default()).unwrap(),
+            None
+        );
     }
 
     // The setting itself cannot be changed on a runner.

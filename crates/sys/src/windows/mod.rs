@@ -7,7 +7,7 @@ pub(crate) mod http;
 pub mod language;
 pub mod notice;
 pub mod ocr;
-pub mod origin;
+mod origin;
 mod owner;
 pub mod paste;
 pub mod place;

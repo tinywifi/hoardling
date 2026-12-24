@@ -3,8 +3,9 @@
 // The pasteboard is shared by the whole login session, so run these with
 // --test-threads=1 and do not copy anything while they run.
 
-use hoardling_core::{Capture, Format};
+use hoardling_core::{App, Capture, Format, Seen, Wanted};
 use hoardling_sys::macos::clipboard::{self, Listener};
+use hoardling_sys::{Copied, Error, Fields};
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -55,8 +56,17 @@ fn first_item_types() -> Vec<String> {
     first.types().iter().map(|t| t.to_string()).collect()
 }
 
+fn read() -> Result<Option<Copied>, Error> {
+    clipboard::read(&|_| Wanted::All, Fields::default())
+}
+
 fn read_capture() -> Capture {
-    clipboard::read().expect("read").expect("a capture")
+    read().expect("read").expect("a capture").capture
+}
+
+fn names(capture: &Capture) -> Vec<&str> {
+    let formats = capture.formats.iter();
+    formats.map(|format| format.name.as_str()).collect()
 }
 
 fn data<'a>(capture: &'a Capture, name: &str) -> Option<&'a [u8]> {
@@ -84,11 +94,24 @@ fn png_to(file_type: NSBitmapImageFileType) -> Vec<u8> {
 #[test]
 fn text_round_trip() {
     let _guard = lock();
-    let text = "caf\u{e9} \u{1f600} \u{65e5}\u{672c}\n\ttabs and lines";
-    copy_elsewhere(&[&[("public.utf8-plain-text", text.as_bytes())]]);
-    let capture = read_capture();
-    assert_eq!(capture.text(), Some(text));
-    assert_eq!(capture.formats.len(), 1);
+    for text in [
+        "caf\u{e9} \u{1f600} \u{65e5}\u{672c}\n\ttabs and lines",
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+        "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{457}\u{436}\u{430}\u{43a}",
+        "5 \u{3bc}m and 5 \u{b5}m",
+        "\u{feff}a\u{200b}b\u{200d}c\u{200e}d\u{2060}e\u{ad}f",
+    ] {
+        copy_elsewhere(&[&[("public.utf8-plain-text", text.as_bytes())]]);
+        let capture = read_capture();
+        assert_eq!(capture.text(), Some(text));
+        assert_eq!(capture.formats.len(), 1);
+
+        // What we write ourselves is not read back.
+        clipboard::write(&capture.formats).expect("write");
+        let ty = NSString::from_str("public.utf8-plain-text");
+        let written = NSPasteboard::generalPasteboard().stringForType(&ty);
+        assert_eq!(written.map(|text| text.to_string()).as_deref(), Some(text));
+    }
 }
 
 #[test]
@@ -121,6 +144,93 @@ fn tiff_is_stored_as_png() {
     let png = data(&capture, "image/png").expect("a png");
     assert_eq!(&png[..8], &PNG_2X2[..8]);
     assert!(data(&capture, "mac:public.tiff").is_none());
+}
+
+#[test]
+fn one_image_format_is_stored() {
+    let _guard = lock();
+    let tiff = png_to(NSBitmapImageFileType::TIFF);
+    let jpeg = png_to(NSBitmapImageFileType::JPEG);
+    copy_elsewhere(&[&[
+        ("public.jpeg", &jpeg),
+        ("public.tiff", &tiff),
+        ("public.png", &PNG_2X2),
+    ]]);
+    let capture = read_capture();
+    assert_eq!(names(&capture), ["image/png"]);
+    assert_eq!(data(&capture, "image/png"), Some(&PNG_2X2[..]));
+
+    // A broken one makes room for the next best.
+    copy_elsewhere(&[&[("public.png", b"broken"), ("public.tiff", &tiff)]]);
+    let capture = read_capture();
+    assert_eq!(names(&capture), ["image/png"]);
+    let png = data(&capture, "image/png").expect("a png");
+    assert_eq!(&png[..8], &PNG_2X2[..8]);
+
+    copy_elsewhere(&[&[("public.jpeg", &jpeg)]]);
+    assert_eq!(names(&read_capture()), ["mac:public.jpeg"]);
+}
+
+#[test]
+fn broken_bitmap_is_skipped() {
+    let _guard = lock();
+    copy_elsewhere(&[&[
+        ("public.png", b"broken"),
+        ("public.tiff", b"broken too"),
+        ("public.utf8-plain-text", b"hi"),
+    ]]);
+    assert_eq!(names(&read_capture()), ["text/plain"]);
+}
+
+#[test]
+fn a_text_that_cannot_be_read_is_not_left_out_silently() {
+    let _guard = lock();
+    let big = vec![b'x'; (64 << 20) + 1];
+    copy_elsewhere(&[
+        &[("public.utf8-plain-text", b"one")],
+        &[("public.utf8-plain-text", &big)],
+    ]);
+    assert!(matches!(read(), Err(Error::Os(_))));
+}
+
+#[test]
+fn an_address_is_only_read_if_it_is_needed() {
+    let _guard = lock();
+    copy_elsewhere(&[&[
+        ("public.utf8-plain-text", b"hi"),
+        (
+            "org.chromium.source-url",
+            b"https://ann:secret@example.com/page",
+        ),
+    ]]);
+    let address = |address| {
+        let title = false;
+        // The address is not among the formats that are wanted here.
+        let text_only = |_: &_| Wanted::Chosen {
+            only: vec!["text/plain".to_string()],
+            without: Vec::new(),
+            judge: false,
+        };
+        let copied = clipboard::read(&text_only, Fields { title, address });
+        let copied = copied.expect("read").expect("a capture");
+        assert_eq!(names(&copied.capture), ["text/plain"]);
+        copied.source.page_address
+    };
+    assert_eq!(address(false), Seen::Missing);
+    assert!(address(true) == Seen::Text("https://example.com/page".to_string()));
+}
+
+#[test]
+fn a_copy_from_another_device_has_no_app_of_this_one() {
+    let _guard = lock();
+    copy_elsewhere(&[&[
+        ("public.utf8-plain-text", b"hi"),
+        ("com.apple.is-remote-clipboard", b""),
+    ]]);
+    let copied = read().expect("read").expect("a capture");
+    assert_eq!(copied.source.program, None);
+    assert_eq!(copied.source.front, App::default());
+    assert!(copied.others.is_empty());
 }
 
 #[test]
@@ -159,7 +269,12 @@ fn private_marker_is_skipped() {
         "org.nspasteboard.AutoGeneratedType",
     ] {
         copy_elsewhere(&[&[("public.utf8-plain-text", b"secret"), (marker, b"")]]);
-        assert_eq!(clipboard::read().expect("read"), None, "{marker}");
+        let with = Fields {
+            title: true,
+            address: true,
+        };
+        let read = clipboard::read(&|_| panic!("a private copy is nobody's business"), with);
+        assert_eq!(read.expect("read"), None, "{marker}");
     }
 }
 
@@ -171,7 +286,7 @@ fn own_write_is_ignored() {
         data: b"from us".to_vec(),
     }])
     .expect("write");
-    assert_eq!(clipboard::read().expect("read"), None);
+    assert_eq!(read().expect("read"), None);
     assert!(first_item_types().contains(&"app.hoardling.own".to_string()));
 }
 
@@ -222,7 +337,11 @@ fn declared_source_app_is_used() {
         ("public.utf8-plain-text", b"hello"),
         ("org.nspasteboard.source", b"com.example.editor"),
     ]]);
-    let capture = read_capture();
+    let copied = read().expect("read").expect("a capture");
+    assert_eq!(copied.source.path.as_deref(), Some("com.example.editor"));
+    assert_eq!(copied.source.program, None);
+    assert!(!copied.source.guessed);
+    let capture = copied.capture;
     assert_eq!(capture.source_app.as_deref(), Some("com.example.editor"));
     assert!(capture.formats.iter().all(|f| !f.name.contains("source")));
 }
@@ -279,7 +398,7 @@ fn marker_on_a_later_item_skips_the_whole_clip() {
             ("org.nspasteboard.ConcealedType", b""),
         ],
     ]);
-    assert_eq!(clipboard::read().expect("read"), None);
+    assert_eq!(read().expect("read"), None);
 }
 
 #[test]

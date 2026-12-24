@@ -2,6 +2,7 @@ use hoardling_core::{Capture, Format};
 use std::fmt;
 
 pub mod autostart;
+mod clipboard;
 pub mod contrast;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub mod fake;
@@ -18,7 +19,7 @@ pub mod machine;
 pub mod macos;
 pub mod notice;
 pub mod ocr;
-pub mod origin;
+mod origin;
 pub mod place;
 pub mod session_end;
 #[cfg(any(windows, target_os = "macos"))]
@@ -32,6 +33,8 @@ pub mod wake;
 pub mod window;
 #[cfg(windows)]
 pub mod windows;
+
+pub use clipboard::{Copied, Fields};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {

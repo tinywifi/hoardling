@@ -1,17 +1,18 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use hoardling_core::{Capture, Format};
+use hoardling_core::{Format, Seen, Source, Wanted};
 use windows::Win32::Foundation::{
-    GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND,
+    LPARAM, LRESULT, SetLastError, WPARAM,
 };
 use windows::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows::Win32::System::DataExchange::{
-    AddClipboardFormatListener, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber,
+    AddClipboardFormatListener, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats,
+    GetClipboardData, GetClipboardFormatNameW, GetClipboardOwner, IsClipboardFormatAvailable,
     RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,14 +20,17 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetForegroundWindow,
-    GetWindowLongPtrW, HWND_MESSAGE, IsHungAppWindow, RegisterClassW, SetWindowLongPtrW,
-    WM_CLIPBOARDUPDATE, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_MESSAGE,
+    IsHungAppWindow, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW,
+    WM_CLIPBOARDUPDATE, WM_NULL, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
-use super::owner::{OpenedClipboard, executable, file_name, process_of};
-use crate::Error;
+use super::origin::{Look, look};
+use super::owner::{OpenedClipboard, is_same_copy};
+use crate::clipboard::assemble;
+use crate::origin::address_in_html;
+use crate::{Copied, Error, Fields};
 
 const CF_DIB: u32 = 8;
 pub(super) const CF_UNICODETEXT: u32 = 13;
@@ -39,6 +43,11 @@ const MAX_TOTAL_BYTES: usize = 128 << 20;
 // Covers the open retries plus a slow owner rendering or releasing its data.
 const DEADLINE: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
+// How long to wait for an owner to answer, at first and at most.
+const ANSWER_WAIT: Duration = Duration::from_millis(50);
+const LONGEST_ANSWER_WAIT: Duration = Duration::from_millis(400);
+/// How often a copy that is replaced by a newer one while we get to it is let go.
+const NEWER_COPIES: u32 = 5;
 
 // Process-specific or OLE-only formats that mean nothing once stored.
 const SKIPPED_NAMES: &[&str] = &[
@@ -57,6 +66,9 @@ const SKIPPED_NAMES: &[&str] = &[
     "DragContext",
     "DragImageBits",
 ];
+
+// The same picture once more, for programs that know no PNG.
+const PICTURE_NAMES: &[&str] = &["JFIF", "GIF", "System.Drawing.Bitmap"];
 
 struct Ids {
     html: u32,
@@ -114,58 +126,147 @@ fn os_error(what: &str, err: windows::core::Error) -> Error {
     Error::Os(format!("{what}: {err}"))
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+/// What the listener saw at the last change, for a read that gets to it later.
+static LAST: Mutex<Option<Look>> = Mutex::new(None);
+/// Whether the last read wanted a title. Then the listener takes the next one at
+/// the moment of the copy, and otherwise it leaves titles alone.
+static TITLES: AtomicBool = AtomicBool::new(false);
+
+fn last() -> MutexGuard<'static, Option<Look>> {
+    LAST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct RawFormat {
-    id: u32,
-    name: String,
-    data: Vec<u8>,
+pub(super) fn remember_source() {
+    let look = look(TITLES.load(Ordering::Relaxed));
+    *last() = Some(look);
 }
 
-struct Snapshot {
-    formats: Vec<RawFormat>,
-    source_app: Option<String>,
-}
-
-struct Available {
-    id: u32,
-    name: String,
+/// Without a look at the copy that is there now, its event is still on the way, or
+/// another program had data delivered and that raised the number. Looking now is
+/// as early as it gets in both cases.
+fn look_at_copy(title: bool) -> Look {
+    let last = last().clone();
+    let same = last.filter(|look| is_same_copy(look.sequence));
+    same.unwrap_or_else(|| look(title))
 }
 
 /// Meant for the worker thread: blocks for up to a few seconds (more if it
 /// has to wait out a stuck owner and retry) when another program holds the
 /// clipboard or renders slowly.
-pub fn read() -> Result<Option<Capture>, Error> {
+///
+/// `want` is asked before any data is, and only about copies that are not marked
+/// private. It does not know the address of a page yet, and it can be asked again
+/// if a newer copy comes in between.
+pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
     let ids = ids()?;
-    let sequence = unsafe { GetClipboardSequenceNumber() };
-    let mut attempt =
-        run_with_deadline("clipboard-read", move |cancelled| snapshot(ids, cancelled));
-    // The clip that started this is lost when the owner was stuck, so look
-    // once more unless something newer has been copied since.
-    if attempt.is_err() {
-        thread::sleep(RETRY_AFTER);
-        if unsafe { GetClipboardSequenceNumber() } == sequence {
-            attempt =
-                run_with_deadline("clipboard-read", move |cancelled| snapshot(ids, cancelled));
+    TITLES.store(with.title, Ordering::Relaxed);
+    for _ in 0..NEWER_COPIES {
+        let look = look_at_copy(with.title);
+        let sequence = look.sequence;
+        let Some(private) = is_private(ids, sequence)? else {
+            continue;
+        };
+        // SAFETY: plain query.
+        if private || unsafe { CountClipboardFormats() } == 0 {
+            return Ok(None);
         }
+        let mut source = look.source(with.title);
+        let wanted = want(&source);
+        if matches!(wanted, Wanted::Nothing { .. }) {
+            return Ok(None);
+        }
+        let taking = move |cancelled: &AtomicBool| take(ids, &wanted, with.address, cancelled);
+        let Some(taken) = with_copy(sequence, taking)? else {
+            continue;
+        };
+        source.page_address = taken.address;
+        let formats = taken.formats.into_iter();
+        let formats = formats.filter_map(|raw| convert_one(raw, ids)).collect();
+        return assemble(formats, &taken.reads, source, Vec::new());
     }
-    let Some(snapshot) = flatten(attempt)? else {
-        return Ok(None);
+    Ok(None)
+}
+
+/// `None` if there is another copy by now. The names of the formats can be asked
+/// for without opening the clipboard, so that only one marker has to be read.
+fn is_private(ids: &'static Ids, sequence: u32) -> Result<Option<bool>, Error> {
+    // SAFETY: plain query.
+    let has = |id: &u32| unsafe { IsClipboardFormatAvailable(*id) }.is_ok();
+    if [ids.own, ids.exclude, ids.viewer_ignore].iter().any(has) {
+        return Ok(Some(true));
+    }
+    if !has(&ids.history) {
+        return Ok(Some(false));
+    }
+    with_copy(sequence, |_| {
+        // An unreadable marker counts as private.
+        let mark = copy_format(ids.history, 64);
+        !mark.is_some_and(|d| d.first_chunk::<4>().is_some_and(|c| *c != [0; 4]))
+    })
+}
+
+/// Runs `work` with the clipboard open. `None` if there is another copy by now.
+fn with_copy<T: Send + 'static>(
+    sequence: u32,
+    work: impl Fn(&AtomicBool) -> T + Clone + Send + 'static,
+) -> Result<Option<T>, Error> {
+    let attempt = || {
+        if !owner_answers(sequence) {
+            return Err(Stuck);
+        }
+        let work = work.clone();
+        run_with_deadline("clipboard-read", move |cancelled| {
+            let _open = OpenedClipboard::acquire()?;
+            Ok(is_same_copy(sequence).then(|| work(cancelled)))
+        })
     };
-    let formats = convert_all(snapshot.formats, ids);
-    if formats.is_empty() {
-        return Ok(None);
+    let mut result = attempt();
+    // The clip is lost when the owner was stuck, so look once more unless
+    // something newer has been copied since.
+    if result.is_err() {
+        thread::sleep(RETRY_AFTER);
+        if !is_same_copy(sequence) {
+            return Ok(None);
+        }
+        result = attempt();
     }
-    Ok(Some(Capture {
-        formats,
-        source_app: snapshot.source_app,
-        at: now_ms(),
-    }))
+    flatten(result)
+}
+
+/// While we wait for data the clipboard stays open, and nobody can copy anything.
+/// An owner that does not even answer this cannot deliver either, so wait for it
+/// before opening the clipboard. A newer copy ends the wait.
+fn owner_answers(sequence: u32) -> bool {
+    let until = Instant::now() + DEADLINE;
+    let mut wait = ANSWER_WAIT;
+    while is_same_copy(sequence) {
+        let started = Instant::now();
+        if answers_within(wait) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        // The system does not wait at all for a window that it takes for hung.
+        thread::sleep(wait.saturating_sub(started.elapsed()));
+        wait = (wait * 2).min(LONGEST_ANSWER_WAIT);
+    }
+    true
+}
+
+fn answers_within(limit: Duration) -> bool {
+    // SAFETY: the message does nothing, and a stale window is allowed.
+    unsafe {
+        let Ok(owner) = GetClipboardOwner() else {
+            return true;
+        };
+        SetLastError(ERROR_SUCCESS);
+        let limit = limit.as_millis() as u32;
+        let flags = SMTO_ABORTIFHUNG;
+        let sent = SendMessageTimeoutW(owner, WM_NULL, WPARAM(0), LPARAM(0), flags, limit, None);
+        // Any other error means that there is no such window any more.
+        sent.0 != 0 || !matches!(GetLastError(), ERROR_SUCCESS | ERROR_TIMEOUT)
+    }
 }
 
 // The clipboard owner did not answer in time.
@@ -229,47 +330,69 @@ fn run_with_deadline<T: Send + 'static>(
     }
 }
 
-fn snapshot(ids: &Ids, cancelled: &AtomicBool) -> Result<Option<Snapshot>, Error> {
-    let _open = OpenedClipboard::acquire()?;
-    let available = list_formats();
-    if available.is_empty() {
-        return Ok(None);
-    }
-    let has = |id: u32| available.iter().any(|f| f.id == id);
-    if has(ids.exclude) || has(ids.viewer_ignore) || has(ids.own) {
-        return Ok(None);
-    }
-    if has(ids.history) {
-        // An unreadable marker counts as private.
-        let allowed = copy_format(ids.history, 64)
-            .is_some_and(|d| d.first_chunk::<4>().is_some_and(|c| *c != [0; 4]));
-        if !allowed {
-            return Ok(None);
-        }
-    }
-    let source_app = source_app();
+struct Available {
+    id: u32,
+    name: String,
+}
+
+/// One format under our name, and the system's formats that can deliver it, the
+/// best first.
+struct Offer {
+    name: String,
+    ids: Vec<u32>,
+}
+
+struct RawFormat {
+    id: u32,
+    name: String,
+    data: Vec<u8>,
+}
+
+struct Taken {
+    formats: Vec<RawFormat>,
+    /// What was asked for, whether it could be delivered or not.
+    reads: Vec<String>,
+    address: Seen,
+}
+
+fn take(ids: &Ids, wanted: &Wanted, with_address: bool, cancelled: &AtomicBool) -> Taken {
+    let offers = offers(&list_formats(), ids);
+    let names: Vec<&str> = offers.iter().map(|offer| &*offer.name).collect();
+    let reads: Vec<String> = wanted.reads(&names).into_iter().map(String::from).collect();
     let mut formats = Vec::new();
+    let mut address = Seen::Missing;
     let mut total = 0usize;
-    for id in select(&available, ids) {
-        let remaining = MAX_TOTAL_BYTES - total;
-        if remaining == 0 || cancelled.load(Ordering::SeqCst) {
+    for Offer { name, ids: ways } in offers {
+        let has_address = with_address && name == "text/html";
+        let is_wanted = reads.contains(&name);
+        if !has_address && !is_wanted {
+            continue;
+        }
+        let limit = (MAX_TOTAL_BYTES - total).min(MAX_FORMAT_BYTES);
+        if limit == 0 || cancelled.load(Ordering::SeqCst) {
             break;
         }
-        let Some(data) = copy_format(id, remaining.min(MAX_FORMAT_BYTES)) else {
-            continue;
-        };
-        total += data.len();
-        let name = available
-            .iter()
-            .find(|f| f.id == id)
-            .map(|f| f.name.clone())
-            .unwrap_or_default();
-        formats.push(RawFormat { id, name, data });
+        let found = ways.into_iter().find_map(|id| {
+            let data = copy_format(id, limit)?;
+            let is_broken = [ids.png, ids.png_mime].contains(&id) && !convert::is_png(&data);
+            (!is_broken).then_some((id, data))
+        });
+        if has_address {
+            let html = found.as_ref().map(|(_, data)| address_in_html(data));
+            address = html.unwrap_or(Seen::Unreadable);
+        }
+        if let Some((id, data)) = found
+            && is_wanted
+        {
+            total += data.len();
+            formats.push(RawFormat { id, name, data });
+        }
     }
-    Ok(Some(Snapshot {
+    Taken {
         formats,
-        source_app,
-    }))
+        reads,
+        address,
+    }
 }
 
 fn list_formats() -> Vec<Available> {
@@ -296,45 +419,51 @@ fn format_name(id: u32) -> String {
     String::from_utf16_lossy(&buf[..len.max(0) as usize])
 }
 
-// Decides which formats are worth rendering. Everything else is left alone so
-// owners that render lazily are not asked for data we would throw away.
-fn select(available: &[Available], ids: &Ids) -> Vec<u32> {
-    let has = |id: u32| available.iter().any(|f| f.id == id);
-    let mut wanted = Vec::new();
-    if has(CF_UNICODETEXT) {
-        wanted.push(CF_UNICODETEXT);
-    }
-    if has(CF_HDROP) {
-        wanted.push(CF_HDROP);
-    }
-    let mut have_png = false;
+// What a copy has to offer, without what is of no use later. The byte budget runs
+// out on the last ones, so the useful ones go first.
+fn offers(available: &[Available], ids: &Ids) -> Vec<Offer> {
+    let has = |id: &u32| available.iter().any(|f| f.id == *id);
+    let known: [(&str, &[u32]); 5] = [
+        ("text/plain", &[CF_UNICODETEXT]),
+        ("text/html", &[ids.html]),
+        ("text/rtf", &[ids.rtf]),
+        ("image/png", &[ids.png, ids.png_mime, CF_DIBV5, CF_DIB]),
+        ("text/uri-list", &[CF_HDROP]),
+    ];
+    let mut offers: Vec<Offer> = known
+        .iter()
+        .map(|(name, ways)| Offer {
+            name: name.to_string(),
+            ids: ways.iter().copied().filter(has).collect(),
+        })
+        .filter(|offer| !offer.ids.is_empty())
+        .collect();
+    let mut has_picture = offers.iter().any(|offer| offer.name == "image/png");
+    let markers = [ids.own, ids.exclude, ids.viewer_ignore, ids.history];
     for f in available.iter().filter(|f| REGISTERED.contains(&f.id)) {
-        let is_png = f.id == ids.png || f.id == ids.png_mime;
-        let marker = [ids.own, ids.exclude, ids.viewer_ignore, ids.history].contains(&f.id);
-        if marker || SKIPPED_NAMES.contains(&f.name.as_str()) || (is_png && have_png) {
+        let is_known = known.iter().any(|(_, ways)| ways.contains(&f.id));
+        let name = f.name.as_str();
+        let is_useless = name.is_empty() || SKIPPED_NAMES.contains(&name);
+        if is_known || is_useless || markers.contains(&f.id) {
             continue;
         }
-        have_png |= is_png;
-        wanted.push(f.id);
-    }
-    if !have_png {
-        if has(CF_DIBV5) {
-            wanted.push(CF_DIBV5);
-        } else if has(CF_DIB) {
-            wanted.push(CF_DIB);
+        if is_picture(name) {
+            if has_picture {
+                continue;
+            }
+            has_picture = true;
         }
+        offers.push(Offer {
+            name: format!("win:{name}"),
+            ids: vec![f.id],
+        });
     }
-    // The byte budget runs out on the last ones, so the useful ones go first.
-    wanted.sort_by_key(|&id| match id {
-        CF_UNICODETEXT => 0,
-        id if id == ids.html => 1,
-        id if id == ids.rtf => 2,
-        CF_DIBV5 | CF_DIB => 3,
-        id if id == ids.png || id == ids.png_mime => 3,
-        CF_HDROP => 4,
-        _ => 5,
-    });
-    wanted
+    offers
+}
+
+fn is_picture(name: &str) -> bool {
+    // A drawing is more than a picture of it.
+    PICTURE_NAMES.contains(&name) || name.starts_with("image/") && name != "image/svg+xml"
 }
 
 fn copy_format(id: u32, limit: usize) -> Option<Vec<u8>> {
@@ -359,50 +488,23 @@ fn copy_format(id: u32, limit: usize) -> Option<Vec<u8>> {
     }
 }
 
-fn source_app() -> Option<String> {
-    let program = |window| file_name(&executable(process_of(window)?)?);
-    unsafe {
-        let owner = GetClipboardOwner().ok();
-        owner
-            .and_then(program)
-            .or_else(|| program(GetForegroundWindow()))
-    }
-}
-
-fn convert_all(raw: Vec<RawFormat>, ids: &Ids) -> Vec<Format> {
-    let mut out = Vec::new();
-    for item in raw {
-        let id = item.id;
-        let converted: Option<(&str, Vec<u8>)> = if id == CF_UNICODETEXT {
-            Some(("text/plain", convert::utf16_text(&item.data).into_bytes()))
-        } else if id == CF_HDROP {
-            convert::hdrop_to_uris(&item.data, &ansi_to_string)
-                .map(|u| ("text/uri-list", u.into_bytes()))
-        } else if id == ids.html {
-            convert::html_fragment(&item.data).map(|f| ("text/html", f))
-        } else if id == ids.rtf {
-            let mut data = item.data;
-            data.truncate(convert::trim_nul(&data).len());
-            Some(("text/rtf", data))
-        } else if id == ids.png || id == ids.png_mime {
-            convert::is_png(&item.data).then_some(("image/png", item.data))
-        } else if id == CF_DIBV5 || id == CF_DIB {
-            convert::dib_to_png(&item.data).map(|p| ("image/png", p))
-        } else {
-            out.push(Format {
-                name: format!("win:{}", item.name),
-                data: item.data,
-            });
-            continue;
-        };
-        if let Some((name, data)) = converted {
-            out.push(Format {
-                name: name.to_string(),
-                data,
-            });
-        }
-    }
-    out
+fn convert_one(raw: RawFormat, ids: &Ids) -> Option<Format> {
+    let RawFormat { id, name, mut data } = raw;
+    let data = if id == CF_UNICODETEXT {
+        convert::utf16_text(&data).into_bytes()
+    } else if id == CF_HDROP {
+        convert::hdrop_to_uris(&data, &ansi_to_string)?.into_bytes()
+    } else if id == ids.html {
+        convert::html_fragment(&data)?
+    } else if id == ids.rtf {
+        data.truncate(convert::trim_nul(&data).len());
+        data
+    } else if id == CF_DIBV5 || id == CF_DIB {
+        convert::dib_to_png(&data)?
+    } else {
+        data
+    };
+    Some(Format { name, data })
 }
 
 fn ansi_to_string(bytes: &[u8]) -> String {
@@ -573,6 +675,7 @@ impl Drop for Listener {
             let _ = DestroyWindow(self.window);
             drop(Box::from_raw(self.callback));
         }
+        *last() = None;
     }
 }
 
@@ -608,6 +711,7 @@ unsafe extern "system" fn window_proc(
         let callback = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const Callback;
         // Null while the window is being created or torn down.
         if let Some(callback) = unsafe { callback.as_ref() } {
+            remember_source();
             callback();
         }
         return LRESULT(0);

@@ -1,23 +1,26 @@
-use crate::Error;
+use super::front::Watch;
+use super::origin;
+use crate::clipboard::assemble;
+use crate::{Copied, Error, Fields};
 use block2::RcBlock;
-use hoardling_core::{Capture, Format};
+use hoardling_core::{Format, Source, Wanted};
 use objc2::AnyThread;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::sel;
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardAccessBehavior,
-    NSPasteboardItem, NSPasteboardWriting, NSWorkspace,
+    NSPasteboardItem, NSPasteboardWriting,
 };
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSTimer};
 use std::cell::Cell;
 use std::ptr::NonNull;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const OWN_TYPE: &str = "app.hoardling.own";
 const SOURCE_TYPE: &str = "org.nspasteboard.source";
+/// On what was copied on the user's iPhone, iPad or another Mac.
+const REMOTE_TYPE: &str = "com.apple.is-remote-clipboard";
 const PRIVATE_TYPES: [&str; 3] = [
     "org.nspasteboard.ConcealedType",
     "org.nspasteboard.TransientType",
@@ -28,6 +31,16 @@ const TIFF: &str = "public.tiff";
 const TEXT: &str = "public.utf8-plain-text";
 const MAX_ITEMS: usize = 1024;
 const PNG: &str = "public.png";
+const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
+// The same picture once more, for programs that know no PNG or TIFF.
+const PICTURES: [&str; 6] = [
+    "public.jpeg",
+    "public.heic",
+    "public.heif",
+    "com.compuserve.gif",
+    "com.microsoft.bmp",
+    "org.webmproject.webp",
+];
 const MAX_FORMAT_BYTES: usize = 64 << 20;
 const POLL_SECONDS: f64 = 0.25;
 const POLL_TOLERANCE_SECONDS: f64 = 0.1;
@@ -37,18 +50,17 @@ static OWN_COUNT: AtomicIsize = AtomicIsize::new(-1);
 /// True from before we clear the pasteboard until `OWN_COUNT` is stored, so a
 /// poll in between never reports our half-written clip.
 static WRITING: AtomicBool = AtomicBool::new(false);
-/// Frontmost app when the last change was noticed. The copy has usually
-/// happened in that app, while by the time the clip is read focus may have moved.
-static FRONTMOST_AT_CHANGE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Polls the pasteboard change count on the run loop of the thread that
 /// creates it, which is the main thread in the app. It never reads content.
 pub struct Listener {
     timer: Retained<NSTimer>,
+    _fronts: Option<Watch>,
 }
 
 impl Listener {
     pub fn new(on_change: Box<dyn Fn()>) -> Result<Listener, Error> {
+        let fronts = origin::watch_fronts();
         let last = Cell::new(change_count());
         let tick = RcBlock::new(move |_timer: NonNull<NSTimer>| {
             autoreleasepool(|_| {
@@ -59,9 +71,10 @@ impl Listener {
                     return;
                 }
                 if now == last.replace(now) || now == OWN_COUNT.load(Ordering::SeqCst) {
+                    origin::forget_earlier_fronts();
                     return;
                 }
-                remember_frontmost();
+                origin::remember_source();
                 on_change();
             });
         });
@@ -71,21 +84,29 @@ impl Listener {
             NSTimer::scheduledTimerWithTimeInterval_repeats_block(POLL_SECONDS, true, &tick)
         };
         timer.setTolerance(POLL_TOLERANCE_SECONDS);
-        Ok(Listener { timer })
+        Ok(Listener {
+            timer,
+            _fronts: fronts,
+        })
     }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
         self.timer.invalidate();
+        origin::forget_source();
     }
 }
 
 /// Call from a worker thread, not the UI thread. Reading a promised type waits
 /// for the app that offered it, and the first read can wait for the user to
 /// answer the system's paste permission prompt.
-pub fn read() -> Result<Option<Capture>, Error> {
-    autoreleasepool(|_| read_pasteboard())
+///
+/// `want` is asked before any data is, and only about copies that are not marked
+/// private. It is asked about every app that can have made the copy, and does not
+/// know the address of a page yet.
+pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
+    autoreleasepool(|_| read_pasteboard(want, with))
 }
 
 /// Call from a worker thread for the same reasons as `read`.
@@ -102,17 +123,6 @@ pub(super) fn is_empty() -> bool {
     NSPasteboard::generalPasteboard()
         .types()
         .is_none_or(|types| types.is_empty())
-}
-
-fn remember_frontmost() {
-    if let Ok(mut slot) = FRONTMOST_AT_CHANGE.lock() {
-        *slot = frontmost_bundle();
-    }
-}
-
-fn frontmost_bundle() -> Option<String> {
-    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    Some(app.bundleIdentifier()?.to_string())
 }
 
 fn access_denied() -> Error {
@@ -175,7 +185,10 @@ fn has_private_item(types: &[Vec<String>]) -> bool {
         .any(|t| t == OWN_TYPE || PRIVATE_TYPES.contains(&t.as_str()))
 }
 
-fn read_pasteboard() -> Result<Option<Capture>, Error> {
+fn read_pasteboard(
+    want: &dyn Fn(&Source) -> Wanted,
+    with: Fields,
+) -> Result<Option<Copied>, Error> {
     let pb = NSPasteboard::generalPasteboard();
     let access = access_behavior(&pb);
     if access == Access::AlwaysDeny {
@@ -195,26 +208,64 @@ fn read_pasteboard() -> Result<Option<Capture>, Error> {
     }
 
     let mut reads = Reads::default();
-    let read: Vec<Vec<(String, Vec<u8>)>> = items
-        .iter()
-        .zip(&types)
-        .map(|(item, types)| read_item(item, types, &mut reads))
-        .collect();
+    let item_with = |ty: &str| types.iter().position(|types| types.iter().any(|t| t == ty));
+    let declared = item_with(SOURCE_TYPE)
+        .and_then(|at| read_data(&items[at], SOURCE_TYPE, &mut reads))
+        .map(|id| String::from_utf8_lossy(&id).into_owned())
+        .filter(|id| !id.is_empty());
+    let mut sources = if item_with(REMOTE_TYPE).is_some() {
+        vec![origin::remote_source(declared)]
+    } else {
+        origin::sources(before, declared, with.title)
+    };
+
+    let offers = offers(&types);
+    let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
+    let mut wanted: Vec<String> = Vec::new();
+    for source in &sources {
+        let want = want(source);
+        if matches!(want, Wanted::Nothing { .. }) {
+            return Ok(None);
+        }
+        wanted.extend(want.reads(&names).into_iter().map(String::from));
+    }
+
+    let mut read: Vec<Vec<(String, Vec<u8>)>> = vec![Vec::new(); items.len()];
+    let mut failed: Vec<&str> = Vec::new();
+    for offer in &offers {
+        if !offer.names().all(|name| wanted.iter().any(|w| w == name)) {
+            continue;
+        }
+        match read_offer(&items[offer.item], offer, &mut reads) {
+            Some(data) => read[offer.item].push((offer.ty.clone(), data)),
+            None => failed.push(&offer.ty),
+        }
+    }
+    // A text that lacks a part is not the one that a pattern has to see.
+    let is_partial = |ty: &str| failed.contains(&ty) && is_text(ty);
+    for item in &mut read {
+        item.retain(|(ty, _)| !is_partial(ty));
+    }
+
+    if with.address {
+        let address = origin::address(|ty| {
+            let at = item_with(ty)?;
+            let known = read[at].iter().find(|(known, _)| known == ty);
+            let known = known.map(|(_, data)| data.clone());
+            Some(known.or_else(|| read_data(&items[at], ty, &mut reads)))
+        });
+        for source in &mut sources {
+            source.page_address = address.clone();
+        }
+    }
     let changed = pb.changeCount() != before;
     match judge(access, reads.tried, reads.got, changed) {
         Verdict::Denied => return Err(access_denied()),
         Verdict::Changed => return Ok(None),
         Verdict::Fine => {}
     }
-    let formats = merge_items(read);
-    if formats.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Capture {
-        formats,
-        source_app: source_app(&items, &types),
-        at: now_millis(),
-    }))
+    let source = sources.remove(0);
+    assemble(merge_items(read), &wanted, source, sources)
 }
 
 #[derive(Default)]
@@ -223,30 +274,80 @@ struct Reads {
     got: usize,
 }
 
-/// Data of the types we keep from one item, as pasteboard type and bytes.
-fn read_item(
-    item: &NSPasteboardItem,
-    types: &[String],
-    reads: &mut Reads,
-) -> Vec<(String, Vec<u8>)> {
-    let mut out = Vec::new();
-    for ty in types {
-        let kept = ty == FILE_URL || format_name(ty).is_some();
-        if !kept {
-            continue;
-        }
-        if let Some(data) = read_data(item, ty, reads) {
-            out.push((ty.clone(), data));
+/// One type of an item that is kept.
+#[derive(Debug, PartialEq, Eq)]
+struct Offer {
+    item: usize,
+    ty: String,
+    /// Can stand in for the type if that is missing or broken.
+    or_tiff: bool,
+    name: String,
+    /// The name it gets as well if an earlier item has the same type.
+    later: Option<String>,
+}
+
+impl Offer {
+    fn names(&self) -> impl Iterator<Item = &str> {
+        [Some(&*self.name), self.later.as_deref()]
+            .into_iter()
+            .flatten()
+    }
+}
+
+fn offers(types: &[Vec<String>]) -> Vec<Offer> {
+    let mut offers: Vec<Offer> = Vec::new();
+    for (item, types) in types.iter().enumerate() {
+        let or_tiff = types.iter().any(|ty| ty == TIFF);
+        let mut has_picture = or_tiff || types.iter().any(|ty| ty == PNG);
+        for ty in types {
+            let ty = if ty == TIFF { PNG } else { ty };
+            let Some(name) = format_name(ty) else {
+                continue;
+            };
+            if offers
+                .iter()
+                .any(|offer| offer.item == item && offer.ty == ty)
+            {
+                continue;
+            }
+            if PICTURES.contains(&ty) {
+                if has_picture {
+                    continue;
+                }
+                has_picture = true;
+            }
+            let is_joined = [TEXT, FILE_URL].contains(&ty);
+            let is_later = !is_joined && offers.iter().any(|offer| offer.ty == ty);
+            offers.push(Offer {
+                item,
+                ty: ty.to_string(),
+                or_tiff: or_tiff && ty == PNG,
+                name,
+                later: is_later.then(|| later_name(ty, item)),
+            });
         }
     }
-    let has_png = types.iter().any(|t| t == PNG);
-    if !has_png && types.iter().any(|t| t == TIFF) {
-        let png = read_data(item, TIFF, reads).and_then(|tiff| tiff_to_png(&tiff));
-        if let Some(data) = png {
-            out.push((PNG.to_string(), data));
-        }
-    }
-    out
+    offers
+}
+
+fn later_name(ty: &str, item: usize) -> String {
+    format!("mac:{ty}#{}", item + 1)
+}
+
+fn is_text(ty: &str) -> bool {
+    format_name(ty).is_some_and(|name| name.starts_with("text/"))
+}
+
+fn read_offer(item: &NSPasteboardItem, offer: &Offer, reads: &mut Reads) -> Option<Vec<u8>> {
+    let has_type = offer.ty != PNG || item.types().iter().any(|ty| ty.to_string() == PNG);
+    let data = has_type
+        .then(|| read_data(item, &offer.ty, reads))
+        .flatten();
+    let data = data.filter(|data| offer.ty != PNG || data.starts_with(PNG_START));
+    data.or_else(|| {
+        let tiff = offer.or_tiff.then(|| read_data(item, TIFF, reads))??;
+        tiff_to_png(&tiff)
+    })
 }
 
 fn read_data(item: &NSPasteboardItem, ty: &str, reads: &mut Reads) -> Option<Vec<u8>> {
@@ -285,7 +386,7 @@ fn merge_items(items: Vec<Vec<(String, Vec<u8>)>>) -> Vec<Format> {
                         continue;
                     };
                     let name = if seen.contains(&ty) {
-                        format!("mac:{ty}#{}", n + 1)
+                        later_name(&ty, n)
                     } else {
                         name
                     };
@@ -313,23 +414,6 @@ fn merge_items(items: Vec<Vec<(String, Vec<u8>)>>) -> Vec<Format> {
     formats
 }
 
-fn source_app(items: &[Retained<NSPasteboardItem>], types: &[Vec<String>]) -> Option<String> {
-    let declared = items
-        .iter()
-        .zip(types)
-        .filter(|(_, types)| types.iter().any(|t| t == SOURCE_TYPE))
-        .find_map(|(item, _)| item.stringForType(&NSString::from_str(SOURCE_TYPE)))
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty());
-    // Only what the poll recorded: asking NSWorkspace here would tie read() to the main thread.
-    declared.or_else(|| {
-        FRONTMOST_AT_CHANGE
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
-    })
-}
-
 fn tiff_to_png(tiff: &[u8]) -> Option<Vec<u8>> {
     let data = NSData::with_bytes(tiff);
     let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data)?;
@@ -340,13 +424,6 @@ fn tiff_to_png(tiff: &[u8]) -> Option<Vec<u8>> {
     Some(png.to_vec())
 }
 
-fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// Name in a capture for a pasteboard type, or `None` when the type is not kept.
 fn format_name(ty: &str) -> Option<String> {
     let name = match ty {
@@ -354,8 +431,9 @@ fn format_name(ty: &str) -> Option<String> {
         "public.html" => "text/html",
         "public.rtf" => "text/rtf",
         PNG => "image/png",
-        // Handled separately: urls are joined across items, tiff becomes png.
-        FILE_URL | TIFF => return None,
+        FILE_URL => "text/uri-list",
+        // Read as a PNG.
+        TIFF => return None,
         _ if is_derived(ty) || is_marker(ty) => return None,
         _ => return Some(format!("mac:{ty}")),
     };
@@ -480,6 +558,36 @@ mod tests {
         assert!(!has_private_item(&[plain.clone(), plain.clone()]));
         assert!(has_private_item(&[plain.clone(), marked]));
         assert!(has_private_item(&[plain, types(&[OWN_TYPE])]));
+    }
+
+    #[test]
+    fn one_image_format_is_stored() {
+        let offered = |names: &[&str]| -> Vec<(String, bool)> {
+            let offers = offers(&[types(names)]).into_iter();
+            offers.map(|offer| (offer.name, offer.or_tiff)).collect()
+        };
+        let png = |or_tiff| vec![("image/png".to_string(), or_tiff)];
+        assert_eq!(offered(&["public.jpeg", TIFF, PNG]), png(true));
+        assert_eq!(offered(&[PNG, "com.compuserve.gif"]), png(false));
+        assert_eq!(offered(&["public.jpeg", TIFF]), png(true));
+        let jpeg = ("mac:public.jpeg".to_string(), false);
+        assert_eq!(offered(&["public.jpeg", "public.heic"]), [jpeg]);
+    }
+
+    #[test]
+    fn a_later_picture_goes_by_both_of_its_names() {
+        let offers = offers(&[types(&[PNG, TEXT]), types(&[TIFF, TEXT])]);
+        let names: Vec<Vec<&str>> = offers.iter().map(|o| o.names().collect()).collect();
+        let later = vec!["image/png", "mac:public.png#2"];
+        assert_eq!(
+            names,
+            [
+                vec!["image/png"],
+                vec!["text/plain"],
+                later,
+                vec!["text/plain"]
+            ]
+        );
     }
 
     #[test]

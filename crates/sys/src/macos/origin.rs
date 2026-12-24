@@ -1,222 +1,305 @@
-use objc2::rc::{Retained, autoreleasepool};
-use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSRunningApplication, NSWorkspace};
+// Which app a copy came from, the title of its window, and the address of a page.
+
+use hoardling_core::{App, Seen, Source};
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::{NSPasteboard, NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFString, CFType};
 use objc2_foundation::{
     NSData, NSDictionary, NSPropertyListReadOptions, NSPropertyListSerialization, NSString,
 };
 use std::ptr::{NonNull, null, null_mut};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::origin::{Origin, clean_address, clean_title};
+use super::front::{Watch, watch};
+use crate::origin::{Front, clean_title, page_address, settle};
 
-const SOURCE_TYPE: &str = "org.nspasteboard.source";
-/// On what was copied on the user's iPhone, iPad or another Mac.
-const REMOTE_TYPE: &str = "com.apple.is-remote-clipboard";
 /// Chrome and the browsers built on it.
 const CHROMIUM_ADDRESS: &str = "org.chromium.source-url";
 /// Safari. The archive holds the copied part and the address of its page.
 const WEB_ARCHIVE: &str = "com.apple.webarchive";
-const MAX_ARCHIVE_BYTES: usize = 64 << 20;
 /// How long a hung app can hold us up.
 const TITLE_WAIT: Duration = Duration::from_millis(100);
 
-/// What `look` found, to hand to `origin` on the worker thread.
-#[derive(Debug, Clone)]
-pub struct Seen {
-    front: Option<App>,
-    count: isize,
+/// The app in front at the last poll of the clipboard, and those that came to the
+/// front after it.
+static FRONTS: Mutex<Vec<App>> = Mutex::new(Vec::new());
+/// What the listener saw at the last change, for a read that gets to it later.
+static LAST: Mutex<Option<Look>> = Mutex::new(None);
+
+fn locked<T>(slot: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    slot.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[derive(Debug, Clone)]
-struct App {
+/// What the system tells about a copy when it is noticed.
+#[derive(Clone)]
+struct Look {
+    count: isize,
+    front: Option<Running>,
+    /// macOS says nothing at the moment of a copy, so these can have made it too.
+    earlier: Vec<App>,
+}
+
+#[derive(Clone)]
+struct Running {
     pid: i32,
-    /// Program and path only.
-    origin: Origin,
+    app: App,
+}
+
+/// Remembers every app that comes to the front between two polls. Only the main
+/// thread can do that.
+pub(super) fn watch_fronts() -> Option<Watch> {
+    watch(Box::new(|app| locked(&FRONTS).push(app))).ok()
+}
+
+/// Call this at every poll that finds no copy.
+pub(super) fn forget_earlier_fronts() {
+    let mut fronts = locked(&FRONTS);
+    let earlier = fronts.len().saturating_sub(1);
+    fronts.drain(..earlier);
 }
 
 /// Call this on the main thread as soon as the clipboard changes, before focus
 /// moves on. It never waits for another app.
-pub fn look() -> Seen {
-    autoreleasepool(|_| Seen {
+pub(super) fn remember_source() {
+    let look = autoreleasepool(|_| Look {
         count: NSPasteboard::generalPasteboard().changeCount(),
         front: NSWorkspace::sharedWorkspace()
             .frontmostApplication()
-            .map(|app| describe(&app))
-            .filter(|app| app.pid != own_pid()),
-    })
+            .map(|app| describe(&app)),
+        earlier: locked(&FRONTS).clone(),
+    });
+    forget_earlier_fronts();
+    *locked(&LAST) = Some(look);
 }
 
-/// Adds the window title, the page address, and the owner when the program
-/// that copied left its name. macOS does not tell who owns the clipboard, so
-/// without that name the result is a guess.
+pub(super) fn forget_source() {
+    locked(&FRONTS).clear();
+    *locked(&LAST) = None;
+}
+
+/// Where the copy with this change count can have come from, the likeliest first
+/// and without the address of a page. `declared` is the identifier that the app
+/// itself left with the copy, and without one all of these are guesses.
 ///
-/// Call it on the worker thread once `clipboard::read` has returned a clip:
-/// that turns away private clips, and any question about reading the clipboard
-/// has been answered by then. It waits up to 100 ms for the app to give its
-/// title, and only asks for one if we already have the Accessibility
-/// permission. Title and address are left out if something else has been
-/// copied since `look`.
-pub fn origin(seen: Seen) -> Origin {
-    autoreleasepool(|_| {
-        let clipboard = NSPasteboard::generalPasteboard();
-        let origin = ask(&clipboard, seen.front.clone());
-        if clipboard.changeCount() == seen.count {
-            origin
-        } else {
-            Origin::settle(None, seen.front.map(|app| app.origin))
-        }
-    })
+/// Meant for the worker thread: it waits up to 100 ms for the apps to give their
+/// titles, and only asks for them if we already have the Accessibility permission.
+pub(super) fn sources(count: isize, declared: Option<String>, title: bool) -> Vec<Source> {
+    let last = locked(&LAST).clone();
+    // Without a look at this copy its event is still on the way.
+    let look = last.filter(|look| look.count == count);
+    let look = look.unwrap_or_else(|| Look {
+        count,
+        front: None,
+        earlier: locked(&FRONTS).clone(),
+    });
+    look.sources(declared, title)
 }
 
-fn ask(clipboard: &NSPasteboard, front: Option<App>) -> Origin {
-    let items: Vec<_> = clipboard
-        .pasteboardItems()
-        .map(|items| items.iter().collect())
-        .unwrap_or_default();
-    let front = front.filter(|_| item_with(&items, REMOTE_TYPE).is_none());
-    let until = Instant::now() + TITLE_WAIT;
-    let titled = |app: App| Origin {
-        window_title: title_of(app.pid, until),
-        ..app.origin
-    };
-    let owner = text_of(&items, SOURCE_TYPE)
-        .filter(|id| !id.is_empty())
-        .map(|id| {
-            let in_front = front
-                .clone()
-                .filter(|app| app.origin.path.as_ref() == Some(&id));
-            match in_front.or_else(|| running(&id)) {
-                Some(app) => titled(app),
-                None => Origin {
-                    path: Some(id),
-                    ..Origin::default()
-                },
+impl Look {
+    fn sources(self, declared: Option<String>, title: bool) -> Vec<Source> {
+        let until = Instant::now() + TITLE_WAIT;
+        let title_of = |pid: Option<i32>| match pid {
+            _ if !title => Seen::Missing,
+            Some(pid) => title_of(pid, until),
+            None => Seen::Unreadable,
+        };
+        let own = describe(&NSRunningApplication::currentApplication());
+        let mut fronts: Vec<(Option<i32>, App)> = Vec::new();
+        let earlier = self.earlier.into_iter().rev().map(|app| (None, app));
+        let now = self.front.map(|front| (Some(front.pid), front.app));
+        for (pid, app) in now.into_iter().chain(earlier) {
+            if fronts.iter().all(|(_, known)| *known != app) {
+                let pid = pid.or_else(|| Some(running(app.path.as_deref()?)?.pid));
+                fronts.push((pid, app));
+            }
+        }
+        // We mark what we write, so it was another one if there was any.
+        let is_own = |pid: Option<i32>| pid == Some(own.pid);
+        if fronts.iter().any(|(pid, _)| !is_own(*pid)) {
+            fronts.retain(|(pid, _)| !is_own(*pid));
+        }
+
+        let owner = declared.map(|id| {
+            let in_front = fronts
+                .iter()
+                .find(|(_, app)| app.path.as_ref() == Some(&id));
+            let in_front = in_front.cloned();
+            let running = || running(&id).map(|found| (Some(found.pid), found.app));
+            match in_front.or_else(running) {
+                Some((pid, app)) => (app, title_of(pid)),
+                None => (installed(id), Seen::Missing),
             }
         });
-    let front = match &owner {
-        Some(owner) if owner.window_title.is_some() => None,
-        _ => front.map(titled),
-    };
-    Origin {
-        page_address: page_address(&items),
-        ..Origin::settle(owner, front)
+        let is_titled = owner
+            .as_ref()
+            .is_some_and(|(_, title)| *title != Seen::Missing);
+        if fronts.is_empty() {
+            return vec![settle(owner, Front::Unknown, title)];
+        }
+        let sources = fronts.into_iter().map(|(pid, app)| {
+            let front = if is_own(pid) {
+                Front::Own(app)
+            } else {
+                let title = if is_titled {
+                    Seen::Missing
+                } else {
+                    title_of(pid)
+                };
+                Front::Other(app, title)
+            };
+            settle(owner.clone(), front, title)
+        });
+        sources.collect()
     }
 }
 
-fn own_pid() -> i32 {
-    std::process::id().cast_signed()
+/// The source of what was copied on the user's iPhone, iPad or another Mac. The
+/// apps and windows of this one have nothing to do with it.
+pub(super) fn remote_source(declared: Option<String>) -> Source {
+    let app = declared.map(installed).unwrap_or_default();
+    // Another device: the field that `Source` gets for such copies is set here.
+    settle(Some((app, Seen::Missing)), Front::Unknown, false)
 }
 
-fn describe(app: &NSRunningApplication) -> App {
-    App {
+fn describe(app: &NSRunningApplication) -> Running {
+    Running {
         pid: app.processIdentifier(),
-        origin: Origin {
+        app: App {
             program: app.localizedName().map(|name| name.to_string()),
             path: app.bundleIdentifier().map(|id| id.to_string()),
-            ..Origin::default()
         },
     }
 }
 
-fn running(id: &str) -> Option<App> {
+fn running(id: &str) -> Option<Running> {
     let apps =
         NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id));
     apps.firstObject().map(|app| describe(&app))
 }
 
+/// An app that is not running, under the name of its file if it is installed.
+fn installed(id: String) -> App {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let file = workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(&id));
+    let name = file.and_then(|file| file.URLByDeletingPathExtension()?.lastPathComponent());
+    App {
+        program: name.map(|name| name.to_string()),
+        path: Some(id),
+    }
+}
+
 /// Title of the app's window that has the keyboard. The app itself has to
 /// answer, so this gives up at `until`.
-fn title_of(pid: i32, until: Instant) -> Option<String> {
+fn title_of(pid: i32, until: Instant) -> Seen {
     // SAFETY: a plain query, which never makes the system ask the user.
     if !unsafe { AXIsProcessTrusted() } {
-        return None;
+        return Seen::NotAllowed;
     }
     // SAFETY: any process id is allowed.
     let app = unsafe { AXUIElement::new_application(pid) };
-    let window = attribute(&app, "AXFocusedWindow", until)?
-        .downcast::<AXUIElement>()
-        .ok()?;
-    let title = attribute(&window, "AXTitle", until)?;
-    clean_title(&title.downcast_ref::<CFString>()?.to_string())
+    let title = attribute(&app, "AXFocusedWindow", until).and_then(|window| {
+        let window = window.downcast::<AXUIElement>();
+        attribute(&*window.map_err(|_| Seen::Unreadable)?, "AXTitle", until)
+    });
+    match title {
+        Ok(title) => title
+            .downcast_ref::<CFString>()
+            .map_or(Seen::Unreadable, |title| clean_title(&title.to_string())),
+        Err(seen) => seen,
+    }
 }
 
 fn attribute(
     element: &AXUIElement,
     name: &'static str,
     until: Instant,
-) -> Option<CFRetained<CFType>> {
+) -> Result<CFRetained<CFType>, Seen> {
     // A limit of zero would bring back the system's own, which is seconds long.
     let left = until.saturating_duration_since(Instant::now());
     if left.is_zero() {
-        return None;
+        return Err(Seen::Unreadable);
     }
     let mut value: *const CFType = null();
     // SAFETY: `value` outlives the call, and a value that was copied for us is
     // ours to release.
     unsafe {
-        if element.set_messaging_timeout(left.as_secs_f32()) != AXError::Success {
-            return None;
+        let mut got = element.set_messaging_timeout(left.as_secs_f32());
+        if got == AXError::Success {
+            let name = CFString::from_static_str(name);
+            got = element.copy_attribute_value(&name, NonNull::from(&mut value));
         }
-        let name = CFString::from_static_str(name);
-        let got = element.copy_attribute_value(&name, NonNull::from(&mut value));
         if got != AXError::Success {
-            return None;
+            return Err(meaning(got));
         }
-        NonNull::new(value.cast_mut()).map(|value| CFRetained::from_raw(value))
+        let value = NonNull::new(value.cast_mut()).ok_or(Seen::Unreadable)?;
+        Ok(CFRetained::from_raw(value))
     }
 }
 
-fn item_with<'a>(
-    items: &'a [Retained<NSPasteboardItem>],
-    ty: &str,
-) -> Option<&'a NSPasteboardItem> {
-    items
-        .iter()
-        .find(|item| item.types().iter().any(|t| t.to_string() == ty))
-        .map(|item| &**item)
-}
-
-fn text_of(items: &[Retained<NSPasteboardItem>], ty: &str) -> Option<String> {
-    let text = item_with(items, ty)?.stringForType(&NSString::from_str(ty))?;
-    Some(text.to_string())
-}
-
-fn page_address(items: &[Retained<NSPasteboardItem>]) -> Option<String> {
-    let told = text_of(items, CHROMIUM_ADDRESS).and_then(|address| clean_address(&address));
-    told.or_else(|| {
-        let archive =
-            item_with(items, WEB_ARCHIVE)?.dataForType(&NSString::from_str(WEB_ARCHIVE))?;
-        archive_address(&archive)
-    })
-}
-
-fn archive_address(archive: &NSData) -> Option<String> {
-    if archive.length() > MAX_ARCHIVE_BYTES {
-        return None;
+/// Only two of the errors say that there is no such window or title. The others
+/// tell of an app that did not answer in time, that has quit or that answers no
+/// such questions, and it may well show a title.
+fn meaning(error: AXError) -> Seen {
+    match error {
+        AXError::NoValue | AXError::AttributeUnsupported => Seen::Missing,
+        AXError::APIDisabled => Seen::NotAllowed,
+        _ => Seen::Unreadable,
     }
+}
+
+/// The address of the page that was copied from. `data` gives `None` for a type
+/// that the copy does not have, and `Some(None)` for one that cannot be read.
+pub(super) fn address(mut data: impl FnMut(&str) -> Option<Option<Vec<u8>>>) -> Seen {
+    let mut read = |ty: &str, address_in: fn(&[u8]) -> Seen| match data(ty) {
+        Some(Some(data)) => address_in(&data),
+        Some(None) => Seen::Unreadable,
+        None => Seen::Missing,
+    };
+    let told = read(CHROMIUM_ADDRESS, |data| {
+        page_address(&String::from_utf8_lossy(data))
+    });
+    if told != Seen::Missing {
+        return told;
+    }
+    read(WEB_ARCHIVE, archive_address)
+}
+
+fn archive_address(archive: &[u8]) -> Seen {
+    let resource = |key: &str, of: &NSDictionary| of.objectForKey(&NSString::from_str(key));
     // SAFETY: the format is not asked for, so its pointer may be null.
     let archive = unsafe {
         NSPropertyListSerialization::propertyListWithData_options_format_error(
-            archive,
+            &NSData::with_bytes(archive),
             NSPropertyListReadOptions::Immutable,
             null_mut(),
         )
-    }
-    .ok()?;
-    let archive = archive.downcast::<NSDictionary>().ok()?;
-    let page = archive.objectForKey(&NSString::from_str("WebMainResource"))?;
-    let page = page.downcast::<NSDictionary>().ok()?;
-    let address = page.objectForKey(&NSString::from_str("WebResourceURL"))?;
-    clean_address(&address.downcast::<NSString>().ok()?.to_string())
+    };
+    let Some(archive) = archive
+        .ok()
+        .and_then(|it| it.downcast::<NSDictionary>().ok())
+    else {
+        return Seen::Unreadable;
+    };
+    let Some(page) = resource("WebMainResource", &archive) else {
+        return Seen::Missing;
+    };
+    let Ok(page) = page.downcast::<NSDictionary>() else {
+        return Seen::Unreadable;
+    };
+    let Some(address) = resource("WebResourceURL", &page) else {
+        return Seen::Missing;
+    };
+    let address = address.downcast::<NSString>();
+    address.map_or(Seen::Unreadable, |address| {
+        page_address(&address.to_string())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2::runtime::ProtocolObject;
-    use objc2_app_kit::NSPasteboardWriting;
-    use objc2_foundation::NSArray;
     use std::io::Write;
     use std::process::Command;
 
@@ -233,120 +316,188 @@ mod tests {
         .into_bytes()
     }
 
-    fn copy(types: &[(&str, &[u8])]) {
-        let item = NSPasteboardItem::new();
-        for (ty, data) in types {
-            item.setData_forType(&NSData::with_bytes(data), &NSString::from_str(ty));
-        }
-        let clipboard = NSPasteboard::generalPasteboard();
-        clipboard.clearContents();
-        let writers = [ProtocolObject::<dyn NSPasteboardWriting>::from_retained(
-            item,
-        )];
-        assert!(clipboard.writeObjects(&NSArray::from_retained_slice(&writers)));
-    }
-
-    fn editor() -> Origin {
-        Origin {
-            program: Some("Editor".to_string()),
-            path: Some("com.example.editor".to_string()),
-            ..Origin::default()
+    fn app(name: &str) -> App {
+        App {
+            program: Some(name.to_string()),
+            path: Some(format!("com.example.{}", name.to_lowercase())),
         }
     }
 
     /// As if the editor was in front when the clipboard changed.
-    fn seen_editor() -> Seen {
-        Seen {
-            front: Some(App {
+    fn editor(earlier: &[&str]) -> Look {
+        Look {
+            count: 0,
+            front: Some(Running {
                 // Process 1 always runs and never has a window.
                 pid: 1,
-                origin: editor(),
+                app: app("Editor"),
             }),
-            ..look()
+            earlier: earlier.iter().map(|name| app(name)).collect(),
         }
     }
 
-    fn guess() -> Origin {
-        Origin {
-            guessed: true,
-            ..editor()
-        }
+    fn only(sources: Vec<Source>) -> Source {
+        assert_eq!(sources.len(), 1);
+        sources.into_iter().next().unwrap()
     }
 
     #[test]
     fn without_a_declared_owner_the_app_in_front_is_a_guess() {
-        copy(&[("public.utf8-plain-text", b"hi")]);
-        assert!(origin(seen_editor()) == guess());
+        let source = only(editor(&["Editor"]).sources(None, false));
+        assert_eq!(source.program.as_deref(), Some("Editor"));
+        assert_eq!(source.path.as_deref(), Some("com.example.editor"));
+        assert_eq!(source.front, app("Editor"));
+        assert!(source.guessed);
     }
 
     #[test]
-    fn a_declared_owner_in_front_is_certain() {
-        copy(&[
-            ("public.utf8-plain-text", b"hi"),
-            (SOURCE_TYPE, b"com.example.editor"),
-        ]);
-        assert!(origin(seen_editor()) == editor());
+    fn owner_wins_over_the_window_in_front() {
+        let source = only(editor(&[]).sources(Some(FINDER.to_string()), false));
+        assert_eq!(source.program.as_deref(), Some("Finder"));
+        assert_eq!(source.path.as_deref(), Some(FINDER));
+        assert_eq!(source.front, app("Editor"));
+        assert!(!source.guessed);
+
+        let id = "com.example.editor".to_string();
+        let source = only(editor(&[]).sources(Some(id), false));
+        assert_eq!(source.program.as_deref(), Some("Editor"));
+        assert!(!source.guessed);
     }
 
     #[test]
-    fn a_declared_owner_that_is_not_running_keeps_its_identifier() {
-        copy(&[
-            ("public.utf8-plain-text", b"hi"),
-            (SOURCE_TYPE, b"com.example.dictation"),
-        ]);
-        let origin = origin(seen_editor());
-        assert_eq!(origin.program, None);
-        assert_eq!(origin.path.as_deref(), Some("com.example.dictation"));
+    fn an_owner_that_is_not_running_is_looked_up() {
+        for (id, name) in [
+            ("com.apple.Chess", Some("Chess")),
+            ("com.example.dictation", None),
+        ] {
+            let source = only(editor(&[]).sources(Some(id.to_string()), false));
+            assert_eq!(source.program.as_deref(), name);
+            assert_eq!(source.path.as_deref(), Some(id));
+            assert!(!source.guessed);
+        }
     }
 
     #[test]
-    fn a_declared_owner_behind_the_window_in_front_is_named() {
-        copy(&[
-            ("public.utf8-plain-text", b"hi"),
-            (SOURCE_TYPE, FINDER.as_bytes()),
-        ]);
-        let origin = origin(seen_editor());
-        assert_eq!(origin.program.as_deref(), Some("Finder"));
-        assert_eq!(origin.path.as_deref(), Some(FINDER));
+    fn every_app_in_front_since_the_last_poll_can_be_the_source() {
+        let earlier = ["Mail", "Vault", "Mail", "Editor"];
+        let sources = editor(&earlier).sources(None, false);
+        let names = |sources: &[Source]| -> Vec<Option<String>> {
+            sources
+                .iter()
+                .map(|source| source.program.clone())
+                .collect()
+        };
+        let all = ["Editor", "Mail", "Vault"].map(|name| Some(name.to_string()));
+        assert_eq!(names(&sources), all);
+        assert!(sources.iter().all(|source| source.guessed));
+
+        // With an owner it is only the app in front that is not certain.
+        let sources = editor(&["Mail"]).sources(Some(FINDER.to_string()), false);
+        assert_eq!(
+            names(&sources),
+            [Some("Finder".to_string()), Some("Finder".to_string())]
+        );
+        assert_eq!(sources[1].front, app("Mail"));
+    }
+
+    #[test]
+    fn hoardling_in_front_is_known_but_never_the_source() {
+        let own = describe(&NSRunningApplication::currentApplication());
+        let look = |earlier| Look {
+            front: Some(own.clone()),
+            ..editor(earlier)
+        };
+        let source = only(look(&[]).sources(None, true));
+        assert_eq!((source.program, source.path), (None, None));
+        assert_eq!(source.front, own.app);
+        assert_eq!(source.window_title, Seen::Missing);
+        assert!(!source.guessed);
+
+        let source = only(look(&["Mail"]).sources(None, false));
+        assert_eq!(source.program.as_deref(), Some("Mail"));
+        assert!(source.guessed);
+    }
+
+    #[test]
+    fn a_look_at_another_copy_is_not_used() {
+        *locked(&LAST) = Some(editor(&[]));
+        let editor = only(sources(0, None, false));
+        assert_eq!(editor.front, app("Editor"));
+        let unknown = only(sources(-1, None, true));
+        assert_eq!((unknown.program, unknown.front), (None, App::default()));
+        assert_eq!(unknown.window_title, Seen::Unreadable);
+        forget_source();
     }
 
     #[test]
     fn a_copy_from_another_device_is_not_given_to_the_app_in_front() {
-        copy(&[("public.utf8-plain-text", b"hi"), (REMOTE_TYPE, b"1")]);
-        assert!(origin(seen_editor()) == Origin::default());
+        let source = remote_source(None);
+        assert_eq!((source.program, source.path), (None, None));
+        assert_eq!(source.front, App::default());
+        assert_eq!(source.window_title, Seen::Missing);
+        assert!(!source.guessed);
+        let source = remote_source(Some("com.apple.Chess".to_string()));
+        assert_eq!(source.program.as_deref(), Some("Chess"));
+    }
+
+    #[test]
+    fn title_is_not_read_without_a_need() {
+        // Process 1 gives none, whether we are allowed to ask it or not.
+        let title = |wanted| only(editor(&[]).sources(None, wanted)).window_title;
+        assert_eq!(title(false), Seen::Missing);
+        assert_ne!(title(true), Seen::Missing);
+    }
+
+    #[test]
+    fn only_an_app_that_says_so_has_no_title() {
+        for (error, seen) in [
+            (AXError::NoValue, Seen::Missing),
+            (AXError::AttributeUnsupported, Seen::Missing),
+            (AXError::APIDisabled, Seen::NotAllowed),
+            (AXError::CannotComplete, Seen::Unreadable),
+            (AXError::NotImplemented, Seen::Unreadable),
+            (AXError::InvalidUIElement, Seen::Unreadable),
+            (AXError::Failure, Seen::Unreadable),
+        ] {
+            assert_eq!(meaning(error), seen, "{error:?}");
+        }
     }
 
     #[test]
     fn the_address_comes_from_chrome_or_from_a_web_archive() {
-        let page = Some("https://example.com/page");
-        copy(&[(CHROMIUM_ADDRESS, b"https://ann:secret@example.com/page")]);
-        assert_eq!(origin(look()).page_address.as_deref(), page);
-        copy(&[(WEB_ARCHIVE, &archive("https://ann:secret@example.com/page"))]);
-        assert_eq!(origin(look()).page_address.as_deref(), page);
-        copy(&[("public.url", b"https://example.com/link")]);
-        assert_eq!(origin(look()).page_address, None);
+        let of = |ty: &'static str, data: Option<&[u8]>| {
+            address(|asked| (asked == ty).then(|| data.map(<[u8]>::to_vec)))
+        };
+        let page = Seen::Text("https://example.com/page".to_string());
+        let secret = "https://ann:secret@example.com/page";
+        assert!(of(CHROMIUM_ADDRESS, Some(secret.as_bytes())) == page);
+        assert!(of(WEB_ARCHIVE, Some(&archive(secret))) == page);
+        assert_eq!(
+            of(WEB_ARCHIVE, Some(&archive("about:blank"))),
+            Seen::Missing
+        );
+        assert_eq!(
+            of("public.url", Some(b"https://example.com/link")),
+            Seen::Missing
+        );
+        for ty in [CHROMIUM_ADDRESS, WEB_ARCHIVE] {
+            assert_eq!(of(ty, None), Seen::Unreadable);
+        }
     }
 
     #[test]
-    fn a_later_copy_lends_nothing() {
-        copy(&[("public.utf8-plain-text", b"hi")]);
-        let seen = seen_editor();
-        copy(&[
-            (CHROMIUM_ADDRESS, b"https://example.com/other"),
-            (SOURCE_TYPE, FINDER.as_bytes()),
-        ]);
-        assert!(origin(seen) == guess());
-    }
-
-    #[test]
-    fn a_broken_web_archive_has_no_address() {
-        for bytes in [
-            &b""[..],
-            b"bplist00\xff\xff",
-            b"<plist version=\"1.0\"><array/></plist>",
-            b"<plist version=\"1.0\"><dict><key>WebMainResource</key><string>x</string></dict></plist>",
+    fn a_broken_web_archive_does_not_pass_for_one_without_an_address() {
+        for (bytes, seen) in [
+            (&b""[..], Seen::Unreadable),
+            (b"bplist00\xff\xff", Seen::Unreadable),
+            (b"<plist version=\"1.0\"><array/></plist>", Seen::Unreadable),
+            (b"<plist version=\"1.0\"><dict/></plist>", Seen::Missing),
+            (
+                b"<plist version=\"1.0\"><dict><key>WebMainResource</key><string>x</string></dict></plist>",
+                Seen::Unreadable,
+            ),
         ] {
-            assert_eq!(archive_address(&NSData::with_bytes(bytes)), None);
+            assert_eq!(archive_address(bytes), seen);
         }
     }
 
@@ -360,7 +511,7 @@ mod tests {
         let ask = |pid| title_of(pid, Instant::now() + TITLE_WAIT);
         if !unsafe { AXIsProcessTrusted() } {
             report("no permission".to_string());
-            assert_eq!(running(FINDER).and_then(|finder| ask(finder.pid)), None);
+            assert_eq!(ask(running(FINDER).unwrap().pid), Seen::NotAllowed);
             return;
         }
 
@@ -384,7 +535,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             found = newest()
                 .filter(|pid| Some(*pid) != before)
-                .and_then(|pid| Some((pid, ask(pid)?)));
+                .and_then(|pid| match ask(pid) {
+                    Seen::Text(title) => Some((pid, title)),
+                    _ => None,
+                });
         }
         let Some((pid, title)) = found else {
             panic!("TextEdit showed no title, process {:?}", newest());
@@ -397,7 +551,7 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         report(format!("{title:?}, and {took:?} for a stopped app"));
         assert!(title.starts_with("hoardling-origin"), "{title}");
-        assert_eq!(hung, None);
+        assert_eq!(hung, Seen::Unreadable);
         assert!(took < Duration::from_millis(300), "took {took:?}");
     }
 }

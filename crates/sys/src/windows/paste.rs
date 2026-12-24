@@ -674,7 +674,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Fields;
     use crate::windows::clipboard::{self, CF_UNICODETEXT, set_data};
+    use hoardling_core::Wanted;
     use std::cell::RefCell;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
@@ -808,13 +810,14 @@ mod tests {
         let keystrokes = keys(&[keystroke]);
         let copying = std::thread::spawn(move || {
             let copied = copy_from(&target, 0, &keystrokes).unwrap();
-            let clip = (copied == Copied::Changed).then(|| clipboard::read().unwrap());
+            let read = || clipboard::read(&|_| Wanted::All, Fields::default());
+            let clip = (copied == Copied::Changed).then(|| read().unwrap());
             (copied, clip.flatten())
         });
         pump_until(|| copying.is_finished(), Duration::from_secs(5));
         close(hwnd);
         let (copied, clip) = copying.join().expect("copy thread");
-        let text = clip.and_then(|clip| clip.formats.into_iter().next());
+        let text = clip.and_then(|clip| clip.capture.formats.into_iter().next());
         (copied, text.map(|format| format.data), seen())
     }
 
