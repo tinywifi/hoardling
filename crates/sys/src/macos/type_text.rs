@@ -28,6 +28,10 @@ type Stroke = (Step, Option<Vec<u16>>);
 /// Types into the app remembered by `remember_target`, bringing it forward
 /// first. Call it from a worker thread, after `give_way` as for a paste. An
 /// error before the first key means nothing was typed.
+///
+/// Typing is refused if an input method composed when `give_way` ran. Some do not
+/// show that they do, and may rewrite the text: tools that work through an event
+/// tap, such as EVKey and OpenKey, and possibly Vietnamese Telex and VNI.
 pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed, Error> {
     let _alone = only_one()?;
     autoreleasepool(|_| {

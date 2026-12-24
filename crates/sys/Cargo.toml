@@ -69,3 +69,8 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 [[test]]
 name = "macos_place"
 harness = false
+
+# Reading a keyboard layout works on the main thread only.
+[[test]]
+name = "macos_typing_table"
+harness = false

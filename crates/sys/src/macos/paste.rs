@@ -92,6 +92,8 @@ pub fn give_way() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
+    // The layout or input method may have changed while our window was open.
+    refresh_layout();
     let app = NSApplication::sharedApplication(mtm);
     let target = *lock_target();
     let running = target.and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
@@ -378,6 +380,7 @@ fn refresh_layout() {
     }
     // A failed read clears it rather than keeping a layout the user may have
     // switched away from.
+    TYPING.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *lock_layout() = read_layout();
     COMPOSING.store(input_method_composes(), Ordering::Relaxed);
 }
@@ -460,7 +463,7 @@ fn read_layout() -> Option<Layout> {
     *TYPING.lock().unwrap_or_else(|e| e.into_inner()) = states
         .into_iter()
         .flat_map(|(state, flags)| {
-            (0..0x32).filter_map(move |code| {
+            (0..0x33).filter_map(move |code| {
                 let c = translate(code, KEY_ACTION_DOWN, state, 0)?;
                 (!c.is_control()).then_some((c, code, flags))
             })

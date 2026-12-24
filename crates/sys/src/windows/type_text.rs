@@ -61,6 +61,11 @@ impl From<Stroke> for Option<VIRTUAL_KEY> {
 /// Types into the window remembered by `remember_target`, bringing it forward
 /// first. It blocks until the end, so call it from a worker thread. An error
 /// before the first key means nothing was typed.
+///
+/// Typing is refused while an input method composes. Some cannot be asked, and
+/// may rewrite the text: tools that work through a keyboard hook, such as UniKey,
+/// EVKey and OpenKey, and input methods that exist only in the Text Services
+/// Framework.
 pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed, Error> {
     let _alone = only_one()?;
     let target = lock_target().clone();
@@ -81,7 +86,6 @@ fn type_into(
     escape_pressed();
     // Without a focused control there is nothing to hold the rest of the text to.
     let focus = focused().ok_or_else(|| refused(Blocked::NoTarget))?;
-    refuse_composing(focus)?;
     let mut keyboard = Keyboard {
         target,
         focus: Some(focus),
@@ -152,6 +156,15 @@ impl Keys for Keyboard<'_> {
             && focused().is_some_and(|now| self.focus.is_none_or(|then| now == then))
             && front == self.target.handle()
             && Target::capture(front).as_ref() == Some(self.target)
+    }
+
+    fn ready(&mut self) -> Result<(), Error> {
+        // With nothing focused `may_go_on` ends the run.
+        if let Some(focus) = focused() {
+            refuse_composing(focus)?;
+            self.focus = Some(focus);
+        }
+        Ok(())
     }
 
     fn holding(&mut self) -> bool {

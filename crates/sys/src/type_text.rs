@@ -50,6 +50,11 @@ pub(crate) trait Keys {
     fn holding(&mut self) -> bool {
         false
     }
+    /// Asked before the first key, and again after an Enter or Tab, which may
+    /// have led to a field with an input method on.
+    fn ready(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
     /// Every key this puts down has come up again when it returns.
     fn press(&mut self, piece: Piece) -> Result<(), Error>;
 }
@@ -85,7 +90,7 @@ pub(crate) fn drive(
     }
     let mut chars = text.chars().peekable();
     let mut typed = 0;
-    let mut jumped = false;
+    let mut ask = true;
     while let Some(c) = chars.next() {
         let mut length = 1;
         let piece = match c {
@@ -100,7 +105,7 @@ pub(crate) fn drive(
         let pause = if typed == 0 {
             Duration::ZERO
         } else {
-            delay.max(if jumped { AFTER_A_JUMP } else { SHORTEST_PAUSE })
+            delay.max(if ask { AFTER_A_JUMP } else { SHORTEST_PAUSE })
         };
         // A long pause is slept in slices, so that a tap on Escape is not missed.
         let from = Instant::now();
@@ -112,22 +117,31 @@ pub(crate) fn drive(
                 });
             }
             let left = pause.saturating_sub(from.elapsed());
-            if left.is_zero() {
+            if !left.is_zero() {
+                std::thread::sleep(left.min(POLL));
+            } else if ask {
+                keys.ready().map_err(|error| after(typed, error))?;
+                // Asking takes a moment, so the window is looked at once more.
+                ask = false;
+            } else {
                 break;
             }
-            std::thread::sleep(left.min(POLL));
         }
-        keys.press(piece).map_err(|error| match typed {
-            0 => error,
-            _ => Error::Os(format!("part of the text was typed, then {error}")),
-        })?;
-        jumped = matches!(piece, Piece::Enter | Piece::Tab);
+        keys.press(piece).map_err(|error| after(typed, error))?;
+        ask = matches!(piece, Piece::Enter | Piece::Tab);
         typed += length;
     }
     Ok(Typed {
         typed,
         finished: true,
     })
+}
+
+fn after(typed: usize, error: Error) -> Error {
+    match typed {
+        0 => error,
+        _ => Error::Os(format!("part of the text was typed, then {error}")),
+    }
 }
 
 pub(crate) fn input_method_composes() -> Error {
@@ -161,12 +175,23 @@ mod tests {
         // Looks at the keyboard until the shortcut's keys are up.
         held: usize,
         refuses_at: usize,
+        // How many keys were down, and pressed, each time it was asked.
+        asked: Vec<(usize, usize)>,
+        composes_at: usize,
     }
 
     impl Keys for Fake<'_> {
         fn holding(&mut self) -> bool {
             self.held = self.held.saturating_sub(1);
             self.held > 0
+        }
+
+        fn ready(&mut self) -> Result<(), Error> {
+            self.asked.push((self.held, self.pressed.len()));
+            if self.asked.len() > self.composes_at {
+                return Err(input_method_composes());
+            }
+            Ok(())
         }
 
         fn may_go_on(&mut self) -> bool {
@@ -193,6 +218,8 @@ mod tests {
             stop,
             held: 0,
             refuses_at: usize::MAX,
+            asked: Vec::new(),
+            composes_at: usize::MAX,
         }
     }
 
@@ -220,6 +247,24 @@ mod tests {
         };
         assert!(drive("a", Duration::ZERO, &stop, &mut never).is_err());
         assert!(never.pressed.is_empty());
+    }
+
+    #[test]
+    fn the_input_method_is_asked_after_the_held_keys_and_after_each_jump() {
+        let stop = AtomicBool::new(false);
+        let mut keys = Fake {
+            held: 3,
+            ..fake(&stop)
+        };
+        drive("ab\tc\nd", Duration::ZERO, &stop, &mut keys).unwrap();
+        assert_eq!(keys.asked, [(0, 0), (0, 3), (0, 5)]);
+        let mut composing = Fake {
+            composes_at: 1,
+            ..fake(&stop)
+        };
+        let error = drive("a\tsecret", Duration::ZERO, &stop, &mut composing).unwrap_err();
+        assert!(error.to_string().contains("part of"), "{error}");
+        assert_eq!(composing.pressed.len(), 2);
     }
 
     #[test]

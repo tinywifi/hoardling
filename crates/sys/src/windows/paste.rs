@@ -491,10 +491,14 @@ pub(super) fn send_input(steps: &[Step], layout: HKL) -> usize {
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize }
 }
 
-pub(super) fn send_all<K: Copy + PartialEq>(
+pub(super) fn send_all<K>(
     steps: &[(K, bool)],
     mut send: impl FnMut(&[(K, bool)]) -> usize,
-) -> Result<(), Error> {
+) -> Result<(), Error>
+where
+    // A key that is none of the system's, such as a Unicode unit, gives `None`.
+    K: Copy + PartialEq + From<VIRTUAL_KEY> + Into<Option<VIRTUAL_KEY>>,
+{
     let sent = send(steps);
     if sent == steps.len() {
         return Ok(());
@@ -506,7 +510,15 @@ pub(super) fn send_all<K: Copy + PartialEq>(
             down.insert(0, key);
         }
     }
-    let cleanup = with_releases(&down, &[]);
+    // `with_releases` puts the filler tap in front of the keys it is given.
+    let keys: Vec<VIRTUAL_KEY> = down.iter().filter_map(|&key| key.into()).collect();
+    let mut filler = with_releases(&keys, &[]);
+    filler.truncate(filler.len() - keys.len());
+    let cleanup: Vec<(K, bool)> = filler
+        .into_iter()
+        .map(|(key, up)| (K::from(key), up))
+        .chain(down.into_iter().map(|key| (key, true)))
+        .collect();
     let cleaned = if cleanup.is_empty() {
         0
     } else {
