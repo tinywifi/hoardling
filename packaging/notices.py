@@ -97,7 +97,9 @@ def main(output):
     packages = {}
     for target in TARGETS:
         packages.update(linked_packages(target))
-    users = {}
+    # cargo does not list the standard library, which is in every program.
+    std = (ROOT / "packaging/licences/rust-std.txt").read_text("utf-8").strip()
+    users = {std: ["Rust standard library (MIT OR Apache-2.0) https://github.com/rust-lang/rust"]}
     for package in sorted(packages.values(), key=lambda p: (p["name"], p["version"])):
         if not accepted(package["license"] or "none"):
             sys.exit(f"{package['name']}: licence {package['license']} is not on the list")

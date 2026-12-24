@@ -135,7 +135,9 @@ removes Hoardling for real, so it refuses to start where Hoardling is in use.
 ## Licences
 
 `packaging/notices.py` collects the licence texts of everything linked into the
-program. It fails if a dependency is under a licence that is not on its list.
+program. It fails if a dependency is under a licence that is not on its list. The
+Rust standard library has a fixed entry, `packaging/licences/rust-std.txt`. Check
+it when a new Rust version changes what the library is built from.
 Slint's royalty-free licence also asks for a visible credit in the app or on the
 download page.
 
