@@ -1,6 +1,6 @@
 use crate::ClipId;
 use crate::search::fold;
-use crate::store::{Error, FREE_PAGES_PER_DELETE, Store, delete_in};
+use crate::store::{Error, FREE_PAGES_PER_DELETE, ROW_COLUMNS, Row, Store, delete_in, row_from};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -15,6 +15,20 @@ pub struct Group {
     pub name: String,
     /// Clips in the group itself, without those in groups below it.
     pub clips: u32,
+}
+
+/// Where a pinned clip stands: above the other clips or below them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Pin {
+    Top = 0,
+    Bottom = 1,
+}
+
+impl Pin {
+    pub(crate) fn from_number(n: i64) -> Pin {
+        if n == 0 { Pin::Top } else { Pin::Bottom }
+    }
 }
 
 // Group ?1 and every group below it.
@@ -151,6 +165,60 @@ impl Store {
             let mut stmt = tx.prepare_cached("UPDATE clips SET group_id = ?2 WHERE id = ?1")?;
             for id in ids {
                 stmt.execute(params![id.0, group.map(|g| g.0)])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The clips pinned to the top in their order, then those at the bottom.
+    pub fn pinned(&self) -> Result<Vec<Row>, Error> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ROW_COLUMNS} FROM clips c WHERE c.pin IS NOT NULL ORDER BY c.pin, c.pin_order"
+        ))?;
+        let rows = stmt.query_map([], row_from)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// New pins go after the ones already there, in the order given. A clip
+    /// that is pinned to the same end keeps its place.
+    pub fn set_pin(&mut self, ids: &[ClipId], pin: Option<Pin>) -> Result<(), Error> {
+        let tx = self.begin()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE clips SET pin = ?2, pin_order =
+                    (SELECT COALESCE(MAX(pin_order), -1) + 1 FROM clips WHERE pin = ?2)
+                 WHERE id = ?1 AND pin IS NOT ?2",
+            )?;
+            for id in ids {
+                stmt.execute(params![id.0, pin.map(|p| p as u8)])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Moves a pinned clip to place `to`, counted from 0 among the clips pinned
+    /// to the same end. A place past the last one means the last.
+    pub fn move_pin(&mut self, id: ClipId, to: u32) -> Result<(), Error> {
+        let tx = self.begin()?;
+        let pin: Option<i64> = tx
+            .prepare_cached("SELECT pin FROM clips WHERE id = ?1")?
+            .query_row([id.0], |r| r.get(0))
+            .optional()?
+            .flatten();
+        let pin = pin.ok_or(Error::Missing)?;
+        let mut order: Vec<i64> = tx
+            .prepare_cached("SELECT id FROM clips WHERE pin = ?1 AND id <> ?2 ORDER BY pin_order")?
+            .query_map([pin, id.0], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        order.insert(order.len().min(to as usize), id.0);
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE clips SET pin_order = ?2 WHERE id = ?1 AND pin_order <> ?2",
+            )?;
+            for (place, id) in order.iter().enumerate() {
+                stmt.execute(params![id, place as i64])?;
             }
         }
         tx.commit()?;

@@ -1,4 +1,4 @@
-use crate::{Capture, ClipId, Format, GroupId, Kind, QueryError};
+use crate::{Capture, ClipId, Format, GroupId, Kind, Pin, QueryError};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -30,11 +30,14 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         used_at INTEGER NOT NULL,
         size INTEGER NOT NULL,
         keep INTEGER NOT NULL DEFAULT 0,
-        group_id INTEGER REFERENCES clip_groups(id)
+        group_id INTEGER REFERENCES clip_groups(id),
+        pin INTEGER,
+        pin_order INTEGER
     );
     CREATE UNIQUE INDEX clips_hash ON clips(hash);
     CREATE UNIQUE INDEX clips_seq ON clips(seq);
     CREATE INDEX clips_group ON clips(group_id) WHERE group_id IS NOT NULL;
+    CREATE INDEX clips_pin ON clips(pin, pin_order) WHERE pin IS NOT NULL;
     CREATE TABLE formats (
         id INTEGER PRIMARY KEY,
         clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
@@ -120,6 +123,7 @@ pub struct Row {
     pub size: u64,
     pub keep: bool,
     pub group: Option<GroupId>,
+    pub pin: Option<Pin>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,8 +145,8 @@ pub struct Store {
 }
 
 pub(crate) const ROW_COLUMNS: &str =
-    "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id";
-pub(crate) const ROW_WIDTH: usize = 9;
+    "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin";
+pub(crate) const ROW_WIDTH: usize = 10;
 
 pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -155,6 +159,7 @@ pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         size: r.get::<_, i64>(6)?.max(0) as u64,
         keep: r.get(7)?,
         group: r.get::<_, Option<i64>>(8)?.map(GroupId),
+        pin: r.get::<_, Option<i64>>(9)?.map(Pin::from_number),
     })
 }
 

@@ -1,4 +1,6 @@
-use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, GroupId, Query, Row, Store};
+use hoardling_core::{
+    Added, Capture, ClipId, Error, Expiry, Format, GroupId, Pin, Query, Row, Store,
+};
 
 const DAY: i64 = 86_400_000;
 const NOW: i64 = 1_800_000_000_000;
@@ -283,4 +285,89 @@ fn group_ids_are_never_reused() {
     let a = store.add_group(None, "a").unwrap();
     store.remove_group(a, false).unwrap();
     assert_ne!(store.add_group(None, "b").unwrap(), a);
+}
+
+fn pins(store: &Store) -> Vec<String> {
+    let rows = store.pinned().unwrap();
+    rows.into_iter()
+        .map(|r| match r.pin.unwrap() {
+            Pin::Top => format!("^{}", r.preview),
+            Pin::Bottom => format!("_{}", r.preview),
+        })
+        .collect()
+}
+
+#[test]
+fn pins_keep_the_order_they_were_given() {
+    let (mut store, [a, b, c, d, _]) = store_with(["a", "b", "c", "d", "e"]);
+    store.set_pin(&[d], Some(Pin::Bottom)).unwrap();
+    store.set_pin(&[c, a], Some(Pin::Top)).unwrap();
+    store.set_pin(&[b], Some(Pin::Top)).unwrap();
+    assert_eq!(pins(&store), ["^c", "^a", "^b", "_d"]);
+
+    // Pinning again changes nothing, and nor does using the clip.
+    store.set_pin(&[c, b], Some(Pin::Top)).unwrap();
+    store.touch(b, NOW + 1).unwrap();
+    store.add(&text("a")).unwrap();
+    assert_eq!(pins(&store), ["^c", "^a", "^b", "_d"]);
+
+    store.set_pin(&[c], Some(Pin::Bottom)).unwrap();
+    assert_eq!(pins(&store), ["^a", "^b", "_d", "_c"]);
+    store.set_pin(&[a, d], None).unwrap();
+    assert_eq!(pins(&store), ["^b", "_c"]);
+    assert_eq!(row(&store, a).pin, None);
+    assert_eq!(list(&store), ["a", "b", "e", "d", "c"]);
+}
+
+#[test]
+fn a_pin_moves_to_the_chosen_place() {
+    let (mut store, [a, b, c, d]) = store_with(["a", "b", "c", "d"]);
+    store.set_pin(&[a, b, c], Some(Pin::Top)).unwrap();
+    store.set_pin(&[d], Some(Pin::Bottom)).unwrap();
+    store.move_pin(c, 0).unwrap();
+    assert_eq!(pins(&store), ["^c", "^a", "^b", "_d"]);
+    store.move_pin(c, 1).unwrap();
+    assert_eq!(pins(&store), ["^a", "^c", "^b", "_d"]);
+    store.move_pin(a, 99).unwrap();
+    assert_eq!(pins(&store), ["^c", "^b", "^a", "_d"]);
+    store.move_pin(d, 0).unwrap();
+    assert_eq!(pins(&store), ["^c", "^b", "^a", "_d"]);
+    assert!(matches!(
+        store.move_pin(ClipId(999), 0),
+        Err(Error::Missing)
+    ));
+}
+
+#[test]
+fn pin_order_does_not_drift() {
+    let mut store = Store::in_memory().unwrap();
+    let ids: Vec<ClipId> = (0..12).map(|i| add(&mut store, &format!("{i}"))).collect();
+    store.set_pin(&ids, Some(Pin::Top)).unwrap();
+    let mut expected: Vec<usize> = (0..12).collect();
+    let mut n = 7usize;
+    for step in 0..1000 {
+        n = (n * 31 + 17) % 1009;
+        let from = n % expected.len();
+        let to = (n / 12) % 13;
+        let clip = expected.remove(from);
+        if step % 10 == 0 {
+            store.set_pin(&[ids[clip]], None).unwrap();
+            store.set_pin(&[ids[clip]], Some(Pin::Top)).unwrap();
+            expected.push(clip);
+        } else {
+            store.move_pin(ids[clip], to as u32).unwrap();
+            expected.insert(to.min(expected.len()), clip);
+        }
+        let shown: Vec<String> = expected.iter().map(|i| format!("^{i}")).collect();
+        assert_eq!(pins(&store), shown, "after step {step}");
+    }
+}
+
+#[test]
+fn pinned_clips_never_expire() {
+    let (mut store, [a, _, c]) = store_with(["a", "b", "c"]);
+    store.set_pin(&[a], Some(Pin::Top)).unwrap();
+    store.set_pin(&[c], Some(Pin::Bottom)).unwrap();
+    assert_eq!(expire_all(&mut store), 1);
+    assert_eq!(list(&store), ["c", "a"]);
 }
