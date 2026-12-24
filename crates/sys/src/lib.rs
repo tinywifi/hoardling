@@ -82,6 +82,9 @@ pub trait Platform {
     fn come_forward(&self);
     /// Shows the system's own question where pasting needs a permission.
     fn ask_to_paste(&self);
+    /// Asks Windows for Win+V. `false` while something still holds it, which ends when the person
+    /// signs in the next time. Comes before the key is registered.
+    fn take_win_v(&self) -> Result<bool, Error>;
     /// Replaces the hotkey with the same id.
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;
     /// Shows in the tray whether copies are being recorded.

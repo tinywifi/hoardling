@@ -1,20 +1,26 @@
+use crate::cli::Command;
 use crate::clipboard::{self, Done, Requests};
+use crate::instance::Answer;
 use crate::preview::{Content, Preview};
-use crate::settings::{self, Settings};
+use crate::settings::{self, Loaded};
 use crate::worker::{self, Job, Reply, now_ms};
 use crate::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind};
 use hoardling_core::{ClipId, Row, Store};
 use hoardling_sys::{Blocked, Event, Pasted, Platform, utc_offset_minutes};
 use slint::language::ColorScheme;
-use slint::{Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError, Timer, VecModel};
+use slint::{
+    CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
+    Timer, VecModel,
+};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-/// The hotkey that opens and closes the window.
+/// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
+const WIN_V: u32 = 2;
 const MOST_ROWS: u32 = 1000;
 /// An import or a program that holds the clipboard does not keep Hoardling from ending.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
@@ -35,11 +41,46 @@ pub fn post(call: Call) {
     });
 }
 
+/// Hands a command from the command line to `post`. Runs on the thread of the channel, which must not
+/// panic and answers nobody else in the meantime, so long work belongs to the worker.
+pub fn obey(command: Command, post: impl FnOnce(Call)) -> Answer {
+    post(match command {
+        Command::Start { hidden: true } => return Ok(String::new()),
+        Command::Start { hidden: false } | Command::Show => Box::new(|view| view.open()),
+        Command::Hide => Box::new(|view| view.close()),
+        Command::Pause => Box::new(|view| view.pause(true)),
+        Command::Resume => Box::new(|view| view.pause(false)),
+        Command::Quit => Box::new(|view| view.quit()),
+        _ => return Err("this version of Hoardling cannot do that yet".into()),
+    });
+    Ok(String::new())
+}
+
+/// Says why Hoardling cannot run, and ends the event loop when that is closed.
+pub fn give_up(why: &str) {
+    let quit = || {
+        let _ = slint::quit_event_loop();
+    };
+    let Ok(window) = MainWindow::new() else {
+        return quit();
+    };
+    window.set_loading(true);
+    window.set_notice(sentence(why).into());
+    window.on_dismissed(quit);
+    window.window().on_close_requested(move || {
+        quit();
+        CloseRequestResponse::HideWindow
+    });
+    if window.show().is_err() {
+        quit();
+    }
+}
+
 /// Connects the window, the worker and the system. It belongs to the UI thread, and nothing in
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
     platform: Box<dyn Platform>,
-    settings: Settings,
+    loaded: RefCell<Loaded>,
     jobs: Sender<Job>,
     clipboard: Requests,
     /// Only there while it is open.
@@ -53,11 +94,20 @@ pub struct View {
     ticket: Cell<u64>,
     /// Whether the next rows keep the selection, or start at the top as after typing.
     follow: Cell<bool>,
+    waiting: Cell<Option<Key>>,
     /// What to say when the window opens.
     notice: RefCell<String>,
     paused: Cell<bool>,
     pasting: Cell<bool>,
     permission: Cell<Permission>,
+}
+
+/// A key pressed while a search is under way. It is for the clip on top of the answer, not for one
+/// that happens to be there still.
+#[derive(Clone, Copy)]
+enum Key {
+    Paste { plain: bool },
+    Delete,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,12 +123,12 @@ impl View {
     /// `post` gets the answers of the other threads to the UI thread.
     pub fn new(
         store: Store,
-        settings: Settings,
+        loaded: Loaded,
         platform: Box<dyn Platform>,
         post: impl Fn(Call) + Clone + Send + 'static,
     ) -> io::Result<Rc<View>> {
         let answer = post.clone();
-        let jobs = worker::spawn(store, &settings, move |reply| {
+        let jobs = worker::spawn(store, &loaded.settings, move |reply| {
             answer(Box::new(move |view| view.on_reply(reply)));
         })?;
         let clipboard = clipboard::spawn(platform.clipboard(), jobs.clone(), move |done| {
@@ -86,7 +136,7 @@ impl View {
         })?;
         let view = Rc::new(View {
             platform,
-            settings,
+            loaded: RefCell::new(loaded),
             jobs,
             clipboard,
             window: RefCell::default(),
@@ -96,12 +146,13 @@ impl View {
             previewed: Cell::default(),
             ticket: Cell::default(),
             follow: Cell::default(),
+            waiting: Cell::default(),
             notice: RefCell::default(),
             paused: Cell::default(),
             pasting: Cell::default(),
             permission: Cell::new(Permission::NotNeeded),
         });
-        view.register();
+        view.start();
         Ok(view)
     }
 
@@ -115,16 +166,45 @@ impl View {
         VIEW.take();
     }
 
-    fn register(&self) {
-        if let Err(e) = self.platform.set_hotkey(WINDOW_KEY, &self.settings.hotkey) {
+    fn start(&self) {
+        let loaded = self.loaded.borrow();
+        if let Some(problem) = &loaded.problem {
+            self.tell(&sentence(&format!("About the settings: {problem}")));
+        }
+        if loaded.pause_recording {
+            self.tell("To record again, switch off \"Pause recording\" in the tray menu.");
+            self.paused.set(true);
+            self.platform.set_paused(true);
+        }
+        let settings = &loaded.settings;
+        if let Err(e) = self.platform.set_hotkey(WINDOW_KEY, &settings.hotkey) {
             self.tell(&sentence(&format!("The hotkey does not work: {e}")));
+        }
+        if settings.win_v {
+            self.take_win_v();
         }
         // Switching it off happens where the setting is changed. Here it could take away the
         // entry of another copy of Hoardling.
-        if self.settings.autostart
+        if settings.autostart
             && let Err(e) = self.platform.set_autostart(true)
         {
             self.tell(&sentence(&format!("Hoardling cannot start at login: {e}")));
+        }
+    }
+
+    fn take_win_v(&self) {
+        let taken = self.platform.take_win_v().and_then(|free| {
+            if free {
+                self.platform.set_hotkey(WIN_V, "Win+V")?;
+            }
+            Ok(free)
+        });
+        match taken {
+            Ok(true) => {}
+            Ok(false) => {
+                self.tell("Win+V opens Hoardling once you have signed in to Windows again.")
+            }
+            Err(e) => self.tell(&sentence(&format!("Win+V does not work: {e}"))),
         }
     }
 
@@ -132,8 +212,8 @@ impl View {
         match event {
             Event::ClipboardChanged if self.paused.get() => {}
             Event::ClipboardChanged => self.clipboard.read(),
-            Event::Hotkey(WINDOW_KEY) if self.is_open() => self.close(),
-            Event::Hotkey(WINDOW_KEY) | Event::TrayOpen => self.open(),
+            Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() => self.close(),
+            Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
             Event::Hotkey(_) => {}
             Event::TrayPause => self.pause(!self.paused.get()),
             Event::TrayQuit => self.quit(),
@@ -176,7 +256,7 @@ impl View {
         let window = MainWindow::new()?;
         window
             .global::<Palette>()
-            .set_color_scheme(match self.settings.theme {
+            .set_color_scheme(match self.loaded.borrow().settings.theme {
                 settings::Theme::System => ColorScheme::Unknown,
                 settings::Theme::Light => ColorScheme::Light,
                 settings::Theme::Dark => ColorScheme::Dark,
@@ -198,7 +278,12 @@ impl View {
         window.on_chosen(move |index, plain| view(&|view| view.on_chosen(index, plain)));
         let view = with.clone();
         window.on_removed(move |index| view(&|view| view.on_removed(index)));
-        window.on_dismissed(move || with(&|view| view.close()));
+        let view = with.clone();
+        window.on_dismissed(move || view(&|view| view.close()));
+        window.window().on_close_requested(move || {
+            with(&|view| view.close());
+            CloseRequestResponse::KeepWindowShown
+        });
         Ok(window)
     }
 
@@ -213,6 +298,7 @@ impl View {
         self.rows.take();
         self.model.take();
         self.previewed.take();
+        self.waiting.take();
         self.platform.give_way();
         if self.permission.get() == Permission::AskNext {
             self.permission.set(Permission::Asked);
@@ -223,6 +309,10 @@ impl View {
     }
 
     pub fn pause(&self, on: bool) {
+        if !on {
+            // The person has decided to go on with the settings as they are.
+            self.loaded.borrow_mut().pause_recording = false;
+        }
         self.paused.set(on);
         self.platform.set_paused(on);
     }
@@ -257,7 +347,10 @@ impl View {
             Reply::Ready(formats) => self.clipboard.paste(formats),
             Reply::Changed => self.refresh(),
             Reply::Problem(text) if self.pasting.take() => self.explain(&text),
-            Reply::Problem(text) => self.tell(&sentence(&text)),
+            Reply::Problem(text) => {
+                self.waiting.take();
+                self.tell(&sentence(&text));
+            }
             Reply::Stopped => {
                 let _ = slint::quit_event_loop();
             }
@@ -292,6 +385,7 @@ impl View {
 
     fn on_search(&self) {
         self.follow.set(false);
+        self.waiting.take();
         self.refresh();
         if let Some(window) = self.window() {
             window.set_notice("".into());
@@ -335,7 +429,15 @@ impl View {
         window.set_loading(false);
         window.set_selected(index as i32);
         window.set_rows(ModelRc::from(model));
-        self.preview();
+        match self.waiting.take() {
+            Some(Key::Paste { plain }) => self.on_chosen(index as i32, plain),
+            Some(Key::Delete) => self.on_removed(index as i32),
+            None => self.preview(),
+        }
+    }
+
+    fn is_searching(&self) -> bool {
+        !self.follow.get()
     }
 
     fn preview(&self) {
@@ -358,10 +460,18 @@ impl View {
         let Some(row) = rows.iter().find(|row| row.id == id) else {
             return;
         };
-        window.set_preview(preview_data(row, preview, self.settings.fixed_width));
+        window.set_preview(preview_data(
+            row,
+            preview,
+            self.loaded.borrow().settings.fixed_width,
+        ));
     }
 
     fn on_chosen(&self, index: i32, plain: bool) {
+        if self.is_searching() {
+            self.waiting.set(Some(Key::Paste { plain }));
+            return;
+        }
         let Some(id) = self.id_at(index as usize) else {
             return;
         };
@@ -372,6 +482,10 @@ impl View {
 
     // The row goes at once, so that the next Delete is for the clip that took its place.
     fn on_removed(&self, index: i32) {
+        if self.is_searching() {
+            self.waiting.set(Some(Key::Delete));
+            return;
+        }
         let at = index as usize;
         let (Some(window), Some(id)) = (self.window(), self.id_at(at)) else {
             return;

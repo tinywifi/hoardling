@@ -1,4 +1,4 @@
-use super::{autostart, clipboard, paste};
+use super::{autostart, clipboard, paste, win_v};
 use crate::shell::Shell;
 use crate::{Clipboard, Error, Event, Pasted, Platform};
 use hoardling_core::{Capture, Format};
@@ -35,6 +35,10 @@ impl Platform for Windows {
     fn give_way(&self) {}
     fn come_forward(&self) {}
     fn ask_to_paste(&self) {}
+
+    fn take_win_v(&self) -> Result<bool, Error> {
+        Ok(win_v::take()? == win_v::Taken::Now)
+    }
 
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
         self.shell.set_hotkey(id, keys)

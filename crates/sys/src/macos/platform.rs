@@ -53,6 +53,11 @@ impl Platform for Mac {
         paste::request_permission();
     }
 
+    // Registered as it is, the key would be Cmd+V, and nobody could paste any more.
+    fn take_win_v(&self) -> Result<bool, Error> {
+        Err(Error::Os("only Windows has it".into()))
+    }
+
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
         self.shell.set_hotkey(id, keys)
     }

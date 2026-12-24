@@ -79,7 +79,13 @@ impl Platform for Fake {
         self.note("ask_to_paste");
     }
 
+    fn take_win_v(&self) -> Result<bool, Error> {
+        self.note("take_win_v");
+        Ok(true)
+    }
+
     fn set_hotkey(&self, _id: u32, _keys: &str) -> Result<(), Error> {
+        self.note("set_hotkey");
         Ok(())
     }
 

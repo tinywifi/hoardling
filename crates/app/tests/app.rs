@@ -1,13 +1,15 @@
 //! The app without a system: the real window, worker and store, on a clipboard in memory.
 
 use hoardling::MainWindow;
-use hoardling::settings::Settings;
-use hoardling::view::{Call, View};
+use hoardling::cli::Command;
+use hoardling::settings::{Loaded, Settings};
+use hoardling::view::{self, Call, View};
 use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event};
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, SharedString};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -27,13 +29,19 @@ impl App {
     }
 
     fn with(store: Store, settings: Settings) -> App {
+        let mut loaded = Settings::load(Path::new("no such folder"));
+        loaded.settings = settings;
+        App::loaded(store, loaded)
+    }
+
+    fn loaded(store: Store, loaded: Loaded) -> App {
         i_slint_backend_testing::init_no_event_loop();
         let fake = Fake::default();
         let (send, calls) = mpsc::channel();
         let post = move |call| {
             let _ = send.send(call);
         };
-        let view = View::new(store, settings, Box::new(fake.clone()), post).unwrap();
+        let view = View::new(store, loaded, Box::new(fake.clone()), post).unwrap();
         App { view, fake, calls }
     }
 
@@ -358,6 +366,111 @@ fn losing_the_focus_closes() {
         settle();
     }
     assert!(!app.view.is_open());
+}
+
+#[test]
+fn closing_through_the_system_is_noticed() {
+    let app = App::open_with(&["one"]);
+    app.window()
+        .window()
+        .dispatch_event(WindowEvent::CloseRequested);
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn enter_waits_for_the_search() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.type_text("apple");
+    app.press(Key::Return);
+    assert!(app.view.is_open());
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
+fn delete_waits_for_the_search() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.type_text("apple");
+    app.press(Key::Delete);
+    app.until("the deletion", |app| app.lines().is_empty());
+    app.press(Key::Escape);
+    app.until("the other clip", |app| app.lines() == ["pear"]);
+}
+
+#[test]
+fn a_failed_search_forgets_the_key() {
+    let app = App::open_with(&["one"]);
+    app.type_text("/[/");
+    app.press(Key::Return);
+    app.until("a sentence", |app| !app.window().get_notice().is_empty());
+    app.press(Key::Escape);
+    app.until("the rows again", |app| app.lines() == ["one"]);
+    app.copy("two");
+    app.until("the next copy", |app| app.lines().len() == 2);
+    assert!(app.view.is_open());
+    assert_eq!(app.fake.written(), []);
+}
+
+#[test]
+fn unreadable_settings_pause_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("settings.toml"), "skip_apps = [").unwrap();
+    let app = App::loaded(Store::in_memory().unwrap(), Settings::load(dir.path()));
+    app.copy("secret");
+    app.view.open();
+    let notice = app.window().get_notice();
+    assert!(notice.contains("settings.toml") && notice.contains("Pause recording"));
+
+    app.view.on_event(Event::TrayPause);
+    assert_eq!(app.calls("come_forward"), ["resume"]);
+    app.copy("two");
+    app.until("the next copy", |app| app.lines() == ["two"]);
+}
+
+#[test]
+fn win_v_is_taken_before_it_is_registered() {
+    let settings = Settings {
+        win_v: true,
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    let calls = ["set_hotkey", "take_win_v", "set_hotkey"];
+    assert_eq!(app.fake.calls(), calls);
+    app.view.on_event(Event::Hotkey(2));
+    assert!(app.view.is_open());
+}
+
+#[test]
+fn win_v_is_left_alone() {
+    assert_eq!(App::new().fake.calls(), ["set_hotkey"]);
+}
+
+#[test]
+fn commands_reach_the_window() {
+    let app = App::new();
+    let send = |command| {
+        let mut sent = None;
+        let answer = view::obey(command, |call| sent = Some(call));
+        if let Some(call) = sent {
+            call(&app.view);
+        }
+        answer
+    };
+    assert_eq!(send(Command::Start { hidden: true }), Ok(String::new()));
+    assert!(!app.view.is_open());
+    for (command, open) in [
+        (Command::Show, true),
+        (Command::Hide, false),
+        (Command::Start { hidden: false }, true),
+    ] {
+        assert_eq!(send(command), Ok(String::new()));
+        assert_eq!(app.view.is_open(), open);
+    }
+    for command in [Command::Pause, Command::Resume] {
+        assert_eq!(send(command), Ok(String::new()));
+    }
+    assert_eq!(app.calls("come_forward"), ["pause", "resume"]);
+    assert!(send(Command::Copy(1)).is_err());
 }
 
 #[test]
