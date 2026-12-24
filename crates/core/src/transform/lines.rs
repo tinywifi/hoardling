@@ -36,11 +36,22 @@ fn is_space(c: char) -> bool {
         )
 }
 
-// A space that stands alone is left as it is, because a no-break space is often there on purpose.
+// The indent of a line stays, and so does a space that stands alone, because a no-break
+// space is often there on purpose.
 pub(super) fn collapse_spaces(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
+    let mut in_indent = true;
     while let Some(c) = chars.next() {
+        in_indent = if is_space(c) {
+            in_indent
+        } else {
+            c.is_whitespace()
+        };
+        if in_indent {
+            out.push(c);
+            continue;
+        }
         let mut several = false;
         while is_space(c) && chars.next_if(|&next| is_space(next)).is_some() {
             several = true;
@@ -233,10 +244,12 @@ mod tests {
     fn runs_of_spaces_become_one() {
         let cases = [
             ("a  b\t\tc \t d", "a b c d"),
-            ("  a\tb  ", " a b "),
-            ("a \r\n\r\n  b\n", "a \r\n\r\n b\n"),
+            ("  a\tb  ", "  a b "),
+            ("a \r\n\r\n  b  c\n", "a \r\n\r\n  b c\n"),
+            ("if  x:\n\t\treturn  1", "if x:\n\t\treturn 1"),
+            ("a\r  b  c", "a\r  b c"),
             ("a\u{a0} \u{a0}b", "a b"),
-            ("a\n \t \nb", "a\n \nb"),
+            ("a\n \t \nb", "a\n \t \nb"),
         ];
         for (input, expected) in cases {
             assert_eq!(run(Transform::CollapseSpaces, input), expected, "{input:?}");
