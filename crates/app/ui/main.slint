@@ -306,7 +306,8 @@ component KeyHelp inherits HorizontalLayout {
 }
 
 export component MainWindow inherits Window {
-    // Set a new model for every search, which also scrolls back to the selection.
+    // Set a new model for every search, which goes back to the selection. For any other change, change
+    // the model in place: a list that a person has scrolled then stays where it is.
     in property <[ClipRow]> rows;
     // With several clips marked, this is the one that was picked last, and it is one of them.
     in-out property <int> selected;
@@ -335,6 +336,8 @@ export component MainWindow inherits Window {
 
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
+    // False once a person scrolled the list, so that a new clip does not pull it away.
+    property <bool> follow: true;
     // What stands in for the list while it is empty. A notice may say that the search itself is wrong.
     property <string> nothing: root.rows.length > 0 ? "" : root.query.is-empty ? @tr("Nothing copied yet") : root.notice.is-empty ? @tr("No matches") : "";
 
@@ -349,8 +352,8 @@ export component MainWindow inherits Window {
     default-font-size: Theme.body;
     forward-focus: input;
 
-    changed rows => { clips.ensure-row-visible(root.selected, ScrollBehavior.instant); }
-    changed selected => { clips.ensure-row-visible(root.selected, ScrollBehavior.instant); }
+    changed rows => { root.show-selection(); }
+    changed selected => { root.show-selection(); }
     changed preview-width => { root.preview-resized(); }
     changed preview-height => { root.preview-resized(); }
 
@@ -408,6 +411,7 @@ export component MainWindow inherits Window {
         }
         if command == "delete" {
             if root.has-selection {
+                root.follow = true;
                 root.removed(root.selected);
             }
             return true;
@@ -417,6 +421,7 @@ export component MainWindow inherits Window {
                 root.dismissed();
             } else {
                 root.query = "";
+                root.follow = true;
                 root.search("");
             }
             return true;
@@ -431,9 +436,17 @@ export component MainWindow inherits Window {
         return @tr("{}, {}{}", clip.line, clip.age, clip.age-unit);
     }
 
+    function show-selection() {
+        if root.follow {
+            clips.ensure-row-visible(root.selected, ScrollBehavior.instant);
+        }
+    }
+
     function move(by: int, extend: bool) -> bool {
         if root.rows.length > 0 {
             root.selected = (root.selected + by).clamp(0, root.rows.length - 1);
+            root.follow = true;
+            root.show-selection();
             root.moved(root.selected, { shift: extend });
         }
         return true;
@@ -493,9 +506,13 @@ export component MainWindow inherits Window {
                 selection-foreground-color: Theme.on-accent;
                 vertical-alignment: center;
                 accessible-label: @tr("Search clips");
-                edited => { root.search(self.text); }
+                edited => {
+                    root.follow = true;
+                    root.search(self.text);
+                }
                 key-pressed(event) => { return root.handle(event); }
                 changed has-focus => {
+                    root.follow = true;
                     if !self.has-focus {
                         root.dismissed();
                     }
@@ -519,6 +536,7 @@ export component MainWindow inherits Window {
                     accessible-role: list;
                     accessible-label: @tr("Clips");
                     accessible-item-count: root.rows.length;
+                    flicked => { root.follow = false; }
 
                     for clip[index] in root.rows: VerticalLayout {
                         width: clips.width;
@@ -549,6 +567,7 @@ export component MainWindow inherits Window {
                             selected: index == root.selected;
                             picked(modifiers) => {
                                 root.selected = index;
+                                root.follow = true;
                                 root.moved(index, modifiers);
                             }
                             chosen => { root.chosen(index, false); }
