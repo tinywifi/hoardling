@@ -5,7 +5,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+const ICON_SIZE: u32 = 32;
 
 // Both crates take a global `Send + Sync` handler, but the OS calls it from the
 // message loop of the thread that created the manager. The callback is `Rc`,
@@ -20,6 +25,9 @@ static CLAIMED: AtomicBool = AtomicBool::new(false);
 struct Router {
     on_event: Rc<dyn Fn(Event)>,
     hotkeys: Rc<RefCell<HashMap<u32, HotKey>>>,
+    open: MenuId,
+    pause: MenuId,
+    quit: MenuId,
 }
 
 struct Claim;
@@ -42,6 +50,8 @@ impl Drop for Claim {
 pub struct Shell {
     manager: GlobalHotKeyManager,
     hotkeys: Rc<RefCell<HashMap<u32, HotKey>>>,
+    tray: TrayIcon,
+    pause_item: CheckMenuItem,
     _claim: Claim,
 }
 
@@ -50,18 +60,40 @@ impl Shell {
         let claim = Claim::take()?;
         let manager = GlobalHotKeyManager::new().map_err(|e| Error::Os(e.to_string()))?;
         let hotkeys = Rc::new(RefCell::new(HashMap::new()));
+
+        let open = MenuItem::new("Open", true, None);
+        let pause_item = CheckMenuItem::new("Pause recording", true, false, None);
+        let quit = MenuItem::new("Quit", true, None);
+        let menu = Menu::with_items(&[&open, &pause_item, &PredefinedMenuItem::separator(), &quit])
+            .map_err(os_error)?;
+        let tray = build_tray(menu)?;
+
         ROUTER.with(|router| {
             *router.borrow_mut() = Some(Router {
                 on_event,
                 hotkeys: hotkeys.clone(),
+                open: open.id().clone(),
+                pause: pause_item.id().clone(),
+                quit: quit.id().clone(),
             });
         });
         GlobalHotKeyEvent::set_event_handler(Some(on_hotkey));
+        MenuEvent::set_event_handler(Some(Arc::new(on_menu)));
+        TrayIconEvent::set_event_handler(Some(on_tray));
         Ok(Shell {
             manager,
             hotkeys,
+            tray,
+            pause_item,
             _claim: claim,
         })
+    }
+
+    pub fn set_paused(&self, on: bool) {
+        self.pause_item.set_checked(on);
+        if let Ok(icon) = make_icon(on) {
+            let _ = set_tray_icon(&self.tray, icon);
+        }
     }
 
     pub fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
@@ -95,6 +127,8 @@ impl Shell {
 impl Drop for Shell {
     fn drop(&mut self) {
         GlobalHotKeyEvent::set_event_handler(None::<fn(GlobalHotKeyEvent)>);
+        MenuEvent::set_event_handler(None);
+        TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
         for (_, hotkey) in self.hotkeys.borrow_mut().drain() {
             let _ = self.manager.unregister(hotkey);
         }
@@ -111,6 +145,95 @@ fn on_hotkey(event: GlobalHotKeyEvent) {
         let (id, _) = hotkeys.iter().find(|(_, key)| key.id() == event.id())?;
         Some(Event::Hotkey(*id))
     });
+}
+
+fn on_menu(event: MenuEvent) {
+    dispatch(|router| {
+        let id = &event.id;
+        if *id == router.open {
+            Some(Event::TrayOpen)
+        } else if *id == router.pause {
+            Some(Event::TrayPause)
+        } else if *id == router.quit {
+            Some(Event::TrayQuit)
+        } else {
+            None
+        }
+    });
+}
+
+fn on_tray(event: TrayIconEvent) {
+    if let TrayIconEvent::Click {
+        button: MouseButton::Left,
+        button_state: MouseButtonState::Up,
+        ..
+    } = event
+    {
+        dispatch(|_| Some(Event::TrayOpen));
+    }
+}
+
+fn os_error(error: impl std::fmt::Display) -> Error {
+    Error::Os(error.to_string())
+}
+
+fn build_tray(menu: Menu) -> Result<TrayIcon, Error> {
+    let icon = make_icon(false)?;
+    let builder = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip("Hoardling");
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_icon(icon);
+    builder.build().map_err(os_error)
+}
+
+fn set_tray_icon(tray: &TrayIcon, icon: Icon) -> tray_icon::Result<()> {
+    #[cfg(target_os = "macos")]
+    return tray.set_icon_templated(Some(icon));
+    #[cfg(not(target_os = "macos"))]
+    tray.set_icon(Some(icon))
+}
+
+fn make_icon(paused: bool) -> Result<Icon, Error> {
+    Icon::from_rgba(icon_pixels(paused), ICON_SIZE, ICON_SIZE).map_err(os_error)
+}
+
+// A heap with a ground line under it, drawn on a 32 pixel grid so that it
+// still reads when the system halves it for a 16 pixel tray.
+fn in_mark(x: f32, y: f32) -> bool {
+    let heap = y <= 22.0 && (x - 16.0).powi(2) + (y - 22.0).powi(2) <= 11.0 * 11.0;
+    let ground = (4.0..28.0).contains(&x) && (25.0..29.0).contains(&y);
+    heap || ground
+}
+
+fn icon_pixels(paused: bool) -> Vec<u8> {
+    // macOS recolours a template using only the alpha, Windows shows the colour.
+    let (r, g, b) = if cfg!(target_os = "macos") {
+        (0, 0, 0)
+    } else {
+        (0x22, 0xb8, 0xa6)
+    };
+    let strength = if paused { 0.4 } else { 1.0 };
+    const STEPS: u32 = 4;
+    let mut out = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
+    for py in 0..ICON_SIZE {
+        for px in 0..ICON_SIZE {
+            let mut inside = 0;
+            for sy in 0..STEPS {
+                for sx in 0..STEPS {
+                    let x = px as f32 + (sx as f32 + 0.5) / STEPS as f32;
+                    let y = py as f32 + (sy as f32 + 0.5) / STEPS as f32;
+                    inside += u32::from(in_mark(x, y));
+                }
+            }
+            let coverage = inside as f32 / (STEPS * STEPS) as f32;
+            out.extend_from_slice(&[r, g, b, (coverage * strength * 255.0).round() as u8]);
+        }
+    }
+    out
 }
 
 // The callback may call back into the shell, so no borrow is held while it runs.
@@ -161,6 +284,26 @@ mod tests {
         assert_eq!(parse_hotkey("Cmd+Shift+V").unwrap().id(), system);
         assert_eq!(parse_hotkey("Super+Shift+V").unwrap().id(), system);
         assert_ne!(system, want.id());
+    }
+
+    fn alpha_total(paused: bool) -> u32 {
+        icon_pixels(paused)
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .map(|alpha| u32::from(*alpha))
+            .sum()
+    }
+
+    #[test]
+    fn icon_has_a_mark_and_dims_when_paused() {
+        let pixels = icon_pixels(false);
+        assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+        let alpha_at = |x: usize, y: usize| pixels[(y * ICON_SIZE as usize + x) * 4 + 3];
+        assert_eq!(alpha_at(16, 18), 255);
+        assert_eq!(alpha_at(0, 0), 0);
+        assert!(alpha_total(true) < alpha_total(false) / 2);
+        assert!(alpha_total(true) > 0);
     }
 
     #[test]
@@ -245,6 +388,51 @@ mod tests {
             assert!(shell.set_hotkey(2, "Ctrl+Alt+Shift+F10").is_err());
             shell.clear_hotkey(1);
             shell.set_hotkey(2, "Ctrl+Alt+Shift+F10").unwrap();
+        }
+
+        #[test]
+        fn menu_clicks_become_events() {
+            let _lock = exclusive();
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let sink = seen.clone();
+            let _shell = Shell::new(Rc::new(move |event| sink.borrow_mut().push(event))).unwrap();
+            let ids = ROUTER.with(|router| {
+                let router = router.borrow();
+                let router = router.as_ref().unwrap();
+                [
+                    router.open.clone(),
+                    router.pause.clone(),
+                    router.quit.clone(),
+                ]
+            });
+            for id in ids {
+                on_menu(MenuEvent { id });
+            }
+            on_menu(MenuEvent {
+                id: MenuId::new("elsewhere"),
+            });
+            assert_eq!(
+                *seen.borrow(),
+                vec![Event::TrayOpen, Event::TrayPause, Event::TrayQuit]
+            );
+        }
+
+        #[test]
+        fn pausing_checks_the_menu_item() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            assert!(!shell.pause_item.is_checked());
+            shell.set_paused(true);
+            assert!(shell.pause_item.is_checked());
+            shell.set_paused(false);
+            assert!(!shell.pause_item.is_checked());
+        }
+
+        #[test]
+        fn a_second_shell_is_refused() {
+            let _lock = exclusive();
+            let _first = Shell::new(silent()).unwrap();
+            assert!(matches!(Shell::new(silent()), Err(Error::Os(_))));
         }
 
         #[test]
