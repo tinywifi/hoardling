@@ -7,6 +7,7 @@
 //!   `LONG_RUN`, or the file changed while it ran. A process that ends sooner may
 //!   have handed the file to a program that was already running, so its end says
 //!   nothing.
+//! - The system reported that it could not open the file.
 //! - There is no process left to watch, and the file did not change for
 //!   `IDLE_LIMIT`.
 
@@ -213,8 +214,9 @@ impl Session {
     }
 
     /// Looks at the file and the process once. Every save is reported, but the next
-    /// one only after `taken_over` or `refused`. An error is about one save: the session goes on,
-    /// and the person can save again.
+    /// one only after `taken_over` or `refused`. An error is about one save: the session
+    /// goes on, and the person can save again. Only `Start` ends it, when the system
+    /// turns out to have no program for the file.
     pub fn poll(&mut self) -> Result<Status, Error> {
         self.poll_at(Instant::now())
     }
@@ -238,7 +240,7 @@ impl Session {
     /// The person is done. Keep polling until `Finished`, so that a save from just
     /// now still counts.
     pub fn finish(&mut self) {
-        self.process = None;
+        self.let_go();
         self.closed = true;
     }
 
@@ -252,9 +254,15 @@ impl Session {
 
     fn poll_at(&mut self, now: Instant) -> Result<Status, Error> {
         // Asked first, so that everything a process wrote before it ended is seen.
-        let running = self.process.as_mut().is_some_and(Process::running);
+        let running = self.process.as_mut().map_or(Ok(false), Process::running);
         let stamp = Stamp::of(&self.file);
-        self.judge_process(running, stamp, now);
+        self.judge_process(matches!(running, Ok(true)), stamp, now);
+        if let Err(e) = running
+            && !self.closed
+        {
+            self.closed = true;
+            return Err(Error::Start(e));
+        }
 
         if stamp != self.seen {
             self.seen = stamp;
@@ -296,6 +304,12 @@ impl Session {
     fn mark_discarded(&mut self) {
         self.known.push(DISCARDED);
         let _ = add_to_record(&self.folder, &DISCARDED);
+    }
+
+    fn let_go(&mut self) {
+        if let Some(process) = self.process.take() {
+            process.let_go();
+        }
     }
 
     fn remove_files(&self) -> Vec<PathBuf> {
@@ -347,6 +361,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.remove_files();
+        self.let_go();
     }
 }
 
@@ -496,18 +511,54 @@ mod system {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::{Child, Command};
+    use std::sync::Mutex;
 
-    pub struct Process(pub Child);
+    pub struct Process {
+        pub child: Child,
+        /// It only hands the file to the system and is not the editor.
+        pub opener: bool,
+    }
 
     impl From<Child> for Process {
         fn from(child: Child) -> Process {
-            Process(child)
+            Process {
+                child,
+                opener: false,
+            }
         }
     }
 
     impl Process {
-        pub fn running(&mut self) -> bool {
-            matches!(self.0.try_wait(), Ok(None))
+        /// An error means that the system could not open the file.
+        pub fn running(&mut self) -> io::Result<bool> {
+            match self.child.try_wait() {
+                Ok(None) => Ok(true),
+                Ok(Some(status)) if self.opener && !status.success() => Err(io::Error::other(
+                    format!("the system could not open the file ({status})"),
+                )),
+                _ => Ok(false),
+            }
+        }
+
+        pub fn let_go(mut self) {
+            reap();
+            if self.opener {
+                // It only waits for the app, which goes on without it.
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            } else if let Ok(mut left) = LEFT.lock() {
+                left.push(self.child);
+            }
+        }
+    }
+
+    /// Editors that still ran when their session ended. The system keeps a process
+    /// that has ended in its list until somebody asks for its status.
+    static LEFT: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+
+    pub fn reap() {
+        if let Ok(mut left) = LEFT.lock() {
+            left.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         }
     }
 
@@ -520,15 +571,17 @@ mod system {
     }
 
     pub fn start(file: &Path, program: Option<&Path>) -> io::Result<Option<Process>> {
-        let mut command = editor(program);
-        Ok(Some(command.arg(file).spawn()?.into()))
+        reap();
+        let (mut command, opener) = editor(program);
+        let child = command.arg(file).spawn()?;
+        Ok(Some(Process { child, opener }))
     }
 
     #[cfg(target_os = "macos")]
-    fn editor(program: Option<&Path>) -> Command {
+    fn editor(program: Option<&Path>) -> (Command, bool) {
         let is_bundle = |p: &Path| p.extension().is_some_and(|e| e == "app");
         if let Some(program) = program.filter(|p| !is_bundle(p)) {
-            return Command::new(program);
+            return (Command::new(program), false);
         }
         // With -W it ends when the app does.
         let mut open = Command::new("/usr/bin/open");
@@ -536,12 +589,13 @@ mod system {
         if let Some(app) = program {
             open.arg("-a").arg(app);
         }
-        open
+        (open, true)
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn editor(program: Option<&Path>) -> Command {
-        Command::new(program.unwrap_or(Path::new("xdg-open")))
+    fn editor(program: Option<&Path>) -> (Command, bool) {
+        let command = Command::new(program.unwrap_or(Path::new("xdg-open")));
+        (command, program.is_none())
     }
 }
 
@@ -584,10 +638,13 @@ mod system {
     }
 
     impl Process {
-        pub fn running(&mut self) -> bool {
+        pub fn running(&mut self) -> io::Result<bool> {
             // SAFETY: we own the handle.
-            unsafe { WaitForSingleObject(HANDLE(self.0.as_raw_handle()), 0) == WAIT_TIMEOUT }
+            let state = unsafe { WaitForSingleObject(HANDLE(self.0.as_raw_handle()), 0) };
+            Ok(state == WAIT_TIMEOUT)
         }
+
+        pub fn let_go(self) {}
 
         #[cfg(test)]
         pub fn id(&self) -> u32 {
@@ -1296,8 +1353,70 @@ mod tests {
 
     #[cfg(unix)]
     fn stop(process: &mut Process) {
-        process.0.kill().unwrap();
-        process.0.wait().unwrap();
+        process.child.kill().unwrap();
+        process.child.wait().unwrap();
+    }
+
+    #[cfg(unix)]
+    fn failed(opener: bool) -> Process {
+        let mut child = Command::new("false").spawn().unwrap();
+        child.wait().unwrap();
+        Process { child, opener }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_the_system_cannot_open_is_reported() {
+        let mut desk = Desk::text("one");
+        desk.session.process = Some(failed(true));
+        assert!(matches!(desk.after(SECOND), Err(Error::Start(_))));
+        assert!(finished(desk.after(SECOND)).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_status_of_an_editor_says_nothing() {
+        let mut desk = Desk::text("one");
+        desk.session.process = Some(failed(false));
+        desk.quiet(SECOND);
+        desk.quiet(SECOND);
+
+        let mut desk = Desk::running("one");
+        desk.session.process.as_mut().unwrap().opener = true;
+        desk.save("one two");
+        desk.takes("one two");
+        desk.end_process();
+        assert!(finished(desk.after(SECOND)).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_outlives_its_session_is_cleared_away() {
+        let kill = |signal: &str, id: u32| {
+            let mut kill = Command::new("kill");
+            kill.args([signal, &id.to_string()]);
+            kill.stderr(std::process::Stdio::null());
+            kill.status().unwrap().success()
+        };
+        let let_go = |opener| {
+            let mut desk = Desk::running("one");
+            let process = desk.session.process.as_mut().unwrap();
+            process.opener = opener;
+            let id = process.child.id();
+            desk.session.finish();
+            id
+        };
+        assert!(!kill("-0", let_go(true)));
+
+        let editor = let_go(false);
+        assert!(kill("-0", editor));
+        assert!(kill("-9", editor));
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(MOMENT);
+            system::reap();
+            !kill("-0", editor)
+        });
+        assert!(gone);
     }
 
     #[cfg(unix)]
@@ -1307,7 +1426,7 @@ mod tests {
         let odd = dir.path().join("a b; $(touch c) 'd' \"e\" *");
         let mut session = open(&odd, b"one", Kind::Text, Some(Path::new("rm")), LIMIT).unwrap();
         let mut rm = session.process.take().unwrap();
-        assert!(rm.0.wait().unwrap().success());
+        assert!(rm.child.wait().unwrap().success());
         assert!(session.folder.exists() && !session.file.exists());
     }
 
@@ -1334,7 +1453,7 @@ mod tests {
         let id = process.id().to_string();
         let done = Command::new("taskkill").args(["/F", "/PID", &id]).output();
         assert!(done.unwrap().status.success());
-        while process.running() {
+        while process.running().unwrap() {
             std::thread::sleep(MOMENT);
         }
     }
