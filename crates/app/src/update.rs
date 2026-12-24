@@ -135,8 +135,11 @@ pub struct Release {
 
 impl Release {
     pub fn newer_than(self, current: &str) -> Result<Option<Update>, UpdateError> {
-        let order = parse_version(&self.version)?.cmp_precedence(&parse_version(current)?);
-        Ok(self.update.filter(|_| order.is_gt()))
+        let offered = parse_version(&self.version)?;
+        let current = parse_version(current)?;
+        let wanted = offered.pre.is_empty() || !current.pre.is_empty();
+        let newer = offered.cmp_precedence(&current).is_gt();
+        Ok(self.update.filter(|_| wanted && newer))
     }
 }
 
@@ -438,6 +441,14 @@ mod tests {
         }
         // Build metadata does not make a version newer.
         assert_eq!(check_text(&manifest("1.2.0+b2"), "1.2.0+b1").unwrap(), None);
+    }
+
+    #[test]
+    fn pre_release_is_only_for_those_already_on_one() {
+        let text = manifest("1.11.0-rc.2");
+        assert_eq!(check_text(&text, "1.10.0").unwrap(), None);
+        assert!(check_text(&text, "1.11.0-rc.1").unwrap().is_some());
+        assert!(check_text(&text, "1.10.0-rc.1").unwrap().is_some());
     }
 
     #[test]
