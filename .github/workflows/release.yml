@@ -159,6 +159,8 @@ jobs:
       - name: Write the SHA-256 sums
         working-directory: files
         run: |
+          # The files of one job can be gone when another is run again days later.
+          ls && test "$(ls | wc -l)" = 4
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
           cat SHA256SUMS

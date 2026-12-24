@@ -24,7 +24,8 @@ machines. It publishes nothing.
 5. Create a draft release on GitHub for the tag and upload the files and
    `SHA256SUMS`.
 6. Write and sign the update manifest as [updates.md](updates.md) says, and
-   upload it and its signature to the same draft.
+   upload it and its signature to the same draft. Give `windows-x86_64` and
+   `windows-aarch64` the same setup file.
 7. Publish the draft.
 
 Every normal release needs that manifest. Copies already installed read it from
@@ -150,7 +151,7 @@ fits the computer, so nobody has to choose. Only the portable zips are separate.
 
 The workflow builds the ARM program on an x64 machine and then installs, updates
 and removes it on a `windows-11-arm` machine, which costs the same per minute as
-an x64 Windows one. No files are offered if that fails.
+an x64 Windows one. The `Hoardling-<version>` artifact is not made if that fails.
 
 ## Imports
 

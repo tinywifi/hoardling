@@ -21,7 +21,7 @@ $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
 $wrong = foreach ($program in $Programs) {
     # Lists delay-loaded DLLs as well.
     $imports = & $dumpbin /nologo /imports $program
-    $libraries = @($imports -match '^ {4}\S+\.dll$' | ForEach-Object { $_.Trim().ToLower() })
+    $libraries = @($imports -match '^ {4}\S+\.(dll|drv|cpl|ocx|exe)$' | ForEach-Object { $_.Trim().ToLower() })
     # Everything imports something, so an empty list means the output was not understood.
     if (-not $libraries) { throw "no imports found in $program" }
     foreach ($hook in $imports -match '\bSetWindowsHookEx[AW]\b') {
