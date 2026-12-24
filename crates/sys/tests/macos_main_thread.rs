@@ -12,7 +12,7 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use hoardling_core::{Source, Wanted};
+    use hoardling_core::{Format, Source, Wanted};
     use hoardling_sys::macos::clipboard::{self, Listener};
     use hoardling_sys::shell::Shell;
     use hoardling_sys::{
@@ -42,6 +42,7 @@ mod macos {
     use std::time::{Duration, Instant};
 
     const PROMISE: &str = "HOARDLING_TEST_PROMISE";
+    const COPY_ALWAYS: &str = "HOARDLING_TEST_COPY_ALWAYS";
     const TEXT: &str = "public.utf8-plain-text";
     const OTHER_TYPES: [&str; 3] = ["public.html", "public.png", "org.chromium.source-url"];
 
@@ -51,13 +52,16 @@ mod macos {
         if std::env::var_os(PROMISE).is_some() {
             promise();
         }
+        if std::env::var_os(COPY_ALWAYS).is_some() {
+            copy_always();
+        }
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 7] = [
+        let tests: [(&str, Test); 8] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -70,6 +74,10 @@ mod macos {
             (
                 "unread_formats_are_never_requested",
                 unread_formats_are_never_requested,
+            ),
+            (
+                "a_write_that_somebody_gets_in_the_way_of_is_busy",
+                a_write_that_somebody_gets_in_the_way_of_is_busy,
             ),
             (
                 "every_app_in_front_since_the_last_poll_is_judged",
@@ -227,12 +235,64 @@ mod macos {
     }
 
     fn write(item: Retained<NSPasteboardItem>) {
+        assert!(try_write(item));
+    }
+
+    fn try_write(item: Retained<NSPasteboardItem>) -> bool {
         let clipboard = NSPasteboard::generalPasteboard();
         clipboard.clearContents();
         let writers = [ProtocolObject::<dyn NSPasteboardWriting>::from_retained(
             item,
         )];
-        assert!(clipboard.writeObjects(&NSArray::from_retained_slice(&writers)));
+        clipboard.writeObjects(&NSArray::from_retained_slice(&writers))
+    }
+
+    fn text_item() -> Retained<NSPasteboardItem> {
+        let item = NSPasteboardItem::new();
+        item.setData_forType(&NSData::with_bytes(b"hi"), &NSString::from_str(TEXT));
+        item
+    }
+
+    /// Another program that copies without a break.
+    fn copy_always() -> ! {
+        println!("ready");
+        let until = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < until {
+            autoreleasepool(|_| try_write(text_item()));
+        }
+        std::process::exit(0);
+    }
+
+    fn a_write_that_somebody_gets_in_the_way_of_is_busy(_: &NSApplication) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .env(COPY_ALWAYS, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        stdout.read_line(&mut ready).unwrap();
+        let text = Format {
+            name: "text/plain".to_string(),
+            data: b"ours".to_vec(),
+        };
+        let (mut written, mut busy, mut other) = (0, 0, Vec::new());
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            match clipboard::write(std::slice::from_ref(&text)) {
+                Ok(()) => written += 1,
+                Err(Error::Busy) => busy += 1,
+                Err(error) => other.push(error),
+            }
+        }
+        // It goes on copying, so what is there after a moment is not ours.
+        thread::sleep(Duration::from_millis(300));
+        let is_ours = clipboard::holds_own_copy();
+        let _ = child.kill();
+        let _ = child.wait();
+        println!("writes against another program: {written} done, {busy} busy");
+        assert!(other.is_empty(), "{other:?}");
+        assert!(!is_ours);
     }
 
     /// What is read of a copy that is only promised, and what was asked of its app.
@@ -313,10 +373,8 @@ mod macos {
                 Some(info.cast_unchecked()),
             );
         }
-        let item = NSPasteboardItem::new();
-        item.setData_forType(&NSData::with_bytes(b"hi"), &NSString::from_str(TEXT));
         let before = count.get();
-        write(item);
+        write(text_item());
         let until = Instant::now() + Duration::from_secs(3);
         while count.get() == before && Instant::now() < until {
             run(app, Duration::from_millis(50));

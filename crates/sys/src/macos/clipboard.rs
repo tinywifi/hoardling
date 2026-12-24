@@ -115,7 +115,8 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
     })
 }
 
-/// Call from a worker thread for the same reasons as `read`. Without any formats it
+/// Call from a worker thread for the same reasons as `read`. It gives `Error::Busy`
+/// if another app copied something in the middle of it. Without any formats it
 /// empties the clipboard.
 pub fn write(formats: &[Format]) -> Result<(), Error> {
     autoreleasepool(|_| write_pasteboard(formats))
@@ -555,6 +556,8 @@ fn write_pasteboard(formats: &[Format]) -> Result<(), Error> {
     WRITING.store(false, Ordering::SeqCst);
     if written {
         Ok(())
+    } else if pb.changeCount() != count {
+        Err(Error::Busy)
     } else {
         Err(Error::Os("the pasteboard refused the write".to_string()))
     }
