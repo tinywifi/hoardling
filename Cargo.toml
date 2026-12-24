@@ -10,6 +10,7 @@ license = "MIT"
 
 [workspace.dependencies]
 hoardling-core = { path = "crates/core" }
+hoardling-sys = { path = "crates/sys" }
 global-hotkey = { version = "0.11", default-features = false }
 tray-icon = { version = "0.29", default-features = false }
 blake3 = { version = "1", features = ["pure"] }

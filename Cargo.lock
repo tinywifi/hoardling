@@ -607,8 +607,11 @@ name = "hoardling"
 version = "0.1.0"
 dependencies = [
  "hoardling-core",
+ "hoardling-sys",
+ "libc",
  "tempfile",
  "toml_edit",
+ "windows",
 ]
 
 [[package]]
