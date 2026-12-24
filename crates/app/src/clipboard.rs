@@ -9,6 +9,9 @@ use std::{io, thread};
 
 const TRIES: u32 = 5;
 const PAUSE: Duration = Duration::from_millis(10);
+// Many programs put one copy on the clipboard twice, and the copy fails for them if somebody reads
+// it in between. On Windows 28 of 40 copies failed without a wait, 23 with 20 ms and none with 50.
+const SETTLE: Duration = Duration::from_millis(50);
 // A call that took this long has waited for the other program itself.
 const LONG: Duration = Duration::from_secs(1);
 
@@ -78,6 +81,7 @@ fn run(
     for request in queue {
         match request {
             Request::Read => {
+                thread::sleep(SETTLE);
                 read_waits.store(false, Ordering::SeqCst);
                 match clipboard.read() {
                     Ok(Some(clip)) => {
