@@ -23,6 +23,9 @@ const OVERLAP: u32 = 400;
 /// call it from a worker thread. The work runs on a thread of its own with its
 /// own apartment; if the engine has not answered after 30 seconds that thread
 /// is left behind and an error is returned.
+///
+/// An image wider than the engine allows is shrunk first, so small text in it can
+/// be misread or missing. A tall one is read in strips at full size.
 pub fn recognise(png: &[u8]) -> Result<String, OcrError> {
     let (width, height) = png_size(png).ok_or(OcrError::BadImage)?;
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
