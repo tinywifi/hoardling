@@ -27,8 +27,8 @@ pub use clip::{Capture, ClipId, Format, Kind};
 pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};
 pub use rules::{
-    AppFormats, DeadReason, DeadRule, FileRule, Matched, PatternSpec, RuleEffect, RuleError,
-    RulePart, RuleSpec, Rules, Source, Verdict, Wanted,
+    AppFormats, FileRule, Matched, PatternSpec, Problem, Reason, RuleEffect, RuleList, RulePart,
+    RuleSpec, Rules, Source, Verdict, Wanted,
 };
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};

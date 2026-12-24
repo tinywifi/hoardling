@@ -67,8 +67,8 @@ pub struct PatternSpec {
     pub app: Option<String>,
 }
 
-/// Which formats to keep, by their names in `Format`, such as `text/html` or
-/// `win:*`. With both lists filled, `only` is used.
+/// Which formats to keep: `text`, `html`, `rtf`, `image`, `files`, or a name from
+/// `Format` such as `win:*`. With both lists filled, `only` is used.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppFormats {
@@ -87,40 +87,83 @@ pub struct FileRule {
     pub group: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuleError {
-    BadPattern { pattern: String, reason: String },
+/// The lists of `RuleSpec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleList {
+    SkipApps,
+    OnlyApps,
+    SkipWindows,
+    SkipPages,
+    SkipPatterns,
+    AppFormats,
+    FileRules,
 }
 
-impl fmt::Display for RuleError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            RuleError::BadPattern { pattern, reason } => {
-                write!(f, "pattern `{pattern}` cannot be used: {reason}")
-            }
-        }
+/// A rule that cannot do what it was written for, and is not used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub list: RuleList,
+    /// The position in the list, or `None` for the list as a whole.
+    pub at: Option<usize>,
+    pub reason: Reason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    /// Nothing but quotes where an app should be. With `only_apps` as a whole,
+    /// no entry can be used, so that nothing is saved.
+    NamesNoApp,
+    /// In the words of the regex library, without the pattern.
+    BadPattern(String),
+    /// There is no text that the pattern fits.
+    FitsNothing,
+    /// A path that lacks its beginning, such as `Apps\notes.exe`.
+    NotAFullPath,
+    /// macOS gives the identifier of an app and not its path.
+    NoPathsOnMac,
+    /// Only `http` and `https` addresses are ever known.
+    NotAWebAddress,
+    /// Neither a name that `Format` has nor one of the short ones.
+    UnknownFormat,
+    /// A part is missing, such as the group of a file rule.
+    Unfinished,
+}
+
+impl Problem {
+    /// The rule is there to keep something out of the history. Copies that it
+    /// was meant for can no longer be told apart, so nothing should be recorded
+    /// until it is repaired or removed.
+    pub fn is_privacy(&self) -> bool {
+        !matches!(self.list, RuleList::AppFormats | RuleList::FileRules)
     }
 }
 
-impl std::error::Error for RuleError {}
-
-/// A rule that is allowed but will never match anything.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeadRule {
-    pub rule: String,
-    pub reason: DeadReason,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeadReason {
-    /// A path that lacks its beginning, such as `Apps\notes.exe`.
-    NotAFullPath,
-    /// A path that ends in a slash, which no program does.
-    Folder,
-    /// macOS gives the identifier of an app and not its path.
-    NoPathsOnMac,
-    /// There is no text that the pattern fits.
-    Pattern,
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.list {
+            RuleList::SkipApps => "skip-apps",
+            RuleList::OnlyApps => "only-apps",
+            RuleList::SkipWindows => "skip-windows",
+            RuleList::SkipPages => "skip-pages",
+            RuleList::SkipPatterns => "skip-patterns",
+            RuleList::AppFormats => "app-formats",
+            RuleList::FileRules => "file-rules",
+        })?;
+        if let Some(at) = self.at {
+            write!(f, ", rule {}", at + 1)?;
+        }
+        f.write_str(": ")?;
+        f.write_str(match &self.reason {
+            Reason::NamesNoApp => "it names no app",
+            Reason::BadPattern(reason) => reason,
+            Reason::FitsNothing => "no text fits the pattern",
+            Reason::NotAFullPath => "the path has to be a full one",
+            Reason::NoPathsOnMac => "apps have a name or an identifier here, but no path",
+            Reason::NotAWebAddress => "only http and https addresses are known",
+            Reason::UnknownFormat => "there is no format with this name",
+            Reason::Unfinished => "a part of it is missing",
+        })
+    }
 }
 
 /// What to read of a copy.
@@ -194,14 +237,20 @@ pub enum RulePart {
 #[derive(Debug)]
 pub struct Rules {
     skip_apps: Vec<AppName>,
-    only_apps: Vec<AppName>,
+    only_apps: Option<OnlyApps>,
     skip_windows: Vec<Phrase>,
     skip_pages: Vec<Phrase>,
     patterns: Vec<Pattern>,
     app_formats: Vec<(AppName, Wanted)>,
     file_rules: Vec<(Test, Vec<String>)>,
     time: Duration,
-    dead: Vec<DeadRule>,
+}
+
+/// With entries of which none can be used, `apps` is empty and nothing is saved.
+#[derive(Debug)]
+struct OnlyApps {
+    rule: String,
+    apps: Vec<AppName>,
 }
 
 #[derive(Debug)]
@@ -212,29 +261,24 @@ struct Pattern {
 }
 
 impl Pattern {
-    fn new(spec: &PatternSpec, dead: &mut Vec<DeadRule>) -> Result<Option<Pattern>, RuleError> {
-        if spec.pattern.trim().is_empty() {
-            return Ok(None);
-        }
+    fn new(pattern: &str, app: Option<AppName>) -> Result<Pattern, Reason> {
         // `R` lets `^` and `$` see the line ends of Windows. The second try is
         // for a reason that shows the pattern as it was written.
-        let regex = bounded::Pattern::new(&format!("(?R){}", spec.pattern))
-            .or_else(|_| bounded::Pattern::new(&spec.pattern))
-            .map_err(|reason| RuleError::BadPattern {
-                pattern: spec.pattern.clone(),
-                reason,
+        let regex = bounded::Pattern::new(&format!("(?R){pattern}"))
+            .or_else(|_| bounded::Pattern::new(pattern))
+            .map_err(|reason| {
+                // The lines before it repeat the pattern, which can be a password.
+                let last = reason.rsplit("error: ").next();
+                Reason::BadPattern(last.unwrap_or_default().trim().to_string())
             })?;
-        if fits_nothing(&spec.pattern) {
-            dead.push(DeadRule {
-                rule: spec.pattern.clone(),
-                reason: DeadReason::Pattern,
-            });
+        if fits_nothing(pattern) {
+            return Err(Reason::FitsNothing);
         }
-        Ok(Some(Pattern {
-            rule: spec.pattern.clone(),
+        Ok(Pattern {
+            rule: pattern.to_string(),
             regex,
-            app: spec.app.as_deref().and_then(|a| AppName::new(a, dead)),
-        }))
+            app,
+        })
     }
 
     fn fits(&self, text: &str, s: &Source, clock: &mut Clock) -> Result<bool, Exceeded> {
@@ -284,18 +328,6 @@ enum Test {
 }
 
 impl Test {
-    fn new(spec: &FileRule, dead: &mut Vec<DeadRule>) -> Result<Option<Test>, RuleError> {
-        let pattern = PatternSpec {
-            pattern: spec.pattern.clone().unwrap_or_default(),
-            app: spec.app.clone(),
-        };
-        if let Some(pattern) = Pattern::new(&pattern, dead)? {
-            return Ok(Some(Test::Pattern(pattern)));
-        }
-        let app = spec.app.as_deref().and_then(|a| AppName::new(a, dead));
-        Ok(app.map(Test::App))
-    }
-
     fn fits(&self, text: Option<&str>, s: &Source, clock: &mut Clock) -> bool {
         match self {
             Test::App(app) => app.find(s).is_some(),
@@ -326,18 +358,20 @@ struct AppName {
 }
 
 impl AppName {
-    fn new(text: &str, dead: &mut Vec<DeadRule>) -> Option<AppName> {
+    fn new(text: &str) -> Result<Option<AppName>, Reason> {
         let rule = text.trim();
+        if rule.is_empty() {
+            return Ok(None);
+        }
         // Explorer's "Copy as path" puts quotes around it.
         let name = rule.trim_matches('"').trim();
         if name.is_empty() {
-            return None;
+            return Err(Reason::NamesNoApp);
         }
         let is_path = name.contains(['\\', '/']);
         let glob = if is_path {
             if let Some(reason) = why_no_path_fits(name) {
-                let rule = rule.to_string();
-                dead.push(DeadRule { rule, reason });
+                return Err(reason);
             }
             path_letters(name)
         } else {
@@ -345,12 +379,12 @@ impl AppName {
         };
         let glob_exe = (!glob.ends_with(&['.', 'e', 'x', 'e']))
             .then(|| glob.iter().copied().chain(".exe".chars()).collect());
-        Some(AppName {
+        Ok(Some(AppName {
             rule: rule.to_string(),
             glob,
             glob_exe,
             is_path,
-        })
+        }))
     }
 
     fn find(&self, s: &Source) -> Option<RulePart> {
@@ -389,20 +423,20 @@ impl AppName {
     }
 }
 
-fn why_no_path_fits(rule: &str) -> Option<DeadReason> {
+fn why_no_path_fits(rule: &str) -> Option<Reason> {
     let is_slash = |c| c == '\\' || c == '/';
     let start_fits = |start: &[fn(char) -> bool]| {
         let known = rule.chars().take_while(|&c| c != '*');
         known.zip(start).all(|(c, fits)| c == '?' || fits(c))
     };
     if cfg!(target_os = "macos") {
-        Some(DeadReason::NoPathsOnMac)
+        Some(Reason::NoPathsOnMac)
     } else if !start_fits(&[|c| c.is_ascii_alphabetic(), |c| c == ':', is_slash])
         && !start_fits(&[is_slash, is_slash])
     {
-        Some(DeadReason::NotAFullPath)
+        Some(Reason::NotAFullPath)
     } else {
-        rule.ends_with(is_slash).then_some(DeadReason::Folder)
+        None
     }
 }
 
@@ -421,10 +455,6 @@ impl Phrase {
             glob: letters(&format!("*{rule}*")),
         })
     }
-}
-
-fn phrases(list: &[String]) -> Vec<Phrase> {
-    list.iter().filter_map(|s| Phrase::new(s)).collect()
 }
 
 fn find_phrases(
@@ -486,15 +516,129 @@ fn filled(list: &[String]) -> Vec<String> {
     names.map(String::from).collect()
 }
 
-fn chosen_formats(spec: &AppFormats) -> Option<Wanted> {
-    let (only, without) = (filled(&spec.only), filled(&spec.without));
-    if !only.is_empty() {
-        Some(Wanted::Only(only))
-    } else if !without.is_empty() {
-        Some(Wanted::Without(without))
-    } else {
-        None
+/// The formats a rule can name, with a short word for each. Any other one has the
+/// name that the system uses, after `win:` or `mac:`.
+const FORMATS: [(&str, &str); 5] = [
+    ("text", "text/plain"),
+    ("html", "text/html"),
+    ("rtf", "text/rtf"),
+    ("image", "image/png"),
+    ("files", "text/uri-list"),
+];
+
+fn format_name(typed: String) -> Result<String, Reason> {
+    let glob = letters(&typed);
+    for (short, name) in FORMATS {
+        if glob == letters(short) {
+            return Ok(name.to_string());
+        }
+        if glob_match(&glob, &letters(name)) {
+            return Ok(typed);
+        }
     }
+    let of_system = ["win:", "mac:"].iter().any(|start| {
+        let head = glob.iter().take_while(|&&c| c != '*');
+        let fits = |(&typed, c): (&char, char)| typed == '?' || typed == c;
+        head.zip(start.chars()).all(fits) && (glob.contains(&'*') || glob.len() > start.len())
+    });
+    of_system.then_some(typed).ok_or(Reason::UnknownFormat)
+}
+
+fn page_phrase(text: &str) -> Result<Option<Phrase>, Reason> {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || "+-.:?".contains(c);
+    if let Some((scheme, _)) = text.trim().split_once("://") {
+        let end = letters(scheme.trim_start_matches('*'));
+        let fits = |known: &str| glob_match(&[&['*'], &end[..]].concat(), &letters(known));
+        if end.iter().all(|&c| is_part(c)) && !fits("http") && !fits("https") {
+            return Err(Reason::NotAWebAddress);
+        }
+    }
+    Ok(Phrase::new(text))
+}
+
+fn skip_pattern(spec: &PatternSpec) -> Result<Option<Pattern>, Reason> {
+    let app = spec.app.as_deref().map_or(Ok(None), AppName::new)?;
+    if !spec.pattern.trim().is_empty() {
+        return Pattern::new(&spec.pattern, app).map(Some);
+    }
+    match app {
+        Some(_) => Err(Reason::Unfinished),
+        None => Ok(None),
+    }
+}
+
+fn formats_rule(spec: &AppFormats) -> Result<Option<(AppName, Wanted)>, Reason> {
+    let names = |list| -> Result<Vec<_>, _> {
+        let names = filled(list).into_iter();
+        names.map(format_name).collect()
+    };
+    let (only, without) = (names(&spec.only)?, names(&spec.without)?);
+    let wanted = match (only.is_empty(), without.is_empty()) {
+        (false, _) => Some(Wanted::Only(only)),
+        (true, false) => Some(Wanted::Without(without)),
+        (true, true) => None,
+    };
+    both(AppName::new(&spec.app)?, wanted)
+}
+
+fn file_rule(spec: &FileRule) -> Result<Option<(Test, Vec<String>)>, Reason> {
+    let app = spec.app.as_deref().map_or(Ok(None), AppName::new)?;
+    let pattern = spec.pattern.as_deref().filter(|p| !p.trim().is_empty());
+    let test = match (pattern, app) {
+        (Some(pattern), app) => Some(Test::Pattern(Pattern::new(pattern, app)?)),
+        (None, app) => app.map(Test::App),
+    };
+    let group = filled(&spec.group);
+    both(test, (!group.is_empty()).then_some(group))
+}
+
+/// An empty row is no rule, but one with only a half of it is a mistake.
+fn both<A, B>(a: Option<A>, b: Option<B>) -> Result<Option<(A, B)>, Reason> {
+    match (a, b) {
+        (Some(a), Some(b)) => Ok(Some((a, b))),
+        (None, None) => Ok(None),
+        _ => Err(Reason::Unfinished),
+    }
+}
+
+impl OnlyApps {
+    fn new(names: &[String], problems: &mut Vec<Problem>) -> Option<OnlyApps> {
+        let list = RuleList::OnlyApps;
+        let apps = usable(list, names, problems, |name| AppName::new(name));
+        if !names.is_empty() && apps.is_empty() {
+            problems.push(Problem {
+                list,
+                at: None,
+                reason: Reason::NamesNoApp,
+            });
+        }
+        let rule = match &filled(names)[..] {
+            [] => "only-apps".to_string(),
+            names => names.join(", "),
+        };
+        (!names.is_empty()).then_some(OnlyApps { rule, apps })
+    }
+}
+
+/// The rules of a list that can be used. The others go to `problems`.
+fn usable<S, T>(
+    list: RuleList,
+    specs: &[S],
+    problems: &mut Vec<Problem>,
+    new: impl Fn(&S) -> Result<Option<T>, Reason>,
+) -> Vec<T> {
+    let mut rules = Vec::new();
+    for (at, spec) in specs.iter().enumerate() {
+        match new(spec) {
+            Ok(rule) => rules.extend(rule),
+            Err(reason) => problems.push(Problem {
+                list,
+                at: Some(at),
+                reason,
+            }),
+        }
+    }
+    rules
 }
 
 fn scanned_text(c: &Capture) -> Option<Cow<'_, str>> {
@@ -506,46 +650,24 @@ fn scanned_text(c: &Capture) -> Option<Cow<'_, str>> {
 }
 
 impl Rules {
-    pub fn compile(spec: &RuleSpec) -> Result<Rules, RuleError> {
-        let mut dead = Vec::new();
-        let mut patterns = Vec::new();
-        for p in &spec.skip_patterns {
-            patterns.extend(Pattern::new(p, &mut dead)?);
-        }
-        let mut file_rules = Vec::new();
-        for f in &spec.file_rules {
-            let group = filled(&f.group);
-            if !group.is_empty() {
-                file_rules.extend(Test::new(f, &mut dead)?.map(|test| (test, group)));
-            }
-        }
-        let mut app_names = |list: &[String]| -> Vec<AppName> {
-            list.iter()
-                .filter_map(|s| AppName::new(s, &mut dead))
-                .collect()
-        };
-        let skip_apps = app_names(&spec.skip_apps);
-        let only_apps = app_names(&spec.only_apps);
-        let app_formats = spec.app_formats.iter().filter_map(|f| {
-            let wanted = chosen_formats(f)?;
-            Some((AppName::new(&f.app, &mut dead)?, wanted))
-        });
-        Ok(Rules {
-            app_formats: app_formats.collect(),
-            skip_apps,
-            only_apps,
-            skip_windows: phrases(&spec.skip_windows),
-            skip_pages: phrases(&spec.skip_pages),
-            patterns,
-            file_rules,
+    /// Leaves out the rules that cannot be used, and tells which they are.
+    pub fn compile(spec: &RuleSpec) -> (Rules, Vec<Problem>) {
+        let mut problems = Vec::new();
+        let p = &mut problems;
+        let app = |text: &String| AppName::new(text);
+        let phrase = |text: &String| Ok(Phrase::new(text));
+        let page = |text: &String| page_phrase(text);
+        let rules = Rules {
+            skip_apps: usable(RuleList::SkipApps, &spec.skip_apps, p, app),
+            only_apps: OnlyApps::new(&spec.only_apps, p),
+            skip_windows: usable(RuleList::SkipWindows, &spec.skip_windows, p, phrase),
+            skip_pages: usable(RuleList::SkipPages, &spec.skip_pages, p, page),
+            patterns: usable(RuleList::SkipPatterns, &spec.skip_patterns, p, skip_pattern),
+            app_formats: usable(RuleList::AppFormats, &spec.app_formats, p, formats_rule),
+            file_rules: usable(RuleList::FileRules, &spec.file_rules, p, file_rule),
             time: TIME_LIMIT,
-            dead,
-        })
-    }
-
-    /// Rules to warn about when they are written, since they do nothing.
-    pub fn dead(&self) -> &[DeadRule] {
-        &self.dead
+        };
+        (rules, problems)
     }
 
     pub fn needs_title(&self) -> bool {
@@ -645,12 +767,9 @@ impl Rules {
     }
 
     fn missing_from_only_apps(&self, s: &Source) -> Option<(String, RulePart)> {
-        let only = &self.only_apps;
-        if only.is_empty() || only.iter().any(|a| a.find(s).is_some()) {
-            return None;
-        }
-        let names: Vec<&str> = only.iter().map(|a| a.rule.as_str()).collect();
-        Some((names.join(", "), RulePart::OtherApp))
+        let only = self.only_apps.as_ref()?;
+        let listed = only.apps.iter().any(|a| a.find(s).is_some());
+        (!listed).then(|| (only.rule.clone(), RulePart::OtherApp))
     }
 }
 
@@ -715,9 +834,22 @@ mod tests {
 
     // Far more time than any test needs, so that a busy machine can't fail them.
     fn rules(spec: RuleSpec) -> Rules {
-        Rules {
-            time: Duration::from_secs(60),
-            ..Rules::compile(&spec).unwrap()
+        let (rules, problems) = compile(spec);
+        assert_eq!(problems, []);
+        rules
+    }
+
+    fn compile(spec: RuleSpec) -> (Rules, Vec<Problem>) {
+        let (rules, problems) = Rules::compile(&spec);
+        let time = Duration::from_secs(60);
+        (Rules { time, ..rules }, problems)
+    }
+
+    fn problem(list: RuleList, at: usize, reason: Reason) -> Problem {
+        Problem {
+            list,
+            at: Some(at),
+            reason,
         }
     }
 
@@ -770,24 +902,46 @@ mod tests {
     fn blank_entries_are_ignored() {
         let r = rules(RuleSpec {
             skip_apps: strs(&["", " "]),
-            only_apps: strs(&[" "]),
             skip_windows: strs(&[""]),
             skip_pages: strs(&[" "]),
             skip_patterns: vec![pat("  ", None)],
-            app_formats: vec![
-                formats(" ", &["text/plain"], &[]),
-                formats("*", &[" "], &[]),
-            ],
-            file_rules: vec![
-                file(Some(""), Some(" "), &["Work"]),
-                file(None, Some("x"), &[" "]),
-            ],
+            app_formats: vec![formats(" ", &[], &[" "])],
+            file_rules: vec![file(Some(""), Some(" "), &[" "])],
+            ..Default::default()
         });
         assert!(saved(&r, &clip("x", Some("anything.exe"))));
-        assert!(!r.needs_title() && !r.needs_address() && r.dead().is_empty());
+        assert!(!r.needs_title() && !r.needs_address());
         assert_eq!(r.before_reading(&Source::default()), Wanted::All);
         let known = from("anything.exe", r"C:\anything.exe");
         assert_eq!(r.group_for(&clip("x", None), &known), None);
+    }
+
+    #[test]
+    fn allow_list_without_a_usable_entry_saves_nothing() {
+        let whole = Problem {
+            list: RuleList::OnlyApps,
+            at: None,
+            reason: Reason::NamesNoApp,
+        };
+        let quotes = problem(RuleList::OnlyApps, 0, Reason::NamesNoApp);
+        for (entry, problems) in [
+            (" ", vec![whole.clone()]),
+            ("\"\"", vec![quotes, whole.clone()]),
+        ] {
+            let (r, found) = compile(RuleSpec {
+                only_apps: strs(&[entry]),
+                ..Default::default()
+            });
+            assert_eq!(found, problems, "{entry}");
+            assert!(found.iter().all(Problem::is_privacy));
+            let chrome = from("chrome.exe", r"C:\chrome.exe");
+            for s in [Source::default(), chrome] {
+                let left_out = r.before_reading(&s);
+                assert!(matches!(&left_out, Wanted::Nothing { rule } if !rule.is_empty()));
+                assert_ne!(r.allows(&clip("x", None), &s), Verdict::Yes);
+            }
+        }
+        assert!(whole.to_string().starts_with("only-apps: "));
     }
 
     #[test]
@@ -827,25 +981,128 @@ mod tests {
     }
 
     #[test]
-    fn bad_pattern_names_itself() {
-        let err = Rules::compile(&RuleSpec {
-            skip_patterns: vec![pat("fine", None), pat("(unclosed", None)],
+    fn broken_rule_leaves_the_others_working() {
+        let (r, problems) = compile(RuleSpec {
+            skip_apps: strs(&["keepass"]),
+            skip_patterns: vec![pat("fine", None), pat("(typed", None), pat("sk-", None)],
+            file_rules: vec![
+                file(None, Some("[typed"), &["Work"]),
+                file(None, Some("^x"), &["Work"]),
+            ],
             ..Default::default()
-        })
-        .unwrap_err();
-        let RuleError::BadPattern { pattern, reason } = &err;
-        assert_eq!(pattern, "(unclosed");
-        assert!(!reason.is_empty());
-        assert!(err.to_string().contains("(unclosed"));
+        });
+        assert!(!saved(&r, &clip("x", Some("KeePass.exe"))));
+        assert!(!saved(&r, &clip("a fine day", None)));
+        assert!(!saved(&r, &clip("sk-abc", None)));
+        let group = r.group_for(&clip("x", None), &Source::default());
+        assert_eq!(group, Some(strs(&["Work"])));
+
+        let places: Vec<_> = problems
+            .iter()
+            .map(|p| (p.list, p.at, p.is_privacy()))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (RuleList::SkipPatterns, Some(1), true),
+                (RuleList::FileRules, Some(0), false),
+            ]
+        );
+        assert_eq!(
+            problems[0].to_string(),
+            "skip-patterns, rule 2: unclosed group"
+        );
+        assert!(!format!("{problems:?}").contains("typed"));
     }
 
     #[test]
     fn oversized_pattern_is_refused() {
-        let spec = RuleSpec {
+        let (_, problems) = compile(RuleSpec {
             skip_patterns: vec![pat(r"(\w+\s*){1000}{1000}", None)],
             ..Default::default()
+        });
+        assert!(matches!(problems[..], [Problem { at: Some(0), .. }]));
+    }
+
+    #[test]
+    fn unknown_format_names_are_reported() {
+        let of_rule = |only: &[&str], without: &[&str]| {
+            let (_, problems) = compile(RuleSpec {
+                app_formats: vec![formats("excel", only, without)],
+                ..Default::default()
+            });
+            problems.into_iter().next().map(|p| {
+                assert_eq!((p.list, p.at), (RuleList::AppFormats, Some(0)));
+                assert!(!p.is_privacy());
+                p.reason
+            })
         };
-        assert!(Rules::compile(&spec).is_err());
+        let unknown = Some(Reason::UnknownFormat);
+        assert_eq!(of_rule(&["texts"], &[]), unknown);
+        assert_eq!(of_rule(&["text", "tiff"], &[]), unknown);
+        assert_eq!(of_rule(&[], &["Embed Source"]), unknown);
+        assert_eq!(of_rule(&["text/csv"], &[]), unknown);
+        assert_eq!(of_rule(&[], &[" "]), Some(Reason::Unfinished));
+        for known in [
+            "text/*",
+            "win:*",
+            "Win:Embed Source",
+            "mac:com.*",
+            "*rtf",
+            "*x",
+            "w*",
+        ] {
+            assert_eq!(of_rule(&[], &[known]), None, "{known}");
+        }
+    }
+
+    #[test]
+    fn short_format_names_work() {
+        let r = rules(RuleSpec {
+            app_formats: vec![
+                formats("excel", &["Text", "image"], &[]),
+                formats("*", &[], &["rtf", "html", "files"]),
+            ],
+            ..Default::default()
+        });
+        let excel = r.before_reading(&from("excel.exe", r"C:\excel.exe"));
+        let word = r.before_reading(&from("winword.exe", r"C:\winword.exe"));
+        for (format, in_excel) in [
+            ("text/plain", true),
+            ("image/png", true),
+            ("text/html", false),
+            ("text/rtf", false),
+            ("text/uri-list", false),
+        ] {
+            assert_eq!(excel.takes(format), in_excel, "{format}");
+            assert_eq!(word.takes(format), in_excel, "{format}");
+        }
+        assert!(!excel.takes("win:x") && word.takes("win:x"));
+    }
+
+    #[test]
+    fn unfinished_rules_are_reported() {
+        let (_, problems) = compile(RuleSpec {
+            skip_patterns: vec![pat("", Some("chrome"))],
+            app_formats: vec![formats("", &["text"], &[])],
+            file_rules: vec![
+                file(None, None, &["Work"]),
+                file(Some("code"), None, &[]),
+                file(None, Some("x"), &[" "]),
+            ],
+            ..Default::default()
+        });
+        let at = |list, at| problem(list, at, Reason::Unfinished);
+        assert_eq!(
+            problems,
+            [
+                at(RuleList::SkipPatterns, 0),
+                at(RuleList::AppFormats, 0),
+                at(RuleList::FileRules, 0),
+                at(RuleList::FileRules, 1),
+                at(RuleList::FileRules, 2),
+            ]
+        );
     }
 
     #[test]
@@ -957,7 +1214,6 @@ mod tests {
                 skip_apps: strs(&[rule]),
                 ..Default::default()
             });
-            assert_eq!(r.dead(), [], "{rule}");
             let s = from("KeePass.exe", path);
             r.before_reading(&s) != Wanted::All
         };
@@ -1109,45 +1365,49 @@ mod tests {
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn rule_that_never_matches_says_so() {
-        let r = rules(RuleSpec {
-            skip_apps: strs(&[r"KeePass\*.exe", r"C:\Apps\KeePass\", "keepass"]),
+        let (r, problems) = compile(RuleSpec {
+            skip_apps: strs(&[r"KeePass\*.exe", "keepass"]),
             only_apps: strs(&["/Applications/Notes.app", r"%APPDATA%\x.exe", r"c*\x.exe"]),
             skip_windows: strs(&["*"]),
-            skip_patterns: vec![
-                pat(r"a[^\s\S]", None),
-                pat("a", Some(r"\a.exe")),
-                pat("", None),
-            ],
+            skip_pages: strs(&[
+                "chrome-extension://*",
+                "*-extension://*",
+                "view-source:http://a",
+                "https://bank.example/*",
+                "*://bank.example",
+                "http*://bank.example",
+                "archive.example/*/https://bank.example",
+            ]),
+            skip_patterns: vec![pat(r"a[^\s\S]", None), pat("a", Some(r"\a.exe"))],
             file_rules: vec![file(Some(r"a\b"), None, &["Work"])],
             ..Default::default()
         });
-        let dead: Vec<_> = r.dead().iter().map(|d| (&*d.rule, d.reason)).collect();
         assert_eq!(
-            dead,
+            problems,
             [
-                (r"a[^\s\S]", DeadReason::Pattern),
-                (r"\a.exe", DeadReason::NotAFullPath),
-                (r"a\b", DeadReason::NotAFullPath),
-                (r"KeePass\*.exe", DeadReason::NotAFullPath),
-                (r"C:\Apps\KeePass\", DeadReason::Folder),
-                ("/Applications/Notes.app", DeadReason::NotAFullPath),
-                (r"%APPDATA%\x.exe", DeadReason::NotAFullPath),
+                problem(RuleList::SkipApps, 0, Reason::NotAFullPath),
+                problem(RuleList::OnlyApps, 0, Reason::NotAFullPath),
+                problem(RuleList::OnlyApps, 1, Reason::NotAFullPath),
+                problem(RuleList::SkipPages, 0, Reason::NotAWebAddress),
+                problem(RuleList::SkipPages, 1, Reason::NotAWebAddress),
+                problem(RuleList::SkipPages, 2, Reason::NotAWebAddress),
+                problem(RuleList::SkipPatterns, 0, Reason::FitsNothing),
+                problem(RuleList::SkipPatterns, 1, Reason::NotAFullPath),
+                problem(RuleList::FileRules, 0, Reason::NotAFullPath),
             ]
         );
+        assert!(!saved(&r, &clip("x", Some("keepass.exe"))));
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn path_rule_says_that_it_never_matches_on_macos() {
-        let r = rules(RuleSpec {
+        let (_, problems) = compile(RuleSpec {
             skip_apps: strs(&["/Applications/Notes.app", "notes"]),
             ..Default::default()
         });
-        let dead = DeadRule {
-            rule: "/Applications/Notes.app".into(),
-            reason: DeadReason::NoPathsOnMac,
-        };
-        assert_eq!(r.dead(), [dead]);
+        let path = problem(RuleList::SkipApps, 0, Reason::NoPathsOnMac);
+        assert_eq!(problems, [path]);
     }
 
     #[test]
@@ -1155,7 +1415,7 @@ mod tests {
         let r = rules(RuleSpec {
             skip_apps: strs(&["keepass"]),
             app_formats: vec![
-                formats("excel", &["text/plain"], &["text/plain"]),
+                formats("excel", &["text/plain"], &[]),
                 formats("excel", &[], &["text/html"]),
                 formats("*", &[], &["Text/RTF ", "win:*"]),
             ],
@@ -1215,15 +1475,14 @@ mod tests {
     fn slow_pattern_is_stopped_and_counts_as_a_match() {
         let c = clip(&"a".repeat(SCAN_LIMIT), None);
         let s = Source::default();
-        let r = Rules::compile(&RuleSpec {
+        let (r, _) = Rules::compile(&RuleSpec {
             skip_patterns: vec![pat(HOSTILE, None), pat("^a", None)],
             file_rules: vec![
                 file(None, Some(HOSTILE), &["Slow"]),
                 file(None, Some("^a"), &["Work"]),
             ],
             ..Default::default()
-        })
-        .unwrap();
+        });
         let started = Instant::now();
         let rule = HOSTILE.to_string();
         assert_eq!(r.allows(&c, &s), Verdict::Stopped { rule });
@@ -1293,11 +1552,10 @@ mod tests {
         let long_run = "a".repeat(SCAN_LIMIT);
         cases.push(("hostile", &[HOSTILE], &long_run));
         for (name, patterns, text) in cases {
-            let r = Rules::compile(&RuleSpec {
+            let (r, _) = Rules::compile(&RuleSpec {
                 skip_patterns: patterns.iter().map(|p| pat(p, None)).collect(),
                 ..Default::default()
-            })
-            .unwrap();
+            });
             let c = clip(text, None);
             let mut times: Vec<_> = (0..20)
                 .map(|_| {
