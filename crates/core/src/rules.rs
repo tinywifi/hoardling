@@ -43,8 +43,8 @@ impl fmt::Debug for Source {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleSpec {
-    /// Names of apps, or full paths if they contain a slash. On macOS an app also
-    /// goes by its bundle identifier.
+    /// Names of apps, or full paths if they contain a slash. A folder stands for
+    /// every app in it. On macOS an app also goes by its bundle identifier.
     pub skip_apps: Vec<String>,
     pub only_apps: Vec<String>,
     /// Found anywhere in the title.
@@ -352,8 +352,8 @@ fn fits_nothing(pattern: &str) -> bool {
 #[derive(Debug)]
 struct AppName {
     rule: String,
-    glob: Vec<char>,
-    glob_exe: Option<Vec<char>>,
+    /// The ways to write it, of which one has to fit.
+    globs: Vec<Vec<char>>,
     is_path: bool,
 }
 
@@ -369,20 +369,28 @@ impl AppName {
             return Err(Reason::NamesNoApp);
         }
         let is_path = name.contains(['\\', '/']);
-        let glob = if is_path {
-            if let Some(reason) = why_no_path_fits(name) {
+        let mut base = letters(name);
+        let mut endings = vec!["", ".exe"];
+        if is_path {
+            if let Some(reason) = why_no_path_fits(&plain_path(name)) {
                 return Err(reason);
             }
-            path_letters(name)
-        } else {
-            letters(name)
-        };
-        let glob_exe = (!glob.ends_with(&['.', 'e', 'x', 'e']))
-            .then(|| glob.iter().copied().chain(".exe".chars()).collect());
+            base = path_letters(name);
+            if base.ends_with(&['\\']) {
+                base.pop();
+            }
+            // A folder stands for everything in it.
+            endings.push("\\*");
+        }
+        let with = |ending: &&str| base.iter().copied().chain(ending.chars()).collect();
+        let mut globs: Vec<Vec<char>> = endings.iter().map(with).collect();
+        // Finder shows apps with it, but their names come without it.
+        if let Some(name) = base.strip_suffix(&['.', 'a', 'p', 'p']) {
+            globs.push(name.to_vec());
+        }
         Ok(Some(AppName {
             rule: rule.to_string(),
-            glob,
-            glob_exe,
+            globs,
             is_path,
         }))
     }
@@ -396,10 +404,13 @@ impl AppName {
         if program.is_some_and(|p| self.matches(&letters(p))) {
             return Some(RulePart::Program);
         }
-        // A bundle identifier is a name too.
-        path.filter(|p| !p.contains(['\\', '/']))
-            .is_some_and(|p| self.matches(&letters(p)))
-            .then_some(RulePart::Path)
+        // A bundle identifier is a name too, and the last part of it has to do
+        // when the app has no other.
+        let identifier = letters(path.filter(|p| !p.contains(['\\', '/']))?);
+        let last = identifier.rsplit(|&c| c == '.').next();
+        let named = self.matches(&identifier)
+            || program.is_none() && last.is_some_and(|last| self.matches(last));
+        named.then_some(RulePart::Path)
     }
 
     fn matched(&self, s: &Source, effect: RuleEffect) -> Option<Matched> {
@@ -412,14 +423,7 @@ impl AppName {
     }
 
     fn matches(&self, name: &[char]) -> bool {
-        if glob_match(&self.glob, name) {
-            return true;
-        }
-        let windows_name = name.ends_with(&['.', 'e', 'x', 'e']);
-        match &self.glob_exe {
-            Some(glob) if windows_name => glob_match(glob, name),
-            _ => false,
-        }
+        self.globs.iter().any(|glob| glob_match(glob, name))
     }
 }
 
@@ -479,8 +483,20 @@ fn letters(text: &str) -> Vec<char> {
         .collect()
 }
 
+/// Without the start that Windows gives to long paths.
+fn plain_path(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    let Some(long) = path.strip_prefix(r"\\?\") else {
+        return path;
+    };
+    match long.split_at_checked(4) {
+        Some((unc, share)) if unc.eq_ignore_ascii_case(r"UNC\") => format!(r"\\{share}"),
+        _ => long.to_string(),
+    }
+}
+
 fn path_letters(path: &str) -> Vec<char> {
-    let mut letters = letters(&path.replace('/', "\\"));
+    let mut letters = letters(&plain_path(path));
     letters.dedup_by(|a, b| (*a, *b) == ('\\', '\\'));
     letters
 }
@@ -1225,8 +1241,64 @@ mod tests {
         assert!(skips(r"\\server\apps\*", r"\\server\apps\KeePass.exe"));
         assert!(skips(&format!("\"{path}\""), path));
         assert!(!skips(r"D:\Program Files\KeePass\KeePass.exe", path));
-        assert!(!skips(r"C:\Program Files\KeePass", path));
+        assert!(!skips(r"C:\Program Files\KeePass\KeePas", path));
         assert!(skips("keepass", path));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn folder_covers_what_is_inside() {
+        let skips = |rule: &str, path: &str| {
+            let r = rules(RuleSpec {
+                skip_apps: strs(&[rule]),
+                ..Default::default()
+            });
+            r.before_reading(&from("KeePass.exe", path)) != Wanted::All
+        };
+        let path = r"C:\Program Files\KeePass\KeePass.exe";
+        for folder in [
+            r"C:\Program Files\KeePass",
+            r"C:\Program Files\KeePass\",
+            "c:/program files/",
+            r"C:\",
+            r"*\keepass",
+        ] {
+            assert!(skips(folder, path), "{folder}");
+        }
+        assert!(!skips(r"C:\Program Files\KeeP", path));
+        assert!(!skips(r"C:\Program", path));
+
+        let long = r"\\?\C:\Program Files\KeePass\KeePass.exe";
+        assert!(skips(long, path) && skips(path, long) && skips(long, long));
+        let shared = r"\\server\apps\KeePass.exe";
+        assert!(skips(r"\\?\UNC\server\apps", shared));
+        assert!(skips(shared, r"\\?\unc\server\apps\KeePass.exe"));
+    }
+
+    #[test]
+    fn mac_app_can_be_written_with_its_ending() {
+        let skips = |rule: &str, s: &Source| {
+            let r = rules(RuleSpec {
+                skip_apps: strs(&[rule]),
+                ..Default::default()
+            });
+            r.before_reading(s) != Wanted::All
+        };
+        let known = from("KeePassXC", "org.keepassxc.keepassxc");
+        let only_identifier = Source {
+            program: None,
+            ..known.clone()
+        };
+        for rule in ["KeePassXC.app", "KeePassXC", "keepass*"] {
+            assert!(skips(rule, &known), "{rule}");
+            assert!(skips(rule, &only_identifier), "{rule}");
+        }
+        assert!(skips(
+            "notes.app",
+            &from("Notes.app.exe", r"C:\Notes.app.exe")
+        ));
+        // The end of an identifier is no name when the app has another one.
+        assert!(!skips("desktop", &from("Docker", "com.docker.desktop")));
     }
 
     #[test]
