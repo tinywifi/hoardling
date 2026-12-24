@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.tinywifi.hoardling</string>
+	<string>cc.tinywifi.hoardling</string>
 	<key>CFBundleName</key>
 	<string>Hoardling</string>
 	<key>CFBundlePackageType</key>

@@ -145,7 +145,7 @@ made or tested yet. In December 2026 GitHub's `windows-11-arm` machines had Rust
 
 | What | Where |
 | --- | --- |
-| Bundle identifier | `io.github.tinywifi.hoardling` |
+| Bundle identifier | `cc.tinywifi.hoardling` |
 | Clips and settings | `~/Library/Application Support/Hoardling` |
 | Login entry, if turned on | `~/Library/LaunchAgents/app.hoardling.plist` |
 

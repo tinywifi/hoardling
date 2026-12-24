@@ -23,7 +23,7 @@ check() {
 value() { plutil -extract "$1" raw "$app/Contents/Info.plist"; }
 
 plutil -lint "$app/Contents/Info.plist"
-check "the identifier" "$(value CFBundleIdentifier)" io.github.tinywifi.hoardling
+check "the identifier" "$(value CFBundleIdentifier)" cc.tinywifi.hoardling
 check "the version" "$(value CFBundleShortVersionString)" "${version%%-*}"
 check "hiding from the Dock" "$(value LSUIElement)" true
 check "the Applications link" "$(readlink "$mount/Applications")" /Applications
