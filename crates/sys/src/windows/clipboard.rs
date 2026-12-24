@@ -1,6 +1,6 @@
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,8 +11,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, EnumClipboardFormats,
-    GetClipboardData, GetClipboardFormatNameW, GetClipboardOwner, OpenClipboard,
-    RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
+    GetClipboardData, GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber,
+    OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
@@ -23,8 +23,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, RegisterClassW, SetWindowLongPtrW,
-    WM_CLIPBOARDUPDATE, WNDCLASSW,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, IsHungAppWindow, RegisterClassW,
+    SetWindowLongPtrW, WM_CLIPBOARDUPDATE, WNDCLASSW,
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -37,10 +37,12 @@ const CF_DIBV5: u32 = 17;
 const REGISTERED: std::ops::RangeInclusive<u32> = 0xC000..=0xFFFF;
 
 const MAX_FORMAT_BYTES: usize = 64 << 20;
+const MAX_TOTAL_BYTES: usize = 128 << 20;
 const OPEN_TRIES: u32 = 10;
 const OPEN_WAIT: Duration = Duration::from_millis(20);
-// Covers the open retries plus a slow owner rendering its data on demand.
-const READ_DEADLINE: Duration = Duration::from_secs(3);
+// Covers the open retries plus a slow owner rendering or releasing its data.
+const DEADLINE: Duration = Duration::from_secs(3);
+const RETRY_AFTER: Duration = Duration::from_secs(1);
 
 // Process-specific or OLE-only formats that mean nothing once stored.
 const SKIPPED_NAMES: &[&str] = &[
@@ -71,9 +73,12 @@ struct Ids {
     history: u32,
 }
 
-fn ids() -> &'static Ids {
+fn ids() -> Result<&'static Ids, Error> {
     static IDS: OnceLock<Ids> = OnceLock::new();
-    IDS.get_or_init(|| Ids {
+    if let Some(ids) = IDS.get() {
+        return Ok(ids);
+    }
+    let ids = Ids {
         html: register("HTML Format"),
         rtf: register("Rich Text Format"),
         png: register("PNG"),
@@ -82,7 +87,22 @@ fn ids() -> &'static Ids {
         exclude: register("ExcludeClipboardContentFromMonitorProcessing"),
         viewer_ignore: register("Clipboard Viewer Ignore"),
         history: register("CanIncludeInClipboardHistory"),
-    })
+    };
+    // Without the marker ids we could not honour private copies, so give up.
+    let all = [
+        ids.html,
+        ids.rtf,
+        ids.png,
+        ids.png_mime,
+        ids.own,
+        ids.exclude,
+        ids.viewer_ignore,
+        ids.history,
+    ];
+    if all.contains(&0) {
+        return Err(Error::Os("cannot register clipboard formats".into()));
+    }
+    Ok(IDS.get_or_init(|| ids))
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -145,13 +165,27 @@ struct Available {
     name: String,
 }
 
-/// Meant for the worker thread: blocks for up to a few seconds when another
-/// program holds the clipboard or renders slowly.
+/// Meant for the worker thread: blocks for up to a few seconds (more if it
+/// has to wait out a stuck owner and retry) when another program holds the
+/// clipboard or renders slowly.
 pub fn read() -> Result<Option<Capture>, Error> {
-    let Some(snapshot) = snapshot_with_deadline()? else {
+    let ids = ids()?;
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    let mut attempt =
+        run_with_deadline("clipboard-read", move |cancelled| snapshot(ids, cancelled));
+    // The clip that started this is lost when the owner was stuck, so look
+    // once more unless something newer has been copied since.
+    if attempt.is_err() {
+        thread::sleep(RETRY_AFTER);
+        if unsafe { GetClipboardSequenceNumber() } == sequence {
+            attempt =
+                run_with_deadline("clipboard-read", move |cancelled| snapshot(ids, cancelled));
+        }
+    }
+    let Some(snapshot) = flatten(attempt)? else {
         return Ok(None);
     };
-    let formats = convert_all(snapshot.formats);
+    let formats = convert_all(snapshot.formats, ids);
     if formats.is_empty() {
         return Ok(None);
     }
@@ -162,10 +196,30 @@ pub fn read() -> Result<Option<Capture>, Error> {
     }))
 }
 
-// An owner that renders on demand can block GetClipboardData for as long as it
-// likes, so the open-and-copy step runs on its own thread and is abandoned
-// after the deadline. Only one such thread exists at a time.
-fn snapshot_with_deadline() -> Result<Option<Snapshot>, Error> {
+// The clipboard owner did not answer in time.
+struct Stuck;
+
+fn flatten<T>(attempt: Result<Result<T, Error>, Stuck>) -> Result<T, Error> {
+    attempt.unwrap_or(Err(Error::Busy))
+}
+
+fn owner_is_hung() -> bool {
+    unsafe {
+        GetClipboardOwner()
+            .ok()
+            .is_some_and(|owner| !owner.0.is_null() && IsHungAppWindow(owner).as_bool())
+    }
+}
+
+// An owner that renders on demand can block GetClipboardData, and one that is
+// asked to give up the clipboard can block EmptyClipboard, for as long as it
+// likes. So the clipboard work runs on its own thread that we abandon after
+// the deadline. Only one such thread exists at a time, and `work` is told when
+// it has been abandoned so that it stops touching the clipboard.
+fn run_with_deadline<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce(&AtomicBool) -> Result<T, Error> + Send + 'static,
+) -> Result<Result<T, Error>, Stuck> {
     static RUNNING: AtomicBool = AtomicBool::new(false);
 
     struct Running;
@@ -175,33 +229,35 @@ fn snapshot_with_deadline() -> Result<Option<Snapshot>, Error> {
         }
     }
 
-    if RUNNING.swap(true, Ordering::SeqCst) {
-        return Err(Error::Busy);
+    if owner_is_hung() || RUNNING.swap(true, Ordering::SeqCst) {
+        return Err(Stuck);
     }
     let running = Running;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let seen_by_thread = Arc::clone(&cancelled);
     let (tx, rx) = mpsc::channel();
-    let spawned = thread::Builder::new()
-        .name("clipboard-read".into())
-        .spawn(move || {
-            let result = snapshot();
-            // The clipboard is closed by now, so release the slot before replying.
-            drop(running);
-            let _ = tx.send(result);
-        });
+    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+        let result = work(&seen_by_thread);
+        // The clipboard is closed by now, so release the slot before replying.
+        drop(running);
+        let _ = tx.send(result);
+    });
     if let Err(err) = spawned {
-        return Err(Error::Os(format!("cannot start clipboard reader: {err}")));
+        return Ok(Err(Error::Os(format!("cannot start {name}: {err}"))));
     }
-    match rx.recv_timeout(READ_DEADLINE) {
-        Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => Err(Error::Busy),
+    match rx.recv_timeout(DEADLINE) {
+        Ok(result) => Ok(result),
+        Err(RecvTimeoutError::Timeout) => {
+            cancelled.store(true, Ordering::SeqCst);
+            Err(Stuck)
+        }
         Err(RecvTimeoutError::Disconnected) => {
-            Err(Error::Os("clipboard reader stopped unexpectedly".into()))
+            Ok(Err(Error::Os(format!("{name} stopped unexpectedly"))))
         }
     }
 }
 
-fn snapshot() -> Result<Option<Snapshot>, Error> {
-    let ids = ids();
+fn snapshot(ids: &Ids, cancelled: &AtomicBool) -> Result<Option<Snapshot>, Error> {
     // Without an owner window every opener counts as the same one, so two
     // programs could hold the clipboard at once.
     let owner = OwnerWindow::create()?;
@@ -214,17 +270,26 @@ fn snapshot() -> Result<Option<Snapshot>, Error> {
     if has(ids.exclude) || has(ids.viewer_ignore) || has(ids.own) {
         return Ok(None);
     }
-    if has(ids.history)
-        && copy_format(ids.history).is_some_and(|d| d.first_chunk() == Some(&[0; 4]))
-    {
-        return Ok(None);
+    if has(ids.history) {
+        // An unreadable marker counts as private.
+        let allowed = copy_format(ids.history, 64)
+            .is_some_and(|d| d.first_chunk::<4>().is_some_and(|c| *c != [0; 4]));
+        if !allowed {
+            return Ok(None);
+        }
     }
     let source_app = source_app();
     let mut formats = Vec::new();
+    let mut total = 0usize;
     for id in select(&available, ids) {
-        let Some(data) = copy_format(id) else {
+        let remaining = MAX_TOTAL_BYTES - total;
+        if remaining == 0 || cancelled.load(Ordering::SeqCst) {
+            break;
+        }
+        let Some(data) = copy_format(id, remaining.min(MAX_FORMAT_BYTES)) else {
             continue;
         };
+        total += data.len();
         let name = available
             .iter()
             .find(|f| f.id == id)
@@ -290,15 +355,25 @@ fn select(available: &[Available], ids: &Ids) -> Vec<u32> {
             wanted.push(CF_DIB);
         }
     }
+    // The byte budget runs out on the last ones, so the useful ones go first.
+    wanted.sort_by_key(|&id| match id {
+        CF_UNICODETEXT => 0,
+        id if id == ids.html => 1,
+        id if id == ids.rtf => 2,
+        CF_DIBV5 | CF_DIB => 3,
+        id if id == ids.png || id == ids.png_mime => 3,
+        CF_HDROP => 4,
+        _ => 5,
+    });
     wanted
 }
 
-fn copy_format(id: u32) -> Option<Vec<u8>> {
+fn copy_format(id: u32, limit: usize) -> Option<Vec<u8>> {
     unsafe {
         let handle = GetClipboardData(id).ok()?;
         let global = HGLOBAL(handle.0);
         let size = GlobalSize(global);
-        if size == 0 || size > MAX_FORMAT_BYTES {
+        if size == 0 || size > limit {
             return None;
         }
         let ptr = GlobalLock(global);
@@ -351,8 +426,7 @@ fn executable_of_window(window: HWND) -> Option<String> {
     }
 }
 
-fn convert_all(raw: Vec<RawFormat>) -> Vec<Format> {
-    let ids = ids();
+fn convert_all(raw: Vec<RawFormat>, ids: &Ids) -> Vec<Format> {
     let mut out = Vec::new();
     for item in raw {
         let id = item.id;
@@ -364,9 +438,11 @@ fn convert_all(raw: Vec<RawFormat>) -> Vec<Format> {
         } else if id == ids.html {
             convert::html_fragment(&item.data).map(|f| ("text/html", f))
         } else if id == ids.rtf {
-            Some(("text/rtf", convert::trim_nul(&item.data).to_vec()))
+            let mut data = item.data;
+            data.truncate(convert::trim_nul(&data).len());
+            Some(("text/rtf", data))
         } else if id == ids.png || id == ids.png_mime {
-            convert::is_png(&item.data).then(|| ("image/png", item.data.clone()))
+            convert::is_png(&item.data).then_some(("image/png", item.data))
         } else if id == CF_DIBV5 || id == CF_DIB {
             convert::dib_to_png(&item.data).map(|p| ("image/png", p))
         } else {
@@ -398,9 +474,12 @@ fn ansi_to_string(bytes: &[u8]) -> String {
     }
 }
 
-/// Meant for the worker thread: may block while retrying to open the clipboard.
+/// Meant for the worker thread: blocks for up to a few seconds while another
+/// program holds the clipboard or is slow to give it up, then returns
+/// `Error::Busy`. A write that timed out never sets data afterwards, though
+/// the clipboard may already have been emptied by then.
 pub fn write(formats: &[Format]) -> Result<(), Error> {
-    let ids = ids();
+    let ids = ids()?;
     let mut items: Vec<(u32, Vec<u8>)> = Vec::new();
     for format in formats {
         prepare(format, ids, &mut items);
@@ -408,10 +487,26 @@ pub fn write(formats: &[Format]) -> Result<(), Error> {
     if items.is_empty() {
         return Err(Error::Os("nothing to put on the clipboard".into()));
     }
+    let attempt = run_with_deadline("clipboard-write", move |cancelled| {
+        put_items(ids, &items, cancelled)
+    });
+    flatten(attempt)
+}
+
+fn put_items(ids: &Ids, items: &[(u32, Vec<u8>)], cancelled: &AtomicBool) -> Result<(), Error> {
+    let stopped = || cancelled.load(Ordering::SeqCst);
+    // EmptyClipboard only lets us set data when the clipboard has an owner window.
     let owner = OwnerWindow::create()?;
     let _open = OpenClipboardGuard::acquire(Some(owner.0))?;
+    if stopped() {
+        return Err(Error::Busy);
+    }
+    // This tells the previous owner it lost the clipboard and waits for it.
     unsafe { EmptyClipboard() }.map_err(|e| os_error("cannot clear the clipboard", e))?;
-    for (id, data) in &items {
+    for (id, data) in items {
+        if stopped() {
+            return Err(Error::Busy);
+        }
         set_data(*id, data)?;
     }
     set_data(ids.own, &[1])
@@ -447,7 +542,10 @@ fn prepare(format: &Format, ids: &Ids, items: &mut Vec<(u32, Vec<u8>)>) {
         }
         name => {
             if let Some(native) = name.strip_prefix("win:").filter(|n| !n.is_empty()) {
-                items.push((register(native), format.data.clone()));
+                let id = register(native);
+                if id != 0 {
+                    items.push((id, format.data.clone()));
+                }
             }
         }
     }

@@ -396,6 +396,68 @@ fn listener_reports_changes_until_dropped() {
     assert_eq!(count.get(), before);
 }
 
+#[test]
+fn copy_by_another_program_after_our_write_is_reported() {
+    let _turn = serial();
+    let count = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&count);
+    let listener = Listener::new(Box::new(move || seen.set(seen.get() + 1))).unwrap();
+
+    clipboard::write(&[text_format("ours")]).unwrap();
+    raw_set(&[(CF_UNICODETEXT, utf16z("theirs"))]);
+    pump_until(|| count.get() > 0);
+    assert!(count.get() > 0, "no change was reported");
+    drop(listener);
+
+    assert_eq!(
+        data(&read_capture(), "text/plain"),
+        Some(b"theirs".as_slice())
+    );
+}
+
+// The previous owner gets a message when we empty the clipboard. Here it owns
+// the clipboard but does not pump messages for a while.
+#[test]
+fn write_gives_up_on_an_owner_that_does_not_answer() {
+    let _turn = serial();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let owner = thread::spawn(move || {
+        let window = owner_window();
+        open_clipboard(Some(window));
+        unsafe {
+            EmptyClipboard().unwrap();
+            let _ = SetClipboardData(CF_UNICODETEXT, None);
+            CloseClipboard().unwrap();
+        }
+        ready_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        pump_until(|| false);
+        unsafe { DestroyWindow(window).unwrap() };
+    });
+    ready_rx.recv().unwrap();
+
+    let started = Instant::now();
+    let result = clipboard::write(&[text_format("late")]);
+    let elapsed = started.elapsed();
+    release_tx.send(()).unwrap();
+    owner.join().unwrap();
+
+    assert!(
+        matches!(result, Ok(()) | Err(Error::Busy)),
+        "got {result:?}"
+    );
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    if result.is_err() {
+        // The abandoned write must not put anything on the clipboard later.
+        thread::sleep(Duration::from_millis(500));
+        let own = format_id("Hoardling Own");
+        assert!(raw_formats().iter().all(|(id, _)| *id != own));
+    }
+    // The slot is free again.
+    clipboard::write(&[text_format("after")]).unwrap();
+}
+
 fn pump_until(done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut msg = MSG::default();
