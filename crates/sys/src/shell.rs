@@ -131,26 +131,27 @@ impl Shell {
         })
     }
 
-    pub fn set_paused(&self, on: bool) {
+    /// After an error the icon still shows the old state. That happens while
+    /// there is no taskbar, for one.
+    pub fn set_paused(&self, on: bool) -> Result<(), Error> {
         self.pause_item.set_checked(on);
-        self.draw_icon(on);
+        self.draw_icon(on)
     }
 
-    fn draw_icon(&self, paused: bool) {
-        if let Ok(icon) = make_icon(paused) {
-            let _ = set_tray_icon(&self.tray, icon);
-        }
+    fn draw_icon(&self, paused: bool) -> Result<(), Error> {
+        set_tray_icon(&self.tray, make_icon(paused)?).map_err(os_error)
     }
 
     /// The hotkeys go on working without the icon. It stays hidden when the
     /// taskbar is made anew.
-    pub fn set_tray_visible(&self, on: bool) {
-        let _ = self.tray.set_visible(on);
+    pub fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
+        self.tray.set_visible(on).map_err(os_error)
     }
 
     /// The caller never passes anything out of a clip.
-    pub fn set_tooltip(&self, text: &str) {
-        let _ = self.tray.set_tooltip(Some(fit_tooltip(text)));
+    pub fn set_tooltip(&self, text: &str) -> Result<(), Error> {
+        let text = fit_tooltip(text);
+        self.tray.set_tooltip(Some(text)).map_err(os_error)
     }
 
     /// Replaces the hotkey with that id, if there is one. When the new keys are
@@ -186,7 +187,8 @@ impl Shell {
     /// For the moments after which the system may have dropped our hotkeys,
     /// which [`crate::wake`] tells about. Returns the ones it did not give back.
     /// They keep their id and are tried again the next time. On Windows the tray
-    /// icon is drawn again too, since a new taskbar can have another scaling.
+    /// icon is drawn again too, since a new taskbar can have another scaling. If
+    /// that fails, it stays as it was.
     pub fn register_again(&self) -> Vec<(u32, Error)> {
         let keys: Vec<(u32, HotKey, String)> = self
             .hotkeys
@@ -195,7 +197,7 @@ impl Shell {
             .map(|(id, key)| (*id, key.hotkey, key.text.clone()))
             .collect();
         if cfg!(windows) {
-            self.draw_icon(self.pause_item.is_checked());
+            let _ = self.draw_icon(self.pause_item.is_checked());
         }
         let mut refused = Vec::new();
         for (id, hotkey, text) in keys {
@@ -333,7 +335,8 @@ fn drawing_for(dpi: u32) -> &'static [u8] {
     fitting.unwrap_or(&DRAWINGS[DRAWINGS.len() - 1]).1
 }
 
-/// Zero while there is no taskbar. `register_again` follows once there is one.
+/// Zero while there is no taskbar. That gives the smallest drawing, until the
+/// icon is drawn again.
 #[cfg(windows)]
 fn taskbar_dpi() -> u32 {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -652,9 +655,9 @@ pub(crate) mod tests {
             let _lock = exclusive();
             let shell = Shell::new(silent()).unwrap();
             assert!(!shell.pause_item.is_checked());
-            shell.set_paused(true);
+            shell.set_paused(true).unwrap();
             assert!(shell.pause_item.is_checked());
-            shell.set_paused(false);
+            shell.set_paused(false).unwrap();
             assert!(!shell.pause_item.is_checked());
         }
 
@@ -707,10 +710,10 @@ pub(crate) mod tests {
             let shell = Shell::new(callback).unwrap();
             shell.set_hotkey(6, "Ctrl+Alt+Shift+F12").unwrap();
             wait_for_icon(&shell, true);
-            shell.set_tray_visible(false);
+            shell.set_tray_visible(false).unwrap();
             wait_for_icon(&shell, false);
-            shell.set_paused(true);
-            shell.set_tooltip("Hoardling, paused");
+            shell.set_paused(true).unwrap();
+            shell.set_tooltip("Hoardling, paused").unwrap();
             pump_until(Duration::from_millis(500), || false);
             assert!(shell.tray.rect().is_none());
             lose_icon(&shell);
@@ -721,7 +724,7 @@ pub(crate) mod tests {
             press(VK_F12, &seen);
             assert_eq!(*seen.borrow(), vec![Event::Hotkey(6)]);
 
-            shell.set_tray_visible(true);
+            shell.set_tray_visible(true).unwrap();
             wait_for_icon(&shell, true);
         }
 
