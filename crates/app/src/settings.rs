@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 const FILE: &str = "settings.toml";
 const MAX_BACKUPS: u32 = 99;
@@ -435,22 +435,62 @@ impl Stored for AlwaysOn {
     }
 }
 
-/// The settings while the app runs.
+/// The settings while the app runs, and what the file held.
 pub struct Loaded {
     pub settings: Settings,
     pub problem: Option<String>,
     /// Set when it is not known what must be left out. The app then records nothing until the
     /// person chooses to go on, and sets this to false.
     pub pause_recording: bool,
+    saved: Settings,
 }
 
 impl Loaded {
     fn new(settings: Settings, problems: Vec<String>, pause_recording: bool) -> Loaded {
         Loaded {
+            saved: settings.clone(),
             settings,
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
             pause_recording,
         }
+    }
+
+    /// Writes what the app changed since the file was loaded or last saved. Everything else in the
+    /// file stays as it is now: comments, order, unknown keys, values we could not read and edits
+    /// made by hand in the meantime. Defaults are not written, so that a better one in a later
+    /// version reaches everybody. A damaged file is not replaced while recording is paused.
+    pub fn save(&mut self, dir: &Path) -> io::Result<()> {
+        if self.settings == self.saved {
+            return Ok(());
+        }
+        let path = dir.join(FILE);
+        let in_file = match fs::read(&path) {
+            Ok(bytes) => match parse(&bytes) {
+                Some(doc) => Some(doc),
+                None if self.pause_recording => {
+                    return Err(io::Error::other(format!(
+                        "{FILE} is damaged, and is not replaced while recording is paused"
+                    )));
+                }
+                None => {
+                    back_up(&path, &bytes)?;
+                    None
+                }
+            },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err),
+        };
+        // A new file has to hold everything the app knows, not only the last change.
+        let before = match in_file {
+            Some(_) => table_of(&self.saved),
+            None => table_of(&Settings::default()),
+        };
+        let mut doc = in_file.unwrap_or_default();
+        write_changes(doc.as_table_mut(), &before, &table_of(&self.settings));
+        fs::create_dir_all(dir)?;
+        replace_file(dir, &path, doc.to_string().as_bytes())?;
+        self.saved = self.settings.clone();
+        Ok(())
     }
 }
 
@@ -587,33 +627,6 @@ impl Settings {
                 });
         }
     }
-
-    // Edits the file as it is now, so comments, order, unknown keys and
-    // values we could not read stay as the user left them. A default is not
-    // written, so that a better one in a later version reaches everybody.
-    pub fn save(&self, dir: &Path) -> io::Result<()> {
-        let path = dir.join(FILE);
-        let (mut doc, broken) = match fs::read(&path) {
-            Ok(bytes) => match parse(&bytes) {
-                Some(doc) => (doc, false),
-                None => {
-                    back_up(&path, &bytes)?;
-                    (DocumentMut::new(), true)
-                }
-            },
-            Err(err) if err.kind() == io::ErrorKind::NotFound => (DocumentMut::new(), false),
-            Err(err) => return Err(err),
-        };
-        let before = doc.to_string();
-        let on_disk = Settings::from_table(doc.as_table()).settings;
-        write_changes(doc.as_table_mut(), &table_of(&on_disk), &table_of(self));
-        let text = doc.to_string();
-        if !broken && text == before {
-            return Ok(());
-        }
-        fs::create_dir_all(dir)?;
-        replace_file(dir, &path, text.as_bytes())
-    }
 }
 
 fn write_changes(table: &mut dyn TableLike, old: &InlineTable, new: &InlineTable) {
@@ -622,9 +635,23 @@ fn write_changes(table: &mut dyn TableLike, old: &InlineTable, new: &InlineTable
         if was.is_some_and(|w| w.to_string() == value.to_string()) {
             continue;
         }
-        let Value::InlineTable(parts) = value else {
-            set_like(table, key, value.clone());
-            continue;
+        let parts = match value {
+            Value::InlineTable(parts) => parts,
+            // The names in this path only mean something together.
+            Value::Array(path) if key == "active_group" && !path.is_empty() => {
+                set_like(table, key, value.clone());
+                continue;
+            }
+            Value::Array(list) => {
+                let none = Array::new();
+                let was = was.and_then(Value::as_array).unwrap_or(&none);
+                write_list(table, key, was, list);
+                continue;
+            }
+            _ => {
+                set_like(table, key, value.clone());
+                continue;
+            }
         };
         if table.get(key).is_none_or(|item| !item.is_table_like()) {
             table.insert(key, Item::Table(Table::new()));
@@ -640,6 +667,79 @@ fn write_changes(table: &mut dyn TableLike, old: &InlineTable, new: &InlineTable
             table.remove(key);
         }
     }
+}
+
+// Entries that we could not read, and those that someone added since the file was loaded, are not
+// the app's to remove. They stay behind the entries it knows.
+fn write_list(table: &mut dyn TableLike, key: &str, old: &Array, new: &Array) {
+    let in_file = table.get(key);
+    let entries: Vec<Item> = match in_file {
+        Some(Item::ArrayOfTables(tables)) => tables.iter().cloned().map(Item::Table).collect(),
+        Some(Item::Value(Value::Array(array))) => array.iter().cloned().map(Item::Value).collect(),
+        Some(item) => vec![item.clone()],
+        None => Vec::new(),
+    };
+    let texts = entries
+        .into_iter()
+        .map(|item| (entry_text(key, &item), item));
+    let mut found: Vec<(Option<String>, Item)> = texts.collect();
+    // After a list in brackets, a [[rule]] added by hand would make the file unreadable.
+    let as_tables = new.iter().all(Value::is_inline_table)
+        && in_file.is_none_or(|item| item.is_array_of_tables() || item.is_table());
+
+    let known = |text: &str| old.iter().any(|value| value.to_string() == text);
+    let mut list = Vec::new();
+    for value in new {
+        let text = value.to_string();
+        match found.iter().position(|(t, _)| t.as_ref() == Some(&text)) {
+            Some(at) => list.push(found.remove(at).1),
+            // Someone took it out since.
+            None if known(&text) => {}
+            None => list.push(Item::Value(value.clone())),
+        }
+    }
+    found.retain(|(text, _)| text.as_ref().is_none_or(|text| !known(text)));
+    list.extend(found.into_iter().map(|(_, item)| item));
+
+    if list.is_empty() {
+        table.remove(key);
+    } else if as_tables {
+        let mut tables = ArrayOfTables::new();
+        for mut entry in list.into_iter().filter_map(|item| item.into_table().ok()) {
+            // Tables are written by position, which would bring the old order back.
+            entry.set_position(None);
+            tables.push(entry);
+        }
+        match table.get_mut(key) {
+            Some(item) => *item = Item::ArrayOfTables(tables),
+            None => {
+                table.insert(key, Item::ArrayOfTables(tables));
+            }
+        }
+    } else {
+        let mut array = match in_file {
+            Some(Item::Value(Value::Array(array))) => array.clone(),
+            _ => Array::new(),
+        };
+        array.clear();
+        for entry in list.into_iter().filter_map(|item| item.into_value().ok()) {
+            array.push_formatted(entry);
+        }
+        set_like(table, key, Value::Array(array));
+    }
+}
+
+// An entry of a list as the app would write it, or `None` when it cannot be read.
+fn entry_text(key: &str, item: &Item) -> Option<String> {
+    let entry = item.clone().into_value().ok()?;
+    let mut alone = Settings::default();
+    alone.put(
+        key,
+        &Value::Array(Array::from_iter([entry])),
+        &mut Vec::new(),
+    );
+    let list = alone.part(key)?.value();
+    list.as_array()?.get(0).map(Value::to_string)
 }
 
 fn parse(bytes: &[u8]) -> Option<DocumentMut> {
@@ -755,10 +855,16 @@ mod tests {
         fs::write(dir.join(FILE), text).unwrap();
     }
 
-    fn change(dir: &Path, how: impl FnOnce(&mut Settings)) {
-        let mut settings = Settings::load(dir).settings;
-        how(&mut settings);
-        settings.save(dir).unwrap();
+    fn read(dir: &Path) -> String {
+        fs::read_to_string(dir.join(FILE)).unwrap()
+    }
+
+    // What the app does for each change.
+    fn change(dir: &Path, how: impl FnOnce(&mut Settings)) -> Settings {
+        let mut file = Settings::load(dir);
+        how(&mut file.settings);
+        file.save(dir).unwrap();
+        file.settings
     }
 
     #[test]
@@ -790,9 +896,8 @@ mod tests {
     fn zero_limit_means_unlimited_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "max_clips = 0\nmax_age_days = 30\n");
-        let s = Settings::load(dir.path()).settings;
+        let s = change(dir.path(), |s| s.ocr = true);
         assert_eq!((s.max_clips, s.max_age_days), (None, Some(30)));
-        s.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).settings, s);
     }
 
@@ -817,10 +922,9 @@ mod tests {
             dir.path(),
             "[keys]\ndelete = \"shift+ctrl+x\"\nfuture = \"y\"\n",
         );
-        let s = Settings::load(dir.path()).settings;
+        let s = change(dir.path(), |s| s.ocr = true);
         assert_eq!(s.keys.command("Ctrl+Shift+X"), Some("delete"));
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let text = read(dir.path());
         assert!(text.contains("future"));
     }
 
@@ -831,30 +935,54 @@ mod tests {
             dir.path(),
             "theme = \"light\"\nflavour = \"mint\"\n[extra]\nn = 3\n",
         );
-        let loaded = Settings::load(dir.path());
-        loaded.settings.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        change(dir.path(), |s| s.ocr = true);
+        let text = read(dir.path());
         assert!(text.contains("flavour = \"mint\""));
         assert!(text.contains("[extra]\nn = 3"));
         assert!(text.contains("theme = \"light\""));
     }
 
+    // An array that is never closed.
+    const DAMAGED: &str = "max_clips = 5000\nskip_apps = [\"KeePass\"\n";
+
     #[test]
-    fn unreadable_file_is_not_overwritten() {
+    fn a_damaged_file_stays_until_the_person_goes_on() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "this is [not toml");
-        let loaded = Settings::load(dir.path());
-        assert!(loaded.pause_recording);
-        assert_eq!(loaded.settings.max_clips, None);
-        let problem = loaded.problem.unwrap();
+        write(dir.path(), DAMAGED);
+        let mut file = Settings::load(dir.path());
+        assert!(file.pause_recording);
+        assert_eq!(file.settings.max_clips, None);
+        let problem = file.problem.clone().unwrap();
         assert!(problem.contains("recording is paused"), "{problem}");
-        loaded.settings.save(dir.path()).unwrap();
+        assert!(problem.contains(FILE), "{problem}");
+
+        file.save(dir.path()).unwrap();
+        file.settings.theme = Theme::Dark;
+        assert!(file.save(dir.path()).is_err());
+        assert_eq!(read(dir.path()), DAMAGED);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        file.pause_recording = false;
+        file.save(dir.path()).unwrap();
         let kept = fs::read_to_string(dir.path().join("settings.toml.bad")).unwrap();
-        assert_eq!(kept, "this is [not toml");
+        assert_eq!(kept, DAMAGED);
         let next = Settings::load(dir.path());
         assert_eq!(next.problem, None);
+        assert_eq!(next.settings.theme, Theme::Dark);
         assert_eq!(next.settings.max_clips, None, "limits stay off");
         assert_eq!(next.settings.max_clip_mb, help::NO_LIMIT);
+    }
+
+    #[test]
+    fn a_damaged_file_can_be_mended_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), DAMAGED);
+        let mut file = Settings::load(dir.path());
+        let mended = "max_clips = 5000\nskip_apps = [\"KeePass\"]\n";
+        write(dir.path(), mended);
+        file.settings.ocr = true;
+        file.save(dir.path()).unwrap();
+        assert_eq!(read(dir.path()), format!("{mended}ocr = true\n"));
     }
 
     #[test]
@@ -920,29 +1048,150 @@ mod tests {
     }
 
     #[test]
-    fn save_replaces_atomically() {
+    fn an_edit_by_hand_in_between_survives() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Settings::default();
-        s.save(dir.path()).unwrap();
-        s.autostart = true;
-        s.save(dir.path()).unwrap();
+        write(
+            dir.path(),
+            "max_clips = 50\ntheme = 'light'\nskip_apps = ['a', 'b']\n\n[keys]\ntext_upper = 'Ctrl+U'\n",
+        );
+        let mut file = Settings::load(dir.path());
+        let edited = "max_clips = 9000\ntheme = 'light'\nskip_apps = ['b', 'by hand']\n\n[keys]\ntext_upper = 'Ctrl+U'\ntext_lower = 'Ctrl+L'\n\n[[skip_patterns]]\npattern = 'secret'\n";
+        write(dir.path(), edited);
+        file.settings.theme = Theme::Dark;
+        file.save(dir.path()).unwrap();
+        assert_eq!(
+            read(dir.path()),
+            edited.replace("'light'", "\"dark\""),
+            "only the theme"
+        );
+
+        file.settings.skip_apps.push("c".to_string());
+        let rule = PatternRule {
+            pattern: "app".to_string(),
+            app: None,
+        };
+        file.settings.skip_patterns.push(rule);
+        file.settings.keys.bind("text-upper", None).unwrap();
+        file.save(dir.path()).unwrap();
+        let s = Settings::load(dir.path()).settings;
+        assert_eq!(s.max_clips, Some(9000));
+        assert_eq!(s.skip_apps, ["b", "c", "by hand"]);
+        let patterns: Vec<_> = s.skip_patterns.iter().map(|p| p.pattern.as_str()).collect();
+        assert_eq!(patterns, ["app", "secret"]);
+        assert_eq!(s.keys.chord("text-upper"), "");
+        assert_eq!(s.keys.chord("text-lower"), "Ctrl+L");
+    }
+
+    #[test]
+    fn a_file_lost_while_the_app_runs_is_written_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        for lost in [Some("broken ["), None] {
+            write(dir.path(), "max_clips = 50\nskip_apps = ['KeePass']\n");
+            let mut file = Settings::load(dir.path());
+            match lost {
+                Some(text) => write(dir.path(), text),
+                None => fs::remove_file(dir.path().join(FILE)).unwrap(),
+            }
+            file.settings.ocr = true;
+            file.save(dir.path()).unwrap();
+            assert_eq!(Settings::load(dir.path()).settings, file.settings);
+        }
+        let kept = fs::read_to_string(dir.path().join("settings.toml.bad")).unwrap();
+        assert_eq!(kept, "broken [");
+    }
+
+    #[test]
+    fn changing_a_list_keeps_what_could_not_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "skip_apps = [\n  \"KeePass\", # passwords\n  5,\n  \"old\",\n]\n\n# cards\n[[skip_patterns]]\npattern = 'a' # first\n\n[[skip_patterns]]\npatern = 'b'\n\n[[skip_patterns]]\npattern = 'c'\nfrom_a_newer_version = true\n\n[ocr_languages]\nx = 1\n";
+        write(dir.path(), body);
+        let s = change(dir.path(), |s| {
+            s.skip_apps = texts(&["new", "KeePass"]);
+            s.skip_patterns.push(PatternRule {
+                pattern: "d".to_string(),
+                app: None,
+            });
+        });
+        let text = read(dir.path());
+        for kept in [
+            "# passwords",
+            "5",
+            "# cards\n[[skip_patterns]]\npattern = 'a' # first\n",
+        ] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+        for kept in [
+            "patern = 'b'",
+            "from_a_newer_version = true",
+            "[ocr_languages]\nx = 1",
+        ] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+        assert!(!text.contains("old"), "{text}");
+        let back = Settings::load(dir.path());
+        assert_eq!(back.settings, s);
+        assert!(back.pause_recording, "the bad entries are still there");
+    }
+
+    #[test]
+    fn rules_can_change_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        for body in [
+            "[[skip_patterns]]\npattern = 'a'\n\n[[skip_patterns]]\npattern = 'b'\n\n[kind_limits]\nimage = 3\n",
+            "skip_patterns = [{ pattern = 'a' }, { pattern = 'b' }]\n",
+        ] {
+            write(dir.path(), body);
+            let s = change(dir.path(), |s| s.skip_patterns.reverse());
+            assert_eq!(s.skip_patterns[0].pattern, "b");
+            assert_eq!(Settings::load(dir.path()).settings, s);
+        }
+    }
+
+    #[test]
+    fn a_new_rule_can_be_followed_by_one_added_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let rule = |text: &str| PatternRule {
+            pattern: text.to_string(),
+            app: None,
+        };
+        change(dir.path(), |s| s.skip_patterns.push(rule("a")));
+        let by_hand = "\n[[skip_patterns]]\npattern = 'b'\n";
+        write(dir.path(), &(read(dir.path()) + by_hand));
+        let file = Settings::load(dir.path());
+        assert_eq!(file.problem, None);
+        assert_eq!(file.settings.skip_patterns, [rule("a"), rule("b")]);
+
+        change(dir.path(), |s| s.skip_patterns.clear());
+        assert_eq!(read(dir.path()), "", "an empty list would stand in the way");
+        write(dir.path(), by_hand);
+        assert_eq!(Settings::load(dir.path()).problem, None);
+    }
+
+    #[test]
+    fn a_group_path_is_changed_as_a_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "active_group = ['Work', 'Invoices']\n");
+        let s = change(dir.path(), |s| {
+            s.active_group = texts(&["Home", "Invoices"])
+        });
+        assert_eq!(Settings::load(dir.path()).settings, s);
+        change(dir.path(), |s| s.active_group.clear());
+        assert_eq!(read(dir.path()), "");
+    }
+
+    #[test]
+    fn save_leaves_only_the_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        change(dir.path(), |s| s.autostart = true);
         assert!(Settings::load(dir.path()).settings.autostart);
-        let names: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, vec![OsString::from(FILE)]);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
     fn save_creates_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let nested = dir.path().join("a/b");
-        let s = Settings {
-            ocr: true,
-            ..Settings::default()
-        };
-        s.save(&nested).unwrap();
+        change(&nested, |s| s.ocr = true);
         assert!(nested.join(FILE).is_file());
     }
 
@@ -972,10 +1221,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let head = "# my notes\nzeta = 1\ntheme = \"dark\" # keep\nalpha = 2\n";
         write(dir.path(), head);
-        let mut s = Settings::load(dir.path()).settings;
-        s.autostart = true;
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        change(dir.path(), |s| s.autostart = true);
+        let text = read(dir.path());
         assert!(text.starts_with(head), "{text}");
         assert!(text.contains("autostart = true"));
     }
@@ -984,10 +1231,8 @@ mod tests {
     fn invalid_value_survives_saving_another_setting() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "theme = \"purple\"\nkeys = 3\n");
-        let mut s = Settings::load(dir.path()).settings;
-        s.ocr = true;
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        change(dir.path(), |s| s.ocr = true);
+        let text = read(dir.path());
         assert!(text.contains("theme = \"purple\""), "{text}");
         assert!(text.contains("keys = 3"), "{text}");
         assert!(text.contains("ocr = true"));
@@ -998,11 +1243,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let body = "# c\n\ntheme = 'dark'   # x\nmax_clips=0\nhotkey = \"alt+shift+v\"\nbad = [1,\n 2]\nocr = \"yes\"\n";
         write(dir.path(), body);
-        Settings::load(dir.path())
-            .settings
-            .save(dir.path())
-            .unwrap();
-        assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), body);
+        Settings::load(dir.path()).save(dir.path()).unwrap();
+        assert_eq!(read(dir.path()), body);
     }
 
     #[test]
@@ -1013,9 +1255,11 @@ mod tests {
         for n in 2..=99 {
             fs::write(dir.path().join(format!("settings.toml.bad{n}")), "old").unwrap();
         }
-        let loaded = Settings::load(dir.path());
-        assert!(loaded.settings.save(dir.path()).is_err());
-        let kept = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let mut file = Settings::load(dir.path());
+        file.pause_recording = false;
+        file.settings.ocr = true;
+        assert!(file.save(dir.path()).is_err());
+        let kept = read(dir.path());
         assert_eq!(kept, "this is [not toml");
     }
 
@@ -1024,7 +1268,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "broken [");
         fs::write(dir.path().join("settings.toml.bad"), "older").unwrap();
-        Settings::default().save(dir.path()).unwrap();
+        let mut file = Settings::load(dir.path());
+        file.pause_recording = false;
+        file.settings.ocr = true;
+        file.save(dir.path()).unwrap();
         let first = fs::read_to_string(dir.path().join("settings.toml.bad")).unwrap();
         let second = fs::read_to_string(dir.path().join("settings.toml.bad2")).unwrap();
         assert_eq!((first.as_str(), second.as_str()), ("older", "broken ["));
@@ -1034,7 +1281,10 @@ mod tests {
     fn a_file_that_cannot_be_read_makes_save_fail() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join(FILE)).unwrap();
-        assert!(Settings::default().save(dir.path()).is_err());
+        let mut file = Settings::load(dir.path());
+        assert!(file.pause_recording);
+        file.settings.ocr = true;
+        assert!(file.save(dir.path()).is_err());
         assert!(dir.path().join(FILE).is_dir());
     }
 
@@ -1042,10 +1292,10 @@ mod tests {
     fn changed_key_is_written_beside_the_others() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "[keys]\n# mine\npaste = \"Ctrl+Enter\"\n");
-        let mut s = Settings::load(dir.path()).settings;
-        s.keys.bind("delete", Some("Ctrl+D")).unwrap();
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        change(dir.path(), |s| {
+            s.keys.bind("delete", Some("Ctrl+D")).unwrap()
+        });
+        let text = read(dir.path());
         assert!(
             text.starts_with("[keys]\n# mine\npaste = \"Ctrl+Enter\"\n"),
             "{text}"
@@ -1086,7 +1336,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let body = "hotkey = \"Ctrl+Alt+H\"\nmax_clips = 5000000\nmax_age_days = 0\nmax_clip_mb = 2000\nautostart = true\nsync = false\nocr = true\nscripts = false\nupdate_check = false\ntheme = \"dark\"\n\n[keys]\npaste = \"Enter\"\npaste_plain = \"Ctrl+Enter\"\npage_up = \"PageUp\"\npreview = \"Space\"\nkeep = \"Ctrl+K\"\n";
         write(dir.path(), body);
-        let loaded = Settings::load(dir.path());
+        let mut loaded = Settings::load(dir.path());
+        loaded.save(dir.path()).unwrap();
+        assert_eq!(read(dir.path()), body);
         // The build before this one gave Space to the preview, which the search field needs.
         assert!(loaded.problem.unwrap().contains("keys.preview"));
         let s = loaded.settings;
@@ -1102,8 +1354,6 @@ mod tests {
             keys.bind("keep", Some("Ctrl+K")).unwrap();
             keys
         });
-        s.save(dir.path()).unwrap();
-        assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), body);
     }
 
     fn texts(list: &[&str]) -> Vec<String> {
@@ -1236,7 +1486,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         for settings in [&changed, &default, &changed] {
-            settings.save(dir.path()).unwrap();
+            change(dir.path(), |s| *s = settings.clone());
             let loaded = Settings::load(dir.path());
             assert_eq!(loaded.problem, None);
             assert_eq!(&loaded.settings, settings);
@@ -1258,7 +1508,7 @@ mod tests {
     fn nothing_is_written_when_nothing_changed() {
         let dir = tempfile::tempdir().unwrap();
         let new = dir.path().join("new");
-        Settings::default().save(&new).unwrap();
+        Settings::load(&new).save(&new).unwrap();
         assert!(!new.exists());
 
         write(
@@ -1270,10 +1520,7 @@ mod tests {
         let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.set_modified(long_ago).unwrap();
         drop(file);
-        Settings::load(dir.path())
-            .settings
-            .save(dir.path())
-            .unwrap();
+        Settings::load(dir.path()).save(dir.path()).unwrap();
         let written = fs::metadata(&path).unwrap().modified().unwrap();
         assert_eq!(written, long_ago);
     }
@@ -1281,16 +1528,11 @@ mod tests {
     #[test]
     fn only_changes_are_written() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Settings {
-            max_clips: None,
-            kind_limits: KindLimits {
-                image: Some(30),
-                ..KindLimits::default()
-            },
-            ..Settings::default()
-        };
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        change(dir.path(), |s| {
+            s.max_clips = None;
+            s.kind_limits.image = Some(30);
+        });
+        let text = read(dir.path());
         assert_eq!(text, "max_clips = 0\n\n[kind_limits]\nimage = 30\n");
     }
 
@@ -1300,7 +1542,7 @@ mod tests {
         let body = "skip_apps = [\"KeePass\", 5]\n\n[[skip_patterns]]\npattern = 'a'\n\n[[skip_patterns]]\npatern = 'b'\n\n[[skip_patterns]]\npattern = 'c'\napp = 'word'\n";
         write(dir.path(), body);
         let loaded = Settings::load(dir.path());
-        let mut s = loaded.settings;
+        let s = loaded.settings;
         assert_eq!(s.skip_apps, ["KeePass"]);
         let patterns: Vec<_> = s.skip_patterns.iter().map(|p| p.pattern.as_str()).collect();
         assert_eq!(patterns, ["a", "c"]);
@@ -1310,10 +1552,9 @@ mod tests {
             problem.contains("skip_patterns[2] needs pattern"),
             "{problem}"
         );
-        s.ocr = true;
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
-        assert!(text.contains("patern = 'b'"), "{text}");
+        change(dir.path(), |s| s.ocr = true);
+        let with_ocr = body.replacen("\n\n", "\nocr = true\n\n", 1);
+        assert_eq!(read(dir.path()), with_ocr);
     }
 
     fn hotkey_on(keys: &str) -> Value {
@@ -1369,11 +1610,11 @@ mod tests {
             dir.path(),
             "# weekly\n[scheduled_backup]\n# the big disk\nfolder = 'D:' # mine\nevery = 'week'\n",
         );
-        let mut s = Settings::load(dir.path()).settings;
-        assert_eq!(s.scheduled_backup.every, Every::Week);
-        s.scheduled_backup.every = Every::Day;
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        change(dir.path(), |s| {
+            assert_eq!(s.scheduled_backup.every, Every::Week);
+            s.scheduled_backup.every = Every::Day;
+        });
+        let text = read(dir.path());
         assert_eq!(
             text,
             "# weekly\n[scheduled_backup]\n# the big disk\nfolder = 'D:' # mine\nevery = \"day\"\n"
@@ -1385,14 +1626,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "[keys]\nfold_clip = \"ctrl+j\"\n");
         let loaded = Settings::load(dir.path());
-        let mut s = loaded.settings;
+        let s = loaded.settings;
         assert_eq!(s.keys.command("Ctrl+J"), Some("fold-clip"));
         assert_eq!(s.keys.unknown(), ["fold-clip"]);
         let problem = loaded.problem.unwrap();
         assert!(problem.contains("fold-clip"), "{problem}");
-        s.keys.bind("another-one", Some("Ctrl+L")).unwrap();
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        change(dir.path(), |s| {
+            s.keys.bind("another-one", Some("Ctrl+L")).unwrap()
+        });
+        let text = read(dir.path());
         assert_eq!(
             text,
             "[keys]\nfold_clip = \"ctrl+j\"\nanother_one = \"Ctrl+L\"\n"
@@ -1404,11 +1646,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let body = "[keys]\ntext_upper = \"Ctrl+U\"\npaste = \"Ctrl+Enter\"\nkeep = 5\n";
         write(dir.path(), body);
-        let mut s = Settings::load(dir.path()).settings;
-        s.keys.bind("text-upper", None).unwrap();
-        s.keys.bind("paste", None).unwrap();
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let s = change(dir.path(), |s| {
+            s.keys.bind("text-upper", None).unwrap();
+            s.keys.bind("paste", None).unwrap();
+        });
+        let text = read(dir.path());
         assert_eq!(text, "[keys]\npaste = \"\"\nkeep = 5\n");
         assert_eq!(Settings::load(dir.path()).settings, s);
     }
@@ -1439,12 +1681,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let body = "# how many to keep\nmax_clips = 50 # tuned\n\n# dark at night\ntheme = \"dark\"\n\n[keys]\n# my delete key\ndelete = \"Ctrl+D\" # careful\n";
         write(dir.path(), body);
-        let mut s = Settings::load(dir.path()).settings;
-        s.max_clips = Some(75);
-        s.theme = Theme::Light;
-        s.keys.bind("delete", Some("Ctrl+X")).unwrap();
-        s.save(dir.path()).unwrap();
-        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        change(dir.path(), |s| {
+            s.max_clips = Some(75);
+            s.theme = Theme::Light;
+            s.keys.bind("delete", Some("Ctrl+X")).unwrap();
+        });
+        let text = read(dir.path());
         let want = "# how many to keep\nmax_clips = 75 # tuned\n\n# dark at night\ntheme = \"light\"\n\n[keys]\n# my delete key\ndelete = \"Ctrl+X\" # careful\n";
         assert_eq!(text, want);
     }
