@@ -1,5 +1,7 @@
 use crate::{Capture, ClipId, Format, Kind, QueryError};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -402,9 +404,21 @@ impl Store {
         // A negative count starts a rewrite of the whole index. Only do that
         // when no merge is under way, or every `add` would start it again.
         if !merge(MERGE_PAGES)? {
+            self.add_passing_segment()?;
             merge(-MERGE_PAGES)?;
         }
         Ok(())
+    }
+
+    // Rewriting an index of one segment puts it one level higher each time, and
+    // FTS5 calls an index of more than 2,000 levels corrupt. With a second
+    // segment at the bottom it starts again from level 64 at most. No clip has
+    // this id, and the rewrite drops the row.
+    fn add_passing_segment(&self) -> Result<(), Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute("INSERT INTO clip_text (rowid, text) VALUES (-1, 'aaa')", [])?;
+        tx.execute("DELETE FROM clip_text WHERE rowid = -1", [])?;
+        Ok(tx.commit()?)
     }
 
     // FTS5 has an insert carry on any merge that is under way, hundreds of pages

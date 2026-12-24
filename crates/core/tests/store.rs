@@ -486,6 +486,23 @@ fn long_gaps_take_no_room_in_the_index() {
 }
 
 #[test]
+fn thousands_of_clean_ups_do_not_break_the_index() {
+    let mut store = Store::in_memory().unwrap();
+    let ids: Vec<ClipId> = (0..2060)
+        .map(|i| new_id(store.add(&text(&format!("clip {i}"), i)).unwrap()))
+        .collect();
+    // FTS5 cannot read an index with more than 2,000 levels, and rewriting a
+    // single segment puts it one level higher.
+    for id in &ids[..2050] {
+        store.delete(&[*id]).unwrap();
+        compact_all(&mut store);
+    }
+    new_id(store.add(&text("one more", 3000)).unwrap());
+    assert_eq!(hits(&store, "one more"), 1);
+    assert_eq!(hits(&store, "clip 2055"), 1);
+}
+
+#[test]
 fn compact_gives_up_at_once_when_it_cannot_get_a_lock() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
