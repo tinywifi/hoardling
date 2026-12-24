@@ -603,9 +603,10 @@ impl AppName {
         }
         let with = |ending: &&str| base.iter().copied().chain(ending.chars()).collect();
         let mut globs: Vec<Vec<char>> = endings.iter().map(with).collect();
-        // Finder shows apps with it, but their names come without it.
-        if let Some(name) = base.strip_suffix(&['.', 'a', 'p', 'p']) {
-            globs.push(name.to_vec());
+        // Finder shows apps with their ending, but macOS tells their names without
+        // it. The other one is for rules that come from Windows.
+        for ending in [['.', 'a', 'p', 'p'], ['.', 'e', 'x', 'e']] {
+            globs.extend(base.strip_suffix(&ending).map(<[char]>::to_vec));
         }
         Ok(Some(AppName {
             rule: rule.to_string(),
@@ -1280,7 +1281,7 @@ mod tests {
         });
         assert!(!saved(&r, &clip("x", Some("KeePass.exe"))));
         assert!(!saved(&r, &clip("x", Some("1password.exe"))));
-        assert!(saved(&r, &clip("x", Some("1Password"))));
+        assert!(!saved(&r, &clip("x", Some("1Password"))));
         assert!(saved(&r, &clip("x", Some("notepad.exe"))));
     }
 
@@ -1956,7 +1957,7 @@ mod tests {
             program: None,
             ..known.clone()
         };
-        for rule in ["KeePassXC.app", "KeePassXC", "keepass*"] {
+        for rule in ["KeePassXC.app", "KeePassXC.exe", "KeePassXC", "keepass*"] {
             assert!(skips(rule, &known), "{rule}");
             assert!(skips(rule, &only_identifier), "{rule}");
         }
