@@ -8,10 +8,11 @@ use crate::transform::timestamp;
 const MAX_NAME_BYTES: usize = 120;
 
 pub enum TextFormat {
-    /// The separator stands between clips, not after the last one.
-    Lines {
-        separator: String,
-    },
+    /// The exact text of each clip. The separator stands between clips, not
+    /// after the last one.
+    Lines { separator: String },
+    /// Made safe for spreadsheets, so it is not always the exact text: an
+    /// apostrophe is put before anything a spreadsheet could run as a formula.
     Csv,
 }
 
@@ -70,14 +71,22 @@ impl<W: Write> TextExport<W> {
 }
 
 // Copied text can come from anywhere, and a spreadsheet would run it as a
-// formula. The apostrophe makes it text. Plain numbers are harmless.
+// formula. One that splits cells at semicolons or tabs also ignores our quotes,
+// so a formula can start after each of those and after a line break.
 fn write_cell(w: &mut impl Write, text: &str) -> io::Result<()> {
-    let formula = text
-        .trim_start()
-        .starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
-        && text.trim().parse::<f64>().is_err();
-    let guard = if formula { "'" } else { "" };
-    write!(w, "\"{guard}{}\"", text.replace('"', "\"\""))
+    w.write_all(b"\"")?;
+    for piece in text.split_inclusive([';', '\t', '\r', '\n']) {
+        let guard = if is_formula(piece) { "'" } else { "" };
+        write!(w, "{guard}{}", piece.replace('"', "\"\""))?;
+    }
+    w.write_all(b"\"")
+}
+
+fn is_formula(piece: &str) -> bool {
+    let start = piece.trim_start_matches(|c: char| c.is_whitespace() || c == '"');
+    let number = start.trim_end_matches(|c: char| c.is_whitespace() || c == ';');
+    start.starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
+        && number.parse::<f64>().is_err()
 }
 
 /// Writes the stored PNG into a folder per group and returns its path, or
@@ -202,29 +211,41 @@ mod tests {
         String::from_utf8(out.finish().unwrap()).unwrap()
     }
 
-    fn read_csv(text: &str) -> Vec<Vec<String>> {
-        let mut rows = Vec::new();
-        let mut row = Vec::new();
-        let mut cell = String::new();
+    // Reads like most programs do: a quote opens a cell only at its start,
+    // and after the closing quote every other one is plain text.
+    fn read_csv(text: &str, separator: char) -> Vec<Vec<String>> {
+        let mut rows = vec![vec![String::new()]];
         let mut quoted = false;
-        let mut chars = text.chars().peekable();
+        let mut at_start = true;
+        let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
         while let Some(c) = chars.next() {
+            let row = rows.last_mut().unwrap();
+            let cell = row.last_mut().unwrap();
+            let starts_cell = std::mem::take(&mut at_start);
             match c {
-                '"' if quoted && chars.peek() == Some(&'"') => {
-                    chars.next();
-                    cell.push('"');
+                '"' if quoted => {
+                    quoted = chars.next_if_eq(&'"').is_some();
+                    if quoted {
+                        cell.push('"');
+                    }
                 }
-                '"' => quoted = !quoted,
-                ',' if !quoted => row.push(std::mem::take(&mut cell)),
-                '\r' if !quoted => {}
-                '\n' if !quoted => {
-                    row.push(std::mem::take(&mut cell));
-                    rows.push(std::mem::take(&mut row));
+                _ if quoted => cell.push(c),
+                '"' if starts_cell => quoted = true,
+                '\r' | '\n' => {
+                    if c == '\r' {
+                        chars.next_if_eq(&'\n');
+                    }
+                    rows.push(vec![String::new()]);
+                    at_start = true;
                 }
-                c => cell.push(c),
+                _ if c == separator => {
+                    row.push(String::new());
+                    at_start = true;
+                }
+                _ => cell.push(c),
             }
         }
-        assert!(!quoted && cell.is_empty() && row.is_empty());
+        rows.pop_if(|row| *row == [""]);
         rows
     }
 
@@ -245,11 +266,7 @@ mod tests {
         let hard = "a,\"b\"\r\nc\nd\r;\t\"\"\" zero\u{200b}width, žluťoučký 日本 🙂\n";
         let mut first = text(hard);
         first.title = Some("one, \"two\"\nthree".to_string());
-        let rows = read_csv(
-            export(TextFormat::Csv, &[first, text("second")])
-                .strip_prefix('\u{feff}')
-                .unwrap(),
-        );
+        let rows = read_csv(&export(TextFormat::Csv, &[first, text("second")]), ',');
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0], ["time", "app", "group", "title", "text"]);
         assert_eq!(rows[1][3], "one, \"two\"\nthree");
@@ -259,26 +276,65 @@ mod tests {
 
     #[test]
     fn copied_text_does_not_become_a_formula() {
-        let cell = |t: &str| {
-            let csv = export(TextFormat::Csv, &[text(t)]);
-            read_csv(&csv)[1][4].clone()
-        };
-        for t in [
-            "=1+1",
-            "+cmd|' /c calc'!A0",
-            "-2+3",
-            "@SUM(A1)",
-            "\t=1+1",
-            "＝1+1",
+        for (copied, safe) in [
+            ("=1+1", "'=1+1"),
+            ("+cmd|' /c calc'!A0", "'+cmd|' /c calc'!A0"),
+            ("-2+3", "'-2+3"),
+            ("  @SUM(A1)", "'  @SUM(A1)"),
+            ("＝1+1", "'＝1+1"),
+            ("\"=1+1\"", "'\"=1+1\""),
+            ("x;=1+1;y", "x;'=1+1;y"),
+            ("x\t=1+1", "x\t'=1+1"),
+            ("x\r\n=1+1\r=2\n=3", "x\r\n'=1+1\r'=2\n'=3"),
+            ("x; \"\" =1+1", "x;' \"\" =1+1"),
+            ("-5", "-5"),
+            ("1;-5 ;+2.5;\t-1e3\r\n-7\n", "1;-5 ;+2.5;\t-1e3\r\n-7\n"),
+            ("a=b, =c; d=e", "a=b, =c; d=e"),
+            ("\tindented\n\t'quoted'", "\tindented\n\t'quoted'"),
         ] {
-            assert_eq!(cell(t), format!("'{t}"));
+            let mut e = text(copied);
+            e.title = Some(copied.to_string());
+            let rows = read_csv(&export(TextFormat::Csv, &[e]), ',');
+            assert_eq!(rows[1][3..], [safe, safe]);
         }
-        for t in ["-5", "+1.5", "a=b", "\tindented", "'quoted'"] {
-            assert_eq!(cell(t), t);
+    }
+
+    #[test]
+    fn no_separator_uncovers_a_formula() {
+        let copied = [
+            "x;=1+1;y\nz;@SUM(A1);",
+            "=1+1",
+            ";=1+1",
+            "x\t=1+1\t+1+1",
+            "x;\"=1+1",
+            "x;\"\"\";\"\" =1+1",
+            "x\n\"\"=1+1\"\"",
+            "x\r=1+1\r\n-1-1",
+            "x\";\"\n;\t\"@A1",
+            "x;",
+            "x;\"",
+        ];
+        let mut entries = Vec::new();
+        for title in copied {
+            for copied in copied {
+                let mut e = text(copied);
+                e.title = Some(title.to_string());
+                e.source_app = Some(copied.to_string());
+                e.group = vec![title.to_string()];
+                entries.push(e);
+            }
         }
-        let mut e = text("x");
-        e.title = Some("=1+1".to_string());
-        assert_eq!(read_csv(&export(TextFormat::Csv, &[e]))[1][3], "'=1+1");
+        let csv = export(TextFormat::Csv, &entries);
+        assert_eq!(read_csv(&csv, ',').len(), entries.len() + 1);
+        for separator in [',', ';', '\t'] {
+            for cell in read_csv(&csv, separator).iter().flatten() {
+                let start = cell.trim_start().chars().next();
+                assert!(
+                    !matches!(start, Some('=' | '+' | '-' | '@')),
+                    "{separator:?} gives {cell:?}"
+                );
+            }
+        }
     }
 
     #[test]
