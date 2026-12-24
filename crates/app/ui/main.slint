@@ -9,6 +9,8 @@ export struct ClipRow {
     age-unit: string,
     line: string,
     pinned: bool,
+    // One of several selected clips.
+    marked: bool,
     thumbnail: image,
 }
 
@@ -76,11 +78,11 @@ component ListView inherits Flickable {
 component Clip inherits Rectangle {
     in property <ClipRow> data;
     in property <bool> selected;
-    callback picked();
+    callback picked(modifiers: KeyboardModifiers);
     callback chosen();
 
     property <color> ink: root.selected ? Theme.on-accent : Theme.text;
-    property <color> age-ink: root.selected ? Theme.on-accent : Theme.quiet;
+    property <color> age-ink: root.selected ? Theme.on-accent : root.data.marked ? Theme.text : Theme.quiet;
 
     height: Theme.row;
 
@@ -89,7 +91,7 @@ component Clip inherits Rectangle {
         width: parent.width - 2 * Theme.gap;
         height: parent.height - 2px;
         border-radius: Theme.radius;
-        background: root.selected ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+        background: root.selected ? Theme.accent : root.data.marked ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
     }
 
     // Screen readers get one name for the whole row, so its parts stay out of the tree.
@@ -134,7 +136,9 @@ component Clip inherits Rectangle {
     }
 
     touch := TouchArea {
-        clicked => { root.picked(); }
+        property <KeyboardModifiers> held;
+        pointer-event(event) => { self.held = event.modifiers; }
+        clicked => { root.picked(self.held); }
         double-clicked => { root.chosen(); }
     }
 }
@@ -142,7 +146,9 @@ component Clip inherits Rectangle {
 component Preview inherits Rectangle {
     in property <PreviewData> data;
 
-    property <length> measure: root.width - 12px;
+    out property <length> measure: root.width - 12px;
+    // What an image can fill.
+    out property <length> room: body.height - 2 * Theme.gap;
 
     property <length> files-y;
     property <length> files-height;
@@ -234,7 +240,7 @@ component Preview inherits Rectangle {
         }
 
         if root.data.kind == PreviewKind.image: Image {
-            property <float> fit: min(1, root.measure / (self.source.width * 1px), (body.height - 2 * Theme.gap) / (self.source.height * 1px));
+            property <float> fit: min(1, root.measure / (self.source.width * 1px), root.room / (self.source.height * 1px));
             x: 0;
             y: 0;
             source: root.data.image;
@@ -302,9 +308,13 @@ component KeyHelp inherits HorizontalLayout {
 export component MainWindow inherits Window {
     // Set a new model for every search, which also scrolls back to the selection.
     in property <[ClipRow]> rows;
+    // With several clips marked, this is the one that was picked last, and it is one of them.
     in-out property <int> selected;
     in-out property <string> query;
     in property <PreviewData> preview;
+    // The room for an image in pixels of the screen. Larger ones are best scaled down beforehand.
+    out property <physical-length> preview-width: preview-pane.measure;
+    out property <physical-length> preview-height: preview-pane.room;
     in property <string> notice;
     // The rows are still being looked up, so an empty list means nothing yet.
     in property <bool> loading;
@@ -317,7 +327,10 @@ export component MainWindow inherits Window {
     callback search(query: string);
     callback chosen(index: int, plain: bool);
     callback removed(index: int);
-    callback moved(index: int);
+    // A person clicked a row or moved the selection, with Shift to stretch it and Control or Cmd to
+    // add to it. It also comes when the row stays the same, and never for a change by the app.
+    callback moved(index: int, modifiers: KeyboardModifiers);
+    callback preview-resized();
     callback dismissed();
 
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
@@ -335,30 +348,35 @@ export component MainWindow inherits Window {
     forward-focus: input;
 
     changed rows => { clips.ensure-row-visible(root.selected, ScrollBehavior.instant); }
-    changed selected => {
-        clips.ensure-row-visible(root.selected, ScrollBehavior.instant);
-        root.moved(root.selected);
-    }
+    changed selected => { clips.ensure-row-visible(root.selected, ScrollBehavior.instant); }
+    changed preview-width => { root.preview-resized(); }
+    changed preview-height => { root.preview-resized(); }
 
     // Does the commands that belong to the window, by their id. False leaves one to the app.
     public function run(command: string) -> bool {
-        if command == "up" || command == "extend-up" {
-            return root.move(-1);
+        if command == "up" {
+            return root.move(-1, false);
         }
-        if command == "down" || command == "extend-down" {
-            return root.move(1);
+        if command == "down" {
+            return root.move(1, false);
+        }
+        if command == "extend-up" {
+            return root.move(-1, true);
+        }
+        if command == "extend-down" {
+            return root.move(1, true);
         }
         if command == "page-up" {
-            return root.move(-root.page());
+            return root.move(-root.page(), false);
         }
         if command == "page-down" {
-            return root.move(root.page());
+            return root.move(root.page(), false);
         }
         if command == "first" {
-            return root.move(-root.rows.length);
+            return root.move(-root.rows.length, false);
         }
         if command == "last" {
-            return root.move(root.rows.length);
+            return root.move(root.rows.length, false);
         }
         if command == "scroll-up" {
             preview-pane.scroll-by(0, -2);
@@ -404,9 +422,10 @@ export component MainWindow inherits Window {
         return false;
     }
 
-    function move(by: int) -> bool {
+    function move(by: int, extend: bool) -> bool {
         if root.rows.length > 0 {
             root.selected = (root.selected + by).clamp(0, root.rows.length - 1);
+            root.moved(root.selected, { shift: extend });
         }
         return true;
     }
@@ -521,14 +540,17 @@ export component MainWindow inherits Window {
                         Clip {
                             data: clip;
                             selected: index == root.selected;
-                            picked => { root.selected = index; }
+                            picked(modifiers) => {
+                                root.selected = index;
+                                root.moved(index, modifiers);
+                            }
                             chosen => { root.chosen(index, false); }
 
                             accessible-role: list-item;
                             accessible-label: clip.line + ", " + clip.age + clip.age-unit;
                             accessible-item-index: index;
                             accessible-item-selectable: true;
-                            accessible-item-selected: self.selected;
+                            accessible-item-selected: self.selected || clip.marked;
                             accessible-action-default => { root.chosen(index, false); }
                         }
                     }
