@@ -3,6 +3,7 @@ use global_hotkey::hotkey::{HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -142,7 +143,8 @@ impl Drop for Shell {
         for hotkey in held {
             let _ = self.manager.unregister(hotkey);
         }
-        ROUTER.with(|router| router.borrow_mut().take());
+        // The callback goes with it, once nothing is borrowed any more.
+        drop(ROUTER.take());
     }
 }
 
@@ -254,8 +256,15 @@ fn dispatch(pick: impl FnOnce(&Router) -> Option<Event>) {
         Some((router.on_event.clone(), pick(router)?))
     });
     if let Some((on_event, event)) = found {
-        on_event(event);
+        contained(|| on_event(event));
     }
+}
+
+/// Runs a callback on behalf of the system. A panic stops here, because the
+/// system's code below us cannot be unwound. A release build has already
+/// ended by then.
+pub(crate) fn contained(callback: impl FnOnce()) {
+    let _ = catch_unwind(AssertUnwindSafe(callback));
 }
 
 fn parse_hotkey(keys: &str) -> Result<HotKey, Error> {
@@ -280,7 +289,7 @@ fn parse_hotkey(keys: &str) -> Result<HotKey, Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use global_hotkey::hotkey::Code;
 
@@ -335,7 +344,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    mod live {
+    pub(crate) mod live {
         use super::*;
         use std::sync::Mutex;
         use std::time::{Duration, Instant};
@@ -353,7 +362,7 @@ mod tests {
             Rc::new(|_| {})
         }
 
-        fn pump_until(limit: Duration, done: impl Fn() -> bool) {
+        pub(crate) fn pump_until(limit: Duration, done: impl Fn() -> bool) {
             let end = Instant::now() + limit;
             while !done() && Instant::now() < end {
                 unsafe {
@@ -498,6 +507,20 @@ mod tests {
             shell.set_hotkey(7, "Ctrl+Alt+Shift+F12").unwrap();
             press(VK_F12, &seen);
             assert_eq!(*seen.borrow(), vec![Event::Hotkey(7)]);
+        }
+
+        #[test]
+        fn a_panicking_callback_does_not_end_the_program() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(Rc::new(move |event| {
+                callback(event);
+                panic!("on purpose");
+            }))
+            .unwrap();
+            shell.set_hotkey(4, "Ctrl+Alt+Shift+F12").unwrap();
+            press(VK_F12, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(4)]);
         }
 
         #[test]
