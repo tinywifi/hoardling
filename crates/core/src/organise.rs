@@ -18,6 +18,13 @@ pub struct Group {
     pub name: String,
     /// Clips in the group itself, without those in groups below it.
     pub clips: u32,
+    pub hotkey: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyTarget {
+    Clip(ClipId),
+    Group(GroupId),
 }
 
 /// Where a pinned clip stands: above the other clips or below them.
@@ -45,7 +52,7 @@ impl Store {
     /// other are sorted by name.
     pub fn groups(&self) -> Result<Vec<Group>, Error> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT g.id, g.parent, g.name,
+            "SELECT g.id, g.parent, g.name, g.hotkey,
                     (SELECT COUNT(*) FROM clips c WHERE c.group_id = g.id)
              FROM clip_groups g",
         )?;
@@ -54,7 +61,8 @@ impl Store {
                 id: GroupId(r.get(0)?),
                 parent: r.get::<_, Option<i64>>(1)?.map(GroupId),
                 name: r.get(2)?,
-                clips: r.get(3)?,
+                hotkey: r.get(3)?,
+                clips: r.get(4)?,
             })
         })?;
         Ok(in_tree_order(groups.collect::<Result<_, _>>()?))
@@ -247,6 +255,31 @@ impl Store {
         Ok(())
     }
 
+    /// Fails with `HotkeyTaken` when the keys belong to something else. Keys are
+    /// compared as text, so write them the same way every time.
+    pub fn set_hotkey(&mut self, target: HotkeyTarget, keys: Option<&str>) -> Result<(), Error> {
+        let tx = self.begin()?;
+        if let Some(keys) = keys {
+            let owner = hotkeys_in(&tx)?.into_iter().find(|(k, _)| k == keys);
+            if let Some((_, owner)) = owner.filter(|(_, owner)| *owner != target) {
+                return Err(Error::HotkeyTaken(owner));
+            }
+        }
+        let (sql, id) = match target {
+            HotkeyTarget::Clip(id) => ("UPDATE clips SET hotkey = ?2 WHERE id = ?1", id.0),
+            HotkeyTarget::Group(id) => ("UPDATE clip_groups SET hotkey = ?2 WHERE id = ?1", id.0),
+        };
+        if tx.prepare_cached(sql)?.execute(params![id, keys])? == 0 {
+            return Err(Error::Missing);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn hotkeys(&self) -> Result<Vec<(String, HotkeyTarget)>, Error> {
+        Ok(hotkeys_in(&self.conn)?)
+    }
+
     // Takes the write lock at once, so what is checked first still holds when
     // the change is made.
     fn begin(&mut self) -> rusqlite::Result<Transaction<'_>> {
@@ -277,6 +310,22 @@ fn insert_group(
     conn.prepare_cached("INSERT INTO clip_groups (parent, name) VALUES (?1, ?2)")?
         .insert(params![parent.map(|p| p.0), name])
         .map(GroupId)
+}
+
+fn hotkeys_in(conn: &Connection) -> rusqlite::Result<Vec<(String, HotkeyTarget)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT hotkey, id, 0 FROM clips WHERE hotkey IS NOT NULL
+         UNION ALL SELECT hotkey, id, 1 FROM clip_groups WHERE hotkey IS NOT NULL
+         ORDER BY hotkey",
+    )?;
+    let hotkeys = stmt.query_map([], |r| {
+        let target = match r.get(2)? {
+            0 => HotkeyTarget::Clip(ClipId(r.get(1)?)),
+            _ => HotkeyTarget::Group(GroupId(r.get(1)?)),
+        };
+        Ok((r.get(0)?, target))
+    })?;
+    hotkeys.collect()
 }
 
 fn in_tree_order(mut groups: Vec<Group>) -> Vec<Group> {

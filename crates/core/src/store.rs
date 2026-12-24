@@ -1,5 +1,5 @@
 use crate::search::read_head;
-use crate::{Capture, ClipId, Format, GroupId, Kind, Pin, QueryError};
+use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Pin, QueryError};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,8 @@ pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
 const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         parent INTEGER REFERENCES clip_groups(id),
-        name TEXT NOT NULL
+        name TEXT NOT NULL,
+        hotkey TEXT
     );
     CREATE TABLE clips (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,11 +35,13 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         group_id INTEGER REFERENCES clip_groups(id),
         pin INTEGER,
         pin_order INTEGER,
+        hotkey TEXT,
         title TEXT
     );
     CREATE UNIQUE INDEX clips_hash ON clips(hash);
     CREATE UNIQUE INDEX clips_seq ON clips(seq);
     CREATE INDEX clips_group ON clips(group_id) WHERE group_id IS NOT NULL;
+    CREATE UNIQUE INDEX clips_hotkey ON clips(hotkey) WHERE hotkey IS NOT NULL;
     CREATE INDEX clips_pin ON clips(pin, pin_order) WHERE pin IS NOT NULL;
     CREATE TABLE formats (
         id INTEGER PRIMARY KEY,
@@ -66,6 +69,7 @@ pub enum Error {
     EmptyName,
     /// A group would have ended up inside itself.
     GroupLoop,
+    HotkeyTaken(HotkeyTarget),
 }
 
 impl fmt::Display for Error {
@@ -81,6 +85,7 @@ impl fmt::Display for Error {
             Error::Missing => write!(f, "that clip or group is not there any more"),
             Error::EmptyName => write!(f, "a group needs a name"),
             Error::GroupLoop => write!(f, "a group cannot be moved into itself"),
+            Error::HotkeyTaken(_) => write!(f, "another clip or group has that hotkey"),
         }
     }
 }
@@ -127,6 +132,7 @@ pub struct Row {
     pub group: Option<GroupId>,
     pub pin: Option<Pin>,
     pub title: Option<String>,
+    pub hotkey: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,8 +153,8 @@ pub struct Store {
     pub(crate) search_budget: std::time::Duration,
 }
 
-pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title";
-pub(crate) const ROW_WIDTH: usize = 11;
+pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey";
+pub(crate) const ROW_WIDTH: usize = 12;
 pub(crate) const TITLE_COLUMN: usize = 10;
 
 pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
@@ -164,6 +170,7 @@ pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         group: r.get::<_, Option<i64>>(8)?.map(GroupId),
         pin: r.get::<_, Option<i64>>(9)?.map(Pin::from_number),
         title: r.get(TITLE_COLUMN)?,
+        hotkey: r.get(11)?,
     })
 }
 

@@ -4,7 +4,7 @@ use rusqlite::{TransactionBehavior, params};
 
 const DAY_MS: i64 = 86_400_000;
 // Clips that nothing protects from the limits.
-const UNPROTECTED: &str = "keep = 0 AND pin IS NULL AND group_id IS NULL";
+const UNPROTECTED: &str = "keep = 0 AND pin IS NULL AND group_id IS NULL AND hotkey IS NULL";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Expiry {
@@ -21,7 +21,8 @@ impl Store {
     }
 
     /// Removes clips over the limits and returns how many went. Clips that
-    /// are kept, pinned or in a group are neither removed nor counted.
+    /// are kept, pinned, in a group or have a hotkey are neither removed nor
+    /// counted.
     pub fn expire(&mut self, rule: &Expiry, now: i64) -> Result<usize, Error> {
         let tx = self
             .conn

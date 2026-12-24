@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Expiry, Format, GroupId, Pin, Query, Row, Store,
+    Added, Capture, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Pin, Query, Row, Store,
 };
 use std::fs;
 use std::path::Path;
@@ -485,4 +485,47 @@ fn a_replaced_title_is_not_in_the_file() {
         assert!(!file_holds(&path, part), "{part} is still in the file");
     }
     assert_eq!(find(&store, "fine"), ["some words"]);
+}
+
+#[test]
+fn a_hotkey_belongs_to_one_clip_or_group() {
+    let (mut store, [a, b]) = store_with(["a", "b"]);
+    let group = store.add_group(None, "one").unwrap();
+    let (clip, other) = (HotkeyTarget::Clip(a), HotkeyTarget::Clip(b));
+    let in_group = HotkeyTarget::Group(group);
+    store.set_hotkey(clip, Some("Ctrl+1")).unwrap();
+    store.set_hotkey(in_group, Some("Ctrl+2")).unwrap();
+    for (target, keys, owner) in [
+        (other, "Ctrl+1", clip),
+        (other, "Ctrl+2", in_group),
+        (in_group, "Ctrl+1", clip),
+    ] {
+        let err = store.set_hotkey(target, Some(keys)).unwrap_err();
+        assert!(matches!(err, Error::HotkeyTaken(o) if o == owner), "{err}");
+    }
+    let both = [("Ctrl+1".into(), clip), ("Ctrl+2".into(), in_group)];
+    assert_eq!(store.hotkeys().unwrap(), both);
+    assert_eq!(row(&store, a).hotkey.as_deref(), Some("Ctrl+1"));
+    let groups = store.groups().unwrap();
+    assert_eq!(groups[0].hotkey.as_deref(), Some("Ctrl+2"));
+
+    store.set_hotkey(clip, Some("Ctrl+1")).unwrap();
+    store.set_hotkey(clip, None).unwrap();
+    store.set_hotkey(other, Some("Ctrl+1")).unwrap();
+    store.remove_group(group, false).unwrap();
+    assert_eq!(store.hotkeys().unwrap(), [("Ctrl+1".into(), other)]);
+    assert!(matches!(
+        store.set_hotkey(in_group, Some("Ctrl+3")),
+        Err(Error::Missing)
+    ));
+}
+
+#[test]
+fn clips_with_a_hotkey_never_expire() {
+    let (mut store, [a, _]) = store_with(["a", "b"]);
+    store
+        .set_hotkey(HotkeyTarget::Clip(a), Some("Ctrl+1"))
+        .unwrap();
+    assert_eq!(expire_all(&mut store), 1);
+    assert_eq!(list(&store), ["a"]);
 }

@@ -19,7 +19,7 @@ pub use clip::{Capture, ClipId, Format, Kind};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 #[cfg(feature = "store")]
-pub use organise::{Group, GroupId, Pin};
+pub use organise::{Group, GroupId, HotkeyTarget, Pin};
 pub use rules::{PatternSpec, RuleError, RuleSpec, Rules};
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};
