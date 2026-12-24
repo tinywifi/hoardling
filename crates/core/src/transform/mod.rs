@@ -212,13 +212,11 @@ pub struct ChainError {
 
 impl fmt::Display for ChainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "step {} ({}): {}",
-            self.step + 1,
-            self.tool.id(),
-            self.error
-        )
+        write!(f, "step {} ({})", self.step + 1, self.tool.id())?;
+        if self.step > 0 {
+            write!(f, " on the result of step {}", self.step)?;
+        }
+        write!(f, ": {}", self.error)
     }
 }
 
@@ -277,7 +275,11 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "step 3 (pretty-json): not valid JSON (line 1, column 6)"
+            "step 3 (pretty-json) on the result of step 2: not valid JSON (line 1, column 6)"
+        );
+        assert_eq!(
+            chain("{", &[PrettyJson]).unwrap_err().to_string(),
+            "step 1 (pretty-json): not valid JSON (line 1, column 2)"
         );
     }
 
