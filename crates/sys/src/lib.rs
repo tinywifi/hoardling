@@ -11,6 +11,7 @@ pub mod ocr;
 pub mod shell;
 #[cfg(any(windows, test))]
 mod strips;
+pub mod volume;
 #[cfg(windows)]
 pub mod windows;
 
