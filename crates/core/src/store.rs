@@ -38,6 +38,8 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         group_id INTEGER REFERENCES clip_groups(id) ON DELETE SET NULL,
         pin INTEGER,
         pin_order INTEGER,
+        expires_at INTEGER,
+        wipe_after_paste INTEGER NOT NULL DEFAULT 0,
         hotkey TEXT,
         title TEXT,
         window_title TEXT,
@@ -48,6 +50,7 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
     CREATE INDEX clips_deleted ON clips(deleted_at) WHERE deleted_at IS NOT NULL;
     CREATE INDEX clips_deleted_seq ON clips(seq) WHERE deleted_at IS NOT NULL;
     CREATE INDEX clips_group ON clips(group_id, deleted_at) WHERE group_id IS NOT NULL;
+    CREATE INDEX clips_expires ON clips(expires_at) WHERE expires_at IS NOT NULL;
     CREATE UNIQUE INDEX clips_hotkey ON clips(hotkey) WHERE hotkey IS NOT NULL;
     CREATE INDEX clips_pin ON clips(pin, pin_order) WHERE pin IS NOT NULL;
     CREATE TABLE formats (
@@ -159,6 +162,8 @@ pub struct Row {
 pub struct Details {
     pub created_at: i64,
     pub origin: Origin,
+    pub expires_at: Option<i64>,
+    pub wipe_after_paste: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,7 +349,7 @@ impl Store {
         Ok(self
             .conn
             .prepare_cached(
-                "SELECT created_at, window_title, page_address
+                "SELECT created_at, window_title, page_address, expires_at, wipe_after_paste
                  FROM clips WHERE id = ?1 AND deleted_at IS NULL",
             )?
             .query_row([id.0], |r| {
@@ -354,6 +359,8 @@ impl Store {
                         window_title: r.get(1)?,
                         page_address: r.get(2)?,
                     },
+                    expires_at: r.get(3)?,
+                    wipe_after_paste: r.get(4)?,
                 })
             })
             .optional()?)

@@ -7,7 +7,8 @@ use crate::undo::next_step;
 use crate::{Capture, ClipId, Format, Origin};
 use rusqlite::types::Value;
 use rusqlite::{
-    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+    Connection, OptionalExtension, ToSql, Transaction, TransactionBehavior, params,
+    params_from_iter,
 };
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -175,16 +176,13 @@ impl Store {
         if let Some(group) = group {
             need_group(&tx, group)?;
         }
-        {
-            let mut stmt = tx.prepare_cached(
-                "UPDATE clips SET group_id = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-            )?;
-            for id in ids {
-                stmt.execute(params![id.0, group.map(|g| g.0)])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
+        set_each(
+            &tx,
+            ids,
+            "UPDATE clips SET group_id = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            group.map(|g| g.0),
+        )?;
+        Ok(tx.commit()?)
     }
 
     /// The clips pinned to the top in their order, then those at the bottom.
@@ -201,18 +199,15 @@ impl Store {
     /// that is pinned to the same end keeps its place.
     pub fn set_pin(&mut self, ids: &[ClipId], pin: Option<Pin>) -> Result<(), Error> {
         let tx = self.begin()?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "UPDATE clips SET pin = ?2, pin_order =
-                    (SELECT COALESCE(MAX(pin_order), -1) + 1 FROM clips WHERE pin = ?2)
-                 WHERE id = ?1 AND pin IS NOT ?2 AND deleted_at IS NULL",
-            )?;
-            for id in ids {
-                stmt.execute(params![id.0, pin.map(|p| p as u8)])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
+        set_each(
+            &tx,
+            ids,
+            "UPDATE clips SET pin = ?2, pin_order =
+                (SELECT COALESCE(MAX(pin_order), -1) + 1 FROM clips WHERE pin = ?2)
+             WHERE id = ?1 AND pin IS NOT ?2 AND deleted_at IS NULL",
+            pin.map(|p| p as u8),
+        )?;
+        Ok(tx.commit()?)
     }
 
     /// Moves a pinned clip to place `to`, counted from 0 among the clips pinned
@@ -364,6 +359,31 @@ impl Store {
         Ok(hotkeys_in(&self.conn)?)
     }
 
+    /// The clip is removed for good at this time, in Unix milliseconds, by the
+    /// next `expire`. Nothing that protects it from the usual limits helps.
+    pub fn set_expires_at(&mut self, ids: &[ClipId], at: Option<i64>) -> Result<(), Error> {
+        let tx = self.begin()?;
+        set_each(
+            &tx,
+            ids,
+            "UPDATE clips SET expires_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            at,
+        )?;
+        Ok(tx.commit()?)
+    }
+
+    /// Only a mark: whoever pastes the clip calls `delete_now` afterwards.
+    pub fn set_wipe_after_paste(&mut self, ids: &[ClipId], on: bool) -> Result<(), Error> {
+        let tx = self.begin()?;
+        set_each(
+            &tx,
+            ids,
+            "UPDATE clips SET wipe_after_paste = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            on,
+        )?;
+        Ok(tx.commit()?)
+    }
+
     // Takes the write lock at once, so what is checked first still holds when
     // the change is made.
     pub(crate) fn begin(&mut self) -> rusqlite::Result<Transaction<'_>> {
@@ -394,14 +414,15 @@ fn need_clip(conn: &Connection, id: ClipId) -> Result<(), Error> {
 }
 
 // Removes clip `from` and hands what was set on it to clip `into`, which keeps
-// whatever it already has.
+// whatever it already has. Of two marks that remove a clip the stricter one wins.
 fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
     let mut values: Vec<Value> = conn
         .prepare_cached(
-            "SELECT id, seq, used_at, keep, group_id, pin, pin_order, title, hotkey
+            "SELECT id, seq, used_at, keep, group_id, pin, pin_order, title, hotkey,
+                    expires_at, wipe_after_paste
              FROM clips WHERE id = ?1",
         )?
-        .query_row([from.0], |r| (0..9).map(|i| r.get(i)).collect())?;
+        .query_row([from.0], |r| (0..11).map(|i| r.get(i)).collect())?;
     values[0] = into.into();
     delete_in(conn, &[from])?;
     conn.prepare_cached(
@@ -413,10 +434,26 @@ fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
             pin = COALESCE(pin, ?6),
             pin_order = CASE WHEN pin IS NULL THEN ?7 ELSE pin_order END,
             title = COALESCE(title, ?8),
-            hotkey = COALESCE(hotkey, ?9)
+            hotkey = COALESCE(hotkey, ?9),
+            expires_at = MIN(COALESCE(expires_at, ?10), COALESCE(?10, expires_at)),
+            wipe_after_paste = MAX(wipe_after_paste, ?11)
          WHERE id = ?1",
     )?
     .execute(params_from_iter(values))?;
+    Ok(())
+}
+
+// The statement gets a clip as ?1 and the value as ?2.
+fn set_each(
+    conn: &Connection,
+    ids: &[ClipId],
+    sql: &str,
+    value: impl ToSql,
+) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    for id in ids {
+        stmt.execute(params![id.0, value])?;
+    }
     Ok(())
 }
 

@@ -1057,3 +1057,76 @@ fn details_tell_where_a_clip_came_from() {
     assert_eq!(store.details(id).unwrap(), None);
     assert_eq!(store.details(ClipId(999)).unwrap(), None);
 }
+
+const NO_LIMITS: Expiry = Expiry {
+    max_clips: None,
+    max_age_days: None,
+};
+
+#[test]
+fn own_expiry_beats_keep() {
+    let (mut store, ids) = store_with(["a", "b", "c", "d", "e", "f"]);
+    let [a, b, c, d, e, _] = ids;
+    let group = store.add_group(None, "one").unwrap();
+    store.set_keep(a, true).unwrap();
+    store.set_pin(&[b], Some(Pin::Top)).unwrap();
+    store.set_group(&[c], Some(group)).unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Clip(d), Some("Ctrl+1"))
+        .unwrap();
+    store.set_expires_at(&ids, Some(NOW + 10)).unwrap();
+    store.set_expires_at(&[e], None).unwrap();
+    store.delete(&[a]).unwrap();
+
+    assert_eq!(store.expire(&NO_LIMITS, NOW + 9).unwrap(), 0);
+    assert_eq!(store.expire(&NO_LIMITS, NOW + 10).unwrap(), 5);
+    assert_eq!(list(&store), ["e"]);
+    // Such a clip has to be gone, so an undo does not bring it back.
+    assert_eq!(store.undo_delete().unwrap(), 0);
+}
+
+#[test]
+fn an_expired_clip_does_not_count_toward_the_limit() {
+    let (mut store, [_, _, c]) = store_with(["a", "b", "c"]);
+    store.set_expires_at(&[c], Some(NOW)).unwrap();
+    let rule = Expiry {
+        max_clips: Some(2),
+        max_age_days: None,
+    };
+    assert_eq!(store.expire(&rule, NOW).unwrap(), 1);
+    assert_eq!(list(&store), ["b", "a"]);
+}
+
+#[test]
+fn next_expiry_is_none_without_one() {
+    let (mut store, [a, b, _]) = store_with(["a", "b", "c"]);
+    assert_eq!(store.next_expiry().unwrap(), None);
+    store.set_expires_at(&[a], Some(NOW + 20)).unwrap();
+    store.set_expires_at(&[b], Some(NOW + 10)).unwrap();
+    assert_eq!(store.next_expiry().unwrap(), Some(NOW + 10));
+    store.set_expires_at(&[b], None).unwrap();
+    assert_eq!(store.next_expiry().unwrap(), Some(NOW + 20));
+    store.expire(&NO_LIMITS, NOW + 20).unwrap();
+    assert_eq!(store.next_expiry().unwrap(), None);
+}
+
+#[test]
+fn marks_stay_when_the_clip_is_copied_again() {
+    let (mut store, [a, b]) = store_with(["a", "b"]);
+    let marks = |store: &Store, id| {
+        let details = store.details(id).unwrap().unwrap();
+        (details.expires_at, details.wipe_after_paste)
+    };
+    assert_eq!(marks(&store, a), (None, false));
+    store.set_expires_at(&[a], Some(NOW + 10)).unwrap();
+    store.set_wipe_after_paste(&[a], true).unwrap();
+    store.add(&text("a")).unwrap();
+    assert_eq!(marks(&store, a), (Some(NOW + 10), true));
+
+    // The stricter mark wins when two clips become one.
+    store.set_expires_at(&[b], Some(NOW + 20)).unwrap();
+    assert_eq!(store.set_text(a, "b").unwrap(), b);
+    assert_eq!(marks(&store, b), (Some(NOW + 10), true));
+    store.set_wipe_after_paste(&[b], false).unwrap();
+    assert_eq!(marks(&store, b), (Some(NOW + 10), false));
+}

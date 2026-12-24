@@ -1,4 +1,5 @@
 use crate::ClipId;
+use crate::expire::clips;
 use crate::store::{Error, FREE_PAGES_PER_DELETE, Store, delete_in, now_ms};
 use rusqlite::Connection;
 
@@ -45,10 +46,7 @@ impl Store {
     /// and returns how many clips went.
     pub fn purge_deleted(&mut self, before: i64) -> Result<usize, Error> {
         let tx = self.begin()?;
-        let ids: Vec<ClipId> = tx
-            .prepare_cached("SELECT id FROM clips WHERE deleted_at < ?1")?
-            .query_map([before], |r| r.get(0).map(ClipId))?
-            .collect::<Result<_, _>>()?;
+        let ids = clips(&tx, "deleted_at < ?1", before)?;
         let removed = delete_in(&tx, &ids)?;
         tx.prepare_cached("DELETE FROM clip_groups WHERE deleted_at < ?1")?
             .execute([before])?;

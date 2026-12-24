@@ -1,6 +1,6 @@
 use crate::ClipId;
 use crate::store::{Error, Store, delete_in};
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
 const DAY_MS: i64 = 86_400_000;
 // Clips that nothing protects from the limits.
@@ -21,36 +21,49 @@ impl Store {
         Ok(())
     }
 
-    /// Removes clips over the limits and returns how many went. Clips that
-    /// are kept, pinned, in a group or have a hotkey are neither removed nor
-    /// counted.
+    /// Removes clips for good and returns how many went: first those whose own
+    /// time has come, then those over the limits. Clips that are kept, pinned,
+    /// in a group or have a hotkey are neither counted nor removed by a limit.
     pub fn expire(&mut self, rule: &Expiry, now: i64) -> Result<usize, Error> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.begin()?;
+        // This includes clips that are waiting for an undo.
+        let expired = clips(&tx, "expires_at <= ?1", now)?;
+        let mut removed = delete_in(&tx, &expired)?;
         let mut doomed: Vec<ClipId> = Vec::new();
         if let Some(days) = rule.max_age_days {
             let cutoff = now.saturating_sub(i64::from(days).saturating_mul(DAY_MS));
-            let mut stmt = tx.prepare_cached(&format!(
-                "SELECT id FROM clips WHERE {UNPROTECTED} AND used_at < ?1"
-            ))?;
-            let ids = stmt.query_map([cutoff], |r| r.get(0).map(ClipId))?;
-            doomed.extend(ids.collect::<Result<Vec<_>, _>>()?);
+            doomed.extend(clips(
+                &tx,
+                &format!("{UNPROTECTED} AND used_at < ?1"),
+                cutoff,
+            )?);
         }
         if let Some(max) = rule.max_clips {
-            let mut stmt = tx.prepare_cached(&format!(
-                "SELECT id FROM clips WHERE {UNPROTECTED} ORDER BY seq DESC LIMIT -1 OFFSET ?1"
-            ))?;
-            let ids = stmt.query_map([max], |r| r.get(0).map(ClipId))?;
-            doomed.extend(ids.collect::<Result<Vec<_>, _>>()?);
+            let over = format!("{UNPROTECTED} ORDER BY seq DESC LIMIT -1 OFFSET ?1");
+            doomed.extend(clips(&tx, &over, max.into())?);
         }
         doomed.sort();
         doomed.dedup();
-        let removed = delete_in(&tx, &doomed)?;
+        removed += delete_in(&tx, &doomed)?;
         tx.commit()?;
         if removed > 0 {
             self.release_pages(crate::store::FREE_PAGES_PER_DELETE)?;
         }
         Ok(removed)
     }
+
+    /// When the next clip expires on its own, so that a timer for `expire` is
+    /// only needed if there is one.
+    pub fn next_expiry(&self) -> Result<Option<i64>, Error> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT MIN(expires_at) FROM clips WHERE expires_at IS NOT NULL")?
+            .query_row([], |r| r.get(0))?)
+    }
+}
+
+pub(crate) fn clips(conn: &Connection, which: &str, value: i64) -> rusqlite::Result<Vec<ClipId>> {
+    let mut stmt = conn.prepare_cached(&format!("SELECT id FROM clips WHERE {which}"))?;
+    let ids = stmt.query_map([value], |r| r.get(0).map(ClipId))?;
+    ids.collect()
 }
