@@ -1,5 +1,7 @@
-use super::paste::{Desktop, Step, System, TYPING, Typing, lock_target, reach, releases};
-use crate::type_text::{Keys, Piece, Typed, drive, refused};
+use super::paste::{
+    COMPOSING, Desktop, Step, System, TYPING, Typing, lock_target, reach, releases,
+};
+use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
 use crate::{Blocked, Error};
 use objc2::rc::autoreleasepool;
 use objc2_application_services::{AXError, AXUIElement};
@@ -8,7 +10,7 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
 use std::ptr::NonNull;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const RETURN: u16 = 0x24;
@@ -16,6 +18,9 @@ const TAB: u16 = 0x30;
 const ESCAPE: u16 = 0x35;
 const SHIFT: u16 = 0x38;
 const OPTION: u16 = 0x3A;
+const CAPS_LOCK: u16 = 0x39;
+// Seconds an app gets to say which of its windows is focused.
+const ANSWER: f32 = 0.2;
 
 /// A key event and the text it carries, if it types a character.
 type Stroke = (Step, Option<Vec<u16>>);
@@ -24,14 +29,25 @@ type Stroke = (Step, Option<Vec<u16>>);
 /// first. Call it from a worker thread, after `give_way` as for a paste. An
 /// error before the first key means nothing was typed.
 pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed, Error> {
+    let _alone = only_one()?;
     autoreleasepool(|_| {
+        if COMPOSING.load(Ordering::Relaxed) {
+            return Err(input_method_composes());
+        }
+        let layout = TYPING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // A remote console would read a made-up key code as some other letter.
+        if lacks_a_key(text, &layout) {
+            return Err(Error::Os(
+                "the keyboard layout cannot type every character of this text".into(),
+            ));
+        }
         let target = *lock_target();
         reach(&System, target).map_err(refused)?;
         let pid = target.ok_or_else(|| refused(Blocked::NoTarget))?;
-        let layout = TYPING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let window = focused_window(pid).ok_or_else(|| refused(Blocked::NoTarget))?;
         let mut keyboard = Keyboard {
             pid,
-            window: focused_window(pid),
+            window: Some(window),
             layout,
         };
         drive(text, delay, stop, &mut keyboard)
@@ -41,7 +57,7 @@ pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed
 struct Keyboard {
     pid: i32,
     // The app staying in front is not enough: another of its windows must not
-    // get the rest of the text.
+    // get the rest of the text. `None` after Enter or Tab, until the next key.
     window: Option<CFRetained<CFType>>,
     layout: Vec<Typing>,
 }
@@ -51,11 +67,25 @@ impl Keys for Keyboard {
         autoreleasepool(|_| {
             !CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, ESCAPE)
                 && System.frontmost() == Some(self.pid)
-                && focused_window(self.pid) == self.window
+                && focused_window(self.pid)
+                    .is_some_and(|now| self.window.as_ref().is_none_or(|then| *then == now))
+        })
+    }
+
+    fn holding(&mut self) -> bool {
+        // Modifiers, and a Caps Lock that reads as down, do not repeat.
+        (0..0x80).any(|code| {
+            !(0x36..=0x3F).contains(&code)
+                && code != CAPS_LOCK
+                && CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, code)
         })
     }
 
     fn press(&mut self, piece: Piece) -> Result<(), Error> {
+        self.window = match piece {
+            Piece::Enter | Piece::Tab => None,
+            Piece::Char(_) => self.window.take().or_else(|| focused_window(self.pid)),
+        };
         let strokes = strokes(piece, &self.layout);
         let chord: Vec<Step> = strokes.iter().map(|(step, _)| *step).collect();
         let held = releases(&chord, |code| {
@@ -94,6 +124,8 @@ impl Keys for Keyboard {
 fn focused_window(pid: i32) -> Option<CFRetained<CFType>> {
     // SAFETY: any process id is accepted.
     let app = unsafe { AXUIElement::new_application(pid) };
+    // SAFETY: a plain setting on our own reference.
+    unsafe { app.set_messaging_timeout(ANSWER) };
     let mut value: *const CFType = std::ptr::null();
     // SAFETY: `value` outlives the call.
     let status = unsafe {
@@ -109,12 +141,19 @@ fn focused_window(pid: i32) -> Option<CFRetained<CFType>> {
     NonNull::new(value.cast_mut()).map(|value| unsafe { CFRetained::from_raw(value) })
 }
 
+fn lacks_a_key(text: &str, layout: &[Typing]) -> bool {
+    // Line breaks, tabs and control characters are dealt with elsewhere.
+    text.chars()
+        .filter(|c| !c.is_control())
+        .any(|c| !layout.iter().any(|(typed, ..)| *typed == c))
+}
+
 fn strokes(piece: Piece, layout: &[Typing]) -> Vec<Stroke> {
     let (code, flags, text) = match piece {
         Piece::Enter => (RETURN, CGEventFlags::empty(), None),
         Piece::Tab => (TAB, CGEventFlags::empty(), None),
         Piece::Char(c) => {
-            // A character no key types still has to be sent with some key code.
+            // `lacks_a_key` has refused text with a character that is not here.
             let found = layout.iter().find(|(typed, ..)| *typed == c);
             let (code, flags) = found.map_or((0, CGEventFlags::empty()), |f| (f.1, f.2));
             let text = c.encode_utf16(&mut [0; 2]).to_vec();
@@ -185,10 +224,15 @@ mod tests {
     }
 
     #[test]
-    fn other_characters_travel_as_text() {
-        let sent = strokes(Piece::Char('\u{1f600}'), &[]);
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0].1, Some(vec![0xd83d, 0xde00]));
+    fn text_the_layout_cannot_type_is_told_apart() {
+        let layout = [('a', 0, CGEventFlags::empty())];
+        assert!(!lacks_a_key("aa\r\n\ta", &layout));
+        assert!(lacks_a_key("a\u{1f600}", &layout));
+        assert!(lacks_a_key("^", &layout));
+    }
+
+    #[test]
+    fn enter_is_its_key_without_text() {
         let enter = strokes(Piece::Enter, &[]);
         assert_eq!(enter[0], (step(RETURN, false, CGEventFlags::empty()), None));
     }

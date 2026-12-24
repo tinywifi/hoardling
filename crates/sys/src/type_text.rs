@@ -2,6 +2,7 @@
 
 use crate::{Blocked, Error};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
@@ -24,6 +25,17 @@ pub struct Typed {
     pub finished: bool,
 }
 
+// Two calls at once would mix their keys.
+pub(crate) fn only_one() -> Result<MutexGuard<'static, ()>, Error> {
+    match TYPING_NOW.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(Error::Os("a clip is already being typed".into())),
+    }
+}
+
+static TYPING_NOW: Mutex<()> = Mutex::new(());
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Piece {
     Enter,
@@ -34,6 +46,10 @@ pub(crate) enum Piece {
 pub(crate) trait Keys {
     /// False once Escape was pressed or the target is no longer in front.
     fn may_go_on(&mut self) -> bool;
+    /// True while a key other than a modifier is down.
+    fn holding(&mut self) -> bool {
+        false
+    }
     /// Every key this puts down has come up again when it returns.
     fn press(&mut self, piece: Piece) -> Result<(), Error>;
 }
@@ -42,6 +58,10 @@ pub(crate) trait Keys {
 // few are still queued when its windows change.
 const SHORTEST_PAUSE: Duration = Duration::from_millis(1);
 const POLL: Duration = Duration::from_millis(10);
+// Enter and Tab can move the focus or open a window, which takes a moment.
+const AFTER_A_JUMP: Duration = Duration::from_millis(100);
+// How long to wait for the keys of the shortcut to be let go of.
+const LET_GO: Duration = Duration::from_secs(2);
 
 pub(crate) fn drive(
     text: &str,
@@ -55,8 +75,17 @@ pub(crate) fn drive(
             "the text holds control characters, which cannot be typed".into(),
         ));
     }
+    // A key still down from the shortcut would repeat into the target.
+    let from = Instant::now();
+    while keys.holding() && !stop.load(Ordering::Relaxed) {
+        if from.elapsed() >= LET_GO {
+            return Err(Error::Os("let go of all keys and try again".into()));
+        }
+        std::thread::sleep(POLL);
+    }
     let mut chars = text.chars().peekable();
     let mut typed = 0;
+    let mut jumped = false;
     while let Some(c) = chars.next() {
         let mut length = 1;
         let piece = match c {
@@ -71,7 +100,7 @@ pub(crate) fn drive(
         let pause = if typed == 0 {
             Duration::ZERO
         } else {
-            delay.max(SHORTEST_PAUSE)
+            delay.max(if jumped { AFTER_A_JUMP } else { SHORTEST_PAUSE })
         };
         // A long pause is slept in slices, so that a tap on Escape is not missed.
         let from = Instant::now();
@@ -88,13 +117,21 @@ pub(crate) fn drive(
             }
             std::thread::sleep(left.min(POLL));
         }
-        keys.press(piece)?;
+        keys.press(piece).map_err(|error| match typed {
+            0 => error,
+            _ => Error::Os(format!("part of the text was typed, then {error}")),
+        })?;
+        jumped = matches!(piece, Piece::Enter | Piece::Tab);
         typed += length;
     }
     Ok(Typed {
         typed,
         finished: true,
     })
+}
+
+pub(crate) fn input_method_composes() -> Error {
+    Error::Os("switch the input method to letters first, then type the clip again".into())
 }
 
 pub(crate) fn refused(blocked: Blocked) -> Error {
@@ -121,14 +158,25 @@ mod tests {
         leaves_after: usize,
         stop_after: usize,
         stop: &'a AtomicBool,
+        // Looks at the keyboard until the shortcut's keys are up.
+        held: usize,
+        refuses_at: usize,
     }
 
     impl Keys for Fake<'_> {
+        fn holding(&mut self) -> bool {
+            self.held = self.held.saturating_sub(1);
+            self.held > 0
+        }
+
         fn may_go_on(&mut self) -> bool {
             self.pressed.len() < self.leaves_after
         }
 
         fn press(&mut self, piece: Piece) -> Result<(), Error> {
+            if self.pressed.len() == self.refuses_at {
+                return Err(Error::Os("refused".into()));
+            }
             self.pressed.push(piece);
             if self.pressed.len() == self.stop_after {
                 self.stop.store(true, Ordering::Relaxed);
@@ -137,13 +185,68 @@ mod tests {
         }
     }
 
+    fn fake(stop: &AtomicBool) -> Fake<'_> {
+        Fake {
+            pressed: Vec::new(),
+            leaves_after: usize::MAX,
+            stop_after: usize::MAX,
+            stop,
+            held: 0,
+            refuses_at: usize::MAX,
+        }
+    }
+
+    #[test]
+    fn enter_and_tab_get_time_to_take_effect() {
+        for text in ["\ta", "\na"] {
+            let from = Instant::now();
+            run(text, usize::MAX, usize::MAX);
+            assert!(from.elapsed() >= Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    fn typing_waits_for_held_keys_and_gives_up_if_they_stay() {
+        let stop = AtomicBool::new(false);
+        let mut soon = Fake {
+            held: 3,
+            ..fake(&stop)
+        };
+        assert!(drive("a", Duration::ZERO, &stop, &mut soon).is_ok());
+        assert_eq!(soon.held, 0);
+        let mut never = Fake {
+            held: usize::MAX,
+            ..fake(&stop)
+        };
+        assert!(drive("a", Duration::ZERO, &stop, &mut never).is_err());
+        assert!(never.pressed.is_empty());
+    }
+
+    #[test]
+    fn a_second_call_is_refused_while_one_types() {
+        let first = only_one().unwrap();
+        assert!(only_one().is_err());
+        drop(first);
+        assert!(only_one().is_ok());
+    }
+
+    #[test]
+    fn a_refusal_half_way_says_that_part_is_there() {
+        let stop = AtomicBool::new(false);
+        let mut fake = Fake {
+            refuses_at: 1,
+            ..fake(&stop)
+        };
+        let error = drive("ab", Duration::ZERO, &stop, &mut fake).unwrap_err();
+        assert!(error.to_string().contains("part of"), "{error}");
+    }
+
     fn run(text: &str, leaves_after: usize, stop_after: usize) -> (Typed, Vec<Piece>) {
         let stop = AtomicBool::new(stop_after == 0);
         let mut fake = Fake {
-            pressed: Vec::new(),
             leaves_after,
             stop_after,
-            stop: &stop,
+            ..fake(&stop)
         };
         let typed = drive(text, Duration::ZERO, &stop, &mut fake).unwrap();
         (typed, fake.pressed)
@@ -184,12 +287,7 @@ mod tests {
     #[test]
     fn a_control_character_types_nothing_and_is_not_quoted() {
         let stop = AtomicBool::new(false);
-        let mut fake = Fake {
-            pressed: Vec::new(),
-            leaves_after: usize::MAX,
-            stop_after: usize::MAX,
-            stop: &stop,
-        };
+        let mut fake = fake(&stop);
         let error = drive("secret\u{1b}", Duration::ZERO, &stop, &mut fake).unwrap_err();
         assert!(!error.to_string().contains("secret"), "{error}");
         assert!(fake.pressed.is_empty());

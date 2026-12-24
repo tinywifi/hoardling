@@ -1,18 +1,24 @@
 use super::paste::{
-    Step, Target, held_keys, key_input, layout_of, lock_target, reach, send_all, with_releases,
+    Step, Target, held_keys, is_down, key_input, layout_of, lock_target, reach, send_all,
+    with_releases,
 };
-use crate::type_text::{Keys, Piece, Typed, drive, refused};
+use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
 use crate::{Blocked, Error};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, ToUnicodeEx,
     VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LSHIFT, VK_MENU, VK_RETURN,
     VK_RMENU, VK_SHIFT, VK_SPACE, VK_TAB, VkKeyScanExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    WM_IME_CONTROL,
+};
 
 // The modifiers in the high byte of what `VkKeyScanExW` returns. Ctrl with Alt
 // is how AltGr is reported.
@@ -21,6 +27,13 @@ const ALT_GR: u8 = 2 | 4;
 
 // Without this `ToUnicodeEx` would disturb a dead key the person has begun.
 const LEAVE_STATE: u32 = 4;
+
+// Questions for an input method window, and the answers' bits: native script
+// and full width. With either, letter keys are composed and not typed.
+const IMC_GETCONVERSIONMODE: usize = 1;
+const IMC_GETOPENSTATUS: usize = 5;
+const COMPOSING_MODES: usize = 1 | 8;
+const ANSWER_MS: u32 = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stroke {
@@ -33,6 +46,7 @@ enum Stroke {
 /// first. It blocks until the end, so call it from a worker thread. An error
 /// before the first key means nothing was typed.
 pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed, Error> {
+    let _alone = only_one()?;
     let target = lock_target().clone();
     let target = target.ok_or_else(|| refused(Blocked::NoTarget))?;
     // SAFETY: plain query.
@@ -49,11 +63,69 @@ fn type_into(
     reach(target, own_pid).map_err(refused)?;
     // Forgets an Escape pressed before now.
     escape_pressed();
-    drive(text, delay, stop, &mut Keyboard { target })
+    // Without a focused control there is nothing to hold the rest of the text to.
+    let focus = focused().ok_or_else(|| refused(Blocked::NoTarget))?;
+    refuse_composing(focus)?;
+    let mut keyboard = Keyboard {
+        target,
+        focus: Some(focus),
+    };
+    drive(text, delay, stop, &mut keyboard)
+}
+
+// The control that takes the keys, in whichever program is in front.
+fn focused() -> Option<HWND> {
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` outlives the call and states its size.
+    unsafe { GetGUIThreadInfo(0, &mut info) }.ok()?;
+    (!info.hwndFocus.is_invalid()).then_some(info.hwndFocus)
+}
+
+fn refuse_composing(focus: HWND) -> Result<(), Error> {
+    // SAFETY: plain query.
+    let ime = unsafe { ImmGetDefaultIMEWnd(focus) };
+    if ime.is_invalid() {
+        return Ok(());
+    }
+    let ask = |question| {
+        let mut answer = 0;
+        // SAFETY: the message carries no pointers, and `answer` outlives the call.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                ime,
+                WM_IME_CONTROL,
+                WPARAM(question),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                ANSWER_MS,
+                Some(&mut answer),
+            )
+        };
+        if sent.0 == 0 {
+            return Err(Error::Os(
+                "the other program did not answer, so nothing was typed".into(),
+            ));
+        }
+        Ok(answer)
+    };
+    if composes(ask(IMC_GETOPENSTATUS)?, ask(IMC_GETCONVERSIONMODE)?) {
+        return Err(input_method_composes());
+    }
+    Ok(())
+}
+
+// Chinese input methods stay open while they type plain letters.
+fn composes(open: usize, mode: usize) -> bool {
+    open != 0 && mode & COMPOSING_MODES != 0
 }
 
 struct Keyboard<'a> {
     target: &'a Target,
+    /// `None` after Enter or Tab, until the next key shows where they led.
+    focus: Option<HWND>,
 }
 
 impl Keys for Keyboard<'_> {
@@ -61,11 +133,24 @@ impl Keys for Keyboard<'_> {
         // SAFETY: plain query.
         let front = unsafe { GetForegroundWindow() };
         !escape_pressed()
+            && focused().is_some_and(|now| self.focus.is_none_or(|then| now == then))
             && front == self.target.handle()
             && Target::capture(front).as_ref() == Some(self.target)
     }
 
+    fn holding(&mut self) -> bool {
+        // From Backspace up, past the mouse buttons. Modifiers are let go of
+        // with each key instead.
+        (8..=0xFE)
+            .map(VIRTUAL_KEY)
+            .any(|key| !matches!(key.0, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5) && is_down(key))
+    }
+
     fn press(&mut self, piece: Piece) -> Result<(), Error> {
+        self.focus = match piece {
+            Piece::Enter | Piece::Tab => None,
+            Piece::Char(_) => self.focus.or_else(focused),
+        };
         let chord = strokes(piece, layout_of(self.target.thread), caps_lock());
         // The modifiers are let go in the same call as the key, so that nothing
         // the person presses can come between.
@@ -96,8 +181,11 @@ fn escape_pressed() -> bool {
 }
 
 fn caps_lock() -> bool {
+    // A thread that reads no messages can hold on to an old state, and a new
+    // thread starts with the current one.
     // SAFETY: plain query.
-    unsafe { GetKeyState(VK_CAPITAL.0.into()) & 1 != 0 }
+    let read = || unsafe { GetKeyState(VK_CAPITAL.0.into()) & 1 != 0 };
+    std::thread::scope(|scope| scope.spawn(read).join().unwrap_or(false))
 }
 
 fn strokes(piece: Piece, layout: HKL, caps: bool) -> Vec<(Stroke, bool)> {
@@ -210,19 +298,20 @@ fn send(steps: &[(Stroke, bool)]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows::paste::{is_down, send_input};
+    use crate::windows::paste::send_input;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::Instant;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        ActivateKeyboardLayout, GetKeyboardLayout, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_2,
-        VK_LWIN, VK_OEM_5, VK_Q, VK_RSHIFT,
+        ActivateKeyboardLayout, GetKeyboardLayout, KLF_NOTELLSHELL, LoadKeyboardLayoutW, SetFocus,
+        VK_2, VK_LWIN, VK_OEM_5, VK_Q, VK_RSHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE,
-        ES_WANTRETURN, GetWindowTextW, MSG, PM_REMOVE, PeekMessageW, SetForegroundWindow,
-        TranslateMessage, WINDOW_STYLE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        ES_WANTRETURN, GetWindowTextW, IsDialogMessageW, MSG, PM_REMOVE, PeekMessageW,
+        SetForegroundWindow, TranslateMessage, WINDOW_STYLE, WS_BORDER, WS_CHILD, WS_EX_TOPMOST,
+        WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -268,34 +357,58 @@ mod tests {
             let style = WS_OVERLAPPEDWINDOW
                 | WS_VISIBLE
                 | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
-            // SAFETY: the class name is the system's own.
+            let hwnd = Edit::window(w!("EDIT"), style, None, 100);
+            // SAFETY: the window belongs to this thread.
             unsafe {
-                let hwnd = CreateWindowExW(
-                    WS_EX_TOPMOST,
-                    w!("EDIT"),
-                    None,
-                    style,
-                    100,
-                    100,
-                    600,
-                    300,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .expect("edit window");
                 let _ = SetForegroundWindow(hwnd);
-                pump();
-                Edit(hwnd)
+            }
+            pump();
+            Edit(hwnd)
+        }
+
+        fn window(class: PCWSTR, style: WINDOW_STYLE, parent: Option<HWND>, top: i32) -> HWND {
+            let topmost = if parent.is_none() {
+                WS_EX_TOPMOST
+            } else {
+                Default::default()
+            };
+            let (width, height) = if parent.is_none() {
+                (600, 300)
+            } else {
+                (400, 40)
+            };
+            // SAFETY: the class names are the system's own.
+            unsafe {
+                CreateWindowExW(
+                    topmost, class, None, style, 100, top, width, height, parent, None, None, None,
+                )
+                .expect("window")
             }
         }
 
         fn text(&self) -> String {
-            let mut buffer = [0u16; 4096];
-            // SAFETY: the buffer is valid for the call.
-            let length = unsafe { GetWindowTextW(self.0, &mut buffer) };
-            String::from_utf16_lossy(&buffer[..length as usize])
+            window_text(self.0)
+        }
+    }
+
+    fn window_text(hwnd: HWND) -> String {
+        let mut buffer = [0u16; 4096];
+        // SAFETY: the buffer is valid for the call.
+        let length = unsafe { GetWindowTextW(hwnd, &mut buffer) };
+        String::from_utf16_lossy(&buffer[..length as usize])
+    }
+
+    // As `pump`, with Tab moving between the fields as it does in a dialog.
+    fn pump_dialog(form: HWND) {
+        let mut msg = MSG::default();
+        // SAFETY: standard message pump on the creating thread.
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if !IsDialogMessageW(form, &msg).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
         }
     }
 
@@ -376,13 +489,33 @@ mod tests {
     fn caps_lock_does_not_change_the_text() {
         let _layout = Layout::load(US);
         let edit = Edit::open();
+        let target = Target::capture(edit.0).expect("edit target");
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        // One thread for both runs, as the app's worker is.
+        let typing = std::thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            for () in wait {
+                type_into(&target, 0, "aBc 12!", Duration::ZERO, &stop).expect("typing");
+            }
+        });
         let tap = [(VK_CAPITAL, false), (VK_CAPITAL, true)];
+        let settle = |length| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while edit.text().len() < length && Instant::now() < until {
+                pump();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        go.send(()).expect("typing thread");
+        settle(7);
         send_input(&tap);
         pump();
-        let result = type_and_watch(&edit, "aBc 12!", 0, |_| {});
+        go.send(()).expect("typing thread");
+        settle(14);
         send_input(&tap);
-        assert!(result.finished);
-        assert_eq!(edit.text(), "aBc 12!");
+        drop(go);
+        typing.join().expect("typing thread");
+        assert_eq!(edit.text(), "aBc 12!aBc 12!");
     }
 
     #[test]
@@ -452,6 +585,93 @@ mod tests {
         });
         assert!(!result.finished);
         assert!(result.typed < 10, "{result:?}");
+    }
+
+    // Two fields in one window, as a sign-in form has.
+    fn two_fields() -> (Edit, HWND, HWND) {
+        let form = Edit::window(w!("STATIC"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, None, 100);
+        let field = |top| {
+            let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER;
+            Edit::window(w!("EDIT"), style, Some(form), top)
+        };
+        let (first, second) = (field(10), field(100));
+        // SAFETY: the windows belong to this thread.
+        unsafe {
+            let _ = SetForegroundWindow(form);
+            let _ = SetFocus(Some(first));
+        }
+        pump();
+        (Edit(form), first, second)
+    }
+
+    fn type_into_form(text: &str, meanwhile: impl FnOnce(HWND)) -> (Typed, String, String) {
+        let (form, first, second) = two_fields();
+        let target = Target::capture(form.0).expect("form target");
+        let stop = AtomicBool::new(false);
+        let text = text.to_owned();
+        let typing = std::thread::spawn(move || {
+            type_into(&target, 0, &text, Duration::from_millis(20), &stop)
+        });
+        let mut meanwhile = Some(meanwhile);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut after = None;
+        while Instant::now() < deadline && after.is_none_or(|end| Instant::now() < end) {
+            pump_dialog(form.0);
+            if window_text(first).len() >= 5
+                && let Some(meanwhile) = meanwhile.take()
+            {
+                meanwhile(second);
+            }
+            if typing.is_finished() && after.is_none() {
+                after = Some(Instant::now() + Duration::from_millis(300));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let typed = typing.join().expect("typing thread").expect("typing");
+        (typed, window_text(first), window_text(second))
+    }
+
+    #[test]
+    fn a_tab_in_the_text_moves_to_the_next_field() {
+        let _layout = Layout::load(US);
+        let (result, first, second) = type_into_form("user\tsecret", |_| {});
+        assert!(result.finished);
+        assert_eq!((first.as_str(), second.as_str()), ("user", "secret"));
+    }
+
+    #[test]
+    fn stops_when_another_field_takes_the_focus() {
+        let _layout = Layout::load(US);
+        let text = "abcdefghij".repeat(20);
+        let (result, _, second) = type_into_form(&text, |second| {
+            // SAFETY: the window belongs to this thread.
+            unsafe {
+                let _ = SetFocus(Some(second));
+            }
+        });
+        assert!(!result.finished);
+        assert_eq!(second, "");
+    }
+
+    #[test]
+    fn a_target_that_does_not_answer_is_refused() {
+        let edit = Edit::open();
+        let target = Target::capture(edit.0).expect("edit target");
+        // Nothing reads this thread's messages while the other one asks.
+        let typing = std::thread::spawn(move || {
+            type_into(&target, 0, "a", Duration::ZERO, &AtomicBool::new(false))
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let error = typing.join().expect("typing thread").unwrap_err();
+        assert!(error.to_string().contains("did not answer"), "{error}");
+    }
+
+    #[test]
+    fn only_a_composing_input_method_is_refused() {
+        // Japanese hiragana and full-width letters, Chinese in Chinese mode.
+        assert!(composes(1, 9) && composes(1, 8) && composes(1, 1));
+        // Chinese in English mode, and a closed input method.
+        assert!(!composes(1, 0) && !composes(0, 9));
     }
 
     #[test]

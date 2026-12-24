@@ -16,6 +16,7 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -39,6 +40,9 @@ pub(super) type Typing = (char, u16, CGEventFlags);
 
 // Read along with `LAYOUT`, for typing text. Keys with fewer modifiers come first.
 pub(super) static TYPING: Mutex<Vec<Typing>> = Mutex::new(Vec::new());
+
+// Whether an input method that composes text was chosen when the layout was read.
+pub(super) static COMPOSING: AtomicBool = AtomicBool::new(false);
 
 // The same for a US keyboard, used until a layout has been read. The gap is
 // the extra key of ISO keyboards.
@@ -375,6 +379,36 @@ fn refresh_layout() {
     // A failed read clears it rather than keeping a layout the user may have
     // switched away from.
     *lock_layout() = read_layout();
+    COMPOSING.store(input_method_composes(), Ordering::Relaxed);
+}
+
+// An input method that is neither a plain layout nor in its letters mode takes
+// key presses to compose with.
+fn input_method_composes() -> bool {
+    let Some(source) = NonNull::new(unsafe { TISCopyCurrentKeyboardInputSource() }) else {
+        return false;
+    };
+    // Copy rule: we own the source and release it when this drops.
+    let source: CFRetained<CFType> = unsafe { CFRetained::from_raw(source) };
+    let property = |key| unsafe { TISGetInputSourceProperty(&source, key) };
+    let kind = unsafe {
+        property(kTISPropertyInputSourceType)
+            .cast::<CFString>()
+            .as_ref()
+    };
+    let ascii = unsafe {
+        property(kTISPropertyInputSourceIsASCIICapable)
+            .cast::<CFBoolean>()
+            .as_ref()
+    };
+    composes(
+        kind == Some(unsafe { kTISTypeKeyboardLayout }),
+        ascii.is_some_and(CFBoolean::as_bool),
+    )
+}
+
+fn composes(is_layout: bool, types_ascii: bool) -> bool {
+    !is_layout && !types_ascii
 }
 
 // Layouts without Latin letters give way to the ASCII-capable one the system
@@ -450,6 +484,10 @@ const NO_DEAD_KEYS: u32 = 1;
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+    static kTISPropertyInputSourceType: &'static CFString;
+    static kTISPropertyInputSourceIsASCIICapable: &'static CFString;
+    static kTISTypeKeyboardLayout: &'static CFString;
+    fn TISCopyCurrentKeyboardInputSource() -> *mut CFType;
     fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> *mut CFType;
     fn TISGetInputSourceProperty(source: &CFType, key: &CFString) -> *const CFData;
     #[allow(clippy::too_many_arguments)]
@@ -734,6 +772,13 @@ mod tests {
         let released = releases(&chords, |code| [0x3C, 9, 0x24].contains(&code));
         assert_eq!(released, [step(0x3C, true, none), step(9, true, none)]);
         assert!(releases(&chords, |_| false).is_empty());
+    }
+
+    #[test]
+    fn only_a_composing_input_method_is_refused() {
+        assert!(composes(false, false));
+        // A Russian layout, and the letters mode of a Japanese input method.
+        assert!(!composes(true, false) && !composes(false, true));
     }
 
     #[test]
