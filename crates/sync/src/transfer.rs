@@ -8,7 +8,8 @@ use std::io::{Read, Write};
 
 const PATTERN: &str = "Noise_IK_25519_ChaChaPoly_SHA256";
 const MAX_CHUNK: usize = u16::MAX as usize - keys::TAG;
-const MAX_FORMATS: usize = 1000;
+/// A clip with more formats is `SyncError::TooLarge`.
+pub const MAX_FORMATS: usize = 1000;
 
 const GO: &[u8] = &[1];
 const DONE: &[u8] = &[2];

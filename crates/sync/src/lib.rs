@@ -6,7 +6,7 @@ mod transfer;
 
 pub use keys::Identity;
 pub use pair::{Peer, accept_pairing, new_code, offer_pairing};
-pub use transfer::{Announced, receive, receive_if, send};
+pub use transfer::{Announced, MAX_FORMATS, receive, receive_if, send};
 
 use std::{
     fmt,

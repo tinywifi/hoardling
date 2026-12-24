@@ -2,7 +2,7 @@ use crate::peers::{
     Kinds, Outgoing, PeerId, Peers, Switches, WhyNot, allowed, may_go, private_folder,
 };
 use hoardling_core::{Capture, Format, Kind};
-use hoardling_sync::{Announced, Peer, SyncError, accept_pairing, offer_pairing};
+use hoardling_sync::{Announced, MAX_FORMATS, Peer, SyncError, accept_pairing, offer_pairing};
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -266,6 +266,10 @@ fn read_files(formats: &[Format], stopped: &dyn Fn() -> bool) -> Result<Vec<Form
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    // Each file is one format.
+    if uris.clone().count() > MAX_FORMATS {
+        return Err(WhyNot::TooManyFiles);
+    }
     let mut files = Vec::new();
     let mut left = MAX_BYTES;
     for uri in uris {
@@ -310,7 +314,8 @@ fn read_file(path: &Path, most: u64, stopped: &dyn Fn() -> bool) -> io::Result<V
 }
 
 /// Listens for clips from paired machines until the listener is stopped or dropped. Received
-/// files are saved in `folder`, which is made when the first one comes.
+/// files are saved in `folder`, which is made when the first one comes. If it is there already, it
+/// is made private before the first connection is taken.
 ///
 /// `on` is called on other threads, for one clip at a time. It has to return soon, because the
 /// sender waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`.
@@ -336,6 +341,10 @@ pub fn listen(
     });
     let on = Arc::new(Mutex::new(on));
     open(port, &peers.clone(), move |socket, shared| {
+        // Nobody waits for a clip yet. If it fails, the first file that arrives tries it again.
+        if inbox.folder.is_dir() {
+            let _ = private_folder(&inbox.folder, &inbox.private);
+        }
         while let Some((stream, from)) = shared.next(&socket) {
             let guest = shared.admit(from.ip());
             let (peers, inbox, on) = (peers.clone(), inbox.clone(), on.clone());
@@ -980,7 +989,6 @@ impl<'a> Wire<'a> {
             SyncError::Rejected | SyncError::UnknownPeer => SendError::WrongKey,
             // A refusal can also come while the clip is under way.
             SyncError::Closed | SyncError::Version => SendError::Refused,
-            SyncError::TooLarge => SendError::NotAllowed(WhyNot::TooLarge),
             _ => SendError::CutOff,
         }
     }
@@ -2113,6 +2121,19 @@ mod tests {
     }
 
     #[test]
+    fn number_of_files_has_a_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        fs::write(&file, "x").unwrap();
+        let read = |count| {
+            let c = clip_of_files(&vec![file.as_path(); count]);
+            read_files(&c.clip.formats, &|| false)
+        };
+        assert_eq!(read(1000).unwrap().len(), 1000);
+        assert_eq!(read(1001), Err(WhyNot::TooManyFiles));
+    }
+
+    #[test]
     fn received_name_cannot_leave_the_folder() {
         for (name, safe) in [
             ("notes.txt", "notes.txt"),
@@ -2336,10 +2357,18 @@ mod tests {
                 .all(|path| crate::peers::tests::entries(path).0 == 1)
         };
         assert!(!private());
-        let files = [format("file:a", b"1")];
-        save_files(&inbox(&folder), &files, &|| false).unwrap();
+        // Windows goes through every file for this, so it must not happen while a clip waits.
+        let laptop = machine();
+        let (tell, got) = mpsc::channel();
+        let on = move |r| tell.send(r).unwrap();
+        let listener = listen(0, laptop.peers.clone(), folder.clone(), on).unwrap();
+        let desk = machine();
+        laptop.knows(&desk, 1);
+        let to = desk.knows(&laptop, listener.port());
+        assert_eq!(desk.send(&to, text("hello")), Ok(()));
+        got.recv_timeout(LONG).unwrap();
         assert!(private());
-        assert_eq!(names_in(&folder), ["a", "old"]);
+        assert_eq!(names_in(&folder), ["old"]);
     }
 
     #[test]

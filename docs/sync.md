@@ -145,8 +145,8 @@ never sent, and a clip that has one without files is refused.
 Accepting files is off for a new machine, and sending them is on. When accepting is turned on:
 
 - Files go into one folder, which only the user can open. It is made when the first file
-  arrives. If it is there already, it is made private again with the first file after a
-  start. It holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
+  arrives. If it is there already, it is made private again when sync starts, before the
+  first connection is taken. It holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
   not fit are refused.
 - The name loses its path, characters that Windows does not allow, and characters that
   turn the reading direction. A file that is there already is never replaced.

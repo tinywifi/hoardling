@@ -1,4 +1,4 @@
-use hoardling_core::{Capture, Kind, RuleSpec, Rules};
+use hoardling_core::{App, AppList, Capture, Kind};
 use hoardling_sync::{Identity, Peer};
 use hoardling_sys::volume::{keeps_private, not_private};
 use std::{
@@ -158,14 +158,17 @@ pub enum WhyNot {
     NotPaired,
     /// The switch for this kind of clip is off, or the clip is of a kind that is never sent.
     Kind(Kind),
-    /// The clip comes from an app whose clips are never sent. One from an unknown app may be from
-    /// such an app, so it only goes if the user sends it, or if there is no such app.
+    /// The clip comes from an app whose clips are never sent. If it may come from such an app, but
+    /// that cannot be told, it still goes when the user sends it.
     App,
+    /// The clip was only copied, and that machine does not get every copy.
+    OnlyByHand,
     /// The clip is marked to be wiped, so no copy of it may stay on another machine.
     Wipe,
     /// The address is not on a local network.
     PublicAddress,
     TooLarge,
+    TooManyFiles,
     /// One of the files is of a kind that no machine accepts.
     FileKind,
     /// A copied file is gone, cannot be opened or is a folder.
@@ -175,12 +178,21 @@ pub enum WhyNot {
 impl fmt::Display for WhyNot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            WhyNot::NotPaired => "that machine is no longer paired with this one",
-            WhyNot::Kind(_) => "this kind of clip is not sent to that machine",
-            WhyNot::App => "the clip may come from an app whose clips are never sent",
+            WhyNot::NotPaired => {
+                "that machine is no longer paired with this one, so pair them again first"
+            }
+            WhyNot::Kind(Kind::Other) => {
+                "only text, images and files can be sent, and this clip has none of them"
+            }
+            WhyNot::Kind(_) => {
+                "sending this kind of clip to that machine is turned off in the settings"
+            }
+            WhyNot::OnlyByHand => "clips only go to that machine when you send them",
+            WhyNot::App => "the clip comes from an app on the list of apps that are never sent",
             WhyNot::Wipe => "the clip is wiped after one paste, so no copy of it is sent",
             WhyNot::PublicAddress => "the address of that machine is not on a local network",
             WhyNot::TooLarge => "the clip is larger than 64 MB",
+            WhyNot::TooManyFiles => "one clip holds at most 1,000 files",
             WhyNot::FileKind => {
                 "one of the files is a shortcut, a theme or a settings file, and those are never sent"
             }
@@ -199,26 +211,45 @@ pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<(), WhyN
     if c.wipe {
         return Err(WhyNot::Wipe);
     }
-    let app = Capture {
-        formats: Vec::new(),
-        source_app: c.clip.source_app.clone(),
-        at: c.clip.at,
-    };
-    let unknown = app.source_app.as_deref().is_none_or(str::is_empty);
-    if unknown && !c.by_hand && !sw.never_send.is_empty() {
-        return Err(WhyNot::App);
+    if !c.by_hand && !sw.every_copy {
+        return Err(WhyNot::OnlyByHand);
     }
-    let never = RuleSpec {
-        skip_apps: sw.never_send.clone(),
-        ..RuleSpec::default()
-    };
-    if !Rules::compile(&never).is_ok_and(|rules| rules.allows(&app)) {
-        return Err(WhyNot::App);
+    match is_from(c.clip.source_app.as_deref(), &sw.never_send) {
+        Some(false) => {}
+        None if c.by_hand => {}
+        _ => return Err(WhyNot::App),
     }
     if !sw.send.holds(kind) {
         return Err(WhyNot::Kind(kind));
     }
     Ok(())
+}
+
+/// Whether an app is on the list, or `None` if that cannot be told. A clip knows its app by name,
+/// or by its identifier on macOS, and never by its path. So a program on the list counts by its
+/// name alone, wherever it is. For a folder on the list, the app could be any in it.
+fn is_from(app: Option<&str>, list: &[String]) -> Option<bool> {
+    let app = app.filter(|app| !app.is_empty());
+    let mut unsure = app.is_none() && !list.is_empty();
+    let mut names = Vec::new();
+    for entry in list {
+        let entry = entry.trim().trim_matches('"');
+        let name = entry.rsplit(['\\', '/']).next().unwrap_or_default();
+        let is_program = name.to_ascii_lowercase().ends_with(".exe") && !name.contains(['*', '?']);
+        if name == entry || is_program {
+            names.push(name.to_string());
+        } else {
+            unsure = true;
+        }
+    }
+    let app = App {
+        program: None,
+        path: app.map(String::from),
+    };
+    if AppList::new(&names).0.has(&app) {
+        return Some(true);
+    }
+    (!unsure).then_some(false)
 }
 
 /// The machines this one is paired with, and its own key. Clones share one list, so a change
@@ -618,7 +649,7 @@ pub(crate) mod tests {
                 at: 0,
             },
             wipe: false,
-            by_hand: false,
+            by_hand: true,
         }
     }
 
@@ -746,6 +777,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let peers = Peers::load(dir.path(), &[]).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        send_every_copy(&peers, &id);
         for app in [None, Some(String::new())] {
             let ask = |by_hand| {
                 let mut c = clip("text/plain", "");
@@ -762,6 +794,66 @@ pub(crate) mod tests {
             allowed(&peers.switches(&id), &clip("text/plain", "notes")),
             Ok(())
         );
+    }
+
+    fn send_every_copy(peers: &Peers, id: &PeerId) {
+        let mut switches = peers.switches(id);
+        switches.every_copy = true;
+        peers.set_switches(id, switches);
+    }
+
+    #[test]
+    fn copy_goes_by_itself_only_if_every_copy_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        let mut copied = clip("text/plain", "notes");
+        assert_eq!(allowed(&peers.switches(&id), &copied), Ok(()));
+        copied.by_hand = false;
+        let answer = allowed(&peers.switches(&id), &copied);
+        assert_eq!(answer, Err(WhyNot::OnlyByHand));
+        send_every_copy(&peers, &id);
+        assert_eq!(allowed(&peers.switches(&id), &copied), Ok(()));
+    }
+
+    // A clip knows its app by name, or by its identifier on macOS, and never by its path.
+    #[test]
+    fn app_on_the_list_is_found_without_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        send_every_copy(&peers, &id);
+        let ask = |entry: &str, app: &str| {
+            peers.set_never_send(&[entry.to_string()]);
+            [true, false].map(|by_hand| {
+                let mut c = clip("text/plain", app);
+                c.by_hand = by_hand;
+                allowed(&peers.switches(&id), &c).is_ok()
+            })
+        };
+        for entry in [
+            "keepassxc",
+            "KeePassXC.exe",
+            r"C:\Apps\KeePassXC.exe",
+            "\"D:\\KeePassXC.exe\"",
+        ] {
+            assert_eq!(ask(entry, "KeePassXC.exe"), [false, false], "{entry}");
+            assert_eq!(ask(entry, "notes.exe"), [true, true], "{entry}");
+        }
+        assert_eq!(ask("keepassxc", "org.keepassxc.keepassxc"), [false, false]);
+        assert_eq!(
+            ask("org.keepassxc.*", "org.keepassxc.keepassxc"),
+            [false, false]
+        );
+        // It can be any app in the folder.
+        for entry in [
+            r"C:\Apps\KeePass",
+            r"C:\Apps\KeePass\*",
+            r"C:\Apps\*.exe",
+            "D:\\",
+        ] {
+            assert_eq!(ask(entry, "notes.exe"), [true, false], "{entry}");
+        }
     }
 
     /// A drive that others can read gets no key, and one that has a key already is not used.
