@@ -695,6 +695,7 @@ name = "hoardling-sys"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "dispatch2",
  "global-hotkey",
  "hoardling-core",
  "libc",

@@ -50,8 +50,10 @@ pub(crate) trait Keys {
     fn holding(&mut self) -> bool {
         false
     }
-    /// Asked before the first key, and again after an Enter or Tab, which may
-    /// have led to a field with an input method on.
+    /// Asked with the target in front, before the first key and again after an
+    /// Enter or Tab, which may have led to a field with an input method on.
+    /// Windows asks the input method window of the focused control. macOS asks
+    /// the main thread for the current input source.
     fn ready(&mut self) -> Result<(), Error> {
         Ok(())
     }

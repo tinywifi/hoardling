@@ -1,8 +1,11 @@
 use super::paste::{
-    COMPOSING, Desktop, Step, System, TYPING, Typing, lock_target, reach, releases,
+    Desktop, Step, System, TYPING, Typing, input_method_composes as composing, lock_target, reach,
+    releases,
 };
 use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
 use crate::{Blocked, Error};
+use dispatch2::DispatchQueue;
+use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFString, CFType};
@@ -10,7 +13,8 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
 use std::time::Duration;
 
 const RETURN: u16 = 0x24;
@@ -21,6 +25,8 @@ const OPTION: u16 = 0x3A;
 const CAPS_LOCK: u16 = 0x39;
 // Seconds an app gets to say which of its windows is focused.
 const ANSWER: f32 = 0.2;
+// How long the main thread gets to say which input source is current.
+const MAIN_ANSWER: Duration = Duration::from_secs(1);
 
 /// A key event and the text it carries, if it types a character.
 type Stroke = (Step, Option<Vec<u16>>);
@@ -29,15 +35,13 @@ type Stroke = (Step, Option<Vec<u16>>);
 /// first. Call it from a worker thread, after `give_way` as for a paste. An
 /// error before the first key means nothing was typed.
 ///
-/// Typing is refused if an input method composed when `give_way` ran. Some do not
-/// show that they do, and may rewrite the text: tools that work through an event
-/// tap, such as EVKey and OpenKey, and possibly Vietnamese Telex and VNI.
+/// Typing is refused while an input method composes. The main thread is asked,
+/// so its run loop must be running, or nothing is typed. Some input methods do not
+/// show that they compose, and may rewrite the text: tools that work through an
+/// event tap, such as EVKey and OpenKey, and possibly Vietnamese Telex and VNI.
 pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed, Error> {
     let _alone = only_one()?;
     autoreleasepool(|_| {
-        if COMPOSING.load(Ordering::Relaxed) {
-            return Err(input_method_composes());
-        }
         let layout = TYPING.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // A remote console would read a made-up key code as some other letter.
         if lacks_a_key(text, &layout) {
@@ -74,6 +78,18 @@ impl Keys for Keyboard {
                 && focused_window(self.pid)
                     .is_some_and(|now| self.window.as_ref().is_none_or(|then| *then == now))
         })
+    }
+
+    // The target is in front by now, so with one input source per document this
+    // is the one of its document.
+    fn ready(&mut self) -> Result<(), Error> {
+        match on_main(composing, MAIN_ANSWER) {
+            Some(false) => Ok(()),
+            Some(true) => Err(input_method_composes()),
+            None => Err(Error::Os(
+                "the input method could not be checked in time".into(),
+            )),
+        }
     }
 
     fn holding(&mut self) -> bool {
@@ -123,6 +139,22 @@ impl Keys for Keyboard {
         }
         Ok(())
     }
+}
+
+// `None` when the main thread gave no answer in time. Waiting without a limit
+// could hang for ever, and on the main thread itself it would deadlock.
+fn on_main<T: Send + 'static>(
+    ask: impl FnOnce() -> T + Send + 'static,
+    limit: Duration,
+) -> Option<T> {
+    if MainThreadMarker::new().is_some() {
+        return Some(ask());
+    }
+    let (answer, wait) = mpsc::sync_channel(1);
+    DispatchQueue::main().exec_async(move || {
+        let _ = answer.send(ask());
+    });
+    wait.recv_timeout(limit).ok()
 }
 
 fn focused_window(pid: i32) -> Option<CFRetained<CFType>> {
@@ -233,6 +265,13 @@ mod tests {
         assert!(!lacks_a_key("aa\r\n\ta", &layout));
         assert!(lacks_a_key("a\u{1f600}", &layout));
         assert!(lacks_a_key("^", &layout));
+    }
+
+    #[test]
+    fn a_main_thread_that_does_not_answer_gives_nothing() {
+        // The harness runs no main loop, and a new thread is never the main one.
+        let asked = std::thread::spawn(|| on_main(|| 1, Duration::from_millis(50)));
+        assert_eq!(asked.join().unwrap(), None);
     }
 
     #[test]

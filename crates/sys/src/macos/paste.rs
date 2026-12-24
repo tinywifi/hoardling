@@ -16,7 +16,6 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -40,9 +39,6 @@ pub(super) type Typing = (char, u16, CGEventFlags);
 
 // Read along with `LAYOUT`, for typing text. Keys with fewer modifiers come first.
 pub(super) static TYPING: Mutex<Vec<Typing>> = Mutex::new(Vec::new());
-
-// Whether an input method that composes text was chosen when the layout was read.
-pub(super) static COMPOSING: AtomicBool = AtomicBool::new(false);
 
 // The same for a US keyboard, used until a layout has been read. The gap is
 // the extra key of ISO keyboards.
@@ -92,7 +88,7 @@ pub fn give_way() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    // The layout or input method may have changed while our window was open.
+    // The layout may have changed while our window was open.
     refresh_layout();
     let app = NSApplication::sharedApplication(mtm);
     let target = *lock_target();
@@ -382,12 +378,11 @@ fn refresh_layout() {
     // switched away from.
     TYPING.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *lock_layout() = read_layout();
-    COMPOSING.store(input_method_composes(), Ordering::Relaxed);
 }
 
 // An input method that is neither a plain layout nor in its letters mode takes
-// key presses to compose with.
-fn input_method_composes() -> bool {
+// key presses to compose with. Main thread only.
+pub(super) fn input_method_composes() -> bool {
     let Some(source) = NonNull::new(unsafe { TISCopyCurrentKeyboardInputSource() }) else {
         return false;
     };
