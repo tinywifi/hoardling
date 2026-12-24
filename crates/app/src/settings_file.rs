@@ -108,7 +108,8 @@ pub struct Change {
     pub label: &'static str,
     pub old: String,
     pub new: String,
-    pub weakens_privacy: bool,
+    /// What the person should know before saying yes. To be shown with the change.
+    pub warning: Option<&'static str>,
     value: Value,
 }
 
@@ -121,7 +122,7 @@ pub struct LeftOut {
 pub struct Plan {
     /// Set when the file is from a newer version.
     pub note: Option<&'static str>,
-    /// Those that weaken privacy come first.
+    /// Those that weaken privacy come first, then the others with a warning.
     pub changes: Vec<Change>,
     pub left_out: Vec<LeftOut>,
     /// Names this version does not know, safe to show.
@@ -240,7 +241,7 @@ pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
                 label: entry.label,
                 old: words(&key, &old, &value),
                 new: words(&key, &value, &old),
-                weakens_privacy: weakens(&key, &old, &value),
+                warning: warning(&key, &old, &value),
                 value,
             }),
             (why, _) => plan.left_out.push(LeftOut {
@@ -249,7 +250,8 @@ pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
             }),
         }
     }
-    plan.changes.sort_by_key(|change| !change.weakens_privacy);
+    plan.changes
+        .sort_by_key(|change| (change.warning != Some(WEAKER), change.warning.is_none()));
     name_safely(&mut plan.unknown);
     Ok(plan)
 }
@@ -313,6 +315,22 @@ fn stricter(old: &Value, new: &Value) -> bool {
     }
     let limit = |v: &Value| v.as_integer().filter(|&n| n > 0).unwrap_or(i64::MAX);
     limit(new) < limit(old)
+}
+
+const WEAKER: &str =
+    "It weakens your privacy: something is no longer left out, hidden or cleared as it was.";
+
+fn warning(key: &str, old: &Value, new: &Value) -> Option<&'static str> {
+    match key {
+        _ if weakens(key, old, new) => Some(WEAKER),
+        "enter_does" if new.as_str() == Some("paste-enter") => Some(
+            "Enter will also press Enter in the other program, which can run a command in a terminal.",
+        ),
+        "file_rules" if new.as_array().is_some_and(|rules| !rules.is_empty()) => {
+            Some("Clips that match are filed by themselves and never expire.")
+        }
+        _ => None,
+    }
 }
 
 fn weakens(key: &str, old: &Value, new: &Value) -> bool {
@@ -680,8 +698,8 @@ mod tests {
             "clear_clipboard_after = 60",
         ] {
             let plan = plan_of(&format!("theme = 'dark'\n{body}\n"), &now);
-            assert!(plan.changes[0].weakens_privacy, "{body}");
-            assert!(!plan.changes[1].weakens_privacy, "{body}");
+            assert_eq!(plan.changes[0].warning, Some(WEAKER), "{body}");
+            assert_eq!(plan.changes[1].warning, None, "{body}");
         }
         for body in [
             "skip_apps = ['b', 'a', 'c']",
@@ -689,7 +707,7 @@ mod tests {
             "clear_clipboard_after = 5",
         ] {
             let plan = plan_of(body, &now);
-            assert!(!plan.changes[0].weakens_privacy, "{body}");
+            assert_eq!(plan.changes[0].warning, None, "{body}");
         }
     }
 
@@ -876,5 +894,23 @@ mod tests {
             let code = format!("\"a<U+{:04X}>\"", u32::from(c));
             assert!(plan.changes[0].new.ends_with(&code), "{code}");
         }
+    }
+
+    #[test]
+    fn risky_settings_are_taken_with_a_warning() {
+        let mut now = Settings::default();
+        now.skip_apps = vec!["bank".into()];
+        let body = "theme = 'dark'\nenter_does = 'paste-enter'\nskip_apps = []\n\
+            file_rules = [{ pattern = 'a', group = ['g'] }]\n";
+        let plan = plan_of(body, &now);
+        assert_eq!(
+            ids(&plan),
+            ["skip_apps", "file-rules", "enter-does", "theme"].map(|id| id.replace('_', "-"))
+        );
+        let warnings: Vec<_> = plan.changes.iter().map(|c| c.warning).collect();
+        assert_eq!(warnings[0], Some(WEAKER));
+        assert!(warnings[1].unwrap().contains("never expire"));
+        assert!(warnings[2].unwrap().contains("terminal"));
+        assert_eq!(warnings[3], None);
     }
 }
