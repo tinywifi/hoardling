@@ -185,7 +185,7 @@ foreach ($folder in $external) {
 $window = [System.Windows.Forms.Form]::new()
 $owner = $window.Handle
 $clips = New-ClipSet $Seed $Texts $Images
-$script:table = $null
+$script:found = $null
 $script:names = @()
 
 function Set-Clip($Clip) {
@@ -200,12 +200,12 @@ function Set-Text([string]$Text) {
 function Get-RowsNow {
     $path = $databases | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $path) { return 0 }
-    if (-not $script:table) {
+    if (-not $script:found) {
         $script:names = [Bench]::Query($path, "select name from sqlite_master where type='table'")
-        $script:table = $Table | Where-Object { $script:names -contains $_ } | Select-Object -First 1
-        if (-not $script:table) { return -1 }
+        $script:found = $Table | Where-Object { $script:names -contains $_ } | Select-Object -First 1
+        if (-not $script:found) { return -1 }
     }
-    $count = [Bench]::Query($path, "select count(*) from `"$($script:table)`"")
+    $count = [Bench]::Query($path, "select count(*) from `"$($script:found)`"")
     if ($null -eq $count) { -1 } else { [int]$count[0] }
 }
 

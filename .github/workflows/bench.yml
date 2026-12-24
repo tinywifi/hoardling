@@ -81,6 +81,7 @@ jobs:
                 Select-Object version, machine, set, programMB | ConvertTo-Json -Compress | Write-Host
             } catch {
               Write-Host "::error::$name`: $_"
+              Write-Host $_.ScriptStackTrace
               $failed += $name
             }
           }
