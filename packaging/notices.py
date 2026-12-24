@@ -34,7 +34,7 @@ ACCEPTED = {
     "Unlicense",
     "Zlib",
 }
-LICENCE_FILE = re.compile(r"((un)?licen[sc]e|copying|copyright|notice)[^.]*(\.(md|txt|mit|apache))?$", re.I)
+LICENCE_FILE = re.compile(r"((un)?licen[sc]e|copying|copyright|notice)[^.]*(\.0)?(\.(md|txt|mit|apache))?$", re.I)
 
 
 def accepted(expression):
@@ -93,6 +93,7 @@ def standard_text(package):
 
 
 def main(output):
+    assert LICENCE_FILE.match("license-apache-2.0") and not LICENCE_FILE.match("license.rs")
     assert accepted("(MIT/Apache-2.0) AND Unicode-3.0") and not accepted("MIT AND GPL-3.0-only")
     packages = {}
     for target in TARGETS:
