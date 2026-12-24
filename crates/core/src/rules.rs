@@ -258,7 +258,7 @@ impl Wanted {
         };
         let offered = offered.iter().copied();
         offered
-            .filter(|format| self.keeps(format) || judged.contains(format))
+            .filter(|format| self.keeps(format) || judged.contains(&kind_of(format)))
             .collect()
     }
 
@@ -853,6 +853,16 @@ const FORMATS: [(&str, &str); 5] = [
     ("files", "text/uri-list"),
 ];
 
+/// On macOS a copy can have several items. Their texts and files are joined, and
+/// the others get a number from the second item on.
+fn kind_of(format: &str) -> &str {
+    match format.split_once('#') {
+        Some(("mac:public.html", _)) => "text/html",
+        Some(("mac:public.rtf", _)) => "text/rtf",
+        _ => format,
+    }
+}
+
 fn format_name(typed: String) -> Result<String, Reason> {
     let glob = letters(&typed);
     for (short, name) in FORMATS {
@@ -1000,7 +1010,7 @@ fn is_blank(text: &str) -> bool {
 
 fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, NoText> {
     let formats = c.formats.iter().filter(|f| !f.data.is_empty());
-    let formats = formats.map(|f| (f.name.as_str(), &f.data[..]));
+    let formats = formats.map(|f| (kind_of(&f.name), &f.data[..]));
     let start = |data: &'a [u8]| {
         let cut = data.len() > SCAN_LIMIT;
         (if cut { &data[..SCAN_LIMIT] } else { data }, cut)
@@ -2443,6 +2453,8 @@ mod tests {
             excel.reads(&offered[1..]),
             ["text/html", "text/rtf", "image/png"]
         );
+        let items = ["text/html", "mac:public.html#2", "image/png", "mac:x#2"];
+        assert_eq!(excel.reads(&items), items[..3]);
         let word_only = rules(RuleSpec {
             skip_patterns: vec![pat("other", Some("word"))],
             app_formats: vec![formats("excel", &["image"], &[])],
@@ -2473,6 +2485,8 @@ mod tests {
             &[("text/plain", "\u{200b}\u{a0}\u{feff}\n"), html],
             &[("text/plain", "\0"), html],
             &[("text/html", "<img>"), rtf],
+            &[("text/html", "<p>x"), ("mac:public.html#2", html.1)],
+            &[("text/rtf", r"{\rtf1 x}"), ("mac:public.rtf#3", rtf.1)],
             &[("image/png", ""), html],
         ] {
             assert_eq!(verdict(secret), no, "{secret:?}");
@@ -2495,7 +2509,7 @@ mod tests {
         for harmless in [
             &[("text/html", ""), ("image/png", "x")][..],
             &[("text/plain", "fine"), ("text/rtf", "x")],
-            &[("win:x", "hunter2")],
+            &[("win:x", "hunter2"), ("mac:public.url#2", "hunter2")],
             &[],
         ] {
             assert_eq!(verdict(harmless), Verdict::Yes, "{harmless:?}");
