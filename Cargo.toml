@@ -9,7 +9,9 @@ rust-version = "1.95"
 license = "MIT"
 
 [workspace.dependencies]
-hoardling-core = { path = "crates/core" }
+hoardling-core = { path = "crates/core", default-features = false }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+tempfile = "3"
 blake3 = { version = "1", features = ["pure"] }
 
 [profile.release]

@@ -6,5 +6,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["store"]
+store = ["dep:rusqlite"]
+
 [dependencies]
 blake3.workspace = true
+rusqlite = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
