@@ -771,11 +771,14 @@ fn find_phrases<'a>(
 }
 
 // Edge has a zero-width space in its window titles, some apps use spaces that do
-// not break, and macOS can give an accent as a letter of its own.
+// not break, and macOS can give an accent as a letter of its own. The dots of the
+// Turkish `İ` and `ı` get lost between small and capital letters.
 fn letters(text: &str) -> Vec<char> {
     let mut letters = Vec::with_capacity(text.len());
     for c in text.to_lowercase().nfc() {
         match c {
+            '\u{307}' if letters.last() == Some(&'i') => {}
+            'ı' => letters.push('i'),
             c if c.is_whitespace() => letters.push(' '),
             c if markup::is_invisible(c) => {}
             c => letters.push(c),
@@ -2120,6 +2123,9 @@ mod tests {
             "News - InPrivate - Microsoft\u{200b}\u{a0}Edge"
         ));
         assert!(skips("a - b", "\u{2068}a\u{2069} -\u{2060} b"));
+        for rule in ["iş bankası", "İş Bankası", "İŞ BANKASI"] {
+            assert!(skips(rule, "Giriş - İş Bankası"), "{rule}");
+        }
         assert!(!skips("private browsing", "Private notes"));
     }
 
