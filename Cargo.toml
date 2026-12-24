@@ -11,6 +11,7 @@ license = "MIT"
 [workspace.dependencies]
 hoardling-core = { path = "crates/core" }
 blake3 = { version = "1", features = ["pure"] }
+qrcode = { version = "0.15", default-features = false }
 similar = { version = "3.3", default-features = false, features = ["std"] }
 unicode-segmentation = "1"
 
