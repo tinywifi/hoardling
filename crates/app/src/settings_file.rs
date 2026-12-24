@@ -94,13 +94,17 @@ const HISTORY: [&str; 2] = ["clear_on_quit", "encrypted_database"];
 
 const LIMITS: [&str; 4] = ["max_clips", "max_age_days", "max_history_mb", "kind_limits"];
 
-// Commands that delete. A file may not move their keys.
-const DELETES: [&str; 5] = [
+// Commands that delete, press Enter in another program, or end the undo time of deleted clips.
+// A file may not move their keys.
+const OWN_KEYS: [&str; 8] = [
     "delete",
     "clear-history",
     "forget-deleted",
     "delete-group",
     "wipe-after-paste",
+    "set-expiry",
+    "paste-enter",
+    "quit",
 ];
 
 pub struct Change {
@@ -265,6 +269,7 @@ pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
 
 /// Changes what the plan lists and nothing else. A setting that was changed since `read` stays as
 /// it is, and its label is returned.
+#[must_use]
 pub fn apply(plan: &Plan, settings: &mut Settings) -> Vec<&'static str> {
     let mut skipped = Vec::new();
     for change in &plan.changes {
@@ -340,7 +345,7 @@ fn stricter(old: &Value, new: &Value) -> bool {
 }
 
 const WEAKER: &str =
-    "It weakens your privacy: something is no longer left out, hidden or cleared as it was.";
+    "It weakens your privacy: something may no longer be left out, hidden or cleared as it was.";
 
 fn warning(key: &str, old: &Value, new: &Value) -> Option<&'static str> {
     match key {
@@ -349,7 +354,7 @@ fn warning(key: &str, old: &Value, new: &Value) -> Option<&'static str> {
             "Enter will also press Enter in the other program, which can run a command in a terminal.",
         ),
         "file_rules" if new.as_array().is_some_and(|rules| !rules.is_empty()) => {
-            Some("Clips that match are filed by themselves and never expire.")
+            Some("New clips that match go into a group automatically and never expire.")
         }
         _ => None,
     }
@@ -391,7 +396,7 @@ fn too_long(value: &Value) -> bool {
     }
 }
 
-// Takes out the commands this version does not know and those that delete. This computer keeps
+// Takes out the commands this version does not know and those in `OWN_KEYS`. This computer keeps
 // its own keys for both.
 fn keep_known_keys(value: &mut Value, current: &Settings, plan: &mut Plan) {
     let Some(table) = value.as_inline_table() else {
@@ -409,7 +414,7 @@ fn keep_known_keys(value: &mut Value, current: &Settings, plan: &mut Plan) {
             plan.unknown.push(format!("keys.{key}"));
             continue;
         };
-        if !DELETES.contains(&entry.id) {
+        if !OWN_KEYS.contains(&entry.id) {
             taken.insert(key, chord.clone());
             continue;
         }
@@ -419,14 +424,14 @@ fn keep_known_keys(value: &mut Value, current: &Settings, plan: &mut Plan) {
         if asked.as_deref() != Some(current.keys.chord(&(name + which.as_str()))) {
             plan.left_out.push(LeftOut {
                 label: entry.label,
-                why: "A file must not move the keys that delete clips. Your own key stays.",
+                why: "A file must not move keys that delete clips, quit or press Enter. Your own key stays.",
             });
         }
     }
     let here = current.get("keys");
     for (key, chord) in here.iter().filter_map(Value::as_inline_table).flatten() {
         let (name, _) = split(key);
-        if command(&name).is_none_or(|e| DELETES.contains(&e.id)) {
+        if command(&name).is_none_or(|e| OWN_KEYS.contains(&e.id)) {
             taken.insert(key, chord.clone());
         }
     }
@@ -512,8 +517,6 @@ fn shown(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         match c {
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
             '"' => out.push_str("\\\""),
             c if invisible(c) => out.push_str(&format!("<U+{:04X}>", u32::from(c))),
             c => out.push(c),
@@ -524,6 +527,7 @@ fn shown(text: &str) -> String {
 
 fn invisible(c: char) -> bool {
     c.is_control()
+        || c.is_whitespace() && c != ' '
         || matches!(
             c,
             '\u{ad}'
@@ -582,7 +586,7 @@ mod tests {
 
     fn set(settings: &mut Settings, body: &str) {
         let plan = plan_of(body, settings);
-        apply(&plan, settings);
+        assert!(apply(&plan, settings).is_empty());
     }
 
     fn ids(plan: &Plan) -> Vec<&str> {
@@ -611,7 +615,7 @@ mod tests {
         let mut to = Settings::default();
         let plan = read(&path, &to).ok().unwrap();
         assert!(plan.note.is_none() && plan.left_out.is_empty() && plan.unknown.is_empty());
-        apply(&plan, &mut to);
+        assert!(apply(&plan, &mut to).is_empty());
         assert!(to == from);
         assert!(read(&path, &to).ok().unwrap().changes.is_empty());
     }
@@ -662,7 +666,7 @@ mod tests {
         assert_eq!(ids(&plan), Vec::<&str>::new());
         let hotkey_warns = !cfg!(target_os = "macos");
         assert_eq!(plan.left_out.len(), 27 - usize::from(!hotkey_warns));
-        apply(&plan, &mut now);
+        assert!(apply(&plan, &mut now).is_empty());
         if hotkey_warns {
             assert!(now == Settings::default());
         }
@@ -815,20 +819,20 @@ mod tests {
         assert!(read(dir.path(), &Settings::default()).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn import_does_not_move_keys_that_delete() {
         let mut now = Settings::default();
         now.keys.bind("delete-group", Some("Ctrl+G")).unwrap();
         let body = "[keys]\nclear_history = 'Down'\nforget_deleted = 'Up'\ndelete = 'F2'\n\
-            delete_group = ''\n\"wipe_after_paste:x\" = 'F3'\ncopy_only = 'F4'\n";
+            paste_enter = 'Enter'\ndelete_group = ''\n\"wipe_after_paste:x\" = 'F3'\ncopy_only = 'F4'\n";
         let plan = plan_of(body, &now);
-        assert_eq!(plan.left_out.len(), 5);
+        assert_eq!(plan.left_out.len(), 6);
         let labels: Vec<_> = plan.left_out.iter().map(|l| l.label).collect();
         assert!(labels.contains(&"Clear history"), "{labels:?}");
-        apply(&plan, &mut now);
+        assert!(apply(&plan, &mut now).is_empty());
         assert_eq!(now.keys.chord("copy-only"), "F4");
         assert_eq!(now.keys.chord("delete"), "Delete");
+        assert_ne!(now.keys.chord("paste-enter"), "Enter");
         assert_eq!(now.keys.chord("delete-group"), "Ctrl+G");
         for id in ["clear-history", "forget-deleted", "wipe-after-paste:x"] {
             assert_eq!(now.keys.chord(id), "", "{id}");
@@ -941,7 +945,8 @@ mod tests {
         let mut now = Settings::default();
         let plan = plan_of("skip_apps = ['a']\nocr = true\n", &now);
         now.skip_apps = vec!["bank".into()];
-        apply(&plan, &mut now);
+        let label = help::entry("skip-apps").unwrap().label;
+        assert_eq!(apply(&plan, &mut now), [label]);
         assert_eq!(now.skip_apps, ["bank"]);
         assert!(now.ocr);
     }
@@ -963,6 +968,7 @@ mod tests {
         assert_eq!(plan_of(fine, &Settings::default()).changes.len(), 2);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_export_is_only_for_its_owner() {
         use std::os::unix::fs::PermissionsExt;
