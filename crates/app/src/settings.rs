@@ -426,7 +426,11 @@ impl Settings {
         let mut problems = Vec::new();
         let settings = match fs::read_to_string(dir.join(FILE)) {
             Ok(text) => match text.parse::<DocumentMut>() {
-                Ok(doc) => Settings::from_table(doc.as_table(), &mut problems),
+                Ok(doc) => {
+                    let settings = Settings::from_table(doc.as_table(), &mut problems);
+                    problems.extend(settings.keys.warnings());
+                    settings
+                }
                 Err(err) => {
                     problems.push(format!("{FILE} could not be read: {}", err.message()));
                     Settings::default()
@@ -556,6 +560,11 @@ fn write_changes(table: &mut dyn TableLike, old: &InlineTable, new: &InlineTable
             write_changes(inner, was, parts);
         }
     }
+    for (key, _) in old {
+        if !new.contains_key(key) {
+            table.remove(key);
+        }
+    }
 }
 
 fn parse(bytes: &[u8]) -> Option<DocumentMut> {
@@ -666,7 +675,6 @@ fn linux_data_dir(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keymap::Action;
 
     fn write(dir: &Path, text: &str) {
         fs::write(dir.join(FILE), text).unwrap();
@@ -730,7 +738,7 @@ mod tests {
             "[keys]\ndelete = \"shift+ctrl+x\"\nfuture = \"y\"\n",
         );
         let s = Settings::load(dir.path()).settings;
-        assert_eq!(s.keys.action("Ctrl+Shift+X"), Some(Action::Delete));
+        assert_eq!(s.keys.command("Ctrl+Shift+X"), Some("delete"));
         s.save(dir.path()).unwrap();
         let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
         assert!(text.contains("future"));
@@ -887,7 +895,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "[keys]\n# mine\npaste = \"Ctrl+Enter\"\n");
         let mut s = Settings::load(dir.path()).settings;
-        assert!(s.keys.set(Action::Delete, "Ctrl+D"));
+        s.keys.bind("delete", Some("Ctrl+D")).unwrap();
         s.save(dir.path()).unwrap();
         let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
         assert!(
@@ -896,8 +904,8 @@ mod tests {
         );
         assert!(text.contains("delete = \"Ctrl+D\""));
         let back = Settings::load(dir.path()).settings;
-        assert_eq!(back.keys.chord(Action::Paste), "Ctrl+Enter");
-        assert_eq!(back.keys.chord(Action::Delete), "Ctrl+D");
+        assert_eq!(back.keys.chord("paste"), "Ctrl+Enter");
+        assert_eq!(back.keys.chord("delete"), "Ctrl+D");
     }
 
     #[test]
@@ -938,8 +946,8 @@ mod tests {
         assert_eq!(s.max_clip_mb, 2000);
         assert!(s.autostart && s.ocr && !s.sync);
         assert_eq!(s.theme, Theme::Dark);
-        assert_eq!(s.keys.action("Ctrl+Enter"), Some(Action::PastePlain));
-        assert_eq!(s.keys.action("Space"), Some(Action::Preview));
+        assert_eq!(s.keys.command("Ctrl+Enter"), Some("paste-plain"));
+        assert_eq!(s.keys.command("Space"), Some("preview"));
         s.save(dir.path()).unwrap();
         assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), body);
     }
@@ -950,7 +958,10 @@ mod tests {
 
     fn everything_changed() -> Settings {
         let mut keys = Keymap::default();
-        assert!(keys.set(Action::Delete, "Ctrl+D"));
+        keys.bind("delete", Some("Ctrl+D")).unwrap();
+        keys.bind("clear", None).unwrap();
+        keys.bind("text-upper", Some("Ctrl+U")).unwrap();
+        keys.bind("text-chain:tidy_up", Some("Ctrl+T")).unwrap();
         Settings {
             hotkey: "Ctrl+Alt+H".to_string(),
             hotkey_again: HotkeyAgain::Next,
@@ -1188,6 +1199,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn binding_an_unknown_id_is_kept_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "[keys]\nfold_clip = \"ctrl+j\"\n");
+        let loaded = Settings::load(dir.path());
+        let mut s = loaded.settings;
+        assert_eq!(s.keys.command("Ctrl+J"), Some("fold-clip"));
+        assert_eq!(s.keys.unknown(), ["fold-clip"]);
+        let problem = loaded.problem.unwrap();
+        assert!(problem.contains("fold-clip"), "{problem}");
+        s.keys.bind("another-one", Some("Ctrl+L")).unwrap();
+        s.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(
+            text,
+            "[keys]\nfold_clip = \"ctrl+j\"\nanother_one = \"Ctrl+L\"\n"
+        );
+    }
+
+    #[test]
+    fn removed_keys_stay_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "[keys]\ntext_upper = \"Ctrl+U\"\npaste = \"Ctrl+Enter\"\nkeep = 5\n";
+        write(dir.path(), body);
+        let mut s = Settings::load(dir.path()).settings;
+        s.keys.bind("text-upper", None).unwrap();
+        s.keys.bind("paste", None).unwrap();
+        s.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(text, "[keys]\npaste = \"\"\nkeep = 5\n");
+        assert_eq!(Settings::load(dir.path()).settings, s);
+    }
+
+    #[test]
+    fn a_key_name_with_hyphens_is_pointed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "[keys]\npage-up = \"Ctrl+Up\"\n");
+        let loaded = Settings::load(dir.path());
+        assert_eq!(loaded.settings, Settings::default());
+        assert!(loaded.problem.unwrap().contains("page_up"));
+    }
+
     // "/xdg" is not an absolute path on Windows.
     #[cfg(unix)]
     #[test]
@@ -1208,7 +1261,7 @@ mod tests {
         let mut s = Settings::load(dir.path()).settings;
         s.max_clips = Some(75);
         s.theme = Theme::Light;
-        assert!(s.keys.set(Action::Delete, "Ctrl+X"));
+        s.keys.bind("delete", Some("Ctrl+X")).unwrap();
         s.save(dir.path()).unwrap();
         let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
         let want = "# how many to keep\nmax_clips = 75 # tuned\n\n# dark at night\ntheme = \"light\"\n\n[keys]\n# my delete key\ndelete = \"Ctrl+X\" # careful\n";
