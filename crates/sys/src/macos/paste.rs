@@ -116,8 +116,10 @@ pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
 /// `None` once that app has quit.
 pub fn target_app() -> Option<String> {
     let pid = (*lock_target())?;
-    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
-    Some(app.bundleIdentifier()?.to_string())
+    autoreleasepool(|_| {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+        Some(app.bundleIdentifier()?.to_string())
+    })
 }
 
 /// Shows the system's Accessibility prompt. Returns whether access is already granted.
