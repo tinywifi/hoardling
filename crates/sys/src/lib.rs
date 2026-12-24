@@ -108,7 +108,18 @@ impl std::error::Error for Error {}
 pub trait Platform {
     /// `None` when the clipboard is empty, marked private, or was last written by us.
     fn read_clipboard(&self) -> Result<Option<Capture>, Error>;
+    /// Without any formats it empties the clipboard.
     fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error>;
+    /// The system's count of clipboard changes, or 0 if it cannot be asked. Take it
+    /// after a read: on Windows, data that was only promised can raise it when it is
+    /// delivered, without a new copy.
+    fn clipboard_number(&self) -> i64;
+    /// Empties the clipboard, but only if it still holds the copy it held at that
+    /// number. Says whether it did.
+    fn clear_clipboard(&self, number: i64) -> Result<bool, Error>;
+    /// Whether the clipboard still holds what `write_clipboard` put there last. In
+    /// doubt it says no.
+    fn holds_own_copy(&self) -> bool;
     fn remember_target(&self);
     fn paste(&self) -> Result<Pasted, Error>;
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -19,6 +19,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_MESSAGE,
     IsHungAppWindow, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW,
@@ -27,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::origin::{Look, look};
-use super::owner::{OpenedClipboard, is_same_copy};
+use super::owner::{OpenedClipboard, is_same_copy, process_of, sequence};
 use crate::clipboard::{assemble, read_until_fetched, wait};
 use crate::origin::address_in_html;
 use crate::{Copied, Error, Fields};
@@ -131,6 +132,8 @@ static LAST: Mutex<Option<Look>> = Mutex::new(None);
 /// Whether the last read wanted a title. Then the listener takes the next one at
 /// the moment of the copy, and otherwise it leaves titles alone.
 static TITLES: AtomicBool = AtomicBool::new(false);
+/// The change number after our own last write, or 0 if that did not work out.
+static OWN: AtomicU32 = AtomicU32::new(0);
 
 fn last() -> MutexGuard<'static, Option<Look>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner())
@@ -534,21 +537,88 @@ fn ansi_to_string(bytes: &[u8]) -> String {
     }
 }
 
+/// Rises with every change of the clipboard, and is 0 when the system does not let
+/// us ask. Data that a program has only promised raises it once more when somebody
+/// asks for it, according to Microsoft. So the same copy can have several numbers:
+/// take it after a read and not before, and hand it back to `clear_if_unchanged`
+/// instead of comparing it.
+pub fn change_number() -> i64 {
+    sequence().into()
+}
+
+/// Whether the clipboard still holds what we wrote last. In doubt it says no, and
+/// an empty clipboard is not ours either.
+pub fn holds_own_copy() -> bool {
+    let Ok(ids) = ids() else {
+        return false;
+    };
+    // SAFETY: plain queries.
+    let (is_marked, owner) = unsafe {
+        let is_marked = IsClipboardFormatAvailable(ids.own).is_ok();
+        (is_marked, GetClipboardOwner().ok())
+    };
+    // SAFETY: plain query.
+    let is_owner = || owner.and_then(process_of) == Some(unsafe { GetCurrentProcessId() });
+    let own = OWN.load(Ordering::SeqCst);
+    // What we deliver later raises the number, but takes a window of ours that
+    // still owns the clipboard.
+    is_marked && (own != 0 && is_same_copy(own) || is_owner())
+}
+
+/// Empties the clipboard if it still holds the copy that it held at this number,
+/// and says whether it did. Nobody can copy anything between the check and the
+/// clearing. Blocks as `write` does.
+pub fn clear_if_unchanged(number: i64) -> Result<bool, Error> {
+    let known = u32::try_from(number).ok().filter(|number| *number != 0);
+    let Some(number) = known.filter(|number| is_same_copy(*number)) else {
+        return Ok(false);
+    };
+    let attempt = run_with_deadline("clipboard-clear", move |cancelled| {
+        let _open = OpenedClipboard::acquire()?;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(Error::Busy);
+        }
+        if !is_same_copy(number) {
+            return Ok(false);
+        }
+        empty()?;
+        Ok(true)
+    });
+    flatten(attempt)
+}
+
+/// Tells the previous owner that it lost the clipboard and waits for it.
+fn empty() -> Result<(), Error> {
+    // SAFETY: the caller has opened the clipboard.
+    unsafe { EmptyClipboard() }.map_err(|e| os_error("cannot clear the clipboard", e))
+}
+
 /// Meant for the worker thread: blocks for up to a few seconds while another
 /// program holds the clipboard or is slow to give it up, then returns
 /// `Error::Busy`. A write that timed out never sets data afterwards, though
 /// the clipboard may already have been emptied by then.
+///
+/// Without any formats it empties the clipboard.
 pub fn write(formats: &[Format]) -> Result<(), Error> {
     let ids = ids()?;
     let mut items: Vec<(u32, Vec<u8>)> = Vec::new();
     for format in formats {
         prepare(format, ids, &mut items);
     }
-    if items.is_empty() {
+    if items.is_empty() && !formats.is_empty() {
         return Err(Error::Os("nothing to put on the clipboard".into()));
     }
     let attempt = run_with_deadline("clipboard-write", move |cancelled| {
-        put_items(ids, &items, cancelled)
+        OWN.store(0, Ordering::SeqCst);
+        put_items(ids, &items, cancelled)?;
+        // Closing the clipboard may count as a change too. If somebody has copied
+        // since, our mark is gone.
+        let number = sequence();
+        // SAFETY: plain query.
+        if unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok() {
+            OWN.store(number, Ordering::SeqCst);
+        }
+        Ok(())
     });
     flatten(attempt)
 }
@@ -559,8 +629,10 @@ fn put_items(ids: &Ids, items: &[(u32, Vec<u8>)], cancelled: &AtomicBool) -> Res
     if stopped() {
         return Err(Error::Busy);
     }
-    // This tells the previous owner it lost the clipboard and waits for it.
-    unsafe { EmptyClipboard() }.map_err(|e| os_error("cannot clear the clipboard", e))?;
+    empty()?;
+    if items.is_empty() {
+        return Ok(());
+    }
     for (id, data) in items {
         if stopped() {
             return Err(Error::Busy);

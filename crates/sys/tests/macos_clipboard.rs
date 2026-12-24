@@ -307,6 +307,59 @@ fn own_write_is_ignored() {
 }
 
 #[test]
+fn own_copy_is_known_from_a_private_one() {
+    let _guard = lock();
+    let text = Format {
+        name: "text/plain".to_string(),
+        data: b"ours".to_vec(),
+    };
+    clipboard::write(std::slice::from_ref(&text)).expect("write");
+    assert!(clipboard::holds_own_copy());
+    assert_eq!(read().expect("read"), None);
+    assert!(clipboard::holds_own_copy());
+
+    copy_elsewhere(&[&[
+        ("public.utf8-plain-text", b"secret"),
+        ("org.nspasteboard.ConcealedType", b""),
+    ]]);
+    assert_eq!(read().expect("read"), None);
+    assert!(!clipboard::holds_own_copy());
+
+    // Our mark alone, on what another app has put back.
+    let marked: &[(&str, &[u8])] = &[("app.hoardling.own", b"1")];
+    copy_elsewhere(&[marked]);
+    assert!(!clipboard::holds_own_copy());
+}
+
+#[test]
+fn empty_write_empties_the_clipboard() {
+    let _guard = lock();
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"theirs")]]);
+    clipboard::write(&[]).expect("write");
+    let types = NSPasteboard::generalPasteboard().types();
+    assert!(types.is_none_or(|types| types.is_empty()));
+    assert_eq!(read().expect("read"), None);
+    assert!(!clipboard::holds_own_copy());
+}
+
+#[test]
+fn only_the_copy_with_that_number_is_cleared() {
+    let _guard = lock();
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"one")]]);
+    let one = clipboard::change_number();
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"two")]]);
+    assert!(!clipboard::clear_if_unchanged(one).expect("clear"));
+    assert_eq!(read_capture().text(), Some("two"));
+
+    let two = clipboard::change_number();
+    assert!(clipboard::clear_if_unchanged(two).expect("clear"));
+    let types = NSPasteboard::generalPasteboard().types();
+    assert!(types.is_none_or(|types| types.is_empty()));
+    assert_eq!(clipboard::change_number(), two + 1);
+    assert!(!clipboard::holds_own_copy());
+}
+
+#[test]
 fn written_formats_use_pasteboard_types() {
     let _guard = lock();
     let formats = [
@@ -395,6 +448,8 @@ fn listener_reports_foreign_changes_only() {
         data: b"ours".to_vec(),
     }])
     .expect("write");
+    spin(1.0);
+    clipboard::write(&[]).expect("write");
     spin(1.0);
     assert_eq!(hits.get(), 1, "own write was reported");
 

@@ -115,9 +115,45 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
     })
 }
 
-/// Call from a worker thread for the same reasons as `read`.
+/// Call from a worker thread for the same reasons as `read`. Without any formats it
+/// empties the clipboard.
 pub fn write(formats: &[Format]) -> Result<(), Error> {
     autoreleasepool(|_| write_pasteboard(formats))
+}
+
+/// Rises when somebody clears the clipboard, which every new copy begins with. Data
+/// that an app has only promised does not raise it when it is delivered.
+pub fn change_number() -> i64 {
+    change_count() as i64
+}
+
+/// Whether the clipboard still holds what we wrote last. In doubt it says no, and
+/// an empty clipboard is not ours either.
+pub fn holds_own_copy() -> bool {
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::generalPasteboard();
+        let is_marked = pb
+            .types()
+            .is_some_and(|types| types.iter().any(|ty| ty.to_string() == OWN_TYPE));
+        is_marked && pb.changeCount() == OWN_COUNT.load(Ordering::SeqCst)
+    })
+}
+
+/// Empties the clipboard if its number is still this one, and says whether it did.
+///
+/// macOS has nothing to hold the clipboard with, so something that is copied in
+/// the moment between the check and the clearing is lost.
+pub fn clear_if_unchanged(number: i64) -> Result<bool, Error> {
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::generalPasteboard();
+        WRITING.store(true, Ordering::SeqCst);
+        let is_same = pb.changeCount() as i64 == number;
+        if is_same {
+            OWN_COUNT.store(pb.clearContents(), Ordering::SeqCst);
+        }
+        WRITING.store(false, Ordering::SeqCst);
+        Ok(is_same)
+    })
 }
 
 pub(super) fn change_count() -> isize {
@@ -500,7 +536,11 @@ fn write_pasteboard(formats: &[Format]) -> Result<(), Error> {
             set_data(item_at(&mut items, at), &format.data, &ty);
         }
     }
-    set_data(&items[0], b"1", OWN_TYPE);
+    if formats.is_empty() {
+        items.clear();
+    } else {
+        set_data(&items[0], b"1", OWN_TYPE);
+    }
 
     let writers: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = items
         .into_iter()
@@ -510,7 +550,7 @@ fn write_pasteboard(formats: &[Format]) -> Result<(), Error> {
     WRITING.store(true, Ordering::SeqCst);
     // The count clearing returns is ours; a copy by another app after it gets a later one.
     let count = pb.clearContents();
-    let written = pb.writeObjects(&NSArray::from_retained_slice(&writers));
+    let written = writers.is_empty() || pb.writeObjects(&NSArray::from_retained_slice(&writers));
     OWN_COUNT.store(count, Ordering::SeqCst);
     WRITING.store(false, Ordering::SeqCst);
     if written {

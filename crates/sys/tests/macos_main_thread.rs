@@ -250,6 +250,7 @@ mod macos {
             }
         });
         let ready = lines.recv_timeout(Duration::from_secs(20));
+        let number = clipboard::change_number();
 
         let (tx, read) = mpsc::channel();
         thread::spawn(move || {
@@ -262,9 +263,11 @@ mod macos {
         let read = read.recv_timeout(Duration::from_secs(20));
         // What it says arrives a moment later.
         thread::sleep(Duration::from_millis(300));
+        let number_after = clipboard::change_number();
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(ready.as_deref(), Ok("ready"));
+        assert_eq!(number_after, number, "delivering counted as a change");
         let asked = lines.iter().map(|line| line.replace("asked ", ""));
         (read.unwrap().unwrap(), asked.collect())
     }

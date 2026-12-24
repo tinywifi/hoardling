@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::env;
+use std::io::Write;
 use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
@@ -13,8 +14,8 @@ use hoardling_sys::windows::clipboard::{self, Listener};
 use hoardling_sys::{Copied, Error, Fields};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -25,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+const CF_TEXT: u32 = 1;
 const CF_UNICODETEXT: u32 = 13;
 const CF_DIBV5: u32 = 17;
 
@@ -694,6 +696,90 @@ fn own_write_is_ignored() {
     let _turn = serial();
     clipboard::write(&[text_format("from hoardling")]).unwrap();
     assert!(read().unwrap().is_none());
+}
+
+#[test]
+fn own_copy_is_known_from_a_private_one() {
+    let _turn = serial();
+    let own = format_id("Hoardling Own");
+    clipboard::write(&[text_format("ours")]).unwrap();
+    let number = clipboard::change_number();
+    assert!(clipboard::holds_own_copy());
+
+    // Another program pastes it, also as formats that the system derives.
+    raw_formats();
+    open_clipboard(None);
+    unsafe {
+        GetClipboardData(CF_TEXT).unwrap();
+        CloseClipboard().unwrap();
+    }
+    // Past the test harness's capture: whether deriving a format counts.
+    let _ = writeln!(
+        std::io::stderr(),
+        "clipboard number: {number} written, {} pasted",
+        clipboard::change_number()
+    );
+    assert!(clipboard::holds_own_copy());
+    assert!(read().unwrap().is_none());
+    assert!(clipboard::holds_own_copy());
+
+    let private = format_id("ExcludeClipboardContentFromMonitorProcessing");
+    raw_set(&[(CF_UNICODETEXT, utf16z("secret")), (private, vec![1])]);
+    assert!(read().unwrap().is_none());
+    assert!(!clipboard::holds_own_copy());
+
+    // Our mark alone, on what another program has put back.
+    raw_set(&[(CF_UNICODETEXT, utf16z("ours")), (own, vec![1])]);
+    assert!(!clipboard::holds_own_copy());
+    raw_set(&[]);
+    assert!(!clipboard::holds_own_copy());
+
+    // A window of ours that delivers its data later.
+    let promised = Owner::promise(vec![(CF_UNICODETEXT, utf16z("late")), (own, vec![1])]);
+    assert!(clipboard::holds_own_copy());
+    raw_formats();
+    assert_eq!(promised.asked().len(), 2);
+    assert!(clipboard::holds_own_copy());
+}
+
+#[test]
+fn empty_write_empties_the_clipboard() {
+    let _turn = serial();
+    let unknown = Format {
+        name: "mac:com.example".into(),
+        data: b"x".to_vec(),
+    };
+    raw_set(&[(CF_UNICODETEXT, utf16z("theirs"))]);
+    assert!(clipboard::write(&[unknown]).is_err());
+    assert_eq!(read_capture().text(), Some("theirs"));
+
+    clipboard::write(&[]).unwrap();
+    assert_eq!(unsafe { CountClipboardFormats() }, 0);
+    assert!(read().unwrap().is_none());
+    assert!(!clipboard::holds_own_copy());
+}
+
+#[test]
+fn only_the_copy_with_that_number_is_cleared() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("one"))]);
+    let one = clipboard::change_number();
+    raw_set(&[(CF_UNICODETEXT, utf16z("two"))]);
+    for number in [one, 0, -1, i64::MAX] {
+        assert!(!clipboard::clear_if_unchanged(number).unwrap(), "{number}");
+    }
+    assert_eq!(read_capture().text(), Some("two"));
+    let two = clipboard::change_number();
+    assert!(clipboard::clear_if_unchanged(two).unwrap());
+    assert_eq!(unsafe { CountClipboardFormats() }, 0);
+    assert_ne!(clipboard::change_number(), two);
+
+    // What is delivered to us does not make it another copy.
+    let _owner = Owner::promise(vec![(CF_UNICODETEXT, utf16z("promised"))]);
+    let before = clipboard::change_number();
+    assert_eq!(read_capture().text(), Some("promised"));
+    assert!(clipboard::clear_if_unchanged(before).unwrap());
+    assert_eq!(unsafe { CountClipboardFormats() }, 0);
 }
 
 #[test]
