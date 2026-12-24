@@ -336,8 +336,9 @@ fn take(
     new: &str,
 ) -> Result<(), (String, bool)> {
     let result = system.set_hotkey(id, new).map_err(|error| {
-        if stuck.iter().any(|keys| keys == new) {
-            return (still_held(&names.of(new)), true);
+        let taken = matches!(error, Error::Hotkey(_, HotkeyProblem::Taken));
+        if taken && stuck.iter().any(|keys| keys == new) {
+            return (still_held(&names.of(new)), old == Some(new));
         }
         // The shell gives the same keys up before it asks for them again.
         if old == Some(new) {
@@ -376,7 +377,7 @@ fn take(
 }
 
 fn still_held(keys: &str) -> String {
-    format!("{keys} stopped working. Restart Hoardling to get it back.")
+    format!("{keys} is still held by Hoardling. Restart Hoardling to use it.")
 }
 
 fn release(
@@ -833,6 +834,23 @@ mod tests {
         system.refuse("Ctrl+F5", HotkeyProblem::Taken);
         let taken = table.set(&system, Target::Window, "Ctrl+F5").unwrap_err();
         assert!(!taken.sentence.contains("Restart"), "{}", taken.sentence);
+    }
+
+    #[test]
+    fn a_stuck_key_does_not_cost_another_target_its_working_one() {
+        let (system, mut table) = (Fake::default(), Hotkeys::default());
+        table.set(&system, Target::Window, "Ctrl+F5").unwrap();
+        table.set(&system, command("pause"), "Ctrl+F6").unwrap();
+        system.stuck.set(true);
+        table.remove(&system, &Target::Window).unwrap();
+
+        table.set(&system, command("pause"), "Ctrl+F5").unwrap_err();
+        assert_eq!(table.problems(), []);
+        let all = list(&[(command("pause"), "Ctrl+F5")]);
+        for _ in 0..2 {
+            assert_eq!(table.fill(&system, &all).len(), 1);
+            assert!(system.kept.borrow().values().any(|(k, _)| k == "Ctrl+F6"));
+        }
     }
 
     #[test]
