@@ -42,13 +42,13 @@ fn windows_1252(byte: u8) -> char {
     }
 }
 
-/// Stops after `limit` bytes of text. White space that comes from a style sheet
+/// Stops after `limit` bytes of text, and tells if it had to. White space that comes from a style sheet
 /// is not known, only that of `<pre>`.
 pub(crate) fn from_html(
     html: &[u8],
     limit: usize,
     clock: &mut Clock,
-) -> Result<String, Unreadable> {
+) -> Result<(String, bool), Unreadable> {
     let html = String::from_utf8_lossy(html);
     let mut rest = html.trim_end_matches('\0');
     if rest.contains('\0') {
@@ -86,7 +86,7 @@ pub(crate) fn from_html(
             out.push(' ');
         }
     }
-    Ok(out.trim().to_string())
+    Ok((out.trim().to_string(), out.len() >= limit))
 }
 
 fn apply_tag(
@@ -316,9 +316,13 @@ struct Rtf {
     high_half: Option<u16>,
 }
 
-/// Stops after `limit` bytes of text. Bytes that belong to another code page than
+/// Stops after `limit` bytes of text, and tells if it had to. Bytes that belong to another code page than
 /// 1252 are refused. Most programs write such letters by their number as well.
-pub(crate) fn from_rtf(rtf: &[u8], limit: usize, clock: &mut Clock) -> Result<String, Unreadable> {
+pub(crate) fn from_rtf(
+    rtf: &[u8],
+    limit: usize,
+    clock: &mut Clock,
+) -> Result<(String, bool), Unreadable> {
     if !rtf.starts_with(br"{\rtf") {
         return Err(Unreadable);
     }
@@ -398,7 +402,7 @@ pub(crate) fn from_rtf(rtf: &[u8], limit: usize, clock: &mut Clock) -> Result<St
             byte => state.byte(byte)?,
         }
     }
-    Ok(state.out.trim().to_string())
+    Ok((state.out.trim().to_string(), state.out.len() >= limit))
 }
 
 fn control_word(rest: &[u8]) -> (&[u8], Option<i32>, &[u8]) {
@@ -518,16 +522,17 @@ mod tests {
     }
 
     fn html(text: &str) -> Result<String, Unreadable> {
-        from_html(text.as_bytes(), LIMIT, &mut clock())
+        let (text, stopped) = from_html(text.as_bytes(), LIMIT, &mut clock())?;
+        assert!(!stopped);
+        Ok(text)
     }
 
     fn rtf(body: &str) -> Result<String, Unreadable> {
         let start = r"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fnil\fcharset0 Calibri;}{\f1\fnil\fcharset204 Arial;}{\f2 Symbol;}}{\colortbl ;\red0\green0\blue0;}{\*\generator Riched20;}\uc1 ";
-        from_rtf(
-            format!("{start}{body}}}\r\n\0").as_bytes(),
-            LIMIT,
-            &mut clock(),
-        )
+        let file = format!("{start}{body}}}\r\n\0");
+        let (text, stopped) = from_rtf(file.as_bytes(), LIMIT, &mut clock())?;
+        assert!(!stopped);
+        Ok(text)
     }
 
     #[test]
@@ -641,9 +646,9 @@ mod tests {
 
         let mut clock = clock();
         let text = from_html(page.as_bytes(), 100, &mut clock).unwrap();
-        assert_eq!(text, "a".repeat(100));
+        assert_eq!(text, ("a".repeat(100), true));
         // The end of the file is missing, but was not needed.
         let text = from_rtf(file.as_bytes(), 100, &mut clock).unwrap();
-        assert_eq!(text, "a".repeat(100));
+        assert_eq!(text, ("a".repeat(100), true));
     }
 }

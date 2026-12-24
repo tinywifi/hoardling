@@ -233,6 +233,9 @@ impl Wanted {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Verdict {
     Yes,
+    /// No rule keeps the copy out, but its text is longer than what patterns look
+    /// at. It can be saved, and the app should say that the rest was not checked.
+    Partly,
     No {
         rule: String,
     },
@@ -273,7 +276,7 @@ pub enum RulePart {
     Title,
     Address,
     /// Bytes of the plain text, or of what is left of it after replacing invalid
-    /// UTF-8. `None` if there is a match, but not a place in the plain text to show.
+    /// UTF-8. `None` if there is a match, but no place in the plain text to show.
     Text(Option<Range<usize>>),
     /// The title, the address or the text of the copy could not be read. That
     /// counts as a match.
@@ -361,6 +364,7 @@ impl fmt::Debug for Verdict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Verdict::Yes => "Yes",
+            Verdict::Partly => "Partly",
             Verdict::No { .. } => "No",
             Verdict::Stopped { .. } => "Stopped",
         })
@@ -858,8 +862,27 @@ fn usable<S, T>(
 /// A text of a copy for patterns to look at.
 struct Judged<'a> {
     text: Cow<'a, str>,
-    /// It is the plain text, and not taken out of something else.
+    /// It is the plain text as it stands in the copy.
     as_copied: bool,
+    /// There is more of it.
+    cut: bool,
+}
+
+impl<'a> Judged<'a> {
+    fn new(text: Cow<'a, str>, cut: bool) -> Judged<'a> {
+        Judged {
+            text,
+            as_copied: true,
+            cut,
+        }
+    }
+
+    fn taken_out((text, cut): (String, bool)) -> Judged<'a> {
+        Judged {
+            as_copied: false,
+            ..Judged::new(text.into(), cut)
+        }
+    }
 }
 
 fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Unreadable> {
@@ -867,34 +890,36 @@ fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Un
         let format = c.formats.iter().find(|f| f.name == name);
         format.map(|f| &f.data[..]).filter(|data| !data.is_empty())
     });
-    let start = |data: &'a [u8]| &data[..data.len().min(SCAN_LIMIT)];
+    let start = |data: &'a [u8]| {
+        let cut = data.len() > SCAN_LIMIT;
+        (if cut { &data[..SCAN_LIMIT] } else { data }, cut)
+    };
     let mut texts = Vec::new();
     if let Some(data) = plain {
-        let data = start(data);
+        let (data, cut) = start(data);
         let data = data.strip_suffix(b"\n").unwrap_or(data);
         let data = data.strip_suffix(b"\r").unwrap_or(data);
-        let text = String::from_utf8_lossy(data);
-        let is_blank = text.trim().is_empty();
-        texts.push(Judged {
-            text,
-            as_copied: true,
-        });
+        let text = Judged::new(String::from_utf8_lossy(data), cut);
+        let is_blank = text.text.trim().is_empty();
+        texts.push(text);
         if !is_blank {
             return Ok(texts);
         }
     }
-    let others = [
-        html.map(|data| markup::from_html(data, SCAN_LIMIT, clock))
-            .transpose()?,
-        rtf.map(|data| markup::from_rtf(data, SCAN_LIMIT, clock))
-            .transpose()?,
-        files.map(|data| clip::percent_decode(&String::from_utf8_lossy(start(data)))),
-    ];
-    let others = others.into_iter().flatten();
-    texts.extend(others.filter(|text| !text.is_empty()).map(|text| Judged {
-        text: text.into(),
-        as_copied: false,
-    }));
+    let mut others = Vec::new();
+    if let Some(html) = html {
+        others.push(markup::from_html(html, SCAN_LIMIT, clock)?);
+    }
+    if let Some(rtf) = rtf {
+        others.push(markup::from_rtf(rtf, SCAN_LIMIT, clock)?);
+    }
+    if let Some(files) = files {
+        let (files, cut) = start(files);
+        let files = String::from_utf8_lossy(files);
+        others.push((clip::percent_decode(&files), cut));
+    }
+    let others = others.into_iter().filter(|(text, _)| !text.is_empty());
+    texts.extend(others.map(Judged::taken_out));
     Ok(texts)
 }
 
@@ -987,7 +1012,11 @@ impl Rules {
                 Err(Exceeded) => return Verdict::Stopped { rule: rule() },
             }
         }
-        Verdict::Yes
+        if texts.iter().any(|text| text.cut) {
+            Verdict::Partly
+        } else {
+            Verdict::Yes
+        }
     }
 
     /// The group for a copy, the outermost name first. A pattern that takes too
@@ -1001,7 +1030,8 @@ impl Rules {
     }
 
     /// Every rule that applies to a copy, for showing what the rules do. Each
-    /// pattern gets all of the time here, so this can take longer than `allows`.
+    /// pattern gets all of the time here, so this can take longer than `allows`,
+    /// whose patterns share it. Show what that one says first.
     pub fn explain(&self, c: &Capture, s: &Source) -> Vec<Matched> {
         let texts = texts_of(c, &mut Clock::until(Instant::now() + self.time));
         let effect = RuleEffect::LeaveOut;
@@ -1616,7 +1646,11 @@ mod tests {
         let mut data = b"sk-abc".to_vec();
         data.resize(SCAN_LIMIT, b'a');
         data.push(0xff);
-        assert!(!saved(&r, &raw(data)));
+        assert!(is_kept_out(&r, &raw(data)));
+    }
+
+    fn is_kept_out(r: &Rules, c: &Capture) -> bool {
+        matches!(r.allows(c, &Source::default()), Verdict::No { .. })
     }
 
     #[test]
@@ -1628,12 +1662,12 @@ mod tests {
         let mut data = b"sk-abc".to_vec();
         data.resize(SCAN_LIMIT - 1, b'a');
         data.extend_from_slice("é tail".as_bytes());
-        assert!(!saved(&r, &raw(data.clone())));
+        assert!(is_kept_out(&r, &raw(data.clone())));
         let only_tail = rules(RuleSpec {
             skip_patterns: vec![pat("tail", None)],
             ..Default::default()
         });
-        assert!(saved(&only_tail, &raw(data)));
+        assert!(!is_kept_out(&only_tail, &raw(data)));
     }
 
     #[test]
@@ -1660,14 +1694,33 @@ mod tests {
     #[test]
     fn only_first_256_kib_is_scanned() {
         let r = rules(RuleSpec {
-            skip_patterns: vec![pat("needle", None)],
+            skip_patterns: vec![pat("needle", None), pat("x", Some("code"))],
             ..Default::default()
         });
-        let mut text = "a".repeat(SCAN_LIMIT);
-        text.push_str("needle");
-        assert!(saved(&r, &clip(&text, None)));
-        let early = format!("needle{}", "a".repeat(SCAN_LIMIT));
-        assert!(!saved(&r, &clip(&early, None)));
+        let verdict = |c: &Capture| r.allows(c, &from("a.exe", r"C:\a.exe"));
+        let long = "a".repeat(SCAN_LIMIT);
+        assert_eq!(verdict(&clip(&long, None)), Verdict::Yes);
+        assert_eq!(
+            verdict(&clip(&format!("{long}needle"), None)),
+            Verdict::Partly
+        );
+        assert!(is_kept_out(&r, &clip(&format!("needle{long}"), None)));
+
+        let html = format!("<p>{long}</p>needle");
+        let rtf = format!(r"{{\rtf1 {long}\par needle}}");
+        for long in [
+            ("text/html", &*html),
+            ("text/rtf", &rtf),
+            ("text/uri-list", &html),
+        ] {
+            assert_eq!(verdict(&copy(&[long])), Verdict::Partly, "{}", long.0);
+        }
+        let other_app = rules(RuleSpec {
+            skip_patterns: vec![pat("x", Some("code"))],
+            ..Default::default()
+        });
+        let verdict = other_app.allows(&copy(&[("text/html", &html)]), &from("a.exe", r"C:\a.exe"));
+        assert_eq!(verdict, Verdict::Yes);
     }
 
     #[test]
@@ -2216,17 +2269,29 @@ mod tests {
         );
         let long_run = "a".repeat(SCAN_LIMIT);
         cases.push(("hostile", &[HOSTILE], &long_run));
-        for (name, patterns, text) in cases {
+        let html = format!("<p>{}</p>", prose.replace(" on ", " <b>on</b>&nbsp;"));
+        let rtf = format!(r"{{\rtf1 {}}}", prose.replace(" on ", r" {\b on}\'20"));
+        let copies = cases
+            .into_iter()
+            .map(|(name, patterns, text)| (name, patterns, clip(text, None)));
+        let others = [
+            ("all ten, html", copy(&[("text/html", &html)])),
+            ("all ten, rtf", copy(&[("text/rtf", &rtf)])),
+        ];
+        let others = others.map(|(name, c)| (name, &every[..], c));
+        for (name, patterns, c) in copies.chain(others) {
             let (r, _) = Rules::compile(&RuleSpec {
                 skip_patterns: patterns.iter().map(|p| pat(p, None)).collect(),
                 ..Default::default()
             });
-            let c = clip(text, None);
             let mut times: Vec<_> = (0..20)
                 .map(|_| {
                     let started = Instant::now();
                     let verdict = r.allows(&c, &Source::default());
-                    (started.elapsed(), verdict == Verdict::Yes)
+                    (
+                        started.elapsed(),
+                        !matches!(verdict, Verdict::Stopped { .. }),
+                    )
                 })
                 .collect();
             times.sort();
