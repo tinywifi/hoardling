@@ -9,6 +9,7 @@ use std::iter;
 use std::time::Duration;
 
 const TEXT: &str = "text/plain";
+const HTML: &str = "text/html";
 
 const USUAL_KEYS: &str = if cfg!(target_os = "macos") {
     "Cmd+V"
@@ -208,7 +209,58 @@ pub fn as_chosen(clip: Vec<Format>, plain: bool, settings: &Settings) -> Vec<For
     clip.formats
 }
 
-#[cfg(test)]
+/// One clip made of others.
+pub struct Combined {
+    /// Empty when nothing could be used.
+    pub formats: Vec<Format>,
+    pub left_out: usize,
+}
+
+/// Clips without text are left out. HTML is kept if all the others have it.
+pub fn join<E>(
+    clips: impl IntoIterator<Item = Result<Vec<Format>, E>>,
+    separator: &str,
+) -> Result<Combined, E> {
+    let mut text: Option<String> = None;
+    let mut html = Some(Vec::new());
+    let mut left_out = 0;
+    for clip in clips {
+        let clip = clip?;
+        let Some(part) = text_of(&clip) else {
+            left_out += 1;
+            continue;
+        };
+        html = html.zip(data(&clip, HTML)).map(|(mut all, part)| {
+            if text.is_some() {
+                all.extend(markup(separator).bytes());
+            }
+            all.extend(part);
+            all
+        });
+        text = Some(match text {
+            Some(all) => all + separator + part,
+            None => part.to_string(),
+        });
+    }
+    let text = text.map(|text| format(TEXT, text));
+    let html = html.filter(|_| text.is_some());
+    let formats = text.into_iter().chain(html.map(|html| format(HTML, html)));
+    Ok(Combined {
+        formats: formats.collect(),
+        left_out,
+    })
+}
+
+fn markup(separator: &str) -> String {
+    let escaped = separator
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let lines = escaped.replace("\r\n", "\n").replace(['\r', '\n'], "<br>");
+    // Otherwise a tab or a second space would not show.
+    format!("<span style=\"white-space:pre-wrap\">{lines}</span>")
+}
+
 fn format(name: &str, data: impl Into<Vec<u8>>) -> Format {
     Format {
         name: name.into(),
@@ -216,9 +268,23 @@ fn format(name: &str, data: impl Into<Vec<u8>>) -> Format {
     }
 }
 
+fn data<'a>(clip: &'a [Format], name: &str) -> Option<&'a [u8]> {
+    let format = clip.iter().find(|format| format.name == name)?;
+    Some(&format.data)
+}
+
+// Blank text beside an image is not what was copied, as in `Capture::kind`.
+fn text_of(clip: &[Format]) -> Option<&str> {
+    let text = std::str::from_utf8(data(clip, TEXT)?).ok()?;
+    let has_image = data(clip, "image/png").is_some();
+    let is_there = !text.is_empty() && !(has_image && text.trim().is_empty());
+    is_there.then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::convert::Infallible;
 
     const PNG: &str = "image/png";
 
@@ -226,13 +292,14 @@ mod tests {
         formats.iter().map(|(n, d)| format(n, *d)).collect()
     }
 
+    fn joined(clips: &[&[(&str, &str)]], separator: &str) -> Combined {
+        let clips = clips.iter().map(|formats| Ok(clip(formats)));
+        join::<Infallible>(clips, separator).unwrap()
+    }
+
     #[test]
     fn plain_text_is_all_that_stays_when_chosen() {
-        let copied = clip(&[
-            ("text/html", "<b>a</b>"),
-            (TEXT, " a\r\n"),
-            (PNG, "picture"),
-        ]);
+        let copied = clip(&[(HTML, "<b>a</b>"), (TEXT, " a\r\n"), (PNG, "picture")]);
         let mut settings = Settings::default();
         let plain = clip(&[(TEXT, " a\r\n")]);
         assert_eq!(as_chosen(copied.clone(), false, &settings), copied);
@@ -259,6 +326,63 @@ mod tests {
                 copied
             );
         }
+    }
+
+    #[test]
+    fn joined_uses_the_chosen_separator() {
+        for separator in ["\n", "\t", ", ", "", " | \r\n"] {
+            let all = joined(
+                &[&[(TEXT, "a ")], &[(TEXT, "é\n")], &[(TEXT, "c")]],
+                separator,
+            );
+            let expected = format!("a {separator}é\n{separator}c");
+            assert_eq!(all.formats, clip(&[(TEXT, &expected)]));
+            assert_eq!(all.left_out, 0);
+        }
+    }
+
+    #[test]
+    fn html_is_joined_when_every_clip_has_it() {
+        let both = joined(
+            &[
+                &[(TEXT, "a"), (HTML, "<b>a</b>"), ("text/rtf", "{a}")],
+                &[(HTML, "<i>b</i>"), (TEXT, "b")],
+            ],
+            " <&>\r\n",
+        );
+        let html = "<b>a</b><span style=\"white-space:pre-wrap\"> &lt;&amp;&gt;<br></span><i>b</i>";
+        assert_eq!(both.formats, clip(&[(TEXT, "a <&>\r\nb"), (HTML, html)]));
+        let one = joined(&[&[(TEXT, "a"), (HTML, "<b>a</b>")], &[(TEXT, "b")]], ",");
+        assert_eq!(one.formats, clip(&[(TEXT, "a,b")]));
+        let other = joined(&[&[(TEXT, "a")], &[(TEXT, "b"), (HTML, "<b>b</b>")]], ",");
+        assert_eq!(other.formats, clip(&[(TEXT, "a,b")]));
+    }
+
+    #[test]
+    fn clips_without_text_are_left_out_and_counted() {
+        let all = joined(
+            &[
+                &[(PNG, "picture")],
+                &[(TEXT, "a"), (HTML, "a")],
+                &[],
+                &[(TEXT, " "), (PNG, "picture")],
+                &[(TEXT, "b"), (HTML, "b")],
+                &[(TEXT, "")],
+            ],
+            "-",
+        );
+        assert_eq!(all.left_out, 4);
+        let html = "a<span style=\"white-space:pre-wrap\">-</span>b";
+        assert_eq!(all.formats, clip(&[(TEXT, "a-b"), (HTML, html)]));
+        let none = joined(&[&[(PNG, "picture")]], "-");
+        assert!(none.formats.is_empty());
+        assert_eq!(none.left_out, 1);
+    }
+
+    #[test]
+    fn a_clip_that_cannot_be_read_stops_the_join() {
+        let clips = [Ok(clip(&[(TEXT, "a")])), Err("broken")];
+        assert_eq!(join(clips, ",").err(), Some("broken"));
     }
 }
 
@@ -450,10 +574,7 @@ mod desk_tests {
         let world = World::new();
         let clips = [
             text(" a\r\n\tb\u{a0}e\u{301}\u{1b}[31m\n\n"),
-            vec![
-                format(TEXT, b"\xFF\xFE bad"),
-                format("text/html", b"<b>\xFF"),
-            ],
+            vec![format(TEXT, b"\xFF\xFE bad"), format(HTML, b"<b>\xFF")],
             vec![
                 format("image/png", [0, 159, 146, 150]),
                 format("win:X", [0]),
