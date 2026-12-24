@@ -15,19 +15,29 @@ fn on_network(path: &Path) -> io::Result<bool> {
 /// Answers for the nearest folder that exists, since the one asked about may not
 /// be made yet. An error means that nobody can tell, for example because a drive
 /// is not connected, so it must not be taken for "local". A server that does not
-/// answer can hold this up, so keep it off the interface thread.
+/// answer can hold this up, so keep it off the interface thread. On macOS the
+/// folder of a share is gone while it is not mounted, so a "local" for a folder
+/// that does not exist yet holds only until it is made.
 pub fn is_remote(path: &Path) -> io::Result<bool> {
     let path = std::path::absolute(path)?;
     for folder in path.ancestors() {
         let answer = on_network(folder);
         let missing = matches!(&answer, Err(e) if e.kind() == io::ErrorKind::NotFound);
         // A link that leads nowhere is there all the same, and the folder it is
-        // in cannot answer for it.
-        if !missing || folder.symlink_metadata().is_ok() {
+        // in cannot answer for it. Neither can the parents of a lost share, and
+        // each would wait for the server again.
+        if !missing || is_lost_share(&answer) || folder.symlink_metadata().is_ok() {
             return answer;
         }
     }
     Err(io::ErrorKind::NotFound.into())
+}
+
+fn is_lost_share(answer: &io::Result<bool>) -> bool {
+    const ERROR_BAD_NETPATH: i32 = 53;
+    const ERROR_BAD_NET_NAME: i32 = 67;
+    let code = answer.as_ref().err().and_then(io::Error::raw_os_error);
+    cfg!(windows) && matches!(code, Some(ERROR_BAD_NETPATH | ERROR_BAD_NET_NAME))
 }
 
 #[cfg(test)]

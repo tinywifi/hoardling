@@ -46,6 +46,10 @@ pub fn is_elevated() -> bool {
 /// Shows the Windows prompt and waits for the answer. Someone without
 /// administrator rights can only accept with another account's password, and the
 /// new process then belongs to that account, with that account's folders.
+///
+/// The new process inherits neither the environment nor the current folder, so
+/// name the data folder in `args` and give whole paths. Call this on the thread
+/// of the window, or the prompt can open behind other windows.
 pub fn restart_elevated(args: &[&str]) -> Result<Asked, Error> {
     let exe = std::env::current_exe().map_err(cannot_restart)?;
     start(w!("runas"), &exe, args)
@@ -182,7 +186,8 @@ mod tests {
 
     #[test]
     fn an_argument_that_would_be_cut_short_is_refused() {
-        assert!(restart_elevated(&["--list", "a\0b"]).is_err());
+        let exe = env::current_exe().unwrap();
+        assert!(start(w!("open"), &exe, &["--list", "a\0b"]).is_err());
     }
 
     #[test]
