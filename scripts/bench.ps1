@@ -5,11 +5,12 @@
 # so use it on a throwaway machine or account.
 #
 # Example:
-#   ./scripts/bench.ps1 -Program C:\x\tool\tool.exe -ProcessName tool -Label Tool `
+#   ./scripts/bench.ps1 -Program C:\x\tool\tool.exe `
 #       -Database '%APPDATA%\tool\history.db' -Table clips
 param(
     # The program, alone in its own folder. Each run starts a fresh copy of that folder.
     [string]$Program,
+    # Defaults to the program's file name, as does -Label.
     [string]$ProcessName,
     # Where its history can be: SQLite files, %VARS% expanded, {app} is the program's folder.
     [string[]]$Database,
@@ -17,6 +18,8 @@ param(
     [string[]]$Table,
     [string]$Label,
     [string[]]$Arguments = @(),
+    # The virtual key codes of the hotkey that shows the window. Without it, no window time.
+    [int[]]$Hotkey = @(),
     [string]$Out = 'bench-out',
     [int]$Runs = 3,
     [int]$Texts = 64,
@@ -24,9 +27,10 @@ param(
     [int]$Seed = 20261225,
     [int]$SettleSeconds = 5,
     [int]$IdleSeconds = 60,
-    # Pause after each recorded copy. Ditto 3.25.113.0 recorded only about half of the
-    # copies that followed each other within milliseconds.
+    # Pause after each recorded copy.
     [int]$GapMilliseconds = 1000,
+    # Sleep between two looks for a new row. The same for every program.
+    [int]$PollMilliseconds = 5,
     [switch]$SelfTest
 )
 
@@ -106,9 +110,11 @@ if ($SelfTest) {
     return
 }
 
-foreach ($name in 'Program', 'ProcessName', 'Database', 'Table', 'Label') {
+foreach ($name in 'Program', 'Database', 'Table') {
     if (-not (Get-Variable $name -ValueOnly)) { throw "-$name is required" }
 }
+if (-not $ProcessName) { $ProcessName = [System.IO.Path]::GetFileNameWithoutExtension($Program) }
+if (-not $Label) { $Label = $ProcessName }
 
 Add-Type -TypeDefinition @'
 using System;
@@ -139,6 +145,84 @@ public static class Bench {
             GlobalUnlock(memory);
             if (SetClipboardData(format, memory) == IntPtr.Zero) throw new Exception("SetClipboardData failed");
         } finally { CloseClipboard(); }
+    }
+
+    [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint milliseconds);
+
+    // A job object holds a program and everything it starts, and keeps the CPU time of
+    // processes that have already ended.
+    [DllImport("kernel32.dll")] static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
+    [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll")] static extern bool TerminateJobObject(IntPtr job, uint code);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern bool QueryInformationJobObject(IntPtr job, int kind, byte[] into, int bytes, IntPtr used);
+
+    public static IntPtr NewJob(IntPtr process) {
+        IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+        if (!AssignProcessToJobObject(job, process)) throw new Exception("cannot put the program in a job");
+        return job;
+    }
+
+    public static double JobCpuMilliseconds(IntPtr job) {
+        var data = new byte[48];
+        if (!QueryInformationJobObject(job, 1, data, data.Length, IntPtr.Zero)) throw new Exception("no job times");
+        return (BitConverter.ToInt64(data, 0) + BitConverter.ToInt64(data, 8)) / 10000.0;
+    }
+
+    public static int[] JobProcesses(IntPtr job) {
+        var data = new byte[8 + IntPtr.Size * 512];
+        if (!QueryInformationJobObject(job, 3, data, data.Length, IntPtr.Zero)) throw new Exception("no job processes");
+        var ids = new int[BitConverter.ToInt32(data, 4)];
+        for (int i = 0; i < ids.Length; i++) ids[i] = (int)BitConverter.ToInt64(data, 8 + 8 * i);
+        return ids;
+    }
+
+    public static void EndJob(IntPtr job) { TerminateJobObject(job, 0); CloseHandle(job); }
+
+    [StructLayout(LayoutKind.Explicit, Size = 40)] struct Input {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(8)] public ushort Key;
+        [FieldOffset(12)] public uint Flags;
+    }
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+
+    // Presses the keys in order and lets them go in reverse.
+    public static bool Press(int[] keys) {
+        var inputs = new Input[keys.Length * 2];
+        for (int i = 0; i < inputs.Length; i++) {
+            bool up = i >= keys.Length;
+            inputs[i].Type = 1;
+            inputs[i].Key = (ushort)keys[up ? inputs.Length - 1 - i : i];
+            inputs[i].Flags = up ? 2u : 0u;
+        }
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length;
+    }
+
+    delegate bool EachWindow(IntPtr window, IntPtr state);
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool EnumWindows(EachWindow each, IntPtr state);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int bytes);
+
+    // True if one of these processes has a window of some size that is shown and not cloaked.
+    public static bool HasWindow(int[] processes) {
+        bool found = false;
+        EnumWindows((window, state) => {
+            uint process;
+            Rect r;
+            int cloaked = 0;
+            GetWindowThreadProcessId(window, out process);
+            if (Array.IndexOf(processes, (int)process) >= 0 && IsWindowVisible(window) && GetWindowRect(window, out r)
+                && r.Right - r.Left >= 100 && r.Bottom - r.Top >= 100) {
+                DwmGetWindowAttribute(window, 14, out cloaked, 4);
+                if (cloaked == 0) found = true;
+            }
+            return !found;
+        }, IntPtr.Zero);
+        return found;
     }
 
     // The SQLite that ships with Windows, only ever opened read-only.
@@ -190,6 +274,30 @@ $owner = $window.Handle
 $clips = New-ClipSet $Seed $Texts $Images
 $script:found = $null
 $script:names = @()
+$script:path = $null
+$script:job = [IntPtr]::Zero
+$script:polls = 0
+[void][Bench]::timeBeginPeriod(1)
+
+# One cheap look at whether this desktop takes synthetic input at all.
+function Test-Input {
+    $form = [System.Windows.Forms.Form]::new()
+    $box = [System.Windows.Forms.TextBox]::new()
+    $form.Controls.Add($box)
+    $form.TopMost = $true
+    $form.Show()
+    [void][Bench]::SetForegroundWindow($form.Handle)
+    [void]$box.Focus()
+    [System.Windows.Forms.Application]::DoEvents()
+    [void][Bench]::Press(@(0x41))
+    for ($i = 0; $i -lt 100 -and -not $box.Text; $i++) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 10
+    }
+    $typed = $box.Text -eq 'a'
+    $form.Close()
+    $typed
+}
 
 function Set-Clip($Clip) {
     [Bench]::Put($owner, $(if ($Clip.Kind -eq 'text') { 13 } else { 8 }), $Clip.Data)
@@ -201,8 +309,11 @@ function Set-Text([string]$Text) {
 
 # Rows in the history table: the outside sign that a copy was taken. -1: not readable now.
 function Get-RowsNow {
-    $path = $databases | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if (-not $path) { return 0 }
+    if (-not $script:path -or -not [System.IO.File]::Exists($script:path)) {
+        $script:path = $databases | Where-Object { [System.IO.File]::Exists($_) } | Select-Object -First 1
+        if (-not $script:path) { return 0 }
+    }
+    $path = $script:path
     if (-not $script:found) {
         $script:names = [Bench]::Query($path, "select name from sqlite_master where type='table'")
         $script:found = $Table | Where-Object { $script:names -contains $_ } | Select-Object -First 1
@@ -221,32 +332,42 @@ function Get-Rows {
     throw "cannot count rows of '$Table' in '$databases'; tables there: $script:names"
 }
 
+# Milliseconds until the table has more rows than $Above, or $null after $Milliseconds.
 function Wait-Rows([int]$Above, [int]$Milliseconds) {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     do {
-        if ((Get-RowsNow) -gt $Above) { return $true }
+        $seen = (Get-RowsNow) -gt $Above
+        $script:polls++
+        if ($seen) { break }
         [System.Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 10
+        [System.Threading.Thread]::Sleep($PollMilliseconds)
     } while ($watch.ElapsedMilliseconds -lt $Milliseconds)
-    $false
+    if ($seen) { $watch.Elapsed.TotalMilliseconds }
 }
 
 function Start-Program {
     $options = @{ FilePath = $exe; WorkingDirectory = $app; PassThru = $true }
     if ($Arguments) { $options.ArgumentList = $Arguments }
-    [void](Start-Process @options)
+    # A helper started in the microseconds before this would be missed.
+    $script:job = [Bench]::NewJob((Start-Process @options).Handle)
 }
 
+# Ends the program and everything it started.
 function Stop-Program {
-    Get-Process -Name $ProcessName -ErrorAction Ignore | ForEach-Object {
-        Stop-Process -InputObject $_ -Force
-        $_.WaitForExit()
-    }
+    if ($script:job -eq [IntPtr]::Zero) { return }
+    $processes = @(Get-TreeProcesses)
+    [Bench]::EndJob($script:job)
+    $script:job = [IntPtr]::Zero
+    $processes | ForEach-Object { $_.WaitForExit() }
 }
 
-# Summed over every process with the program's name.
+function Get-TreeProcesses {
+    [Bench]::JobProcesses($script:job) | ForEach-Object { Get-Process -Id $_ -ErrorAction Ignore }
+}
+
+# Summed over the program's whole process tree.
 function Get-Usage {
-    $processes = @(Get-Process -Name $ProcessName -ErrorAction Ignore)
+    $processes = @(Get-TreeProcesses)
     if (-not $processes) { throw "$ProcessName is not running" }
     $private = 0
     foreach ($process in $processes) {
@@ -255,11 +376,29 @@ function Get-Usage {
     [pscustomobject]@{
         Private = $private / 1MB
         Commit = ($processes | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB
-        Cpu = ($processes | ForEach-Object { $_.TotalProcessorTime.TotalMilliseconds } | Measure-Object -Sum).Sum
+        # Each process's own high-water marks since it started, added up.
+        PeakWorkingSet = ($processes | Measure-Object PeakWorkingSet64 -Sum).Sum / 1MB
+        PeakCommit = ($processes | Measure-Object PeakPagedMemorySize64 -Sum).Sum / 1MB
+        Cpu = [Bench]::JobCpuMilliseconds($script:job)
+        Processes = @($processes | ForEach-Object ProcessName)
         Threads = ($processes | ForEach-Object { $_.Threads.Count } | Measure-Object -Sum).Sum
         Handles = ($processes | Measure-Object HandleCount -Sum).Sum
-        Window = [bool]($processes | Where-Object { $_.MainWindowHandle -ne 0 })
+        Window = [Bench]::HasWindow([Bench]::JobProcesses($script:job))
     }
+}
+
+# Milliseconds from the hotkey until the program shows a window, or $null.
+function Measure-Window {
+    $processes = [Bench]::JobProcesses($script:job)
+    if ([Bench]::HasWindow($processes)) { return $null }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    if (-not [Bench]::Press($Hotkey)) { return $null }
+    do {
+        if ([Bench]::HasWindow($processes)) { return $watch.Elapsed.TotalMilliseconds }
+        [System.Windows.Forms.Application]::DoEvents()
+        [System.Threading.Thread]::Sleep(1)
+    } while ($watch.ElapsedMilliseconds -lt 3000)
+    $null
 }
 
 # Every file the program made: what is new beside it, and its data folders.
@@ -295,14 +434,18 @@ function Invoke-Run {
     $inARow = 0
     $cpu = @{}
     $copies = @{}
+    $record = @{ text = @(); image = @() }
     foreach ($kind in 'text', 'image') {
         $before = (Get-Usage).Cpu
         $mine = @($clips | Where-Object Kind -eq $kind)
         foreach ($clip in $mine) {
             $rows = Get-Rows
             Set-Clip $clip
-            if (Wait-Rows $rows 5000) { $inARow = 0 }
-            else {
+            $took = Wait-Rows $rows 5000
+            if ($null -ne $took) {
+                $inARow = 0
+                $record[$kind] += $took
+            } else {
                 $missed++
                 if (++$inARow -eq 3) {
                     Show-NewFiles $began
@@ -318,12 +461,32 @@ function Invoke-Run {
         $cpu[$kind] = (Get-Usage).Cpu - $before
     }
 
+    # Half a second of looking for a row that will not come, to see how far apart looks are.
+    $script:polls = 0
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    [void](Wait-Rows ([int]::MaxValue) 500)
+    $step = $watch.Elapsed.TotalMilliseconds / $script:polls
+    $peak = Get-Usage
+
     Start-Sleep -Seconds $SettleSeconds
     $quiet = (Get-Usage).Cpu
     Start-Sleep -Seconds $IdleSeconds
     $after = Get-Usage
     $files = @(Get-HistoryFiles)
     $rows = Get-Rows
+
+    # Last, because opening the window changes the figures above.
+    $first = $null
+    $second = $null
+    if ($Hotkey -and $inputWorks) {
+        $first = Measure-Window
+        if ($null -ne $first) {
+            Start-Sleep -Seconds 1
+            [void][Bench]::Press(@(0x1B))
+            Start-Sleep -Seconds 1
+            $second = Measure-Window
+        }
+    }
 
     Stop-Program
     [Bench]::Put($owner, 0, $null)
@@ -334,7 +497,7 @@ function Invoke-Run {
         Set-Text "start $((Get-Date).Ticks) $try"
         $try++
         if ($watch.Elapsed.TotalSeconds -gt 30) { throw 'nothing was recorded within 30 s of a restart' }
-    } until (Wait-Rows $rows 100)
+    } until ($null -ne (Wait-Rows $rows 100))
     $startTime = $watch.Elapsed.TotalMilliseconds
     Stop-Program
 
@@ -343,6 +506,17 @@ function Invoke-Run {
         commitStartMB = $start.Commit
         privateAfterMB = $after.Private
         commitAfterMB = $after.Commit
+        peakWorkingSetMB = $peak.PeakWorkingSet
+        peakCommitMB = $peak.PeakCommit
+        textRecordMs = (Get-Spread $record.text).median
+        textRecordMaxMs = (Get-Spread $record.text).max
+        imageRecordMs = (Get-Spread $record.image).median
+        imageRecordMaxMs = (Get-Spread $record.image).max
+        pollStepMs = $step
+        windowFirstMs = $first
+        windowSecondMs = $second
+        processes = $after.Processes
+        startAttempts = $try
         idleCpuMs = $after.Cpu - $quiet
         textCpuMs = $cpu.text / [math]::Max(1, $copies.text)
         imageCpuMs = $cpu.image / [math]::Max(1, $copies.image)
@@ -374,17 +548,30 @@ $report = [ordered]@{
     summary = [ordered]@{}
 }
 
+$inputWorks = Test-Input
+Write-Host "desktop accepts input: $inputWorks"
+$report.inputWorks = $inputWorks
+
 $rowsOf = [ordered]@{
     privateStartMB = 'Private working set, idle after start (MB)'
     commitStartMB = 'Commit, idle after start (MB)'
     privateAfterMB = 'Private working set, idle after the copies (MB)'
     commitAfterMB = 'Commit, idle after the copies (MB)'
+    peakWorkingSetMB = 'Peak working set up to the end of the copies, shared pages included (MB)'
+    peakCommitMB = 'Peak commit up to the end of the copies (MB)'
+    textRecordMs = 'Text copy to recorded, median (ms)'
+    textRecordMaxMs = 'Text copy to recorded, slowest (ms)'
+    imageRecordMs = 'Image copy to recorded, median (ms)'
+    imageRecordMaxMs = 'Image copy to recorded, slowest (ms)'
+    pollStepMs = 'Polling step while waiting for a record (ms)'
+    windowFirstMs = 'Hotkey to window shown, first time (ms)'
+    windowSecondMs = 'Hotkey to window shown, second time (ms)'
     idleCpuMs = "CPU time in $IdleSeconds s idle (ms)"
     textCpuMs = 'CPU time per text copy (ms)'
     imageCpuMs = 'CPU time per image copy (ms)'
     threads = 'Threads'
     handles = 'Handles'
-    startMs = 'Start to first copy recorded (ms)'
+    startMs = "Restart with $($Texts + $Images) clips to first copy recorded (ms)"
     historyMB = "History on disk after $($Texts + $Images) copies (MB)"
     missed = 'Copies not recorded'
 }
@@ -392,12 +579,16 @@ $rowsOf = [ordered]@{
 try {
     for ($run = 1; $run -le $Runs; $run++) {
         $report.runs += Invoke-Run
-        foreach ($key in $rowsOf.Keys) { $report.summary[$key] = Get-Spread @($report.runs | ForEach-Object { $_[$key] }) }
+        foreach ($key in $rowsOf.Keys) {
+            $values = @($report.runs | ForEach-Object { $_[$key] })
+            $report.summary[$key] = if ($values -contains $null) { $null } else { Get-Spread $values }
+        }
         # Written after every run, so a job that is cut short still leaves figures.
         $report | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $Out "$Label.json")
         $lines = @("| Figure | $Label, median (lowest to highest) of $run runs |", '|---|---|')
         foreach ($key in $rowsOf.Keys) {
             $s = $report.summary[$key]
+            if ($null -eq $s) { $lines += "| $($rowsOf[$key]) | not measured |"; continue }
             $lines += '| {0} | {1:0.##} ({2:0.##} to {3:0.##}) |' -f $rowsOf[$key], $s.median, $s.min, $s.max
         }
         $lines += '| Program on disk (MB) | {0:0.##} |' -f $report.programMB

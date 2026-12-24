@@ -27,9 +27,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Measure
         # Leaves time to upload what was measured if it does not finish.
-        timeout-minutes: 18
+        timeout-minutes: 19
         shell: pwsh
         env:
           PROGRAMS: ${{ inputs.programs || 'sparkclip,ditto' }}
@@ -50,6 +52,7 @@ jobs:
                 ProcessName = 'Ditto'
                 Database = '{app}\Ditto.db', '%APPDATA%\Ditto\Ditto.db'
                 Table = 'Main'
+                Hotkey = 0x11, 0xC0 # Ctrl+`
               }
             }
             sparkclip = @{
@@ -62,6 +65,7 @@ jobs:
                 Database = '%APPDATA%\SparkClip\history.db', '%LOCALAPPDATA%\SparkClip\history.db', '{app}\history.db'
                 Table = 'clips', 'history', 'items', 'entries', 'clipboard_items', 'clipboard_history'
                 Arguments = '--minimized'
+                Hotkey = 0x12, 0x56 # Alt+V
               }
             }
           }
