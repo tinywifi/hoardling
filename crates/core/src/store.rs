@@ -70,6 +70,8 @@ pub enum Error {
     /// A group would have ended up inside itself.
     GroupLoop,
     HotkeyTaken(HotkeyTarget),
+    /// The new content is over the size limit for a clip.
+    TooLarge,
 }
 
 impl fmt::Display for Error {
@@ -86,6 +88,7 @@ impl fmt::Display for Error {
             Error::EmptyName => write!(f, "a group needs a name"),
             Error::GroupLoop => write!(f, "a group cannot be moved into itself"),
             Error::HotkeyTaken(_) => write!(f, "another clip or group has that hotkey"),
+            Error::TooLarge => write!(f, "the clip would be too large"),
         }
     }
 }
@@ -149,7 +152,7 @@ pub struct Opened {
 
 pub struct Store {
     pub(crate) conn: Connection,
-    max_clip_bytes: u64,
+    pub(crate) max_clip_bytes: u64,
     pub(crate) search_budget: std::time::Duration,
 }
 
@@ -210,7 +213,7 @@ impl Store {
     }
 
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
-        let size: u64 = c.formats.iter().map(|f| f.data.len() as u64).sum();
+        let size = total_size(&c.formats);
         if size > self.max_clip_bytes {
             return Ok(Added::TooLarge);
         }
@@ -247,15 +250,7 @@ impl Store {
                 (tx.last_insert_rowid(), false)
             }
         };
-        {
-            // The first format of a name wins, matching how kind detection looks them up.
-            let mut insert = tx.prepare_cached(
-                "INSERT OR IGNORE INTO formats (clip_id, name, data) VALUES (?1, ?2, ?3)",
-            )?;
-            for f in &c.formats {
-                insert.execute(params![id, f.name, f.data])?;
-            }
-        }
+        add_formats(&tx, id, &c.formats)?;
         // A moved clip keeps its text unless it is a file list: those hash only
         // the uri list, so the plain text beside it can differ between copies.
         if !moved || kind == Kind::Files as u8 {
@@ -419,6 +414,21 @@ fn migrate(conn: &Connection) -> Result<(), Error> {
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", i as i64 + 1)?;
         tx.commit()?;
+    }
+    Ok(())
+}
+
+pub(crate) fn total_size(formats: &[Format]) -> u64 {
+    formats.iter().map(|f| f.data.len() as u64).sum()
+}
+
+pub(crate) fn add_formats(conn: &Connection, id: i64, formats: &[Format]) -> rusqlite::Result<()> {
+    // The first format of a name wins, matching how kind detection looks them up.
+    let mut insert = conn.prepare_cached(
+        "INSERT OR IGNORE INTO formats (clip_id, name, data) VALUES (?1, ?2, ?3)",
+    )?;
+    for f in formats {
+        insert.execute(params![id, f.name, f.data])?;
     }
     Ok(())
 }

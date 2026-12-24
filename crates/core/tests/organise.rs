@@ -529,3 +529,94 @@ fn clips_with_a_hotkey_never_expire() {
     assert_eq!(expire_all(&mut store), 1);
     assert_eq!(list(&store), ["a"]);
 }
+
+fn format(name: &str, data: &str) -> Format {
+    Format {
+        name: name.into(),
+        data: data.as_bytes().to_vec(),
+    }
+}
+
+#[test]
+fn edited_text_replaces_every_format() {
+    let mut store = Store::in_memory().unwrap();
+    let mut rich = text("old words");
+    rich.formats.push(format("text/html", "<b>old words</b>"));
+    rich.formats.push(format("text/rtf", "{\\rtf1 old words}"));
+    let Added::New(id) = store.add(&rich).unwrap() else {
+        panic!("not new")
+    };
+    add(&mut store, "newer");
+    store.set_title(id, Some("name")).unwrap();
+
+    assert_eq!(store.set_text(id, "new words").unwrap(), id);
+    assert_eq!(
+        store.formats(id).unwrap(),
+        [format("text/plain", "new words")]
+    );
+    assert_eq!(list(&store), ["newer", "new words"]);
+    for query in ["new words", "/^new w/", "wo", "name"] {
+        assert_eq!(find(&store, query), ["new words"], "{query}");
+    }
+    for query in ["old", "ol"] {
+        assert!(find(&store, query).is_empty(), "{query}");
+    }
+    assert_eq!(row(&store, id).size, 9);
+    // The text counts as copied, so the same copy finds the clip again.
+    assert_eq!(store.add(&text("new words")).unwrap(), Added::Moved(id));
+    assert!(matches!(
+        store.set_text(ClipId(999), "x"),
+        Err(Error::Missing)
+    ));
+}
+
+#[test]
+fn editing_into_an_existing_clip_merges() {
+    let (mut store, [a, b, c, _]) = store_with(["a", "b", "c", "d"]);
+    let group = store.add_group(None, "one").unwrap();
+    store.set_pin(&[c, b], Some(Pin::Top)).unwrap();
+    store.set_group(&[b], Some(group)).unwrap();
+    store.set_title(a, Some("mine")).unwrap();
+    store.set_title(b, Some("yours")).unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Clip(b), Some("Ctrl+1"))
+        .unwrap();
+    store.set_keep(b, true).unwrap();
+
+    assert_eq!(store.set_text(b, "a").unwrap(), a);
+    assert_eq!(list(&store), ["d", "c", "a"]);
+    assert_eq!(find(&store, "a"), ["a"]);
+    assert_eq!(pins(&store), ["^c", "^a"]);
+    let merged = row(&store, a);
+    assert_eq!(merged.title.as_deref(), Some("mine"));
+    assert_eq!(merged.hotkey.as_deref(), Some("Ctrl+1"));
+    assert_eq!(merged.group, Some(group));
+    assert!(merged.keep);
+    assert_eq!(find(&store, "mine"), ["a"]);
+    assert!(find(&store, "yours").is_empty());
+    assert_eq!(clips_in(&store, group), 1);
+}
+
+#[test]
+fn an_edit_over_the_size_limit_changes_nothing() {
+    let (mut store, [a]) = store_with(["a"]);
+    store.set_max_clip_bytes(5);
+    assert!(matches!(
+        store.set_text(a, "far too long"),
+        Err(Error::TooLarge)
+    ));
+    assert_eq!(find(&store, "a"), ["a"]);
+}
+
+#[test]
+fn text_from_before_an_edit_is_not_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let id = add(&mut store, "qjzxkwvq");
+    store.set_text(id, "fine").unwrap();
+    clean_up(&mut store);
+    for part in ["qjzxkwvq", "qjz", "kwv"] {
+        assert!(!file_holds(&path, part), "{part} is still in the file");
+    }
+}

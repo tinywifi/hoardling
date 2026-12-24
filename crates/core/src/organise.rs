@@ -1,10 +1,13 @@
-use crate::ClipId;
 use crate::search::fold;
 use crate::store::{
-    Error, FREE_PAGES_PER_DELETE, ROW_COLUMNS, Row, Store, ask_for_scrub, delete_in, index_text,
-    row_from,
+    Error, FREE_PAGES_PER_DELETE, ROW_COLUMNS, Row, Store, add_formats, ask_for_scrub, delete_in,
+    index_text, row_from, total_size,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use crate::{Capture, ClipId, Format};
+use rusqlite::types::Value;
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
@@ -255,6 +258,56 @@ impl Store {
         Ok(())
     }
 
+    /// Makes the text the only content of the clip, so that no older formatting
+    /// is left to paste. If another clip already has this text, the two become
+    /// one, and the id of that other clip is returned.
+    pub fn set_text(&mut self, id: ClipId, text: &str) -> Result<ClipId, Error> {
+        let edited = Capture {
+            formats: vec![Format {
+                name: "text/plain".into(),
+                data: text.into(),
+            }],
+            source_app: None,
+            at: 0,
+        };
+        self.replace_content(id, &edited)
+    }
+
+    fn replace_content(&mut self, id: ClipId, c: &Capture) -> Result<ClipId, Error> {
+        let size = total_size(&c.formats);
+        if size > self.max_clip_bytes {
+            return Err(Error::TooLarge);
+        }
+        let hash = c.hash();
+        let tx = self.begin()?;
+        need_clip(&tx, id)?;
+        let twin: Option<i64> = tx
+            .prepare_cached("SELECT id FROM clips WHERE hash = ?1 AND id <> ?2")?
+            .query_row(params![&hash[..], id.0], |r| r.get(0))
+            .optional()?;
+        if let Some(twin) = twin {
+            merge(&tx, id, twin)?;
+        }
+        let target = twin.unwrap_or(id.0);
+        tx.prepare_cached(
+            "UPDATE clips SET hash = ?2, kind = ?3, preview = ?4, size = ?5 WHERE id = ?1",
+        )?
+        .execute(params![
+            target,
+            &hash[..],
+            c.kind() as u8,
+            c.preview(),
+            size as i64
+        ])?;
+        tx.prepare_cached("DELETE FROM formats WHERE clip_id = ?1")?
+            .execute([target])?;
+        add_formats(&tx, target, &c.formats)?;
+        index_text(&tx, target)?;
+        ask_for_scrub(&tx)?;
+        tx.commit()?;
+        Ok(ClipId(target))
+    }
+
     /// Fails with `HotkeyTaken` when the keys belong to something else. Keys are
     /// compared as text, so write them the same way every time.
     pub fn set_hotkey(&mut self, target: HotkeyTarget, keys: Option<&str>) -> Result<(), Error> {
@@ -300,6 +353,40 @@ fn need_group(conn: &Connection, id: GroupId) -> Result<(), Error> {
         .prepare_cached("SELECT 1 FROM clip_groups WHERE id = ?1")?
         .exists([id.0])?;
     if found { Ok(()) } else { Err(Error::Missing) }
+}
+
+fn need_clip(conn: &Connection, id: ClipId) -> Result<(), Error> {
+    let found = conn
+        .prepare_cached("SELECT 1 FROM clips WHERE id = ?1")?
+        .exists([id.0])?;
+    if found { Ok(()) } else { Err(Error::Missing) }
+}
+
+// Removes clip `from` and hands what was set on it to clip `into`, which keeps
+// whatever it already has.
+fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
+    let mut values: Vec<Value> = conn
+        .prepare_cached(
+            "SELECT id, seq, used_at, keep, group_id, pin, pin_order, title, hotkey
+             FROM clips WHERE id = ?1",
+        )?
+        .query_row([from.0], |r| (0..9).map(|i| r.get(i)).collect())?;
+    values[0] = into.into();
+    delete_in(conn, &[from])?;
+    conn.prepare_cached(
+        "UPDATE clips SET
+            seq = MAX(seq, ?2),
+            used_at = MAX(used_at, ?3),
+            keep = MAX(keep, ?4),
+            group_id = COALESCE(group_id, ?5),
+            pin = COALESCE(pin, ?6),
+            pin_order = CASE WHEN pin IS NULL THEN ?7 ELSE pin_order END,
+            title = COALESCE(title, ?8),
+            hotkey = COALESCE(hotkey, ?9)
+         WHERE id = ?1",
+    )?
+    .execute(params_from_iter(values))?;
+    Ok(())
 }
 
 fn insert_group(
