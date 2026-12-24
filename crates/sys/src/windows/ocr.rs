@@ -1,4 +1,5 @@
 use crate::ocr::OcrError;
+use crate::strips::{self, ReadLine, Strip};
 use ::windows::Globalization::Language;
 use ::windows::Graphics::Imaging::{
     BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
@@ -14,8 +15,8 @@ use std::time::Duration;
 const MAX_PIXELS: u64 = 100_000_000;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-// Wide enough to hold a whole line of text, so a line cut by one strip is
-// complete in its neighbour.
+// Neighbouring strips share twice this many rows, far more than a line of text
+// needs, so a line cut by one strip is whole in the other.
 const OVERLAP: u32 = 400;
 
 /// Reads text from a PNG; other formats are refused. Blocks until done, so
@@ -83,80 +84,54 @@ struct Pixels {
     bgra: Vec<u8>,
 }
 
-/// A band of rows handed to the engine. It owns the lines whose centre falls
-/// in `own_top..own_bottom`; the rest of the band is only context.
-#[derive(Debug, PartialEq)]
-struct Strip {
-    top: u32,
-    bottom: u32,
-    own_top: u32,
-    own_bottom: u32,
-}
-
-fn plan_strips(height: u32, limit: u32, overlap: u32) -> Vec<Strip> {
-    if height <= limit {
-        return vec![Strip {
-            top: 0,
-            bottom: height,
-            own_top: 0,
-            own_bottom: height,
-        }];
-    }
-    let overlap = overlap.min(limit / 4);
-    let step = limit - 2 * overlap;
-    (0..height)
-        .step_by(step as usize)
-        .map(|own_top| {
-            let own_bottom = (own_top + step).min(height);
-            Strip {
-                top: own_top.saturating_sub(overlap),
-                bottom: (own_bottom + overlap).min(height),
-                own_top,
-                own_bottom,
-            }
-        })
-        .collect()
-}
-
 fn run(png: &[u8]) -> Result<String, OcrError> {
     let _apartment = Apartment::enter()?;
     let limit = OcrEngine::MaxImageDimension().map_err(failed)?;
     let pixels = decode(png, limit)?;
     let engine = engine()?;
-    let mut lines = Vec::new();
-    for strip in plan_strips(pixels.height, limit, OVERLAP) {
-        read_strip(&engine, &pixels, &strip, &mut lines)?;
-    }
-    Ok(lines.join("\n"))
+    let read = strips::plan(pixels.height, limit, OVERLAP)
+        .into_iter()
+        .map(|strip| read_strip(&engine, &pixels, &strip).map(|lines| (strip, lines)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(strips::join(&read))
 }
 
 fn read_strip(
     engine: &OcrEngine,
     pixels: &Pixels,
     strip: &Strip,
-    lines: &mut Vec<String>,
-) -> Result<(), OcrError> {
+) -> Result<Vec<ReadLine>, OcrError> {
     let bitmap = strip_bitmap(pixels, strip)?;
     let result = engine
         .RecognizeAsync(&bitmap)
         .and_then(|op| op.join())
         .map_err(failed)?;
-    for line in result.Lines().map_err(failed)? {
-        // A line without a position is kept by the strip that sees it.
-        let centre = line_centre(&line).map_or(strip.own_top as f32, |y| strip.top as f32 + y);
-        if centre >= strip.own_top as f32 && centre < strip.own_bottom as f32 {
-            let text = line.Text().map_err(failed)?;
-            lines.push(text.to_string_lossy());
-        }
-    }
+    let lines = result
+        .Lines()
+        .map_err(failed)?
+        .into_iter()
+        .map(|line| read_line(&line, strip.top as f32).map_err(failed))
+        .collect();
     let _ = bitmap.Close();
-    Ok(())
+    lines
 }
 
-fn line_centre(line: &OcrLine) -> Option<f32> {
-    let word = line.Words().ok()?.GetAt(0).ok()?;
-    let rect = word.BoundingRect().ok()?;
-    Some(rect.Y + rect.Height / 2.0)
+fn read_line(line: &OcrLine, strip_top: f32) -> Result<ReadLine, WinError> {
+    let mut read = ReadLine {
+        text: line.Text()?.to_string_lossy(),
+        left: f32::MAX,
+        top: f32::MAX,
+        right: 0.0,
+        bottom: 0.0,
+    };
+    for word in line.Words()? {
+        let rect = word.BoundingRect()?;
+        read.left = read.left.min(rect.X);
+        read.top = read.top.min(strip_top + rect.Y);
+        read.right = read.right.max(rect.X + rect.Width);
+        read.bottom = read.bottom.max(strip_top + rect.Y + rect.Height);
+    }
+    Ok(read)
 }
 
 fn strip_bitmap(pixels: &Pixels, strip: &Strip) -> Result<SoftwareBitmap, OcrError> {
@@ -383,10 +358,10 @@ mod tests {
         }
     }
 
-    // Sorts before the other tests that reach the engine, so the first call
-    // is still ahead of it.
+    // Named to run before every other test that reaches the engine, so the first
+    // call is still ahead of it.
     #[test]
-    fn first_call_cost_is_reported() {
+    fn a_first_call_reports_its_cost() {
         let before = private_bytes();
         let loaded_before = engine_is_loaded();
         let found = read_text("HELLO TEST", 900).to_uppercase();
@@ -425,8 +400,10 @@ mod tests {
     #[test]
     fn oversized_image_is_scaled() {
         let limit = OcrEngine::MaxImageDimension().expect("limit") as usize;
-        let found = read_text(&"HELLO TEST ".repeat(limit / 770 + 1), limit + 200).to_uppercase();
-        assert!(found.contains("HELLO"), "got {found:?}");
+        let repeats = 2 * limit / (11 * 7 * SCALE);
+        let found = read_text(&"HELLO TEST ".repeat(repeats), 2 * limit).to_uppercase();
+        assert_eq!(found.matches("HELLO").count(), repeats, "got {found:?}");
+        assert_eq!(found.matches("TEST").count(), repeats, "got {found:?}");
     }
 
     #[test]
@@ -437,17 +414,21 @@ mod tests {
 
     #[test]
     fn tall_image_is_read_in_strips_without_repeats() {
-        let limit = OcrEngine::MaxImageDimension().expect("limit") as usize;
-        // Rows near the first strip boundary fall inside the overlap of two strips.
+        let limit = OcrEngine::MaxImageDimension().expect("limit");
+        let height = limit + 2200;
+        let strips = strips::plan(height, limit, OVERLAP);
+        let centred_on = |y: u32| y as usize - 7 * SCALE / 2;
+        // The engine reads HOLD in this font as HOLO, with or without strips, so
+        // the rows use other words: this test is about seams, not glyphs.
         let rows = [
             ("HELLO TEST", 100),
-            ("HOLD SHED", limit / 2),
-            ("TEST HOLD", limit - 700),
-            ("SHED HELLO", limit - 300),
-            ("HELLO HOLD", limit + 500),
-            ("TEST SHED", limit + 1900),
+            ("SHED HELLO", centred_on(strips[1].top)),
+            ("TEST SHED", centred_on(strips[0].own_bottom)),
+            ("HELLO SHED", centred_on(strips[0].bottom)),
+            ("SHED TEST", limit as usize + 500),
+            ("TEST HELLO", limit as usize + 1900),
         ];
-        let image = lines_image(&rows, 900, limit + 2200);
+        let image = lines_image(&rows, 900, height as usize);
         let found = recognise(&image).expect("recognise").to_uppercase();
         let wanted: Vec<&str> = rows.iter().map(|(text, _)| *text).collect();
         assert_eq!(found.lines().collect::<Vec<_>>(), wanted, "got {found:?}");
@@ -459,19 +440,6 @@ mod tests {
             recognise(&header_only(20_000, 20_000)),
             Err(OcrError::BadImage)
         ));
-    }
-
-    #[test]
-    fn strips_cover_the_image_and_fit_the_limit() {
-        assert_eq!(plan_strips(500, 1000, 100).len(), 1);
-        let strips = plan_strips(2500, 1000, 100);
-        assert_eq!(strips.first().map(|s| s.top), Some(0));
-        assert_eq!(strips.last().map(|s| s.bottom), Some(2500));
-        for pair in strips.windows(2) {
-            assert_eq!(pair[0].own_bottom, pair[1].own_top);
-            assert!(pair[1].top < pair[0].bottom, "strips must overlap");
-        }
-        assert!(strips.iter().all(|s| s.bottom - s.top <= 1000));
     }
 
     #[test]

@@ -9,6 +9,8 @@ pub mod macos;
 pub mod ocr;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shell;
+#[cfg(any(windows, test))]
+mod strips;
 #[cfg(windows)]
 pub mod windows;
 
