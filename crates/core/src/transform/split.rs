@@ -53,7 +53,7 @@ pub fn split_pattern<'t>(text: &'t str, pattern: &str) -> Result<Vec<&'t str>, S
     let compiled = Pattern::new(pattern).map_err(|reason| SplitError::BadPattern { reason })?;
     // A `\n` in the pattern also means the line break of Windows, so the search runs on a
     // text without the `\r`, unless the pattern asks for it.
-    let unix = (text.contains("\r\n") && !pattern.contains(r"\r") && !pattern.contains('\r'))
+    let unix = (text.contains("\r\n") && !names_carriage_return(pattern))
         .then(|| text.replace("\r\n", "\n"));
     let (mut found_at, mut original_at) = (0, 0);
     // Offsets have to come in rising order.
@@ -90,6 +90,25 @@ pub fn split_pattern<'t>(text: &'t str, pattern: &str) -> Result<Vec<&'t str>, S
     }
     add_part(&mut parts, &text[part_start..])?;
     Ok(parts)
+}
+
+// As itself, as `\r` or by its number, such as `\x0D` or `\u{D}`.
+fn names_carriage_return(pattern: &str) -> bool {
+    let is_return = |escape: &str| {
+        let digits = match escape.get(..1) {
+            Some("r") => return true,
+            Some("x") => 2,
+            Some("u") => 4,
+            Some("U") => 8,
+            _ => return false,
+        };
+        let number = match escape[1..].strip_prefix('{') {
+            Some(braced) => braced.split('}').next(),
+            None => escape.get(1..=digits),
+        };
+        number.is_some_and(|n| u32::from_str_radix(n, 16) == Ok(0x0d))
+    };
+    pattern.contains('\r') || pattern.split('\\').skip(1).any(is_return)
 }
 
 fn add_part<'t>(parts: &mut Vec<&'t str>, part: &'t str) -> Result<(), SplitError> {
@@ -163,6 +182,10 @@ mod tests {
             (r"\n", &["é", "b;", "c\r", "d"]),
             (r"\r\n", &["é", "b;", "c\r", "d"]),
             (r"(?m);$", &["é\r\nb", "\r\n\r\nc\r\r\nd\r\n"]),
+            (r"\x0D\x0A", &["é", "b;", "c\r", "d"]),
+            (r"\x{d}\n", &["é", "b;", "c\r", "d"]),
+            (r"\u000D\u{0A}", &["é", "b;", "c\r", "d"]),
+            (r"\xD0|b;\n\n", &["é\r\n", "c\r\r\nd\r\n"]),
             ("x", &[text]),
         ] {
             assert_eq!(split_pattern(text, pattern).unwrap(), parts, "{pattern}");
