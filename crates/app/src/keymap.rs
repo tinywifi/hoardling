@@ -1,4 +1,5 @@
-use toml_edit::TableLike;
+use crate::settings::Stored;
+use toml_edit::{InlineTable, TableLike, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -137,6 +138,20 @@ impl Keymap {
             problems.push(format!("{chord} is bound to {}", names.join(" and ")));
         }
         map
+    }
+}
+
+impl Stored for Keymap {
+    fn value(&self) -> Value {
+        let pairs = self.bindings.iter().map(|(a, c)| (a.name(), c.as_str()));
+        Value::InlineTable(pairs.collect::<InlineTable>())
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        match value.as_inline_table() {
+            Some(table) => *self = Keymap::from_table(table, problems),
+            None => problems.push(format!("{name} must be a table")),
+        }
     }
 }
 
