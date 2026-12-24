@@ -286,6 +286,8 @@ export component MainWindow inherits Window {
     in-out property <string> query;
     in property <PreviewData> preview;
     in property <string> notice;
+    // The rows are still being looked up, so an empty list means nothing yet.
+    in property <bool> loading;
 
     callback search(query: string);
     callback chosen(index: int, plain: bool);
@@ -458,7 +460,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.rows.length == 0: Label {
+                if root.rows.length == 0 && !root.loading: Label {
                     x: Theme.edge;
                     y: Theme.gap;
                     height: Theme.row;

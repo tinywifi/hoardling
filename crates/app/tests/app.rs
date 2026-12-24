@@ -1,0 +1,414 @@
+//! The app without a system: the real window, worker and store, on a clipboard in memory.
+
+use hoardling::MainWindow;
+use hoardling::settings::Settings;
+use hoardling::view::{Call, View};
+use hoardling_core::{Capture, Format, Store};
+use hoardling_sys::fake::Fake;
+use hoardling_sys::{Blocked, Event};
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, Model, SharedString};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+const HOTKEY: Event = Event::Hotkey(1);
+
+struct App {
+    view: Rc<View>,
+    fake: Fake,
+    calls: Receiver<Call>,
+}
+
+impl App {
+    fn new() -> App {
+        App::with(Store::in_memory().unwrap(), Settings::default())
+    }
+
+    fn with(store: Store, settings: Settings) -> App {
+        i_slint_backend_testing::init_no_event_loop();
+        let fake = Fake::default();
+        let (send, calls) = mpsc::channel();
+        let post = move |call| {
+            let _ = send.send(call);
+        };
+        let view = View::new(store, settings, Box::new(fake.clone()), post).unwrap();
+        App { view, fake, calls }
+    }
+
+    /// Handles what the other threads send until `done` holds.
+    fn until(&self, what: &str, done: impl Fn(&App) -> bool) {
+        let end = Instant::now() + PATIENCE;
+        while !done(self) {
+            assert!(Instant::now() < end, "still waiting: {what}");
+            if let Ok(call) = self.calls.recv_timeout(Duration::from_millis(10)) {
+                call(&self.view);
+            }
+            settle();
+        }
+    }
+
+    fn copy(&self, text: &str) {
+        self.fake.copy(Capture {
+            formats: vec![format("text/plain", text), format("text/html", text)],
+            source_app: Some("notepad.exe".into()),
+            at: UNIX_EPOCH.elapsed().unwrap().as_millis() as i64,
+        });
+        self.view.on_event(Event::ClipboardChanged);
+    }
+
+    /// Opens the window on these clips, the last one on top.
+    fn open_with(texts: &[&str]) -> App {
+        let app = App::new();
+        app.view.on_event(HOTKEY);
+        for (n, text) in texts.iter().enumerate() {
+            app.copy(text);
+            app.until("the copy is listed", |app| app.lines().len() == n + 1);
+        }
+        app.select(0);
+        app
+    }
+
+    fn window(&self) -> MainWindow {
+        self.view.window().expect("an open window")
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let rows = self.view.window().map(|w| w.get_rows());
+        let rows = rows
+            .into_iter()
+            .flat_map(|rows| rows.iter().collect::<Vec<_>>());
+        rows.map(|row| row.line.into()).collect()
+    }
+
+    fn select(&self, index: i32) {
+        self.window().set_selected(index);
+        settle();
+    }
+
+    fn selected_line(&self) -> String {
+        self.lines()[self.window().get_selected() as usize].clone()
+    }
+
+    fn press(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        let window = self.window();
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+    }
+
+    fn type_text(&self, text: &str) {
+        for letter in text.chars() {
+            self.press(letter);
+        }
+    }
+
+    fn calls(&self, after: &str) -> Vec<&'static str> {
+        let calls = self.fake.calls();
+        let at = calls.iter().rposition(|call| *call == after).unwrap();
+        calls[at + 1..].to_vec()
+    }
+}
+
+fn settle() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+}
+
+fn format(name: &str, text: &str) -> Format {
+    Format {
+        name: name.into(),
+        data: text.into(),
+    }
+}
+
+#[test]
+fn copy_shows_up_in_the_list() {
+    let app = App::new();
+    app.view.on_event(HOTKEY);
+    app.copy("one");
+    app.until("the copy", |app| app.lines() == ["one"]);
+    app.until("its preview", |app| {
+        app.window().get_preview().text == "one"
+    });
+    let preview = app.window().get_preview();
+    assert_eq!(preview.source, "notepad");
+    assert!(
+        preview.detail.starts_with("3 characters, "),
+        "{}",
+        preview.detail
+    );
+
+    app.copy("two");
+    app.until("the second copy", |app| app.lines() == ["two", "one"]);
+    app.copy("one");
+    app.until("the first one again", |app| app.lines() == ["one", "two"]);
+}
+
+#[test]
+fn hotkey_opens_and_closes() {
+    let app = App::new();
+    app.copy("one");
+    app.view.on_event(HOTKEY);
+    assert_eq!(app.calls("remember_target"), ["come_forward"]);
+    app.until("the rows", |app| app.lines() == ["one"]);
+    assert!(app.window().window().is_visible());
+
+    app.view.on_event(HOTKEY);
+    assert!(!app.view.is_open());
+    assert_eq!(app.calls("come_forward"), ["give_way"]);
+}
+
+#[test]
+fn an_empty_list_waits_for_the_first_answer() {
+    let app = App::new();
+    app.view.on_event(HOTKEY);
+    assert!(app.window().get_loading());
+    app.until("an answer", |app| !app.window().get_loading());
+}
+
+#[test]
+fn typing_searches_and_starts_at_the_top() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.select(2);
+    app.type_text("apple");
+    app.until("the matches", |app| app.lines() == ["apple pie", "apple"]);
+    assert_eq!(app.window().get_selected(), 0);
+    app.press(Key::Escape);
+    app.until("everything", |app| app.lines().len() == 3);
+}
+
+#[test]
+fn selection_follows_its_clip() {
+    let app = App::open_with(&["one", "two", "three"]);
+    app.select(1);
+    app.copy("four");
+    app.until("the new copy", |app| app.lines().len() == 4);
+    assert_eq!(app.selected_line(), "two");
+    app.copy("two");
+    app.until("the moved copy", |app| app.lines()[0] == "two");
+    assert_eq!(app.selected_line(), "two");
+}
+
+#[test]
+fn a_copy_during_a_search_does_not_move_the_new_selection() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.select(2);
+    app.type_text("apple");
+    app.copy("apple tart");
+    app.until("all matches", |app| {
+        app.lines() == ["apple tart", "apple pie", "apple"]
+    });
+    // Which of the two depends on whether the copy came before the first matches.
+    assert!(["apple tart", "apple pie"].contains(&app.selected_line().as_str()));
+}
+
+#[test]
+fn deleting_goes_on_to_the_next_clip() {
+    let app = App::open_with(&["one", "two", "three", "four"]);
+    app.select(1);
+    app.press(Key::Delete);
+    assert_eq!(app.lines(), ["four", "two", "one"]);
+    assert_eq!(app.selected_line(), "two");
+    app.press(Key::Delete);
+    app.press(Key::Delete);
+    assert_eq!(app.lines(), ["four"]);
+    app.copy("five");
+    app.until("a new list", |app| app.lines() == ["five", "four"]);
+    assert_eq!(app.selected_line(), "four");
+}
+
+#[test]
+fn paste_hides_first() {
+    let app = App::open_with(&["one", "two"]);
+    app.select(1);
+    app.press(Key::Return);
+    assert!(!app.view.is_open());
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.calls("come_forward"), ["give_way", "write", "paste"]);
+    assert_eq!(
+        app.fake.written(),
+        [format("text/plain", "one"), format("text/html", "one")]
+    );
+}
+
+#[test]
+fn plain_paste_keeps_only_text() {
+    let app = App::open_with(&["one"]);
+    let shift = SharedString::from(Key::Shift);
+    let window = app.window();
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: shift });
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written(), [format("text/plain", "one")]);
+}
+
+#[test]
+fn own_paste_is_not_recorded_again() {
+    let app = App::open_with(&["one", "two"]);
+    app.select(1);
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    // The system reports our own write like any other.
+    app.view.on_event(Event::ClipboardChanged);
+    app.view.on_event(HOTKEY);
+    app.until("the rows", |app| app.lines() == ["one", "two"]);
+    app.copy("three");
+    app.until("the next copy", |app| {
+        app.lines() == ["three", "one", "two"]
+    });
+}
+
+#[test]
+fn a_blocked_paste_says_why() {
+    let app = App::open_with(&["one"]);
+    for (why, word) in [
+        (Blocked::ElevatedTarget, "administrator"),
+        (Blocked::NoTarget, "no window"),
+        (Blocked::NotInFront, "front"),
+    ] {
+        app.fake.block(why);
+        app.press(Key::Return);
+        app.until("the window is back", |app| app.view.is_open());
+        let notice = app.window().get_notice();
+        assert!(notice.contains(word) && notice.ends_with('.'), "{notice}");
+        // Nothing is said twice.
+        app.view.close();
+        app.view.open();
+        assert_eq!(app.window().get_notice(), "");
+        app.until("the rows", |app| app.lines() == ["one"]);
+    }
+}
+
+#[test]
+fn permission_is_asked_for_once_and_after_our_own_sentence() {
+    let app = App::open_with(&["one"]);
+    app.fake.block(Blocked::NeedsPermission);
+    let asked = |app: &App| {
+        app.fake
+            .calls()
+            .iter()
+            .filter(|c| **c == "ask_to_paste")
+            .count()
+    };
+    for _ in 0..2 {
+        let before = asked(&app);
+        app.press(Key::Return);
+        app.until("the window is back", |app| app.view.is_open());
+        assert!(app.window().get_notice().contains("Accessibility"));
+        assert_eq!(asked(&app), before);
+        app.view.close();
+        assert_eq!(asked(&app), 1);
+        app.view.open();
+        app.until("the rows", |app| app.lines() == ["one"]);
+    }
+}
+
+#[test]
+fn a_busy_clipboard_is_tried_again() {
+    let app = App::open_with(&["one"]);
+    app.fake.keep_busy(5);
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+
+    app.view.open();
+    app.until("the rows", |app| app.lines() == ["one"]);
+    app.fake.keep_busy(6);
+    app.press(Key::Return);
+    app.until("the window is back", |app| app.view.is_open());
+    let notice = app.window().get_notice();
+    assert!(
+        notice.contains("another program is using the clipboard"),
+        "{notice}"
+    );
+    assert_eq!(app.calls("give_way")[..6], ["write"; 6]);
+}
+
+#[test]
+fn hiding_frees_the_rows() {
+    let app = App::open_with(&["one", "two"]);
+    let window = app.window().as_weak();
+    // An answer that is still on its way must not bring anything back.
+    app.copy("three");
+    app.view.close();
+    settle();
+    assert!(window.upgrade().is_none());
+    app.view.on_event(HOTKEY);
+    app.until("the rows", |app| app.lines() == ["three", "two", "one"]);
+}
+
+#[test]
+fn losing_the_focus_closes() {
+    let app = App::open_with(&["one"]);
+    let window = app.window();
+    for active in [true, false] {
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(active));
+        settle();
+    }
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn nothing_is_recorded_while_paused() {
+    let app = App::open_with(&["one"]);
+    app.view.on_event(Event::TrayPause);
+    app.copy("secret");
+    app.view.on_event(Event::TrayPause);
+    assert_eq!(app.calls("come_forward"), ["pause", "resume"]);
+    app.copy("two");
+    app.until("the next copy", |app| app.lines() == ["two", "one"]);
+}
+
+#[test]
+fn a_bad_query_is_explained_until_it_is_changed() {
+    let app = App::open_with(&["one"]);
+    app.type_text("/[/");
+    app.until("a sentence", |app| {
+        app.window().get_notice().contains("bad pattern")
+    });
+    app.press(Key::Backspace);
+    assert_eq!(app.window().get_notice(), "");
+}
+
+#[test]
+fn problems_wait_for_the_window() {
+    let settings = Settings {
+        max_clip_mb: 1,
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.copy(&"a".repeat(1 << 20));
+    let call = app.calls.recv_timeout(PATIENCE).unwrap();
+    call(&app.view);
+    assert!(!app.view.is_open());
+    app.view.on_event(HOTKEY);
+    assert!(app.window().get_notice().contains("larger than 1 MB"));
+}
+
+#[test]
+fn quitting_keeps_the_last_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hoardling.db");
+    let store = Store::open(&path).unwrap().store;
+    let app = App::with(store, Settings::default());
+    app.copy("last");
+    app.view.on_event(Event::TrayQuit);
+    // Both threads have ended when nobody can send any more.
+    while let Ok(call) = app.calls.recv_timeout(PATIENCE) {
+        call(&app.view);
+    }
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
+}

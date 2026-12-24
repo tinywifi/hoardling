@@ -1,0 +1,580 @@
+use crate::clipboard::{self, Done, Requests};
+use crate::preview::{Content, Preview};
+use crate::settings::{self, Settings};
+use crate::worker::{self, Job, Reply, now_ms};
+use crate::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind};
+use hoardling_core::{ClipId, Row, Store};
+use hoardling_sys::{Blocked, Event, Pasted, Platform, utc_offset_minutes};
+use slint::language::ColorScheme;
+use slint::{Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError, Timer, VecModel};
+use std::cell::{Cell, RefCell};
+use std::io;
+use std::rc::Rc;
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+/// The hotkey that opens and closes the window.
+const WINDOW_KEY: u32 = 1;
+const MOST_ROWS: u32 = 1000;
+/// An import or a program that holds the clipboard does not keep Hoardling from ending.
+const QUIT_WAIT: Duration = Duration::from_secs(5);
+
+/// Something to do on the UI thread, in turn with everything else there.
+pub type Call = Box<dyn FnOnce(&Rc<View>) + Send>;
+
+thread_local! {
+    static VIEW: RefCell<Option<Rc<View>>> = const { RefCell::new(None) };
+}
+
+/// Works from any thread. Does nothing when the app is not running.
+pub fn post(call: Call) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(view) = VIEW.with_borrow(Clone::clone) {
+            call(&view);
+        }
+    });
+}
+
+/// Connects the window, the worker and the system. It belongs to the UI thread, and nothing in
+/// it waits: long work goes to one of the other two threads and comes back through a `Call`.
+pub struct View {
+    platform: Box<dyn Platform>,
+    settings: Settings,
+    jobs: Sender<Job>,
+    clipboard: Requests,
+    /// Only there while it is open.
+    window: RefCell<Option<MainWindow>>,
+    size: Cell<Option<PhysicalSize>>,
+    /// The clips in the window, without their text.
+    rows: RefCell<Vec<Row>>,
+    model: RefCell<Rc<VecModel<ClipRow>>>,
+    previewed: Cell<Option<ClipId>>,
+    /// The last list that was asked for. Answers with another number are too late.
+    ticket: Cell<u64>,
+    /// Whether the next rows keep the selection, or start at the top as after typing.
+    follow: Cell<bool>,
+    /// What to say when the window opens.
+    notice: RefCell<String>,
+    paused: Cell<bool>,
+    pasting: Cell<bool>,
+    permission: Cell<Permission>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Permission {
+    NotNeeded,
+    /// Our own sentence is in the window. The system's question follows when that closes, since
+    /// it would take the focus away and close it at once.
+    AskNext,
+    Asked,
+}
+
+impl View {
+    /// `post` gets the answers of the other threads to the UI thread.
+    pub fn new(
+        store: Store,
+        settings: Settings,
+        platform: Box<dyn Platform>,
+        post: impl Fn(Call) + Clone + Send + 'static,
+    ) -> io::Result<Rc<View>> {
+        let answer = post.clone();
+        let jobs = worker::spawn(store, &settings, move |reply| {
+            answer(Box::new(move |view| view.on_reply(reply)));
+        })?;
+        let clipboard = clipboard::spawn(platform.clipboard(), jobs.clone(), move |done| {
+            post(Box::new(move |view| view.on_clipboard(done)));
+        })?;
+        let view = Rc::new(View {
+            platform,
+            settings,
+            jobs,
+            clipboard,
+            window: RefCell::default(),
+            size: Cell::default(),
+            rows: RefCell::default(),
+            model: RefCell::default(),
+            previewed: Cell::default(),
+            ticket: Cell::default(),
+            follow: Cell::default(),
+            notice: RefCell::default(),
+            paused: Cell::default(),
+            pasting: Cell::default(),
+            permission: Cell::new(Permission::NotNeeded),
+        });
+        view.register();
+        Ok(view)
+    }
+
+    /// From now on `post` finds this view.
+    pub fn install(self: &Rc<Self>) {
+        VIEW.set(Some(self.clone()));
+    }
+
+    /// Lets go of the tray icon and the hotkeys. Comes after the event loop has ended.
+    pub fn uninstall() {
+        VIEW.take();
+    }
+
+    fn register(&self) {
+        if let Err(e) = self.platform.set_hotkey(WINDOW_KEY, &self.settings.hotkey) {
+            self.tell(&sentence(&format!("The hotkey does not work: {e}")));
+        }
+        // Switching it off happens where the setting is changed. Here it could take away the
+        // entry of another copy of Hoardling.
+        if self.settings.autostart
+            && let Err(e) = self.platform.set_autostart(true)
+        {
+            self.tell(&sentence(&format!("Hoardling cannot start at login: {e}")));
+        }
+    }
+
+    pub fn on_event(self: &Rc<Self>, event: Event) {
+        match event {
+            Event::ClipboardChanged if self.paused.get() => {}
+            Event::ClipboardChanged => self.clipboard.read(),
+            Event::Hotkey(WINDOW_KEY) if self.is_open() => self.close(),
+            Event::Hotkey(WINDOW_KEY) | Event::TrayOpen => self.open(),
+            Event::Hotkey(_) => {}
+            Event::TrayPause => self.pause(!self.paused.get()),
+            Event::TrayQuit => self.quit(),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.window.borrow().is_some()
+    }
+
+    pub fn window(&self) -> Option<MainWindow> {
+        self.window.borrow().as_ref().map(MainWindow::clone_strong)
+    }
+
+    pub fn open(self: &Rc<Self>) {
+        if !self.is_open() {
+            self.platform.remember_target();
+        }
+        self.show();
+    }
+
+    fn show(self: &Rc<Self>) {
+        if !self.is_open() {
+            // The search runs while the window is being built.
+            self.follow.set(false);
+            self.list("");
+            // Without a window there is nothing to say it in.
+            let Ok(window) = self.build() else { return };
+            window.set_loading(true);
+            window.set_notice(self.notice.take().into());
+            self.window.replace(Some(window));
+        }
+        if let Some(window) = self.window() {
+            let _ = window.show();
+            self.platform.come_forward();
+        }
+    }
+
+    fn build(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
+        let window = MainWindow::new()?;
+        window
+            .global::<Palette>()
+            .set_color_scheme(match self.settings.theme {
+                settings::Theme::System => ColorScheme::Unknown,
+                settings::Theme::Light => ColorScheme::Light,
+                settings::Theme::Dark => ColorScheme::Dark,
+            });
+        if let Some(size) = self.size.get() {
+            window.window().set_size(size);
+        }
+        let view = Rc::downgrade(self);
+        let with = move |f: &dyn Fn(&Rc<View>)| {
+            if let Some(view) = view.upgrade() {
+                f(&view);
+            }
+        };
+        let view = with.clone();
+        window.on_search(move |_| view(&|view| view.on_search()));
+        let view = with.clone();
+        window.on_moved(move |_| view(&|view| view.preview()));
+        let view = with.clone();
+        window.on_chosen(move |index, plain| view(&|view| view.on_chosen(index, plain)));
+        let view = with.clone();
+        window.on_removed(move |index| view(&|view| view.on_removed(index)));
+        window.on_dismissed(move || with(&|view| view.close()));
+        Ok(window)
+    }
+
+    /// Everything the window showed goes with it.
+    pub fn close(&self) {
+        let Some(window) = self.window.take() else {
+            return;
+        };
+        self.size.set(Some(window.window().size()));
+        let _ = window.hide();
+        self.ticket.set(self.ticket.get() + 1);
+        self.rows.take();
+        self.model.take();
+        self.previewed.take();
+        self.platform.give_way();
+        if self.permission.get() == Permission::AskNext {
+            self.permission.set(Permission::Asked);
+            self.platform.ask_to_paste();
+        }
+        // It may be the window that is calling, so it has to outlive this event.
+        Timer::single_shot(Duration::ZERO, move || drop(window));
+    }
+
+    pub fn pause(&self, on: bool) {
+        self.paused.set(on);
+        self.platform.set_paused(on);
+    }
+
+    /// Copies that are already on their way are still saved.
+    pub fn quit(&self) {
+        self.close();
+        self.clipboard.stop();
+        Timer::single_shot(QUIT_WAIT, || {
+            let _ = slint::quit_event_loop();
+        });
+    }
+
+    /// Says one sentence in the footer, now or when the window opens the next time.
+    pub fn tell(&self, text: &str) {
+        match self.window() {
+            Some(window) => window.set_notice(text.into()),
+            None => {
+                let mut notice = self.notice.borrow_mut();
+                if !notice.is_empty() {
+                    notice.push(' ');
+                }
+                notice.push_str(text);
+            }
+        }
+    }
+
+    fn on_reply(self: &Rc<Self>, reply: Reply) {
+        match reply {
+            Reply::Rows { ticket, rows } => self.on_rows(ticket, rows),
+            Reply::Preview(id, preview) => self.on_preview(id, preview),
+            Reply::Ready(formats) => self.clipboard.paste(formats),
+            Reply::Changed => self.refresh(),
+            Reply::Problem(text) if self.pasting.take() => self.explain(&text),
+            Reply::Problem(text) => self.tell(&sentence(&text)),
+            Reply::Stopped => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    }
+
+    fn on_clipboard(self: &Rc<Self>, done: Done) {
+        match done {
+            Done::Pasted(Pasted::Sent) => self.pasting.set(false),
+            Done::Pasted(Pasted::OnlyCopied(why)) => {
+                self.pasting.set(false);
+                if why == Blocked::NeedsPermission && self.permission.get() != Permission::Asked {
+                    self.permission.set(Permission::AskNext);
+                }
+                self.explain(only_copied(why));
+            }
+            Done::NotPasted(e) => {
+                self.pasting.set(false);
+                self.explain(&format!("Not pasted: {e}"));
+            }
+            Done::NotRead(e) => {
+                self.tell(&sentence(&format!("The last copy was not saved: {e}")));
+            }
+        }
+    }
+
+    // A paste that did not work is told at once. The window was hidden for it, so it comes back.
+    fn explain(self: &Rc<Self>, text: &str) {
+        self.tell(&sentence(text));
+        self.show();
+    }
+
+    fn on_search(&self) {
+        self.follow.set(false);
+        self.refresh();
+        if let Some(window) = self.window() {
+            window.set_notice("".into());
+        }
+    }
+
+    fn refresh(&self) {
+        if let Some(window) = self.window() {
+            self.list(&window.get_query());
+        }
+    }
+
+    fn list(&self, input: &str) {
+        let ticket = self.ticket.get() + 1;
+        self.ticket.set(ticket);
+        self.send(Job::List {
+            input: input.to_string(),
+            limit: MOST_ROWS,
+            ticket,
+        });
+    }
+
+    fn on_rows(&self, ticket: u64, mut rows: Vec<Row>) {
+        let Some(window) = self.window().filter(|_| ticket == self.ticket.get()) else {
+            return;
+        };
+        let now = now_ms();
+        let shown: Vec<ClipRow> = rows.iter_mut().map(|row| clip_row(row, now)).collect();
+        let model = Rc::new(VecModel::from(shown));
+
+        let old = selected(&window);
+        let index = if self.follow.replace(true) {
+            let kept = self.rows.borrow().get(old).map(|row| row.id);
+            let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
+            found.unwrap_or(old.min(rows.len().saturating_sub(1)))
+        } else {
+            0
+        };
+        self.rows.replace(rows);
+        self.model.replace(model.clone());
+        window.set_loading(false);
+        window.set_selected(index as i32);
+        window.set_rows(ModelRc::from(model));
+        self.preview();
+    }
+
+    fn preview(&self) {
+        let Some(window) = self.window() else { return };
+        let id = self.id_at(selected(&window));
+        if id == self.previewed.replace(id) {
+            return;
+        }
+        match id {
+            Some(id) => self.send(Job::Preview(id)),
+            None => window.set_preview(PreviewData::default()),
+        }
+    }
+
+    fn on_preview(&self, id: ClipId, preview: Preview) {
+        let Some(window) = self.window().filter(|_| self.previewed.get() == Some(id)) else {
+            return;
+        };
+        let rows = self.rows.borrow();
+        let Some(row) = rows.iter().find(|row| row.id == id) else {
+            return;
+        };
+        window.set_preview(preview_data(row, preview, self.settings.fixed_width));
+    }
+
+    fn on_chosen(&self, index: i32, plain: bool) {
+        let Some(id) = self.id_at(index as usize) else {
+            return;
+        };
+        self.pasting.set(true);
+        self.close();
+        self.send(Job::Paste { id, plain });
+    }
+
+    // The row goes at once, so that the next Delete is for the clip that took its place.
+    fn on_removed(&self, index: i32) {
+        let at = index as usize;
+        let (Some(window), Some(id)) = (self.window(), self.id_at(at)) else {
+            return;
+        };
+        let left = {
+            let mut rows = self.rows.borrow_mut();
+            rows.remove(at);
+            rows.len()
+        };
+        self.model.borrow().remove(at);
+        // A list that is under way still has the clip. The deletion asks for a new one.
+        self.ticket.set(self.ticket.get() + 1);
+        window.set_selected(at.min(left.saturating_sub(1)) as i32);
+        window.set_notice("".into());
+        self.send(Job::Delete(vec![id]));
+        self.preview();
+    }
+
+    fn id_at(&self, index: usize) -> Option<ClipId> {
+        self.rows.borrow().get(index).map(|row| row.id)
+    }
+
+    // The worker outlives the window, and at the very end nobody waits for an answer.
+    fn send(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+}
+
+fn selected(window: &MainWindow) -> usize {
+    usize::try_from(window.get_selected()).unwrap_or(0)
+}
+
+fn sentence(text: &str) -> String {
+    format!("{}.", text.trim_end_matches('.'))
+}
+
+fn only_copied(why: Blocked) -> &'static str {
+    match why {
+        Blocked::NeedsPermission => {
+            "Copied, but Hoardling may not press Cmd+V for you until it has the Accessibility permission"
+        }
+        Blocked::ElevatedTarget => {
+            "Copied, but that window runs as administrator, so press Ctrl+V there yourself"
+        }
+        Blocked::NoTarget => "Copied, but there is no window to paste into, so paste it yourself",
+        Blocked::NotInFront => {
+            "Copied, but the system did not bring that window to the front, so paste it yourself"
+        }
+    }
+}
+
+// Moves the text out of the row, so that it is there only once.
+fn clip_row(row: &mut Row, now: i64) -> ClipRow {
+    let (age, unit) = age(now - row.used_at);
+    let line = std::mem::take(&mut row.preview);
+    ClipRow {
+        age: age.into(),
+        age_unit: unit.into(),
+        line: if line.is_empty() {
+            "(blank)".into()
+        } else {
+            line.into()
+        },
+        ..Default::default()
+    }
+}
+
+fn age(ms: i64) -> (String, &'static str) {
+    let minutes = ms / 60_000;
+    let (hours, days) = (minutes / 60, minutes / 1440);
+    match minutes {
+        ..1 => ("now".into(), ""),
+        1..60 => (minutes.to_string(), "m"),
+        60..1440 => (hours.to_string(), "h"),
+        _ if days < 7 => (days.to_string(), "d"),
+        _ if days < 365 => ((days / 7).to_string(), "w"),
+        _ => ((days / 365).to_string(), "y"),
+    }
+}
+
+fn preview_data(row: &Row, preview: Preview, fixed_width: bool) -> PreviewData {
+    let when = when(row.used_at, now_ms(), utc_offset_minutes);
+    let mut data = PreviewData {
+        source: row
+            .source_app
+            .as_deref()
+            .map(app_name)
+            .unwrap_or_default()
+            .into(),
+        detail: if preview.size.is_empty() {
+            when.into()
+        } else {
+            format!("{}, {when}", preview.size).into()
+        },
+        ..Default::default()
+    };
+    match preview.content {
+        Content::Nothing => data.kind = PreviewKind::Nothing,
+        Content::Text(text) => {
+            data.kind = if fixed_width {
+                PreviewKind::Code
+            } else {
+                PreviewKind::Prose
+            };
+            data.text = text.into();
+        }
+        Content::Colour(text, [r, g, b]) => {
+            data.kind = PreviewKind::Colour;
+            data.text = text.into();
+            data.colour = Color::from_rgb_u8(r, g, b);
+        }
+        Content::Image(pixels) => {
+            data.kind = PreviewKind::Image;
+            data.image = Image::from_rgba8(pixels);
+        }
+        Content::Files(files) => {
+            data.kind = PreviewKind::Files;
+            let files = files.into_iter().map(|file| PreviewFile {
+                name: file.name.into(),
+                folder: file.folder.into(),
+            });
+            data.files = ModelRc::new(files.collect::<VecModel<_>>());
+        }
+    }
+    data
+}
+
+// "notepad.exe" on Windows, "com.apple.Notes" on macOS.
+fn app_name(source: &str) -> &str {
+    match source.strip_suffix(".exe") {
+        Some(name) => name,
+        None if source.matches('.').count() >= 2 => source.rsplit('.').next().unwrap_or(source),
+        None => source,
+    }
+}
+
+// The time alone for today, otherwise with the date in front.
+fn when(at: i64, now: i64, offset: impl Fn(i64) -> i32) -> String {
+    let local = |ms: i64| ms.saturating_add(i64::from(offset(ms)) * 60_000);
+    let day = |ms: i64| ms.div_euclid(86_400_000);
+    let minutes = local(at).rem_euclid(86_400_000) / 60_000;
+    let time = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+    if day(local(at)) == day(local(now)) {
+        return time;
+    }
+    let (year, month, date) = date(day(local(at)));
+    format!("{year}-{month:02}-{date:02} {time}")
+}
+
+// Counts in years from March, so that a leap day comes last.
+fn date(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day = days.rem_euclid(146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let date = day - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    (era * 400 + year + i64::from(month <= 2), month, date)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ages_are_short() {
+        const HOUR: i64 = 3_600_000;
+        for (ms, want) in [
+            (-5, ("now", "")),
+            (59_999, ("now", "")),
+            (60_000, ("1", "m")),
+            (HOUR, ("1", "h")),
+            (47 * HOUR, ("1", "d")),
+            (24 * 7 * HOUR, ("1", "w")),
+            (24 * 365 * HOUR, ("1", "y")),
+        ] {
+            let (number, unit) = age(ms);
+            assert_eq!((number.as_str(), unit), want, "{ms}");
+        }
+    }
+
+    #[test]
+    fn times_are_local() {
+        const NOON: i64 = 1_709_208_000_000; // 2024-02-29 12:00 UTC
+        const HOUR: i64 = 3_600_000;
+        assert_eq!(when(NOON, NOON + HOUR, |_| 60), "13:00");
+        assert_eq!(when(NOON, NOON + 24 * HOUR, |_| 0), "2024-02-29 12:00");
+        assert_eq!(when(NOON, NOON + 11 * HOUR, |_| 60), "2024-02-29 13:00");
+        assert_eq!(when(NOON + 24 * HOUR, 0, |_| -720), "2024-03-01 00:00");
+        assert_eq!(when(-1, NOON, |_| 0), "1969-12-31 23:59");
+        assert_eq!(when(0, NOON, |_| 0), "1970-01-01 00:00");
+    }
+
+    #[test]
+    fn sources_read_like_names() {
+        for (source, name) in [
+            ("notepad.exe", "notepad"),
+            ("com.apple.Notes", "Notes"),
+            ("bash", "bash"),
+        ] {
+            assert_eq!(app_name(source), name);
+        }
+    }
+}
