@@ -76,7 +76,8 @@ pub enum SendError {
     Refused,
     /// Nothing came back. The machine is asleep, or a firewall swallows the connection.
     NoAnswer,
-    /// It is not the machine we paired with, or it does not know us any more.
+    /// It is not the machine we paired with, or it does not know us any more. It can also have
+    /// stopped just then, or had no place for one more connection.
     WrongKey,
     Cancelled,
     /// Nothing moved any more part of the way through.
@@ -87,15 +88,17 @@ impl fmt::Display for SendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             SendError::NotAllowed(why) => return write!(f, "{why}"),
-            SendError::NotFound => "the other machine cannot be reached at its address",
+            SendError::NotFound => {
+                "the other machine cannot be reached at its address. It may be off, or it may have a new address. Pairing again takes that over"
+            }
             SendError::Refused => {
-                "the other machine did not take the clip. Sync may be off there, it may have stopped, or it may not accept this kind of clip"
+                "the other machine did not take the clip. Sync may be off or busy there, it may not accept this kind of clip, or it may run another version of Hoardling. If it refused files, Hoardling on that machine says why"
             }
             SendError::NoAnswer => {
-                "the other machine did not answer. It may be asleep, or a firewall is in the way"
+                "the other machine did not answer. It may be asleep, a firewall may be in the way, or it may have a new address. Pairing again takes that over"
             }
             SendError::WrongKey => {
-                "the machine at this address is not paired with this one. Pair them again"
+                "the two machines may not be paired any more. Try again, and pair them again if this stays"
             }
             SendError::Cancelled => "sending was cancelled",
             SendError::CutOff => "the connection to the other machine was lost",
@@ -152,7 +155,9 @@ impl fmt::Display for Refusal {
             Refusal::NoMark => {
                 "this drive cannot mark files as coming from another computer, so none are accepted. Move Hoardling to a drive with NTFS on Windows or APFS on macOS"
             }
-            Refusal::NotSaved => "the files could not be saved",
+            Refusal::NotSaved => {
+                "the files could not be saved in the folder for received files. Check that this folder can be opened"
+            }
         })
     }
 }
@@ -583,7 +588,7 @@ fn fill(
     data: &[u8],
     stopped: &dyn Fn() -> bool,
 ) -> Result<(), Refusal> {
-    mark(&file, path).map_err(|e| Refusal::of(&e, Refusal::NoMark))?;
+    mark(&file, path).map_err(|e| not_marked(&e))?;
     for part in data.chunks(PART as usize) {
         if stopped() {
             return Err(Refusal::NotSaved);
@@ -592,6 +597,22 @@ fn fill(
         written.map_err(|e| Refusal::of(&e, Refusal::NotSaved))?;
     }
     Ok(())
+}
+
+/// The error of a drive that cannot store a mark: a name that is not valid, or no support.
+#[cfg(windows)]
+const NO_PLACE_FOR_MARKS: i32 = 123;
+#[cfg(unix)]
+const NO_PLACE_FOR_MARKS: i32 = libc::ENOTSUP;
+
+fn not_marked(e: &io::Error) -> Refusal {
+    let no_place = e.raw_os_error() == Some(NO_PLACE_FOR_MARKS);
+    let why = if no_place {
+        Refusal::NoMark
+    } else {
+        Refusal::NotSaved
+    };
+    Refusal::of(e, why)
 }
 
 /// Marks a file as coming from another computer, so that the system asks before it runs it. Zone
@@ -742,7 +763,9 @@ fn to_uri(path: &Path) -> String {
     uri
 }
 
-fn to_path(uri: &str) -> Option<PathBuf> {
+/// The file that a line of a `text/uri-list` stands for. If the app does not keep a clip with
+/// received files, it has to delete them, and this tells which they are.
+pub fn to_path(uri: &str) -> Option<PathBuf> {
     let (scheme, rest) = uri.split_at_checked(7)?;
     if !scheme.eq_ignore_ascii_case("file://") {
         return None;
@@ -2315,12 +2338,15 @@ mod tests {
 
     #[test]
     fn refusal_names_the_cause() {
-        for (kind, refusal) in [
-            (io::ErrorKind::StorageFull, Refusal::DriveFull),
-            (io::ErrorKind::QuotaExceeded, Refusal::DriveFull),
-            (io::ErrorKind::InvalidFilename, Refusal::NoMark),
+        let no_place = io::Error::from_raw_os_error(NO_PLACE_FOR_MARKS);
+        for (e, refusal) in [
+            (io::ErrorKind::StorageFull.into(), Refusal::DriveFull),
+            (io::ErrorKind::QuotaExceeded.into(), Refusal::DriveFull),
+            (io::ErrorKind::PermissionDenied.into(), Refusal::NotSaved),
+            (io::ErrorKind::NotFound.into(), Refusal::NotSaved),
+            (no_place, Refusal::NoMark),
         ] {
-            assert_eq!(Refusal::of(&kind.into(), Refusal::NoMark), refusal);
+            assert_eq!(not_marked(&e), refusal, "{e}");
         }
     }
 
