@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = concat!("hoardling ", env!("CARGO_PKG_VERSION"));
 
@@ -50,6 +50,9 @@ pub enum Command {
     Start {
         hidden: bool,
     },
+    /// The visible start of a copy that Hoardling restarted as administrator,
+    /// with the data folder of the old one. A running copy does not take it.
+    Elevated(PathBuf),
     Show,
     Hide,
     Pause,
@@ -109,6 +112,7 @@ impl Command {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Command::Start { .. } => "start",
+            Command::Elevated(_) => "--elevated",
             Command::Show => "show",
             Command::Hide => "hide",
             Command::Pause => "pause",
@@ -257,6 +261,7 @@ fn parse_with(
         "--hidden" => return Ok(Command::Start { hidden: true }),
         "--help" | "-h" | "help" => return Ok(Command::Help),
         "--version" | "-V" => return Ok(Command::Version),
+        "--elevated" => return elevated(rest),
         name if !NAMES.contains(&name) => return Err(unknown(name)),
         _ => {}
     }
@@ -276,6 +281,15 @@ fn parse_with(
         _ => return Err(format!("there are too many words after {name}")),
     };
     Command::from_parts(name, argument)
+}
+
+// A restart as administrator begins in another working folder, so only the
+// full path names the same data.
+fn elevated(rest: &[String]) -> Result<Command, String> {
+    match rest {
+        [folder] if Path::new(folder).is_absolute() => Ok(Command::Elevated(folder.into())),
+        _ => Err("--elevated needs the full path of the data folder".into()),
+    }
 }
 
 fn read_text(input: &mut impl Read) -> Result<String, String> {
@@ -381,6 +395,41 @@ mod tests {
         assert_eq!(parsed(&[]), Ok(Command::Start { hidden: false }));
         // What the login entries on both systems pass.
         assert_eq!(parsed(&["--hidden"]), Ok(Command::Start { hidden: true }));
+    }
+
+    #[test]
+    fn a_restart_names_the_data_folder() {
+        let folder = here("data");
+        let restarted = parsed(&["--elevated", folder.to_str().unwrap()]);
+        assert_eq!(restarted, Ok(Command::Elevated(folder)));
+        assert!(!HELP.contains("--elevated"));
+    }
+
+    #[test]
+    fn a_restart_without_a_folder_is_refused() {
+        for args in [
+            &["--elevated"][..],
+            &["--elevated", ""],
+            &["--elevated", "relative"],
+        ] {
+            let message = parsed(args).unwrap_err();
+            assert!(message.contains("folder"), "{args:?}: {message}");
+        }
+        let extra = here("data");
+        let extra = extra.to_str().unwrap();
+        assert!(parsed(&["--elevated", extra, "quit"]).is_err());
+    }
+
+    // A running copy builds every command it is sent with `from_parts`.
+    #[test]
+    fn a_running_copy_takes_no_restart() {
+        let command = Command::Elevated(here("data"));
+        let argument = command.argument().unwrap().into_owned();
+        assert!(Command::from_parts(command.name(), argument).is_err());
+        let folder = here("data").to_str().unwrap().to_owned();
+        for name in ["--elevated", "elevated"] {
+            assert!(Command::from_parts(name, folder.clone()).is_err());
+        }
     }
 
     #[test]
