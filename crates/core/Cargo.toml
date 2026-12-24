@@ -8,7 +8,7 @@ license.workspace = true
 
 [features]
 default = ["store"]
-store = ["dep:rusqlite"]
+store = ["dep:rusqlite", "dep:regex-automata"]
 scripts = ["dep:rhai"]
 
 [dependencies]
@@ -16,6 +16,7 @@ blake3.workspace = true
 getrandom.workspace = true
 qrcode.workspace = true
 regex.workspace = true
+regex-automata = { workspace = true, optional = true }
 rhai = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 serde.workspace = true
