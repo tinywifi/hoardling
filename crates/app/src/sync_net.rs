@@ -1,27 +1,37 @@
 use crate::peers::{Kinds, Outgoing, PeerId, Peers, WhyNot, allowed};
 use hoardling_core::{Capture, Format, Kind};
-use hoardling_sync::SyncError;
+use hoardling_sync::{Peer, SyncError};
 use std::{
     ffi::OsStr,
+    fmt::Write as _,
     fs,
     io::{self, Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
-    thread,
-    time::{Duration, Instant},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Where a machine listens for clips. Nothing is registered for this port, and it is below the
+/// range that Windows and macOS give out by themselves.
+pub const PORT: u16 = 47215;
+
+const MAX_CONNECTIONS: usize = 4;
 /// A clip is held in memory as a whole on both sides.
 const MAX_BYTES: u64 = 64 << 20;
+const MAX_SAME_NAME: u32 = 999;
+const MAX_FILE_NAME: usize = 200;
 
 const CONNECT: Duration = Duration::from_secs(5);
 /// How long nothing may move on a connection.
 const SILENCE: Duration = Duration::from_secs(10);
+/// How long someone who has not shown who they are may take in all.
+const STRANGER: Duration = Duration::from_secs(5);
 const LONGEST_PAUSE: Duration = Duration::from_millis(20);
 
 /// A copied file travels as a format with this in front of its name, and what is in the file
@@ -51,6 +61,12 @@ pub enum SendError {
     Cancelled,
     /// The connection ended part of the way through.
     CutOff,
+}
+
+// Has no `Debug`, because it holds a clip.
+pub struct Received {
+    pub from: PeerId,
+    pub clip: Capture,
 }
 
 /// Sends one clip on a thread of its own, where `done` is called too. Only if the system has no
@@ -144,6 +160,211 @@ fn read_file(path: &Path, most: u64) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     fs::File::open(path)?.take(most).read_to_end(&mut data)?;
     Ok(data)
+}
+
+/// Listens for clips from paired machines until the listener is stopped or dropped. `on` is
+/// called on other threads, for one clip at a time. It has to return soon, because the sender
+/// waits for it.
+pub fn start(peers: Peers, on: impl Fn(Received) + Send + 'static) -> io::Result<Listener> {
+    listen(PORT, peers, on)
+}
+
+/// `start` on another port, where 0 means any that is free.
+pub fn listen(
+    port: u16,
+    peers: Peers,
+    on: impl Fn(Received) + Send + 'static,
+) -> io::Result<Listener> {
+    let on = Arc::new(Mutex::new(on));
+    open(port, move |socket, shared| {
+        loop {
+            let place = shared.place();
+            let Some((stream, _)) = shared.next(&socket) else {
+                return;
+            };
+            let (peers, on) = (peers.clone(), on.clone());
+            // Without a thread for it the connection is closed.
+            let _ = thread::Builder::new().spawn(move || {
+                take_clip(stream, &peers, &place.0.stop, &on);
+                drop(place);
+            });
+        }
+    })
+}
+
+fn take_clip(
+    stream: TcpStream,
+    peers: &Peers,
+    stop: &AtomicBool,
+    on: &Mutex<impl Fn(Received)>,
+) -> Option<()> {
+    let known: Vec<Peer> = peers.list().iter().map(|m| m.peer()).collect();
+    let mut wire = Held {
+        stream: Wire::new(stream, stop, STRANGER).ok()?,
+        held: Vec::new(),
+    };
+    let received = hoardling_sync::receive(&mut wire, peers.identity(), &known, MAX_BYTES);
+    let (sender, formats) = received.ok()?;
+    let from = PeerId::from(known.get(sender)?);
+    if stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    // The switches are read now, since they may have changed after the connection was opened.
+    let clip = incoming(
+        peers.switches(&from).receive,
+        peers.folder().as_deref(),
+        formats,
+    )?;
+    on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
+    wire.release().ok()
+}
+
+/// What is kept of a clip from another machine, or nothing if it is refused.
+fn incoming(kinds: Kinds, folder: Option<&Path>, formats: Vec<Format>) -> Option<Capture> {
+    let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH);
+    let mut clip = Capture {
+        formats,
+        source_app: None,
+        at: since_1970.map_or(0, |t| t.as_millis() as i64),
+    };
+    let kind = if clip.formats.iter().any(|f| f.name.starts_with(FILE)) {
+        Kind::Files
+    } else {
+        clip.kind()
+    };
+    if !kinds.holds(kind) {
+        return None;
+    }
+    clip.formats = if kind == Kind::Files {
+        vec![save_files(folder?, &clip.formats)?]
+    } else {
+        keep(kinds, clip.formats)
+    };
+    Some(clip)
+}
+
+/// Saves all files or none, and gives the list of where they are now.
+fn save_files(folder: &Path, formats: &[Format]) -> Option<Format> {
+    let mut saved: Vec<PathBuf> = Vec::new();
+    for format in formats {
+        let Some(name) = format.name.strip_prefix(FILE) else {
+            continue;
+        };
+        match save_file(folder, &safe_name(name), &format.data) {
+            Ok(path) => saved.push(path),
+            Err(_) => {
+                for path in saved {
+                    let _ = fs::remove_file(path);
+                }
+                return None;
+            }
+        }
+    }
+    let uris: Vec<String> = saved.iter().map(|path| to_uri(path)).collect();
+    (!uris.is_empty()).then(|| Format {
+        name: FILE_LIST.to_string(),
+        data: uris.join("\r\n").into_bytes(),
+    })
+}
+
+/// Never writes over a file that is there already.
+fn save_file(folder: &Path, name: &str, data: &[u8]) -> io::Result<PathBuf> {
+    let (stem, ending) = split_ending(name);
+    for n in 1..=MAX_SAME_NAME {
+        let path = folder.join(match n {
+            1 => name.to_string(),
+            _ => format!("{stem} ({n}){ending}"),
+        });
+        let mut options = fs::OpenOptions::new();
+        match options.write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                let written = file.write_all(data);
+                drop(file);
+                if written.is_err() {
+                    let _ = fs::remove_file(&path);
+                }
+                return written.map(|()| path);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Makes a name from another machine into one that stays in the folder and means an ordinary
+/// file on every system.
+fn safe_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let cleaned: String = last
+        .chars()
+        .filter(|&c| !c.is_control() && !turns_text(c))
+        .map(|c| if "<>:\"|?*".contains(c) { '_' } else { c })
+        .collect();
+    // Windows drops dots and spaces at the end. One at the start would hide the file, and some
+    // hidden files are run by a shell.
+    let (stem, ending) = split_ending(cleaned.trim_matches(['.', ' ']));
+    let mut stem = stem.to_string();
+    while stem.len() + ending.len() > MAX_FILE_NAME {
+        stem.pop();
+    }
+    if stem.is_empty() {
+        stem.push_str("file");
+    }
+    if is_device(&stem) {
+        stem.insert(0, '_');
+    }
+    stem + ending
+}
+
+fn split_ending(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(at) if at > 0 && name.len() - at <= 20 => name.split_at(at),
+        _ => (name, ""),
+    }
+}
+
+/// Characters that change the reading direction can make `exe` at the end look like `txt`.
+fn turns_text(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Windows opens a device for these names, in any folder and with any ending.
+fn is_device(name: &str) -> bool {
+    let first = name.split('.').next().unwrap_or_default();
+    let first = first.trim_end().to_uppercase();
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&first.as_str()) {
+        return true;
+    }
+    let number = first
+        .strip_prefix("COM")
+        .or_else(|| first.strip_prefix("LPT"));
+    number.is_some_and(|n| n.chars().count() == 1 && n.contains(|c| "0123456789¹²³".contains(c)))
+}
+
+fn to_uri(path: &Path) -> String {
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+    #[cfg(not(unix))]
+    let slashed = path.to_string_lossy().replace('\\', "/");
+    #[cfg(not(unix))]
+    let bytes = slashed.as_bytes();
+
+    // A share already starts with the two slashes that come before a host.
+    let mut uri = String::from(match bytes {
+        [b'/', b'/', ..] => "file:",
+        [b'/', ..] => "file://",
+        _ => "file:///",
+    });
+    for (i, &b) in bytes.iter().enumerate() {
+        let drive = cfg!(windows) && i == 1 && b == b':';
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) || drive {
+            uri.push(char::from(b));
+        } else {
+            let _ = write!(uri, "%{b:02X}");
+        }
+    }
+    uri
 }
 
 fn to_path(uri: &str) -> Option<PathBuf> {
@@ -352,24 +573,176 @@ impl Write for Wire<'_> {
     }
 }
 
+/// Keeps back what was written last until something is read. The library's last word is that the
+/// clip has arrived, and the sender should only hear that once the clip was accepted and saved.
+struct Held<S> {
+    stream: S,
+    held: Vec<u8>,
+}
+
+impl<S: Write> Held<S> {
+    fn release(&mut self) -> io::Result<()> {
+        self.stream.write_all(&self.held)?;
+        self.held.clear();
+        Ok(())
+    }
+}
+
+impl<S: Read + Write> Read for Held<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.release()?;
+        self.stream.read(buf)
+    }
+}
+
+impl<S> Write for Held<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.held.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// An open port. It is closed when this is stopped or dropped.
+pub struct Listener {
+    port: u16,
+    shared: Arc<Shared>,
+    thread: JoinHandle<()>,
+}
+
+impl Listener {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The addresses of this computer on its local networks.
+    pub fn addresses(&self) -> Vec<IpAddr> {
+        let mut all = own_addresses();
+        all.retain(|ip| ip.is_ipv4() && is_local(*ip) && !ip.is_loopback());
+        all
+    }
+
+    /// Nothing listens any more when this returns, and connections that are open end.
+    pub fn stop(self) {}
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.shared.stop();
+        // Only a connection wakes a thread that waits for one. Should none get through, the
+        // thread ends with the next that does.
+        let give_up = Instant::now() + Duration::from_secs(1);
+        while !self.thread.is_finished() && Instant::now() < give_up {
+            let own = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+            let _ = TcpStream::connect_timeout(&own, Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// An empty name stands for this computer.
+#[cfg(windows)]
+fn own_addresses() -> Vec<IpAddr> {
+    let all = std::net::ToSocketAddrs::to_socket_addrs(&("", 0));
+    all.map(|all| all.map(|a| a.ip()).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn own_addresses() -> Vec<IpAddr> {
+    let all = if_addrs::get_if_addrs().unwrap_or_default();
+    all.iter().map(|interface| interface.ip()).collect()
+}
+
+// Only IPv4, so that one socket is enough. A home network always has it.
+fn open(
+    port: u16,
+    accept: impl FnOnce(TcpListener, Arc<Shared>) + Send + 'static,
+) -> io::Result<Listener> {
+    let socket = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
+    let port = socket.local_addr()?.port();
+    let shared = Arc::new(Shared::default());
+    let theirs = shared.clone();
+    let thread = thread::Builder::new().spawn(move || accept(socket, theirs))?;
+    Ok(Listener {
+        port,
+        shared,
+        thread,
+    })
+}
+
+#[derive(Default)]
+struct Shared {
+    stop: AtomicBool,
+    busy: Mutex<usize>,
+    free: Condvar,
+}
+
+impl Shared {
+    /// Waits until fewer than the most connections are open. Others queue in the system
+    /// meanwhile, and strangers do not hold a place for long.
+    fn place(self: &Arc<Self>) -> Place {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        while *busy >= MAX_CONNECTIONS && !self.stop.load(Ordering::Relaxed) {
+            busy = self.free.wait(busy).unwrap_or_else(PoisonError::into_inner);
+        }
+        *busy += 1;
+        Place(self.clone())
+    }
+
+    /// The next connection from the local network, or nothing after a stop.
+    fn next(&self, socket: &TcpListener) -> Option<(TcpStream, SocketAddr)> {
+        loop {
+            let accepted = socket.accept();
+            if self.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            match accepted {
+                Ok((stream, from)) if is_local(from.ip()) => return Some((stream, from)),
+                Ok(_) => {}
+                // An error can last, for example while no more sockets are to be had.
+                Err(_) => thread::sleep(Duration::from_millis(200)),
+            }
+        }
+    }
+
+    fn stop(&self) {
+        // Under the lock, so that it cannot fall between looking at the flag and waiting.
+        let _busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stop.store(true, Ordering::Relaxed);
+        self.free.notify_all();
+    }
+}
+
+struct Place(Arc<Shared>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut busy = self.0.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        *busy -= 1;
+        self.0.free.notify_one();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hoardling_sync::Peer;
-    use std::net::{Ipv4Addr, TcpListener};
     use tempfile::TempDir;
 
     const LONG: Duration = Duration::from_secs(40);
 
     struct Machine {
-        _dir: TempDir,
+        dir: TempDir,
         peers: Peers,
     }
 
     fn machine() -> Machine {
         let dir = tempfile::tempdir().unwrap();
         let peers = Peers::load(dir.path(), &["keepass*".to_string()]).unwrap();
-        Machine { _dir: dir, peers }
+        Machine { dir, peers }
     }
 
     impl Machine {
@@ -380,6 +753,12 @@ mod tests {
                 public: other.peers.identity().public(),
             };
             self.peers.add(peer, here(port))
+        }
+
+        fn listen(&self) -> (Listener, mpsc::Receiver<Received>) {
+            let (tell, got) = mpsc::channel();
+            let on = move |r| tell.send(r).unwrap();
+            (listen(0, self.peers.clone(), on).unwrap(), got)
         }
 
         fn send(&self, to: &PeerId, clip: Outgoing) -> Result<(), SendError> {
@@ -400,6 +779,32 @@ mod tests {
             });
             told
         }
+
+        /// Sends formats as they are, without any of our own rules.
+        fn send_raw(&self, to: &Machine, port: u16, formats: &[Format]) -> Result<(), SyncError> {
+            let stream = TcpStream::connect(here(port)).unwrap();
+            let to = Peer {
+                name: "other".to_string(),
+                public: to.peers.identity().public(),
+            };
+            hoardling_sync::send(stream, self.peers.identity(), &to, formats)
+        }
+    }
+
+    /// Two machines that know each other, the second one listening.
+    fn pair_of() -> (
+        Machine,
+        PeerId,
+        Machine,
+        PeerId,
+        Listener,
+        mpsc::Receiver<Received>,
+    ) {
+        let (desk, laptop) = (machine(), machine());
+        let (listener, got) = laptop.listen();
+        let to = desk.knows(&laptop, listener.port());
+        let from = laptop.knows(&desk, 1);
+        (desk, to, laptop, from, listener, got)
     }
 
     fn here(port: u16) -> SocketAddr {
@@ -428,9 +833,118 @@ mod tests {
         clip(&[format("text/plain", text.as_bytes())])
     }
 
+    fn all() -> Kinds {
+        Kinds {
+            text: true,
+            images: true,
+            files: true,
+        }
+    }
+
+    fn send_kinds(m: &Machine, id: &PeerId, send: Kinds) {
+        let mut switches = m.peers.switches(id);
+        switches.send = send;
+        m.peers.set_switches(id, switches);
+    }
+
+    fn receive_kinds(m: &Machine, id: &PeerId, receive: Kinds) {
+        let mut switches = m.peers.switches(id);
+        switches.receive = receive;
+        m.peers.set_switches(id, switches);
+    }
+
     fn free_port() -> u16 {
         let socket = TcpListener::bind(here(0)).unwrap();
         socket.local_addr().unwrap().port()
+    }
+
+    fn refuses(port: u16) -> bool {
+        matches!(
+            TcpStream::connect(here(port)),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused
+        )
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn nothing_listens_before_start_or_after_stop() {
+        let m = machine();
+        let port = free_port();
+        assert!(refuses(port));
+        let listener = listen(port, m.peers.clone(), |_| {}).unwrap();
+        assert_eq!(listener.port(), port);
+        let mut open = TcpStream::connect(here(port)).unwrap();
+        assert!(listen(port, m.peers.clone(), |_| {}).is_err());
+
+        let started = Instant::now();
+        listener.stop();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(refuses(port));
+        open.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        match open.read(&mut [0]) {
+            Ok(count) => assert_eq!(count, 0),
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::ConnectionReset),
+        }
+        drop(listen(port, m.peers.clone(), |_| {}).unwrap());
+        assert!(refuses(port));
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_busy_places() {
+        let m = machine();
+        let (listener, _got) = m.listen();
+        let _busy: Vec<TcpStream> = (0..MAX_CONNECTIONS + 2)
+            .map(|_| TcpStream::connect(here(listener.port())).unwrap())
+            .collect();
+        thread::sleep(Duration::from_millis(200));
+        let (port, started) = (listener.port(), Instant::now());
+        listener.stop();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(refuses(port));
+    }
+
+    #[test]
+    fn paired_machine_gets_the_clip() {
+        let (desk, to, _laptop, from, _listener, got) = pair_of();
+        let sent = clip(&[
+            format("text/html", b"<b>hej</b>"),
+            format("private-format", b"C:\\secret"),
+            format("text/plain", "hej 日本".as_bytes()),
+        ]);
+        assert_eq!(desk.send(&to, sent), Ok(()));
+        let received = got.recv_timeout(LONG).unwrap();
+        assert_eq!(received.from, from);
+        assert_eq!(received.clip.source_app, None);
+        assert!(received.clip.at > 1_700_000_000_000);
+        assert_eq!(
+            received.clip.formats,
+            [
+                format("text/plain", "hej 日本".as_bytes()),
+                format("text/html", b"<b>hej</b>"),
+            ]
+        );
+    }
+
+    #[test]
+    fn unpaired_machine_is_refused() {
+        let (desk, to, laptop, from, _listener, got) = pair_of();
+        laptop.peers.remove(&from);
+        assert_eq!(desk.send(&to, text("hello")), Err(SendError::WrongKey));
+        assert!(got.try_recv().is_err());
+
+        desk.peers.remove(&to);
+        assert_eq!(
+            desk.send(&to, text("hello")),
+            Err(SendError::NotAllowed(WhyNot::NotPaired))
+        );
     }
 
     #[test]
@@ -467,10 +981,14 @@ mod tests {
     }
 
     #[test]
-    fn unreachable_and_refused_read_differently() {
-        let (desk, laptop) = (machine(), machine());
+    fn unreachable_refused_and_wrong_key_read_differently() {
+        let (desk, laptop, stranger) = (machine(), machine(), machine());
         let to = desk.knows(&laptop, free_port());
         assert_eq!(desk.send(&to, text("hello")), Err(SendError::Refused));
+
+        let (listener, _got) = stranger.listen();
+        desk.knows(&laptop, listener.port());
+        assert_eq!(desk.send(&to, text("hello")), Err(SendError::WrongKey));
 
         // The system takes the connection, and then nobody says anything.
         let silent = TcpListener::bind(here(0)).unwrap();
@@ -590,6 +1108,129 @@ mod tests {
         assert_eq!(desk.send(&to, text("hello")), Err(refused));
     }
 
+    #[test]
+    fn slow_client_does_not_block_others() {
+        let (desk, to, _laptop, _, listener, got) = pair_of();
+        let slow = || TcpStream::connect(here(listener.port())).unwrap();
+        let mut open: Vec<TcpStream> = (1..MAX_CONNECTIONS).map(|_| slow()).collect();
+        let started = Instant::now();
+        assert_eq!(desk.send(&to, text("one")), Ok(()));
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        // More of them than there are places. Each one is put out after a while.
+        open.extend((0..3).map(|_| slow()));
+        assert_eq!(desk.send(&to, text("two")), Ok(()));
+        assert!(started.elapsed() < Duration::from_secs(9));
+        assert_eq!(got.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn stranger_who_sends_byte_by_byte_is_put_out() {
+        let (_desk, _, _laptop, _, listener, _got) = pair_of();
+        let mut slow = TcpStream::connect(here(listener.port())).unwrap();
+        slow.set_nodelay(true).unwrap();
+        let started = Instant::now();
+        slow.write_all(&[1, 0]).unwrap();
+        while slow.write_all(&[1]).is_ok() {
+            assert!(started.elapsed() < Duration::from_secs(8));
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(started.elapsed() > Duration::from_secs(4));
+    }
+
+    #[test]
+    fn switches_apply_to_the_next_clip() {
+        let (desk, to, laptop, from, _listener, got) = pair_of();
+        assert_eq!(desk.send(&to, text("one")), Ok(()));
+        assert_eq!(got.try_iter().count(), 1);
+
+        let no_text = Kinds {
+            text: false,
+            ..all()
+        };
+        receive_kinds(&laptop, &from, no_text);
+        assert_eq!(desk.send(&to, text("two")), Err(SendError::Refused));
+        receive_kinds(&laptop, &from, Kinds::default());
+        assert_eq!(desk.send(&to, text("three")), Err(SendError::Refused));
+        assert_eq!(got.try_iter().count(), 0);
+
+        receive_kinds(&laptop, &from, all());
+        assert_eq!(desk.send(&to, text("four")), Ok(()));
+        assert_eq!(got.try_iter().count(), 1);
+
+        send_kinds(&desk, &to, no_text);
+        assert_eq!(
+            desk.send(&to, text("five")),
+            Err(SendError::NotAllowed(WhyNot::Kind(Kind::Text)))
+        );
+    }
+
+    #[test]
+    fn picture_beside_text_follows_its_own_switch() {
+        let (desk, to, laptop, from, _listener, got) = pair_of();
+        let both = [format("text/plain", b"cells"), format("image/png", b"dots")];
+        let only_text = Kinds {
+            text: true,
+            ..Kinds::default()
+        };
+        let sent = |formats: &[Format]| {
+            assert_eq!(desk.send(&to, clip(formats)), Ok(()));
+            got.recv_timeout(LONG).unwrap().clip.formats
+        };
+        assert_eq!(sent(&both), both);
+        receive_kinds(&laptop, &from, only_text);
+        assert_eq!(sent(&both), both[..1]);
+        receive_kinds(&laptop, &from, all());
+        send_kinds(&desk, &to, only_text);
+        assert_eq!(sent(&both), both[..1]);
+    }
+
+    #[test]
+    fn files_arrive_in_the_folder() {
+        let (desk, to, laptop, from, _listener, got) = pair_of();
+        let (one, two) = (desk.dir.path().join("a b"), desk.dir.path().join("å#"));
+        for (dir, data) in [(&one, b"first"), (&two, b"other")] {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("rapport 100%.tar.gz"), data).unwrap();
+        }
+        let uris = [&one, &two].map(|dir| to_uri(&dir.join("rapport 100%.tar.gz")));
+        let list = format!("# copied\r\n{}\r\n{}\r\n", uris[0], uris[1]);
+        let files = || {
+            clip(&[
+                format(FILE_LIST, list.as_bytes()),
+                format("text/plain", b"where it was"),
+            ])
+        };
+
+        let folder = laptop.dir.path().join("från andra");
+        laptop.peers.set_folder(Some(folder.clone()));
+        assert_eq!(desk.send(&to, files()), Err(SendError::Refused));
+        receive_kinds(&laptop, &from, all());
+        laptop.peers.set_folder(None);
+        assert_eq!(desk.send(&to, files()), Err(SendError::Refused));
+        laptop.peers.set_folder(Some(folder.clone()));
+        assert_eq!(desk.send(&to, files()), Err(SendError::Refused));
+        assert!(!folder.exists());
+        assert!(got.try_recv().is_err());
+
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(desk.send(&to, files()), Ok(()));
+        let formats = got.recv_timeout(LONG).unwrap().clip.formats;
+        assert_eq!(formats.len(), 1);
+        assert_eq!(formats[0].name, FILE_LIST);
+        let list = String::from_utf8(formats[0].data.clone()).unwrap();
+        let paths: Vec<PathBuf> = list.lines().map(|uri| to_path(uri).unwrap()).collect();
+        assert_eq!(
+            paths,
+            [
+                folder.join("rapport 100%.tar.gz"),
+                folder.join("rapport 100%.tar (2).gz"),
+            ]
+        );
+        assert_eq!(fs::read(&paths[0]).unwrap(), b"first");
+        assert_eq!(fs::read(&paths[1]).unwrap(), b"other");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn file_copied_in_finder_keeps_its_name() {
@@ -608,5 +1249,170 @@ mod tests {
         assert!(uri.starts_with("file:///.file/id="), "{uri}");
         let files = read_files(&[format(FILE_LIST, uri.as_bytes())]);
         assert_eq!(files, Ok(vec![format("file:my notes.txt", b"hello")]));
+    }
+
+    #[test]
+    fn folders_and_huge_files_stay_here() {
+        let (desk, to, _laptop, _, _listener, _got) = pair_of();
+        let send = |path: &Path| {
+            let list = format(FILE_LIST, to_uri(path).as_bytes());
+            desk.send(&to, clip(&[list]))
+        };
+        let why = |why| Err(SendError::NotAllowed(why));
+        assert_eq!(send(desk.dir.path()), why(WhyNot::Unreadable));
+        let huge = desk.dir.path().join("huge");
+        fs::File::create(&huge)
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        assert_eq!(send(&huge), why(WhyNot::TooLarge));
+        let large = text(&"x".repeat(MAX_BYTES as usize));
+        assert_eq!(desk.send(&to, large), why(WhyNot::TooLarge));
+    }
+
+    #[test]
+    fn received_name_cannot_leave_the_folder() {
+        for (name, safe) in [
+            ("notes.txt", "notes.txt"),
+            ("../../evil.txt", "evil.txt"),
+            ("..\\..\\evil.txt", "evil.txt"),
+            ("/etc/passwd", "passwd"),
+            ("C:\\Windows\\evil.dll", "evil.dll"),
+            ("C:evil.dll", "C_evil.dll"),
+            ("notes.txt:hidden", "notes.txt_hidden"),
+            ("..", "file"),
+            ("", "file"),
+            ("a/", "file"),
+            (" . ", "file"),
+            (".zshenv", "zshenv"),
+            ("evil.exe. . ", "evil.exe"),
+            ("a\0b\nc\u{7f}.txt", "abc.txt"),
+            ("fdp\u{202e}txt.exe", "fdptxt.exe"),
+            ("CON", "_CON"),
+            ("nul.txt", "_nul.txt"),
+            ("aux .tar.gz", "_aux .tar.gz"),
+            ("com1.txt", "_com1.txt"),
+            ("LPT².txt", "_LPT².txt"),
+            ("COM10.txt", "COM10.txt"),
+            ("console.txt", "console.txt"),
+            ("naïve 日本.txt", "naïve 日本.txt"),
+        ] {
+            assert_eq!(safe_name(name), safe, "{name:?}");
+        }
+        for long in [
+            "日".repeat(300) + ".txt",
+            [".", "x"].map(|c| c.repeat(300)).concat(),
+        ] {
+            assert!(safe_name(&long).len() <= MAX_FILE_NAME);
+        }
+        assert!(safe_name(&("日".repeat(300) + ".txt")).ends_with("日.txt"));
+
+        let (desk, _, laptop, from, listener, got) = pair_of();
+        receive_kinds(&laptop, &from, all());
+        let folder = laptop.dir.path().join("received");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("passwd"), "mine").unwrap();
+        let before = names_in(laptop.dir.path());
+        laptop.peers.set_folder(Some(folder.clone()));
+        let absolute = laptop.dir.path().join("absolute").display().to_string();
+        let hostile = [
+            "file:../up",
+            "file:..\\down",
+            "file:/etc/passwd",
+            &format!("file:{absolute}"),
+            "file:..",
+        ]
+        .map(|name| format(name, b"theirs"));
+        desk.send_raw(&laptop, listener.port(), &hostile).unwrap();
+        let formats = got.recv_timeout(LONG).unwrap().clip.formats;
+        assert_eq!(formats[0].data.split(|&b| b == b'\n').count(), 5);
+        assert_eq!(names_in(laptop.dir.path()), before);
+        let expect = ["absolute", "down", "file", "passwd", "passwd (2)", "up"];
+        assert_eq!(names_in(&folder), expect);
+        assert_eq!(fs::read(folder.join("passwd")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn paths_from_another_machine_are_refused() {
+        let (desk, _, laptop, from, listener, got) = pair_of();
+        receive_kinds(&laptop, &from, all());
+        laptop.peers.set_folder(Some(laptop.dir.path().into()));
+        let share = format(FILE_LIST, b"file://evil.example/share/x");
+        let plain = format("text/plain", b"hello");
+        for formats in [vec![share.clone()], vec![share.clone(), plain.clone()]] {
+            let sent = desk.send_raw(&laptop, listener.port(), &formats);
+            assert!(matches!(sent, Err(SyncError::Closed)), "{sent:?}");
+        }
+        assert!(got.try_recv().is_err());
+
+        let shell = format("Shell IDList Array", b"\\\\evil.example\\share");
+        let formats = [plain.clone(), shell, plain.clone()];
+        desk.send_raw(&laptop, listener.port(), &formats).unwrap();
+        assert_eq!(got.recv_timeout(LONG).unwrap().clip.formats, [plain]);
+    }
+
+    #[test]
+    fn half_saved_files_are_removed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("taken");
+        for n in 1..=MAX_SAME_NAME {
+            let name = match n {
+                1 => path.clone(),
+                _ => dir.path().join(format!("taken ({n})")),
+            };
+            fs::write(name, "").unwrap();
+        }
+        let files = [format("file:new", b"1"), format("file:taken", b"2")];
+        assert!(save_files(dir.path(), &files).is_none());
+        assert_eq!(names_in(dir.path()).len(), MAX_SAME_NAME as usize);
+    }
+
+    #[test]
+    fn paths_and_uris_match() {
+        let path = if cfg!(windows) {
+            "C:\\a b\\é#%.txt"
+        } else {
+            "/a b/é#%.txt"
+        };
+        let uri = to_uri(Path::new(path));
+        assert!(uri.starts_with("file:///"), "{uri}");
+        assert!(uri.ends_with("a%20b/%C3%A9%23%25.txt"), "{uri}");
+        assert_eq!(to_path(&uri), Some(path.into()));
+        assert_eq!(
+            to_path(&uri.replace("file:///", "FILE://localhost/")),
+            Some(path.into())
+        );
+        for bad in [
+            "",
+            "file:",
+            "file://",
+            "http://a/b",
+            "file:///%",
+            "file:///%zz",
+            "é",
+        ] {
+            assert_eq!(to_path(bad), None, "{bad}");
+        }
+        let share = to_path("file://server/share/a%20b");
+        if cfg!(windows) {
+            assert_eq!(share, Some("\\\\server\\share\\a b".into()));
+            let uri = to_uri(Path::new("\\\\server\\share\\a b"));
+            assert_eq!(uri, "file://server/share/a%20b");
+        } else {
+            assert_eq!(share, None);
+        }
+    }
+
+    #[test]
+    fn own_addresses_are_local_ones() {
+        let (listener, _got) = machine().listen();
+        let own = listener.addresses();
+        assert!(own.iter().all(|ip| is_local(*ip) && !ip.is_loopback()));
+        // Choosing a route sends nothing.
+        let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if probe.connect("192.0.2.1:9").is_ok() {
+            let ip = probe.local_addr().unwrap().ip();
+            assert_eq!(own.contains(&ip), is_local(ip));
+        }
     }
 }
