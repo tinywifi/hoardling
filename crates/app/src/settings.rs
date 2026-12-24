@@ -1,5 +1,5 @@
 use crate::help::{self, Control};
-use crate::keymap::{Keymap, normalize};
+use crate::keymap::{Keymap, global_hotkey};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -454,7 +454,8 @@ impl Settings {
         self.part(&id.replace('-', "_")).map(Stored::value)
     }
 
-    /// Changes nothing when the value does not fit.
+    /// Changes nothing when the value does not fit. For a hotkey, ask `global_hotkey` first if there
+    /// is a warning to show.
     pub fn set(&mut self, id: &str, v: Value) -> Result<(), String> {
         let key = id.replace('-', "_");
         if self.part(&key).is_none() {
@@ -491,10 +492,10 @@ impl Settings {
                     return;
                 }
             }
-            Some(Control::Key) => match value.as_str().and_then(normalize) {
-                Some(chord) => value = Value::from(chord),
-                None => {
-                    problems.push(format!("{key} is not a valid key chord"));
+            Some(Control::Key) => match global_hotkey(value.as_str().unwrap_or("")) {
+                Ok(hotkey) => value = Value::from(hotkey.chord),
+                Err(why) => {
+                    problems.push(format!("{key}: {why}"));
                     return;
                 }
             },
@@ -502,6 +503,19 @@ impl Settings {
         }
         if let Some(part) = self.part_mut(key) {
             part.read(key, &value, problems);
+        }
+        if key == "command_hotkeys" {
+            self.command_hotkeys
+                .retain_mut(|hotkey| match global_hotkey(&hotkey.keys) {
+                    Ok(found) => {
+                        hotkey.keys = found.chord;
+                        true
+                    }
+                    Err(why) => {
+                        problems.push(format!("{key}: {why}"));
+                        false
+                    }
+                });
         }
     }
 
@@ -949,7 +963,13 @@ mod tests {
         assert!(s.autostart && s.ocr && !s.sync);
         assert_eq!(s.theme, Theme::Dark);
         assert_eq!(s.keys.command("Ctrl+Enter"), Some("paste-plain"));
-        assert_eq!(s.keys.command("Space"), Some("preview"));
+        assert_eq!(s.keys, {
+            let mut keys = Keymap::default();
+            keys.bind("paste-plain", Some("Ctrl+Enter")).unwrap();
+            keys.bind("keep", Some("Ctrl+K")).unwrap();
+            keys.bind("preview", Some("Space")).unwrap();
+            keys
+        });
         s.save(dir.path()).unwrap();
         assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), body);
     }
@@ -1164,13 +1184,29 @@ mod tests {
         assert!(text.contains("patern = 'b'"), "{text}");
     }
 
+    fn hotkey_on(keys: &str) -> Value {
+        let hotkey = InlineTable::from_iter([("command", "text-upper"), ("keys", keys)]);
+        [hotkey].into_iter().collect()
+    }
+
+    #[test]
+    fn hotkeys_are_checked_and_written_one_way() {
+        let mut s = Settings::default();
+        s.set("hotkey", "win+v".into()).unwrap();
+        s.set("command-hotkeys", hotkey_on("shift+ctrl+u")).unwrap();
+        assert_eq!(s.hotkey, "Cmd+V");
+        assert_eq!(s.command_hotkeys[0].keys, "Ctrl+Shift+U");
+    }
+
     #[test]
     fn a_refused_value_changes_nothing() {
         let mut s = everything_changed();
-        let bad: [(&str, Value); 8] = [
+        let bad: [(&str, Value); 10] = [
             ("max-clip-mb", 0.into()),
             ("row-height", (-1).into()),
             ("hotkey", "Ctrl+".into()),
+            ("hotkey", "Shift+A".into()),
+            ("command-hotkeys", hotkey_on("Space")),
             ("theme", "purple".into()),
             ("private-copies", false.into()),
             ("skip-patterns", ["x"].into_iter().collect()),

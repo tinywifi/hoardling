@@ -60,7 +60,7 @@ impl Keymap {
     pub fn bind(&mut self, id: &str, chord: Option<&str>) -> Result<(), String> {
         let chord = match chord {
             Some(text) => {
-                normalize(text).ok_or_else(|| format!("{text} is not a valid key chord"))?
+                normalize(text).ok_or_else(|| format!("\"{text}\" is not a valid key chord"))?
             }
             None => String::new(),
         };
@@ -120,6 +120,90 @@ impl Keymap {
 fn rank(id: &str) -> usize {
     let found = DEFAULTS.iter().position(|(known, _)| *known == id);
     found.unwrap_or(DEFAULTS.len())
+}
+
+/// A key that works in every app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalHotkey {
+    pub chord: String,
+    /// What it takes away from other apps, to show before it is set.
+    pub warning: Option<&'static str>,
+}
+
+/// Every key that is registered with the system has to pass this: the one for the window, and those
+/// for commands, clips and groups.
+pub fn global_hotkey(text: &str) -> Result<GlobalHotkey, String> {
+    let chord = normalize(text).ok_or_else(|| format!("\"{text}\" is not a valid key chord"))?;
+    let (held, key) = split_chord(&chord);
+    if !can_be_registered(key) {
+        return Err(format!("{key} is not a key that a hotkey can use"));
+    }
+    let holds = |name: &str| held.split('+').any(|part| part == name);
+    if !is_function_key(key) && !["Ctrl", "Alt", "Cmd"].into_iter().any(holds) {
+        return Err(format!(
+            "{chord} is needed in other apps; hold Ctrl, Alt, Cmd or Win with it, or use an F key"
+        ));
+    }
+    let mac = cfg!(target_os = "macos");
+    let copies = held == if mac { "Cmd+" } else { "Ctrl+" } && ["C", "X", "V"].contains(&key);
+    let warning = if copies {
+        Some("Other apps use this key to copy, cut or paste, and will no longer get it.")
+    } else if !mac && holds("Ctrl") && holds("Alt") && key.len() == 1 {
+        Some(
+            "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type.",
+        )
+    } else {
+        None
+    };
+    Ok(GlobalHotkey { chord, warning })
+}
+
+fn is_function_key(key: &str) -> bool {
+    (1..=24).any(|n| key == format!("F{n}"))
+}
+
+// The names that the hotkey library knows, without those that no keyboard for typing has.
+fn can_be_registered(key: &str) -> bool {
+    const NAMED: [&str; 18] = [
+        "Backspace",
+        "Delete",
+        "Down",
+        "End",
+        "Enter",
+        "Escape",
+        "Home",
+        "Insert",
+        "Left",
+        "PageDown",
+        "PageUp",
+        "Pause",
+        "Printscreen",
+        "Right",
+        "Scrolllock",
+        "Space",
+        "Tab",
+        "Up",
+    ];
+    const ON_NUMBER_PAD: [&str; 16] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "add", "decimal", "divide", "enter",
+        "multiply", "subtract",
+    ];
+    let character = |c: char| c.is_ascii_alphanumeric() || "`\\[],=-.';/".contains(c);
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => character(c),
+        _ => {
+            NAMED.contains(&key)
+                || is_function_key(key)
+                || (key.strip_prefix("Num")).is_some_and(|rest| ON_NUMBER_PAD.contains(&rest))
+        }
+    }
+}
+
+// "Ctrl+Shift+" and "V". The key itself can be a plus sign.
+fn split_chord(chord: &str) -> (&str, &str) {
+    let last = chord.char_indices().next_back().map_or(0, |(at, _)| at);
+    chord.split_at(chord[..last].rfind('+').map_or(0, |plus| plus + 1))
 }
 
 fn split(id: &str) -> (&str, &str) {
@@ -271,12 +355,71 @@ mod tests {
     }
 
     #[test]
+    fn hotkeys_need_a_modifier_or_a_function_key() {
+        for (text, chord) in [
+            ("shift+alt+v", "Alt+Shift+V"),
+            ("Win+Shift+1", "Shift+Cmd+1"),
+            ("ctrl+;", "Ctrl+;"),
+            ("Ctrl+Num5", "Ctrl+Num5"),
+            ("f9", "F9"),
+            ("Shift+F24", "Shift+F24"),
+            ("Ctrl+PrintScreen", "Ctrl+Printscreen"),
+        ] {
+            let found = global_hotkey(text).unwrap();
+            assert_eq!((found.chord.as_str(), found.warning), (chord, None));
+        }
+        for bad in [
+            "a",
+            "Space",
+            "Enter",
+            "Shift+A",
+            "Shift+Enter",
+            "7",
+            "F",
+            "F0",
+            "F01",
+            "F25",
+            "F+1",
+            "Ctrl+Banana",
+            "Ctrl+Ü",
+            "Ctrl++",
+            "Ctrl+Num",
+            "Ctrl+F25",
+            "Ctrl",
+            "",
+        ] {
+            assert!(global_hotkey(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn hotkeys_that_take_something_away_come_with_a_warning() {
+        let copy = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        for key in ["C", "X", "V"] {
+            let warning = global_hotkey(&format!("{copy}+{key}")).unwrap().warning;
+            assert!(warning.is_some_and(|w| w.contains("copy")), "{key}");
+            let free = global_hotkey(&format!("{copy}+Shift+{key}")).unwrap();
+            assert_eq!(free.warning, None);
+        }
+        for text in ["Ctrl+Alt+E", "Ctrl+Alt+7", "Ctrl+Alt+Shift+Q"] {
+            let warning = global_hotkey(text).unwrap().warning;
+            let expected = !cfg!(target_os = "macos");
+            assert_eq!(warning.is_some_and(|w| w.contains("AltGr")), expected);
+        }
+        assert_eq!(global_hotkey("Ctrl+Alt+F5").unwrap().warning, None);
+    }
+
+    #[test]
     fn plus_key_can_be_bound() {
         let mut map = Keymap::default();
         map.bind("up", Some("ctrl++")).unwrap();
         assert_eq!(map.chord("up"), "Ctrl++");
-        map.bind("down", Some("+")).unwrap();
-        assert_eq!(map.command("+"), Some("down"));
+        map.bind("down", Some("Alt++")).unwrap();
+        assert_eq!(map.command("Alt++"), Some("down"));
         assert!(map.bind("down", Some("Ctrl+++")).is_err());
         assert!(map.bind("down", Some("++")).is_err());
     }
