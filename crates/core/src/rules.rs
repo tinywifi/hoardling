@@ -50,6 +50,8 @@ pub struct RuleSpec {
     /// Found anywhere in the address.
     pub skip_pages: Vec<String>,
     pub skip_patterns: Vec<PatternSpec>,
+    /// The first one for an app is used.
+    pub app_formats: Vec<AppFormats>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +59,16 @@ pub struct PatternSpec {
     pub pattern: String,
     #[serde(default)]
     pub app: Option<String>,
+}
+
+/// Which formats to keep, by their names in `Format`, such as `text/html` or
+/// `win:*`. With both lists filled, `only` is used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppFormats {
+    pub app: String,
+    pub only: Vec<String>,
+    pub without: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +112,22 @@ pub enum DeadReason {
 pub enum Wanted {
     Nothing { rule: String },
     All,
+    Only(Vec<String>),
+    Without(Vec<String>),
+}
+
+impl Wanted {
+    /// `format` is the name it would have in `Format`.
+    pub fn takes(&self, format: &str) -> bool {
+        let format = letters(format);
+        let listed = |list: &[String]| list.iter().any(|f| glob_match(&letters(f), &format));
+        match self {
+            Wanted::Nothing { .. } => false,
+            Wanted::All => true,
+            Wanted::Only(list) => listed(list),
+            Wanted::Without(list) => !listed(list),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,9 +141,16 @@ pub enum Verdict {
 pub struct Matched {
     /// As it was written. All of them, separated by commas, for `only_apps`.
     pub rule: String,
+    pub effect: RuleEffect,
     pub part: RulePart,
     /// The program or title that the rule looked at may be the wrong one.
     pub guessed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleEffect {
+    LeaveOut,
+    ChooseFormats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +172,7 @@ pub struct Rules {
     skip_windows: Vec<Phrase>,
     skip_pages: Vec<Phrase>,
     patterns: Vec<Pattern>,
+    app_formats: Vec<(AppName, Wanted)>,
     dead: Vec<DeadRule>,
 }
 
@@ -180,6 +216,7 @@ impl Pattern {
         let found = self.regex.find(text)?;
         Some(Matched {
             rule: self.rule.clone(),
+            effect: RuleEffect::LeaveOut,
             part: RulePart::Text(found.range()),
             guessed: s.guessed && self.app.is_some(),
         })
@@ -345,6 +382,21 @@ fn glob_match(glob: &[char], name: &[char]) -> bool {
     glob[g..].iter().all(|&c| c == '*')
 }
 
+fn chosen_formats(spec: &AppFormats) -> Option<Wanted> {
+    let filled = |list: &[String]| -> Vec<String> {
+        let names = list.iter().map(|f| f.trim()).filter(|f| !f.is_empty());
+        names.map(String::from).collect()
+    };
+    let (only, without) = (filled(&spec.only), filled(&spec.without));
+    if !only.is_empty() {
+        Some(Wanted::Only(only))
+    } else if !without.is_empty() {
+        Some(Wanted::Without(without))
+    } else {
+        None
+    }
+}
+
 fn scanned_text(c: &Capture) -> Option<Cow<'_, str>> {
     let bytes = &c.formats.iter().find(|f| f.name == "text/plain")?.data;
     Some(String::from_utf8_lossy(
@@ -364,9 +416,16 @@ impl Rules {
                 .filter_map(|s| AppName::new(s, &mut dead))
                 .collect()
         };
+        let skip_apps = app_names(&spec.skip_apps);
+        let only_apps = app_names(&spec.only_apps);
+        let app_formats = spec.app_formats.iter().filter_map(|f| {
+            let wanted = chosen_formats(f)?;
+            Some((AppName::new(&f.app, &mut dead)?, wanted))
+        });
         Ok(Rules {
-            skip_apps: app_names(&spec.skip_apps),
-            only_apps: app_names(&spec.only_apps),
+            app_formats: app_formats.collect(),
+            skip_apps,
+            only_apps,
             skip_windows: phrases(&spec.skip_windows),
             skip_pages: phrases(&spec.skip_pages),
             patterns,
@@ -392,7 +451,10 @@ impl Rules {
     pub fn before_reading(&self, s: &Source) -> Wanted {
         match self.left_out_by(s).next() {
             Some(found) => Wanted::Nothing { rule: found.rule },
-            None => Wanted::All,
+            None => match self.formats_for(s) {
+                Some((_, _, wanted)) => wanted.clone(),
+                None => Wanted::All,
+            },
         }
     }
 
@@ -414,7 +476,18 @@ impl Rules {
         if let Some(text) = scanned_text(c) {
             found.extend(self.patterns.iter().filter_map(|p| p.find(&text, s)));
         }
+        found.extend(self.formats_for(s).map(|(app, part, _)| Matched {
+            rule: app.rule.clone(),
+            effect: RuleEffect::ChooseFormats,
+            part,
+            guessed: s.guessed,
+        }));
         found
+    }
+
+    fn formats_for(&self, s: &Source) -> Option<(&AppName, RulePart, &Wanted)> {
+        let mut rules = self.app_formats.iter();
+        rules.find_map(|(app, wanted)| Some((app, app.find(s)?, wanted)))
     }
 
     fn left_out_by(&self, s: &Source) -> impl Iterator<Item = Matched> {
@@ -427,6 +500,7 @@ impl Rules {
             .chain(find_phrases(&self.skip_pages, address, RulePart::Address))
             .map(|(rule, part)| Matched {
                 rule,
+                effect: RuleEffect::LeaveOut,
                 guessed: s.guessed && part != RulePart::Address,
                 part,
             })
@@ -482,6 +556,14 @@ mod tests {
         PatternSpec {
             pattern: p.into(),
             app: app.map(String::from),
+        }
+    }
+
+    fn formats(app: &str, only: &[&str], without: &[&str]) -> AppFormats {
+        AppFormats {
+            app: app.into(),
+            only: strs(only),
+            without: strs(without),
         }
     }
 
@@ -542,9 +624,14 @@ mod tests {
             skip_windows: strs(&[""]),
             skip_pages: strs(&[" "]),
             skip_patterns: vec![pat("  ", None)],
+            app_formats: vec![
+                formats(" ", &["text/plain"], &[]),
+                formats("*", &[" "], &[]),
+            ],
         });
         assert!(saved(&r, &clip("x", Some("anything.exe"))));
         assert!(!r.needs_title() && !r.needs_address() && r.dead().is_empty());
+        assert_eq!(r.before_reading(&Source::default()), Wanted::All);
     }
 
     #[test]
@@ -818,6 +905,7 @@ mod tests {
             skip_windows: strs(&["inbox"]),
             skip_pages: strs(&["mail"]),
             skip_patterns: vec![pat("sk-", None), pat("-a", Some("chrome"))],
+            app_formats: vec![formats("chr*", &["text/plain"], &[])],
         });
         let mut s = Source {
             window_title: Some("Inbox".into()),
@@ -827,6 +915,7 @@ mod tests {
         };
         let of = |rule: &str, part, guessed| Matched {
             rule: rule.into(),
+            effect: RuleEffect::LeaveOut,
             part,
             guessed,
         };
@@ -840,6 +929,10 @@ mod tests {
                 of("mail", RulePart::Address, false),
                 of("sk-", RulePart::Text(4..7), false),
                 of("-a", RulePart::Text(6..8), true),
+                Matched {
+                    effect: RuleEffect::ChooseFormats,
+                    ..of("chr*", RulePart::Program, true)
+                },
             ]
         );
         s.guessed = false;
@@ -892,6 +985,34 @@ mod tests {
             reason: DeadReason::NoPathsOnMac,
         };
         assert_eq!(r.dead(), [dead]);
+    }
+
+    #[test]
+    fn text_only_app_wants_only_text() {
+        let r = rules(RuleSpec {
+            skip_apps: strs(&["keepass"]),
+            app_formats: vec![
+                formats("excel", &["text/plain"], &["text/plain"]),
+                formats("excel", &[], &["text/html"]),
+                formats("*", &[], &["Text/RTF ", "win:*"]),
+            ],
+            ..Default::default()
+        });
+        let wants = |app: &str| r.before_reading(&from(app, r"C:\app.exe"));
+
+        let excel = wants("EXCEL.EXE");
+        assert_eq!(excel, Wanted::Only(strs(&["text/plain"])));
+        assert!(excel.takes("text/plain"));
+        assert!(!excel.takes("text/html") && !excel.takes("image/png"));
+
+        let word = wants("winword.exe");
+        assert_eq!(word, Wanted::Without(strs(&["Text/RTF", "win:*"])));
+        assert!(word.takes("text/plain") && word.takes("mac:com.example"));
+        assert!(!word.takes("text/rtf") && !word.takes("win:Embed Source"));
+
+        assert!(!wants("keepass.exe").takes("text/plain"));
+        assert_eq!(r.before_reading(&Source::default()), Wanted::All);
+        assert!(Wanted::All.takes("image/png"));
     }
 
     #[test]
