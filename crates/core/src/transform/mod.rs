@@ -2,6 +2,7 @@ mod case;
 mod encode;
 mod json;
 mod lines;
+mod paths;
 mod split;
 mod stamp;
 
@@ -13,6 +14,7 @@ use json::reformat_json;
 use lines::{
     collapse_spaces, join_lines, join_non_empty, join_wrapped, per_line, sort_lines, unique_lines,
 };
+use paths::{convert_paths, to_posix, to_windows};
 pub use split::{SplitError, split_lines, split_pattern};
 pub use stamp::{guid, timestamp};
 
@@ -37,6 +39,8 @@ pub enum Transform {
     Ascii,
     ForwardSlashes,
     BackSlashes,
+    PosixPath,
+    WindowsPath,
     PrettyJson,
     MinifyJson,
     SortLines,
@@ -98,6 +102,8 @@ impl Transform {
         Transform::Ascii,
         Transform::ForwardSlashes,
         Transform::BackSlashes,
+        Transform::PosixPath,
+        Transform::WindowsPath,
         Transform::PrettyJson,
         Transform::MinifyJson,
         Transform::SortLines,
@@ -129,6 +135,8 @@ impl Transform {
             Transform::Ascii => "ascii",
             Transform::ForwardSlashes => "forward-slashes",
             Transform::BackSlashes => "back-slashes",
+            Transform::PosixPath => "posix-path",
+            Transform::WindowsPath => "windows-path",
             Transform::PrettyJson => "pretty-json",
             Transform::MinifyJson => "minify-json",
             Transform::SortLines => "sort-lines",
@@ -161,6 +169,8 @@ impl Transform {
             Transform::Ascii => to_ascii(input),
             Transform::ForwardSlashes => input.replace('\\', "/"),
             Transform::BackSlashes => input.replace('/', "\\"),
+            Transform::PosixPath => convert_paths(input, to_posix)?,
+            Transform::WindowsPath => convert_paths(input, to_windows)?,
             Transform::PrettyJson => reformat_json(input, true)?,
             Transform::MinifyJson => reformat_json(input, false)?,
             Transform::SortLines => sort_lines(input),
@@ -245,6 +255,8 @@ mod tests {
                 "ascii",
                 "forward-slashes",
                 "back-slashes",
+                "posix-path",
+                "windows-path",
                 "pretty-json",
                 "minify-json",
                 "sort-lines",

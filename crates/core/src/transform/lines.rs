@@ -13,7 +13,7 @@ fn lines_of(input: &str) -> impl Iterator<Item = &str> {
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
 }
 
-fn split_break(segment: &str) -> (&str, &str) {
+pub(super) fn split_break(segment: &str) -> (&str, &str) {
     let (line, _) = trailing_break_split(segment);
     segment.split_at(line.len())
 }
