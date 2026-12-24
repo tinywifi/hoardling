@@ -20,7 +20,7 @@ use windows::core::{PCWSTR, w};
 const CLASS: PCWSTR = w!("HoardlingWake");
 const WOKE: u32 = WM_APP;
 
-type Callback = Box<dyn Fn()>;
+pub(crate) type Callback = Box<dyn Fn()>;
 
 /// Dropping it ends the watch.
 pub struct Watch {
@@ -35,7 +35,16 @@ pub struct Watch {
 /// loop.
 pub fn watch(on_wake: Box<dyn Fn()>) -> Result<Watch, Error> {
     let on_wake = Rc::new(on_wake);
-    let window = Window::create(&on_wake)?;
+    let window = Window::create(CLASS, window_proc, &on_wake).map_err(|e| {
+        Error::Os(format!(
+            "cannot create the window that hears of waking: {e}"
+        ))
+    })?;
+    // Explorer's broadcast does not reach an elevated window by itself.
+    // SAFETY: the window was just made.
+    unsafe {
+        let _ = ChangeWindowMessageFilterEx(window.0, taskbar_created(), MSGFLT_ALLOW, None);
+    }
     // It is not documented whether the system copies this, so the watch keeps it.
     let subscription = Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
         Callback: Some(on_power),
@@ -76,36 +85,36 @@ unsafe extern "system" fn on_power(
     0
 }
 
-fn post_woke(window: HWND) {
+pub(crate) fn post_woke(window: HWND) {
     // SAFETY: posting to a window that is gone only fails.
     unsafe {
         let _ = PostMessageW(Some(window), WOKE, WPARAM(0), LPARAM(0));
     }
 }
 
-struct Window(HWND);
+/// A hidden window whose procedure ends in `run_posted` for its callback.
+pub(crate) struct Window(pub(crate) HWND);
 
 impl Window {
-    // Never shown. A message-only window would not get the taskbar's broadcast.
-    fn create(on_wake: &Rc<Callback>) -> Result<Window, Error> {
-        let failed = |e| {
-            Error::Os(format!(
-                "cannot create the window that hears of waking: {e}"
-            ))
-        };
+    // Never shown. A message-only window would not get the system's broadcasts.
+    pub(crate) fn create(
+        class: PCWSTR,
+        procedure: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+        callback: &Rc<Callback>,
+    ) -> windows::core::Result<Window> {
         // SAFETY: the class name is static, and the callback outlives the window.
         unsafe {
-            let instance = HINSTANCE(GetModuleHandleW(None).map_err(failed)?.0);
+            let instance = HINSTANCE(GetModuleHandleW(None)?.0);
             // Fails from the second time on, when the class is already there.
             RegisterClassW(&WNDCLASSW {
-                lpfnWndProc: Some(window_proc),
+                lpfnWndProc: Some(procedure),
                 hInstance: instance,
-                lpszClassName: CLASS,
+                lpszClassName: class,
                 ..Default::default()
             });
             let window = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                CLASS,
+                class,
                 PCWSTR::null(),
                 WS_POPUP,
                 0,
@@ -116,11 +125,8 @@ impl Window {
                 None,
                 Some(instance),
                 None,
-            )
-            .map_err(failed)?;
-            // Explorer's broadcast does not reach an elevated window by itself.
-            let _ = ChangeWindowMessageFilterEx(window, taskbar_created(), MSGFLT_ALLOW, None);
-            SetWindowLongPtrW(window, GWLP_USERDATA, Rc::as_ptr(on_wake) as isize);
+            )?;
+            SetWindowLongPtrW(window, GWLP_USERDATA, Rc::as_ptr(callback) as isize);
             Ok(Window(window))
         }
     }
@@ -155,15 +161,26 @@ unsafe extern "system" fn window_proc(
         post_woke(window);
         return LRESULT(0);
     }
+    // SAFETY: passes on what the system sent.
+    unsafe { run_posted(window, message, wparam, lparam) }
+}
+
+/// Runs the window's callback for a message from `post_woke`.
+pub(crate) unsafe fn run_posted(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if message == WOKE {
         // SAFETY: null, or the callback of the watch that owns this window.
         unsafe {
-            let on_wake = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Callback;
-            if !on_wake.is_null() {
+            let callback = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Callback;
+            if !callback.is_null() {
                 // Held here as well, since the callback may drop the watch.
-                Rc::increment_strong_count(on_wake);
-                let on_wake = Rc::from_raw(on_wake);
-                contained(|| on_wake());
+                Rc::increment_strong_count(callback);
+                let callback = Rc::from_raw(callback);
+                contained(|| callback());
             }
         }
         return LRESULT(0);

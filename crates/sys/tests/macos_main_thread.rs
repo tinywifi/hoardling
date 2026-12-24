@@ -12,12 +12,13 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod macos {
     use hoardling_sys::shell::Shell;
-    use hoardling_sys::{Error, HotkeyProblem, notice, wake};
+    use hoardling_sys::{Error, HotkeyProblem, contrast, notice, wake};
     use objc2::MainThreadMarker;
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSEventMask, NSStatusWindowLevel,
-        NSWorkspace, NSWorkspaceDidWakeNotification,
+        NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+        NSWorkspaceDidWakeNotification,
     };
     use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
     use std::cell::Cell;
@@ -34,7 +35,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 3] = [
+        let tests: [(&str, Test); 4] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -43,6 +44,10 @@ mod macos {
             (
                 "waking_is_reported_until_the_watch_is_dropped",
                 waking_is_reported_until_the_watch_is_dropped,
+            ),
+            (
+                "contrast_that_stayed_the_same_is_not_reported",
+                contrast_that_stayed_the_same_is_not_reported,
             ),
         ];
         let mut failed = false;
@@ -127,5 +132,17 @@ mod macos {
         drop(watch);
         wake();
         assert_eq!(count.get(), 2);
+    }
+
+    // The setting itself cannot be changed on a runner.
+    fn contrast_that_stayed_the_same_is_not_reported(_: &NSApplication) {
+        let count = Rc::new(Cell::new(0));
+        let counter = count.clone();
+        let _watch = contrast::watch(Box::new(move |_| counter.set(counter.get() + 1))).unwrap();
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        let name = unsafe { NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification };
+        // SAFETY: nothing is passed along.
+        unsafe { center.postNotificationName_object(name, None) };
+        assert_eq!(count.get(), 0);
     }
 }

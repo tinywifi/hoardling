@@ -35,6 +35,7 @@ windows = { workspace = true, features = [
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",
+    "UI_ViewManagement",
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemServices",
     "Win32_Foundation",

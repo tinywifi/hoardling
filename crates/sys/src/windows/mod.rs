@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod clipboard;
+pub mod contrast;
 pub mod elevate;
 pub mod front;
 pub(crate) mod http;

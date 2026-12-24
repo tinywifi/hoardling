@@ -1,6 +1,7 @@
 use hoardling_core::{Capture, Format};
 use std::fmt;
 
+pub mod contrast;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub mod fake;
 pub mod front;
