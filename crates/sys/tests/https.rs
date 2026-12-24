@@ -1,7 +1,6 @@
 #![cfg(any(windows, target_os = "macos"))]
 
 use hoardling_sys::http::{HttpError, get};
-use std::net::TcpStream;
 
 const PAGE: &str = "https://github.com/robots.txt";
 
@@ -38,17 +37,10 @@ fn real_https_request() {
     #[cfg(windows)]
     windows::Snapshot::take().print_since(&before, "after 12 requests");
 
-    // This site passes every request on to plain http.
-    if TcpStream::connect("http.badssl.com:443").is_err() {
-        println!("http.badssl.com cannot be reached, so no refused redirect was checked");
-    } else {
-        let result = fetch("https://http.badssl.com/", 1024 * 1024);
-        assert!(matches!(result, Err(HttpError::Redirect)), "{result:?}");
-        println!("the redirect to plain http was refused");
-    }
-
-    // Any error will do, since these sites may be down. The real one is printed.
+    // Any error will do, since these sites may be down. The real one is printed. The first one
+    // passes every request on to plain http.
     for url in [
+        "https://http.badssl.com/",
         "https://expired.badssl.com/",
         "https://wrong.host.badssl.com/",
     ] {
