@@ -24,6 +24,7 @@ Without a command it starts, or shows the window if it is already running.
   search <words>  List the clips that match
   list            List the newest clips with their ids
   print <id>      Print a clip, or write an image to a file or a pipe
+  compact         Give the space of deleted clips back to the disk
   export <file>   Write the clips to a file, or one clip with --id <id>
   import <file>   Add the clips from a file
   backup <file>   Write a copy of the whole history
@@ -34,9 +35,9 @@ Without a command it starts, or shows the window if it is already running.
   --version       Show the version
 ";
 
-const NAMES: [&str; 14] = [
-    "show", "hide", "pause", "resume", "copy", "paste", "add", "search", "list", "print", "export",
-    "import", "backup", "quit",
+const NAMES: [&str; 15] = [
+    "show", "hide", "pause", "resume", "copy", "paste", "add", "search", "list", "print",
+    "compact", "export", "import", "backup", "quit",
 ];
 
 /// The longest text that `add` takes.
@@ -60,6 +61,7 @@ pub enum Command {
     Search(String),
     List,
     Print(ClipId),
+    Compact,
     /// One clip to a file.
     ExportClip(ClipId, PathBuf),
     Export(PathBuf),
@@ -91,6 +93,7 @@ impl Command {
             "search" => Command::Search(argument),
             "list" => Command::List,
             "print" => Command::Print(clip_id(name, &argument)?),
+            "compact" => Command::Compact,
             "export-id" => {
                 let (id, path) = argument.split_once(' ').unwrap_or_default();
                 Command::ExportClip(clip_id("export --id", id)?, file("export", path.into())?)
@@ -116,6 +119,7 @@ impl Command {
             Command::Search(_) => "search",
             Command::List => "list",
             Command::Print(_) => "print",
+            Command::Compact => "compact",
             Command::ExportClip(..) => "export-id",
             Command::Export(_) => "export",
             Command::Import(_) => "import",
@@ -340,9 +344,10 @@ mod tests {
 
     #[test]
     fn every_command_parses() {
-        let cases: [(&[&str], Command); 16] = [
+        let cases: [(&[&str], Command); 17] = [
             (&["list"], Command::List),
             (&["print", "42"], Command::Print(ClipId(42))),
+            (&["compact"], Command::Compact),
             (
                 &["export", "--id", "7", "a.png"],
                 Command::ExportClip(ClipId(7), here("a.png")),
@@ -437,6 +442,7 @@ mod tests {
             &["import", "one", "two"],
             &["show", "now"],
             &["list", "3"],
+            &["compact", "now"],
             &["print"],
             &["print", "0"],
             &["print", "-2"],
@@ -504,6 +510,7 @@ mod tests {
             Command::Search(" x ".into()),
             Command::List,
             Command::Print(ClipId(i64::MAX)),
+            Command::Compact,
             Command::ExportClip(ClipId(3), here("x y")),
             Command::Export(here("x y")),
             Command::Import(here("x")),

@@ -153,6 +153,7 @@ fn off_allows_only_show_hide_and_quit() {
     for command in [
         Command::List,
         Command::Print(ClipId(2)),
+        Command::Compact,
         Command::ExportClip(ClipId(2), file),
     ] {
         let message = client.send(&command).unwrap().unwrap_err();

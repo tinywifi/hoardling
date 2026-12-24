@@ -171,7 +171,8 @@ impl Client {
 
         stream.until = Instant::now()
             + match command {
-                Command::ExportClip(..)
+                Command::Compact
+                | Command::ExportClip(..)
                 | Command::Export(_)
                 | Command::Import(_)
                 | Command::Backup(_) => FILE_ANSWER_LIMIT,
@@ -368,6 +369,7 @@ mod tests {
             Command::Search("x".into()),
             Command::List,
             Command::Print(ClipId(1)),
+            Command::Compact,
             Command::ExportClip(ClipId(1), file()),
             Command::Export(file()),
             Command::Import(file()),
