@@ -11,7 +11,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, ToUnicodeEx,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyExW, SendInput, ToUnicodeEx,
     VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LSHIFT, VK_MENU, VK_RETURN,
     VK_RMENU, VK_SHIFT, VK_SPACE, VK_TAB, VkKeyScanExW,
 };
@@ -40,6 +40,22 @@ enum Stroke {
     Key(VIRTUAL_KEY),
     /// A UTF-16 unit, sent as itself and not as any key.
     Unit(u16),
+}
+
+// For the paste module's cleanup after a partial send.
+impl From<VIRTUAL_KEY> for Stroke {
+    fn from(key: VIRTUAL_KEY) -> Stroke {
+        Stroke::Key(key)
+    }
+}
+
+impl From<Stroke> for Option<VIRTUAL_KEY> {
+    fn from(stroke: Stroke) -> Option<VIRTUAL_KEY> {
+        match stroke {
+            Stroke::Key(key) => Some(key),
+            Stroke::Unit(_) => None,
+        }
+    }
 }
 
 /// Types into the window remembered by `remember_target`, bringing it forward
@@ -151,15 +167,13 @@ impl Keys for Keyboard<'_> {
             Piece::Enter | Piece::Tab => None,
             Piece::Char(_) => self.focus.or_else(focused),
         };
-        let chord = strokes(piece, layout_of(self.target.thread), caps_lock());
+        let layout = layout_of(self.target.thread);
+        let chord = strokes(piece, layout, caps_lock());
         // The modifiers are let go in the same call as the key, so that nothing
         // the person presses can come between.
         let keys: Vec<Step> = chord
             .iter()
-            .filter_map(|&(stroke, up)| match stroke {
-                Stroke::Key(key) => Some((key, up)),
-                Stroke::Unit(_) => None,
-            })
+            .filter_map(|&(stroke, up)| Option::from(stroke).map(|key| (key, up)))
             .collect();
         let held = held_keys(&keys);
         let mut steps: Vec<(Stroke, bool)> = with_releases(&held, &[])
@@ -169,7 +183,7 @@ impl Keys for Keyboard<'_> {
         steps.extend(chord);
         // The message of a partial send counts events, which would tell the
         // length of a password.
-        send_all(&steps, send)
+        send_all(&steps, |steps| send(steps, layout))
             .map_err(|_| Error::Os("the system did not accept the typed keys".into()))
     }
 }
@@ -253,7 +267,7 @@ fn key_for(unit: u16, layout: HKL, caps: bool) -> Option<(VIRTUAL_KEY, u8, bool)
             let mut text = [0u16; 8];
             // SAFETY: the buffers are valid for the call.
             let length = unsafe {
-                let scan = MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_VSC);
+                let scan = MapVirtualKeyExW(key.0.into(), MAPVK_VK_TO_VSC, Some(layout));
                 ToUnicodeEx(
                     key.0.into(),
                     scan,
@@ -267,9 +281,9 @@ fn key_for(unit: u16, layout: HKL, caps: bool) -> Option<(VIRTUAL_KEY, u8, bool)
         })
 }
 
-fn input((stroke, up): (Stroke, bool)) -> INPUT {
+fn input((stroke, up): (Stroke, bool), layout: HKL) -> INPUT {
     match stroke {
-        Stroke::Key(key) => key_input(key, up),
+        Stroke::Key(key) => key_input(key, up, layout),
         Stroke::Unit(unit) => INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
@@ -289,8 +303,8 @@ fn input((stroke, up): (Stroke, bool)) -> INPUT {
     }
 }
 
-fn send(steps: &[(Stroke, bool)]) -> usize {
-    let inputs: Vec<INPUT> = steps.iter().copied().map(input).collect();
+fn send(steps: &[(Stroke, bool)], layout: HKL) -> usize {
+    let inputs: Vec<INPUT> = steps.iter().map(|&step| input(step, layout)).collect();
     // SAFETY: the slice and struct size describe valid INPUT records.
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize }
 }
@@ -314,6 +328,11 @@ mod tests {
         WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
+
+    fn hold(steps: &[Step]) {
+        // SAFETY: plain query.
+        send_input(steps, unsafe { GetKeyboardLayout(0) });
+    }
 
     const US: PCWSTR = w!("00000409");
     const GERMAN: PCWSTR = w!("00000407");
@@ -508,11 +527,11 @@ mod tests {
         };
         go.send(()).expect("typing thread");
         settle(7);
-        send_input(&tap);
+        hold(&tap);
         pump();
         go.send(()).expect("typing thread");
         settle(14);
-        send_input(&tap);
+        hold(&tap);
         drop(go);
         typing.join().expect("typing thread");
         assert_eq!(edit.text(), "aBc 12!aBc 12!");
@@ -522,12 +541,12 @@ mod tests {
     fn held_shift_does_not_change_the_text() {
         let _layout = Layout::load(US);
         let edit = Edit::open();
-        send_input(&[(VK_RSHIFT, false), (VK_LWIN, false)]);
+        hold(&[(VK_RSHIFT, false), (VK_LWIN, false)]);
         let result = type_and_watch(&edit, "abc 123 abc", 2, |_| {
-            send_input(&[(VK_RSHIFT, false)]);
+            hold(&[(VK_RSHIFT, false)]);
         });
         let held = [VK_RSHIFT, VK_LWIN].map(is_down);
-        send_input(&[(VK_RSHIFT, true), (VK_LWIN, true)]);
+        hold(&[(VK_RSHIFT, true), (VK_LWIN, true)]);
         assert!(result.finished);
         assert_eq!(edit.text(), "abc 123 abc");
         assert_eq!(held, [false, false]);
@@ -581,7 +600,7 @@ mod tests {
         let _layout = Layout::load(US);
         let edit = Edit::open();
         let result = type_and_watch(&edit, "abcdefghij", 300, |_| {
-            send_input(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
+            hold(&[(VK_ESCAPE, false), (VK_ESCAPE, true)]);
         });
         assert!(!result.finished);
         assert!(result.typed < 10, "{result:?}");
@@ -706,6 +725,14 @@ mod tests {
             [down(VK_OEM_5), up(VK_OEM_5), down(VK_SPACE), up(VK_SPACE)]
         );
         assert_eq!(strokes('2'), [down(VK_2), up(VK_2)]);
+        // Z and Y trade places on a German keyboard, scan codes and all, also
+        // when the thread that types has another layout.
+        let _us = Layout::load(US);
+        for (c, scan) in [('z', 0x15), ('y', 0x2c)] {
+            let sent = input(strokes(c)[0], german.ours);
+            // SAFETY: a keyboard event was made.
+            assert_eq!(unsafe { sent.Anonymous.ki.wScan }, scan, "{c}");
+        }
         assert_eq!(
             strokes('\u{1f600}'),
             [0xd83d, 0xde00]
