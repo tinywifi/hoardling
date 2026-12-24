@@ -2,6 +2,7 @@ use hoardling_core::{
     Added, Capture, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Origin, Pin, Query, Row,
     Store, UNDO_MS,
 };
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1349,4 +1350,86 @@ fn clear_is_one_undo_step() {
     assert_eq!(find(&store, "titled"), ["e"]);
     assert_eq!(store.undo_delete().unwrap(), 1);
     assert_eq!(store.recent(10, None).unwrap(), before);
+}
+
+// Marks look like ZQ00000042, so every one left in the file can be found.
+fn marks_in(bytes: &[u8]) -> BTreeSet<String> {
+    bytes
+        .windows(10)
+        .filter(|w| w.starts_with(b"ZQ") && w[2..].iter().all(u8::is_ascii_digit))
+        .map(|w| String::from_utf8_lossy(w).into_owned())
+        .collect()
+}
+
+#[test]
+fn nothing_removed_is_left_in_the_file_after_many_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut pick = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut made = 0;
+    let mut mark = |filler: usize| {
+        made += 1;
+        format!("ZQ{made:08} {}", "lorem ".repeat(filler))
+    };
+    for _ in 0..1500 {
+        let rows = store.recent(1000, None).unwrap();
+        let some = (!rows.is_empty()).then(|| rows[pick(rows.len())].id);
+        match (pick(12), some) {
+            (0..=3, _) | (_, None) => {
+                let mut copied = from_page(&mark(pick(300)), &mark(pick(20)), &mark(pick(9)));
+                copied.formats.push(format("text/html", &mark(pick(900))));
+                store.add_cleaned(&copied, &mark(pick(100))).unwrap();
+            }
+            (4..=5, Some(id)) => store.set_title(id, Some(&mark(pick(30)))).unwrap(),
+            (6, Some(id)) => {
+                store.set_text(id, &mark(pick(400))).unwrap();
+            }
+            (7, Some(id)) => {
+                store.restore_original(id).unwrap();
+            }
+            (8, Some(id)) => {
+                let moved = Capture {
+                    formats: store.formats(id).unwrap(),
+                    ..from_page("", &mark(pick(40)), &mark(pick(40)))
+                };
+                assert_eq!(store.add(&moved).unwrap(), Added::Moved(id));
+            }
+            (_, Some(id)) => {
+                store.delete(&[id]).unwrap();
+            }
+        }
+    }
+    store.purge_deleted(i64::MAX).unwrap();
+    clean_up(&mut store);
+
+    let mut stored = BTreeSet::new();
+    for row in store.recent(1000, None).unwrap() {
+        let origin = store.details(row.id).unwrap().unwrap().origin;
+        let texts = [row.title, origin.window_title, origin.page_address];
+        for text in texts.into_iter().flatten() {
+            stored.extend(marks_in(text.as_bytes()));
+        }
+        let mut formats = store.formats(row.id).unwrap();
+        formats.extend(store.original(row.id).unwrap());
+        for f in formats {
+            stored.extend(marks_in(&f.data));
+        }
+    }
+    assert!(stored.len() > 100);
+    let mut file = fs::read(&path).unwrap();
+    file.extend(fs::read(dir.path().join("clips.db-wal")).unwrap());
+    let left: Vec<String> = marks_in(&file).difference(&stored).cloned().collect();
+    assert!(
+        left.is_empty(),
+        "{} left, such as {:?}",
+        left.len(),
+        left[0]
+    );
 }
