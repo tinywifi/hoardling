@@ -3,6 +3,8 @@ use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use std::fmt;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -65,12 +67,19 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
     );
     INSERT INTO clip_text (clip_text, rank) VALUES ('automerge', 0);"];
 
+const PLAIN_START: &[u8] = b"SQLite format 3\0";
+
 #[derive(Debug)]
 pub enum Error {
     Db(rusqlite::Error),
     Io(std::io::Error),
     Query(QueryError),
-    NewerSchema { found: i64, supported: i64 },
+    NewerSchema {
+        found: i64,
+        supported: i64,
+    },
+    /// The file does not start like a plain SQLite file. Nothing was changed.
+    NotPlain,
 }
 
 impl fmt::Display for Error {
@@ -83,6 +92,9 @@ impl fmt::Display for Error {
                 f,
                 "the history was written by a newer Hoardling (schema {found}, this one reads {supported})"
             ),
+            Error::NotPlain => f.write_str(
+                "the history is encrypted or was changed by something else, and was left alone",
+            ),
         }
     }
 }
@@ -93,7 +105,7 @@ impl std::error::Error for Error {
             Error::Db(e) => Some(e),
             Error::Io(e) => Some(e),
             Error::Query(e) => Some(e),
-            Error::NewerSchema { .. } => None,
+            Error::NewerSchema { .. } | Error::NotPlain => None,
         }
     }
 }
@@ -170,14 +182,26 @@ fn kind_from(n: i64) -> Kind {
 }
 
 impl Store {
+    /// Opens the history at `path`, or starts one if the file is missing or empty.
+    ///
+    /// A damaged history is set aside and a new one is started. A file that does
+    /// not start like a plain SQLite file is not touched, and neither is anything
+    /// beside it: that is [`Error::NotPlain`], and [`Store::set_aside`] is there
+    /// for a person who wants to start with an empty history.
+    ///
+    /// Open a history once per process. On macOS and Linux, opening it again
+    /// drops the locks that keep other processes out.
     pub fn open(path: &Path) -> Result<Opened, Error> {
+        if !is_plain(path)? {
+            return Err(Error::NotPlain);
+        }
         match Self::open_file(path) {
             Ok(store) => Ok(Opened {
                 store,
                 recovered_from: None,
             }),
             Err(Error::Db(e)) if is_damage(&e) => {
-                let kept = set_aside(path)?;
+                let kept = set_aside(path, "damaged")?;
                 Ok(Opened {
                     store: Self::open_file(path)?,
                     recovered_from: Some(kept),
@@ -185,6 +209,13 @@ impl Store {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Renames the history at `path`, together with its log and its key file, so
+    /// that the next [`Store::open`] starts an empty one. Returns the new name.
+    /// No store may be open on it. Only for when the person asked for it.
+    pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
+        set_aside(path, "kept")
     }
 
     pub fn in_memory() -> Result<Store, Error> {
@@ -723,24 +754,53 @@ fn is_damage(e: &rusqlite::Error) -> bool {
     )
 }
 
-// The -wal and -shm files go with the main file, or the new database would
-// replay a log that belongs to the old one.
-fn set_aside(path: &Path) -> Result<PathBuf, Error> {
+// Looks at the file without SQLite, which would copy a log it finds beside the
+// file into it.
+fn is_plain(path: &Path) -> std::io::Result<bool> {
+    let file = match File::open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+        file => file?,
+    };
+    let mut start = Vec::new();
+    file.take(PLAIN_START.len() as u64)
+        .read_to_end(&mut start)?;
+    Ok(start.is_empty() || start == PLAIN_START)
+}
+
+fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let kept = path.with_file_name(format!("{name}.damaged-{ms}"));
-    std::fs::rename(path, &kept)?;
-    for suffix in ["-wal", "-shm"] {
-        let side = path.with_file_name(format!("{name}{suffix}"));
-        let to = path.with_file_name(format!("{name}.damaged-{ms}{suffix}"));
-        match std::fs::rename(&side, &to) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+    let kept = with_ending(path, &format!(".{why}-{ms}"));
+    move_history(path, &kept)?;
+    Ok(kept)
+}
+
+// The files beside the history go with it. The new database would throw away or
+// replay a log that belongs to the old one, and without its key file an encrypted
+// history is lost.
+fn move_history(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut moved = Vec::new();
+    for ending in ["", "-wal", "-shm", "-journal", ".key"] {
+        let (old, new) = (with_ending(from, ending), with_ending(to, ending));
+        match std::fs::rename(&old, &new) {
+            Ok(()) => moved.push((old, new)),
+            Err(e) if e.kind() == ErrorKind::NotFound && !ending.is_empty() => {}
+            Err(e) => {
+                for (old, new) in moved {
+                    let _ = std::fs::rename(new, old);
+                }
+                return Err(e);
+            }
         }
     }
-    Ok(kept)
+    Ok(())
+}
+
+fn with_ending(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
 }
 
 #[cfg(test)]
@@ -748,6 +808,24 @@ mod tests {
     use super::*;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::thread;
+
+    #[test]
+    fn a_history_that_cannot_be_moved_whole_stays_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("clips.db"), dir.path().join("kept"));
+        for ending in ["", "-wal", ".key"] {
+            std::fs::write(with_ending(&from, ending), ending).unwrap();
+        }
+        // The key file is the last to go, and its new name is taken by a folder.
+        std::fs::create_dir(with_ending(&to, ".key")).unwrap();
+
+        assert!(move_history(&from, &to).is_err());
+        for ending in ["", "-wal", ".key"] {
+            let there = std::fs::read_to_string(with_ending(&from, ending));
+            assert_eq!(there.unwrap(), ending);
+        }
+        assert!(!to.exists() && !with_ending(&to, "-wal").exists());
+    }
 
     #[test]
     fn a_failed_step_leaves_the_wait_for_locks_on() {

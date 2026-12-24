@@ -1,4 +1,5 @@
 use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, Kind, Query, Store};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -171,18 +172,129 @@ fn reopen_keeps_clips() {
 
 #[test]
 fn damaged_file_is_kept_aside() {
+    // Once with the rest of the file header, which starts with the page size.
+    for damage_from in [16, 100] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(Store::open(&path).unwrap());
+        let mut damaged = fs::read(&path).unwrap();
+        damaged[damage_from..4096].fill(0xa5);
+        fs::write(&path, &damaged).unwrap();
+
+        let mut opened = Store::open(&path).unwrap();
+        let kept = opened.recovered_from.clone().expect("file was set aside");
+        assert!(
+            fs::read(&kept).unwrap() == damaged,
+            "the damaged file was changed"
+        );
+        let name = kept.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("clips.db.damaged-"), "{name}");
+        assert!(opened.store.recent(10, None).unwrap().is_empty());
+        opened.store.add(&text("fresh", 1)).unwrap();
+    }
+}
+
+#[test]
+fn an_empty_file_starts_a_new_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
-    let junk: Vec<u8> = (0..5000u32).map(|i| (i * 7919 % 251) as u8).collect();
-    fs::write(&path, &junk).unwrap();
-
+    fs::write(&path, b"").unwrap();
     let mut opened = Store::open(&path).unwrap();
-    let kept = opened.recovered_from.clone().expect("file was set aside");
-    assert_eq!(fs::read(&kept).unwrap(), junk);
-    let name = kept.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.starts_with("clips.db.damaged-"), "{name}");
-    assert!(opened.store.recent(10, None).unwrap().is_empty());
+    assert!(opened.recovered_from.is_none());
     opened.store.add(&text("fresh", 1)).unwrap();
+    assert_eq!(previews(&opened.store, 10), ["fresh"]);
+}
+
+fn files_in(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let files = fs::read_dir(dir).unwrap().map(|e| {
+        let e = e.unwrap();
+        let name = e.file_name().into_string().unwrap();
+        (name, fs::read(e.path()).unwrap())
+    });
+    files.collect()
+}
+
+// Histories that are not plain SQLite files, and a log that SQLite would replay
+// into them.
+fn histories_to_leave_alone() -> ([(&'static str, Vec<u8>); 3], Vec<u8>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&text("in the log", 1)).unwrap();
+    let log = fs::read(dir.path().join("clips.db-wal")).unwrap();
+    assert!(!log.is_empty());
+    let mut changed = fs::read(&path).unwrap();
+    changed[0] ^= 1;
+    let random: Vec<u8> = (0..8192u32).map(|i| (i * 7919 % 251) as u8).collect();
+    let short = random[..10].to_vec();
+    let histories = [
+        ("random bytes", random),
+        ("ten bytes", short),
+        ("one changed byte", changed),
+    ];
+    (histories, log)
+}
+
+#[test]
+fn a_history_that_is_not_plain_is_left_alone() {
+    let (histories, log) = histories_to_leave_alone();
+    for (what, history) in histories {
+        for with_log in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("clips.db");
+            fs::write(&path, &history).unwrap();
+            fs::write(dir.path().join("clips.db.key"), b"wrapped key").unwrap();
+            if with_log {
+                fs::write(dir.path().join("clips.db-wal"), &log).unwrap();
+            }
+            let before = files_in(dir.path());
+
+            let result = Store::open(&path).map(|opened| opened.recovered_from);
+            let names: Vec<String> = files_in(dir.path()).into_keys().collect();
+            assert!(
+                matches!(result, Err(Error::NotPlain)),
+                "{what}, log {with_log}: {result:?}, {names:?}"
+            );
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "the history is encrypted or was changed by something else, and was left alone"
+            );
+            assert!(
+                files_in(dir.path()) == before,
+                "{what}, log {with_log}: {names:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_history_set_aside_on_request_keeps_its_key_and_log() {
+    let (histories, log) = histories_to_leave_alone();
+    for (what, history) in histories {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        fs::write(&path, &history).unwrap();
+        fs::write(dir.path().join("clips.db.key"), b"wrapped key").unwrap();
+        fs::write(dir.path().join("clips.db-wal"), &log).unwrap();
+
+        let kept = Store::set_aside(&path).unwrap();
+        let name = kept.file_name().unwrap().to_str().unwrap().to_owned();
+        assert!(name.starts_with("clips.db.kept-"), "{name}");
+        let mut opened = Store::open(&path).unwrap();
+        assert!(opened.recovered_from.is_none());
+        opened.store.add(&text("fresh", 1)).unwrap();
+        assert_eq!(previews(&opened.store, 10), ["fresh"]);
+        drop(opened);
+
+        let files = files_in(dir.path());
+        let expected = BTreeMap::from([
+            ("clips.db".to_owned(), files["clips.db"].clone()),
+            (name.clone(), history),
+            (format!("{name}-wal"), log.clone()),
+            (format!("{name}.key"), b"wrapped key".to_vec()),
+        ]);
+        assert!(files == expected, "{what}: {:?}", files.keys());
+    }
 }
 
 #[test]
