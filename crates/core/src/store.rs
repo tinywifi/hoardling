@@ -8,12 +8,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 // see more.
 const INDEXED_TEXT_BYTES: usize = 256 * 1024;
 const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const WAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
+const SCRUB_KEY: &str = "scrub";
 pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
 
 // One entry per schema version. Nothing has shipped yet, so version 1 is
 // still edited in place; once it ships, changes go in a new entry.
 const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         seq INTEGER NOT NULL,
         hash BLOB NOT NULL,
         kind INTEGER NOT NULL,
@@ -33,6 +35,7 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
         data BLOB NOT NULL
     );
     CREATE UNIQUE INDEX formats_clip ON formats(clip_id, name);
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
     CREATE VIRTUAL TABLE clip_text USING fts5(
         text, content='', contentless_delete=1, tokenize='trigram'
     );"];
@@ -270,14 +273,52 @@ impl Store {
         let removed = delete_in(&tx, ids)?;
         tx.commit()?;
         if removed > 0 {
-            self.compact(FREE_PAGES_PER_DELETE)?;
+            self.release_pages(FREE_PAGES_PER_DELETE)?;
         }
         Ok(removed)
     }
 
-    /// Returns up to `pages` free pages to the file system and reports how many
-    /// are still free. Zero pages only reports.
+    /// Finishes the clean-up that `delete` and `expire` leave for idle time and
+    /// returns how many free pages are still in the file.
+    ///
+    /// Right after `delete` the clip is gone from every query, its rows are
+    /// zeroed on their pages, and up to 256 free pages go back to the file
+    /// system. Two copies can remain on disk until this runs: older page
+    /// images in the write-ahead log, and the clip's trigrams in the search
+    /// index. This rebuilds the index, truncates the log and releases up to
+    /// `pages` more free pages. Zero pages skips only that last step. Safe to
+    /// call at any time; it does nothing when no clean-up is pending.
     pub fn compact(&mut self, pages: u32) -> Result<u32, Error> {
+        let pending = self.scrub_pending()?;
+        if pending {
+            self.conn
+                .execute("INSERT INTO clip_text (clip_text) VALUES ('optimize')", [])?;
+        }
+        let left = self.release_pages(pages)?;
+        if pending {
+            let busy: i64 = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            // A reader held the log open; try again on the next call.
+            if busy == 0 {
+                self.conn
+                    .execute("DELETE FROM meta WHERE key = ?1", [SCRUB_KEY])?;
+            }
+        }
+        Ok(left)
+    }
+
+    fn scrub_pending(&self) -> Result<bool, Error> {
+        let found: Option<i64> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [SCRUB_KEY], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub(crate) fn release_pages(&mut self, pages: u32) -> Result<u32, Error> {
         // incremental_vacuum(0) would free everything at once.
         if pages > 0 {
             self.conn
@@ -296,10 +337,24 @@ impl Store {
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        Self::setup(conn)
+        conn.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
+        let mut store = Self::setup(conn)?;
+        store.finish_pending()?;
+        Ok(store)
+    }
+
+    fn finish_pending(&mut self) -> Result<(), Error> {
+        let free: i64 = self
+            .conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        if free > 0 || self.scrub_pending()? {
+            self.compact(FREE_PAGES_PER_DELETE)?;
+        }
+        Ok(())
     }
 
     fn setup(conn: Connection) -> Result<Store, Error> {
+        conn.pragma_update(None, "secure_delete", true)?;
         conn.pragma_update(None, "cache_size", -256)?;
         conn.pragma_update(None, "mmap_size", 0)?;
         conn.pragma_update(None, "foreign_keys", true)?;
@@ -333,6 +388,12 @@ pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<u
     for id in ids {
         removed += stmt.execute([id.0])?;
         unindex.execute([id.0])?;
+    }
+    if removed > 0 {
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 1)",
+            [SCRUB_KEY],
+        )?;
     }
     Ok(removed)
 }
