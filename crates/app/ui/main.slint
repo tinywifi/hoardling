@@ -242,12 +242,13 @@ component Preview inherits Rectangle {
         }
 
         if root.data.kind == PreviewKind.image: Image {
-            property <float> fit: min(1, root.measure / (self.source.width * 1px), root.room / (self.source.height * 1px));
+            // Slint takes the nearest pixel when it shrinks an image, so one that fits is sharpest.
+            property <float> fit: min(1, root.measure / (self.source.width * 1phx), root.room / (self.source.height * 1phx));
             x: 0;
             y: 0;
             source: root.data.image;
-            width: self.source.width * 1px * self.fit;
-            height: self.source.height * 1px * self.fit;
+            width: self.source.width * 1phx * self.fit;
+            height: self.source.height * 1phx * self.fit;
             accessible-role: image;
             accessible-label: @tr("Copied image");
             // Nobody asks a hidden window for this, so it would hold on to the last image.
@@ -309,8 +310,8 @@ export component MainWindow inherits Window {
     in-out property <string> query;
     in property <PreviewData> preview;
     // The room for an image in pixels of the screen. Larger ones are best scaled down beforehand.
-    out property <physical-length> preview-width: preview-pane.measure;
-    out property <physical-length> preview-height: preview-pane.room;
+    out property <physical-length> preview-width: max(0px, preview-pane.measure);
+    out property <physical-length> preview-height: max(0px, preview-pane.room);
     in property <string> notice;
     // What the footer shows while there is no notice.
     in property <[KeyHint]> keys;
