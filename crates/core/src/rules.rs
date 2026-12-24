@@ -1,6 +1,9 @@
+use std::borrow::Cow;
 use std::fmt;
+use std::ops::Range;
 
 use regex::{Regex, RegexBuilder};
+use regex_automata::util::syntax;
 use serde::{Deserialize, Serialize};
 
 use crate::Capture;
@@ -8,11 +11,44 @@ use crate::Capture;
 const SCAN_LIMIT: usize = 256 * 1024;
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
+/// Where a copy came from. Titles and addresses are private, so `Debug` hides them.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Source {
+    pub program: Option<String>,
+    /// The full path on Windows, the bundle identifier on macOS.
+    pub path: Option<String>,
+    pub window_title: Option<String>,
+    pub page_address: Option<String>,
+    /// The program or the title was taken from the window in front, because the
+    /// owner of the clipboard could not tell it.
+    pub guessed: bool,
+}
+
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let hidden = |text: &Option<String>| text.as_ref().map(|_| "hidden");
+        f.debug_struct("Source")
+            .field("program", &self.program)
+            .field("path", &self.path)
+            .field("window_title", &hidden(&self.window_title))
+            .field("page_address", &hidden(&self.page_address))
+            .field("guessed", &self.guessed)
+            .finish()
+    }
+}
+
+/// Everywhere but in patterns, `*` and `?` stand for any letters and case does not matter.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleSpec {
+    /// Names of apps, or full paths if they contain a slash. On macOS an app also
+    /// goes by its bundle identifier.
     pub skip_apps: Vec<String>,
     pub only_apps: Vec<String>,
+    /// Found anywhere in the title.
+    pub skip_windows: Vec<String>,
+    /// Found anywhere in the address.
+    pub skip_pages: Vec<String>,
     pub skip_patterns: Vec<PatternSpec>,
 }
 
@@ -40,49 +76,247 @@ impl fmt::Display for RuleError {
 
 impl std::error::Error for RuleError {}
 
+/// A rule that is allowed but will never match anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadRule {
+    pub rule: String,
+    pub reason: DeadReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadReason {
+    /// A path that lacks its beginning, such as `Apps\notes.exe`.
+    NotAFullPath,
+    /// A path that ends in a slash, which no program does.
+    Folder,
+    /// macOS gives the identifier of an app and not its path.
+    NoPathsOnMac,
+    /// There is no text that the pattern fits.
+    Pattern,
+}
+
+/// What to read of a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wanted {
+    Nothing { rule: String },
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Yes,
+    No { rule: String },
+}
+
+/// A rule that applies to a copy, and what it found there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matched {
+    /// As it was written. All of them, separated by commas, for `only_apps`.
+    pub rule: String,
+    pub part: RulePart,
+    /// The program or title that the rule looked at may be the wrong one.
+    pub guessed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RulePart {
+    Program,
+    Path,
+    /// The app is not one of those in `only_apps`.
+    OtherApp,
+    Title,
+    Address,
+    /// Bytes of the plain text, or of what is left of it after replacing invalid UTF-8.
+    Text(Range<usize>),
+}
+
 #[derive(Debug)]
 pub struct Rules {
     skip_apps: Vec<AppName>,
     only_apps: Vec<AppName>,
+    skip_windows: Vec<Phrase>,
+    skip_pages: Vec<Phrase>,
     patterns: Vec<Pattern>,
+    dead: Vec<DeadRule>,
 }
 
 #[derive(Debug)]
 struct Pattern {
+    rule: String,
     regex: Regex,
     app: Option<AppName>,
 }
 
-/// A lower-cased glob over an application name.
+impl Pattern {
+    fn new(spec: &PatternSpec, dead: &mut Vec<DeadRule>) -> Result<Option<Pattern>, RuleError> {
+        if spec.pattern.trim().is_empty() {
+            return Ok(None);
+        }
+        let regex = RegexBuilder::new(&spec.pattern)
+            .size_limit(REGEX_SIZE_LIMIT)
+            .dfa_size_limit(REGEX_SIZE_LIMIT)
+            .build()
+            .map_err(|e| RuleError::BadPattern {
+                pattern: spec.pattern.clone(),
+                reason: e.to_string(),
+            })?;
+        if fits_nothing(&spec.pattern) {
+            dead.push(DeadRule {
+                rule: spec.pattern.clone(),
+                reason: DeadReason::Pattern,
+            });
+        }
+        Ok(Some(Pattern {
+            rule: spec.pattern.clone(),
+            regex,
+            app: spec.app.as_deref().and_then(|a| AppName::new(a, dead)),
+        }))
+    }
+
+    fn find(&self, text: &str, s: &Source) -> Option<Matched> {
+        if let Some(app) = &self.app {
+            app.find(s)?;
+        }
+        let found = self.regex.find(text)?;
+        Some(Matched {
+            rule: self.rule.clone(),
+            part: RulePart::Text(found.range()),
+            guessed: s.guessed && self.app.is_some(),
+        })
+    }
+}
+
+fn fits_nothing(pattern: &str) -> bool {
+    syntax::parse(pattern).is_ok_and(|p| p.properties().minimum_len().is_none())
+}
+
 #[derive(Debug)]
 struct AppName {
+    rule: String,
     glob: Vec<char>,
     glob_exe: Option<Vec<char>>,
+    is_path: bool,
 }
 
 impl AppName {
-    fn new(text: &str) -> Option<AppName> {
-        let text = text.trim();
-        if text.is_empty() {
+    fn new(text: &str, dead: &mut Vec<DeadRule>) -> Option<AppName> {
+        let rule = text.trim();
+        // Explorer's "Copy as path" puts quotes around it.
+        let name = rule.trim_matches('"').trim();
+        if name.is_empty() {
             return None;
         }
-        let glob: Vec<char> = text.to_lowercase().chars().collect();
-        let glob_exe = (!text.to_lowercase().ends_with(".exe"))
+        let is_path = name.contains(['\\', '/']);
+        let glob = if is_path {
+            if let Some(reason) = why_no_path_fits(name) {
+                let rule = rule.to_string();
+                dead.push(DeadRule { rule, reason });
+            }
+            path_letters(name)
+        } else {
+            letters(name)
+        };
+        let glob_exe = (!glob.ends_with(&['.', 'e', 'x', 'e']))
             .then(|| glob.iter().copied().chain(".exe".chars()).collect());
-        Some(AppName { glob, glob_exe })
+        Some(AppName {
+            rule: rule.to_string(),
+            glob,
+            glob_exe,
+            is_path,
+        })
     }
 
-    fn matches(&self, app: &str) -> bool {
-        let name: Vec<char> = app.trim().to_lowercase().chars().collect();
-        if glob_match(&self.glob, &name) {
+    fn find(&self, s: &Source) -> Option<RulePart> {
+        let program = s.program.as_deref().map(str::trim);
+        let path = s.path.as_deref().map(str::trim);
+        if self.is_path {
+            return self.matches(&path_letters(path?)).then_some(RulePart::Path);
+        }
+        if program.is_some_and(|p| self.matches(&letters(p))) {
+            return Some(RulePart::Program);
+        }
+        // A bundle identifier is a name too.
+        path.filter(|p| !p.contains(['\\', '/']))
+            .is_some_and(|p| self.matches(&letters(p)))
+            .then_some(RulePart::Path)
+    }
+
+    fn matches(&self, name: &[char]) -> bool {
+        if glob_match(&self.glob, name) {
             return true;
         }
         let windows_name = name.ends_with(&['.', 'e', 'x', 'e']);
         match &self.glob_exe {
-            Some(glob) if windows_name => glob_match(glob, &name),
+            Some(glob) if windows_name => glob_match(glob, name),
             _ => false,
         }
     }
+}
+
+fn why_no_path_fits(rule: &str) -> Option<DeadReason> {
+    let is_slash = |c| c == '\\' || c == '/';
+    let start_fits = |start: &[fn(char) -> bool]| {
+        let known = rule.chars().take_while(|&c| c != '*');
+        known.zip(start).all(|(c, fits)| c == '?' || fits(c))
+    };
+    if cfg!(target_os = "macos") {
+        Some(DeadReason::NoPathsOnMac)
+    } else if !start_fits(&[|c| c.is_ascii_alphabetic(), |c| c == ':', is_slash])
+        && !start_fits(&[is_slash, is_slash])
+    {
+        Some(DeadReason::NotAFullPath)
+    } else {
+        rule.ends_with(is_slash).then_some(DeadReason::Folder)
+    }
+}
+
+/// Words that may stand anywhere in a title or an address.
+#[derive(Debug)]
+struct Phrase {
+    rule: String,
+    glob: Vec<char>,
+}
+
+impl Phrase {
+    fn new(text: &str) -> Option<Phrase> {
+        let rule = text.trim();
+        (!rule.is_empty()).then(|| Phrase {
+            rule: rule.to_string(),
+            glob: letters(&format!("*{rule}*")),
+        })
+    }
+}
+
+fn phrases(list: &[String]) -> Vec<Phrase> {
+    list.iter().filter_map(|s| Phrase::new(s)).collect()
+}
+
+fn find_phrases(
+    phrases: &[Phrase],
+    text: Option<&str>,
+    part: RulePart,
+) -> impl Iterator<Item = (String, RulePart)> {
+    let text = text.map(letters);
+    phrases.iter().filter_map(move |phrase| {
+        let found = glob_match(&phrase.glob, text.as_ref()?);
+        found.then(|| (phrase.rule.clone(), part.clone()))
+    })
+}
+
+// Edge has a zero-width space in its window titles, and some apps use spaces
+// that do not break. Nobody can see either of them to type it into a rule.
+fn letters(text: &str) -> Vec<char> {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}'))
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect()
+}
+
+fn path_letters(path: &str) -> Vec<char> {
+    let mut letters = letters(&path.replace('/', "\\"));
+    letters.dedup_by(|a, b| (*a, *b) == ('\\', '\\'));
+    letters
 }
 
 fn glob_match(glob: &[char], name: &[char]) -> bool {
@@ -111,67 +345,100 @@ fn glob_match(glob: &[char], name: &[char]) -> bool {
     glob[g..].iter().all(|&c| c == '*')
 }
 
-fn app_names(list: &[String]) -> Vec<AppName> {
-    list.iter().filter_map(|s| AppName::new(s)).collect()
+fn scanned_text(c: &Capture) -> Option<Cow<'_, str>> {
+    let bytes = &c.formats.iter().find(|f| f.name == "text/plain")?.data;
+    Some(String::from_utf8_lossy(
+        &bytes[..bytes.len().min(SCAN_LIMIT)],
+    ))
 }
 
 impl Rules {
     pub fn compile(spec: &RuleSpec) -> Result<Rules, RuleError> {
+        let mut dead = Vec::new();
         let mut patterns = Vec::new();
         for p in &spec.skip_patterns {
-            if p.pattern.trim().is_empty() {
-                continue;
-            }
-            let regex = RegexBuilder::new(&p.pattern)
-                .size_limit(REGEX_SIZE_LIMIT)
-                .dfa_size_limit(REGEX_SIZE_LIMIT)
-                .build()
-                .map_err(|e| RuleError::BadPattern {
-                    pattern: p.pattern.clone(),
-                    reason: e.to_string(),
-                })?;
-            let app = p.app.as_deref().and_then(AppName::new);
-            patterns.push(Pattern { regex, app });
+            patterns.extend(Pattern::new(p, &mut dead)?);
         }
+        let mut app_names = |list: &[String]| -> Vec<AppName> {
+            list.iter()
+                .filter_map(|s| AppName::new(s, &mut dead))
+                .collect()
+        };
         Ok(Rules {
             skip_apps: app_names(&spec.skip_apps),
             only_apps: app_names(&spec.only_apps),
+            skip_windows: phrases(&spec.skip_windows),
+            skip_pages: phrases(&spec.skip_pages),
             patterns,
+            dead,
         })
     }
 
-    pub fn allows(&self, c: &Capture) -> bool {
-        let app = c.source_app.as_deref();
-        if let Some(app) = app
-            && self.skip_apps.iter().any(|a| a.matches(app))
-        {
-            return false;
-        }
-        if !self.only_apps.is_empty()
-            && !app.is_some_and(|a| self.only_apps.iter().any(|o| o.matches(a)))
-        {
-            return false;
-        }
-        !self.pattern_hit(c, app)
+    /// Rules to warn about when they are written, since they do nothing.
+    pub fn dead(&self) -> &[DeadRule] {
+        &self.dead
     }
 
-    fn pattern_hit(&self, c: &Capture, app: Option<&str>) -> bool {
-        let Some(bytes) = c
-            .formats
-            .iter()
-            .find(|f| f.name == "text/plain")
-            .map(|f| &f.data[..])
-        else {
-            return false;
-        };
-        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(SCAN_LIMIT)]);
-        self.patterns.iter().any(|p| {
-            let applies = match &p.app {
-                None => true,
-                Some(name) => app.is_some_and(|a| name.matches(a)),
-            };
-            applies && p.regex.is_match(&text)
-        })
+    pub fn needs_title(&self) -> bool {
+        !self.skip_windows.is_empty()
+    }
+
+    pub fn needs_address(&self) -> bool {
+        !self.skip_pages.is_empty()
+    }
+
+    /// Decides by the source alone, so that nothing is read in vain. A title or
+    /// an address that is not known yet is judged by `allows`.
+    pub fn before_reading(&self, s: &Source) -> Wanted {
+        match self.left_out_by(s).next() {
+            Some(found) => Wanted::Nothing { rule: found.rule },
+            None => Wanted::All,
+        }
+    }
+
+    /// Goes by the program in `s`, not by `c.source_app`.
+    pub fn allows(&self, c: &Capture, s: &Source) -> Verdict {
+        let found = self.left_out_by(s).next().or_else(|| {
+            let text = scanned_text(c)?;
+            self.patterns.iter().find_map(|p| p.find(&text, s))
+        });
+        match found {
+            Some(found) => Verdict::No { rule: found.rule },
+            None => Verdict::Yes,
+        }
+    }
+
+    /// Every rule that applies to a copy, for showing what the rules do.
+    pub fn explain(&self, c: &Capture, s: &Source) -> Vec<Matched> {
+        let mut found: Vec<Matched> = self.left_out_by(s).collect();
+        if let Some(text) = scanned_text(c) {
+            found.extend(self.patterns.iter().filter_map(|p| p.find(&text, s)));
+        }
+        found
+    }
+
+    fn left_out_by(&self, s: &Source) -> impl Iterator<Item = Matched> {
+        let title = s.window_title.as_deref();
+        let address = s.page_address.as_deref();
+        let apps = self.skip_apps.iter();
+        apps.filter_map(|a| Some((a.rule.clone(), a.find(s)?)))
+            .chain(self.missing_from_only_apps(s))
+            .chain(find_phrases(&self.skip_windows, title, RulePart::Title))
+            .chain(find_phrases(&self.skip_pages, address, RulePart::Address))
+            .map(|(rule, part)| Matched {
+                rule,
+                guessed: s.guessed && part != RulePart::Address,
+                part,
+            })
+    }
+
+    fn missing_from_only_apps(&self, s: &Source) -> Option<(String, RulePart)> {
+        let only = &self.only_apps;
+        if only.is_empty() || only.iter().any(|a| a.find(s).is_some()) {
+            return None;
+        }
+        let names: Vec<&str> = only.iter().map(|a| a.rule.as_str()).collect();
+        Some((names.join(", "), RulePart::OtherApp))
     }
 }
 
@@ -189,6 +456,22 @@ mod tests {
             source_app: app.map(String::from),
             at: 0,
         }
+    }
+
+    fn from(program: &str, path: &str) -> Source {
+        Source {
+            program: Some(program.into()),
+            path: Some(path.into()),
+            ..Default::default()
+        }
+    }
+
+    fn saved(r: &Rules, c: &Capture) -> bool {
+        let source = Source {
+            program: c.source_app.clone(),
+            ..Default::default()
+        };
+        r.allows(c, &source) == Verdict::Yes
     }
 
     fn strs(v: &[&str]) -> Vec<String> {
@@ -212,11 +495,11 @@ mod tests {
             skip_apps: strs(&["keepass*", " 1PASSWORD.exe "]),
             ..Default::default()
         });
-        assert!(!r.allows(&clip("x", Some("KeePass.exe"))));
-        assert!(!r.allows(&clip("x", Some("1password.exe"))));
-        assert!(r.allows(&clip("x", Some("1Password"))));
-        assert!(r.allows(&clip("x", Some("notepad.exe"))));
-        assert!(r.allows(&clip("x", None)));
+        assert!(!saved(&r, &clip("x", Some("KeePass.exe"))));
+        assert!(!saved(&r, &clip("x", Some("1password.exe"))));
+        assert!(saved(&r, &clip("x", Some("1Password"))));
+        assert!(saved(&r, &clip("x", Some("notepad.exe"))));
+        assert!(saved(&r, &clip("x", None)));
     }
 
     #[test]
@@ -225,9 +508,9 @@ mod tests {
             skip_apps: strs(&["keepass"]),
             ..Default::default()
         });
-        assert!(!r.allows(&clip("x", Some("KeePass.exe"))));
-        assert!(!r.allows(&clip("x", Some("keepass"))));
-        assert!(r.allows(&clip("x", Some("keepassxc.exe"))));
+        assert!(!saved(&r, &clip("x", Some("KeePass.exe"))));
+        assert!(!saved(&r, &clip("x", Some("keepass"))));
+        assert!(saved(&r, &clip("x", Some("keepassxc.exe"))));
     }
 
     #[test]
@@ -236,9 +519,9 @@ mod tests {
             skip_apps: strs(&["com.1password.*", "?ote.exe"]),
             ..Default::default()
         });
-        assert!(!r.allows(&clip("x", Some("com.1password.1password"))));
-        assert!(!r.allows(&clip("x", Some("Note.exe"))));
-        assert!(r.allows(&clip("x", Some("com.apple.Notes"))));
+        assert!(!saved(&r, &clip("x", Some("com.1password.1password"))));
+        assert!(!saved(&r, &clip("x", Some("Note.exe"))));
+        assert!(saved(&r, &clip("x", Some("com.apple.Notes"))));
     }
 
     #[test]
@@ -247,8 +530,8 @@ mod tests {
             only_apps: strs(&["code.exe", "", "  "]),
             ..Default::default()
         });
-        assert!(r.allows(&clip("x", Some("Code.exe"))));
-        assert!(!r.allows(&clip("x", Some("chrome.exe"))));
+        assert!(saved(&r, &clip("x", Some("Code.exe"))));
+        assert!(!saved(&r, &clip("x", Some("chrome.exe"))));
     }
 
     #[test]
@@ -256,9 +539,12 @@ mod tests {
         let r = rules(RuleSpec {
             skip_apps: strs(&["", " "]),
             only_apps: strs(&[" "]),
+            skip_windows: strs(&[""]),
+            skip_pages: strs(&[" "]),
             skip_patterns: vec![pat("  ", None)],
         });
-        assert!(r.allows(&clip("x", Some("anything.exe"))));
+        assert!(saved(&r, &clip("x", Some("anything.exe"))));
+        assert!(!r.needs_title() && !r.needs_address() && r.dead().is_empty());
     }
 
     #[test]
@@ -267,12 +553,12 @@ mod tests {
             only_apps: strs(&["code.exe"]),
             ..Default::default()
         });
-        assert!(!only.allows(&clip("x", None)));
+        assert!(!saved(&only, &clip("x", None)));
         let skip = rules(RuleSpec {
             skip_apps: strs(&["code.exe"]),
             ..Default::default()
         });
-        assert!(skip.allows(&clip("x", None)));
+        assert!(saved(&skip, &clip("x", None)));
     }
 
     #[test]
@@ -281,10 +567,10 @@ mod tests {
             skip_patterns: vec![pat(r"^sk-[a-z0-9]+$", Some("chrome"))],
             ..Default::default()
         });
-        assert!(!r.allows(&clip("sk-abc123", Some("Chrome.exe"))));
-        assert!(r.allows(&clip("sk-abc123", Some("firefox.exe"))));
-        assert!(r.allows(&clip("sk-abc123", None)));
-        assert!(r.allows(&clip("hello", Some("chrome.exe"))));
+        assert!(!saved(&r, &clip("sk-abc123", Some("Chrome.exe"))));
+        assert!(saved(&r, &clip("sk-abc123", Some("firefox.exe"))));
+        assert!(saved(&r, &clip("sk-abc123", None)));
+        assert!(saved(&r, &clip("hello", Some("chrome.exe"))));
     }
 
     #[test]
@@ -293,8 +579,8 @@ mod tests {
             skip_patterns: vec![pat(r"\d{4}-\d{4}", None)],
             ..Default::default()
         });
-        assert!(!r.allows(&clip("card 1234-5678 ok", None)));
-        assert!(r.allows(&clip("card 1234 5678", None)));
+        assert!(!saved(&r, &clip("card 1234-5678 ok", None)));
+        assert!(saved(&r, &clip("card 1234 5678", None)));
     }
 
     #[test]
@@ -333,7 +619,7 @@ mod tests {
             skip_patterns: vec![pat(".*", None)],
             ..Default::default()
         });
-        assert!(r.allows(&image));
+        assert!(saved(&r, &image));
     }
 
     fn raw(data: Vec<u8>) -> Capture {
@@ -353,8 +639,8 @@ mod tests {
             skip_patterns: vec![pat("sk-abc", None)],
             ..Default::default()
         });
-        assert!(!r.allows(&raw(b"sk-abc\xfftail".to_vec())));
-        assert!(r.allows(&raw(b"nothing\xfftail".to_vec())));
+        assert!(!saved(&r, &raw(b"sk-abc\xfftail".to_vec())));
+        assert!(saved(&r, &raw(b"nothing\xfftail".to_vec())));
     }
 
     #[test]
@@ -366,7 +652,7 @@ mod tests {
         let mut data = b"sk-abc".to_vec();
         data.resize(SCAN_LIMIT, b'a');
         data.push(0xff);
-        assert!(!r.allows(&raw(data)));
+        assert!(!saved(&r, &raw(data)));
     }
 
     #[test]
@@ -378,12 +664,12 @@ mod tests {
         let mut data = b"sk-abc".to_vec();
         data.resize(SCAN_LIMIT - 1, b'a');
         data.extend_from_slice("é tail".as_bytes());
-        assert!(!r.allows(&raw(data.clone())));
+        assert!(!saved(&r, &raw(data.clone())));
         let only_tail = rules(RuleSpec {
             skip_patterns: vec![pat("tail", None)],
             ..Default::default()
         });
-        assert!(only_tail.allows(&raw(data)));
+        assert!(saved(&only_tail, &raw(data)));
     }
 
     #[test]
@@ -392,8 +678,8 @@ mod tests {
             skip_patterns: vec![pat(" b", None)],
             ..Default::default()
         });
-        assert!(r.allows(&clip("ab", None)));
-        assert!(!r.allows(&clip("a b", None)));
+        assert!(saved(&r, &clip("ab", None)));
+        assert!(!saved(&r, &clip("a b", None)));
     }
 
     #[test]
@@ -404,7 +690,7 @@ mod tests {
             skip_apps: strs(&["keepass"]),
             ..Default::default()
         });
-        assert!(!r.allows(&bad));
+        assert!(!saved(&r, &bad));
     }
 
     #[test]
@@ -415,8 +701,208 @@ mod tests {
         });
         let mut text = "a".repeat(SCAN_LIMIT);
         text.push_str("needle");
-        assert!(r.allows(&clip(&text, None)));
+        assert!(saved(&r, &clip(&text, None)));
         let early = format!("needle{}", "a".repeat(SCAN_LIMIT));
-        assert!(!r.allows(&clip(&early, None)));
+        assert!(!saved(&r, &clip(&early, None)));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn path_rule_needs_the_whole_path() {
+        let skips = |rule: &str, path: &str| {
+            let r = rules(RuleSpec {
+                skip_apps: strs(&[rule]),
+                ..Default::default()
+            });
+            assert_eq!(r.dead(), [], "{rule}");
+            let s = from("KeePass.exe", path);
+            r.before_reading(&s) != Wanted::All
+        };
+        let path = r"C:\Program Files\KeePass\KeePass.exe";
+        assert!(skips(r"c:\program files\keepass\keepass.exe", path));
+        assert!(skips("C:/Program Files/KeePass/KeePass", path));
+        assert!(skips(r"C:\\Program Files\\KeePass\\*", path));
+        assert!(skips(r"*\keepass.exe", path));
+        assert!(skips(r"\\server\apps\*", r"\\server\apps\KeePass.exe"));
+        assert!(skips(&format!("\"{path}\""), path));
+        assert!(!skips(r"D:\Program Files\KeePass\KeePass.exe", path));
+        assert!(!skips(r"C:\Program Files\KeePass", path));
+        assert!(skips("keepass", path));
+    }
+
+    #[test]
+    fn path_rule_without_a_known_path_does_not_match() {
+        let r = rules(RuleSpec {
+            skip_apps: strs(&[r"*\keepass.exe"]),
+            ..Default::default()
+        });
+        assert!(saved(&r, &clip("x", Some("keepass.exe"))));
+        let mac = from("KeePassXC", "org.keepassxc.keepassxc");
+        assert_eq!(r.before_reading(&mac), Wanted::All);
+    }
+
+    #[test]
+    fn mac_app_goes_by_name_and_identifier() {
+        let s = from("1Password", "com.1password.1password");
+        for rule in ["1password", "com.1password.*"] {
+            let r = rules(RuleSpec {
+                skip_apps: strs(&[rule]),
+                ..Default::default()
+            });
+            assert_eq!(r.before_reading(&s), Wanted::Nothing { rule: rule.into() });
+        }
+    }
+
+    #[test]
+    fn title_is_asked_for_only_with_a_title_rule() {
+        let r = rules(RuleSpec {
+            skip_apps: strs(&["keepass"]),
+            skip_patterns: vec![pat("secret", None)],
+            ..Default::default()
+        });
+        assert!(!r.needs_title() && !r.needs_address());
+        let title = rules(RuleSpec {
+            skip_windows: strs(&["private"]),
+            ..Default::default()
+        });
+        assert!(title.needs_title() && !title.needs_address());
+        let page = rules(RuleSpec {
+            skip_pages: strs(&["example.com"]),
+            ..Default::default()
+        });
+        assert!(page.needs_address() && !page.needs_title());
+    }
+
+    #[test]
+    fn title_rule_is_found_anywhere_in_the_title() {
+        let skips = |rule: &str, title: &str| {
+            let r = rules(RuleSpec {
+                skip_windows: strs(&[rule]),
+                ..Default::default()
+            });
+            let s = Source {
+                window_title: Some(title.into()),
+                ..Default::default()
+            };
+            r.before_reading(&s) != Wanted::All && r.allows(&clip("x", None), &s) != Verdict::Yes
+        };
+        assert!(skips("private browsing", "News - Private Browsing"));
+        assert!(skips("Tresor*Übersicht", "Mein Tresor: übersicht (2)"));
+        assert!(skips(
+            "InPrivate - Microsoft Edge",
+            "News - InPrivate - Microsoft\u{200b}\u{a0}Edge"
+        ));
+        assert!(!skips("private browsing", "Private notes"));
+    }
+
+    #[test]
+    fn address_rule_without_an_address_does_not_match() {
+        let r = rules(RuleSpec {
+            skip_pages: strs(&["bank.example/*", "*"]),
+            ..Default::default()
+        });
+        let mut s = Source::default();
+        assert_eq!(r.before_reading(&s), Wanted::All);
+        assert_eq!(r.allows(&clip("bank.example/", None), &s), Verdict::Yes);
+        s.page_address = Some("https://www.Bank.example/account?id=1".into());
+        let rule = "bank.example/*".to_string();
+        assert_eq!(r.before_reading(&s), Wanted::Nothing { rule: rule.clone() });
+        assert_eq!(r.allows(&clip("x", None), &s), Verdict::No { rule });
+    }
+
+    #[test]
+    fn guessed_source_is_marked_in_explain() {
+        let r = rules(RuleSpec {
+            skip_apps: strs(&["chrome"]),
+            only_apps: strs(&["code", "word"]),
+            skip_windows: strs(&["inbox"]),
+            skip_pages: strs(&["mail"]),
+            skip_patterns: vec![pat("sk-", None), pat("-a", Some("chrome"))],
+        });
+        let mut s = Source {
+            window_title: Some("Inbox".into()),
+            page_address: Some("https://mail.example/".into()),
+            guessed: true,
+            ..from("chrome.exe", r"C:\chrome.exe")
+        };
+        let of = |rule: &str, part, guessed| Matched {
+            rule: rule.into(),
+            part,
+            guessed,
+        };
+        let c = clip("key sk-abc", None);
+        assert_eq!(
+            r.explain(&c, &s),
+            [
+                of("chrome", RulePart::Program, true),
+                of("code, word", RulePart::OtherApp, true),
+                of("inbox", RulePart::Title, true),
+                of("mail", RulePart::Address, false),
+                of("sk-", RulePart::Text(4..7), false),
+                of("-a", RulePart::Text(6..8), true),
+            ]
+        );
+        s.guessed = false;
+        assert!(r.explain(&c, &s).iter().all(|m| !m.guessed));
+        assert_eq!(
+            r.allows(&c, &s),
+            Verdict::No {
+                rule: "chrome".into()
+            }
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn rule_that_never_matches_says_so() {
+        let r = rules(RuleSpec {
+            skip_apps: strs(&[r"KeePass\*.exe", r"C:\Apps\KeePass\", "keepass"]),
+            only_apps: strs(&["/Applications/Notes.app", r"%APPDATA%\x.exe", r"c*\x.exe"]),
+            skip_windows: strs(&["*"]),
+            skip_patterns: vec![
+                pat(r"a[^\s\S]", None),
+                pat("a", Some(r"\a.exe")),
+                pat("", None),
+            ],
+            ..Default::default()
+        });
+        let dead: Vec<_> = r.dead().iter().map(|d| (&*d.rule, d.reason)).collect();
+        assert_eq!(
+            dead,
+            [
+                (r"a[^\s\S]", DeadReason::Pattern),
+                (r"\a.exe", DeadReason::NotAFullPath),
+                (r"KeePass\*.exe", DeadReason::NotAFullPath),
+                (r"C:\Apps\KeePass\", DeadReason::Folder),
+                ("/Applications/Notes.app", DeadReason::NotAFullPath),
+                (r"%APPDATA%\x.exe", DeadReason::NotAFullPath),
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn path_rule_says_that_it_never_matches_on_macos() {
+        let r = rules(RuleSpec {
+            skip_apps: strs(&["/Applications/Notes.app", "notes"]),
+            ..Default::default()
+        });
+        let dead = DeadRule {
+            rule: "/Applications/Notes.app".into(),
+            reason: DeadReason::NoPathsOnMac,
+        };
+        assert_eq!(r.dead(), [dead]);
+    }
+
+    #[test]
+    fn title_and_address_stay_out_of_debug_output() {
+        let s = Source {
+            window_title: Some("payroll".into()),
+            page_address: Some("https://bank.example".into()),
+            ..from("a.exe", r"C:\a.exe")
+        };
+        let shown = format!("{s:?}");
+        assert!(shown.contains("a.exe") && shown.contains("hidden"));
+        assert!(!shown.contains("payroll") && !shown.contains("bank"));
     }
 }

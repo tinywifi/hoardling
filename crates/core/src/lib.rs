@@ -26,7 +26,10 @@ pub use clip::{Capture, ClipId, Format, Kind};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};
-pub use rules::{PatternSpec, RuleError, RuleSpec, Rules};
+pub use rules::{
+    DeadReason, DeadRule, Matched, PatternSpec, RuleError, RulePart, RuleSpec, Rules, Source,
+    Verdict, Wanted,
+};
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
