@@ -6,7 +6,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Copied {
     Changed,
-    /// The keystroke was sent, but the clipboard did not change in time.
+    /// The keystroke was sent, but nothing new was on the clipboard in time.
     Nothing,
     NotSent(Blocked),
 }
@@ -215,10 +215,10 @@ const COPY_POLL: Duration = Duration::from_millis(10);
 const COPY_POLLS: u32 = 100;
 
 /// Waits about a second at most.
-pub(crate) fn wait_for_copy(changed: impl Fn() -> bool, pause: impl Fn(Duration)) -> Copied {
+pub(crate) fn wait_for_copy(arrived: impl Fn() -> bool, pause: impl Fn(Duration)) -> Copied {
     for _ in 0..COPY_POLLS {
         pause(COPY_POLL);
-        if changed() {
+        if arrived() {
             return Copied::Changed;
         }
     }
@@ -407,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_is_seen_as_soon_as_the_clipboard_changes() {
+    fn a_copy_is_seen_as_soon_as_it_arrives() {
         let polls = Cell::new(0);
         let result = wait_for_copy(|| polls.get() == 3, |_| polls.set(polls.get() + 1));
         assert_eq!(result, Copied::Changed);

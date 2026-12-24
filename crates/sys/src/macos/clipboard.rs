@@ -97,6 +97,13 @@ pub(super) fn change_count() -> isize {
     NSPasteboard::generalPasteboard().changeCount()
 }
 
+/// Looks at the names of the types only, so the system never asks the user.
+pub(super) fn is_empty() -> bool {
+    NSPasteboard::generalPasteboard()
+        .types()
+        .is_none_or(|types| types.is_empty())
+}
+
 fn remember_frontmost() {
     if let Ok(mut slot) = FRONTMOST_AT_CHANGE.lock() {
         *slot = frontmost_bundle();

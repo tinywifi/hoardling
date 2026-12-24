@@ -8,7 +8,7 @@ use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
-use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSequenceNumber};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes,
     OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -77,8 +77,8 @@ pub fn paste_with(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     paste_to(&target, unsafe { GetCurrentProcessId() }, keystrokes)
 }
 
-/// Asks the remembered app to copy, and waits up to a second for the clipboard
-/// to change. Call it from the worker thread, like `paste`.
+/// Asks the remembered app to copy, and waits up to a second for something new
+/// that can be read. Call it from the worker thread, like `paste`.
 pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
     let target = lock_target().clone();
     let Some(target) = target else {
@@ -159,7 +159,10 @@ fn copy_from(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<
     let sequence = || unsafe { GetClipboardSequenceNumber() };
     let before = sequence();
     type_steps(&steps, layout)?;
-    Ok(wait_for_copy(|| sequence() != before, std::thread::sleep))
+    // Emptying the clipboard counts as a change too, and comes before the data.
+    // SAFETY: plain query.
+    let arrived = || sequence() != before && unsafe { CountClipboardFormats() } > 0;
+    Ok(wait_for_copy(arrived, std::thread::sleep))
 }
 
 // Makes sure keys sent now go to the remembered window and nowhere else.
@@ -516,11 +519,12 @@ fn send_all(steps: &[Step], send: impl Fn(&[Step]) -> usize) -> Result<(), Error
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::clipboard::{self, CF_UNICODETEXT, set_data};
     use std::cell::RefCell;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL, VK_OEM_1,
+        GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL, VK_E, VK_OEM_1,
         VK_SHIFT, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -544,8 +548,8 @@ mod tests {
         static SEEN: RefCell<Vec<Press>> = const { RefCell::new(Vec::new()) };
     }
 
-    // Keeps every key but the modifiers, and empties the clipboard on Ctrl+C,
-    // which the system counts as a change.
+    // Keeps every key but the modifiers. Ctrl+C copies like a slow app that
+    // lets go of the empty clipboard first, and Ctrl+E only empties it.
     unsafe extern "system" fn probe_proc(
         hwnd: HWND,
         msg: u32,
@@ -565,12 +569,35 @@ mod tests {
                 if ![VK_CONTROL.0, VK_SHIFT.0].contains(&press.key) {
                     SEEN.with_borrow_mut(|seen| seen.push(press));
                 }
-                if press.key == VK_C.0 && press.ctrl && OpenClipboard(Some(hwnd)).is_ok() {
-                    let _ = EmptyClipboard();
-                    let _ = CloseClipboard();
+                let copies = press.key == VK_C.0;
+                if (copies || press.key == VK_E.0) && press.ctrl {
+                    with_clipboard(hwnd, || {
+                        let _ = EmptyClipboard();
+                    });
+                }
+                if copies && press.ctrl {
+                    std::thread::sleep(Duration::from_millis(100));
+                    with_clipboard(hwnd, || {
+                        let _ = set_data(CF_UNICODETEXT, b"h\0i\0\0\0");
+                    });
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    // Other programs look at a changed clipboard too, so it can be busy.
+    fn with_clipboard(owner: HWND, work: impl FnOnce()) {
+        for _ in 0..50 {
+            // SAFETY: the clipboard is closed again on the thread that opened it.
+            unsafe {
+                if OpenClipboard(Some(owner)).is_ok() {
+                    work();
+                    let _ = CloseClipboard();
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -615,14 +642,21 @@ mod tests {
     }
 
     // The window has to handle messages while the copy waits, as another app would.
-    fn copy_from_probe(keystroke: &str) -> (Copied, Vec<Press>) {
+    // What was copied is read right after, as the app does.
+    fn copy_from_probe(keystroke: &str) -> (Copied, Option<Vec<u8>>, Vec<Press>) {
         let hwnd = open_probe_window();
         let target = Target::capture(hwnd).expect("probe target");
         let keystrokes = keys(&[keystroke]);
-        let copying = std::thread::spawn(move || copy_from(&target, 0, &keystrokes));
+        let copying = std::thread::spawn(move || {
+            let copied = copy_from(&target, 0, &keystrokes).unwrap();
+            let clip = (copied == Copied::Changed).then(|| clipboard::read().unwrap());
+            (copied, clip.flatten())
+        });
         pump_until(|| copying.is_finished(), Duration::from_secs(5));
         close(hwnd);
-        (copying.join().expect("copy thread").unwrap(), seen())
+        let (copied, clip) = copying.join().expect("copy thread");
+        let text = clip.and_then(|clip| clip.formats.into_iter().next());
+        (copied, text.map(|format| format.data), seen())
     }
 
     fn open_probe_window() -> HWND {
@@ -723,17 +757,20 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_that_reaches_the_clipboard_is_reported() {
-        let (result, seen) = copy_from_probe("Ctrl+C");
+    fn a_copy_is_reported_once_it_can_be_read() {
+        let (result, text, seen) = copy_from_probe("Ctrl+C");
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(result, Copied::Changed);
+        assert_eq!(text.as_deref(), Some(&b"hi"[..]));
     }
 
     #[test]
-    fn a_copy_the_app_ignores_is_reported_as_nothing() {
-        let (result, seen) = copy_from_probe("Ctrl+Insert");
-        assert_eq!(seen.len(), 1, "{seen:?}");
-        assert_eq!(result, Copied::Nothing);
+    fn a_copy_without_content_is_reported_as_nothing() {
+        for keystroke in ["Ctrl+Insert", "Ctrl+E"] {
+            let (result, _, seen) = copy_from_probe(keystroke);
+            assert_eq!(seen.len(), 1, "{seen:?}");
+            assert_eq!(result, Copied::Nothing, "{keystroke}");
+        }
     }
 
     #[test]

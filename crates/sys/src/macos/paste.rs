@@ -60,6 +60,7 @@ trait Desktop {
     /// False when the system did not take the request.
     fn activate(&self, pid: Pid) -> bool;
     fn change_count(&self) -> isize;
+    fn clipboard_is_empty(&self) -> bool;
     fn type_steps(&self, chords: &[Step]) -> Result<(), Error>;
     fn pause(&self, time: Duration);
 }
@@ -104,8 +105,8 @@ pub fn paste_with(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     autoreleasepool(|_| paste_into(&System, target, keystrokes))
 }
 
-/// Asks the remembered app to copy, and waits up to a second for the clipboard
-/// to change. Call it from the worker thread, like `paste`.
+/// Asks the remembered app to copy, and waits up to a second for something new
+/// that can be read. Call it from the worker thread, like `paste`.
 pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
     let target = *lock_target();
     autoreleasepool(|_| copy_from(&System, target, keystrokes))
@@ -153,10 +154,15 @@ fn copy_from(
     }
     let before = desktop.change_count();
     desktop.type_steps(&steps)?;
-    Ok(wait_for_copy(
-        || desktop.change_count() != before,
-        |time| desktop.pause(time),
-    ))
+    // Clearing the clipboard is what moves the count, and the data comes after.
+    let arrived = || desktop.change_count() != before && !desktop.clipboard_is_empty();
+    let copied = wait_for_copy(arrived, |time| desktop.pause(time));
+    if copied == Copied::Changed {
+        // Some apps name the types just before they add the data. Only reading
+        // it would show that, and reading can make the system ask the user.
+        desktop.pause(POLL);
+    }
+    Ok(copied)
 }
 
 // Makes sure keys sent now go to the remembered app and nowhere else.
@@ -304,6 +310,10 @@ impl Desktop for System {
         clipboard::change_count()
     }
 
+    fn clipboard_is_empty(&self) -> bool {
+        clipboard::is_empty()
+    }
+
     fn type_steps(&self, chords: &[Step]) -> Result<(), Error> {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
         // All are made before the first is posted, so a failure leaves no key down.
@@ -430,6 +440,7 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2_app_kit::NSPasteboard;
     use std::cell::{Cell, RefCell};
 
     const TARGET_PID: Pid = 42;
@@ -444,9 +455,11 @@ mod tests {
         calls: Cell<u32>,
         log: RefCell<Vec<&'static str>>,
         typed: RefCell<Vec<Step>>,
-        // Whether the app puts something on the clipboard when keys arrive.
-        copies: bool,
+        // What the app does with the clipboard when keys arrive.
+        clears: bool,
+        fills_after: Option<Duration>,
         clipboard: Cell<isize>,
+        cleared_at: Cell<Option<Duration>>,
         slept: Cell<Duration>,
     }
 
@@ -461,8 +474,10 @@ mod tests {
                 calls: Cell::new(0),
                 log: RefCell::new(Vec::new()),
                 typed: RefCell::new(Vec::new()),
-                copies: true,
+                clears: true,
+                fills_after: Some(Duration::ZERO),
                 clipboard: Cell::new(7),
+                cleared_at: Cell::new(None),
                 slept: Cell::new(Duration::ZERO),
             }
         }
@@ -501,11 +516,19 @@ mod tests {
             self.clipboard.get()
         }
 
+        fn clipboard_is_empty(&self) -> bool {
+            self.cleared_at.get().is_some_and(|cleared| {
+                self.fills_after
+                    .is_none_or(|wait| self.slept.get() < cleared + wait)
+            })
+        }
+
         fn type_steps(&self, chords: &[Step]) -> Result<(), Error> {
             self.log.borrow_mut().push("type");
             self.typed.borrow_mut().extend(chords);
-            if self.copies {
+            if self.clears {
                 self.clipboard.set(self.clipboard.get() + 1);
+                self.cleared_at.set(Some(self.slept.get()));
             }
             Ok(())
         }
@@ -595,19 +618,39 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_is_reported_when_the_clipboard_changes() {
-        let fake = Fake::new();
+    fn a_copy_is_reported_once_it_has_content() {
+        let mut fake = Fake::new();
+        fake.front.set(Some(TARGET_PID));
+        fake.fills_after = Some(Duration::from_millis(100));
         assert_eq!(copy(&fake), Copied::Changed);
-        assert_eq!(fake.log(), ["activate", "type"]);
+        assert_eq!(fake.log(), ["type"]);
+        assert_eq!(fake.slept.get(), SETTLE + Duration::from_millis(100) + POLL);
     }
 
     #[test]
-    fn a_copy_the_app_ignores_is_reported_as_nothing() {
-        let mut fake = Fake::new();
-        fake.front.set(Some(TARGET_PID));
-        fake.copies = false;
-        assert_eq!(copy(&fake), Copied::Nothing);
-        assert_eq!(fake.slept.get(), SETTLE + Duration::from_secs(1));
+    fn a_copy_without_content_is_reported_as_nothing() {
+        for clears in [false, true] {
+            let mut fake = Fake::new();
+            fake.front.set(Some(TARGET_PID));
+            fake.clears = clears;
+            fake.fills_after = None;
+            assert_eq!(copy(&fake), Copied::Nothing);
+            assert_eq!(fake.slept.get(), SETTLE + Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn the_real_clipboard_is_empty_until_it_has_types() {
+        let before = clipboard::change_count();
+        NSPasteboard::generalPasteboard().clearContents();
+        assert_ne!(clipboard::change_count(), before);
+        assert!(clipboard::is_empty());
+        let text = hoardling_core::Format {
+            name: "text/plain".into(),
+            data: b"hi".to_vec(),
+        };
+        clipboard::write(&[text]).unwrap();
+        assert!(!clipboard::is_empty());
     }
 
     #[test]

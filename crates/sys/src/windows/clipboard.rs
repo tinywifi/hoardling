@@ -29,7 +29,7 @@ use super::owner::{OpenedClipboard, executable, file_name, process_of};
 use crate::Error;
 
 const CF_DIB: u32 = 8;
-const CF_UNICODETEXT: u32 = 13;
+pub(super) const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
 const CF_DIBV5: u32 = 17;
 const REGISTERED: std::ops::RangeInclusive<u32> = 0xC000..=0xFFFF;
@@ -492,7 +492,7 @@ fn prepare(format: &Format, ids: &Ids, items: &mut Vec<(u32, Vec<u8>)>) {
     }
 }
 
-fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
+pub(super) fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
     unsafe {
         let global = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1))
             .map_err(|e| os_error("cannot allocate clipboard memory", e))?;
