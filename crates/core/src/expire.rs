@@ -4,7 +4,7 @@ use rusqlite::{Connection, params};
 
 const DAY_MS: i64 = 86_400_000;
 // Clips that nothing protects from the limits.
-const UNPROTECTED: &str =
+pub(crate) const UNPROTECTED: &str =
     "deleted_at IS NULL AND keep = 0 AND pin IS NULL AND group_id IS NULL AND hotkey IS NULL";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

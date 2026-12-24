@@ -1312,3 +1312,41 @@ fn a_template_mark_stays_with_the_clip() {
     assert!(!template(&store, b));
     assert!(matches!(store.set_template(a, true), Err(Error::Missing)));
 }
+
+fn store_with_protected_clips() -> Store {
+    let (mut store, [a, b, c, d, e, _]) = store_with(["a", "b", "c", "d", "e", "f"]);
+    let group = store.add_group(None, "one").unwrap();
+    store.set_keep(a, true).unwrap();
+    store.set_pin(&[b], Some(Pin::Bottom)).unwrap();
+    store.set_group(&[c], Some(group)).unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Clip(d), Some("Ctrl+1"))
+        .unwrap();
+    // Neither a title nor an expiry time of its own protects a clip.
+    store.set_title(e, Some("titled")).unwrap();
+    store.set_expires_at(&[e], Some(i64::MAX)).unwrap();
+    store
+}
+
+#[test]
+fn clear_spares_what_expiry_spares() {
+    let mut cleared = store_with_protected_clips();
+    let mut expired = store_with_protected_clips();
+    assert_eq!(cleared.clear_history().unwrap(), 2);
+    assert_eq!(expire_all(&mut expired), 2);
+    assert_eq!(list(&cleared), ["d", "c", "b", "a"]);
+    assert_eq!(list(&cleared), list(&expired));
+}
+
+#[test]
+fn clear_is_one_undo_step() {
+    let mut store = store_with_protected_clips();
+    let before = store.recent(10, None).unwrap();
+    store.delete(&[before[0].id]).unwrap();
+    assert_eq!(store.clear_history().unwrap(), 1);
+    assert_eq!(store.clear_history().unwrap(), 0);
+    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(find(&store, "titled"), ["e"]);
+    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.recent(10, None).unwrap(), before);
+}

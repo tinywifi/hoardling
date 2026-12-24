@@ -1,5 +1,5 @@
 use crate::ClipId;
-use crate::expire::clips;
+use crate::expire::{UNPROTECTED, clips};
 use crate::store::{Error, FREE_PAGES_PER_DELETE, Store, delete_in, now_ms};
 use rusqlite::Connection;
 
@@ -22,6 +22,20 @@ impl Store {
                 deleted += stmt.execute([id.0, step])?;
             }
         }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// Deletes every clip that the limits could remove, as one step for an undo.
+    /// Clips that are kept, pinned, in a group or have a hotkey stay.
+    pub fn clear_history(&mut self) -> Result<usize, Error> {
+        let tx = self.begin()?;
+        let step = next_step(&tx)?;
+        let deleted = tx
+            .prepare_cached(&format!(
+                "UPDATE clips SET deleted_at = ?1 WHERE {UNPROTECTED}"
+            ))?
+            .execute([step])?;
         tx.commit()?;
         Ok(deleted)
     }
