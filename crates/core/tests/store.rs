@@ -258,6 +258,31 @@ fn deleting_gives_space_back_in_steps() {
 }
 
 #[test]
+fn deleting_a_large_clip_does_not_write_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let mut big = text("", 1);
+    big.formats[0].name = "win:Big".into();
+    big.formats[0].data = b"qjzxkwvq".repeat(2 << 20);
+    let id = new_id(store.add(&big).unwrap());
+    store.add(&text("stays", 2)).unwrap();
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+
+    store.delete(&[id]).unwrap();
+    let wal = fs::metadata(dir.path().join("clips.db-wal")).unwrap().len();
+    assert!(wal < 2 << 20, "deleting 16 MiB wrote {wal} bytes");
+
+    // Its bytes may stay on free pages, but not once the clean-up is done.
+    assert!(store.compact(0).unwrap());
+    assert!(store.compact(0).unwrap(), "zero pages must leave work");
+    compact_all(&mut store);
+    assert!(!contains(&disk_bytes(&path), b"qjzxkwvq"));
+}
+
+#[test]
 fn clip_ids_are_never_reused() {
     let mut store = Store::in_memory().unwrap();
     let a = new_id(store.add(&text("a", 1)).unwrap());

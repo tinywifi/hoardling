@@ -338,11 +338,9 @@ impl Store {
     /// Does one short step of the clean-up that `delete` and `expire` leave for
     /// idle time. Returns whether work is left; call it again until it is not.
     ///
-    /// Right after `delete` the clip is gone from every query, its rows are
-    /// zeroed on their pages, and up to 256 free pages go back to the file
-    /// system. Two copies can remain on disk until this returns false: older
-    /// page images in the write-ahead log, and the clip's trigrams in the
-    /// search index. What is pending is noted in the file, so the clean-up
+    /// Right after `delete` the clip is gone from every query. Three copies can
+    /// remain on disk until this returns false: on free pages of the file, in
+    /// the write-ahead log, and as trigrams in the search index. What is pending is noted in the file, so the clean-up
     /// carries on after a restart.
     ///
     /// The lock is only held for short transactions, but pause a few
@@ -350,7 +348,7 @@ impl Store {
     /// gets its turn. A step never
     /// waits for a lock: if another connection holds it, nothing is done and
     /// work is left. A step releases up to `pages` free pages, at most 256, and
-    /// with zero pages free ones stay and count as work left.
+    /// with zero pages it gets no further than the index.
     pub fn compact(&mut self, pages: u32) -> Result<bool, Error> {
         let pending = meta(&self.conn, SCRUB_KEY)?;
         let free = self.free_pages()?;
@@ -394,12 +392,12 @@ impl Store {
             self.merge_index()?;
             return Ok(true);
         }
-        if free > 0 && pages > 0 {
+        if free > 0 {
             let left = self.release_pages(pages.min(FREE_PAGES_PER_DELETE))?;
             return Ok(pending.is_some() || left > 0);
         }
         let Some(deletes) = pending else {
-            return Ok(true);
+            return Ok(false);
         };
         if !self.empty_log()? {
             return Ok(true);
@@ -409,7 +407,7 @@ impl Store {
             "DELETE FROM meta WHERE key = ?1 AND value = ?2",
             params![SCRUB_KEY, deletes],
         )?;
-        Ok(cleared == 0 || free > 0)
+        Ok(cleared == 0)
     }
 
     // If `e` comes from a damaged search index, puts the index out of use until
@@ -586,7 +584,10 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
-        conn.pragma_update(None, "secure_delete", true)?;
+        // Zeroes what is deleted inside a page, but not pages that become free,
+        // or deleting a large image would write it out once more. `compact`
+        // gives those back to the file system.
+        conn.pragma_update(None, "secure_delete", "FAST")?;
         conn.pragma_update(None, "cache_size", -256)?;
         conn.pragma_update(None, "mmap_size", 0)?;
         conn.pragma_update(None, "foreign_keys", true)?;
