@@ -442,8 +442,12 @@ impl Store {
     pub(crate) fn release_pages(&mut self, pages: u32) -> Result<u32, Error> {
         // incremental_vacuum(0) would free everything at once.
         if pages > 0 {
-            self.conn
-                .execute_batch(&format!("PRAGMA incremental_vacuum({pages})"))?;
+            // The pragma frees one page each time a row is read from it.
+            let mut stmt = self
+                .conn
+                .prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+            let mut rows = stmt.query([])?;
+            while rows.next()?.is_some() {}
         }
         self.free_pages()
     }

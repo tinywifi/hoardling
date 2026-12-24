@@ -234,15 +234,25 @@ fn deleting_gives_space_back_in_steps() {
     let big = Capture {
         formats: vec![Format {
             name: "win:Big".into(),
-            data: vec![7; 4 * 1024 * 1024],
+            data: vec![7; 16 * 1024 * 1024],
         }],
         source_app: None,
         at: 1,
     };
     let id = new_id(store.add(&big).unwrap());
     store.delete(&[id]).unwrap();
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let free = || -> i64 {
+        side.query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap()
+    };
+
+    // 4,096 pages, 200 at a time.
+    let before = free();
+    assert!(store.compact(200).unwrap());
+    assert_eq!(before - free(), 200);
     let steps = compact_all(&mut store);
-    assert!(steps > 3, "1024 pages went back in {steps} steps");
+    assert!((15..40).contains(&steps), "cleared in {steps} steps");
     let size = fs::metadata(&path).unwrap().len();
     assert!(size < 256 * 1024, "{size} bytes left");
 }
@@ -393,8 +403,11 @@ fn clean_up_leaves_room_for_adds_and_deletes_between_steps() {
 fn one_compact_step_writes_little() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
+    // The oldest clip, so the largest segment of the index is rewritten.
+    let mut store = Store::open(&path).unwrap().store;
+    let id = new_id(store.add(&text("qjzxkwvq", 0)).unwrap());
+    drop(store);
     let mut store = filled_store(&path, 1500);
-    let id = new_id(store.add(&text("qjzxkwvq", 2000)).unwrap());
     store.delete(&[id]).unwrap();
 
     // The log is emptied before each step and a reader keeps it from being
