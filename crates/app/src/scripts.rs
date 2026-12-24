@@ -193,9 +193,9 @@ impl Scripts {
         let (mut failed, mut found, mut was_late) = (false, false, false);
         for item in items {
             let name = &item.name;
-            // It may be meant for this copy or paste, so it counts as failed.
+            // It may be meant for this copy or paste, so it is named. It is not
+            // known to be, so it does not undo what the others change.
             if item.used.is_none() && used != Use::Demand {
-                failed = true;
                 if let (false, Err(p)) = (item.told, &item.script) {
                     item.told = true;
                     said.push(format!("Script \"{name}\" did not run. {}", p.said));
@@ -268,14 +268,14 @@ impl Scripts {
                 "There is no script with this name to run on demand. Choose one from the list.";
             return unchanged(clip, Some(error.to_owned()));
         }
+        let mut error = (!said.is_empty()).then(|| said.join(" "));
         if failed {
-            let error = (!said.is_empty()).then(|| format!("{} {LEFT}", said.join(" ")));
-            unchanged(clip, error)
-        } else {
-            Ran {
-                outcome: Outcome::Keep(current),
-                error: None,
-            }
+            error = error.map(|e| format!("{e} {LEFT}"));
+            current = clip;
+        }
+        Ran {
+            outcome: Outcome::Keep(current),
+            error,
         }
     }
 
@@ -722,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn a_script_without_a_use_is_said_once_and_keeps_the_clip_unchanged() {
+    fn a_script_without_a_use_is_said_once_and_undoes_nothing() {
         let (dir, mut s) = folder(&[
             ("a.rhai", "// use: copy\nclip.text = \"changed\";"),
             ("typo.rhai", "// use: cpoy\nskip();"),
@@ -735,19 +735,20 @@ mod tests {
         fs::write(dir.path().join("scripts/wide.rhai"), utf16).unwrap();
         fs::create_dir(dir.path().join("scripts/folder.rhai")).unwrap();
         let first = copy(&mut s, "a");
-        assert_eq!(text(&first), "a");
+        assert_eq!(text(&first), "changed");
         let error = first.error.unwrap();
         assert!(error.contains("\"typo\" did not run"), "{error}");
+        assert!(!error.contains("unchanged"), "{error}");
         assert!(error.contains("\"wide\" did not run"), "{error}");
         assert!(
             !error.contains("hidden") && !error.contains("folder"),
             "{error}"
         );
         // The log keeps every line, so each sentence is given once.
-        let second = s.on_paste(clip("a"), ON, &no_programs, &Instant::now);
-        assert_eq!((text(&second), second.error.as_deref()), ("a", None));
+        let pasted = s.on_paste(clip("a"), ON, &no_programs, &Instant::now);
+        assert_eq!((text(&pasted), pasted.error.as_deref()), ("a", None));
         let second = copy(&mut s, "a");
-        assert_eq!((text(&second), second.error.as_deref()), ("a", None));
+        assert_eq!((text(&second), second.error.as_deref()), ("changed", None));
         fs::write(dir.path().join("scripts/typo.rhai"), "// use: cpy\n").unwrap();
         assert!(copy(&mut s, "a").error.unwrap().contains("\"typo\""));
     }

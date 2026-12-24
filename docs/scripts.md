@@ -28,15 +28,18 @@ change of permissions alone is seen when you open the list of scripts, or after 
 minutes without a copy or paste.
 
 A file may be at most 64 KiB, and only the first 32 files run. Files whose name starts
-with a dot are ignored. One copy or paste can take about 15 seconds at worst: after 10
-seconds no script may start a program, and a script that has started is stopped only by
-its own limits. Many later scripts that all use their full time can add a few seconds.
+with a dot are ignored. One copy or paste can take about 15 seconds at worst, and
+longer with many slow scripts: after 10 seconds no script may start a program, and a
+script that has started is stopped only by its own limits.
 
-**A clip is kept when the script that would have dropped it fails.** If a script
-fails, or a script for that use cannot run, none of the changes are kept and the
-message names the script and the line. The scripts after it still run, so that one of
-them can still drop the clip. A file whose first line says no use counts as a failure
-at every copy and paste, and is named once.
+**A clip is kept when the script that would have dropped it fails.** If a script for
+that use fails or cannot run, none of the changes are kept and the message names the
+script and the line. The scripts after it still run, so that one of them can still drop
+the clip.
+
+A file that does not say its use, because of a typo in the first line or because it
+cannot be read as text, never runs. It is named in a message at a copy or paste, once
+until the files are read again. The other scripts run and their changes are kept.
 
 ## The clip
 
@@ -50,7 +53,8 @@ The script has one variable, `clip`:
 | `clip.app`    | string or `()`  | no       |
 
 `clip.app` is the program the clip was copied from: its file name on Windows, such as
-`notepad.exe`, and its bundle identifier on macOS, such as `com.apple.TextEdit`.
+`notepad.exe`, and its bundle identifier on macOS, such as `com.apple.TextEdit`. To find the identifier of an app on a Mac, run
+`osascript -e 'id of app "1Password"'` in Terminal with the name of the app.
 
 `()` means the value is absent, for example `clip.text` on an image. Assigning `()`
 clears a field. Assigning any other type (a number, say) is an error that names the
@@ -130,7 +134,8 @@ Errors carry the line number of the failing statement.
 
 ## Examples
 
-On copy, drop clips from a password manager:
+On copy, drop clips from a password manager (on a Mac, check the two identifiers with
+`osascript -e 'id of app "1Password"'` and `osascript -e 'id of app "KeePassXC"'`):
 
 ```rust
 // use: copy
