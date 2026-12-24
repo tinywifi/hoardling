@@ -1,4 +1,5 @@
-; package.ps1 compiles this and passes Version, Arch and Stage.
+; package.ps1 compiles this and passes Version, StageX64 and StageArm64.
+; One installer holds both programs, so nobody has to know which one they need.
 #define Numbers Copy(Version, 1, Pos("-", Version + "-") - 1)
 
 [Setup]
@@ -12,18 +13,14 @@ DefaultDirName={autopf}\Hoardling
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 MinVersion=10.0
-#if Arch == "arm64"
-ArchitecturesAllowed=arm64
-ArchitecturesInstallIn64BitMode=arm64
-#else
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
-#endif
+; Windows 10 on ARM cannot run x64 programs, hence both names.
+ArchitecturesAllowed=x64compatible or arm64
+ArchitecturesInstallIn64BitMode=x64compatible or arm64
 RestartApplications=no
 WizardStyle=modern dynamic
 SetupIconFile=..\icon\hoardling.ico
 UninstallDisplayIcon={app}\hoardling.exe
-OutputBaseFilename=Hoardling-{#Version}-{#Arch}-setup
+OutputBaseFilename=Hoardling-{#Version}-setup
 Compression=lzma2/max
 SolidCompression=yes
 #ifdef Sign
@@ -34,9 +31,10 @@ SignTool=sign
 ConfirmUninstall=Remove %1 from this computer?
 
 [Files]
-Source: "{#Stage}\hoardling.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageX64}\hoardling.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsArm64
+Source: "{#StageArm64}\hoardling.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: IsArm64
+Source: "{#StageX64}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageX64}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Hoardling"; Filename: "{app}\hoardling.exe"

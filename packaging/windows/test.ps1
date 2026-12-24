@@ -1,5 +1,6 @@
 # Installs, updates and removes Hoardling for real, clicking through the
 # uninstaller's windows. Needs a machine and a desktop without Hoardling.
+# Arch is the processor of that machine.
 param(
     [Parameter(Mandatory)] [string] $Version,
     [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64'
@@ -7,8 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\..\.."
 
-$name = "Hoardling-$Version-$Arch"
-$setup = "$PWD\target\dist\$name-setup.exe"
+$setup = "$PWD\target\dist\Hoardling-$Version-setup.exe"
 $work = "$PWD\target\packaging\test"
 $app = "$env:LOCALAPPDATA\Programs\Hoardling"
 $exe = "$app\hoardling.exe"
@@ -170,6 +170,13 @@ function MenuTarget {
 
 function LoginEntry { (Get-ItemProperty $run).Hoardling }
 
+# The processor a program was built for, as its header says.
+function BuiltFor([string] $program) {
+    $bytes = [IO.File]::ReadAllBytes($program)
+    $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)
+    @{ 0x8664 = 'x64'; 0xAA64 = 'arm64' }[[int] $machine]
+}
+
 function CheckRemoved {
     Check 'the program folder is gone' (-not (Test-Path $app))
     Check 'the Start menu entry is gone' (-not (Test-Path $menu))
@@ -182,6 +189,7 @@ $before = Hashes
 Check 'setup succeeds' ((Install) -eq 0)
 Check 'it installed for this user only' ([bool](Select-String 'Administrative install mode: No' "$work\setup.log"))
 Check 'the program is there' (Test-Path $exe)
+Check "it is the $Arch program" ((BuiltFor $exe) -eq $Arch)
 Check 'the licences are there' ((Test-Path "$app\LICENSE.txt") -and (Test-Path "$app\THIRD-PARTY-NOTICES.txt"))
 Check 'it is not a portable copy' (-not (Test-Path "$app\portable"))
 Check 'the Start menu entry opens it' ((MenuTarget) -eq $exe)
@@ -189,6 +197,10 @@ $entry = @(Get-ChildItem "HKCU:\$entries" | Where-Object { $_.GetValue('DisplayN
 Check 'there is one uninstall entry' ($entry.Count -eq 1)
 Check 'it names the version' ($entry[0].GetValue('DisplayVersion') -eq $Version)
 Check 'it names the publisher' ($entry[0].GetValue('Publisher') -eq 'Hoardling contributors')
+Check 'it names the folder' ($entry[0].GetValue('InstallLocation') -eq "$app\")
+# In kilobytes, so at least the program itself.
+Check 'it names the size' ($entry[0].GetValue('EstimatedSize') -ge (Get-Item $exe).Length / 1KB)
+Check 'it says how to remove it silently' ($entry[0].GetValue('QuietUninstallString') -eq "`"$app\unins000.exe`" /SILENT")
 Check 'nothing is registered for the whole machine' (-not (Get-ChildItem "HKLM:\$entries", "HKLM:\$($entries -replace 'Software', 'Software\WOW6432Node')" | Where-Object { $_.GetValue('DisplayName') -like 'Hoardling*' }))
 Check 'the program has its version details' ((Get-Item $exe).VersionInfo.ProductVersion -eq $Version)
 Check 'the program needs no separate C runtime' (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).ToLower().Contains('vcruntime140'))
@@ -312,8 +324,10 @@ Check 'the login entry is gone' (-not (LoginEntry))
 Remove-Item -Recurse $data
 
 '== the portable zip'
-Expand-Archive "target\dist\$name-portable.zip" "$work\bärbar"
+Expand-Archive "target\dist\Hoardling-$Version-$Arch-portable.zip" "$work\bärbar"
 $files = (Get-ChildItem -Recurse -File "$work\bärbar\Hoardling").Name | Sort-Object
 Check 'it has the program, both licence files and the marker' (($files -join ' ') -eq 'hoardling.exe LICENSE.txt portable THIRD-PARTY-NOTICES.txt')
+Check "its program is the $Arch one" ((BuiltFor "$work\bärbar\Hoardling\hoardling.exe") -eq $Arch)
+Check 'its program runs' ((Run "$work\bärbar\Hoardling\hoardling.exe" '--version') -eq 0)
 
 if ($failed) { throw "$failed checks failed" }
