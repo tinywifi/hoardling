@@ -346,6 +346,8 @@ parts! {
         paste_delay: u32 = 0,
         app_keystrokes: Vec<AppKeystrokes> = Vec::new(),
         text_chain: Vec<TextChain> = Vec::new(),
+        /// The same letters as in a template.
+        timestamp_format: String = "YYYY-MM-DD HH:mm".to_string(),
         outside_editor: OutsideEditor = OutsideEditor::default(),
 
         skip_apps: Vec<String> = Vec::new(),
@@ -993,6 +995,7 @@ mod tests {
                 name: "tidy_up".to_string(),
                 steps: texts(&["trim-lines", "unique-lines"]),
             }],
+            timestamp_format: "DD.MM.YYYY".to_string(),
             outside_editor: OutsideEditor {
                 text: Some("/usr/local/bin/my editor".to_string()),
                 image: None,
