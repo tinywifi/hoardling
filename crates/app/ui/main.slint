@@ -29,6 +29,11 @@ export struct PreviewData {
     files: [PreviewFile],
 }
 
+export struct KeyHint {
+    key: string,
+    action: string,
+}
+
 component Label inherits Text {
     color: Theme.text;
     font-size: Theme.body;
@@ -139,7 +144,22 @@ component Preview inherits Rectangle {
 
     property <length> measure: root.width - 12px;
 
-    changed data => { scroll.content-y = 0; }
+    property <length> files-y;
+    property <length> files-height;
+
+    changed data => {
+        scroll.content-y = 0;
+        root.files-y = 0;
+    }
+
+    public function scroll-by(pages: float, rows: int) {
+        let by = pages * (body.height - Theme.row) + rows * Theme.row;
+        if root.data.kind == PreviewKind.files {
+            root.files-y = (root.files-y - by).clamp(min(0px, body.height - root.files-height), 0px);
+        } else {
+            scroll.content-y = (scroll.content-y - by).clamp(min(0px, body.height - scroll.content-height), 0px);
+        }
+    }
 
     HorizontalLayout {
         x: 0;
@@ -225,10 +245,11 @@ component Preview inherits Rectangle {
         }
 
         if root.data.kind == PreviewKind.files: Rectangle {
-            property <PreviewData> data: root.data;
-            changed data => { files.content-y = 0; }
-
             files := ListView {
+                content-y <=> root.files-y;
+                init => { root.files-height = self.content-height; }
+                changed content-height => { root.files-height = self.content-height; }
+
                 for file[index] in root.data.files: VerticalLayout {
                     property <bool> new-folder: index == 0 || root.data.files[index - 1].folder != file.folder;
                     width: root.measure;
@@ -267,16 +288,15 @@ component Preview inherits Rectangle {
 }
 
 component KeyHelp inherits HorizontalLayout {
-    in property <string> key;
-    in property <string> action;
+    in property <KeyHint> hint;
     spacing: 5px;
 
     QuietLabel {
-        text: root.key;
+        text: root.hint.key;
         color: Theme.text;
     }
 
-    QuietLabel { text: root.action; }
+    QuietLabel { text: root.hint.action; }
 }
 
 export component MainWindow inherits Window {
@@ -286,7 +306,12 @@ export component MainWindow inherits Window {
     in-out property <string> query;
     in property <PreviewData> preview;
     in property <string> notice;
+    // What the footer shows while there is no notice.
+    in property <[KeyHint]> keys;
 
+    // Every key press comes here first. True means that it is dealt with, false leaves it to the
+    // search field. The window has no keys of its own.
+    callback key(text: string, modifiers: KeyboardModifiers) -> bool;
     callback search(query: string);
     callback chosen(index: int, plain: bool);
     callback removed(index: int);
@@ -294,7 +319,7 @@ export component MainWindow inherits Window {
     callback dismissed();
 
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
-    property <bool> on-mac: Platform.os == OperatingSystemType.macos;
+    property <bool> held-down;
 
     title: "Hoardling";
     preferred-width: 720px;
@@ -313,10 +338,80 @@ export component MainWindow inherits Window {
         root.moved(root.selected);
     }
 
-    function move(by: int) {
+    // Does the commands that belong to the window, by their id. False leaves one to the app.
+    public function run(command: string) -> bool {
+        if command == "up" || command == "extend-up" {
+            return root.move(-1);
+        }
+        if command == "down" || command == "extend-down" {
+            return root.move(1);
+        }
+        if command == "page-up" {
+            return root.move(-root.page());
+        }
+        if command == "page-down" {
+            return root.move(root.page());
+        }
+        if command == "first" {
+            return root.move(-root.rows.length);
+        }
+        if command == "last" {
+            return root.move(root.rows.length);
+        }
+        if command == "scroll-up" {
+            preview-pane.scroll-by(0, -2);
+            return true;
+        }
+        if command == "scroll-down" {
+            preview-pane.scroll-by(0, 2);
+            return true;
+        }
+        if command == "scroll-page-up" {
+            preview-pane.scroll-by(-1, 0);
+            return true;
+        }
+        if command == "scroll-page-down" {
+            preview-pane.scroll-by(1, 0);
+            return true;
+        }
+        // Holding a key repeats the commands above and no others.
+        if root.held-down {
+            return true;
+        }
+        if command == "paste" || command == "paste-plain" {
+            if root.has-selection {
+                root.chosen(root.selected, command == "paste-plain");
+            }
+            return true;
+        }
+        if command == "delete" {
+            if root.has-selection {
+                root.removed(root.selected);
+            }
+            return true;
+        }
+        if command == "clear" {
+            if root.query.is-empty {
+                root.dismissed();
+            } else {
+                root.query = "";
+                root.search("");
+            }
+            return true;
+        }
+        return false;
+    }
+
+    function move(by: int) -> bool {
         if root.rows.length > 0 {
             root.selected = (root.selected + by).clamp(0, root.rows.length - 1);
         }
+        return true;
+    }
+
+    // One row stays in view as a landmark.
+    function page() -> int {
+        return max(1, floor(clips.height / Theme.row) - 1);
     }
 
     function text-follows-cursor() -> bool {
@@ -328,39 +423,18 @@ export component MainWindow inherits Window {
     }
 
     function handle(event: KeyEvent) -> EventResult {
-        if event.text == Key.UpArrow {
-            root.move(-1);
-            return accept;
+        // An input method still needs the keys while it composes a word.
+        if !input.preedit-text.is-empty {
+            return reject;
         }
-        if event.text == Key.DownArrow {
-            root.move(1);
-            return accept;
+        let alone = !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta;
+        if event.text == Key.Delete && alone && (input.has-selection || root.text-follows-cursor()) {
+            return reject;
         }
-        if event.text == Key.Return {
-            if root.has-selection && !event.repeat {
-                root.chosen(root.selected, event.modifiers.shift);
-            }
-            return accept;
-        }
-        if event.text == Key.Escape {
-            if event.repeat {
-                return accept;
-            }
-            if root.query.is-empty {
-                root.dismissed();
-            } else {
-                root.query = "";
-                root.search("");
-            }
-            return accept;
-        }
-        if event.text == Key.Delete && !input.has-selection && !root.text-follows-cursor() {
-            if root.has-selection && !event.repeat {
-                root.removed(root.selected);
-            }
-            return accept;
-        }
-        return reject;
+        root.held-down = event.repeat;
+        let done = root.key(event.text, event.modifiers);
+        root.held-down = false;
+        return done ? accept : reject;
     }
 
     VerticalLayout {
@@ -477,7 +551,7 @@ export component MainWindow inherits Window {
             Rectangle {
                 preferred-width: 0;
                 horizontal-stretch: 3;
-                Preview {
+                preview-pane := Preview {
                     x: 3 * Theme.gap;
                     y: Theme.gap;
                     width: parent.width - self.x - 4px;
@@ -494,6 +568,7 @@ export component MainWindow inherits Window {
 
         Rectangle {
             min-height: 32px;
+            vertical-stretch: 0;
 
             WindowMoveArea { }
 
@@ -512,25 +587,7 @@ export component MainWindow inherits Window {
                     alignment: start;
                     spacing: 2 * Theme.gap;
 
-                    if root.has-selection: KeyHelp {
-                        key: root.on-mac ? "Return" : "Enter";
-                        action: "paste";
-                    }
-
-                    if root.has-selection && root.preview.kind != PreviewKind.image: KeyHelp {
-                        key: root.on-mac ? "Shift+Return" : "Shift+Enter";
-                        action: "paste plain";
-                    }
-
-                    if root.has-selection: KeyHelp {
-                        key: root.on-mac ? "Fn+Delete" : "Delete";
-                        action: "remove";
-                    }
-
-                    KeyHelp {
-                        key: "Esc";
-                        action: root.query.is-empty ? "close" : "clear search";
-                    }
+                    for shown in root.keys: KeyHelp { hint: shown; }
                 }
             }
         }

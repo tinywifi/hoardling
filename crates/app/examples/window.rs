@@ -4,6 +4,8 @@
 
 use std::rc::Rc;
 
+use hoardling::footer::hints;
+use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind};
 use slint::language::ColorScheme;
 use slint::{
@@ -48,6 +50,12 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_query(query.into());
     window.set_notice(notice.into());
     show_preview(&window, &shown);
+
+    let weak = window.as_weak();
+    window.on_key(move |text, held| {
+        let run = |id: &str| weak.unwrap().invoke_run(id.into());
+        Keymap::default().pressed(&text, &held).is_some_and(run)
+    });
 
     let weak = window.as_weak();
     let model = shown.clone();
@@ -99,6 +107,7 @@ fn show_rows(window: &MainWindow, shown: &Rc<VecModel<Clip>>) {
 fn show_preview(window: &MainWindow, shown: &VecModel<Clip>) {
     let clip = shown.row_data(window.get_selected() as usize);
     window.set_preview(clip.map(|clip| clip.preview).unwrap_or_default());
+    window.set_keys(hints(window, &Keymap::default()));
 }
 
 fn sample_clips(count: usize) -> Vec<Clip> {
