@@ -13,7 +13,7 @@ pub enum TextFormat {
     Lines { separator: String },
     /// Made safe for spreadsheets, so it is not always the exact text: an
     /// apostrophe is put before anything a spreadsheet could run as a formula.
-    Csv,
+    Csv { utc_offset_minutes: i32 },
 }
 
 pub struct TextExport<W: Write> {
@@ -24,7 +24,7 @@ pub struct TextExport<W: Write> {
 
 impl<W: Write> TextExport<W> {
     pub fn new(mut w: W, format: TextFormat) -> io::Result<Self> {
-        if matches!(format, TextFormat::Csv) {
+        if matches!(format, TextFormat::Csv { .. }) {
             // Excel takes a file for UTF-8 only if it starts with this mark.
             w.write_all("\u{feff}time,app,group,title,text\r\n".as_bytes())?;
         }
@@ -48,8 +48,8 @@ impl<W: Write> TextExport<W> {
                 }
                 self.w.write_all(text.as_bytes())?;
             }
-            TextFormat::Csv => {
-                let time = time_with_seconds(e.used_at, 0).replace(' ', "T") + "Z";
+            TextFormat::Csv { utc_offset_minutes } => {
+                let time = time_with_offset(e.used_at, *utc_offset_minutes);
                 let app = e.source_app.as_deref().unwrap_or_default();
                 let title = e.title.as_deref().unwrap_or_default();
                 for value in [&time, app, &e.group.join("/"), title] {
@@ -165,6 +165,13 @@ fn time_with_seconds(unix_ms: i64, offset_minutes: i32) -> String {
     format!("{}:{seconds:02}", timestamp(unix_ms, offset_minutes))
 }
 
+fn time_with_offset(unix_ms: i64, offset_minutes: i32) -> String {
+    let time = time_with_seconds(unix_ms, offset_minutes);
+    let sign = if offset_minutes < 0 { '-' } else { '+' };
+    let offset = offset_minutes.unsigned_abs();
+    format!("{time} {sign}{:02}:{:02}", offset / 60, offset % 60)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -175,6 +182,9 @@ mod tests {
 
     // 2026-12-25 14:30:05 UTC.
     const AT: i64 = 1_798_209_005_250;
+    const CSV: TextFormat = TextFormat::Csv {
+        utc_offset_minutes: 60,
+    };
 
     fn entry(formats: &[(&str, &[u8])]) -> Entry {
         Entry {
@@ -255,10 +265,23 @@ mod tests {
         e.source_app = Some("Notes".to_string());
         e.group = vec!["Work".to_string(), "Bills".to_string()];
         assert_eq!(
-            export(TextFormat::Csv, &[e]),
+            export(CSV, &[e]),
             "\u{feff}time,app,group,title,text\r\n\
-             \"2026-12-25T14:30:05Z\",\"Notes\",\"Work/Bills\",\"\",\"say \"\"hi\"\"\"\r\n"
+             \"2026-12-25 15:30:05 +01:00\",\"Notes\",\"Work/Bills\",\"\",\"say \"\"hi\"\"\"\r\n"
         );
+    }
+
+    #[test]
+    fn csv_time_is_local_and_names_its_offset() {
+        for (utc_offset_minutes, time) in [
+            (0, "2026-12-25 14:30:05 +00:00"),
+            (330, "2026-12-25 20:00:05 +05:30"),
+            (-30, "2026-12-25 14:00:05 -00:30"),
+            (-600, "2026-12-25 04:30:05 -10:00"),
+        ] {
+            let csv = export(TextFormat::Csv { utc_offset_minutes }, &[text("a")]);
+            assert_eq!(read_csv(&csv, ',')[1][0], time);
+        }
     }
 
     #[test]
@@ -266,7 +289,7 @@ mod tests {
         let hard = "a,\"b\"\r\nc\nd\r;\t\"\"\" zero\u{200b}width, žluťoučký 日本 🙂\n";
         let mut first = text(hard);
         first.title = Some("one, \"two\"\nthree".to_string());
-        let rows = read_csv(&export(TextFormat::Csv, &[first, text("second")]), ',');
+        let rows = read_csv(&export(CSV, &[first, text("second")]), ',');
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0], ["time", "app", "group", "title", "text"]);
         assert_eq!(rows[1][3], "one, \"two\"\nthree");
@@ -294,7 +317,7 @@ mod tests {
         ] {
             let mut e = text(copied);
             e.title = Some(copied.to_string());
-            let rows = read_csv(&export(TextFormat::Csv, &[e]), ',');
+            let rows = read_csv(&export(CSV, &[e]), ',');
             assert_eq!(rows[1][3..], [safe, safe]);
         }
     }
@@ -324,7 +347,7 @@ mod tests {
                 entries.push(e);
             }
         }
-        let csv = export(TextFormat::Csv, &entries);
+        let csv = export(CSV, &entries);
         assert_eq!(read_csv(&csv, ',').len(), entries.len() + 1);
         for separator in [',', ';', '\t'] {
             for cell in read_csv(&csv, separator).iter().flatten() {
@@ -350,7 +373,7 @@ mod tests {
     #[test]
     fn clip_without_text_is_counted_as_skipped() {
         for format in [
-            TextFormat::Csv,
+            CSV,
             TextFormat::Lines {
                 separator: "\n".to_string(),
             },
