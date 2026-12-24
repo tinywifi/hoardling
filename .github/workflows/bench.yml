@@ -1,7 +1,6 @@
 name: bench
 
-# By hand. The push trigger is only for work on the script itself, while the
-# default branch does not carry this file.
+# By hand.
 on:
   workflow_dispatch:
     inputs:
@@ -11,8 +10,6 @@ on:
       runs:
         description: Runs per program
         default: "3"
-  push:
-    branches: ["work/win-bench"]
 
 permissions:
   contents: read
