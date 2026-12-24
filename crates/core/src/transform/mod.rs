@@ -60,6 +60,7 @@ pub enum TransformError {
     InvalidPercent { line: usize, column: usize },
     NotText,
     JsonTooDeep { limit: usize },
+    TooLarge { limit: usize },
     UnclearPath { line: usize, column: usize },
 }
 
@@ -81,6 +82,9 @@ impl fmt::Display for TransformError {
             Self::NotText => write!(f, "the decoded data is not text"),
             Self::JsonTooDeep { limit } => {
                 write!(f, "this JSON is nested more than {limit} levels deep")
+            }
+            Self::TooLarge { limit } => {
+                write!(f, "the result would be larger than {} MB", limit >> 20)
             }
             Self::UnclearPath { line, column } => write!(
                 f,

@@ -1,13 +1,14 @@
 use super::{TransformError, position_of};
 
 const MAX_JSON_DEPTH: usize = 128;
+const MAX_INDENTED: usize = 64 << 20;
 
 struct JsonWriter<'a> {
     text: &'a str,
     pos: usize,
     out: String,
     pretty: bool,
-    too_deep: bool,
+    refused: Option<TransformError>,
 }
 
 // The error is the byte offset where parsing gave up.
@@ -19,17 +20,14 @@ pub(super) fn reformat_json(text: &str, pretty: bool) -> Result<String, Transfor
         pos: 0,
         out: String::with_capacity(text.len()),
         pretty,
-        too_deep: false,
+        refused: None,
     };
     match writer.document() {
         Ok(()) => Ok(writer.out),
-        Err(_) if writer.too_deep => Err(TransformError::JsonTooDeep {
-            limit: MAX_JSON_DEPTH,
-        }),
-        Err(at) => {
+        Err(at) => Err(writer.refused.unwrap_or_else(|| {
             let (line, column) = position_of(text, at);
-            Err(TransformError::InvalidJson { line, column })
-        }
+            TransformError::InvalidJson { line, column }
+        })),
     }
 }
 
@@ -44,11 +42,24 @@ impl JsonWriter<'_> {
         }
     }
 
-    fn line_break(&mut self, depth: usize) {
+    // Indents can make the result more than a hundred times as long as the text.
+    fn check_room(&mut self, needed: usize) -> Parsed {
+        if self.pretty && self.out.len() + needed > MAX_INDENTED {
+            self.refused = Some(TransformError::TooLarge {
+                limit: MAX_INDENTED,
+            });
+            return Err(self.pos);
+        }
+        Ok(())
+    }
+
+    fn line_break(&mut self, depth: usize) -> Parsed {
         if self.pretty {
+            self.check_room(1 + depth * 2)?;
             self.out.push('\n');
             self.out.push_str(&" ".repeat(depth * 2));
         }
+        Ok(())
     }
 
     fn document(&mut self) -> Parsed {
@@ -76,7 +87,9 @@ impl JsonWriter<'_> {
 
     fn open(&mut self, depth: usize, bracket: char, close: u8) -> Result<bool, usize> {
         if depth >= MAX_JSON_DEPTH {
-            self.too_deep = true;
+            self.refused = Some(TransformError::JsonTooDeep {
+                limit: MAX_JSON_DEPTH,
+            });
             return Err(self.pos);
         }
         self.pos += 1;
@@ -101,7 +114,7 @@ impl JsonWriter<'_> {
             }
             Some(c) if c == close => {
                 self.pos += 1;
-                self.line_break(depth);
+                self.line_break(depth)?;
                 self.out.push(char::from(close));
                 Ok(false)
             }
@@ -114,7 +127,7 @@ impl JsonWriter<'_> {
             return Ok(());
         }
         loop {
-            self.line_break(depth + 1);
+            self.line_break(depth + 1)?;
             if self.peek() != Some(b'"') {
                 return Err(self.pos);
             }
@@ -141,7 +154,7 @@ impl JsonWriter<'_> {
             return Ok(());
         }
         loop {
-            self.line_break(depth + 1);
+            self.line_break(depth + 1)?;
             self.value(depth + 1)?;
             if !self.separator_or_close(depth, b']')? {
                 return Ok(());
@@ -152,6 +165,7 @@ impl JsonWriter<'_> {
     fn copy_from(&mut self, start: usize) -> Parsed {
         match self.text.get(start..self.pos) {
             Some(raw) => {
+                self.check_room(raw.len())?;
                 self.out.push_str(raw);
                 Ok(())
             }
@@ -299,5 +313,18 @@ mod tests {
             Transform::PrettyJson.apply(&nested(129)).unwrap_err(),
             TransformError::JsonTooDeep { limit: 128 }
         );
+    }
+
+    #[test]
+    fn a_result_that_indents_make_too_large_is_refused() {
+        let nested = format!("{}{}", "[".repeat(127), "]".repeat(127));
+        let list = |len: usize| format!("[{}0]", format!("{nested},").repeat(len / nested.len()));
+        assert!(Transform::PrettyJson.apply(&list(64 * 1024)).is_ok());
+        let long = list(1024 * 1024);
+        assert_eq!(
+            Transform::PrettyJson.apply(&long).unwrap_err(),
+            TransformError::TooLarge { limit: 64 << 20 }
+        );
+        assert_eq!(run(Transform::MinifyJson, &long), long);
     }
 }
