@@ -102,6 +102,25 @@ pub fn target_app() -> Option<String> {
     (!name.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then_some(name)
 }
 
+/// Whether the remembered window belongs to a program with administrator
+/// rights. For an elevated Hoardling, which `paste` does not stop before such a
+/// window. Yes when that cannot be told, also with no window to ask about.
+pub fn target_is_administrator() -> bool {
+    let target = lock_target().clone();
+    let Some(target) = target else {
+        return true;
+    };
+    let level = process_integrity(target.pid);
+    // Asked after the level, so that it cannot be that of a later window.
+    Target::capture(target.handle()).as_ref() != Some(&target) || is_administrator(level)
+}
+
+// Elevated processes run at high integrity, services above it.
+fn is_administrator(level: Option<u32>) -> bool {
+    const HIGH: u32 = 0x3000;
+    level.is_none_or(|level| level >= HIGH)
+}
+
 // A window handle can be reused by another window after the first closes, so
 // the owning thread, process and process start time are kept with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -925,6 +944,29 @@ mod tests {
         assert!(is_shell_class("Shell_TrayWnd"));
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
         assert!(!is_shell_class("Notepad"));
+    }
+
+    #[test]
+    fn high_or_unknown_integrity_is_an_administrator() {
+        assert!(!is_administrator(Some(0x2000)));
+        assert!(!is_administrator(Some(0x2100)));
+        assert!(is_administrator(Some(0x3000)));
+        assert!(is_administrator(Some(0x4000)));
+        assert!(is_administrator(None));
+    }
+
+    // Our own window has our own rights, whatever the test was started with.
+    #[test]
+    fn the_target_has_the_rights_of_its_program() {
+        let hwnd = open_probe_window();
+        *lock_target() = Target::capture(hwnd);
+        let open = target_is_administrator();
+        close(hwnd);
+        let closed = target_is_administrator();
+        *lock_target() = None;
+        assert_eq!(open, crate::windows::elevate::is_elevated());
+        assert!(closed);
+        assert!(target_is_administrator());
     }
 
     #[test]
