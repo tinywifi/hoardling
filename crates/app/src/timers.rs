@@ -49,6 +49,11 @@ impl Timers {
         self.add(Due::ClearClipboard, change, after, now);
     }
 
+    /// For a change of the clipboard that does not ask for its own clearing.
+    pub fn drop_clearing(&mut self) {
+        self.items.retain(|item| item.what != Due::ClearClipboard);
+    }
+
     pub fn skip_next(&mut self, now: SystemTime) {
         self.add(Due::SkipEnded, 0, SKIP_FOR, now);
     }
@@ -154,6 +159,16 @@ mod tests {
         timers.clear_clipboard(5, secs(30), at(0));
         assert_eq!(timers.take(at(30), 6), []);
         assert_eq!(timers.next(at(30)), None);
+    }
+
+    #[test]
+    fn a_later_copy_drops_the_clearing() {
+        let mut timers = Timers::default();
+        timers.used("ocr", at(0));
+        timers.clear_clipboard(5, secs(30), at(0));
+        timers.drop_clearing();
+        assert_eq!(timers.take(at(30), 5), []);
+        assert_eq!(timers.next(at(30)), Some(secs(90)));
     }
 
     #[test]
