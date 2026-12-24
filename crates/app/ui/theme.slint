@@ -1,7 +1,9 @@
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
-    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // Unknown follows the system. Setting it on Palette instead would cut that off for good.
+    in property <ColorScheme> wanted: ColorScheme.unknown;
+    property <bool> dark: (root.wanted == ColorScheme.unknown ? Palette.color-scheme : root.wanted) == ColorScheme.dark;
 
     out property <color> surface: dark ? #1c1c1a : #f6f5f2;
     out property <color> text: dark ? #e9e7e1 : #1f1e1c;

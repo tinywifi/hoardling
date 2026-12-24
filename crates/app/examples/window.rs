@@ -5,9 +5,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use hoardling::direction::is_rtl;
 use hoardling::footer::hints;
 use hoardling::keymap::Keymap;
-use hoardling::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind};
+use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
 use slint::language::ColorScheme;
 use slint::{
     Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel,
@@ -43,9 +44,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let shown = Rc::new(VecModel::from(find(&clips, &query)));
 
     let window = MainWindow::new()?;
-    if theme != ColorScheme::Unknown {
-        window.global::<Palette>().set_color_scheme(theme);
-    }
+    window.global::<Theme>().set_wanted(theme);
     show_rows(&window, &shown);
     window.set_selected(selected.or(first_recent).unwrap_or(0) as i32);
     window.set_query(query.into());
@@ -165,6 +164,10 @@ fn sample_clips(count: usize) -> Vec<Clip> {
             "https://www.bahn.de/buchung/fahrplan/suche#sts=true&so=Leipzig%20Hbf&zo=Praha%20hl.n.&kl=2&r=13:16:KLASSENLOS:1&soid=A%3D1%40O%3DLeipzig%20Hbf%40X%3D12382049%40Y%3D51345479%40U%3D80%40L%3D8010205",
         ),
         text("Firefox", "東京都渋谷区神宮前1丁目14番30号"),
+        text(
+            "WhatsApp",
+            "שלום מירה, הרכבת מגיעה ב-14:20 לתחנת Leipzig Hbf. נוכל להיפגש ליד הכניסה הראשית ולשתות קפה.\n\nלהתראות מחר!",
+        ),
         code(
             "Windows Terminal",
             "ffmpeg -i talk.mkv -vf \"scale=1280:-2\" -c:v libx264 -crf 23 -preset slow -c:a aac -b:a 128k talk.mp4",
@@ -249,6 +252,7 @@ fn text(source: &str, text: &str) -> Clip {
     let detail = format!("{} characters", text.chars().count());
     let mut clip = clip(PreviewKind::Prose, source, line, detail);
     clip.preview.text = text.into();
+    clip.preview.rtl = is_rtl(text);
     clip
 }
 

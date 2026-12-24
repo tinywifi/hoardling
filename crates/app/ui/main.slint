@@ -1,6 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
+// The tests need Palette to stand in for the system. The app sets Theme.wanted.
 export { Palette, Theme }
 
 export struct ClipRow {
@@ -26,6 +27,8 @@ export struct PreviewData {
     source: string,
     detail: string,
     text: string,
+    // Text that starts from the right, which Slint would leave at the left edge.
+    rtl: bool,
     colour: color,
     image: image,
     files: [PreviewFile],
@@ -201,6 +204,7 @@ component Preview inherits Rectangle {
                 text: self.visible ? root.data.text : "";
                 color: Theme.text;
                 font-size: Theme.body;
+                horizontal-alignment: root.data.rtl ? right : left;
                 line-height-factor: 1.2;
                 wrap: word-wrap;
             }
@@ -214,6 +218,7 @@ component Preview inherits Rectangle {
                 color: Theme.text;
                 font-family: Theme.code-font;
                 font-size: Theme.code;
+                horizontal-alignment: root.data.rtl ? right : left;
                 line-height-factor: 1.3;
                 wrap: word-wrap;
             }
