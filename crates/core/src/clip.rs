@@ -57,7 +57,7 @@ impl Capture {
             Kind::Text => one_line(self.text_head().unwrap_or_default()),
             Kind::Files => self.files_preview(),
             Kind::Image => self.image_preview(),
-            Kind::Other => self.other_names().join(", "),
+            Kind::Other => cut_chars(&self.other_names().join(", "), PREVIEW_CHARS),
         }
     }
 
@@ -110,7 +110,12 @@ impl Capture {
     }
 
     fn other_names(&self) -> Vec<&str> {
-        self.formats.iter().map(|f| f.name.as_str()).collect()
+        // 200 characters of the joined names never needs more than this many.
+        self.formats
+            .iter()
+            .take(PREVIEW_CHARS)
+            .map(|f| f.name.as_str())
+            .collect()
     }
 
     fn hash_all(&self, h: &mut blake3::Hasher) {
@@ -127,15 +132,25 @@ impl Capture {
 
     fn files_preview(&self) -> String {
         let list = self.format("text/uri-list").unwrap_or_default();
-        let list = String::from_utf8_lossy(list);
-        let mut uris = uri_lines(&list);
+        let truncated = list.len() > SCAN_BYTES;
+        let head = String::from_utf8_lossy(&list[..list.len().min(SCAN_BYTES)]);
+        let mut lines: Vec<&str> = head.lines().collect();
+        if truncated {
+            // The last line may be cut in the middle.
+            lines.pop();
+        }
+        let mut uris = lines
+            .into_iter()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'));
         let Some(first) = uris.next() else {
             return String::new();
         };
-        let name = file_name(first);
+        let name = cut_chars(&file_name(first), PREVIEW_CHARS);
+        let more = if truncated { "+" } else { "" };
         match uris.count() {
-            0 => name,
-            n => format!("{name} and {n} more"),
+            0 if !truncated => name,
+            n => format!("{name} and {n}{more} more"),
         }
     }
 
@@ -145,6 +160,10 @@ impl Capture {
             None => "Image".to_string(),
         }
     }
+}
+
+fn cut_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
 }
 
 fn uri_lines(list: &str) -> impl Iterator<Item = &str> {
@@ -452,5 +471,37 @@ mod tests {
         data.extend(b"late");
         let with_image = capture(vec![fmt("text/plain", &data), fmt("image/png", &png(1, 1))]);
         assert_eq!(with_image.kind(), Kind::Image);
+    }
+
+    #[test]
+    fn huge_first_uri_gives_a_short_preview() {
+        let mut list = b"file:///tmp/".to_vec();
+        list.resize(1024 * 1024, b'a');
+        list.extend(b"\r\nfile:///tmp/b\r\n");
+        let c = capture(vec![fmt("text/uri-list", &list)]);
+        assert_eq!(c.kind(), Kind::Files);
+        assert!(c.preview().chars().count() <= PREVIEW_CHARS);
+    }
+
+    #[test]
+    fn long_file_list_preview_reads_only_the_start() {
+        let mut list = Vec::new();
+        for i in 0..5000 {
+            list.extend(format!("file:///tmp/file{i}.txt\r\n").bytes());
+        }
+        let c = capture(vec![fmt("text/uri-list", &list)]);
+        let p = c.preview();
+        assert!(p.starts_with("file0.txt and "), "{p}");
+        assert!(p.ends_with("+ more"), "{p}");
+    }
+
+    #[test]
+    fn other_preview_is_cut() {
+        let long = "x".repeat(1000);
+        let c = capture(vec![fmt(&format!("win:{long}"), b"1"), fmt("win:b", b"2")]);
+        assert_eq!(c.kind(), Kind::Other);
+        assert_eq!(c.preview().chars().count(), PREVIEW_CHARS);
+        let many: Vec<Format> = (0..500).map(|i| fmt(&format!("win:f{i}"), b"1")).collect();
+        assert!(capture(many).preview().chars().count() <= PREVIEW_CHARS);
     }
 }
