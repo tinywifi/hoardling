@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/sys", "crates/app"]
+members = ["crates/core", "crates/sync", "crates/sys", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,7 +14,10 @@ global-hotkey = { version = "0.11", default-features = false }
 tray-icon = { version = "0.29", default-features = false }
 blake3 = { version = "1", features = ["pure"] }
 block2 = { version = "0.6", default-features = false, features = ["std"] }
-getrandom = "0.3"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
+getrandom = "0.4"
+hkdf = "0.13"
+hmac = { version = "0.13", features = ["zeroize"] }
 libc = "0.2"
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }
@@ -27,12 +30,25 @@ qrcode = { version = "0.15", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 rhai = { version = "1.27", default-features = false, features = ["std", "sync", "no_module", "no_time", "no_closure", "no_custom_syntax"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
+sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 similar = { version = "3.3", default-features = false, features = ["std"] }
+# Snow does not build without a cipher and a curve of its own, though sync brings both.
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
+# The stable release needs curve25519-dalek 4, which has an open advisory.
+spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
 tempfile = "3"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 unicode-normalization = { version = "0.1", default-features = false }
 unicode-segmentation = "1"
 windows = { version = "0.101", default-features = false }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = "1.9"
+
+# Unoptimised, one pairing takes a tenth of a second and the tests make hundreds.
+[profile.dev.package]
+curve25519-dalek.opt-level = 3
+spake2.opt-level = 3
+x25519-dalek.opt-level = 3
 
 [profile.release]
 opt-level = "s"
