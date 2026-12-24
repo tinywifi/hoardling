@@ -14,7 +14,8 @@ const REPLACEMENT_SIZE_LIMIT: usize = 1 << 20;
 // Pattern states times group positions, which is what a search may have to hold.
 const SLOT_LIMIT: usize = 1 << 18;
 
-/// The time, or the room for a result, was used up.
+/// The time, or the room for a result, was used up. This is not a "no match": the
+/// text may well hold what was looked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exceeded;
 
@@ -58,7 +59,8 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// The error is a reason to show to the person who wrote the pattern.
+    /// The error is a reason to show to the person who wrote the pattern. Callers must
+    /// show it: a rule that is left out in silence protects nothing.
     pub fn new(pattern: &str) -> Result<Pattern, String> {
         Pattern::build(pattern, WhichCaptures::Implicit)
     }
@@ -80,6 +82,9 @@ impl Pattern {
     }
 
     /// If `Regex::find` would find a match, or `Exceeded` when time runs out.
+    ///
+    /// Rules that keep clips out of the history must treat `Exceeded` as a match, and
+    /// must run on the text as it was copied, before `clean::Cleaner` changes it.
     pub fn is_match(&self, text: &str, clock: &mut Clock) -> Result<bool, Exceeded> {
         clock.check()?;
         Search::new(self, text, 0).find(0, &mut [], clock)
@@ -140,7 +145,7 @@ impl Replacer {
     }
 
     /// The same result as `Regex::replace_all`, or `Exceeded` when time runs out or
-    /// the result would need more than `room` bytes.
+    /// the result would need more than `room` bytes. Callers then keep the text as it is.
     pub fn replace_all(
         &self,
         text: &str,

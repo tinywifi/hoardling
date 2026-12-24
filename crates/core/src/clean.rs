@@ -135,6 +135,10 @@ impl Cleaner {
     }
 
     /// Runs the rules in order. `None` means that nothing changed.
+    ///
+    /// Callers must run the capture rules first, on the text as it was copied. A
+    /// replacement can take out just the part by which a rule knows a password.
+    /// The cleaned text can be empty, and callers decide what to store then.
     pub fn clean(&self, text: &str, app: Option<&str>) -> Result<Option<String>, Stopped> {
         self.clean_until(text, app, Instant::now() + TIME_LIMIT)
     }
