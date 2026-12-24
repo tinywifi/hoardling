@@ -1,0 +1,648 @@
+//! Opens a window over another app. That app is this program, started a second
+//! time, with a window that covers the whole monitor.
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn main() {}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("cover") => system::cover(&std::env::args().nth(2).unwrap()),
+        _ => system::tests(),
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+mod cover {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+
+    pub struct Cover {
+        process: Child,
+        /// The number of its window.
+        pub window: isize,
+    }
+
+    impl Cover {
+        /// Returns once the window is there.
+        pub fn start(kind: &str) -> Cover {
+            let mut process = Command::new(std::env::current_exe().unwrap())
+                .args(["cover", kind])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(process.stdout.take().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let window = line.trim().parse();
+            let cover = Cover {
+                process,
+                window: *window.as_ref().unwrap_or(&0),
+            };
+            assert!(window.is_ok(), "the {kind} cover said {line:?}");
+            cover
+        }
+
+        #[cfg(target_os = "macos")]
+        pub fn pid(&self) -> u32 {
+            self.process.id()
+        }
+    }
+
+    impl Drop for Cover {
+        fn drop(&mut self) {
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn run_all(tests: &[(&str, &dyn Fn())]) {
+    let mut failed = false;
+    for (name, test) in tests {
+        let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test)).is_ok();
+        println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
+        failed |= !passed;
+    }
+    std::process::exit(failed.into());
+}
+
+#[cfg(windows)]
+mod system {
+    use super::cover::Cover;
+    use hoardling_sys::window::{prepare, raise};
+    use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowHandle};
+    use std::num::NonZeroIsize;
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::{PCWSTR, w};
+
+    const CLASS: PCWSTR = w!("HoardlingWindowTest");
+    const IN_OURS: POINT = POINT { x: 300, y: 250 };
+
+    pub fn tests() {
+        super::run_all(&[
+            (
+                "shows_over_an_app_that_covers_the_monitor",
+                &shows_over_an_app_that_covers_the_monitor,
+            ),
+            (
+                "flags_survive_what_the_toolkit_writes",
+                &flags_survive_what_the_toolkit_writes,
+            ),
+            (
+                "without_on_top_it_opens_above_and_can_be_covered",
+                &without_on_top_it_opens_above_and_can_be_covered,
+            ),
+            (
+                "comes_to_the_front_only_when_asked",
+                &comes_to_the_front_only_when_asked,
+            ),
+            (
+                "a_window_of_another_thread_is_refused",
+                &a_window_of_another_thread_is_refused,
+            ),
+        ]);
+    }
+
+    /// The other app, which lets anybody come to the front as a hotkey would.
+    pub fn cover(kind: &str) {
+        let above = if kind == "topmost" {
+            WS_EX_TOPMOST
+        } else {
+            WINDOW_EX_STYLE::default()
+        };
+        // SAFETY: the window stays on this thread.
+        unsafe {
+            let size = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let hwnd = create(above, WS_POPUP | WS_VISIBLE, (0, 0), size);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            println!("{}", hwnd.0 as isize);
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    unsafe fn create(
+        above: WINDOW_EX_STYLE,
+        style: WINDOW_STYLE,
+        at: (i32, i32),
+        size: (i32, i32),
+    ) -> HWND {
+        // SAFETY: the strings are static.
+        unsafe {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(plain),
+                lpszClassName: CLASS,
+                ..Default::default()
+            });
+            CreateWindowExW(
+                above,
+                CLASS,
+                w!("test"),
+                style,
+                at.0,
+                at.1,
+                size.0,
+                size.1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        }
+    }
+
+    unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        // SAFETY: passes on what the system sent.
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+
+    /// A window that is changed with the calls winit 0.30 makes.
+    struct Ours(HWND);
+
+    impl Ours {
+        fn new() -> Ours {
+            // SAFETY: the window stays on this thread.
+            Ours(unsafe { create(WINIT_EX, WINIT, (100, 100), (400, 300)) })
+        }
+
+        fn handle(&self) -> WindowHandle<'_> {
+            handle(self.0.0 as isize)
+        }
+
+        /// `show` with `with_active(false)`, then the styles.
+        fn show(&self) {
+            // SAFETY: the window is ours.
+            unsafe {
+                let _ = ShowWindow(self.0, SW_SHOWNOACTIVATE);
+            }
+            self.write_styles(WINIT | WS_VISIBLE);
+        }
+
+        fn hide(&self) {
+            // SAFETY: the window is ours.
+            unsafe {
+                let _ = ShowWindow(self.0, SW_HIDE);
+            }
+            self.write_styles(WINIT);
+        }
+
+        fn write_styles(&self, style: WINDOW_STYLE) {
+            let flags = SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE;
+            // SAFETY: the window is ours.
+            unsafe {
+                SetWindowLongW(self.0, GWL_STYLE, style.0 as i32);
+                SetWindowLongW(self.0, GWL_EXSTYLE, WINIT_EX.0 as i32);
+                SetWindowPos(self.0, None, 0, 0, 0, 0, flags).unwrap();
+            }
+        }
+
+        fn has(&self, style: WINDOW_EX_STYLE) -> bool {
+            // SAFETY: plain query.
+            unsafe { GetWindowLongW(self.0, GWL_EXSTYLE) as u32 & style.0 != 0 }
+        }
+
+        fn is_out_of_the_taskbar(&self) -> bool {
+            self.has(WS_EX_TOOLWINDOW) && !self.has(WS_EX_APPWINDOW)
+        }
+    }
+
+    impl Drop for Ours {
+        fn drop(&mut self) {
+            // SAFETY: the window is ours.
+            unsafe { DestroyWindow(self.0) }.unwrap();
+        }
+    }
+
+    const WINIT: WINDOW_STYLE = WINDOW_STYLE(
+        WS_CAPTION.0
+            | WS_BORDER.0
+            | WS_CLIPSIBLINGS.0
+            | WS_SYSMENU.0
+            | WS_SIZEBOX.0
+            | WS_MAXIMIZEBOX.0
+            | WS_MINIMIZEBOX.0,
+    );
+    const WINIT_EX: WINDOW_EX_STYLE =
+        WINDOW_EX_STYLE(WS_EX_WINDOWEDGE.0 | WS_EX_ACCEPTFILES.0 | WS_EX_APPWINDOW.0);
+
+    fn handle<'a>(window: isize) -> WindowHandle<'a> {
+        let raw = Win32WindowHandle::new(NonZeroIsize::new(window).unwrap());
+        // SAFETY: a window that is gone only makes the calls fail.
+        unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(raw)) }
+    }
+
+    /// Handles messages until `done`, for at most three seconds.
+    fn wait_for(done: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(3);
+        while !done() && Instant::now() < end {
+            pump(Duration::from_millis(10));
+        }
+        done()
+    }
+
+    fn pump(time: Duration) {
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            let mut msg = MSG::default();
+            // SAFETY: `msg` outlives the calls.
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn in_front() -> isize {
+        // SAFETY: plain query.
+        unsafe { GetForegroundWindow() }.0 as isize
+    }
+
+    /// The window a click at that point would reach.
+    fn on_top_at(point: POINT) -> isize {
+        // SAFETY: plain query.
+        unsafe { WindowFromPoint(point) }.0 as isize
+    }
+
+    fn covered(kind: &str) -> Cover {
+        let cover = Cover::start(kind);
+        let window = HWND(cover.window as *mut _);
+        let covers = || {
+            // SAFETY: only asks. Either of the two programs may be allowed to.
+            let _ = unsafe { SetForegroundWindow(window) };
+            in_front() == cover.window && on_top_at(IN_OURS) == cover.window
+        };
+        assert!(wait_for(covers), "the {kind} cover is not in front");
+        cover
+    }
+
+    fn shows_over_an_app_that_covers_the_monitor() {
+        for kind in ["plain", "topmost"] {
+            let ours = Ours::new();
+            prepare(ours.handle()).unwrap();
+            let cover = covered(kind);
+            for _ in 0..2 {
+                ours.show();
+                raise(ours.handle(), true, false).unwrap();
+                pump(Duration::from_millis(300));
+                assert_eq!(on_top_at(IN_OURS), ours.0.0 as isize, "over a {kind} one");
+                assert_eq!(in_front(), cover.window, "the front app changed, {kind}");
+                assert!(ours.has(WS_EX_TOPMOST));
+                ours.hide();
+                pump(Duration::from_millis(50));
+                assert_eq!(in_front(), cover.window);
+                assert_eq!(on_top_at(IN_OURS), cover.window);
+            }
+        }
+    }
+
+    fn flags_survive_what_the_toolkit_writes() {
+        let ours = Ours::new();
+        ours.show();
+        assert!(!ours.is_out_of_the_taskbar(), "nothing to test");
+        ours.hide();
+
+        prepare(ours.handle()).unwrap();
+        prepare(ours.handle()).expect("a second time does no harm");
+        assert!(ours.is_out_of_the_taskbar());
+        for _ in 0..2 {
+            ours.show();
+            assert!(ours.is_out_of_the_taskbar(), "after showing");
+            raise(ours.handle(), true, false).unwrap();
+            ours.write_styles(WINIT | WS_VISIBLE);
+            assert!(ours.is_out_of_the_taskbar() && ours.has(WS_EX_TOPMOST));
+            ours.hide();
+            assert!(ours.is_out_of_the_taskbar(), "after hiding");
+        }
+        assert!(ours.has(WS_EX_ACCEPTFILES), "other styles are left alone");
+    }
+
+    fn without_on_top_it_opens_above_and_can_be_covered() {
+        let ours = Ours::new();
+        prepare(ours.handle()).unwrap();
+        ours.show();
+        raise(ours.handle(), true, false).unwrap();
+        ours.hide();
+        let cover = covered("plain");
+        ours.show();
+        raise(ours.handle(), false, false).unwrap();
+        pump(Duration::from_millis(100));
+        assert!(!ours.has(WS_EX_TOPMOST));
+        assert_eq!(on_top_at(IN_OURS), ours.0.0 as isize);
+        assert_eq!(in_front(), cover.window);
+
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let other = HWND(cover.window as *mut _);
+        // SAFETY: changes only the order of the windows.
+        unsafe { SetWindowPos(other, Some(HWND_TOP), 0, 0, 0, 0, flags) }.unwrap();
+        pump(Duration::from_millis(100));
+        assert_eq!(on_top_at(IN_OURS), cover.window);
+    }
+
+    fn comes_to_the_front_only_when_asked() {
+        let ours = Ours::new();
+        prepare(ours.handle()).unwrap();
+        let cover = covered("topmost");
+        ours.show();
+        raise(ours.handle(), true, false).unwrap();
+        pump(Duration::from_millis(100));
+        assert_eq!(in_front(), cover.window);
+        raise(ours.handle(), true, true).unwrap();
+        assert!(wait_for(|| in_front() == ours.0.0 as isize));
+        raise(ours.handle(), true, true).expect("it is in front already");
+        assert!(ours.is_out_of_the_taskbar());
+    }
+
+    fn a_window_of_another_thread_is_refused() {
+        let ours = Ours::new();
+        let window = ours.0.0 as isize;
+        std::thread::spawn(move || {
+            assert!(prepare(handle(window)).is_err());
+            assert!(raise(handle(window), true, true).is_err());
+        })
+        .join()
+        .unwrap();
+        drop(ours);
+        assert!(prepare(handle(window)).is_err(), "it is gone");
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use super::cover::Cover;
+    use hoardling_sys::window::{prepare, raise};
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEventMask,
+        NSFloatingWindowLevel, NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSScreen,
+        NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    };
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize};
+    use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
+    use std::ptr::NonNull;
+    use std::time::{Duration, Instant};
+
+    const OURS: NSRect = NSRect::new(NSPoint::new(100.0, 100.0), NSSize::new(400.0, 300.0));
+    const IN_OURS: NSPoint = NSPoint::new(300.0, 250.0);
+
+    fn start(policy: NSApplicationActivationPolicy) -> Retained<NSApplication> {
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        app.setActivationPolicy(policy);
+        app.finishLaunching();
+        app
+    }
+
+    pub fn tests() {
+        let app = start(NSApplicationActivationPolicy::Accessory);
+        run(&app, Duration::from_millis(200));
+        super::run_all(&[
+            ("the_level_and_the_space_are_set", &|| {
+                the_level_and_the_space_are_set(&app)
+            }),
+            ("shows_over_an_app_that_covers_the_monitor", &|| {
+                shows_over(&app, "borderless")
+            }),
+            ("shows_again_after_the_app_was_hidden", &|| {
+                shows_again_after_the_app_was_hidden(&app)
+            }),
+            ("another_thread_is_refused", &another_thread_is_refused),
+            ("shows_over_an_app_in_a_space_of_its_own", &|| {
+                shows_over(&app, "fullscreen")
+            }),
+            ("comes_to_the_front_when_asked", &|| {
+                comes_to_the_front_when_asked(&app)
+            }),
+        ]);
+    }
+
+    /// The other app. "fullscreen" is what the green button does.
+    pub fn cover(kind: &str) {
+        let app = start(NSApplicationActivationPolicy::Regular);
+        let mtm = MainThreadMarker::from(&*app);
+        let screen = NSScreen::screens(mtm).firstObject().unwrap().frame();
+        let window = if kind == "fullscreen" {
+            let window = new_window(
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable,
+                OURS,
+            );
+            window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
+            window
+        } else {
+            let window = new_window(NSWindowStyleMask::Borderless, screen);
+            // Above the menu bar.
+            window.setLevel(NSStatusWindowLevel);
+            window
+        };
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        window.makeKeyAndOrderFront(None);
+        run(&app, Duration::from_millis(500));
+        if kind == "fullscreen" {
+            window.toggleFullScreen(None);
+            let entered = || window.styleMask().contains(NSWindowStyleMask::FullScreen);
+            if !wait_for(&app, entered) {
+                println!("it did not go to full screen");
+                return;
+            }
+            // The mask changes before the animation is over.
+            run(&app, Duration::from_secs(2));
+        }
+        println!("{}", window.windowNumber());
+        run(&app, Duration::from_secs(60));
+    }
+
+    fn new_window(style: NSWindowStyleMask, frame: NSRect) -> Retained<NSWindow> {
+        let mtm = MainThreadMarker::new().unwrap();
+        // SAFETY: closing does not release it, as the strong reference expects.
+        unsafe {
+            let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            window.setReleasedWhenClosed(false);
+            window
+        }
+    }
+
+    /// Made and shown the way winit 0.30 does it.
+    struct Ours(Retained<NSWindow>);
+
+    impl Ours {
+        fn new() -> Ours {
+            // With a frame, because without one it could not take the keyboard.
+            // winit has a class of its own for that.
+            let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
+            Ours(new_window(style, OURS))
+        }
+
+        fn handle(&self) -> WindowHandle<'_> {
+            let view = self.0.contentView().unwrap();
+            let raw = AppKitWindowHandle::new(NonNull::from(&*view).cast());
+            // SAFETY: the window keeps the view.
+            unsafe { WindowHandle::borrow_raw(RawWindowHandle::AppKit(raw)) }
+        }
+
+        fn show(&self) {
+            self.0.makeKeyAndOrderFront(None);
+        }
+
+        fn is_on_top(&self) -> bool {
+            on_top() == self.0.windowNumber()
+        }
+    }
+
+    impl Drop for Ours {
+        fn drop(&mut self) {
+            self.0.close();
+        }
+    }
+
+    fn run(app: &NSApplication, time: Duration) {
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            autoreleasepool(|_| {
+                let soon = NSDate::dateWithTimeIntervalSinceNow(0.02);
+                // SAFETY: the mode is a constant.
+                let mode = unsafe { NSDefaultRunLoopMode };
+                let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                    NSEventMask::Any,
+                    Some(&soon),
+                    mode,
+                    true,
+                );
+                if let Some(event) = event {
+                    app.sendEvent(&event);
+                }
+            });
+        }
+    }
+
+    fn wait_for(app: &NSApplication, done: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done() && Instant::now() < end {
+            run(app, Duration::from_millis(50));
+        }
+        done()
+    }
+
+    /// The window a click in the middle of ours would reach.
+    fn on_top() -> isize {
+        let mtm = MainThreadMarker::new().unwrap();
+        NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(IN_OURS, 0, mtm)
+    }
+
+    fn in_front() -> Option<i32> {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        Some(app.processIdentifier())
+    }
+
+    fn the_level_and_the_space_are_set(app: &NSApplication) {
+        let ours = Ours::new();
+        prepare(ours.handle()).unwrap();
+        ours.show();
+        raise(ours.handle(), true, false).unwrap();
+        assert_eq!(ours.0.level(), NSPopUpMenuWindowLevel);
+        // What the toolkit's own `always-on-top` would do.
+        ours.0.setLevel(NSFloatingWindowLevel);
+        raise(ours.handle(), true, false).unwrap();
+        assert_eq!(ours.0.level(), NSPopUpMenuWindowLevel);
+        raise(ours.handle(), false, false).unwrap();
+        assert_eq!(ours.0.level(), NSNormalWindowLevel);
+
+        // What `no-frame` does.
+        ours.0
+            .setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::Resizable);
+        let behavior = ours.0.collectionBehavior();
+        assert!(behavior.contains(NSWindowCollectionBehavior::MoveToActiveSpace));
+        assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
+        run(app, Duration::from_millis(100));
+        assert!(ours.0.isVisible() && ours.0.isOnActiveSpace());
+        assert!(!app.isActive());
+    }
+
+    fn shows_over(app: &NSApplication, kind: &str) {
+        let ours = Ours::new();
+        prepare(ours.handle()).unwrap();
+        let cover = Cover::start(kind);
+        assert!(
+            wait_for(app, || on_top() == cover.window),
+            "it covers nothing"
+        );
+        // Newer systems may refuse this, and then another app stays in front.
+        let is_front = wait_for(app, || in_front() == Some(cover.pid() as i32));
+        println!("the {kind} cover is the app in front: {is_front}");
+        let front = in_front();
+
+        ours.show();
+        raise(ours.handle(), true, false).unwrap();
+        run(app, Duration::from_millis(500));
+        assert!(ours.0.isOnActiveSpace(), "it is on another space");
+        assert!(ours.is_on_top(), "window {} is above it", on_top());
+        assert!(!app.isActive());
+        assert_eq!(in_front(), front, "the front app changed");
+    }
+
+    fn shows_again_after_the_app_was_hidden(app: &NSApplication) {
+        let ours = Ours::new();
+        prepare(ours.handle()).unwrap();
+        ours.show();
+        raise(ours.handle(), true, false).unwrap();
+        let cover = Cover::start("borderless");
+        app.hide(None);
+        assert!(wait_for(app, || app.isHidden() && !ours.is_on_top()));
+        let front = in_front();
+
+        ours.show();
+        raise(ours.handle(), true, false).unwrap();
+        assert!(wait_for(app, || !app.isHidden() && ours.is_on_top()));
+        run(app, Duration::from_millis(300));
+        assert!(!app.isActive());
+        assert_eq!(in_front(), front, "the front app changed");
+        drop(cover);
+    }
+
+    fn another_thread_is_refused() {
+        let ours = Ours::new();
+        let view = NonNull::from(&*ours.0.contentView().unwrap()).as_ptr() as usize;
+        std::thread::spawn(move || {
+            let raw = AppKitWindowHandle::new(NonNull::new(view as *mut _).unwrap());
+            // SAFETY: the window outlives this thread.
+            let handle = unsafe { WindowHandle::borrow_raw(RawWindowHandle::AppKit(raw)) };
+            assert!(prepare(handle).is_err());
+            assert!(raise(handle, true, true).is_err());
+        })
+        .join()
+        .unwrap();
+    }
+
+    fn comes_to_the_front_when_asked(app: &NSApplication) {
+        let ours = Ours::new();
+        prepare(ours.handle()).unwrap();
+        let cover = Cover::start("borderless");
+        ours.show();
+        raise(ours.handle(), true, true).unwrap();
+        let own = Some(std::process::id() as i32);
+        assert!(
+            wait_for(app, || app.isActive() && in_front() == own),
+            "active {}, in front {:?}, the other app is {}",
+            app.isActive(),
+            in_front(),
+            cover.pid()
+        );
+        assert!(ours.is_on_top() && ours.0.isKeyWindow());
+    }
+}

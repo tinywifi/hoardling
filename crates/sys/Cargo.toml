@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 hoardling-core = { workspace = true }
+raw-window-handle = { workspace = true }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 global-hotkey = { workspace = true }
@@ -84,4 +85,9 @@ harness = false
 
 [[test]]
 name = "macos_main_thread"
+harness = false
+
+# Starts itself a second time as the app that is in front.
+[[test]]
+name = "window"
 harness = false

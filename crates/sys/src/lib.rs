@@ -28,6 +28,7 @@ mod strips;
 pub mod type_text;
 pub mod volume;
 pub mod wake;
+pub mod window;
 #[cfg(windows)]
 pub mod windows;
 
