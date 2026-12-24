@@ -558,7 +558,12 @@ impl Settings {
                 format!("the number of clips is not limited, because {names} could not be used");
             problems.insert(0, why);
         }
-        without_effect(&all, "", &["skip_", "only_", "hide_"], &mut unread);
+        without_effect(
+            &all,
+            "",
+            &["skip_", "only_", "hide_", "app_formats"],
+            &mut unread,
+        );
         if !unread.is_empty() {
             let names = unread.join(" and ");
             let why = format!("recording is paused, because {names} could not be read whole");
@@ -1189,6 +1194,7 @@ mod tests {
             ("Only_apps = ['word']\n", "Only_apps", true),
             ("hide_texts = true\n", "hide_texts", true),
             ("[keys]\nskip_apps = ['KeePass']\n", "keys.skip_apps", true),
+            ("[keys]\napp_formats = []\n", "keys.app_formats", true),
             // This one could be a key, by its form.
             ("[keys]\nskip_apps = 'KeePass'\n", "keys.skip_apps", true),
             (
