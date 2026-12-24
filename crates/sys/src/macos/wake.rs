@@ -1,6 +1,7 @@
 use crate::Error;
 use crate::shell::contained;
 use block2::RcBlock;
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -15,9 +16,14 @@ pub struct Watch {
 /// Main thread only: that is where the system tells about it, and where the
 /// callback runs.
 pub fn watch(on_wake: Box<dyn Fn()>) -> Result<Watch, Error> {
+    if MainThreadMarker::new().is_none() {
+        return Err(Error::Os(
+            "waking can only be watched from the main thread".into(),
+        ));
+    }
     let block = RcBlock::new(move |_: NonNull<NSNotification>| contained(&on_wake));
     // SAFETY: without a queue the block runs on the thread that posts, which is
-    // the main thread, so it never has to be Send.
+    // the main thread. We are on it too, so the block never has to be Send.
     let observer = unsafe {
         center().addObserverForName_object_queue_usingBlock(
             Some(NSWorkspaceDidWakeNotification),
@@ -43,23 +49,10 @@ fn center() -> Retained<NSNotificationCenter> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
-    use std::rc::Rc;
 
     #[test]
-    fn waking_is_reported_until_the_watch_is_dropped() {
-        // SAFETY: the name is a constant and nothing is passed along.
-        let wake = || unsafe {
-            center().postNotificationName_object(NSWorkspaceDidWakeNotification, None);
-        };
-        let count = Rc::new(Cell::new(0));
-        let counter = count.clone();
-        let watch = watch(Box::new(move || counter.set(counter.get() + 1))).unwrap();
-        wake();
-        wake();
-        assert_eq!(count.get(), 2);
-        drop(watch);
-        wake();
-        assert_eq!(count.get(), 2);
+    fn a_watch_from_another_thread_is_an_error() {
+        // Tests never run on the main thread.
+        assert!(matches!(watch(Box::new(|| {})), Err(Error::Os(_))));
     }
 }

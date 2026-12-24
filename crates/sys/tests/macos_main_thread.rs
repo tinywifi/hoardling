@@ -1,5 +1,5 @@
-//! Hotkeys and the notice only work on the main thread, which
-//! the test harness never gives to a test. So this is a program of its own.
+//! Hotkeys, the notice and the watch for waking only work on the main thread,
+//! which the test harness never gives to a test. So this is a program of its own.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
@@ -12,13 +12,15 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod macos {
     use hoardling_sys::shell::Shell;
-    use hoardling_sys::{Error, HotkeyProblem, notice};
+    use hoardling_sys::{Error, HotkeyProblem, notice, wake};
     use objc2::MainThreadMarker;
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSEventMask, NSStatusWindowLevel,
+        NSWorkspace, NSWorkspaceDidWakeNotification,
     };
     use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
+    use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -32,11 +34,15 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 2] = [
+        let tests: [(&str, Test); 3] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
                 notice_leaves_the_focus_alone,
+            ),
+            (
+                "waking_is_reported_until_the_watch_is_dropped",
+                waking_is_reported_until_the_watch_is_dropped,
             ),
         ];
         let mut failed = false;
@@ -104,5 +110,22 @@ mod macos {
         run(app, Duration::from_secs(3));
         assert_eq!(shown(), before);
         notice::sound();
+    }
+
+    fn waking_is_reported_until_the_watch_is_dropped(_: &NSApplication) {
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        // SAFETY: the name is a constant and nothing is passed along.
+        let wake = || unsafe {
+            center.postNotificationName_object(NSWorkspaceDidWakeNotification, None);
+        };
+        let count = Rc::new(Cell::new(0));
+        let counter = count.clone();
+        let watch = wake::watch(Box::new(move || counter.set(counter.get() + 1))).unwrap();
+        wake();
+        wake();
+        assert_eq!(count.get(), 2);
+        drop(watch);
+        wake();
+        assert_eq!(count.get(), 2);
     }
 }
