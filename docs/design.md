@@ -20,8 +20,8 @@ the script and machine that produced them.
 
 - Linux, for now. Platform code sits behind one trait so it can be added later.
 - Cloud accounts, telemetry, or a hosted sync service.
-- Reading Ditto's database or reusing any of its code. Ditto is GPL-3.0 and
-  Hoardling is MIT. Work from its public documentation, never its source.
+- Reusing any of Ditto's code. Ditto is GPL-3.0 and Hoardling is MIT. Work from
+  its public documentation and observed behaviour, never its source.
 
 ## Approaches considered
 
@@ -88,11 +88,25 @@ with a hotkey and clips marked "keep" never expire.
 7. **OCR.** Offline, through Windows.Media.Ocr and Apple Vision.
 8. **Sync.** Send to paired machines on the local network. Pairing uses a short
    code and all traffic is encrypted. Off by default.
-9. **Extras.** Import and export, backup and restore, on-copy and on-paste scripts,
+9. **Extras.** Import from Ditto, import and export, backup and restore, on-copy and on-paste scripts,
    command line control, themes, translations, portable mode, optional Win+V
    replacement, image export.
 10. **Release.** Windows installer and portable zip, universal macOS disk image,
     update check with signature verification.
+
+### Moving from Ditto
+
+Hoardling looks for a Ditto database in its usual places and offers to import it.
+Any database file can also be picked by hand, which is how it works on macOS.
+
+The import reads a temporary copy, so the original is never opened for writing
+and Ditto can stay running. It brings over every stored format, the original
+dates, groups and the "never delete" mark. Clips already in Hoardling are merged,
+so importing twice adds nothing. At the end it says how many clips were added,
+merged and skipped, and why. An encrypted or unknown database version is refused
+with a clear message, not half imported.
+
+The file format is worked out by examining databases that Ditto writes.
 
 ## Interface
 
