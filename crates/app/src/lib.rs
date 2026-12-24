@@ -3,6 +3,7 @@ pub mod external;
 pub mod help;
 pub mod instance;
 pub mod keymap;
+pub mod log;
 pub mod programs;
 pub mod reader;
 pub mod settings;
