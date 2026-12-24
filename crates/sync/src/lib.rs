@@ -6,7 +6,7 @@ mod transfer;
 
 pub use keys::Identity;
 pub use pair::{Peer, accept_pairing, new_code, offer_pairing};
-pub use transfer::{receive, send};
+pub use transfer::{Announced, receive, receive_if, send};
 
 use std::{
     fmt,
@@ -34,6 +34,8 @@ pub enum SyncError {
     Version,
     UnknownPeer,
     TooLarge,
+    /// The caller of `receive_if` did not want the clip.
+    Refused,
     /// Something did not decrypt, or did not make sense once it had.
     Rejected,
 }
@@ -51,6 +53,7 @@ impl fmt::Display for SyncError {
             SyncError::Version => write!(f, "the other machine runs a different version"),
             SyncError::UnknownPeer => write!(f, "the other machine is not paired with this one"),
             SyncError::TooLarge => write!(f, "the clip is too large"),
+            SyncError::Refused => write!(f, "this machine does not accept the clip"),
             SyncError::Rejected => write!(f, "the other machine could not be verified"),
         }
     }
