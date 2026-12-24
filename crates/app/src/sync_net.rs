@@ -1,6 +1,6 @@
 use crate::peers::{Kinds, Outgoing, PeerId, Peers, WhyNot, allowed, private_folder};
 use hoardling_core::{Capture, Format, Kind};
-use hoardling_sync::{Peer, SyncError, accept_pairing, offer_pairing};
+use hoardling_sync::{Announced, Peer, SyncError, accept_pairing, offer_pairing};
 use std::{
     ffi::OsStr,
     fmt::Write as _,
@@ -9,7 +9,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
@@ -21,7 +21,13 @@ use std::{
 /// range that Windows and macOS give out by themselves.
 pub const PORT: u16 = 47215;
 
-const MAX_CONNECTIONS: usize = 4;
+/// Paired machines that can send at the same time, each over one connection.
+const MAX_SENDERS: usize = 4;
+/// Connections that have not shown whose they are. One more puts out the oldest of them.
+const MAX_STRANGERS: usize = 8;
+const MAX_STRANGERS_EACH: usize = 2;
+/// A connection that was put out still needs a moment to end.
+const MAX_THREADS: usize = 32;
 /// A clip is held in memory as a whole on both sides.
 const MAX_BYTES: u64 = 64 << 20;
 const MAX_SAME_NAME: u32 = 999;
@@ -32,6 +38,8 @@ const CONNECT: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(10);
 /// How long someone who has not shown who they are may take in all.
 const STRANGER: Duration = Duration::from_secs(5);
+/// How long a paired machine waits for its place.
+const PLACE: Duration = Duration::from_secs(5);
 const LONGEST_PAUSE: Duration = Duration::from_millis(20);
 
 /// A copied file travels as a format with this in front of its name, and what is in the file
@@ -96,7 +104,8 @@ fn deliver(peers: &Peers, to: &PeerId, c: Outgoing, cancel: &AtomicBool) -> Resu
         .ok_or(SendError::NotAllowed(WhyNot::NotPaired))?;
     allowed(&machine.switches, &c).map_err(SendError::NotAllowed)?;
     let formats = outgoing(machine.switches.send, c.clip).map_err(SendError::NotAllowed)?;
-    let mut wire = connect(machine.address, cancel)?;
+    let stop = || cancel.load(Ordering::Relaxed);
+    let mut wire = connect(machine.address, &stop)?;
     hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats)
         .map_err(|e| wire.why(&e))
 }
@@ -191,43 +200,87 @@ pub fn listen(
     let folder: Arc<Path> = folder.into();
     let on = Arc::new(Mutex::new(on));
     open(port, move |socket, shared| {
-        loop {
-            let place = shared.place();
-            let Some((stream, _)) = shared.next(&socket) else {
-                return;
-            };
+        while let Some((stream, from)) = shared.next(&socket) {
+            let guest = shared.admit(from.ip());
             let (peers, folder, on) = (peers.clone(), folder.clone(), on.clone());
             // Without a thread for it the connection is closed.
             let _ = thread::Builder::new().spawn(move || {
-                take_clip(stream, &peers, &folder, &place.0.stop, &on);
-                drop(place);
+                take_clip(stream, &guest, &peers, &folder, &on);
             });
+            // Others queue in the system meanwhile.
+            while Arc::strong_count(&shared) > MAX_THREADS && !shared.stopped() {
+                thread::sleep(LONGEST_PAUSE);
+            }
         }
     })
 }
 
 fn take_clip(
     stream: TcpStream,
+    guest: &Guest,
     peers: &Peers,
     folder: &Path,
-    stop: &AtomicBool,
     on: &Mutex<impl Fn(Received)>,
 ) -> Option<()> {
     let known: Vec<Peer> = peers.list().iter().map(|m| m.peer()).collect();
+    let receives = |id: &PeerId| peers.switches(id).receive;
+    // It also ends when the machine is removed, or when nothing it sends is accepted any more.
+    let stopped = || {
+        let id = guest.id();
+        guest.put_out() || id.is_some_and(|id| receives(id) == Kinds::default())
+    };
     let mut wire = Held {
-        stream: Wire::new(stream, stop, STRANGER).ok()?,
+        stream: Wire::new(stream, &stopped, STRANGER).ok()?,
         held: Vec::new(),
     };
-    let received = hoardling_sync::receive(&mut wire, peers.identity(), &known, MAX_BYTES);
+    let mut wanted = false;
+    let accept = |sender: usize, what: Announced<'_>| {
+        let Some(from) = known.get(sender).map(PeerId::from) else {
+            return false;
+        };
+        let kinds = receives(&from);
+        match what {
+            Announced::Clip(_) => kinds != Kinds::default() && guest.take_place(from),
+            Announced::Format { name, size } => {
+                let fits = fits(kinds, wanted, name, size);
+                wanted |= kind_of(name).is_some_and(|kind| kinds.holds(kind));
+                fits
+            }
+        }
+    };
+    let received =
+        hoardling_sync::receive_if(&mut wire, peers.identity(), &known, MAX_BYTES, accept);
     let (sender, formats) = received.ok()?;
     let from = PeerId::from(known.get(sender)?);
-    if stop.load(Ordering::Relaxed) {
+    if stopped() {
         return None;
     }
     // The switches are read now, since they may have changed after the connection was opened.
     let clip = incoming(peers.switches(&from).receive, folder, formats)?;
     on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
     wire.release().ok()
+}
+
+/// Whether a format that has been announced can belong to a clip that these switches let in.
+/// `wanted` says that an earlier format of the same clip did.
+fn fits(kinds: Kinds, wanted: bool, format: &str, size: u64) -> bool {
+    match kind_of(format) {
+        Some(kind) if kinds.holds(kind) => true,
+        // Text beside a picture is left out later. But more than a few characters of plain text
+        // make it a clip of text.
+        Some(Kind::Text) => kinds.images && (format != "text/plain" || size <= 1024),
+        Some(Kind::Image) => wanted,
+        Some(_) => false,
+        None => true,
+    }
+}
+
+fn kind_of(format: &str) -> Option<Kind> {
+    if format.starts_with(FILE) {
+        return Some(Kind::Files);
+    }
+    let known = KNOWN.into_iter().find(|(name, _)| *name == format);
+    known.map(|(_, kind)| kind)
 }
 
 /// What is kept of a clip from another machine, or nothing if it is refused.
@@ -438,7 +491,8 @@ pub fn offer_pair(
         };
         drop(socket);
         let work = move || {
-            let wire = Wire::new(stream, &shared.stop, SILENCE);
+            let stop = || shared.stopped();
+            let wire = Wire::new(stream, &stop, SILENCE);
             let wire = wire.map_err(|_| PairError::Net(SendError::CutOff))?;
             pair(wire, from.ip(), &peers, |s| {
                 offer_pairing(s, peers.identity(), &my_name, &code)
@@ -459,7 +513,8 @@ pub fn join_pair(
 ) {
     let (peers, my_name, code) = (peers.clone(), my_name.to_string(), code.to_string());
     let work = move || {
-        let wire = connect(to, &cancel).map_err(PairError::Net)?;
+        let stop = || cancel.load(Ordering::Relaxed);
+        let wire = connect(to, &stop).map_err(PairError::Net)?;
         pair(wire, to.ip(), &peers, |s| {
             accept_pairing(s, peers.identity(), &my_name, &code)
         })
@@ -510,7 +565,7 @@ fn is_local(ip: IpAddr) -> bool {
     }
 }
 
-fn connect(to: SocketAddr, cancel: &AtomicBool) -> Result<Wire<'_>, SendError> {
+fn connect(to: SocketAddr, stop: &dyn Fn() -> bool) -> Result<Wire<'_>, SendError> {
     if !is_local(to.ip()) {
         return Err(SendError::NotAllowed(WhyNot::PublicAddress));
     }
@@ -524,12 +579,12 @@ fn connect(to: SocketAddr, cancel: &AtomicBool) -> Result<Wire<'_>, SendError> {
         },
     );
     loop {
-        if cancel.load(Ordering::Relaxed) {
+        if stop() {
             return Err(SendError::Cancelled);
         }
         match connected.recv_timeout(LONGEST_PAUSE) {
             Ok(Ok(stream)) => {
-                return Wire::new(stream, cancel, SILENCE).map_err(|_| SendError::CutOff);
+                return Wire::new(stream, stop, SILENCE).map_err(|_| SendError::CutOff);
             }
             Ok(Err(e)) => return Err(unreached(e.kind())),
             Err(RecvTimeoutError::Timeout) => {}
@@ -551,17 +606,16 @@ fn unreached(e: io::ErrorKind) -> SendError {
 /// because Windows does not promise that a socket still works after a timeout of its own.
 struct Wire<'a> {
     stream: TcpStream,
-    stop: &'a AtomicBool,
+    stop: &'a dyn Fn() -> bool,
     opened: Instant,
     /// How long the other side has in all until we first write to it.
     first: Duration,
     wrote: bool,
     heard: bool,
-    ended: bool,
 }
 
 impl<'a> Wire<'a> {
-    fn new(stream: TcpStream, stop: &'a AtomicBool, first: Duration) -> io::Result<Wire<'a>> {
+    fn new(stream: TcpStream, stop: &'a dyn Fn() -> bool, first: Duration) -> io::Result<Wire<'a>> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
         Ok(Wire {
@@ -571,12 +625,11 @@ impl<'a> Wire<'a> {
             first,
             wrote: false,
             heard: false,
-            ended: false,
         })
     }
 
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::Relaxed)
+        (self.stop)()
     }
 
     fn wait(
@@ -615,8 +668,8 @@ impl<'a> Wire<'a> {
             // It closes without a word when it cannot read our first message or does not know us.
             SyncError::Closed if !self.heard => SendError::WrongKey,
             SyncError::Rejected | SyncError::UnknownPeer => SendError::WrongKey,
-            SyncError::Closed if self.ended => SendError::Refused,
-            SyncError::Version => SendError::Refused,
+            // A refusal can also come while the clip is under way.
+            SyncError::Closed | SyncError::Version => SendError::Refused,
             SyncError::TooLarge => SendError::NotAllowed(WhyNot::TooLarge),
             _ => SendError::CutOff,
         }
@@ -627,7 +680,6 @@ impl Read for Wire<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let count = self.wait(|s| s.read(buf))?;
         self.heard |= count > 0;
-        self.ended = count == 0;
         Ok(count)
     }
 }
@@ -702,7 +754,7 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        self.shared.stop();
+        self.shared.stop.store(true, Ordering::Relaxed);
         // Only a connection wakes a thread that waits for one. Should none get through, the
         // thread ends with the next that does.
         let give_up = Instant::now() + Duration::from_secs(1);
@@ -748,27 +800,24 @@ fn open(
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
-    busy: Mutex<usize>,
-    free: Condvar,
+    /// Who is connected, the oldest connection first.
+    guests: Mutex<Vec<Arc<Who>>>,
+}
+
+struct Who {
+    from: IpAddr,
+    gone: AtomicBool,
+    /// Known once the machine has shown that it holds the key of a paired one. Until then it is
+    /// a stranger.
+    id: OnceLock<PeerId>,
 }
 
 impl Shared {
-    /// Waits until fewer than the most connections are open. Others queue in the system
-    /// meanwhile, and strangers do not hold a place for long.
-    fn place(self: &Arc<Self>) -> Place {
-        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        while *busy >= MAX_CONNECTIONS && !self.stop.load(Ordering::Relaxed) {
-            busy = self.free.wait(busy).unwrap_or_else(PoisonError::into_inner);
-        }
-        *busy += 1;
-        Place(self.clone())
-    }
-
     /// The next connection from the local network, or nothing after a stop.
     fn next(&self, socket: &TcpListener) -> Option<(TcpStream, SocketAddr)> {
         loop {
             let accepted = socket.accept();
-            if self.stop.load(Ordering::Relaxed) {
+            if self.stopped() {
                 return None;
             }
             match accepted {
@@ -780,21 +829,87 @@ impl Shared {
         }
     }
 
-    fn stop(&self) {
-        // Under the lock, so that it cannot fall between looking at the flag and waiting.
-        let _busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        self.stop.store(true, Ordering::Relaxed);
-        self.free.notify_all();
+    /// Lets everyone in. A paired machine shows itself within moments, so if there are too many
+    /// strangers, the one that has been silent for the longest time has to go.
+    fn admit(self: &Arc<Self>, from: IpAddr) -> Guest {
+        let mut guests = self.guests();
+        let stranger = |who: &Who| who.id.get().is_none();
+        let same = |who: &Who| stranger(who) && who.from == from;
+        let count = |which: &dyn Fn(&Who) -> bool| guests.iter().filter(|who| which(who)).count();
+        let out = if count(&same) >= MAX_STRANGERS_EACH {
+            guests.iter().position(|who| same(who))
+        } else if count(&stranger) >= MAX_STRANGERS {
+            guests.iter().position(|who| stranger(who))
+        } else {
+            None
+        };
+        if let Some(at) = out {
+            guests.remove(at).gone.store(true, Ordering::Relaxed);
+        }
+        let who = Arc::new(Who {
+            from,
+            gone: AtomicBool::new(false),
+            id: OnceLock::new(),
+        });
+        guests.push(who.clone());
+        Guest {
+            who,
+            shared: self.clone(),
+        }
+    }
+
+    fn guests(&self) -> MutexGuard<'_, Vec<Arc<Who>>> {
+        self.guests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 }
 
-struct Place(Arc<Shared>);
+/// One open connection. Its place is free again when this is dropped.
+struct Guest {
+    who: Arc<Who>,
+    shared: Arc<Shared>,
+}
 
-impl Drop for Place {
+impl Guest {
+    fn id(&self) -> Option<&PeerId> {
+        self.who.id.get()
+    }
+
+    fn put_out(&self) -> bool {
+        self.shared.stopped() || self.who.gone.load(Ordering::Relaxed)
+    }
+
+    /// Waits a while for an earlier connection of the same machine to end. Until this succeeds
+    /// it can be put out like any stranger.
+    fn take_place(&self, id: PeerId) -> bool {
+        let until = Instant::now() + PLACE;
+        loop {
+            {
+                let guests = self.shared.guests();
+                if self.put_out() {
+                    return false;
+                }
+                let senders = || guests.iter().filter_map(|who| who.id.get());
+                if senders().count() < MAX_SENDERS && senders().all(|other| *other != id) {
+                    return self.who.id.set(id).is_ok();
+                }
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(LONGEST_PAUSE);
+        }
+    }
+}
+
+impl Drop for Guest {
     fn drop(&mut self) {
-        let mut busy = self.0.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        *busy -= 1;
-        self.0.free.notify_one();
+        self.shared
+            .guests()
+            .retain(|who| !Arc::ptr_eq(who, &self.who));
     }
 }
 
@@ -802,6 +917,7 @@ impl Drop for Place {
 mod tests {
     use super::*;
     use hoardling_sync::new_code;
+    use std::sync::atomic::AtomicUsize;
     use tempfile::TempDir;
 
     const LONG: Duration = Duration::from_secs(40);
@@ -859,7 +975,15 @@ mod tests {
 
         /// Sends formats as they are, without any of our own rules.
         fn send_raw(&self, to: &Machine, port: u16, formats: &[Format]) -> Result<(), SyncError> {
-            let stream = TcpStream::connect(here(port)).unwrap();
+            self.send_over(TcpStream::connect(here(port)).unwrap(), to, formats)
+        }
+
+        fn send_over(
+            &self,
+            stream: impl Read + Write,
+            to: &Machine,
+            formats: &[Format],
+        ) -> Result<(), SyncError> {
             let to = Peer {
                 name: "other".to_string(),
                 public: to.peers.identity().public(),
@@ -978,7 +1102,7 @@ mod tests {
     fn stop_does_not_wait_for_busy_places() {
         let m = machine();
         let (listener, _got) = m.listen();
-        let _busy: Vec<TcpStream> = (0..MAX_CONNECTIONS + 2)
+        let _busy: Vec<TcpStream> = (0..10)
             .map(|_| TcpStream::connect(here(listener.port())).unwrap())
             .collect();
         thread::sleep(Duration::from_millis(200));
@@ -1096,27 +1220,38 @@ mod tests {
         assert_eq!(result, Ok(Err(SendError::Cancelled)));
     }
 
-    /// Reads up to a point and then no more, until the other end of the channel is gone.
+    /// Counts the bytes that pass in both directions. After `most` of them it waits until the
+    /// other end of the channel is gone.
     struct Stalls {
         stream: TcpStream,
-        left: usize,
+        passed: Arc<AtomicUsize>,
+        most: usize,
         until: mpsc::Receiver<()>,
+    }
+
+    impl Stalls {
+        fn pass(
+            &mut self,
+            step: impl FnOnce(&mut TcpStream) -> io::Result<usize>,
+        ) -> io::Result<usize> {
+            if self.passed.load(Ordering::Relaxed) >= self.most {
+                let _ = self.until.recv();
+            }
+            let count = step(&mut self.stream)?;
+            self.passed.fetch_add(count, Ordering::Relaxed);
+            Ok(count)
+        }
     }
 
     impl Read for Stalls {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.left == 0 {
-                let _ = self.until.recv();
-            }
-            let count = self.stream.read(buf)?;
-            self.left = self.left.saturating_sub(count);
-            Ok(count)
+            self.pass(|s| s.read(buf))
         }
     }
 
     impl Write for Stalls {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.stream.write(buf)
+            self.pass(|s| s.write(buf))
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -1137,7 +1272,8 @@ mod tests {
         let receiving = thread::spawn(move || {
             let stream = Stalls {
                 stream: socket.accept().unwrap().0,
-                left: 200_000,
+                passed: Arc::default(),
+                most: 200_000,
                 until,
             };
             hoardling_sync::receive(stream, laptop.peers.identity(), &known, MAX_BYTES).is_ok()
@@ -1199,19 +1335,131 @@ mod tests {
     }
 
     #[test]
-    fn slow_client_does_not_block_others() {
+    fn strangers_do_not_keep_a_paired_machine_out() {
         let (desk, to, _laptop, _, listener, got) = pair_of();
-        let slow = || TcpStream::connect(here(listener.port())).unwrap();
-        let mut open: Vec<TcpStream> = (1..MAX_CONNECTIONS).map(|_| slow()).collect();
-        let started = Instant::now();
-        assert_eq!(desk.send(&to, text("one")), Ok(()));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        let silent = || TcpStream::connect(here(listener.port())).unwrap();
+        let mut open: Vec<TcpStream> = Vec::new();
+        for _ in 0..3 {
+            open.extend((0..30).map(|_| silent()));
+            let started = Instant::now();
+            assert_eq!(desk.send(&to, text("hello")), Ok(()));
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+        assert_eq!(got.try_iter().count(), 3);
+    }
 
-        // More of them than there are places. Each one is put out after a while.
-        open.extend((0..3).map(|_| slow()));
-        assert_eq!(desk.send(&to, text("two")), Ok(()));
-        assert!(started.elapsed() < Duration::from_secs(9));
-        assert_eq!(got.try_iter().count(), 2);
+    #[test]
+    fn oldest_stranger_has_to_go() {
+        let shared = Arc::new(Shared::default());
+        let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
+        let here =
+            |guests: &[Guest]| -> Vec<bool> { guests.iter().map(|g| !g.put_out()).collect() };
+
+        let mut same: Vec<Guest> = (0..3).map(|_| shared.admit(ip(1))).collect();
+        assert_eq!(here(&same), [false, true, true]);
+        // The others have an address each, so that all places are taken.
+        let mut all: Vec<Guest> = (2..8).map(|n| shared.admit(ip(n))).collect();
+        assert!(here(&same)[1] && here(&all).iter().all(|here| *here));
+        all.push(shared.admit(ip(8)));
+        assert_eq!(here(&same), [false, false, true]);
+
+        // One that has shown who it is does not count, and stays.
+        let id = PeerId::from(&Peer {
+            name: String::new(),
+            public: [7; 32],
+        });
+        assert!(same[2].take_place(id));
+        all.push(shared.admit(ip(9)));
+        assert!(here(&all).iter().all(|here| *here));
+        all.push(shared.admit(ip(10)));
+        assert!(here(&same)[2] && !here(&all)[0]);
+        same.truncate(1);
+        let again = shared.admit(ip(11));
+        assert!(again.take_place(id));
+    }
+
+    #[test]
+    fn paired_machine_has_one_place_until_it_is_removed() {
+        let (desk, to, laptop, from, listener, got) = pair_of();
+        let tower = machine();
+        laptop.knows(&tower, 1);
+        let removed = || laptop.peers.remove(&from);
+        let turned_off = || receive_kinds(&laptop, &from, Kinds::default());
+        for end in [&removed as &(dyn Fn() + Sync), &turned_off] {
+            laptop.knows(&desk, 1);
+            receive_kinds(&laptop, &from, all());
+            let stream = TcpStream::connect(here(listener.port())).unwrap();
+            let mut same = stream.try_clone().unwrap();
+            let (go_on, until) = mpsc::channel();
+            let passed = Arc::new(AtomicUsize::new(0));
+            let half = Stalls {
+                stream,
+                passed: passed.clone(),
+                most: 200_000,
+                until,
+            };
+            thread::scope(|s| {
+                let clip = [format("text/plain", &[b'x'; 500_000])];
+                let (desk, laptop) = (&desk, &laptop);
+                let holding = s.spawn(move || desk.send_over(half, laptop, &clip));
+                while passed.load(Ordering::Relaxed) < 200_000 {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let to_laptop = tower.knows(laptop, listener.port());
+                assert_eq!(tower.send(&to_laptop, text("tower")), Ok(()));
+                assert_eq!(desk.send(&to, text("desk")), Err(SendError::Refused));
+
+                end();
+                let wait = Some(Duration::from_secs(1));
+                same.set_read_timeout(wait).unwrap();
+                match same.read(&mut [0]) {
+                    Ok(count) => assert_eq!(count, 0),
+                    Err(e) => assert_eq!(e.kind(), io::ErrorKind::ConnectionReset),
+                }
+                drop(go_on);
+                assert!(holding.join().unwrap().is_err());
+            });
+            assert_eq!(got.try_iter().count(), 1);
+        }
+        laptop.knows(&desk, 1);
+        receive_kinds(&laptop, &from, all());
+        assert_eq!(desk.send(&to, text("again")), Ok(()));
+    }
+
+    #[test]
+    fn switches_are_looked_at_before_a_clip_is_read() {
+        let (desk, _, laptop, from, listener, got) = pair_of();
+        let large = vec![b'x'; 32 << 20];
+        let only = |text, images, files| Kinds {
+            text,
+            images,
+            files,
+        };
+        for (name, receive, most) in [
+            ("text/plain", only(false, false, false), 1000),
+            ("text/plain", only(false, true, true), 16 << 20),
+            ("text/html", only(false, false, true), 16 << 20),
+            ("image/png", only(true, false, true), 16 << 20),
+            ("file:a", only(true, true, false), 16 << 20),
+        ] {
+            receive_kinds(&laptop, &from, receive);
+            let passed = Arc::new(AtomicUsize::new(0));
+            let stream = Stalls {
+                stream: TcpStream::connect(here(listener.port())).unwrap(),
+                passed: passed.clone(),
+                most: usize::MAX,
+                until: mpsc::channel().1,
+            };
+            let sent = desk.send_over(stream, &laptop, &[format(name, &large)]);
+            assert!(matches!(sent, Err(SyncError::Closed)), "{sent:?}");
+            let passed = passed.load(Ordering::Relaxed);
+            assert!(passed < most, "{name}: {passed}");
+        }
+        // Text without plain text travels beside many pictures from a browser.
+        receive_kinds(&laptop, &from, only(false, true, false));
+        let picture = [format("text/html", b"<img>"), format("image/png", b"dots")];
+        desk.send_raw(&laptop, listener.port(), &picture).unwrap();
+        assert_eq!(got.try_iter().count(), 1);
     }
 
     #[test]
