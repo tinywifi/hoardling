@@ -1,5 +1,6 @@
 use crate::search::read_head;
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Pin, QueryError};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -419,6 +420,9 @@ impl Store {
         conn.pragma_update(None, "cache_size", -256)?;
         conn.pragma_update(None, "mmap_size", 0)?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        // Without this SQLite looks at the bound values while planning, and
+        // compiles a cached statement again each time a LIMIT is bound.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         crate::search::add_functions(&conn)?;
         migrate(&conn)?;
         Ok(Store {
