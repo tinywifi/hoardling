@@ -77,7 +77,7 @@ impl Pattern {
         Ok(Pattern { nfa, first })
     }
 
-    /// The same answer as `Regex::is_match`, or `Exceeded` when time runs out.
+    /// If `Regex::find` would find a match, or `Exceeded` when time runs out.
     pub fn is_match(&self, text: &str, clock: &mut Clock) -> Result<bool, Exceeded> {
         clock.check()?;
         Search::new(self, text, 0).find(0, &mut [], clock)
@@ -256,6 +256,9 @@ impl<'a> Search<'a> {
                 if matched {
                     break;
                 }
+                // A look-around that failed here may hold at a later position, so
+                // the states it was tried in must not count as visited there.
+                self.adding.clear();
                 continue;
             }
             std::mem::swap(&mut self.current, &mut self.adding);
@@ -423,10 +426,77 @@ mod tests {
         ] {
             compare(pattern, with, &texts);
         }
-        let mut seed = 1;
-        for _ in 0..1500 {
-            compare(&random_pattern(&mut seed, 3), "<$0,$1,$2>", &texts);
+        for (pattern, text) in [
+            (r"(?:\bpass)+\b", "passx pass"),
+            (r"(?m)(?:^a)+$", "ab\na"),
+            (r"(?:\bkey=\w)+\b", "key=ab key=c"),
+        ] {
+            assert!(regex::Regex::new(pattern).unwrap().is_match(text));
+            compare(pattern, "<$0>", &[text]);
         }
+    }
+
+    #[test]
+    fn generated_patterns_match_like_the_regex_crate() {
+        compare_generated(600, 50, 3_000);
+    }
+
+    #[test]
+    #[ignore = "takes minutes, run it in release after a change to the search"]
+    fn many_generated_patterns_match_like_the_regex_crate() {
+        compare_generated(300_000, 1_000, 70_000);
+    }
+
+    // Everything comes from one seed, so a failure can be repeated.
+    fn compare_generated(patterns: u32, long_every: u32, long: usize) {
+        let mut seed = 1;
+        let (mut refused, mut texts, mut matched, mut long_texts, mut stopped) = (0, 0, 0, 0, 0);
+        for i in 0..patterns {
+            let pattern = random_pattern(&mut seed, 4);
+            let Ok(expected) = regex::Regex::new(&pattern) else {
+                assert!(Pattern::new(&pattern).is_err(), "{pattern}");
+                refused += 1;
+                continue;
+            };
+            let bounded = Pattern::new(&pattern).unwrap();
+            let with = ["<$0>", "$1|$2", "[$3$1${2}$$]", "", "-"][pick(&mut seed, 5)];
+            let replacer = Replacer::new(&pattern, with).unwrap();
+            for n in 0..30 {
+                let mut text = random_text(&mut seed, 14);
+                if n == 0 && i % long_every == 0 && !text.is_empty() {
+                    text = text.repeat(long / text.len() + 1);
+                    text.push_str(&random_text(&mut seed, 14));
+                    long_texts += 1;
+                }
+                // Its `is_match` misses what its own `find` finds for patterns like
+                // `(?-u:\B)|é`, where an empty match could be inside a letter.
+                let found = expected.find(&text).is_some();
+                let mut clock = Clock::until(Instant::now() + Duration::from_secs(2));
+                assert_eq!(
+                    bounded.is_match(&text, &mut clock),
+                    Ok(found),
+                    "{pattern} on {text:?}"
+                );
+                texts += 1;
+                matched += u32::from(found);
+                // Some patterns search a long text again after every match. The regex
+                // crate takes as long on those and can't be stopped.
+                let Ok(replaced) = replacer.replace_all(&text, usize::MAX, &mut clock) else {
+                    assert!(text.len() > 1000, "{pattern} on {text:?}");
+                    stopped += 1;
+                    continue;
+                };
+                assert_eq!(
+                    replaced,
+                    expected.replace_all(&text, with),
+                    "{pattern} with {with} on {text:?}"
+                );
+            }
+        }
+        println!(
+            "{patterns} patterns ({refused} refused by both), {texts} texts ({matched} with a \
+             match, {long_texts} long, {stopped} of those stopped while replacing)"
+        );
     }
 
     fn compare(pattern: &str, with: &str, texts: &[&str]) {
@@ -445,28 +515,66 @@ mod tests {
         }
     }
 
-    fn pick(seed: &mut u64, n: u64) -> u64 {
+    fn pick(seed: &mut u64, n: usize) -> usize {
         *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        (*seed >> 33) % n
+        (*seed >> 33) as usize % n
+    }
+
+    fn random_text(seed: &mut u64, longest: usize) -> String {
+        const LETTERS: &[char] = &[
+            'a', 'a', 'a', 'a', 'b', 'b', 'b', ' ', ' ', '\n', '\n', '\r', 'é', 'ก', '\u{e48}',
+            '🙂',
+        ];
+        (0..pick(seed, longest + 1))
+            .map(|_| LETTERS[pick(seed, LETTERS.len())])
+            .collect()
     }
 
     fn random_pattern(seed: &mut u64, depth: u32) -> String {
-        const ATOMS: &[&str] = &[
-            "a", "b", "é", "[ab]", "[^a]", r"\w", r"\s", ".", "^", "$", r"\b", r"\B", "(?m:^)",
-            "(?m:$)",
+        const LETTERS: &[&str] = &[
+            "a", "a", "a", "b", "b", "é", "ก", " ", r"\n", "[ab]", "[^a]", "[é🙂]", ".", r"\w",
+            r"\s",
         ];
-        if depth == 0 || pick(seed, 4) == 0 {
-            return ATOMS[pick(seed, ATOMS.len() as u64) as usize].to_owned();
+        const LOOKS: &[&str] = &[
+            r"\b",
+            r"\b",
+            r"\b",
+            r"\B",
+            "^",
+            "$",
+            "(?m:^)",
+            "(?m:^)",
+            "(?m:$)",
+            "(?mR:^)",
+            "(?mR:$)",
+            r"\b{start}",
+            r"\b{end}",
+            r"\b{start-half}",
+            r"\b{end-half}",
+            r"(?-u:\b)",
+            r"(?-u:\B)",
+        ];
+        const REPEATS: &[&str] = &[
+            "*", "+", "+", "+", "?", "*?", "+?", "??", "{2}", "{1,3}", "{0,2}?", "{2,}",
+        ];
+        if depth == 0 || pick(seed, 5) == 0 {
+            return match pick(seed, 20) {
+                0 => String::new(),
+                1..=7 => LOOKS[pick(seed, LOOKS.len())].to_owned(),
+                _ => LETTERS[pick(seed, LETTERS.len())].to_owned(),
+            };
         }
         let one = random_pattern(seed, depth - 1);
-        match pick(seed, 8) {
-            0 => format!("({one})"),
-            1 => format!("(?:{one})*"),
-            2 => format!("(?:{one})*?"),
-            3 => format!("(?:{one})+"),
-            4 => format!("(?:{one}){{1,2}}"),
-            5 => format!("(?:{one}|{})", random_pattern(seed, depth - 1)),
-            _ => format!("{one}{}", random_pattern(seed, depth - 1)),
+        let mut look = || LOOKS[pick(seed, LOOKS.len())];
+        let (before, after) = (look(), look());
+        match pick(seed, 18) {
+            0..=5 => format!("{one}{}", random_pattern(seed, depth - 1)),
+            6..=9 => format!("(?:{one}){}", REPEATS[pick(seed, REPEATS.len())]),
+            10 | 11 => format!("(?:{one}|{})", random_pattern(seed, depth - 1)),
+            12 | 13 => format!("({one})"),
+            14 => format!("({one}){}", REPEATS[pick(seed, REPEATS.len())]),
+            15 => format!("(?{}:{one})", ["m", "s", "i", "U"][pick(seed, 4)]),
+            _ => format!("(?:{before}{one})+{after}"),
         }
     }
 }
