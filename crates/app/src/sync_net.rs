@@ -69,14 +69,15 @@ pub enum SendError {
     NotAllowed(WhyNot),
     /// There is no way to that address, or no machine there.
     NotFound,
-    /// The machine is there, but nothing listens, or it does not accept this clip.
+    /// The machine is there, but nothing listens, or it does not accept this clip. It never says
+    /// why, so this is also what we get if it stops while the clip is under way.
     Refused,
     /// Nothing came back. The machine is asleep, or a firewall swallows the connection.
     NoAnswer,
     /// It is not the machine we paired with, or it does not know us any more.
     WrongKey,
     Cancelled,
-    /// The connection ended part of the way through.
+    /// Nothing moved any more part of the way through.
     CutOff,
 }
 
@@ -105,8 +106,12 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Refusal::FileKind => "one of the files is of a kind that can act without being opened",
-            Refusal::FolderFull => "the folder for received files may hold 2 GB and is full",
+            Refusal::FileKind => {
+                "one of the files is a shortcut, a theme or a settings file, and those are never accepted"
+            }
+            Refusal::FolderFull => {
+                "the folder for received files holds at most 2 GB, so some have to be deleted first"
+            }
             Refusal::NotSaved => "the files could not be saved",
         })
     }
@@ -137,9 +142,12 @@ fn deliver(peers: &Peers, to: &PeerId, c: Outgoing, cancel: &AtomicBool) -> Resu
     let (kind, mut clip) = (c.clip.kind(), c.clip);
     let formats = std::mem::take(&mut clip.formats);
     let formats = outgoing(machine.switches.send, kind, formats, &cancelled);
-    let formats = formats.map_err(|why| match cancelled() {
-        true => SendError::Cancelled,
-        false => SendError::NotAllowed(why),
+    let formats = formats.map_err(|why| {
+        if cancelled() {
+            SendError::Cancelled
+        } else {
+            SendError::NotAllowed(why)
+        }
     })?;
 
     let stop = || cancelled() || peers.find(to).is_none();
@@ -240,10 +248,12 @@ fn read_file(path: &Path, most: u64, stopped: &dyn Fn() -> bool) -> io::Result<V
     Err(io::Error::other("stopped"))
 }
 
-/// Listens for clips from paired machines until the listener is stopped or dropped. `on` is
-/// called on other threads, for one clip at a time. It has to return soon, because the sender
-/// waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`. So `on`
-/// must never wait for a thread that calls one of these. It may call them itself. Received files are saved in `folder`, which is made when the first one comes.
+/// Listens for clips from paired machines until the listener is stopped or dropped. Received
+/// files are saved in `folder`, which is made when the first one comes.
+///
+/// `on` is called on other threads, for one clip at a time. It has to return soon, because the
+/// sender waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`.
+/// It may call these itself, but it must never wait for another thread that does.
 pub fn start(
     peers: Peers,
     folder: PathBuf,
@@ -1031,6 +1041,7 @@ struct Who {
     /// Known once the machine has shown that it holds the key of a paired one. Until then it is
     /// a stranger.
     id: OnceLock<PeerId>,
+    sends: AtomicBool,
 }
 
 impl Shared {
@@ -1071,6 +1082,7 @@ impl Shared {
             from,
             gone: AtomicBool::new(false),
             id: OnceLock::new(),
+            sends: AtomicBool::new(false),
         });
         guests.push(who.clone());
         Guest {
@@ -1103,26 +1115,32 @@ impl Guest {
         self.shared.stopped() || self.who.gone.load(Ordering::Relaxed)
     }
 
-    /// Waits a while for an earlier connection of the same machine to end. Until this succeeds
-    /// it can be put out like any stranger.
+    /// Says whose connection this is, so that no stranger can put it out. If an earlier one of
+    /// the same machine still sends, this waits a while for its end. A third one may not wait.
     fn take_place(&self, id: PeerId) -> bool {
-        let until = Instant::now() + PLACE;
-        loop {
-            {
-                let guests = self.shared.guests();
-                if self.put_out() {
-                    return false;
-                }
-                let senders = || guests.iter().filter_map(|who| who.id.get());
-                if senders().count() < MAX_SENDERS && senders().all(|other| *other != id) {
-                    return self.who.id.set(id).is_ok();
-                }
-            }
-            if Instant::now() >= until {
+        let same = |who: &&Arc<Who>| who.id.get() == Some(&id);
+        {
+            let guests = self.shared.guests();
+            if guests.iter().filter(same).count() >= 2 || self.who.id.set(id).is_err() {
                 return false;
             }
+        }
+        let until = Instant::now() + PLACE;
+        while !self.put_out() && Instant::now() < until {
+            let guests = self.shared.guests();
+            let senders = || {
+                guests
+                    .iter()
+                    .filter(|who| who.sends.load(Ordering::Relaxed))
+            };
+            if senders().count() < MAX_SENDERS && !senders().any(|who| same(&who)) {
+                self.who.sends.store(true, Ordering::Relaxed);
+                return true;
+            }
+            drop(guests);
             thread::sleep(LONGEST_PAUSE);
         }
+        false
     }
 }
 
@@ -1621,7 +1639,7 @@ mod tests {
         let here =
             |guests: &[Guest]| -> Vec<bool> { guests.iter().map(|g| !g.put_out()).collect() };
 
-        let mut same: Vec<Guest> = (0..3).map(|_| shared.admit(ip(1))).collect();
+        let same: Vec<Guest> = (0..3).map(|_| shared.admit(ip(1))).collect();
         assert_eq!(here(&same), [false, true, true]);
         // The others have an address each, so that all places are taken.
         let mut all: Vec<Guest> = (2..8).map(|n| shared.admit(ip(n))).collect();
@@ -1639,9 +1657,31 @@ mod tests {
         assert!(here(&all).iter().all(|here| *here));
         all.push(shared.admit(ip(10)));
         assert!(here(&same)[2] && !here(&all)[0]);
-        same.truncate(1);
-        let again = shared.admit(ip(11));
-        assert!(again.take_place(id));
+    }
+
+    #[test]
+    fn paired_machine_that_waits_is_no_stranger() {
+        let shared = Arc::new(Shared::default());
+        let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
+        let id = PeerId::from(&Peer {
+            name: String::new(),
+            public: [7; 32],
+        });
+        let first = shared.admit(ip(1));
+        assert!(first.take_place(id));
+        thread::scope(|s| {
+            let second = shared.admit(ip(1));
+            let waiting = s.spawn(move || second.take_place(id));
+            thread::sleep(Duration::from_millis(100));
+            let _strangers: Vec<Guest> = (0..30).map(|n| shared.admit(ip(n / 3))).collect();
+            // Only one of them waits, so that a machine cannot fill the memory with them.
+            let started = Instant::now();
+            assert!(!shared.admit(ip(1)).take_place(id));
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(!waiting.is_finished());
+            drop(first);
+            assert!(waiting.join().unwrap());
+        });
     }
 
     /// Two machines send. While the first clip is in the callback, the second is complete and

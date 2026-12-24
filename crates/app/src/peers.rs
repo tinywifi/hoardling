@@ -407,10 +407,8 @@ fn load_key(dir: &Path, may_be_new: bool) -> io::Result<Identity> {
     let bytes = match fs::read(&path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             if !may_be_new {
-                return Err(damaged(
-                    KEY_FILE,
-                    "it is missing, and the paired machines know it",
-                ));
+                let why = "it is missing. Put it back, or delete peers.toml and pair again";
+                return Err(damaged(KEY_FILE, why));
             }
             let me = Identity::generate();
             replace_private(dir, KEY_FILE, &*Zeroizing::new(me.to_bytes()))?;
@@ -621,7 +619,9 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let peers = Peers::load(dir.path(), &[]).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
-        assert!(peers.switches(&id).send.text);
+        let new = peers.switches(&id);
+        assert_eq!(new.send, all());
+        assert!(new.receive.text && new.receive.images && !new.receive.files);
         peers.remove(&id);
         assert!(peers.find(&id).is_none());
         assert_eq!(peers.switches(&id), Switches::default());
