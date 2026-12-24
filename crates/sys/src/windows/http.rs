@@ -101,11 +101,12 @@ pub(crate) fn fetch(url: &str, limit: Duration, body: &mut Body) -> Result<(), H
         check(send(request.raw, none, 0, null(), 0, 0, 0))?;
         let receive: ReceiveResponse = library.function(s!("WinHttpReceiveResponse"))?;
         check(receive(request.raw, null_mut()))?;
-        let status = library.status(&request)?;
-        if status != 200 {
-            return Err(HttpError::Status(status));
+        match library.status(&request)? {
+            200 => library.read_body(&request, deadline, body),
+            // WinHTTP hands over the redirect itself when it may not follow it.
+            300..400 => Err(HttpError::Redirect),
+            status => Err(HttpError::Status(status)),
         }
-        library.read_body(&request, deadline, body)
     }
 }
 
