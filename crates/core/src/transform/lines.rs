@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::HashSet;
 
 fn line_ending(input: &str) -> &'static str {
@@ -173,10 +174,18 @@ fn rebuild(lines: &[&str], separator: &str, eol: &str, trailing: bool) -> String
     out
 }
 
+// Lower-cases while comparing, because a second copy of every line can take a lot of memory.
+fn compare_lines(a: &str, b: &str) -> Ordering {
+    let same = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    let start = a.floor_char_boundary(same);
+    let [lower_a, lower_b] = [a, b].map(|line| line[start..].chars().flat_map(char::to_lowercase));
+    lower_a.cmp(lower_b).then_with(|| a.cmp(b))
+}
+
 pub(super) fn sort_lines(input: &str) -> String {
     let (body, trailing) = trailing_break_split(input);
     let mut lines: Vec<&str> = lines_of(body).collect();
-    lines.sort_by_cached_key(|line| (line.to_lowercase(), line.to_string()));
+    lines.sort_by(|a, b| compare_lines(a, b));
     rebuild(&lines, line_ending(input), line_ending(input), trailing)
 }
 
@@ -229,6 +238,15 @@ mod tests {
     #[test]
     fn sort_lines_ignores_case_first() {
         assert_eq!(run(Transform::SortLines, "b\nC\na\n"), "a\nb\nC\n");
+    }
+
+    #[test]
+    fn sort_lines_orders_by_small_letters_then_as_written() {
+        let text =
+            "éb\nÉ\nab\né\nAb\nZ\nßa\nß\nab c\nÉA\nдом\nДа\nשלום\nİ\ni\n👨\u{200d}👩\n👨\naB";
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        lines.sort_by_key(|line| (line.to_lowercase(), *line));
+        assert_eq!(run(Transform::SortLines, text), lines.join("\n"));
     }
 
     #[test]
