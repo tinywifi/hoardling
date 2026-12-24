@@ -19,11 +19,14 @@ param(
     [string[]]$Arguments = @(),
     [string]$Out = 'bench-out',
     [int]$Runs = 3,
-    [int]$Texts = 120,
-    [int]$Images = 30,
+    [int]$Texts = 64,
+    [int]$Images = 16,
     [int]$Seed = 20261225,
-    [int]$SettleSeconds = 10,
+    [int]$SettleSeconds = 5,
     [int]$IdleSeconds = 60,
+    # Pause after each recorded copy. Ditto 3.25.113.0 recorded only about half of the
+    # copies that followed each other within milliseconds.
+    [int]$GapMilliseconds = 1000,
     [switch]$SelfTest
 )
 
@@ -306,6 +309,8 @@ function Invoke-Run {
                     throw "three copies in a row were not recorded ($kind, $(Get-Rows) rows)"
                 }
             }
+            if ($missed -gt 10) { throw "$missed copies were not recorded" }
+            Start-Sleep -Milliseconds $GapMilliseconds
         }
         # Work a program puts off, such as making a thumbnail, still counts.
         Start-Sleep -Seconds 3
@@ -363,7 +368,7 @@ $report = [ordered]@{
         logicalProcessors = $cpuInfo.NumberOfLogicalProcessors
         ramGB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
     }
-    set = [ordered]@{ seed = $Seed; texts = $Texts; images = $Images; sha256 = Get-SetHash $clips }
+    set = [ordered]@{ gapMs = $GapMilliseconds; seed = $Seed; texts = $Texts; images = $Images; sha256 = Get-SetHash $clips }
     programMB = (Get-ChildItem $source -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
     runs = @()
     summary = [ordered]@{}
@@ -398,6 +403,7 @@ try {
         $lines += '| Program on disk (MB) | {0:0.##} |' -f $report.programMB
         $lines | Set-Content (Join-Path $Out "$Label.md")
         Write-Host "run $run of $Runs done"
+        $lines | Write-Host
     }
 } finally {
     Stop-Program

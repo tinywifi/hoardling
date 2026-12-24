@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       programs:
-        description: Programs to measure, comma separated (ditto, sparkclip)
-        default: ditto,sparkclip
+        description: Programs to measure, comma separated (sparkclip, ditto)
+        default: sparkclip,ditto
       runs:
         description: Runs per program
         default: "3"
@@ -28,9 +28,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Measure
+        # Leaves time to upload what was measured if it does not finish.
+        timeout-minutes: 18
         shell: pwsh
         env:
-          PROGRAMS: ${{ inputs.programs || 'ditto,sparkclip' }}
+          PROGRAMS: ${{ inputs.programs || 'sparkclip,ditto' }}
           RUNS: ${{ inputs.runs || '3' }}
         run: |
           $ErrorActionPreference = 'Stop'
