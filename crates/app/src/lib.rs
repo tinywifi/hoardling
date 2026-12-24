@@ -7,6 +7,7 @@ pub mod help;
 pub mod hotkeys;
 pub mod instance;
 pub mod keymap;
+pub mod lang;
 pub mod log;
 pub mod notices;
 pub mod programs;
