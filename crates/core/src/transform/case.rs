@@ -1,3 +1,4 @@
+use super::TransformError;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::canonical_combining_class;
 
@@ -172,14 +173,14 @@ pub(super) fn slug_line(line: &str) -> String {
 
 // Letters with no canonical decomposition, plus punctuation that has a plain twin.
 const FOLDS: &[(&str, &str)] = &[
-    ("Æǽ", "AE"),
+    ("Æ", "AE"),
     ("æ", "ae"),
     ("Œ", "OE"),
     ("œ", "oe"),
     ("Ĳ", "IJ"),
     ("ĳ", "ij"),
-    ("ØǾ", "O"),
-    ("øǿ", "o"),
+    ("Ø", "O"),
+    ("ø", "o"),
     ("ĐÐ", "D"),
     ("đð", "d"),
     ("Ħ", "H"),
@@ -214,6 +215,18 @@ pub(super) fn to_ascii(input: &str) -> String {
         }
     }
     out
+}
+
+// A line in another alphabet would come back empty or as its digits alone, and be pasted over.
+pub(super) fn keeps_letters(input: &str, output: String) -> Result<String, TransformError> {
+    let letters = |line: &str| line.chars().any(char::is_alphabetic);
+    let mut lines = input
+        .lines()
+        .zip(output.lines().chain(std::iter::repeat("")));
+    match lines.position(|(before, after)| letters(before) && !letters(after)) {
+        Some(at) => Err(TransformError::NoAscii { line: at + 1 }),
+        None => Ok(output),
+    }
 }
 
 #[cfg(test)]
@@ -336,5 +349,32 @@ mod tests {
             "cafe\u{301}_noir"
         );
         assert_eq!(run(Transform::Slug, "cafe\u{301} noir"), "cafe-noir");
+    }
+
+    #[test]
+    fn a_line_that_would_lose_every_letter_is_refused() {
+        for t in [Transform::Ascii, Transform::Slug] {
+            for text in ["Привет", "Γειά σου 2024", "ok\n中文\n"] {
+                assert!(t.apply(text).is_err(), "{} {text}", t.id());
+            }
+            for text in ["", "—", "😀", "Привет, world"] {
+                assert!(t.apply(text).is_ok(), "{} {text}", t.id());
+            }
+        }
+        assert_eq!(
+            Transform::Ascii.apply("a\nЖ").unwrap_err().to_string(),
+            "line 2 has no letters that plain ASCII can write, so nothing was changed"
+        );
+    }
+
+    #[test]
+    fn every_fold_can_be_reached() {
+        use unicode_normalization::UnicodeNormalization;
+        for c in super::FOLDS.iter().flat_map(|(from, _)| from.chars()) {
+            assert!(
+                c.nfd().eq([c]),
+                "{c} is taken apart before the table is read"
+            );
+        }
     }
 }

@@ -9,7 +9,10 @@ mod stamp;
 
 use std::fmt;
 
-use case::{camel_line, invert_case, join_words, sentence_case, slug_line, title_case, to_ascii};
+use case::{
+    camel_line, invert_case, join_words, keeps_letters, sentence_case, slug_line, title_case,
+    to_ascii,
+};
 pub use colour::hex_colour;
 use encode::{base64_decode, base64_encode, url_decode, url_encode};
 use json::reformat_json;
@@ -62,6 +65,7 @@ pub enum TransformError {
     JsonTooDeep { limit: usize },
     TooLarge { limit: usize },
     UnclearPath { line: usize, column: usize },
+    NoAscii { line: usize },
 }
 
 impl fmt::Display for TransformError {
@@ -79,6 +83,10 @@ impl fmt::Display for TransformError {
                     "a % is not followed by two hex digits (line {line}, column {column})"
                 )
             }
+            Self::NoAscii { line } => write!(
+                f,
+                "line {line} has no letters that plain ASCII can write, so nothing was changed"
+            ),
             Self::NotText => write!(f, "the decoded data is not text"),
             Self::JsonTooDeep { limit } => {
                 write!(f, "this JSON is nested more than {limit} levels deep")
@@ -180,8 +188,8 @@ impl Transform {
             Transform::JoinWrapped => join_wrapped(input),
             Transform::OneBreakBetween => join_non_empty(input, 1),
             Transform::TwoBreaksBetween => join_non_empty(input, 2),
-            Transform::Slug => per_line(input, slug_line),
-            Transform::Ascii => to_ascii(input),
+            Transform::Slug => keeps_letters(input, per_line(input, slug_line))?,
+            Transform::Ascii => keeps_letters(input, to_ascii(input))?,
             Transform::ForwardSlashes => input.replace('\\', "/"),
             Transform::BackSlashes => input.replace('/', "\\"),
             Transform::PosixPath => convert_paths(input, to_posix)?,
