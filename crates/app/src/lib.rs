@@ -2,6 +2,7 @@ pub mod cli;
 pub mod clipboard;
 pub mod features;
 pub mod help;
+pub mod instance;
 pub mod keymap;
 pub mod preview;
 pub mod programs;
