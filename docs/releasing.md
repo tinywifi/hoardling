@@ -20,7 +20,27 @@ machines. It publishes nothing.
 3. Download the artifact called `Hoardling-<version>`. It holds all the files.
 4. Install it on a real desktop of each system and try the hotkey, the tray icon
    and pasting. The workflow cannot test those.
-5. Publish the files by hand, with `SHA256SUMS`.
+5. Create a draft release on GitHub for the tag and upload the files and
+   `SHA256SUMS`.
+6. Write and sign the update manifest as [updates.md](updates.md) says, and
+   upload it and its signature to the same draft.
+7. Publish the draft.
+
+Every normal release needs that manifest. Copies already installed read it from
+whatever GitHub calls the latest release, so a release without one breaks every
+update check from the moment it is published. That is why it stays a draft until
+the manifest and the signature are both there. A pre-release never becomes the
+latest one and gets no manifest.
+
+## Update key
+
+Set the repository variable `HOARDLING_UPDATE_KEY` to the public key from
+[updates.md](updates.md). It is a variable and not a secret, because it is in
+every copy of the program anyway. The secret key never goes to GitHub.
+
+While the variable is empty, the workflow still builds but shows a warning. Such
+a build has no update check, and people who install it can never be told about a
+newer version.
 
 If an antivirus program flags a build, report it to the maker as a false
 positive. Microsoft takes reports at
