@@ -274,10 +274,9 @@ fn plain(capture: &Capture) -> Option<&[u8]> {
 }
 
 /// The app that clean-up rules go by.
-fn app_of(source: &Source, remote: bool) -> App {
+fn app_of(source: &Source) -> App {
     // The apps of this device have nothing to do with a copy from another one.
-    // shortcut: a flag beside the source, until `Source` has a field for it.
-    if remote {
+    if source.remote {
         return App::default();
     }
     if source.program.is_none() && source.path.is_none() {
@@ -292,13 +291,12 @@ fn app_of(source: &Source, remote: bool) -> App {
 impl Compiled {
     /// Decides what happens to a copy. The recording and the rule test both go through this.
     /// The recording reads only what `Rules::before_reading` wants, then calls this.
-    /// `remote` is for a copy from another device.
-    pub fn judge(&self, capture: Capture, source: &Source, remote: bool) -> Outcome {
-        self.run(capture, source, remote).0
+    pub fn judge(&self, capture: Capture, source: &Source) -> Outcome {
+        self.run(capture, source).0
     }
 
     // Also tells which of `clean_rules` changed the text.
-    fn run(&self, capture: Capture, source: &Source, remote: bool) -> (Outcome, Vec<usize>) {
+    fn run(&self, capture: Capture, source: &Source) -> (Outcome, Vec<usize>) {
         let done = |outcome| (outcome, Vec::new());
         if self.unread || self.problems.iter().any(|p| p.pauses) {
             return done(Outcome::Paused);
@@ -325,7 +323,7 @@ impl Compiled {
         let text = capture.text().filter(|_| capture.kind() == Kind::Text);
         let (mut cleaned, mut clean_stopped, mut changed) = (None, None, Vec::new());
         if let Some(text) = text {
-            let (result, by) = self.cleaner.clean_reporting(text, &app_of(source, remote));
+            let (result, by) = self.cleaner.clean_reporting(text, &app_of(source));
             changed = by;
             match result {
                 Ok(result) => cleaned = result,
@@ -350,9 +348,9 @@ impl Compiled {
 
     /// Each pattern gets the whole time limit again for its step, so call this off
     /// the window's thread.
-    pub fn test(&self, capture: Capture, source: &Source, remote: bool) -> RuleTest {
+    pub fn test(&self, capture: Capture, source: &Source) -> RuleTest {
         let text = plain(&capture).map(|data| String::from_utf8_lossy(data).into_owned());
-        let (outcome, changed) = self.run(capture.clone(), source, remote);
+        let (outcome, changed) = self.run(capture.clone(), source);
         let wanted = self.rules.before_reading(source);
         // A copy that is left out before reading is explained by all of it.
         let capture = match wanted {
@@ -520,7 +518,7 @@ impl Compiled {
         } else if self.rules.needs_address() && source.page_address == Seen::Missing {
             notes.push("The web address is not known, so web page rules were not tried.");
         }
-        let name_only = source.program.is_some() && source.path.is_none();
+        let name_only = !source.remote && source.program.is_some() && source.path.is_none();
         if name_only && source.front == App::default() && self.rules.needs_front() {
             notes.push(
                 "Only the name of the app is known, so rules for a path or for the app \
@@ -622,7 +620,7 @@ mod tests {
             skip_patterns: vec![pattern("x{3}"), pattern(r"pin \d+")],
             ..Default::default()
         }));
-        let found = compiled.test(typed("Grüße, pin 4711"), &from("notes.exe"), false);
+        let found = compiled.test(typed("Grüße, pin 4711"), &from("notes.exe"));
         assert!(matches!(found.outcome, Outcome::LeftOut { .. }));
         let [step] = &found.steps[..] else {
             panic!("{:?}", found.steps)
@@ -677,7 +675,7 @@ mod tests {
         // The others still work, but nothing is recorded until this is mended.
         let kept = compiled.rules.before_reading(&from("keepass.exe"));
         assert!(matches!(kept, Wanted::Nothing { .. }));
-        let outcome = compiled.judge(typed("x"), &from("notes.exe"), false);
+        let outcome = compiled.judge(typed("x"), &from("notes.exe"));
         assert!(outcome == Outcome::Paused);
     }
 
@@ -686,7 +684,7 @@ mod tests {
         let compiled = compile(&loaded(Settings::default()));
         assert!(compiled.clean_rules.is_empty() && compiled.problems.is_empty());
         let messy = "https://a.example/?utm_source=x  \n\n";
-        match compiled.judge(typed(messy), &from("notes.exe"), false) {
+        match compiled.judge(typed(messy), &from("notes.exe")) {
             Outcome::Save { cleaned, group, .. } => assert_eq!((cleaned, group), (None, None)),
             _ => panic!("not saved"),
         }
@@ -733,9 +731,9 @@ mod tests {
         let read = wanted.reads(&[PLAIN, "text/rtf"]);
         let mut as_recorded = copy.clone();
         as_recorded.formats.retain(|f| read.contains(&&f.name[..]));
-        let recorded = compiled.judge(as_recorded, &word, false);
+        let recorded = compiled.judge(as_recorded, &word);
 
-        let found = compiled.test(copy, &word, false);
+        let found = compiled.test(copy, &word);
         assert!(found.outcome == recorded);
         let Outcome::Save {
             capture,
@@ -762,7 +760,7 @@ mod tests {
     }
 
     fn saved(compiled: &Compiled, copy: Capture, source: &Source) -> (Option<String>, RuleTest) {
-        let found = compiled.test(copy, source, false);
+        let found = compiled.test(copy, source);
         match &found.outcome {
             Outcome::Save { cleaned, .. } => (cleaned.clone(), found),
             _ => panic!("not saved"),
@@ -779,13 +777,13 @@ mod tests {
             std::fs::write(dir.path().join("settings.toml"), damaged).unwrap();
             let mut loaded = Settings::load(dir.path());
             let compiled = compile(&loaded);
-            assert!(compiled.judge(typed("x"), &from("a"), false) == Outcome::Paused);
-            let found = compiled.test(typed("x"), &from("a"), false);
+            assert!(compiled.judge(typed("x"), &from("a")) == Outcome::Paused);
+            let found = compiled.test(typed("x"), &from("a"));
             assert!(found.verdict.contains("settings"), "{}", found.verdict);
             assert!(!found.verdict.contains("rule"), "{}", found.verdict);
 
             loaded.pause_recording = false;
-            let gone_on = compile(&loaded).judge(typed("x"), &from("a"), false);
+            let gone_on = compile(&loaded).judge(typed("x"), &from("a"));
             assert!(gone_on != Outcome::Paused);
         }
     }
@@ -811,7 +809,7 @@ mod tests {
         assert!(formats.pauses && !file.pauses);
         assert!(formats.sentence.contains("paused"), "{}", formats.sentence);
         assert!(file.sentence.contains("not used"), "{}", file.sentence);
-        let found = compiled.test(typed("x"), &from("a"), false);
+        let found = compiled.test(typed("x"), &from("a"));
         assert!(found.outcome == Outcome::Paused);
         assert!(found.verdict.contains("rule"), "{}", found.verdict);
     }
@@ -822,7 +820,7 @@ mod tests {
             only_apps: vec![r"C:\Tools\a.exe".into()],
             ..Default::default()
         }));
-        let found = compiled.test(typed("x"), &from("a.exe"), false);
+        let found = compiled.test(typed("x"), &from("a.exe"));
         assert!(matches!(found.outcome, Outcome::LeftOut { .. }));
         let [step] = &found.steps[..] else {
             panic!("{:?}", found.steps)
@@ -837,7 +835,7 @@ mod tests {
             skip_patterns: vec![pattern("zzz"), pattern("(a|aa|aaa|aaaa){1,1000}b")],
             ..Default::default()
         }));
-        let found = compiled.test(typed(&"a".repeat(100_000)), &from("a"), false);
+        let found = compiled.test(typed(&"a".repeat(100_000)), &from("a"));
         assert!(matches!(found.outcome, Outcome::Stopped { .. }));
         assert_eq!(found.steps.len(), 1);
         assert_eq!(found.steps[0].at, Some(1));
@@ -912,7 +910,11 @@ mod tests {
             ..Default::default()
         }));
         for (remote, expected) in [(false, Some("y".to_string())), (true, None)] {
-            match compiled.judge(typed("x"), &from("Chess"), remote) {
+            let source = Source {
+                remote,
+                ..from("Chess")
+            };
+            match compiled.judge(typed("x"), &source) {
                 Outcome::Save { cleaned, .. } => assert_eq!(cleaned, expected),
                 _ => panic!("not saved"),
             }
