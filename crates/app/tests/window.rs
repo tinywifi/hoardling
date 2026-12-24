@@ -9,8 +9,8 @@ use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle,
 use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{
-    Color, ComponentHandle, Image, LogicalPosition, ModelRc, Rgb8Pixel, SharedPixelBuffer,
-    SharedString, VecModel,
+    Color, ComponentHandle, Image, LogicalPosition, Model, ModelRc, ModelTracker, Rgb8Pixel,
+    SharedPixelBuffer, SharedString, VecModel,
 };
 
 #[derive(Debug, PartialEq)]
@@ -634,11 +634,50 @@ fn keys_scroll_the_preview() {
     assert_eq!(fixture.window.get_selected(), 0);
 }
 
+/// Counts how often each row is asked for.
+struct Counted {
+    rows: VecModel<ClipRow>,
+    asked: RefCell<Vec<usize>>,
+}
+
+impl Model for Counted {
+    type Data = ClipRow;
+
+    fn row_count(&self) -> usize {
+        self.rows.row_count()
+    }
+
+    fn row_data(&self, row: usize) -> Option<ClipRow> {
+        self.asked.borrow_mut().push(row);
+        self.rows.row_data(row)
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        self.rows.model_tracker()
+    }
+}
+
+#[test]
+fn every_visible_row_is_asked_for_once() {
+    let fixture = Fixture::new(Vec::new());
+    let rows = Rc::new(Counted {
+        rows: VecModel::from(clips(1000)),
+        asked: RefCell::default(),
+    });
+    fixture.window.set_rows(rows.clone().into());
+    let built = fixture.built_rows().len();
+    let mut asked = rows.asked.take();
+    asked.sort();
+    assert_eq!(asked, (0..built).collect::<Vec<_>>());
+}
+
 #[test]
 fn kept_clips_sit_under_one_divider() {
     let mut rows = clips(6);
     rows[2].pinned = true;
+    rows[2].starts_section = true;
     rows[3].pinned = true;
+    rows[4].starts_section = true;
     let fixture = Fixture::new(rows);
 
     let dividers: Vec<_> =
@@ -649,6 +688,9 @@ fn kept_clips_sit_under_one_divider() {
     let divider = dividers[0].absolute_position().y;
     assert!(rows[1].absolute_position().y < divider);
     assert!(divider < rows[2].absolute_position().y);
+    let step = |row: usize| rows[row + 1].absolute_position().y - rows[row].absolute_position().y;
+    assert_eq!(step(2), step(0));
+    assert!(step(3) > step(0));
 }
 
 #[test]
@@ -760,6 +802,7 @@ fn a_screen_reader_hears_what_is_selected() {
 fn every_control_has_an_accessible_name() {
     let mut rows = clips(3);
     rows[2].pinned = true;
+    rows[2].starts_section = true;
     let fixture = Fixture::new(rows);
     fixture.texts();
     let previews = [

@@ -72,6 +72,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.on_removed(move |index| {
         let window = weak.unwrap();
         model.remove(index as usize);
+        mark_sections(&model);
         window.set_selected(index.min(model.row_count() as i32 - 1).max(0));
         show_preview(&window, &model);
     });
@@ -119,8 +120,21 @@ fn find(clips: &[Clip], query: &str) -> Vec<Clip> {
 }
 
 fn show_rows(window: &MainWindow, shown: &Rc<VecModel<Clip>>) {
+    mark_sections(shown);
     let rows = MapModel::new(shown.clone(), |clip: Clip| clip.row);
     window.set_rows(ModelRc::new(rows));
+}
+
+fn mark_sections(shown: &VecModel<Clip>) {
+    let mut kept = false;
+    for (at, mut clip) in shown.iter().enumerate() {
+        let starts = clip.row.pinned != kept;
+        kept = clip.row.pinned;
+        if clip.row.starts_section != starts {
+            clip.row.starts_section = starts;
+            shown.set_row_data(at, clip);
+        }
+    }
 }
 
 fn show_preview(window: &MainWindow, shown: &VecModel<Clip>) {

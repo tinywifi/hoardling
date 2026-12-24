@@ -10,6 +10,9 @@ export struct ClipRow {
     age-unit: string,
     line: string,
     pinned: bool,
+    // The first of the kept clips, or the first one after them. The app sets it, so that no row has
+    // to ask for the one before it.
+    starts-section: bool,
     // One of several selected clips.
     marked: bool,
     thumbnail: image,
@@ -516,14 +519,12 @@ export component MainWindow inherits Window {
                     accessible-item-count: root.rows.length;
 
                     for clip[index] in root.rows: VerticalLayout {
-                        property <bool> opens-kept: clip.pinned && (index == 0 || !root.rows[index - 1].pinned);
-                        property <bool> closes-kept: !clip.pinned && index > 0 && root.rows[index - 1].pinned;
                         width: clips.width;
                         // Inside the list, so that rows scroll out under the lines above and below it.
                         padding-top: index == 0 ? Theme.gap : 0;
                         padding-bottom: index == root.rows.length - 1 ? Theme.gap : 0;
 
-                        if opens-kept: Rectangle {
+                        if clip.starts-section && clip.pinned: Rectangle {
                             height: Theme.row;
                             QuietLabel {
                                 x: Theme.edge;
@@ -531,7 +532,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        if closes-kept: Rectangle {
+                        if clip.starts-section && !clip.pinned: Rectangle {
                             height: 2 * Theme.gap;
                             Rectangle {
                                 x: Theme.edge;
