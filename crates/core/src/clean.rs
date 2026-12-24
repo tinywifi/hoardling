@@ -214,7 +214,11 @@ fn strip_trackers(text: &str, clock: &mut Clock) -> Result<String, Exceeded> {
         let end = address_end(text, start, clock)?;
         let address = &text[start..end];
         out.push_str(&text[done..start]);
-        push_without_trackers(address, address == body, &mut out, clock)?;
+        if is_cut(address, &text[end..]) {
+            out.push_str(address);
+        } else {
+            push_without_trackers(address, address == body, &mut out, clock)?;
+        }
         done = end;
     }
     out.push_str(&text[done..]);
@@ -230,8 +234,7 @@ fn scheme_start(text: &str, colon: usize) -> Option<usize> {
 }
 
 // Ends the address early only where the text around it certainly goes on. In
-// doubt the character stays in the address, and `is_tracker` then keeps the
-// parameter it is part of.
+// doubt the character stays in the address, for `is_in_doubt` to find.
 fn address_end(text: &str, start: usize, clock: &mut Clock) -> Result<usize, Exceeded> {
     const ENTITIES: [&str; 5] = ["&quot;", "&lt;", "&gt;", "&apos;", "&nbsp;"];
     let before = text[..start].chars().next_back();
@@ -285,6 +288,22 @@ fn ends_before(next: Option<char>) -> bool {
     next.is_none_or(|c| c.is_whitespace() || "'\"*|)]}<>.,;:!?\\`".contains(c))
 }
 
+// Whether the address goes on behind its end, after an escaped character as in
+// `x\u0026id=1`, or in place of a value as in `utm_source=<name>`.
+fn is_cut(address: &str, after: &str) -> bool {
+    let mut after = after.chars();
+    match after.next() {
+        Some('\\') => after.next().is_some_and(|c| !"\"\\nrt".contains(c)),
+        Some(c) if !c.is_whitespace() => {
+            let last = address.rsplit(['?', '&']).next().unwrap_or_default();
+            last.split_once('=')
+                .is_some_and(|(_, value)| value.is_empty())
+        }
+        _ => false,
+    }
+}
+
+// An address with a tracker in doubt is left as it was copied.
 fn push_without_trackers(
     address: &str,
     alone: bool,
@@ -300,6 +319,7 @@ fn push_without_trackers(
             return Ok(());
         }
     };
+    let begin = out.len();
     out.push_str(&address[..query]);
     let mut kept = false;
     for (i, piece) in address[query + 1..fragment].split('&').enumerate() {
@@ -308,7 +328,12 @@ fn push_without_trackers(
             Some(parameter) if i > 0 => ("&amp;", parameter),
             _ => ("&", piece),
         };
-        if is_tracker(parameter, alone) {
+        if is_tracker(parameter) {
+            if is_in_doubt(parameter, alone) {
+                out.truncate(begin);
+                out.push_str(address);
+                return Ok(());
+            }
             continue;
         }
         out.push_str(if kept { own } else { "?" });
@@ -319,20 +344,26 @@ fn push_without_trackers(
     Ok(())
 }
 
-fn is_tracker(parameter: &str, alone: bool) -> bool {
+fn is_tracker(parameter: &str) -> bool {
     let name = parameter.split('=').next().unwrap_or_default();
-    let listed = TRACKERS.iter().any(|t| match t.strip_suffix('*') {
+    TRACKERS.iter().any(|t| match t.strip_suffix('*') {
         Some(start) => name
             .get(..start.len())
             .is_some_and(|n| n.eq_ignore_ascii_case(start)),
         None => name.eq_ignore_ascii_case(t),
-    });
-    let in_doubt = || {
-        parameter.contains(|c: char| !c.is_ascii() || "'|*()[]{},;:!?".contains(c))
+    })
+}
+
+fn is_in_doubt(parameter: &str, alone: bool) -> bool {
+    // A second address after a comma, or an old `;` in place of `&`.
+    if parameter.contains("://") || parameter.contains(';') {
+        return true;
+    }
+    let next_sentence = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase());
+    !alone
+        && (parameter.contains(|c: char| !c.is_ascii() || "'|*()[]{},:!?".contains(c))
             || parameter.ends_with(['_', '~'])
-    };
-    // A second address after a comma is not part of the value.
-    listed && !parameter.contains("://") && (alone || !in_doubt())
+            || parameter.split('.').skip(1).any(next_sentence))
 }
 
 #[cfg(test)]
@@ -469,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tracker_that_may_run_into_the_text_stays() {
+    fn an_address_with_an_unclear_end_stays_as_copied() {
         for text in [
             "| https://a.com/?utm_source=x|next|",
             "name,https://a.com/?utm_source=x,42 left",
@@ -478,12 +509,27 @@ mod tests {
             "*see https://a.com/?utm_source=x*",
             "_see https://a.com/?utm_source=x_",
             "see https://a.com/?utm_source=x&#38;id=1",
+            "see https://a.com/?gclid=1&utm_source=x|next",
+            r#"{"u":"https://a.com/?utm_source=x\u0026id=1"}"#,
+            r#"{"u":"https://a.com/?gclid=1&id=1\u0026utm_source=x"}"#,
+            r"https://a.com/?utm_term=a\b&id=1",
+            "https://a.com/?utm_source=<source>&id=1",
+            "https://a.com/?id=1&utm_source=`name`",
+            "\"https://a.com/?utm_source=\" + name",
+            "see https://a.com/?gclid=1&utm_source={name}&id=1",
+            "see https://a.com/?utm_source=x.Next",
+            "https://a.com/?gclid=1,https://b.com/?x=1&gclid=2",
+            "https://a.com/?utm_source=x;id=1",
         ] {
             untouched(text);
         }
         assert_eq!(
-            links("see https://a.com/?gclid=1&utm_source=x|next"),
-            "see https://a.com/?utm_source=x|next"
+            links(r#""https://a.com/?utm_source=x\nhttps://b.com/?sig=a==&gclid=1\\""#),
+            r#""https://a.com/\nhttps://b.com/?sig=a==\\""#
+        );
+        assert_eq!(
+            links("\"https://a.com/?utm_source=news.example.com&sig=a==\""),
+            "\"https://a.com/?sig=a==\""
         );
     }
 
@@ -500,10 +546,6 @@ mod tests {
         assert_eq!(
             links("https://b.com/?x=1&amp;gclid=2 https://c.com/?gclid=3&amp;y=1&amp;z=2"),
             "https://b.com/?x=1 https://c.com/?y=1&amp;z=2"
-        );
-        assert_eq!(
-            links("https://a.com/?gclid=1,https://b.com/?x=1&gclid=2"),
-            "https://a.com/?gclid=1,https://b.com/?x=1"
         );
     }
 
@@ -661,6 +703,11 @@ mod tests {
             ("hostile", &[replace(HOSTILE, "")], &run_of_a),
             ("hostile with groups", &[replace(HOSTILE, "$1")], &run_of_a),
             ("searches again", &[replace("a*b|a", "x")], &run_of_a),
+            (
+                "long replacement",
+                &[replace("a", &"$9".repeat(500_000))],
+                &run_of_a[..2000],
+            ),
             (
                 "wide class",
                 &[replace(r"(\w|\d|\s|a){1,10}b", "$1")],

@@ -24,11 +24,16 @@ make no difference, and `*` stands for any ending.
 Nothing else in an address changes: other parameters keep their order, the part after `#`
 stays, and an address that is the value of another parameter is not touched.
 
-An address in the middle of a text is cleaned too. Where it is unclear if a character still
-belongs to the address, as in `https://example.com/?utm_source=x|next cell`, that parameter
-stays, so the text around an address never loses anything. An address copied on its own has
-no text around it and loses every tracker. Addresses without `http://` or `https://`, and
-HTML that writes `&` as a number, stay as they are.
+An address in the middle of a text is cleaned too. Where it is unclear if what follows still
+belongs to the address, the whole address stays as it was copied, so the text around it
+loses nothing. Examples are `https://example.com/?utm_source=x|next cell`, a second address
+after a comma, `\u0026` in place of `&`, and `utm_source=<name>`. An address copied on its own
+has no text around it and is cleaned in more of these cases. Addresses without `http://` or
+`https://`, and addresses in HTML that writes `&` as a number, stay as they are.
+
+There is one exception. When the next sentence follows without a space and begins with a
+small letter, as in `https://example.com/?utm_source=x.next`, its first word is taken for a
+part of the parameter and goes with it.
 
 ## Lines
 
@@ -40,8 +45,8 @@ there, `\n` or `\r\n`.
 
 Patterns use the Rust `regex` syntax. `^` and `$` mean the start and the end of the whole
 text, or of each line after `(?m)`. In the replacement, `$1` or `${name}` inserts a group,
-`$0` the whole match, and `$$` a dollar sign. A pattern that needs more than 1 MiB is refused
-when it is saved.
+`$0` the whole match, and `$$` a dollar sign. A pattern that needs more than 1 MiB, or a
+replacement that is longer than that, is refused when it is saved.
 
 ## Limits
 
