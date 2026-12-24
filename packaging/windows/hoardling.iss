@@ -96,6 +96,29 @@ begin
     Result := 'Hoardling is still running. Quit it, then run Setup again.';
 end;
 
+function UsualDataFolder: String;
+begin
+  Result := ExpandConstant('{userappdata}\Hoardling');
+end;
+
+{ Where this copy keeps its clips, if we must not delete them there. Follows }
+{ data_dir in crates/app/src/settings.rs. Empty for a plain folder in the usual place. }
+function OtherDataFolder: String;
+var
+  Found: TFindRec;
+begin
+  Result := GetEnv('HOARDLING_DATA');
+  if (Result = '') and FileExists(ExpandConstant('{app}\portable')) then
+    Result := ExpandConstant('{app}\data');
+  if (Result = '') and FindFirst(UsualDataFolder, Found) then
+  begin
+    { Deleting a link to another folder would leave the clips in that folder. }
+    if Found.Attributes and FILE_ATTRIBUTE_REPARSE_POINT <> 0 then
+      Result := UsualDataFolder;
+    FindClose(Found);
+  end;
+end;
+
 function AskWhatToRemove: Boolean;
 var
   Form: TSetupForm;
@@ -165,8 +188,17 @@ begin
 end;
 
 function InitializeUninstall: Boolean;
+var
+  Folder: String;
 begin
-  Result := UninstallSilent or AskWhatToRemove;
+  Folder := OtherDataFolder;
+  if UninstallSilent then
+    Result := True
+  else if Folder <> '' then
+    Result := MsgBox('Your clips and settings are in ' + Folder + ' and stay there.',
+      mbInformation, MB_OKCANCEL) = IDOK
+  else
+    Result := AskWhatToRemove;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

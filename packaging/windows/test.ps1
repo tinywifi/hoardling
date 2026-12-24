@@ -21,7 +21,7 @@ $entries = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 foreach ($key in $run, $approved) {
     if (-not (Test-Path $key)) { $null = New-Item -Force $key }
 }
-if ((Test-Path $app) -or (Test-Path $data) -or (Get-ItemProperty $run).Hoardling) {
+if ((Test-Path $app) -or (Test-Path $data) -or $env:HOARDLING_DATA -or (Get-ItemProperty $run).Hoardling) {
     throw 'Hoardling is installed here, and this test would delete its clips.'
 }
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
@@ -130,8 +130,27 @@ function UninstallByHand([bool] $tick) {
     }
     [Desktop]::Click((WaitFor 'Uninstall Hoardling' 'Continue'))
     [Desktop]::Click((WaitFor 'Hoardling Uninstall' 'Yes'))
+}
+
+function LastWindow {
     [Desktop]::Click((WaitFor 'Hoardling Uninstall' 'OK'))
     WaitForCopy
+}
+
+# For clips the uninstaller must not delete: it says where they are, without a box.
+function UninstallWithoutBox([string] $folder) {
+    Start-Process "$app\unins000.exe"
+    $null = WaitFor 'Uninstall' "Your clips and settings are in $folder and stay there."
+    Check 'it says where the clips are and shows no box' ([Desktop]::Find('Uninstall Hoardling', 'Delete my clips and settings too') -eq [IntPtr]::Zero)
+    [Desktop]::Click((WaitFor 'Uninstall' 'OK'))
+    [Desktop]::Click((WaitFor 'Hoardling Uninstall' 'Yes'))
+    LastWindow
+}
+
+function MakeClips([string] $folder) {
+    $null = New-Item -ItemType Directory "$folder\backups"
+    Set-Content "$folder\hoardling.db" 'clips'
+    Set-Content "$folder\backups\old.db" 'older clips'
 }
 
 function Hashes { (Get-ChildItem -Recurse -File $data | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }) -join "`n" }
@@ -145,9 +164,7 @@ function CheckRemoved {
 }
 
 '== a first install'
-$null = New-Item -ItemType Directory "$data\backups"
-Set-Content "$data\hoardling.db" 'clips'
-Set-Content "$data\backups\old.db" 'older clips'
+MakeClips $data
 $before = Hashes
 Check 'setup succeeds' ((Install) -eq 0)
 Check 'it installed for this user only' ([bool](Select-String 'Administrative install mode: No' "$work\setup.log"))
@@ -197,6 +214,7 @@ Check 'the clips were kept' ((Hashes) -eq $before)
 $null = Install
 Set-ItemProperty $run Hoardling '"D:\Portable\hoardling.exe" --hidden'
 UninstallByHand $false
+LastWindow
 CheckRemoved
 Check 'the clips were kept' ((Hashes) -eq $before)
 Check "a portable copy's login entry was kept" ([bool](LoginEntry))
@@ -204,9 +222,46 @@ Remove-ItemProperty $run Hoardling
 
 '== uninstalling by hand, box ticked'
 $null = Install
+$elsewhere = "$work\elsewhere"
+MakeClips $elsewhere
+$null = New-Item -ItemType Junction "$data\link" -Target $elsewhere
 UninstallByHand $true
+LastWindow
 CheckRemoved
 Check 'the clips are gone' (-not (Test-Path $data))
+Check 'a folder linked from there was not emptied' ((Test-Path "$elsewhere\hoardling.db") -and (Test-Path "$elsewhere\backups\old.db"))
+
+'== the clips folder is a link to another folder'
+$null = Install
+$null = New-Item -ItemType Junction $data -Target $elsewhere
+$before = Hashes
+UninstallWithoutBox $data
+CheckRemoved
+Check 'the link and the clips were kept' ($before -and (Hashes) -eq $before)
+[IO.Directory]::Delete($data)
+
+'== the clips are where HOARDLING_DATA says'
+$null = Install
+MakeClips $data
+$before = Hashes
+$env:HOARDLING_DATA = $elsewhere
+UninstallWithoutBox $elsewhere
+$env:HOARDLING_DATA = ''
+CheckRemoved
+Check 'the clips there were kept' (Test-Path "$elsewhere\hoardling.db")
+Check 'the usual folder was kept' ((Hashes) -eq $before)
+
+'== a portable marker in the program folder'
+$null = Install
+Set-Content "$app\portable" ''
+MakeClips "$app\data"
+UninstallWithoutBox "$app\data"
+Check 'the program is gone' (-not (Test-Path $exe))
+Check 'its clips were kept' (Test-Path "$app\data\hoardling.db")
+Check 'the usual folder was kept' ((Hashes) -eq $before)
+Remove-Item -Recurse $app
+
+Remove-Item -Recurse $data
 
 '== the portable zip'
 Expand-Archive "target\dist\$name-portable.zip" "$work\bärbar"

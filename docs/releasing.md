@@ -63,6 +63,9 @@ every unsigned update.
 | Login entry, if turned on | `Hoardling` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Uninstall entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall` |
 
+If the environment variable `HOARDLING_DATA` is set, clips and settings are in the
+folder it names instead, for installed and portable copies alike.
+
 Installing over an older version replaces the program and leaves the data folder
 alone. The portable copy is any folder with a file called `portable` in it.
 Extracting a newer zip over it keeps `data`.
@@ -81,7 +84,10 @@ Hoardling-<version>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /FORCECLOSEAPPLI
 The first fails with an exit code other than 0 if Hoardling does not close. The
 second ends it by force in that case, and is meant for silent updates. The third
 always keeps clips and settings. Only the box in the uninstaller's window, which
-starts empty, deletes them.
+starts empty, deletes them. The box is only there when they are in the usual
+folder. With `HOARDLING_DATA`, in a folder with a `portable` file, or when the
+usual folder is a link to another one, the uninstaller says where they are and
+leaves them.
 
 ARM64 needs one more row in the `windows` matrix, `{ arch: arm64, runner: <an
 ARM64 runner> }`. The scripts take `arm64` already, but no ARM64 build has been
