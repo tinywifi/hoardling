@@ -32,7 +32,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 png = { version = "0.18", default-features = false }
 qrcode = { version = "0.15", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
-regex-automata = { version = "0.4", default-features = false, features = ["std", "unicode", "meta"] }
+regex-automata = { version = "0.4", default-features = false, features = ["std", "unicode", "meta", "syntax", "nfa-thompson"] }
 rhai = { version = "1.27", default-features = false, features = ["std", "sync", "no_module", "no_time", "no_closure", "no_custom_syntax"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "blob"] }
 semver = { version = "1", default-features = false, features = ["std"] }

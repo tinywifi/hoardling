@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod bounded;
 mod clip;
 pub mod compare;
 #[cfg(feature = "ditto")]
