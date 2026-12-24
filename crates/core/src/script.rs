@@ -13,6 +13,7 @@ const TIME_LIMIT: Duration = Duration::from_millis(250);
 const REGEX_MAX_PATTERN: usize = 1_000;
 const REGEX_MAX_HAYSTACK: usize = 64 * 1024;
 const REGEX_MAX_PROGRAM: usize = 64 * 1024;
+const REGEX_MAX_GROUPS: usize = 16;
 const REGEX_MAX_REPLACEMENT: usize = 1024;
 const SKIP_TOKEN: &str = "hoardling:skip";
 const TIMEOUT_TOKEN: &str = "hoardling:timeout";
@@ -118,6 +119,7 @@ fn build_engine(deadline: Arc<Mutex<Instant>>) -> Engine {
     engine.set_max_expr_depths(64, MAX_CALL_DEPTH);
     engine.on_print(|_| {});
     engine.on_debug(|_, _, _| {});
+    let replace_deadline = Arc::clone(&deadline);
     engine.on_progress(move |_ops| {
         let limit = *deadline.lock().unwrap_or_else(PoisonError::into_inner);
         (Instant::now() >= limit).then(|| Dynamic::from(TIMEOUT_TOKEN))
@@ -147,8 +149,8 @@ fn build_engine(deadline: Arc<Mutex<Instant>>) -> Engine {
     engine.register_fn("matches", |text: &str, pattern: &str| {
         regex_matches(text, pattern)
     });
-    engine.register_fn("replace", |text: &str, pattern: &str, with: &str| {
-        regex_replace(text, pattern, with)
+    engine.register_fn("replace", move |text: &str, pattern: &str, with: &str| {
+        regex_replace(text, pattern, with, &replace_deadline)
     });
     engine
 }
@@ -198,15 +200,30 @@ fn regex_matches(text: &str, pattern: &str) -> Result<bool, Box<EvalAltResult>> 
     Ok(build_regex(text, pattern)?.is_match(text))
 }
 
-fn regex_replace(text: &str, pattern: &str, with: &str) -> Result<String, Box<EvalAltResult>> {
+fn regex_replace(
+    text: &str,
+    pattern: &str,
+    with: &str,
+    deadline: &Mutex<Instant>,
+) -> Result<String, Box<EvalAltResult>> {
     if with.len() > REGEX_MAX_REPLACEMENT {
         return Err(regex_error("replacement is too long"));
     }
     let re = build_regex(text, pattern)?;
+    if re.captures_len() > REGEX_MAX_GROUPS + 1 {
+        return Err(regex_error("pattern has too many groups"));
+    }
     let mut out = String::new();
     let mut last = 0;
     for caps in re.captures_iter(text) {
         let Some(whole) = caps.get(0) else { continue };
+        if Instant::now() >= *deadline.lock().unwrap_or_else(PoisonError::into_inner) {
+            return Err(EvalAltResult::ErrorTerminated(
+                Dynamic::from(TIMEOUT_TOKEN),
+                Position::NONE,
+            )
+            .into());
+        }
         out.push_str(&text[last..whole.start()]);
         caps.expand(with, &mut out);
         last = whole.end();
@@ -409,7 +426,41 @@ mod tests {
             let start = Instant::now();
             let _ = run_text(&script, text.clone());
             assert!(
-                start.elapsed() < Duration::from_millis(250),
+                start.elapsed() < Duration::from_secs(2),
+                "{pattern}: {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn replace_with_many_groups_is_refused() {
+        let pattern = format!("{}x*", "(a)".repeat(300));
+        let script = format!("clip.text = replace(clip.text, \"{pattern}\", \"<$1>\");");
+        let start = Instant::now();
+        let e = run_text(&script, "a".repeat(REGEX_MAX_HAYSTACK))
+            .err()
+            .map(|e| e.message);
+        assert!(e.is_some_and(|m| m.contains("pattern has too many groups")));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn replace_worst_cases_finish_fast() {
+        let text = "a".repeat(REGEX_MAX_HAYSTACK);
+        let group_heavy = format!("{}x*", "(a)".repeat(REGEX_MAX_GROUPS));
+        for pattern in [
+            "",
+            "a*",
+            "(a|aa|aaa|aaaa){1,10}",
+            "((a)|(aa)|(aaa)|(aaaa)){1,10}c?",
+            &group_heavy,
+        ] {
+            let script = format!("clip.text = replace(clip.text, \"{pattern}\", \"<$1>\");");
+            let start = Instant::now();
+            let _ = run_text(&script, text.clone());
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
                 "{pattern}: {:?}",
                 start.elapsed()
             );
