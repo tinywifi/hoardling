@@ -1,6 +1,6 @@
 use crate::peers::{Kinds, Outgoing, PeerId, Peers, WhyNot, allowed};
 use hoardling_core::{Capture, Format, Kind};
-use hoardling_sync::{Peer, SyncError};
+use hoardling_sync::{Peer, SyncError, accept_pairing, offer_pairing};
 use std::{
     ffi::OsStr,
     fmt::Write as _,
@@ -61,6 +61,13 @@ pub enum SendError {
     Cancelled,
     /// The connection ended part of the way through.
     CutOff,
+}
+
+#[derive(Debug)]
+pub enum PairError {
+    /// The other machine was not reached, or the user stopped.
+    Net(SendError),
+    Sync(SyncError),
 }
 
 // Has no `Debug`, because it holds a clip.
@@ -410,6 +417,65 @@ fn percent_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Waits for one machine to pair with, on a port of its own. It ends after one attempt, whatever
+/// comes of it, and `done` gets the result. If it is stopped before anyone connects, `done` is
+/// not called. The caller saves the list.
+pub fn offer_pair(
+    peers: &Peers,
+    my_name: &str,
+    code: &str,
+    done: impl FnOnce(Result<PeerId, PairError>) + Send + 'static,
+) -> io::Result<Listener> {
+    let (peers, my_name, code) = (peers.clone(), my_name.to_string(), code.to_string());
+    open(0, move |socket, shared| {
+        let Some((stream, from)) = shared.next(&socket) else {
+            return;
+        };
+        drop(socket);
+        let work = move || {
+            let wire = Wire::new(stream, &shared.stop, SILENCE);
+            let wire = wire.map_err(|_| PairError::Net(SendError::CutOff))?;
+            pair(wire, from.ip(), &peers, |s| {
+                offer_pairing(s, peers.identity(), &my_name, &code)
+            })
+        };
+        in_background(work, Err(PairError::Net(SendError::CutOff)), done);
+    })
+}
+
+/// Pairs with a machine that shows a code. The caller saves the list.
+pub fn join_pair(
+    peers: &Peers,
+    my_name: &str,
+    code: &str,
+    to: SocketAddr,
+    cancel: Arc<AtomicBool>,
+    done: impl FnOnce(Result<PeerId, PairError>) + Send + 'static,
+) {
+    let (peers, my_name, code) = (peers.clone(), my_name.to_string(), code.to_string());
+    let work = move || {
+        let wire = connect(to, &cancel).map_err(PairError::Net)?;
+        pair(wire, to.ip(), &peers, |s| {
+            accept_pairing(s, peers.identity(), &my_name, &code)
+        })
+    };
+    in_background(work, Err(PairError::Net(SendError::CutOff)), done);
+}
+
+fn pair<'a>(
+    mut wire: Wire<'a>,
+    with: IpAddr,
+    peers: &Peers,
+    exchange: impl FnOnce(&mut Wire<'a>) -> Result<Peer, SyncError>,
+) -> Result<PeerId, PairError> {
+    match exchange(&mut wire) {
+        // The port it used for pairing is gone after this.
+        Ok(peer) => Ok(peers.add(peer, SocketAddr::new(with, PORT))),
+        Err(_) if wire.stopped() => Err(PairError::Net(SendError::Cancelled)),
+        Err(e) => Err(PairError::Sync(e)),
+    }
+}
+
 /// Calls `done` with the result of `work` on a new thread, or with `otherwise` right here if the
 /// system has no thread to give.
 fn in_background<T: Send + 'static, F: FnOnce(T) + Send + 'static>(
@@ -730,6 +796,7 @@ impl Drop for Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hoardling_sync::new_code;
     use tempfile::TempDir;
 
     const LONG: Duration = Duration::from_secs(40);
@@ -1106,6 +1173,19 @@ mod tests {
         desk.peers.add(laptop, public);
         let refused = SendError::NotAllowed(WhyNot::PublicAddress);
         assert_eq!(desk.send(&to, text("hello")), Err(refused));
+
+        let (tell, told) = mpsc::channel();
+        let done = move |r| tell.send(r).unwrap();
+        join_pair(
+            &desk.peers,
+            "desk",
+            &new_code(),
+            public,
+            Arc::default(),
+            done,
+        );
+        let result = told.recv_timeout(LONG).unwrap();
+        assert!(matches!(result, Err(PairError::Net(e)) if e == refused));
     }
 
     #[test]
@@ -1401,6 +1481,91 @@ mod tests {
         } else {
             assert_eq!(share, None);
         }
+    }
+
+    type Paired = Result<PeerId, PairError>;
+
+    /// Offers with one code and joins with the other.
+    fn try_pairing(desk: &Machine, laptop: &Machine, codes: [&str; 2]) -> (Paired, Paired) {
+        let (tell, offered) = mpsc::channel();
+        let done = move |r| tell.send(r).unwrap();
+        let listener = offer_pair(&desk.peers, "desk", codes[0], done).unwrap();
+        let (tell, joined) = mpsc::channel();
+        let done = move |r| tell.send(r).unwrap();
+        let to = here(listener.port());
+        join_pair(&laptop.peers, "laptop", codes[1], to, Arc::default(), done);
+        let results = (
+            offered.recv_timeout(LONG).unwrap(),
+            joined.recv_timeout(LONG).unwrap(),
+        );
+        assert!(refuses(listener.port()));
+        results
+    }
+
+    #[test]
+    fn pairing_adds_each_machine_to_the_other() {
+        let (desk, laptop) = (machine(), machine());
+        let code = new_code();
+        let (offered, joined) = try_pairing(&desk, &laptop, [&code, &code]);
+        for (m, other, id, name) in [
+            (&desk, &laptop, offered.unwrap(), "laptop"),
+            (&laptop, &desk, joined.unwrap(), "desk"),
+        ] {
+            let found = m.peers.find(&id).unwrap();
+            assert_eq!(found.name, name);
+            assert_eq!(found.peer().public, other.peers.identity().public());
+            assert!(found.address == here(PORT));
+        }
+    }
+
+    #[test]
+    fn one_wrong_code_ends_pairing() {
+        let (desk, laptop) = (machine(), machine());
+        let codes = ["12345678", "12345679"];
+        let (offered, joined) = try_pairing(&desk, &laptop, codes);
+        let closed = matches!(offered, Err(PairError::Sync(SyncError::Closed)));
+        assert!(closed, "{offered:?}");
+        let wrong = matches!(joined, Err(PairError::Sync(SyncError::WrongCode)));
+        assert!(wrong, "{joined:?}");
+        assert!(desk.peers.list().is_empty() && laptop.peers.list().is_empty());
+    }
+
+    #[test]
+    fn pairing_can_be_called_off() {
+        let m = machine();
+        let (tell, told) = mpsc::channel();
+        let again = tell.clone();
+        let done = move |r: Paired| tell.send(r).unwrap();
+        let listener = offer_pair(&m.peers, "desk", &new_code(), done).unwrap();
+        let port = listener.port();
+        listener.stop();
+        assert!(refuses(port));
+        assert!(told.try_recv().is_err());
+
+        let done = move |r: Paired| again.send(r).unwrap();
+        let listener = offer_pair(&m.peers, "desk", &new_code(), done).unwrap();
+        let _silent = TcpStream::connect(here(listener.port())).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        listener.stop();
+        let result = told.recv_timeout(Duration::from_secs(1)).unwrap();
+        let cancelled = matches!(result, Err(PairError::Net(SendError::Cancelled)));
+        assert!(cancelled, "{result:?}");
+    }
+
+    // The interface drops the listener as soon as it hears the result.
+    #[test]
+    fn listener_can_be_stopped_from_its_own_callback() {
+        let m = machine();
+        let (hand_over, listener) = mpsc::channel::<Listener>();
+        let (tell, told) = mpsc::channel();
+        let done = move |_: Paired| {
+            listener.recv().unwrap().stop();
+            tell.send(()).unwrap();
+        };
+        let listener = offer_pair(&m.peers, "desk", "bad code", done).unwrap();
+        let _stream = TcpStream::connect(here(listener.port())).unwrap();
+        hand_over.send(listener).unwrap();
+        told.recv_timeout(Duration::from_secs(3)).unwrap();
     }
 
     #[test]
