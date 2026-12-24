@@ -56,8 +56,19 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// Call on the main thread once its event loop is running, and keep the
+    /// loop running: it delivers the events. Only one `Shell` can exist at a
+    /// time. Do not drop it from inside the callback for a tray click. The
+    /// callback runs on the loop's stack, so it should only post the event.
     pub fn new(on_event: Rc<dyn Fn(Event)>) -> Result<Shell, Error> {
         let claim = Claim::take()?;
+        // The hotkey and tray crates accept a handler once per process; an
+        // event that arrives before it is set switches them to a channel for
+        // good. So install first, and leave these plain fns installed for the
+        // life of the process. Without a router they drop the event.
+        GlobalHotKeyEvent::set_event_handler(Some(on_hotkey));
+        MenuEvent::set_event_handler(Some(Arc::new(on_menu)));
+        TrayIconEvent::set_event_handler(Some(on_tray));
         let manager = GlobalHotKeyManager::new().map_err(|e| Error::Os(e.to_string()))?;
         let hotkeys = Rc::new(RefCell::new(HashMap::new()));
 
@@ -77,9 +88,6 @@ impl Shell {
                 quit: quit.id().clone(),
             });
         });
-        GlobalHotKeyEvent::set_event_handler(Some(on_hotkey));
-        MenuEvent::set_event_handler(Some(Arc::new(on_menu)));
-        TrayIconEvent::set_event_handler(Some(on_tray));
         Ok(Shell {
             manager,
             hotkeys,
@@ -98,27 +106,31 @@ impl Shell {
 
     pub fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
         let hotkey = parse_hotkey(keys)?;
-        let mut hotkeys = self.hotkeys.borrow_mut();
-        if hotkeys
-            .get(&id)
-            .is_some_and(|held| held.id() == hotkey.id())
         {
-            return Ok(());
-        }
-        if hotkeys.values().any(|held| held.id() == hotkey.id()) {
-            return Err(Error::Hotkey(keys.to_string()));
+            let hotkeys = self.hotkeys.borrow();
+            if hotkeys
+                .get(&id)
+                .is_some_and(|held| held.id() == hotkey.id())
+            {
+                return Ok(());
+            }
+            if hotkeys.values().any(|held| held.id() == hotkey.id()) {
+                return Err(Error::Hotkey(keys.to_string()));
+            }
         }
         self.manager
             .register(hotkey)
             .map_err(|_| Error::Hotkey(keys.to_string()))?;
-        if let Some(old) = hotkeys.insert(id, hotkey) {
+        let old = self.hotkeys.borrow_mut().insert(id, hotkey);
+        if let Some(old) = old {
             let _ = self.manager.unregister(old);
         }
         Ok(())
     }
 
     pub fn clear_hotkey(&self, id: u32) {
-        if let Some(old) = self.hotkeys.borrow_mut().remove(&id) {
+        let old = self.hotkeys.borrow_mut().remove(&id);
+        if let Some(old) = old {
             let _ = self.manager.unregister(old);
         }
     }
@@ -126,10 +138,8 @@ impl Shell {
 
 impl Drop for Shell {
     fn drop(&mut self) {
-        GlobalHotKeyEvent::set_event_handler(None::<fn(GlobalHotKeyEvent)>);
-        MenuEvent::set_event_handler(None);
-        TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
-        for (_, hotkey) in self.hotkeys.borrow_mut().drain() {
+        let held: Vec<HotKey> = self.hotkeys.borrow_mut().drain().map(|(_, k)| k).collect();
+        for hotkey in held {
             let _ = self.manager.unregister(hotkey);
         }
         ROUTER.with(|router| router.borrow_mut().take());
@@ -449,20 +459,22 @@ mod tests {
             }
         }
 
-        #[test]
-        fn a_pressed_hotkey_reaches_the_callback() {
-            let _lock = exclusive();
-            let seen = Rc::new(RefCell::new(Vec::new()));
-            let sink = seen.clone();
-            let shell = Shell::new(Rc::new(move |event| sink.borrow_mut().push(event))).unwrap();
-            shell.set_hotkey(7, "Ctrl+Alt+Shift+F12").unwrap();
+        type Seen = Rc<RefCell<Vec<Event>>>;
 
+        fn recording() -> (Rc<dyn Fn(Event)>, Seen) {
+            let seen: Seen = Rc::new(RefCell::new(Vec::new()));
+            let sink = seen.clone();
+            (Rc::new(move |event| sink.borrow_mut().push(event)), seen)
+        }
+
+        // Presses Ctrl+Alt+Shift+<vk> and waits a bounded time for one event.
+        fn press(vk: u16, seen: &Seen) {
             let mut presses = [
                 key(VK_CONTROL, false),
                 key(VK_MENU, false),
                 key(VK_SHIFT, false),
-                key(VK_F12, false),
-                key(VK_F12, true),
+                key(vk, false),
+                key(vk, true),
                 key(VK_SHIFT, true),
                 key(VK_MENU, true),
                 key(VK_CONTROL, true),
@@ -475,9 +487,43 @@ mod tests {
                 )
             };
             assert_eq!(sent as usize, presses.len());
-
             pump_until(Duration::from_secs(3), || !seen.borrow().is_empty());
+        }
+
+        #[test]
+        fn a_pressed_hotkey_reaches_the_callback() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(7, "Ctrl+Alt+Shift+F12").unwrap();
+            press(VK_F12, &seen);
             assert_eq!(*seen.borrow(), vec![Event::Hotkey(7)]);
+        }
+
+        #[test]
+        fn a_shell_made_after_another_was_dropped_still_gets_hotkeys() {
+            let _lock = exclusive();
+            drop(Shell::new(silent()).unwrap());
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(3, "Ctrl+Alt+Shift+F12").unwrap();
+            press(VK_F12, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(3)]);
+        }
+
+        #[test]
+        fn a_failed_replace_keeps_the_old_key_working() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(5, "Ctrl+Alt+Shift+F8").unwrap();
+            let other = GlobalHotKeyManager::new().unwrap();
+            other
+                .register(parse_hotkey("Ctrl+Alt+Shift+F11").unwrap())
+                .unwrap();
+            assert!(shell.set_hotkey(5, "Ctrl+Alt+Shift+F11").is_err());
+            press(VK_F8, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(5)]);
         }
     }
 }
