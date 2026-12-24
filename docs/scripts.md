@@ -54,7 +54,8 @@ only what you trust.
   `|` and `>` have no special meaning. A Windows batch file is the exception, since Windows runs it
   with `cmd.exe`: its arguments are escaped, and one that cannot be is an error.
 - Give the full path. A name alone is looked up in `PATH`, which is often shorter for an app than
-  in a terminal, above all on macOS.
+  in a terminal, above all on macOS. Windows looks in Hoardling's own folder and its system folders
+  first, so another program of the same name may run.
 - The text goes to standard input as UTF-8. Standard output has to be UTF-8 too; anything else is an
   error. It is returned as it is, with the line end that most programs add. `trim()` removes it.
 - What the program writes to standard error is thrown away, because it may contain the clip.
