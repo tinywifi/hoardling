@@ -1,4 +1,5 @@
 mod case;
+mod encode;
 mod json;
 mod lines;
 mod split;
@@ -7,6 +8,7 @@ mod stamp;
 use std::fmt;
 
 use case::{camel_line, invert_case, join_words, sentence_case, slug_line, title_case, to_ascii};
+use encode::{base64_decode, base64_encode, url_decode, url_encode};
 use json::reformat_json;
 use lines::{
     collapse_spaces, join_lines, join_non_empty, join_wrapped, per_line, sort_lines, unique_lines,
@@ -39,11 +41,18 @@ pub enum Transform {
     MinifyJson,
     SortLines,
     UniqueLines,
+    Base64Encode,
+    Base64Decode,
+    UrlEncode,
+    UrlDecode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransformError {
     InvalidJson { line: usize, column: usize },
+    InvalidBase64 { line: usize, column: usize },
+    InvalidPercent { line: usize, column: usize },
+    NotText,
 }
 
 impl fmt::Display for TransformError {
@@ -52,6 +61,16 @@ impl fmt::Display for TransformError {
             Self::InvalidJson { line, column } => {
                 write!(f, "not valid JSON (line {line}, column {column})")
             }
+            Self::InvalidBase64 { line, column } => {
+                write!(f, "not valid base64 (line {line}, column {column})")
+            }
+            Self::InvalidPercent { line, column } => {
+                write!(
+                    f,
+                    "a % is not followed by two hex digits (line {line}, column {column})"
+                )
+            }
+            Self::NotText => write!(f, "the decoded data is not text"),
         }
     }
 }
@@ -83,6 +102,10 @@ impl Transform {
         Transform::MinifyJson,
         Transform::SortLines,
         Transform::UniqueLines,
+        Transform::Base64Encode,
+        Transform::Base64Decode,
+        Transform::UrlEncode,
+        Transform::UrlDecode,
     ];
 
     pub fn id(self) -> &'static str {
@@ -110,6 +133,10 @@ impl Transform {
             Transform::MinifyJson => "minify-json",
             Transform::SortLines => "sort-lines",
             Transform::UniqueLines => "unique-lines",
+            Transform::Base64Encode => "base64-encode",
+            Transform::Base64Decode => "base64-decode",
+            Transform::UrlEncode => "url-encode",
+            Transform::UrlDecode => "url-decode",
         }
     }
 
@@ -138,8 +165,20 @@ impl Transform {
             Transform::MinifyJson => reformat_json(input, false)?,
             Transform::SortLines => sort_lines(input),
             Transform::UniqueLines => unique_lines(input),
+            Transform::Base64Encode => base64_encode(input),
+            Transform::Base64Decode => base64_decode(input)?,
+            Transform::UrlEncode => url_encode(input),
+            Transform::UrlDecode => url_decode(input)?,
         })
     }
+}
+
+// Line and column of a byte offset, both counted from 1.
+fn position_of(text: &str, offset: usize) -> (usize, usize) {
+    let before = text.get(..offset).unwrap_or(text);
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().map_or(0, |s| s.chars().count()) + 1;
+    (line, column)
 }
 
 #[cfg(test)]
@@ -210,6 +249,10 @@ mod tests {
                 "minify-json",
                 "sort-lines",
                 "unique-lines",
+                "base64-encode",
+                "base64-decode",
+                "url-encode",
+                "url-decode",
             ]
         );
     }

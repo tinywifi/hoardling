@@ -1,4 +1,4 @@
-use super::TransformError;
+use super::{TransformError, position_of};
 
 const MAX_JSON_DEPTH: usize = 128;
 
@@ -21,15 +21,11 @@ pub(super) fn reformat_json(text: &str, pretty: bool) -> Result<String, Transfor
     };
     match writer.document() {
         Ok(()) => Ok(writer.out),
-        Err(at) => Err(position_of(text, at)),
+        Err(at) => {
+            let (line, column) = position_of(text, at);
+            Err(TransformError::InvalidJson { line, column })
+        }
     }
-}
-
-fn position_of(text: &str, offset: usize) -> TransformError {
-    let before = text.get(..offset).unwrap_or(text);
-    let line = before.matches('\n').count() + 1;
-    let column = before.rsplit('\n').next().map_or(0, |s| s.chars().count()) + 1;
-    TransformError::InvalidJson { line, column }
 }
 
 impl JsonWriter<'_> {
