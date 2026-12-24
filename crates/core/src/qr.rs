@@ -46,6 +46,12 @@ mod tests {
     }
 
     #[test]
+    fn medium_correction_comes_first() {
+        // 16 bytes need version 2 (25 modules) at level M, and fit version 1 (21) at L.
+        assert_eq!(qr(&"a".repeat(16)).unwrap().size, 25);
+    }
+
+    #[test]
     fn qr_too_long() {
         assert_eq!(qr(&"a".repeat(4000)), Err(TooLong));
         assert_eq!(TooLong.to_string(), "this text is too long for a QR code");

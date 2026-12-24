@@ -512,8 +512,31 @@ mod tests {
         b
     }
 
+    // Remembers the largest buffer it was asked to fill.
+    struct Watched<'a> {
+        bytes: &'a [u8],
+        largest: &'a std::cell::Cell<usize>,
+    }
+
+    impl Read for Watched<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.largest.set(self.largest.get().max(buf.len()));
+            self.bytes.read(buf)
+        }
+    }
+
     #[test]
     fn huge_length_does_not_allocate() {
+        let largest = std::cell::Cell::new(0);
+        let bytes = &crafted(1, MAX_FORMAT_BYTES, b"abcd")[..];
+        let watched = Watched {
+            bytes,
+            largest: &largest,
+        };
+        assert!(Reader::new(watched).unwrap().next().unwrap().is_err());
+        // A buffer of the claimed size would be offered to the reader whole.
+        assert!(largest.get() < 1 << 20, "{}", largest.get());
+
         // claims just under the limit but supplies 4 bytes
         let items = read_all(&crafted(1, MAX_FORMAT_BYTES, b"abcd"));
         assert!(matches!(items[0], Err(ArchiveError::Truncated)));

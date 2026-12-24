@@ -328,6 +328,23 @@ mod tests {
         output.to_owned()
     }
 
+    // Windows hands a child every handle that can be inherited, also an output that it was not
+    // given, and `run` would then wait for the child.
+    #[cfg(windows)]
+    fn keep_output_to_ourselves() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{
+            HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation,
+        };
+        for handle in [io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+            // SAFETY: both stay open for as long as this process runs.
+            unsafe {
+                SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))
+                    .unwrap();
+            }
+        }
+    }
+
     #[test]
     #[ignore = "the other tests start it as a program"]
     #[expect(clippy::zombie_processes, reason = "leaving one behind is the test")]
@@ -361,7 +378,13 @@ mod tests {
                     command.spawn().unwrap();
                     thread::sleep(Duration::from_secs(60));
                 }
-                command.stdout(Stdio::null()).spawn().unwrap();
+                #[cfg(windows)]
+                keep_output_to_ourselves();
+                command
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
             }
             "late" => {
                 let marker = PathBuf::from(args.next().unwrap());
@@ -415,11 +438,8 @@ mod tests {
         let marker = dir.path().join("marker");
         let family = program("family", &[marker.to_str().unwrap(), "2"]);
         output(Programs::new(&[family]).run("family", ""));
-        // On Windows the child inherits the output even when its own goes
-        // elsewhere, so there `run` waits for it and the marker is written.
-        let before = marker.exists();
         thread::sleep(Duration::from_secs(4));
-        assert_eq!(marker.exists(), before, "the child of the program lived on");
+        assert!(!marker.exists(), "the child of the program lived on");
     }
 
     #[test]

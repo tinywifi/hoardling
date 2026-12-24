@@ -1458,6 +1458,17 @@ mod tests {
     }
 
     #[test]
+    fn save_puts_a_new_file_in_place_of_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "max_clips = 5\n");
+        // Still names the old file, which a save that writes into it would change.
+        let old = dir.path().join("old");
+        fs::hard_link(dir.path().join(FILE), &old).unwrap();
+        change(dir.path(), |s| s.autostart = true);
+        assert_eq!(fs::read_to_string(old).unwrap(), "max_clips = 5\n");
+    }
+
+    #[test]
     fn save_creates_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let nested = dir.path().join("a/b");
