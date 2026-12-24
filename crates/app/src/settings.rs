@@ -138,6 +138,11 @@ impl<T: Parts> Stored for T {
                 part.read(&format!("{name}.{key}"), value, problems);
             }
         }
+        for (key, _) in table {
+            if !T::KEYS.contains(&key) {
+                problems.push(format!("{name}.{key} is not known"));
+            }
+        }
         for key in T::NEEDED {
             let empty = match self.part(key).map(Stored::value) {
                 Some(Value::String(text)) => text.value().is_empty(),
@@ -1201,7 +1206,7 @@ mod tests {
     #[test]
     fn a_refused_value_changes_nothing() {
         let mut s = everything_changed();
-        let bad: [(&str, Value); 10] = [
+        let bad: [(&str, Value); 12] = [
             ("max-clip-mb", 0.into()),
             ("row-height", (-1).into()),
             ("hotkey", "Ctrl+".into()),
@@ -1212,6 +1217,8 @@ mod tests {
             ("skip-patterns", ["x"].into_iter().collect()),
             ("programs", InlineTable::from_iter([("name", "jq")]).into()),
             ("no-such-thing", true.into()),
+            ("kind-limits", InlineTable::from_iter([("imgae", 3)]).into()),
+            ("max-clips", 3_000_000_000_i64.into()),
         ];
         for (id, value) in bad {
             let message = s.set(id, value).unwrap_err();
