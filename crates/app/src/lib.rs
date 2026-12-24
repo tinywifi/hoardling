@@ -19,6 +19,7 @@ pub mod settings;
 pub mod settings_file;
 pub mod settings_view;
 pub mod startup;
+pub mod sync_net;
 pub mod themes;
 pub mod timers;
 pub mod update;
