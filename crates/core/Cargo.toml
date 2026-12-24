@@ -17,4 +17,5 @@ regex = { workspace = true, optional = true }
 regex-automata = { workspace = true, optional = true }
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["hooks"] }
 tempfile.workspace = true

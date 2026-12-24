@@ -505,6 +505,15 @@ fn compact_gives_up_at_once_when_it_cannot_get_a_lock() {
 }
 
 #[test]
+fn the_clean_up_of_a_store_in_memory_ends() {
+    let mut store = Store::in_memory().unwrap();
+    let big = "words ".repeat(100_000);
+    let id = new_id(store.add(&text(&big, 1)).unwrap());
+    store.delete(&[id]).unwrap();
+    compact_all(&mut store);
+}
+
+#[test]
 fn compact_with_nothing_to_do_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");

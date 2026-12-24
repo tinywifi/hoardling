@@ -317,14 +317,26 @@ impl Store {
         if pending.is_none() && free == 0 {
             return Ok(false);
         }
+        self.background_step(|store| store.compact_step(pending, free, pages))
+    }
+
+    // Runs one step of work that nobody waits for. It returns whether work is
+    // left, which is also the answer when another connection holds the lock.
+    fn background_step(
+        &mut self,
+        step: impl FnOnce(&mut Store) -> Result<bool, Error>,
+    ) -> Result<bool, Error> {
         self.conn.busy_timeout(Duration::ZERO)?;
-        self.checkpoint_after(LOG_PAGES_IN_STEPS)?;
-        let left = self.compact_step(pending, free, pages);
-        self.checkpoint_after(LOG_PAGES)?;
+        let left = self
+            .checkpoint_after(LOG_PAGES_IN_STEPS)
+            .and_then(|()| step(self));
+        let restored = self.checkpoint_after(LOG_PAGES);
+        // Without this every later `add` would fail at once on a locked file,
+        // so no error above may return before it.
         self.conn.busy_handler(Some(wait_for_lock))?;
         match left {
             Err(Error::Db(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(true),
-            left => left,
+            left => restored.and(left),
         }
     }
 
@@ -447,15 +459,15 @@ impl Store {
     fn open_file(path: &Path) -> Result<Store, Error> {
         let mut conn = Connection::open(path)?;
         conn.busy_handler(Some(wait_for_lock))?;
+        Self::setup(conn)
+    }
+
+    fn setup(conn: Connection) -> Result<Store, Error> {
         // Has to come before anything is written; it cannot be changed later.
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
-        Self::setup(conn)
-    }
-
-    fn setup(conn: Connection) -> Result<Store, Error> {
         conn.pragma_update(None, "secure_delete", true)?;
         conn.pragma_update(None, "cache_size", -256)?;
         conn.pragma_update(None, "mmap_size", 0)?;
@@ -500,13 +512,19 @@ pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<u
         unindex.execute([id.0])?;
     }
     if removed > 0 {
-        conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, 1)
-             ON CONFLICT (key) DO UPDATE SET value = value + 1",
-            [SCRUB_KEY],
-        )?;
+        count_delete(conn)?;
     }
     Ok(removed)
+}
+
+// Tells `compact` that there is something to clean up.
+fn count_delete(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, 1)
+         ON CONFLICT (key) DO UPDATE SET value = value + 1",
+        [SCRUB_KEY],
+    )?;
+    Ok(())
 }
 
 fn index_text(conn: &Connection, id: i64, c: &Capture) -> rusqlite::Result<()> {
@@ -574,4 +592,49 @@ fn set_aside(path: &Path) -> Result<PathBuf, Error> {
         }
     }
     Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::thread;
+
+    #[test]
+    fn a_failed_step_leaves_the_wait_for_locks_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        for allowed in [0, 1] {
+            let mut store = Store::open(&path).unwrap().store;
+            count_delete(&store.conn).unwrap();
+            let mut seen = 0;
+            let fail_later = move |ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Pragma { pragma_name, .. } if pragma_name == "wal_autocheckpoint" => {
+                    seen += 1;
+                    if seen > allowed {
+                        Authorization::Deny
+                    } else {
+                        Authorization::Allow
+                    }
+                }
+                _ => Authorization::Allow,
+            };
+            store.conn.authorizer(Some(fail_later)).unwrap();
+            assert!(store.compact(10).is_err());
+            store
+                .conn
+                .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+                .unwrap();
+
+            let other = Connection::open(&path).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let writer = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                other.execute_batch("COMMIT").unwrap();
+            });
+            let waited = store.touch(ClipId(1), 1);
+            writer.join().unwrap();
+            assert!(waited.is_ok(), "after {allowed}: {waited:?}");
+        }
+    }
 }
