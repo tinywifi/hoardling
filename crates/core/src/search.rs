@@ -291,6 +291,9 @@ fn searched_part(head: &[u8]) -> (Cow<'_, str>, usize) {
 //
 // A regex call cannot be interrupted, so the first ones look only at the start
 // of the text and show how fast this pattern is before a call on all of it.
+// shortcut: a clip that starts easy and turns hard can still overrun the budget.
+// 40 KiB of spaces and then 216 KiB of random letters took 3.8 s for
+// `[a-f]*a[a-f]{3000}z`. Worth fixing if a pattern people type does this.
 fn matches_in(re: &meta::Regex, text: &str, end: usize, time_left: Duration) -> Option<bool> {
     let started = Instant::now();
     let mut look = FIRST_LOOK_BYTES;
