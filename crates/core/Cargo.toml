@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+default = ["store"]
+store = ["dep:rusqlite"]
 scripts = ["dep:rhai"]
 
 [dependencies]
@@ -15,6 +17,7 @@ getrandom.workspace = true
 qrcode.workspace = true
 regex.workspace = true
 rhai = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
 serde.workspace = true
 similar.workspace = true
 unicode-normalization.workspace = true
