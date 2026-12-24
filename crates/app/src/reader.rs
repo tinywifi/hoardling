@@ -16,6 +16,7 @@ const FLAG: &str = "--read-image";
 const NO_LANGUAGE: i32 = 3;
 const BAD_IMAGE: i32 = 4;
 const FAILED: i32 = 5;
+const GAVE_UP: i32 = 6;
 
 const TIME_LIMIT: Duration = Duration::from_secs(30);
 // Only matters when the app could not end the child itself.
@@ -86,7 +87,7 @@ pub fn read_text_with(
             .spawn_scoped(scope, move || read_up_to(output, MAX_TEXT_BYTES))
             .map_err(could_not_start)?;
         let errors = worker()
-            .spawn_scoped(scope, move || read_up_to(errors, MAX_ERROR_BYTES))
+            .spawn_scoped(scope, move || read_end(errors, MAX_ERROR_BYTES))
             .map_err(could_not_start)?;
 
         let status = reader.wait(deadline, cancel)?;
@@ -195,8 +196,8 @@ mod job {
     impl Job {
         pub fn holding(child: &Child) -> io::Result<Self> {
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            // The second flag keeps a crash from being shown or reported with
-            // a copy of the child's memory.
+            // The second flag keeps Windows from showing a dialog when the
+            // child crashes.
             limits.BasicLimitInformation.LimitFlags =
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
             // SAFETY: the new handle has one owner, `limits` outlives the call
@@ -297,10 +298,16 @@ fn exit_at_once() -> ! {
     #[cfg(unix)]
     // SAFETY: ends the process without running any more of its code.
     unsafe {
-        libc::_exit(FAILED)
+        libc::_exit(GAVE_UP)
+    }
+    #[cfg(windows)]
+    // SAFETY: the handle always stands for this process.
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), GAVE_UP as u32);
     }
     #[cfg(not(unix))]
-    std::process::exit(FAILED)
+    std::process::exit(GAVE_UP)
 }
 
 fn check_image(png: &[u8]) -> Result<(), OcrError> {
@@ -326,6 +333,17 @@ fn read_up_to(source: Option<impl Read>, most: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// The reason is written last, after whatever a system library had to say.
+fn read_end(source: Option<impl Read>, most: usize) -> io::Result<Vec<u8>> {
+    let mut end = Vec::new();
+    if let Some(mut source) = source {
+        while source.by_ref().take(most as u64).read_to_end(&mut end)? > 0 {
+            end.drain(..end.len().saturating_sub(most));
+        }
+    }
+    Ok(end)
+}
+
 fn joined(thread: ScopedJoinHandle<'_, io::Result<Vec<u8>>>) -> Result<Vec<u8>, OcrError> {
     match thread.join() {
         Ok(Ok(bytes)) => Ok(bytes),
@@ -333,7 +351,6 @@ fn joined(thread: ScopedJoinHandle<'_, io::Result<Vec<u8>>>) -> Result<Vec<u8>, 
     }
 }
 
-// System libraries may print warnings of their own before the reason.
 fn last_line(errors: &[u8]) -> String {
     let errors = String::from_utf8_lossy(errors);
     let line = errors.lines().rfind(|line| !line.trim().is_empty());
@@ -353,4 +370,17 @@ fn cancelled() -> OcrError {
 
 fn could_not_start(error: io::Error) -> OcrError {
     failed(&format!("the reader could not be started: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reason_survives_many_warnings() {
+        let printed = "a warning\n".repeat(5000) + "no memory\n";
+        let end = read_end(Some(printed.as_bytes()), 100).unwrap();
+        assert_eq!(end.len(), 100);
+        assert_eq!(last_line(&end), "no memory");
+    }
 }
