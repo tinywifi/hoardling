@@ -200,7 +200,10 @@ fn snapshot_with_deadline() -> Result<Option<Snapshot>, Error> {
 
 fn snapshot() -> Result<Option<Snapshot>, Error> {
     let ids = ids();
-    let _open = OpenClipboardGuard::acquire(None)?;
+    // Without an owner window every opener counts as the same one, so two
+    // programs could hold the clipboard at once.
+    let owner = OwnerWindow::create()?;
+    let _open = OpenClipboardGuard::acquire(Some(owner.0))?;
     let available = list_formats();
     if available.is_empty() {
         return Ok(None);
@@ -402,7 +405,6 @@ pub fn write(formats: &[Format]) -> Result<(), Error> {
     if items.is_empty() {
         return Err(Error::Os("nothing to put on the clipboard".into()));
     }
-    // EmptyClipboard only lets us set data when the clipboard has an owner window.
     let owner = OwnerWindow::create()?;
     let _open = OpenClipboardGuard::acquire(Some(owner.0))?;
     unsafe { EmptyClipboard() }.map_err(|e| os_error("cannot clear the clipboard", e))?;

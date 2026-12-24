@@ -61,10 +61,9 @@ fn open_clipboard(owner: Option<HWND>) {
     panic!("the test could not open the clipboard");
 }
 
-// Replaces the clipboard contents without going through the code under test.
-fn raw_set(items: &[(u32, Vec<u8>)]) {
+fn owner_window() -> HWND {
     unsafe {
-        let owner = CreateWindowExW(
+        CreateWindowExW(
             Default::default(),
             w!("STATIC"),
             PCWSTR::null(),
@@ -78,7 +77,14 @@ fn raw_set(items: &[(u32, Vec<u8>)]) {
             None,
             None,
         )
-        .unwrap();
+        .unwrap()
+    }
+}
+
+// Replaces the clipboard contents without going through the code under test.
+fn raw_set(items: &[(u32, Vec<u8>)]) {
+    unsafe {
+        let owner = owner_window();
         open_clipboard(Some(owner));
         EmptyClipboard().unwrap();
         for (id, data) in items {
@@ -348,10 +354,14 @@ fn busy_clipboard_gives_up() {
     let (held_tx, held_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let holder = thread::spawn(move || {
-        open_clipboard(None);
+        let owner = owner_window();
+        open_clipboard(Some(owner));
         held_tx.send(()).unwrap();
         let _ = release_rx.recv();
-        unsafe { CloseClipboard().unwrap() };
+        unsafe {
+            CloseClipboard().unwrap();
+            DestroyWindow(owner).unwrap();
+        }
     });
     held_rx.recv().unwrap();
 
