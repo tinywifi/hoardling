@@ -15,10 +15,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
-    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
-    VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT,
-    VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN,
-    VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB, VK_UP, VkKeyScanExW,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyExW,
+    SendInput, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME,
+    VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RCONTROL,
+    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB, VK_UP, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId,
@@ -136,23 +136,25 @@ fn lock_target() -> MutexGuard<'static, Option<Target>> {
 }
 
 fn paste_to(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
-    let steps = chord_steps(keystrokes, layout_of(target.thread))?;
+    let layout = layout_of(target.thread);
+    let steps = chord_steps(keystrokes, layout)?;
     if let Err(blocked) = reach(target, own_pid) {
         return Ok(Pasted::OnlyCopied(blocked));
     }
-    type_steps(&steps)?;
+    type_steps(&steps, layout)?;
     Ok(Pasted::Sent)
 }
 
 fn copy_from(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<Copied, Error> {
-    let steps = chord_steps(keystrokes, layout_of(target.thread))?;
+    let layout = layout_of(target.thread);
+    let steps = chord_steps(keystrokes, layout)?;
     if let Err(blocked) = reach(target, own_pid) {
         return Ok(Copied::NotSent(blocked));
     }
     // SAFETY: plain query.
     let sequence = || unsafe { GetClipboardSequenceNumber() };
     let before = sequence();
-    type_steps(&steps)?;
+    type_steps(&steps, layout)?;
     Ok(wait_for_copy(|| sequence() != before, std::thread::sleep))
 }
 
@@ -442,7 +444,7 @@ fn is_extended(key: VIRTUAL_KEY) -> bool {
     )
 }
 
-fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
+fn key_input(key: VIRTUAL_KEY, up: bool, layout: HKL) -> INPUT {
     let mut flags = KEYBD_EVENT_FLAGS(0);
     if up {
         flags |= KEYEVENTF_KEYUP;
@@ -450,9 +452,10 @@ fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
     if is_extended(key) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
-    // Remote desktop windows and some terminals go by the scan code.
+    // Remote desktop windows and some terminals go by the scan code, so it has
+    // to be the one the target's own layout gives this key.
     // SAFETY: plain query.
-    let scan = unsafe { MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_VSC) };
+    let scan = unsafe { MapVirtualKeyExW(key.0.into(), MAPVK_VK_TO_VSC, Some(layout)) };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -467,12 +470,16 @@ fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
     }
 }
 
-fn type_steps(chords: &[Step]) -> Result<(), Error> {
-    send_all(&with_releases(&held_keys(chords), chords), send_input)
+fn type_steps(chords: &[Step], layout: HKL) -> Result<(), Error> {
+    let steps = with_releases(&held_keys(chords), chords);
+    send_all(&steps, |steps| send_input(steps, layout))
 }
 
-fn send_input(steps: &[Step]) -> usize {
-    let inputs: Vec<INPUT> = steps.iter().map(|&(key, up)| key_input(key, up)).collect();
+fn send_input(steps: &[Step], layout: HKL) -> usize {
+    let inputs: Vec<INPUT> = steps
+        .iter()
+        .map(|&(key, up)| key_input(key, up, layout))
+        .collect();
     // SAFETY: the slice and struct size describe valid INPUT records.
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize }
 }
@@ -513,7 +520,7 @@ mod tests {
         PeekMessageW, RegisterClassW, SW_SHOW, WM_KEYDOWN, WNDCLASSW, WS_EX_TOPMOST,
         WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
-    use windows::core::w;
+    use windows::core::{PCWSTR, w};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Press {
@@ -581,8 +588,15 @@ mod tests {
     }
 
     fn us_layout() -> HKL {
+        load_layout(w!("00000409"), 0x0409)
+    }
+
+    // The system can answer with another layout when it lacks the one asked for.
+    fn load_layout(name: PCWSTR, language: usize) -> HKL {
         // SAFETY: the name is static.
-        unsafe { LoadKeyboardLayoutW(w!("00000409"), KLF_NOTELLSHELL) }.expect("US layout")
+        let layout = unsafe { LoadKeyboardLayoutW(name, KLF_NOTELLSHELL) }.expect("a layout");
+        assert_eq!(layout.0 as usize & 0xFFFF, language, "not installed");
+        layout
     }
 
     fn close(hwnd: HWND) {
@@ -664,13 +678,13 @@ mod tests {
     fn a_shift_held_from_the_hotkey_is_let_go_for_good() {
         let hwnd = open_probe_window();
         let target = Target::capture(hwnd).expect("probe target");
-        send_input(&[(VK_RSHIFT, false)]);
+        send_input(&[(VK_RSHIFT, false)], us_layout());
         pump_until(|| is_down(VK_RSHIFT), Duration::from_secs(1));
         let held_before = is_down(VK_RSHIFT);
         let result = paste_to(&target, 0, &[Keystroke::PASTE]);
         pump_until(|| !seen().is_empty(), Duration::from_secs(3));
         let held_after = is_down(VK_RSHIFT);
-        send_input(&[(VK_RSHIFT, true)]);
+        send_input(&[(VK_RSHIFT, true)], us_layout());
         close(hwnd);
         assert!(held_before, "the test could not hold Shift");
         assert_eq!(result.unwrap(), Pasted::Sent);
@@ -773,6 +787,24 @@ mod tests {
             let error = chord_steps(&keys(&[text]), layout).unwrap_err();
             assert!(error.to_string().contains("no key"), "{error}");
         }
+    }
+
+    #[test]
+    fn scan_codes_come_from_the_layout_that_is_passed() {
+        let german = load_layout(w!("00000407"), 0x0407);
+        let scan = |key: char, layout| {
+            let key = virtual_key(Key::Char(key), layout).unwrap();
+            // SAFETY: key_input always fills in the keyboard part.
+            unsafe { key_input(key, false, layout).Anonymous.ki.wScan }
+        };
+        // Y and Z trade places between the two.
+        assert_eq!(
+            [scan('y', us_layout()), scan('z', us_layout())],
+            [0x15, 0x2C]
+        );
+        assert_eq!([scan('y', german), scan('z', german)], [0x2C, 0x15]);
+        // The key right of P, and the one right of that.
+        assert_eq!([scan('[', us_layout()), scan('+', german)], [0x1A, 0x1B]);
     }
 
     #[test]
