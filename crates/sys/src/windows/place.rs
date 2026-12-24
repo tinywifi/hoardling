@@ -1,5 +1,6 @@
 use crate::place::{Asking, Monitor, PATIENCE, Physical, Point, Rect, believable};
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -45,7 +46,8 @@ pub fn pointer() -> Option<Point<Physical>> {
 }
 
 /// The text caret of the window in front, so call it before ours opens.
-/// `None` when that app does not report one or does not answer in time.
+/// `None` when that app does not report one or does not answer in time. While
+/// an app hangs, the question stays open and no other app is asked.
 pub fn caret(monitors: &[Monitor<Physical>]) -> Option<Rect<Physical>> {
     // SAFETY: plain query.
     caret_unless_ours(monitors, unsafe { GetCurrentProcessId() })
@@ -77,7 +79,7 @@ fn system_caret(info: &GUITHREADINFO) -> Option<Rect<Physical>> {
     if hwnd.0.is_null() {
         return None;
     }
-    let mut corners = [
+    let mut in_window = [
         POINT {
             x: info.rcCaret.left,
             y: info.rcCaret.top,
@@ -91,18 +93,21 @@ fn system_caret(info: &GUITHREADINFO) -> Option<Rect<Physical>> {
     // ones if that app leaves scaling to Windows.
     // SAFETY: plain query on a handle the system just gave us.
     let _aware = Awareness::set(unsafe { GetWindowDpiAwarenessContext(hwnd) });
-    for corner in &mut corners {
-        // SAFETY: `corner` outlives both calls.
-        unsafe {
-            if !ClientToScreen(hwnd, corner).as_bool() {
-                return None;
-            }
-            // Leaves the point alone when it fails, which is right for most apps.
-            let _ = LogicalToPhysicalPointForPerMonitorDPI(Some(hwnd), corner);
+    for corner in &mut in_window {
+        // SAFETY: `corner` outlives the call.
+        if !unsafe { ClientToScreen(hwnd, corner) }.as_bool() {
+            return None;
         }
     }
+    // Fails for most apps, whose pixels are physical already. One corner in
+    // each unit would give a wrong place, so it is both or neither.
+    let mut physical = in_window;
+    // SAFETY: `corner` outlives the call.
+    let converted = physical.iter_mut().all(|corner| unsafe {
+        LogicalToPhysicalPointForPerMonitorDPI(Some(hwnd), corner).as_bool()
+    });
     // Windows for right-to-left languages are mirrored, which swaps the sides.
-    let [a, b] = corners;
+    let [a, b] = if converted { physical } else { in_window };
     Some(rect(RECT {
         left: a.x.min(b.x),
         top: a.y.min(b.y),
@@ -155,15 +160,16 @@ fn ask_for_caret(hwnd: HWND) -> Option<Rect<Physical>> {
 
 // Looked up by hand so that the library is not loaded when Hoardling starts.
 fn find_accessible() -> Option<AccessibleObjectFromWindow> {
+    static FOUND: OnceLock<Option<AccessibleObjectFromWindow>> = OnceLock::new();
     // SAFETY: a system library, which stays loaded, and the documented signature.
-    unsafe {
+    *FOUND.get_or_init(|| unsafe {
         let library = LoadLibraryExW(w!("oleacc.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let function = GetProcAddress(library, s!("AccessibleObjectFromWindow"))?;
         Some(std::mem::transmute::<
             unsafe extern "system" fn() -> isize,
             AccessibleObjectFromWindow,
         >(function))
-    }
+    })
 }
 
 struct Com;
@@ -275,6 +281,7 @@ fn rect(from: RECT) -> Rect<Physical> {
 mod tests {
     use super::*;
     use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
     use windows::Win32::Foundation::{LRESULT, WPARAM};
@@ -295,10 +302,14 @@ mod tests {
         hwnd: usize,
         orders: Option<Sender<Duration>>,
         thread: Option<JoinHandle<()>>,
+        // Only one window can be in front.
+        _alone: MutexGuard<'static, ()>,
     }
 
     impl App {
         fn open(caret: Option<(i32, i32, i32, i32)>) -> App {
+            static FRONT: Mutex<()> = Mutex::new(());
+            let alone = FRONT.lock().unwrap_or_else(PoisonError::into_inner);
             let (ready, opened) = mpsc::channel();
             let (orders, inbox) = mpsc::channel();
             let thread = thread::spawn(move || run_app(caret, ready, inbox));
@@ -306,6 +317,7 @@ mod tests {
                 hwnd: opened.recv().expect("the window opens"),
                 orders: Some(orders),
                 thread: Some(thread),
+                _alone: alone,
             }
         }
 

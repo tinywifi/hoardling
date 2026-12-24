@@ -215,14 +215,14 @@ fn monitor_at<U>(monitors: &[Monitor<U>], point: Point<U>) -> Option<&Monitor<U>
         let y = point.y - keep(point.y, area.y, area.bottom());
         x.hypot(y)
     };
-    monitors
-        .iter()
+    // A full-width bar can leave a small screen with no room at all.
+    let usable = || {
+        let roomy = |monitor: &&Monitor<U>| monitor.work.width > 0.0 && monitor.work.height > 0.0;
+        monitors.iter().filter(roomy)
+    };
+    usable()
         .find(|monitor| monitor.area.contains(point.x, point.y))
-        .or_else(|| {
-            monitors
-                .iter()
-                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-        })
+        .or_else(|| usable().min_by(|a, b| distance(a).total_cmp(&distance(b))))
 }
 
 fn on_work_area<U>(corner: Point<U>, size: Size<U>, work: Rect<U>) -> Rect<U> {
@@ -509,6 +509,14 @@ mod tests {
         let near = |x| Anchor::Last(&places, Point::new(x, 10.0));
         assert_eq!(open(near(10.0)), on_main);
         assert_eq!(open(near(-10.0)), on_left);
+    }
+
+    #[test]
+    fn a_monitor_without_room_is_passed_over() {
+        let mut monitors = two_monitors();
+        monitors[0].work.height = 0.0;
+        let found = monitor_at(&monitors, Point::new(10.0, 10.0)).unwrap();
+        assert_eq!(found.name, monitors[1].name);
     }
 
     #[test]
