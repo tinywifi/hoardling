@@ -75,8 +75,9 @@ database went up (`Main` in Ditto's `Ditto.db`, `clips` in SparkClip's
 - Time to recorded runs from the moment the script has put the copy on the
   clipboard until it first sees the new row. It can be up to one step, about 6 ms,
   too long. It says nothing about work a program does after writing the row.
-- Every figure for a process covers the program and all the processes it starts.
-  Neither program started any other in these runs.
+- Every figure for a process covers the program and those processes it started that
+  were still running when the figure was read. CPU time also covers those that had
+  ended. Neither program had another process at that moment.
 - Private working set is `WorkingSetPrivate` from Windows' process counters.
   Commit is the process's private bytes.
 - The two peaks are Windows' own high-water marks since the process started, read
