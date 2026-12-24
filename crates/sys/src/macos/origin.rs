@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use crate::origin::{Origin, clean_address, clean_title};
 
 const SOURCE_TYPE: &str = "org.nspasteboard.source";
+/// On what was copied on the user's iPhone, iPad or another Mac.
+const REMOTE_TYPE: &str = "com.apple.is-remote-clipboard";
 /// Chrome and the browsers built on it.
 const CHROMIUM_ADDRESS: &str = "org.chromium.source-url";
 /// Safari. The archive holds the copied part and the address of its page.
@@ -72,6 +74,7 @@ fn ask(clipboard: &NSPasteboard, front: Option<App>) -> Origin {
         .pasteboardItems()
         .map(|items| items.iter().collect())
         .unwrap_or_default();
+    let front = front.filter(|_| item_with(&items, REMOTE_TYPE).is_none());
     let until = Instant::now() + TITLE_WAIT;
     let titled = |app: App| Origin {
         window_title: title_of(app.pid, until),
@@ -305,6 +308,12 @@ mod tests {
         let origin = origin(seen_editor());
         assert_eq!(origin.program.as_deref(), Some("Finder"));
         assert_eq!(origin.path.as_deref(), Some(FINDER));
+    }
+
+    #[test]
+    fn a_copy_from_another_device_is_not_given_to_the_app_in_front() {
+        copy(&[("public.utf8-plain-text", b"hi"), (REMOTE_TYPE, b"1")]);
+        assert!(origin(seen_editor()) == Origin::default());
     }
 
     #[test]

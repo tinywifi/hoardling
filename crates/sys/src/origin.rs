@@ -1,11 +1,16 @@
 // The systems' own modules are the only callers, and neither exists elsewhere.
 #![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
+use std::fmt;
+use std::net::Ipv6Addr;
+
 pub(crate) const MAX_TITLE: usize = 500;
 const MAX_ADDRESS: usize = 2_000;
+const MAX_INPUT: usize = 64 << 10;
 
-/// Where a copy came from. It can hold private text, so never log it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Where a copy came from. The title and the address can hold private text, so
+/// `Debug` leaves them out.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Origin {
     /// The program that owns the clipboard: its file name on Windows, the
     /// app's name on macOS.
@@ -19,6 +24,15 @@ pub struct Origin {
     /// was taken from the window in front: the title alone when the owner is
     /// known, `program` and `path` too when it is not.
     pub guessed: bool,
+}
+
+impl fmt::Debug for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Origin")
+            .field("program", &self.program)
+            .field("guessed", &self.guessed)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Origin {
@@ -47,6 +61,9 @@ pub(crate) fn clean_title(title: &str) -> Option<String> {
 }
 
 pub(crate) fn clean_address(address: &str) -> Option<String> {
+    if address.len() > MAX_INPUT {
+        return None;
+    }
     // Browsers skip control characters and take any number of slashes, either
     // way round, so a password must be found behind those too.
     let address: String = address.chars().filter(|c| !c.is_control()).collect();
@@ -59,11 +76,26 @@ pub(crate) fn clean_address(address: &str) -> Option<String> {
     let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
     let (host, page) = rest.split_at(end);
     let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-    if host.is_empty() {
+    if !is_host(host) {
         return None;
     }
     let clean = format!("{scheme}://{host}{page}");
     Some(clean.chars().take(MAX_ADDRESS).collect())
+}
+
+/// False for what no browser takes as a host, which could be the start of a
+/// password with a `#` or a `/` in it.
+fn is_host(host: &str) -> bool {
+    let bracketed = host.strip_prefix('[').and_then(|host| host.split_once(']'));
+    let name = match bracketed {
+        Some((ip, _)) if ip.parse::<Ipv6Addr>().is_err() => return false,
+        Some((_, after)) => after,
+        None => host,
+    };
+    let port = name.split_once(':').map_or("", |(_, port)| port);
+    !host.is_empty()
+        && !host.contains(char::is_whitespace)
+        && port.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The address in the header of the Windows `HTML Format`.
@@ -80,7 +112,7 @@ pub(crate) fn address_in_html(data: &[u8]) -> Option<String> {
                 .then_some((name, value))
         })
         .find(|(name, _)| name.eq_ignore_ascii_case(b"SourceURL"))
-        .and_then(|(_, value)| clean_address(&String::from_utf8_lossy(value)))
+        .and_then(|(_, value)| clean_address(std::str::from_utf8(value).ok()?))
 }
 
 #[cfg(test)]
@@ -192,6 +224,43 @@ mod tests {
         ] {
             assert_eq!(clean_address(address), None, "{address}");
         }
+    }
+
+    #[test]
+    fn a_host_that_could_hide_a_password_is_refused() {
+        for address in [
+            "https: //ann:secret@example.com",
+            "https://ann:pa#ss@example.com",
+            "https://ann:pa/ss@example.com",
+            "https://[ann:pa]#ss@example.com",
+            "https://ann:pa]#ss@example.com",
+        ] {
+            assert_eq!(clean_address(address), None, "{address}");
+        }
+        for address in [
+            "https://example.com:8080/a",
+            "http://[::1]/a",
+            "http://[2001:db8::1]:8080/a",
+        ] {
+            assert_eq!(clean_address(address).as_deref(), Some(address));
+        }
+    }
+
+    #[test]
+    fn an_endless_address_is_ignored() {
+        let address = format!("https://example.com/{}", "a".repeat(MAX_INPUT));
+        assert_eq!(clean_address(&address), None);
+    }
+
+    #[test]
+    fn printing_an_origin_shows_no_private_text() {
+        let origin = Origin {
+            page_address: Some("https://example.com/private".to_string()),
+            ..program("notepad.exe", Some("private.txt"))
+        };
+        let shown = format!("{origin:?}");
+        assert!(shown.contains("notepad.exe"));
+        assert!(!shown.contains("private"), "{shown}");
     }
 
     #[test]

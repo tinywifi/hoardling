@@ -9,7 +9,8 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, InternalGetWindowText, IsHungAppWindow, IsWindowVisible,
+    EnumWindows, GetForegroundWindow, GetShellWindow, InternalGetWindowText, IsHungAppWindow,
+    IsWindowVisible,
 };
 use windows::core::{BOOL, w};
 
@@ -92,6 +93,11 @@ fn describe(pid: u32, window: Option<HWND>) -> Origin {
 }
 
 fn title(window: HWND) -> Option<String> {
+    // The desktop has a title that nobody ever sees.
+    // SAFETY: plain query.
+    if window == unsafe { GetShellWindow() } {
+        return None;
+    }
     // Room for the longest title we keep, even if every character takes two units.
     let mut buf = [0u16; MAX_TITLE * 2 + 1];
     // SAFETY: the slice is valid for the call. GetWindowTextW would send a
@@ -493,6 +499,11 @@ mod tests {
         assert_is_helper(&nothing_in_front);
         assert_eq!(nothing_in_front.window_title, None);
         assert!(!nothing_in_front.guessed);
+    }
+
+    #[test]
+    fn the_desktop_has_no_title() {
+        assert_eq!(title(unsafe { GetShellWindow() }), None);
     }
 
     #[test]
