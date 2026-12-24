@@ -4,6 +4,10 @@ use std::fmt;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub mod fake;
 
+#[cfg(target_os = "macos")]
+pub mod macos;
+pub mod ocr;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     ClipboardChanged,

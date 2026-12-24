@@ -11,6 +11,9 @@ license = "MIT"
 [workspace.dependencies]
 hoardling-core = { path = "crates/core" }
 blake3 = { version = "1", features = ["pure"] }
+libc = "0.2"
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "objc2-core-foundation"] }
 qrcode = { version = "0.15", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
