@@ -10,13 +10,18 @@ use crate::bounded::{Clock, Exceeded};
 
 const MAX_DEPTH: usize = 1000;
 
-/// The text cannot be told, or not in time.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Unreadable;
+/// Why there is no text to judge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoText {
+    /// It took too long to find it.
+    Late,
+    /// It cannot be told for certain.
+    Unclear,
+}
 
-impl From<Exceeded> for Unreadable {
-    fn from(_: Exceeded) -> Unreadable {
-        Unreadable
+impl From<Exceeded> for NoText {
+    fn from(_: Exceeded) -> NoText {
+        NoText::Late
     }
 }
 
@@ -78,11 +83,11 @@ pub(crate) fn from_html(
     html: &[u8],
     limit: usize,
     clock: &mut Clock,
-) -> Result<(String, bool), Unreadable> {
+) -> Result<(String, bool), NoText> {
     let html = String::from_utf8_lossy(html);
     let mut rest = html.trim_end_matches('\0');
     if rest.contains('\0') {
-        return Err(Unreadable);
+        return Err(NoText::Unclear);
     }
     let mut out = String::new();
     let mut pre = 0usize;
@@ -119,12 +124,7 @@ pub(crate) fn from_html(
     Ok((out.trim().to_string(), out.len() >= limit))
 }
 
-fn apply_tag(
-    tag: &str,
-    rest: &mut &str,
-    out: &mut String,
-    pre: &mut usize,
-) -> Result<(), Unreadable> {
+fn apply_tag(tag: &str, rest: &mut &str, out: &mut String, pre: &mut usize) -> Result<(), NoText> {
     let name = tag[1..].trim_start_matches('/');
     let is_part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == ':';
     let end = name.find(|c| !is_part(c)).unwrap_or(name.len());
@@ -142,7 +142,7 @@ fn apply_tag(
                 found.is_some_and(|found| found.eq_ignore_ascii_case(name.as_bytes()))
             };
             let mut ends = rest.match_indices("</").map(|(at, _)| at);
-            *rest = &rest[ends.find(closing).ok_or(Unreadable)?..];
+            *rest = &rest[ends.find(closing).ok_or(NoText::Unclear)?..];
         }
         "pre" | "listing" | "textarea" => {
             *pre = if opens {
@@ -164,7 +164,7 @@ fn apply_tag(
 }
 
 /// The length of the tag or comment that `rest` begins with, if it is one.
-fn tag_len(rest: &str) -> Result<Option<usize>, Unreadable> {
+fn tag_len(rest: &str) -> Result<Option<usize>, NoText> {
     let after = &rest[1..];
     let len = if after.starts_with("!--") {
         rest[2..].find("-->").map(|at| at + 5)
@@ -175,7 +175,7 @@ fn tag_len(rest: &str) -> Result<Option<usize>, Unreadable> {
     } else {
         return Ok(None);
     };
-    len.map(Some).ok_or(Unreadable)
+    len.map(Some).ok_or(NoText::Unclear)
 }
 
 // Quotes count only at the beginning of a value, and there `>` does not end the tag.
@@ -205,7 +205,7 @@ fn end_of_tag(tag: &str) -> Option<usize> {
 
 /// The letter that a reference such as `&amp;` stands for, and its length. An
 /// unknown name could be any letter, so the text cannot be told.
-fn reference(rest: &str) -> Result<Option<(char, usize)>, Unreadable> {
+fn reference(rest: &str) -> Result<Option<(char, usize)>, NoText> {
     let body = &rest[1..];
     let (c, end) = if let Some(number) = body.strip_prefix('#') {
         let (digits, radix) = match number.strip_prefix(['x', 'X']) {
@@ -228,7 +228,7 @@ fn reference(rest: &str) -> Result<Option<(char, usize)>, Unreadable> {
         let (name, after) = body.split_at(len.unwrap_or(body.len()));
         match named(name) {
             Some(c) => (c, rest.len() - after.len()),
-            None if !name.is_empty() && after.starts_with(';') => return Err(Unreadable),
+            None if !name.is_empty() && after.starts_with(';') => return Err(NoText::Unclear),
             None => return Ok(None),
         }
     };
@@ -352,9 +352,9 @@ pub(crate) fn from_rtf(
     rtf: &[u8],
     limit: usize,
     clock: &mut Clock,
-) -> Result<(String, bool), Unreadable> {
+) -> Result<(String, bool), NoText> {
     if !rtf.starts_with(br"{\rtf") {
-        return Err(Unreadable);
+        return Err(NoText::Unclear);
     }
     let mut groups = Vec::new();
     let mut starred = false;
@@ -377,29 +377,29 @@ pub(crate) fn from_rtf(
     let mut rest = rtf;
     while state.out.len() < limit {
         clock.tick()?;
-        let (&first, after) = rest.split_first().ok_or(Unreadable)?;
+        let (&first, after) = rest.split_first().ok_or(NoText::Unclear)?;
         rest = after;
         match first {
             b'{' if groups.len() < MAX_DEPTH => {
                 groups.push(state.group);
                 state.to_skip = 0;
             }
-            b'{' => return Err(Unreadable),
+            b'{' => return Err(NoText::Unclear),
             b'}' => {
-                state.group = groups.pop().ok_or(Unreadable)?;
+                state.group = groups.pop().ok_or(NoText::Unclear)?;
                 state.to_skip = 0;
                 if groups.is_empty() {
                     break;
                 }
             }
             b'\\' => {
-                let (&symbol, after) = rest.split_first().ok_or(Unreadable)?;
+                let (&symbol, after) = rest.split_first().ok_or(NoText::Unclear)?;
                 if symbol.is_ascii_alphabetic() {
                     let (word, number, after) = control_word(rest);
                     rest = after;
                     if word == b"bin" {
                         let len = usize::try_from(number.unwrap_or(0)).unwrap_or(0);
-                        rest = rest.get(len..).ok_or(Unreadable)?;
+                        rest = rest.get(len..).ok_or(NoText::Unclear)?;
                     } else {
                         state.group.skip |= starred;
                         state.apply(word, number);
@@ -413,7 +413,7 @@ pub(crate) fn from_rtf(
                     b'\'' => {
                         let digits = rest.get(..2).and_then(|d| std::str::from_utf8(d).ok());
                         let byte = digits.and_then(|d| u8::from_str_radix(d, 16).ok());
-                        state.byte(byte.ok_or(Unreadable)?)?;
+                        state.byte(byte.ok_or(NoText::Unclear)?)?;
                         rest = &rest[2..];
                     }
                     b'\\' | b'{' | b'}' => state.byte(symbol)?,
@@ -456,7 +456,7 @@ impl Rtf {
         }
     }
 
-    fn byte(&mut self, byte: u8) -> Result<(), Unreadable> {
+    fn byte(&mut self, byte: u8) -> Result<(), NoText> {
         if self.to_skip > 0 {
             self.to_skip -= 1;
             return Ok(());
@@ -464,7 +464,7 @@ impl Rtf {
         let foreign = self.foreign_fonts.get(&self.group.font);
         let shown = !self.group.skip && !self.group.hidden;
         if shown && byte >= 0x80 && *foreign.unwrap_or(&self.foreign) {
-            return Err(Unreadable);
+            return Err(NoText::Unclear);
         }
         self.push(windows_1252(byte));
         Ok(())
@@ -542,6 +542,7 @@ impl Rtf {
 
 #[cfg(test)]
 mod tests {
+    use super::NoText::*;
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -551,13 +552,13 @@ mod tests {
         Clock::until(Instant::now() + Duration::from_secs(60))
     }
 
-    fn html(text: &str) -> Result<String, Unreadable> {
+    fn html(text: &str) -> Result<String, NoText> {
         let (text, stopped) = from_html(text.as_bytes(), LIMIT, &mut clock())?;
         assert!(!stopped);
         Ok(text)
     }
 
-    fn rtf(body: &str) -> Result<String, Unreadable> {
+    fn rtf(body: &str) -> Result<String, NoText> {
         let start = r"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fnil\fcharset0 Calibri;}{\f1\fnil\fcharset204 Arial;}{\f2 Symbol;}}{\colortbl ;\red0\green0\blue0;}{\*\generator Riched20;}\uc1 ";
         let file = format!("{start}{body}}}\r\n\0");
         let (text, stopped) = from_rtf(file.as_bytes(), LIMIT, &mut clock())?;
@@ -614,7 +615,7 @@ mod tests {
             "<style>a",
             "a\0b",
         ] {
-            assert_eq!(html(markup), Err(Unreadable), "{markup}");
+            assert_eq!(html(markup), Err(Unclear), "{markup}");
         }
     }
 
@@ -650,7 +651,7 @@ mod tests {
     fn rtf_that_cannot_be_told_is_refused() {
         for body in [r"{\f1 \'ef}", r"\'zz", "{", r"\bin99 x"] {
             let result = rtf(body);
-            assert_eq!(result, Err(Unreadable), "{body}");
+            assert_eq!(result, Err(Unclear), "{body}");
         }
         for file in [
             r"plain",
@@ -658,21 +659,18 @@ mod tests {
             r"{\rtf1\mac \'ef}",
         ] {
             let result = from_rtf(file.as_bytes(), LIMIT, &mut clock());
-            assert_eq!(result, Err(Unreadable), "{file}");
+            assert_eq!(result, Err(Unclear), "{file}");
         }
-        assert_eq!(rtf(&"{".repeat(MAX_DEPTH + 1)), Err(Unreadable));
+        assert_eq!(rtf(&"{".repeat(MAX_DEPTH + 1)), Err(Unclear));
     }
 
     #[test]
     fn both_stop_in_time_and_at_the_limit() {
         let mut late = Clock::until(Instant::now());
         let page = "<b>a</b>".repeat(5000);
-        assert_eq!(
-            from_html(page.as_bytes(), LIMIT, &mut late),
-            Err(Unreadable)
-        );
+        assert_eq!(from_html(page.as_bytes(), LIMIT, &mut late), Err(Late));
         let file = format!(r"{{\rtf1 {}", r"\b a".repeat(5000));
-        assert_eq!(from_rtf(file.as_bytes(), LIMIT, &mut late), Err(Unreadable));
+        assert_eq!(from_rtf(file.as_bytes(), LIMIT, &mut late), Err(Late));
 
         let mut clock = clock();
         let text = from_html(page.as_bytes(), 100, &mut clock).unwrap();

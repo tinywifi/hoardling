@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::bounded::{self, Clock, Exceeded, Replacer};
-use crate::markup::{self, Unreadable};
+use crate::markup::{self, NoText};
 use crate::{Capture, address, clip};
 
 const SCAN_LIMIT: usize = 256 * 1024;
@@ -284,10 +284,14 @@ pub enum Verdict {
     No {
         rule: String,
     },
-    /// The pattern took too long, or there was no telling what the text is. The
-    /// copy must not be saved, since it may be one that the pattern is there to
-    /// keep out.
+    /// The pattern took too long. The copy must not be saved, since it may be one
+    /// that the pattern is there to keep out.
     Stopped {
+        rule: String,
+    },
+    /// There was no telling what the text is, so the copy must not be saved either.
+    /// The rule is the first of the patterns that had to look at it.
+    Unreadable {
         rule: String,
     },
 }
@@ -412,6 +416,7 @@ impl fmt::Debug for Verdict {
             Verdict::Partly => "Partly",
             Verdict::No { .. } => "No",
             Verdict::Stopped { .. } => "Stopped",
+            Verdict::Unreadable { .. } => "Unreadable",
         })
     }
 }
@@ -500,14 +505,15 @@ impl Pattern {
 
     fn explain(
         &self,
-        texts: &Result<Vec<Judged>, Unreadable>,
+        texts: &Result<Vec<Judged>, NoText>,
         s: &Source,
         effect: RuleEffect,
         time: Duration,
     ) -> Option<Matched> {
         let mut clock = Clock::until(Instant::now() + time);
         let part = match texts {
-            Err(Unreadable) => RulePart::Unreadable,
+            Err(NoText::Unclear) => RulePart::Unreadable,
+            Err(NoText::Late) => RulePart::Stopped,
             Ok(texts) => match self.fits(texts, &mut clock) {
                 Ok(false) => return None,
                 Ok(true) => {
@@ -554,7 +560,7 @@ impl Test {
 
     fn explain(
         &self,
-        texts: &Result<Vec<Judged>, Unreadable>,
+        texts: &Result<Vec<Judged>, NoText>,
         s: &Source,
         time: Duration,
     ) -> Option<Matched> {
@@ -992,11 +998,9 @@ fn is_blank(text: &str) -> bool {
     text.chars().all(is_blank)
 }
 
-fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Unreadable> {
-    let [plain, html, rtf, files] = TEXTS.map(|name| {
-        let format = c.formats.iter().find(|f| f.name == name);
-        format.map(|f| &f.data[..]).filter(|data| !data.is_empty())
-    });
+fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, NoText> {
+    let formats = c.formats.iter().filter(|f| !f.data.is_empty());
+    let formats = formats.map(|f| (f.name.as_str(), &f.data[..]));
     let start = |data: &'a [u8]| {
         let cut = data.len() > SCAN_LIMIT;
         (if cut { &data[..SCAN_LIMIT] } else { data }, cut)
@@ -1008,7 +1012,7 @@ fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Un
         cut,
     };
     let mut texts = Vec::new();
-    if let Some(data) = plain {
+    if let Some((_, data)) = formats.clone().find(|(kind, _)| *kind == TEXTS[0]) {
         let (data, cut) = start(data);
         let data = data.strip_suffix(b"\n").unwrap_or(data);
         let data = data.strip_suffix(b"\r").unwrap_or(data);
@@ -1026,20 +1030,21 @@ fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Un
             return Ok(texts);
         }
     }
-    let mut others = Vec::new();
-    if let Some(html) = html {
-        others.push(markup::from_html(html, SCAN_LIMIT, clock)?);
+    for (kind, data) in formats {
+        let (text, cut) = match kind {
+            "text/html" => markup::from_html(data, SCAN_LIMIT, clock)?,
+            "text/rtf" => markup::from_rtf(data, SCAN_LIMIT, clock)?,
+            "text/uri-list" => {
+                let (files, cut) = start(data);
+                let files = String::from_utf8_lossy(files);
+                (clip::percent_decode(&files), cut)
+            }
+            _ => continue,
+        };
+        if !text.is_empty() {
+            texts.push(taken_out(markup::as_seen(&text).unwrap_or(text), cut));
+        }
     }
-    if let Some(rtf) = rtf {
-        others.push(markup::from_rtf(rtf, SCAN_LIMIT, clock)?);
-    }
-    if let Some(files) = files {
-        let (files, cut) = start(files);
-        let files = String::from_utf8_lossy(files);
-        others.push((clip::percent_decode(&files), cut));
-    }
-    let others = others.into_iter().filter(|(text, _)| !text.is_empty());
-    texts.extend(others.map(|(text, cut)| taken_out(markup::as_seen(&text).unwrap_or(text), cut)));
     Ok(texts)
 }
 
@@ -1120,9 +1125,11 @@ impl Rules {
         };
         // The rest of the time is for `group_for`.
         let mut clock = Clock::until(Instant::now() + self.time * 3 / 4);
-        let Ok(texts) = texts_of(c, &mut clock) else {
-            let rule = first.rule.clone();
-            return Verdict::Stopped { rule };
+        let rule = first.rule.clone();
+        let texts = match texts_of(c, &mut clock) {
+            Ok(texts) => texts,
+            Err(NoText::Late) => return Verdict::Stopped { rule },
+            Err(NoText::Unclear) => return Verdict::Unreadable { rule },
         };
         for pattern in patterns {
             let rule = || pattern.rule.clone();
@@ -2477,7 +2484,7 @@ mod tests {
         assert_ne!(verdict(&[files]), Verdict::Yes);
 
         // The text is not known, so it could be the one to keep out.
-        let unknown = Verdict::Stopped { rule };
+        let unknown = Verdict::Unreadable { rule };
         assert_eq!(verdict(&[("text/html", "x &unheard; y")]), unknown);
         assert_eq!(verdict(&[("text/rtf", "x")]), unknown);
 
@@ -2558,7 +2565,12 @@ mod tests {
             ..Rules::compile(&spec).0
         };
         let s = Source::default();
-        for c in [clip("x", None), copy(&[("text/html", "<p>x")])] {
+        let page = "<p>x".repeat(5000);
+        for c in [
+            clip("x", None),
+            copy(&[("text/html", "<p>x")]),
+            copy(&[("text/html", &page)]),
+        ] {
             let rule = "first".to_string();
             let verdict = limited(Duration::ZERO).allows(&c, &s);
             assert!(verdict == Verdict::Stopped { rule });
@@ -2729,6 +2741,7 @@ mod tests {
             format!("{:?}", rules.app_formats[0].1),
             format!("{:?}", Verdict::No { rule: rule() }),
             format!("{:?}", Verdict::Stopped { rule: rule() }),
+            format!("{:?}", Verdict::Unreadable { rule: rule() }),
         ];
         for text in &shown {
             assert!(!text.to_lowercase().contains("typed"), "{text}");
