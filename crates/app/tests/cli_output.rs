@@ -114,7 +114,7 @@ fn print_writes_an_image_to_a_pipe() {
 fn an_image_is_not_written_to_a_terminal() {
     let (code, out, err) = written(Ok(PNG.to_vec()), true);
     assert_eq!((code, out.len()), (1, 0));
-    assert!(err.contains("> and the name of a file"), "{err}");
+    assert!(err.contains("hoardling export --id"), "{err}");
 }
 
 #[test]

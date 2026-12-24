@@ -175,6 +175,8 @@ fn export_clip(words: &[String]) -> Result<Command, String> {
         [option, id, path] | [path, option, id] if option == "--id" => (id, path),
         _ => return Err("export --id needs the id of a clip and a file".into()),
     };
+    // A space in it would become a part of the path.
+    clip_id("export --id", id)?;
     let path = full_path("export", path)?;
     Command::from_parts("export-id", format!("{id} {path}"))
 }
@@ -451,6 +453,7 @@ mod tests {
             &["export", "--id"],
             &["export", "--id", "3"],
             &["export", "--id", "x", "a"],
+            &["export", "--id", "5 /x", "a"],
             &["export", "--id", "3", ""],
             &["export", "a", "--id"],
         ] {

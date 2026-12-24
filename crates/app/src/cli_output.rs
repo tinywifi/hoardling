@@ -39,22 +39,21 @@ fn age(milliseconds: i64) -> String {
 pub fn report(answer: Answer, terminal: bool, out: &mut impl Write, err: &mut impl Write) -> u8 {
     let failed = match answer {
         Err(message) => message,
+        Ok(bytes) if terminal && str::from_utf8(&bytes).is_err() => {
+            "this clip is not text, so it is not written to the terminal. \
+             Write it to a file with hoardling export --id <id> <file>"
+                .into()
+        }
         Ok(bytes) => {
-            let written = if !terminal {
-                out.write_all(&bytes)
-            } else if let Ok(text) = str::from_utf8(&bytes) {
-                write_escaped(text, out)
-            } else {
-                Err(io::Error::other(
-                    "this clip is not text, so it is not written to the terminal. \
-                     Add > and the name of a file to the command to save it",
-                ))
+            let written = match str::from_utf8(&bytes) {
+                Ok(text) if terminal => write_escaped(text, out),
+                _ => out.write_all(&bytes),
             };
             match written.and_then(|()| out.flush()) {
                 Ok(()) => return 0,
                 // The program that reads, such as `head`, has all it wanted.
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return 0,
-                Err(e) => e.to_string(),
+                Err(e) => format!("cannot write the output: {e}"),
             }
         }
     };
