@@ -458,7 +458,8 @@ fn read_layout() -> Option<Layout> {
     *TYPING.lock().unwrap_or_else(|e| e.into_inner()) = states
         .into_iter()
         .flat_map(|(state, flags)| {
-            (0..0x33).filter_map(move |code| {
+            // 0x5D and 0x5E are the yen and underscore keys of Japanese keyboards.
+            (0..0x33).chain([0x5D, 0x5E]).filter_map(move |code| {
                 let c = translate(code, KEY_ACTION_DOWN, state, 0)?;
                 (!c.is_control()).then_some((c, code, flags))
             })
