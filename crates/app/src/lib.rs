@@ -3,7 +3,10 @@ pub mod features;
 pub mod help;
 pub mod keymap;
 pub mod preview;
+pub mod programs;
+pub mod reader;
 pub mod settings;
+pub mod update;
 pub mod view;
 pub mod worker;
 

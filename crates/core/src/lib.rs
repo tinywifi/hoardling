@@ -11,6 +11,7 @@ pub mod script;
 mod search;
 #[cfg(feature = "store")]
 mod store;
+pub mod text_export;
 pub mod transform;
 
 pub use clip::{Capture, ClipId, Format, Kind, percent_decode};

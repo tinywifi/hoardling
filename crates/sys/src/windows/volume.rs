@@ -1,0 +1,113 @@
+use std::fs::OpenOptions;
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Component, Path, Prefix};
+use windows::Wdk::Storage::FileSystem::{FileFsDeviceInformation, NtQueryVolumeInformationFile};
+use windows::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
+
+pub(crate) fn on_network(path: &Path) -> io::Result<bool> {
+    // The name says enough, and a server that is off can take long to not answer.
+    if names_a_share(path) {
+        return Ok(true);
+    }
+    // Opening follows links, substituted drives and connected ones alike.
+    // Without the flag a folder cannot be opened.
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)?;
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut device = FILE_FS_DEVICE_INFORMATION::default();
+    // SAFETY: the handle is open, both structs outlive the call, and the size
+    // is that of `device`.
+    unsafe {
+        NtQueryVolumeInformationFile(
+            HANDLE(file.as_raw_handle()),
+            &mut status,
+            (&raw mut device).cast(),
+            size_of_val(&device) as u32,
+            FileFsDeviceInformation,
+        )
+    }
+    .ok()?;
+    Ok(device.Characteristics & FILE_REMOTE_DEVICE != 0)
+}
+
+fn names_a_share(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::volume::is_remote;
+    use std::os::windows::fs::symlink_dir;
+    use std::path::Path;
+    use std::process::Command;
+
+    // Every Windows shares its system drive with its own administrators.
+    const SHARE: &str = r"\\localhost\C$";
+
+    #[test]
+    fn unc_path_is_remote() {
+        for path in [
+            SHARE,
+            r"\\localhost\C$\Windows",
+            r"\\?\UNC\localhost\C$\Windows",
+            "//localhost/C$/Windows",
+            r"\\no-such-server.invalid\share\folder",
+        ] {
+            assert!(is_remote(Path::new(path)).unwrap(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_share_is_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        symlink_dir(SHARE, &link).unwrap();
+        assert!(link.join("Windows").is_dir(), "the share does not answer");
+
+        assert!(is_remote(&link).unwrap());
+        assert!(is_remote(&link.join("Windows")).unwrap());
+        assert!(is_remote(&link.join("not made yet").join("history.db")).unwrap());
+        assert!(!is_remote(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn a_link_to_a_lost_share_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        symlink_dir(r"\\localhost\no such share", &link).unwrap();
+        assert!(is_remote(&link.join("history.db")).is_err());
+    }
+
+    #[test]
+    fn a_letter_for_a_share_is_remote() {
+        struct Connected;
+        impl Drop for Connected {
+            fn drop(&mut self) {
+                net_use(&["Q:", "/delete", "/yes"]);
+            }
+        }
+        fn net_use(args: &[&str]) -> bool {
+            let output = Command::new("net").arg("use").args(args).output().unwrap();
+            output.status.success()
+        }
+
+        assert!(!Path::new(r"Q:\").exists(), "Q: is taken");
+        assert!(is_remote(Path::new(r"Q:\Windows")).is_err());
+        assert!(net_use(&["Q:", SHARE, "/persistent:no"]));
+        let _connected = Connected;
+        assert!(is_remote(Path::new(r"Q:\")).unwrap());
+        assert!(is_remote(Path::new(r"Q:\Windows")).unwrap());
+        assert!(is_remote(Path::new(r"Q:\not made yet\history.db")).unwrap());
+    }
+}
