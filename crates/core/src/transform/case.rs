@@ -62,15 +62,24 @@ fn push_lower(out: &mut String, c: char, word_end: bool) {
 pub(super) fn sentence_case(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut capital_next = true;
+    let mut after_stop = false;
     for c in input.chars() {
-        if c.is_alphabetic() && capital_next {
-            out.extend(c.to_uppercase());
-            capital_next = false;
-        } else {
-            out.push(c);
-            if matches!(c, '.' | '!' | '?' | '\n' | '\r') {
-                capital_next = true;
+        if c.is_alphanumeric() {
+            if capital_next {
+                out.extend(c.to_uppercase());
+            } else {
+                out.push(c);
             }
+            capital_next = false;
+            after_stop = false;
+            continue;
+        }
+        out.push(c);
+        match c {
+            '.' | '!' | '?' => after_stop = true,
+            '\n' | '\r' => capital_next = true,
+            // A stop inside a number or an address does not end a sentence.
+            _ => capital_next |= after_stop && c.is_whitespace(),
         }
     }
     out
@@ -239,6 +248,17 @@ mod tests {
                 "hello NASA. i'm on iPhone? ok!\nhttps://x/Y"
             ),
             "Hello NASA. I'm on iPhone? Ok!\nHttps://x/Y"
+        );
+    }
+
+    #[test]
+    fn a_stop_inside_a_word_or_number_ends_no_sentence() {
+        assert_eq!(
+            run(
+                Transform::Sentence,
+                "3.14 today at example.com. \"go!\" yes\n1. milk"
+            ),
+            "3.14 today at example.com. \"Go!\" Yes\n1. Milk"
         );
     }
 
