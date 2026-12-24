@@ -2,10 +2,13 @@
 //! for other programs, so it belongs on the worker thread.
 
 use crate::settings::Settings;
-use hoardling_core::{Capture, Format, Kind};
+use hoardling_core::{Capture, ClipId, Format, Kind};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
 use hoardling_sys::{Blocked, Error, Pasted, Platform};
+use std::collections::VecDeque;
 use std::iter;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const TEXT: &str = "text/plain";
@@ -261,6 +264,83 @@ fn markup(separator: &str) -> String {
     format!("<span style=\"white-space:pre-wrap\">{lines}</span>")
 }
 
+/// Clips to paste one after another. The clips are fixed when it is made.
+pub struct Queue {
+    left: VecDeque<ClipId>,
+    progress: Progress,
+    ended: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub total: usize,
+    pub pasted: usize,
+    /// Clips that had been deleted when their turn came.
+    pub deleted: usize,
+    pub left: usize,
+}
+
+#[derive(Debug)]
+pub struct Turn {
+    pub outcome: Outcome,
+    /// Deleted clips that were passed over in this turn.
+    pub skipped: usize,
+    pub progress: Progress,
+}
+
+impl Queue {
+    /// Setting `ended` ends the queue, also for presses that are still waiting for the worker.
+    pub fn new(clips: Vec<ClipId>, ended: Arc<AtomicBool>) -> Queue {
+        let total = clips.len();
+        Queue {
+            left: clips.into(),
+            progress: Progress {
+                total,
+                left: total,
+                ..Default::default()
+            },
+            ended,
+        }
+    }
+
+    /// Pastes the next clip in its own format. `None` when there is none or the queue was ended.
+    /// `read` gives no formats for a clip that is gone. A clip that did not get as far as the
+    /// clipboard, because another program was using it, has its turn again at the next press.
+    pub fn next<E>(
+        &mut self,
+        read: impl Fn(ClipId) -> Result<Vec<Format>, E>,
+        target: &Target,
+        desk: &Desk,
+    ) -> Result<Option<Turn>, E> {
+        if self.left.is_empty() || self.ended.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let mut clip = Vec::new();
+        let mut skipped = 0;
+        while clip.is_empty()
+            && let Some(&id) = self.left.front()
+        {
+            clip = read(id)?;
+            if clip.is_empty() {
+                self.left.pop_front();
+                self.progress.deleted += 1;
+                skipped += 1;
+            }
+        }
+        let outcome = paste(&clip, Then::default(), target, desk);
+        if !matches!(outcome, Outcome::Replaced | Outcome::NotCopied(Error::Busy)) {
+            self.left.pop_front();
+        }
+        self.progress.pasted += usize::from(matches!(outcome, Outcome::Pasted));
+        self.progress.left = self.left.len();
+        Ok(Some(Turn {
+            outcome,
+            skipped,
+            progress: self.progress,
+        }))
+    }
+}
+
 fn format(name: &str, data: impl Into<Vec<u8>>) -> Format {
     Format {
         name: name.into(),
@@ -391,10 +471,9 @@ mod tests {
 mod desk_tests {
     use super::*;
     use crate::settings::AppKeystrokes;
-    use hoardling_core::{Added, ClipId, Store};
+    use hoardling_core::{Added, Store};
     use hoardling_sys::fake::Fake;
     use std::cell::{Cell, RefCell};
-    use std::collections::VecDeque;
 
     const NOTEPAD: &str = "notepad.exe";
     const LONG_WAIT: Duration = Duration::from_millis(250);
@@ -781,5 +860,137 @@ mod desk_tests {
             Outcome::Unfinished(Why::Blocked(Blocked::NoTarget))
         ));
         assert_eq!(world.pressed(), [keys(&[USUAL_KEYS])]);
+    }
+
+    struct Line {
+        world: World,
+        store: Store,
+        clips: Vec<Vec<Format>>,
+        ids: Vec<ClipId>,
+        queue: Queue,
+        ended: Arc<AtomicBool>,
+    }
+
+    impl Line {
+        fn new() -> Line {
+            let mut store = Store::in_memory().unwrap();
+            let clips = vec![
+                vec![format(TEXT, b"one"), format(HTML, b"<b>one</b>")],
+                vec![format("image/png", b"picture")],
+                text("https://example.org/"),
+                vec![format("text/uri-list", b"file:///Users/ann/a.txt")],
+            ];
+            let ids: Vec<_> = clips.iter().map(|c| add(&mut store, c.clone())).collect();
+            let ended = Arc::new(AtomicBool::new(false));
+            Line {
+                world: World::new(),
+                store,
+                clips,
+                queue: Queue::new(ids.clone(), ended.clone()),
+                ids,
+                ended,
+            }
+        }
+
+        fn press(&mut self) -> Option<Turn> {
+            let target = self.world.target(&Settings::default());
+            let read = |id| self.store.formats(id);
+            let next = |desk: &Desk| self.queue.next(read, &target, desk);
+            self.world.with_desk(next).unwrap()
+        }
+    }
+
+    fn progress(total: usize, pasted: usize, deleted: usize, left: usize) -> Progress {
+        Progress {
+            total,
+            pasted,
+            deleted,
+            left,
+        }
+    }
+
+    // The program takes each clip late, so this also shows that a press waits for the one before.
+    #[test]
+    fn queue_pastes_in_order_and_own_format() {
+        let mut line = Line::new();
+        for pasted in 1..=4 {
+            let turn = line.press().unwrap();
+            assert!(matches!(turn.outcome, Outcome::Pasted));
+            assert_eq!(turn.progress, progress(4, pasted, 0, 4 - pasted));
+        }
+        assert_eq!(*line.world.pasted.borrow(), line.clips);
+        assert!(line.press().is_none());
+    }
+
+    #[test]
+    fn short_queue_says_how_many() {
+        let mut line = Line::new();
+        line.store.delete(&line.ids[..2]).unwrap();
+        let turn = line.press().unwrap();
+        assert!(matches!(turn.outcome, Outcome::Pasted));
+        assert_eq!(turn.skipped, 2);
+        assert_eq!(turn.progress, progress(4, 1, 2, 1));
+        line.store.delete(&line.ids[3..]).unwrap();
+        let turn = line.press().unwrap();
+        assert!(matches!(turn.outcome, Outcome::Nothing));
+        assert_eq!(turn.skipped, 1);
+        assert_eq!(turn.progress, progress(4, 1, 3, 0));
+        assert_eq!(*line.world.pasted.borrow(), line.clips[2..3]);
+        assert!(line.press().is_none());
+    }
+
+    #[test]
+    fn queue_survives_new_copies() {
+        let mut line = Line::new();
+        for n in 0..4 {
+            add(&mut line.store, text(format!("new {n}")));
+            // Copied again, so that it moves to the top of the history.
+            add(&mut line.store, line.clips[3].clone());
+            line.world.fake.copy(capture(text("new")));
+            line.press().unwrap();
+        }
+        assert_eq!(*line.world.pasted.borrow(), line.clips);
+    }
+
+    #[test]
+    fn an_ended_queue_pastes_nothing_more() {
+        let mut line = Line::new();
+        line.press().unwrap();
+        line.ended.store(true, Ordering::Relaxed);
+        assert!(line.press().is_none());
+        assert_eq!(line.world.pressed().len(), 1);
+    }
+
+    #[test]
+    fn a_clip_that_missed_the_clipboard_has_its_turn_again() {
+        let mut line = Line::new();
+        line.world.refuses_writes.set(true);
+        let turn = line.press().unwrap();
+        assert!(matches!(turn.outcome, Outcome::NotCopied(Error::Busy)));
+        assert_eq!(turn.progress, progress(4, 0, 0, 4));
+        line.world.refuses_writes.set(false);
+        line.world.then_during_waits(vec![Box::new(|world| {
+            world.fake.copy(capture(text("other")));
+        })]);
+        assert!(matches!(line.press().unwrap().outcome, Outcome::Replaced));
+        line.press().unwrap();
+        assert_eq!(*line.world.pasted.borrow(), line.clips[..1]);
+        // On the clipboard it can be pasted by hand, so the next press goes on.
+        line.world.blocked.set(Some(Blocked::NeedsPermission));
+        let turn = line.press().unwrap();
+        assert!(matches!(turn.outcome, Outcome::OnlyCopied(_)));
+        assert_eq!(turn.progress, progress(4, 1, 0, 2));
+        assert_eq!(line.world.fake.written(), line.clips[1]);
+    }
+
+    #[test]
+    fn an_unreadable_history_keeps_the_queue() {
+        let mut line = Line::new();
+        let target = line.world.target(&Settings::default());
+        let failed = line
+            .world
+            .with_desk(|desk| line.queue.next(|_| Err("broken"), &target, desk));
+        assert_eq!(failed.err(), Some("broken"));
+        assert_eq!(line.press().unwrap().progress, progress(4, 1, 0, 3));
     }
 }
