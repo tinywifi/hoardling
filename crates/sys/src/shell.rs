@@ -12,6 +12,8 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, Predefin
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const ICON_SIZE: u32 = 32;
+// Windows has room for 128 units, and the last one has to be zero.
+const LONGEST_TOOLTIP: usize = 127;
 const ERROR_HOTKEY_NOT_REGISTERED: i32 = 1419;
 
 // Both crates take a global `Send + Sync` handler, but the OS calls it from the
@@ -112,6 +114,17 @@ impl Shell {
         if let Ok(icon) = make_icon(on) {
             let _ = set_tray_icon(&self.tray, icon);
         }
+    }
+
+    /// The hotkeys go on working without the icon. It stays hidden when the
+    /// taskbar is made anew.
+    pub fn set_tray_visible(&self, on: bool) {
+        let _ = self.tray.set_visible(on);
+    }
+
+    /// The caller never passes anything out of a clip.
+    pub fn set_tooltip(&self, text: &str) {
+        let _ = self.tray.set_tooltip(Some(fit_tooltip(text)));
     }
 
     /// Replaces the hotkey with that id, if there is one. When the new keys are
@@ -310,6 +323,15 @@ fn icon_pixels(paused: bool) -> Vec<u8> {
     out
 }
 
+fn fit_tooltip(text: &str) -> &str {
+    let mut units = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > LONGEST_TOOLTIP
+    });
+    end.map_or(text, |(end, _)| &text[..end])
+}
+
 // The callback may call back into the shell, so no borrow is held while it runs.
 fn dispatch(pick: impl FnOnce(&Router) -> Option<Event>) {
     let found = ROUTER.with(|router| {
@@ -422,6 +444,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_long_tooltip_is_cut_between_characters() {
+        assert_eq!(fit_tooltip("Hoardling"), "Hoardling");
+        let full = "a".repeat(LONGEST_TOOLTIP);
+        assert_eq!(fit_tooltip(&full), full);
+        assert_eq!(fit_tooltip(&format!("{full}b")), full);
+        // Each of these takes two units, so the last unit stays free.
+        let wide = "\u{1f5c2}".repeat(100);
+        assert_eq!(fit_tooltip(&wide).chars().count(), LONGEST_TOOLTIP / 2);
+    }
+
+    #[test]
     fn bad_hotkey_is_an_error() {
         for text in [
             "",
@@ -448,6 +481,7 @@ pub(crate) mod tests {
         use std::sync::Mutex;
         use std::time::{Duration, Instant};
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        use windows_sys::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
         // The handlers and the OS hotkeys are process wide, so one shell at a time.
@@ -544,6 +578,68 @@ pub(crate) mod tests {
             assert!(shell.pause_item.is_checked());
             shell.set_paused(false);
             assert!(!shell.pause_item.is_checked());
+        }
+
+        fn new_taskbar(shell: &Shell) {
+            unsafe {
+                let message = RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"));
+                SendMessageW(shell.tray.window_handle(), message, 0, 0);
+            }
+        }
+
+        // A taskbar that crashed takes the icon with it.
+        fn lose_icon(shell: &Shell) {
+            let lost = (0..1000).any(|id| unsafe {
+                let mut icon: NOTIFYICONDATAW = std::mem::zeroed();
+                icon.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                icon.hWnd = shell.tray.window_handle();
+                icon.uID = id;
+                Shell_NotifyIconW(NIM_DELETE, &icon) != 0
+            });
+            assert!(lost, "the taskbar had no icon of ours");
+        }
+
+        // The taskbar answers for the icon as it was until it has caught up.
+        fn wait_for_icon(shell: &Shell, shown: bool) {
+            let as_wanted = || shell.tray.rect().is_some() == shown;
+            pump_until(Duration::from_secs(3), as_wanted);
+            assert!(as_wanted(), "wanted the icon shown: {shown}");
+        }
+
+        #[test]
+        fn a_new_taskbar_gets_the_icon_again() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            wait_for_icon(&shell, true);
+            lose_icon(&shell);
+            wait_for_icon(&shell, false);
+            new_taskbar(&shell);
+            wait_for_icon(&shell, true);
+        }
+
+        #[test]
+        fn hidden_tray_stays_hidden() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(6, "Ctrl+Alt+Shift+F12").unwrap();
+            wait_for_icon(&shell, true);
+            shell.set_tray_visible(false);
+            wait_for_icon(&shell, false);
+            shell.set_paused(true);
+            shell.set_tooltip("Hoardling, paused");
+            pump_until(Duration::from_millis(500), || false);
+            assert!(shell.tray.rect().is_none());
+            lose_icon(&shell);
+            new_taskbar(&shell);
+            pump_until(Duration::from_millis(500), || false);
+            assert!(shell.tray.rect().is_none());
+
+            press(VK_F12, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(6)]);
+
+            shell.set_tray_visible(true);
+            wait_for_icon(&shell, true);
         }
 
         #[test]
