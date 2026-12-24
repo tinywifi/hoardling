@@ -50,30 +50,92 @@ part in one can test a single code, and then the attempt is over.
 
 A code is used up as soon as `offer_pairing` or `accept_pairing` is called with it,
 whatever happens next. Calling again with the same code fails before anything is
-sent. The app has to do its part: show a new code only when the user asks for one,
-and never in answer to a failed attempt.
+sent. One wrong attempt therefore ends pairing until the user starts it again.
 
 Someone between the two machines can make one guess against each of them, so two in
 all, each with a chance of one in 100 million.
 
+## Sending a clip
+
+Each clip has a connection of its own.
+
+| | From | Contents |
+|---|---|---|
+| 1 | sender | version, Noise `e, es, s, ss` |
+| 2 | receiver | version, Noise `e, ee, se` |
+| 3 | sender | size of the body, eight bytes |
+| 4 | receiver | go ahead |
+| 5 | sender | the body, in as many messages as it takes |
+| 6 | receiver | done |
+
+This is `Noise_IK_25519_ChaChaPoly_SHA256` with `hoardling transfer` and the version
+as prologue. Only the paired receiver can read message 1. It looks up the sender's
+key among the machines it is paired with and closes the connection if it isn't
+there, without answering.
+
+The body holds the formats one after another: length of the name in two bytes, the
+name, length of the data in eight bytes, the data. Numbers have the big end first.
+Every message of the body is full, 65,519 bytes, except the last.
+
+**Replays.** The receiver picks a new key for message 2, and messages 3 and later
+depend on it. A recorded transfer gets no further than message 1, so the receiver
+does not have to remember old ones.
+
+**Size.** The receiver compares the size with its own limit before it gives the go
+ahead, and the sender sends no part of the clip until then. A frame can never hold
+more than the receiver still expects. Memory grows as data comes in, whatever was
+announced. A clip has at most 1,000 formats.
+
+**Cut short.** The size is encrypted and authenticated like everything else, so an
+early end is an error. The receiver returns nothing until it has the whole clip.
+The sender reports success only after message 6.
+
+**No requests.** The receiver can say "go ahead" and "done", and any other message
+ends the connection. There is no way for it to ask for a clip, a file or a path. A
+machine gets only the clips that someone chose to send to it.
+
 ## Time limits
 
-Pairing has 30 seconds from the moment the function is called, checked before every
-read and write. The library cannot interrupt a read that is already waiting. The
-app has to set a read and a write timeout on the socket, and call these functions
-away from the thread that draws the window.
+Pairing has 30 seconds from the moment the function is called. A transfer has 30
+seconds to get to the go ahead, then another 30 plus one second for every 64 KiB of
+the clip. The limit is checked before every read and write, so sending a byte at a
+time does not get around it.
+
+The library cannot interrupt a read or write that is already waiting, and it starts
+no threads. The app has to set a read and a write timeout on the socket, and call
+these functions away from the thread that draws the window.
+
+## What the app has to do
+
+- Close the connection as soon as a function returns.
+- Make a new code only when the user asks for one, never after a failed attempt.
+- Keep the private key somewhere only the user can read, and wipe the copy that
+  `to_bytes` gives.
+- Limit how many connections it handles at once.
+- Treat a received clip as untrusted. Nothing here is written to disk, and names of
+  formats and machines are plain text that may hold slashes or `..`. Code that saves
+  a received file must choose the path itself and use no part of these as one.
+- Not put a received list of file paths on the clipboard unchanged. The paths belong
+  to the other machine. Here they can point at different files, or at a network
+  share that gets the user's Windows login when it is opened.
 
 ## What this does not protect against
 
 - Someone who can see the code while it is shown and reaches the machine first.
 - Someone who breaks connections. Each broken pairing uses up a code.
-- Someone who watches the traffic. They see that two machines pair, and when.
+- Someone who watches the traffic. They see which machines talk, when, and roughly
+  how large a clip is.
 - A machine that has been taken over. Its key lets the thief act as that machine
-  until the others unpair it.
+  until the others unpair it, and learn who sent it earlier recorded transfers. The
+  clips in those recordings stay unreadable.
+- Someone who replays message 1. The answer, or the lack of one, tells them whether
+  the two machines are still paired.
 - Recorded traffic and a future quantum computer. X25519 does not withstand one.
 
-If the connection dies while message 8 is under way, the accepting machine has the
-other one in its list but not the reverse. Pairing again repairs that.
+A connection can die while the last message is under way. After pairing, the
+accepting machine then has the other one in its list but not the reverse, and
+pairing again repairs that. After a transfer, the receiver may have a clip that the
+sender reports as failed, and sending it again gives it twice.
 
 The `spake2` and `snow` crates have had no independent audit that they publish, and
 `spake2` does not promise to run in constant time. Private keys, connection keys and

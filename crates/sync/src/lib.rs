@@ -2,9 +2,11 @@ mod keys;
 mod pair;
 #[cfg(test)]
 mod pipe;
+mod transfer;
 
 pub use keys::Identity;
 pub use pair::{Peer, accept_pairing, new_code, offer_pairing};
+pub use transfer::{receive, send};
 
 use std::{
     fmt,
@@ -15,6 +17,8 @@ use std::{
 const PROTOCOL: u8 = 1;
 const MAX_HANDSHAKE: usize = 512;
 const PATIENCE: Duration = Duration::from_secs(30);
+/// Bytes a second, well below any usable local network.
+const SLOWEST: u64 = 64 * 1024;
 
 #[derive(Debug)]
 pub enum SyncError {
@@ -26,6 +30,8 @@ pub enum SyncError {
     WrongCode,
     BadName,
     Version,
+    UnknownPeer,
+    TooLarge,
     /// Something did not decrypt, or did not make sense once it had.
     Rejected,
 }
@@ -41,6 +47,8 @@ impl fmt::Display for SyncError {
             SyncError::WrongCode => write!(f, "the codes do not match"),
             SyncError::BadName => write!(f, "the machine name cannot be used"),
             SyncError::Version => write!(f, "the other machine runs a different version"),
+            SyncError::UnknownPeer => write!(f, "the other machine is not paired with this one"),
+            SyncError::TooLarge => write!(f, "the clip is too large"),
             SyncError::Rejected => write!(f, "the other machine could not be verified"),
         }
     }
@@ -86,6 +94,10 @@ impl<S> Timed<S> {
             stream,
             until: Instant::now() + PATIENCE,
         }
+    }
+
+    fn allow(&mut self, bytes: u64) {
+        self.until = Instant::now() + PATIENCE + Duration::from_secs(bytes / SLOWEST);
     }
 
     fn check(&self) -> io::Result<()> {
@@ -134,6 +146,11 @@ fn read_frame(s: &mut impl Read, max: usize) -> Result<Vec<u8>, SyncError> {
     let mut body = vec![0; len];
     s.read_exact(&mut body)?;
     Ok(body)
+}
+
+/// Ties a Noise session to what it is for, so that no message fits into another kind.
+fn prologue(purpose: &str) -> Vec<u8> {
+    [b"hoardling ", purpose.as_bytes(), &[PROTOCOL]].concat()
 }
 
 /// The first message in each direction carries the protocol version.
@@ -185,6 +202,13 @@ mod tests {
         let written = write_frame(&mut late, b"hello");
         assert!(matches!(written, Err(SyncError::TimedOut)), "{written:?}");
         assert_eq!(late.stream.0, 0);
+    }
+
+    #[test]
+    fn a_large_clip_gets_more_time() {
+        let mut stream = Timed::new(Drip(0));
+        stream.allow(100 * SLOWEST);
+        assert!(stream.until > Instant::now() + Duration::from_secs(100));
     }
 
     // Anyone on the network can send this, paired or not.

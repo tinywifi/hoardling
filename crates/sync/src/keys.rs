@@ -13,7 +13,7 @@ use std::fmt;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-const TAG: usize = 16;
+pub(crate) const TAG: usize = 16;
 
 /// The long-term key of this machine.
 pub struct Identity(StaticSecret);
@@ -68,6 +68,13 @@ pub(crate) fn read_step(noise: &mut HandshakeState, message: &[u8]) -> Result<Ve
     let len = noise.read_message(message, &mut payload)?;
     payload.truncate(len);
     Ok(payload)
+}
+
+pub(crate) fn expect_empty(noise: &mut HandshakeState, message: &[u8]) -> Result<(), SyncError> {
+    if !read_step(noise, message)?.is_empty() {
+        return Err(SyncError::Rejected);
+    }
+    Ok(())
 }
 
 /// Snow's own key types leave their keys behind in freed memory. These wipe them.
@@ -212,6 +219,17 @@ mod tests {
         assert_eq!(me.to_bytes(), bytes);
         let shown = format!("{me:?} {me:#?}").to_lowercase();
         assert!(!shown.contains("a7") && !shown.contains("167"), "{shown}");
+    }
+
+    // With such a key the shared secret is always zero, so anyone could work it out.
+    #[test]
+    fn a_public_key_that_hides_nothing_is_refused() {
+        let ours = KeyPair::new([7; 32]);
+        for weak in [0, 1] {
+            let mut theirs = [0; 32];
+            theirs[0] = weak;
+            assert!(ours.dh(&theirs, &mut [0; 32]).is_err());
+        }
     }
 
     #[test]

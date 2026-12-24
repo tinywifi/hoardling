@@ -1,6 +1,6 @@
 use crate::{
-    Identity, MAX_HANDSHAKE, PROTOCOL, SyncError, Timed, keys, read_first, read_frame, write_first,
-    write_frame,
+    Identity, MAX_HANDSHAKE, PROTOCOL, SyncError, Timed, keys, prologue, read_first, read_frame,
+    write_first, write_frame,
 };
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
@@ -93,10 +93,7 @@ pub fn accept_pairing<S: Read + Write>(
     write_frame(&mut s, &shared.proof(&shared.accept))?;
 
     let mut noise = shared.noise(me)?.build_responder()?;
-    let opening = keys::read_step(&mut noise, &read_frame(&mut s, MAX_HANDSHAKE)?)?;
-    if !opening.is_empty() {
-        return Err(SyncError::Rejected);
-    }
+    keys::expect_empty(&mut noise, &read_frame(&mut s, MAX_HANDSHAKE)?)?;
     write_frame(&mut s, &keys::step(&mut noise, my_name.as_bytes())?)?;
     let name = keys::read_step(&mut noise, &read_frame(&mut s, MAX_HANDSHAKE)?)?;
     let peer = peer(&noise, name)?;
@@ -171,7 +168,7 @@ impl Shared {
             out
         };
         // `finish` takes messages of one length only, so these two cannot run together.
-        let transcript = [b"hoardling pairing", &[PROTOCOL][..], offer, accept].concat();
+        let transcript = [&prologue("pairing"), offer, accept].concat();
         Ok(Shared {
             transcript,
             offer: key(b"offer proof"),
@@ -205,8 +202,8 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipe::{End, both, pipe};
-    use std::{collections::HashSet, io};
+    use crate::pipe::{End, Silent, both, pipe};
+    use std::collections::HashSet;
 
     type Outcome = Result<Peer, SyncError>;
 
@@ -403,20 +400,6 @@ mod tests {
 
     #[test]
     fn a_stream_that_times_out_ends_the_attempt() {
-        struct Silent;
-        impl Read for Silent {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::ErrorKind::WouldBlock.into())
-            }
-        }
-        impl Write for Silent {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
         let me = Identity::generate();
         let offer = offer_pairing(Silent, &me, "desk", "12345678");
         assert!(matches!(offer, Err(SyncError::TimedOut)), "{offer:?}");
