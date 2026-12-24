@@ -9,7 +9,7 @@ use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
 use crate::bounded::{self, Clock, Exceeded, Replacer};
 use crate::markup::{self, Unreadable};
-use crate::{Capture, clip};
+use crate::{Capture, address, clip};
 
 const SCAN_LIMIT: usize = 256 * 1024;
 // Where patterns look for text. The others count only without plain text.
@@ -88,7 +88,7 @@ pub struct RuleSpec {
     pub only_apps: Vec<String>,
     /// Found anywhere in the title.
     pub skip_windows: Vec<String>,
-    /// Found anywhere in the address.
+    /// Found anywhere in the address, as it is copied or as browsers show it.
     pub skip_pages: Vec<String>,
     pub skip_patterns: Vec<PatternSpec>,
     /// The first one for an app is used.
@@ -725,7 +725,8 @@ fn why_no_app_fits(name: &str) -> Option<Reason> {
 /// Words that may stand anywhere in a title or an address.
 struct Phrase {
     rule: String,
-    glob: Vec<char>,
+    /// The ways to write it, of which one has to fit.
+    globs: Vec<Vec<char>>,
 }
 
 impl Phrase {
@@ -733,24 +734,27 @@ impl Phrase {
         let rule = text.trim();
         (!rule.is_empty()).then(|| Phrase {
             rule: rule.to_string(),
-            glob: letters(&format!("*{rule}*")),
+            globs: vec![letters(&format!("*{rule}*"))],
         })
     }
 }
 
+/// `forms` gives the ways in which the text can be written.
 fn find_phrases<'a>(
     phrases: &'a [Phrase],
     seen: &Seen,
     part: RulePart,
+    forms: fn(&str) -> Vec<Vec<char>>,
 ) -> impl Iterator<Item = (String, RulePart)> + use<'a> {
     let (text, part) = match seen {
-        Seen::Text(text) => (Some(letters(text)), Some(part)),
+        Seen::Text(text) => (Some(forms(text)), Some(part)),
         Seen::Unreadable => (None, Some(RulePart::Unreadable)),
         Seen::Missing | Seen::NotAllowed => (None, None),
     };
     phrases.iter().filter_map(move |phrase| {
         let part = part.clone()?;
-        let found = text.as_ref().is_none_or(|t| glob_match(&phrase.glob, t));
+        let fits = |form: &Vec<char>| phrase.globs.iter().any(|glob| glob_match(glob, form));
+        let found = text.as_ref().is_none_or(|forms| forms.iter().any(fits));
         found.then(|| (phrase.rule.clone(), part))
     })
 }
@@ -856,7 +860,13 @@ fn page_phrase(text: &str) -> Result<Option<Phrase>, Reason> {
     if letters(text.trim()).starts_with(&letters("about:")) {
         return Err(Reason::NotAWebAddress);
     }
-    Ok(Phrase::new(text))
+    // Browsers show `ü` and copy `%C3%BC` or `xn--`, and people type either.
+    let mut phrase = Phrase::new(text);
+    if let Some(phrase) = &mut phrase {
+        let shown = address::decoded(&format!("*{}*", phrase.rule));
+        phrase.globs.push(letters(&shown));
+    }
+    Ok(phrase)
 }
 
 fn skip_pattern(spec: &PatternSpec) -> Result<Option<Pattern>, Reason> {
@@ -1163,11 +1173,13 @@ impl Rules {
                 &self.skip_windows,
                 &s.window_title,
                 RulePart::Title,
+                |title| vec![letters(title)],
             ))
             .chain(find_phrases(
                 &self.skip_pages,
                 &s.page_address,
                 RulePart::Address,
+                |address| vec![letters(address), letters(&address::decoded(address))],
             ))
             .map(|(rule, part)| Matched {
                 rule,
@@ -2062,6 +2074,41 @@ mod tests {
         let rule = "bank.example/*".to_string();
         assert_eq!(r.before_reading(&s), Wanted::Nothing { rule: rule.clone() });
         assert_eq!(r.allows(&clip("x", None), &s), Verdict::No { rule });
+    }
+
+    #[test]
+    fn address_rule_can_be_written_as_the_browser_shows_it() {
+        let skips = |rule: &str, address: &str| {
+            let r = rules(RuleSpec {
+                skip_pages: strs(&[rule]),
+                ..Default::default()
+            });
+            let s = Source {
+                page_address: Seen::Text(address.into()),
+                ..Default::default()
+            };
+            r.before_reading(&s) != Wanted::All
+        };
+        for (rule, address) in [
+            ("bücher.example", "https://xn--bcher-kva.example/"),
+            ("BÜCHER.example/*", "https://www.xn--bcher-kva.example/a"),
+            ("xn--bcher-kva.example", "https://xn--bcher-kva.example/"),
+            ("xn--bcher-kva.example", "https://bücher.example/"),
+            ("wiki/Schlüssel", "https://a.example/wiki/Schl%C3%BCssel"),
+            (
+                "wiki/Schl%c3%bcssel",
+                "https://a.example/wiki/Schl%C3%BCssel",
+            ),
+            ("wiki/Schl%C3%BCssel", "https://a.example/wiki/Schlüssel"),
+            ("my bank", "https://a.example/my%20bank"),
+            (
+                "bücher.example/my%20bank",
+                "https://xn--bcher-kva.example/my%20bank",
+            ),
+        ] {
+            assert!(skips(rule, address), "{rule} {address}");
+            assert!(!skips(rule, "https://bucher.example/wiki/mybank"), "{rule}");
+        }
     }
 
     #[test]
