@@ -264,6 +264,7 @@ fn is_plain_name(name: &str) -> bool {
 
 /// Saves the file in `dir` and returns its path. It is never opened or run.
 pub fn download(fetch: &dyn Fetch, update: &Update, dir: &Path) -> Result<PathBuf, UpdateError> {
+    remove_unfinished(dir, update);
     let path = dir.join(&update.file);
     let partial = dir.join(format!("{}.{}.partial", update.file, std::process::id()));
     let file = OpenOptions::new()
@@ -275,6 +276,25 @@ pub fn download(fetch: &dyn Fetch, update: &Update, dir: &Path) -> Result<PathBu
         let _ = fs::remove_file(&partial);
     }
     saved.map(|()| path)
+}
+
+// A quit during a download leaves its file behind. Only names that `download` gives are removed,
+// of any version, and not the one of this process, which may be downloading right now.
+fn remove_unfinished(dir: &Path, update: &Update) {
+    let Some((before, after)) = update.file.split_once(&update.version) else {
+        return;
+    };
+    let is_left = |name: &str| {
+        let (file, process) = name.strip_suffix(".partial")?.rsplit_once('.')?;
+        let version = file.strip_prefix(before)?.strip_suffix(after)?;
+        let other = process.parse::<u32>().ok()? != std::process::id();
+        Some(other && Version::parse(version).is_ok())
+    };
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().and_then(is_left) == Some(true) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn save(fetch: &dyn Fetch, update: &Update, file: File) -> Result<(), UpdateError> {
@@ -603,6 +623,32 @@ mod tests {
         assert_eq!(path, dir.path().join(NAME));
         assert_eq!(fs::read(path).unwrap(), FILE);
         assert_eq!(names_in(dir.path()), [NAME]);
+    }
+
+    #[test]
+    fn download_removes_what_an_earlier_run_left_unfinished() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = [
+            "Hoardling-1.9.0-setup.exe",
+            "Hoardling-1.9.0-setup.exe.old.partial",
+            "Hoardling-mine-setup.exe.12.partial",
+            "Other-1.9.0-setup.exe.12.partial",
+            "notes.partial",
+        ];
+        let left = [
+            "Hoardling-1.9.0-setup.exe.123.partial",
+            "Hoardling-1.10.0-setup.exe.77.partial",
+        ];
+        for name in kept.iter().chain(&left) {
+            fs::write(dir.path().join(name), "x").unwrap();
+        }
+        let site = Site::signed(&manifest("1.10.0"), &new_pair());
+        download(&site, &update(), dir.path()).unwrap();
+        let mut names = names_in(dir.path());
+        names.sort();
+        let mut expected = [&kept[..], &[NAME]].concat();
+        expected.sort();
+        assert_eq!(names, expected);
     }
 
     #[test]
