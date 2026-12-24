@@ -71,12 +71,16 @@ unsafe extern "system" fn on_power(
 ) -> u32 {
     // The one event that comes with every wake, and only once.
     if event == PBT_APMRESUMEAUTOMATIC {
-        // SAFETY: posting to a window that is gone only fails.
-        unsafe {
-            let _ = PostMessageW(Some(HWND(context.cast_mut())), WOKE, WPARAM(0), LPARAM(0));
-        }
+        post_woke(HWND(context.cast_mut()));
     }
     0
+}
+
+fn post_woke(window: HWND) {
+    // SAFETY: posting to a window that is gone only fails.
+    unsafe {
+        let _ = PostMessageW(Some(window), WOKE, WPARAM(0), LPARAM(0));
+    }
 }
 
 struct Window(HWND);
@@ -144,7 +148,14 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if message == WOKE || message == taskbar_created() {
+    if message == taskbar_created() {
+        // The tray icon hears of it too, perhaps later than we do, and we may be
+        // hearing of it while the tray icon waits for the taskbar. The callback
+        // changes the icon, so it has to come after both.
+        post_woke(window);
+        return LRESULT(0);
+    }
+    if message == WOKE {
         // SAFETY: null, or the callback of the watch that owns this window.
         unsafe {
             let on_wake = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Callback;
@@ -164,11 +175,12 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::tests::live::{exclusive, pump_until};
+    use crate::shell::Shell;
+    use crate::shell::tests::live::{exclusive, lose_icon, new_taskbar, pump_until, wait_for_icon};
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
     use windows::Win32::UI::WindowsAndMessaging::{
-        HWND_BROADCAST, IsWindow, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+        HWND_BROADCAST, IsWindow, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, SendMessageW,
     };
 
     const LONG: Duration = Duration::from_secs(3);
@@ -219,6 +231,29 @@ mod tests {
         .unwrap();
         pump_until(LONG, || count.get() > 0);
         assert_eq!(count.get(), 1);
+    }
+
+    #[test]
+    fn the_icon_is_back_when_a_new_taskbar_is_reported() {
+        let _lock = exclusive();
+        let shell = Rc::new(Shell::new(Rc::new(|_| {})).unwrap());
+        let changed = Rc::new(RefCell::new(Vec::new()));
+        let (inner, results) = (shell.clone(), changed.clone());
+        let watch = watch(Box::new(move || {
+            results.borrow_mut().push(inner.set_paused(true).is_ok());
+        }))
+        .unwrap();
+        wait_for_icon(&shell, true);
+        lose_icon(&shell);
+        wait_for_icon(&shell, false);
+        assert!(shell.set_paused(true).is_err());
+
+        // The bad order: the watch hears of it before the tray icon does.
+        unsafe { SendMessageW(watch._window.0, taskbar_created(), None, None) };
+        assert!(changed.borrow().is_empty());
+        new_taskbar(&shell);
+        pump_until(LONG, || !changed.borrow().is_empty());
+        assert_eq!(*changed.borrow(), [true]);
     }
 
     #[test]

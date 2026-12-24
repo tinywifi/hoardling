@@ -662,7 +662,7 @@ pub(crate) mod tests {
             assert!(!shell.pause_item.is_checked());
         }
 
-        fn new_taskbar(shell: &Shell) {
+        pub(crate) fn new_taskbar(shell: &Shell) {
             unsafe {
                 let message = RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"));
                 SendMessageW(shell.tray.window_handle(), message, 0, 0);
@@ -670,7 +670,7 @@ pub(crate) mod tests {
         }
 
         // A taskbar that crashed takes the icon with it.
-        fn lose_icon(shell: &Shell) {
+        pub(crate) fn lose_icon(shell: &Shell) {
             let lost = (0..1000).any(|id| unsafe {
                 let mut icon: NOTIFYICONDATAW = std::mem::zeroed();
                 icon.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -682,7 +682,7 @@ pub(crate) mod tests {
         }
 
         // The taskbar answers for the icon as it was until it has caught up.
-        fn wait_for_icon(shell: &Shell, shown: bool) {
+        pub(crate) fn wait_for_icon(shell: &Shell, shown: bool) {
             let as_wanted = || shell.tray.rect().is_some() == shown;
             pump_until(Duration::from_secs(3), as_wanted);
             assert!(as_wanted(), "wanted the icon shown: {shown}");
