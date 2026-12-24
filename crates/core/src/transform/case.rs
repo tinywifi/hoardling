@@ -1,0 +1,320 @@
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::canonical_combining_class;
+
+fn is_mark(c: char) -> bool {
+    canonical_combining_class(c) != 0
+        || matches!(c, '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+}
+
+fn is_apostrophe(c: char) -> bool {
+    c == '\'' || c == '\u{2019}'
+}
+
+fn capitalise(word: &str) -> String {
+    let mut chars = word.chars();
+    let mut out = String::with_capacity(word.len());
+    match chars.next() {
+        Some('ß') => out.push_str("Ss"),
+        Some(first) => out.extend(first.to_uppercase()),
+        None => {}
+    }
+    out.push_str(&chars.as_str().to_lowercase());
+    out
+}
+
+pub(super) fn title_case(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut word = String::new();
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        let joins_word = c.is_alphanumeric()
+            || (is_mark(c) && !word.is_empty())
+            || (is_apostrophe(c)
+                && !word.is_empty()
+                && chars.peek().is_some_and(|n| n.is_alphanumeric()));
+        if joins_word {
+            word.push(c);
+        } else {
+            out.push_str(&capitalise(&word));
+            word.clear();
+            out.push(c);
+        }
+    }
+    out.push_str(&capitalise(&word));
+    out
+}
+
+fn is_word_end(prev_letter: bool, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    prev_letter
+        && !chars
+            .peek()
+            .is_some_and(|&n| n.is_alphabetic() || is_mark(n))
+}
+
+fn push_lower(out: &mut String, c: char, word_end: bool) {
+    if c == 'Σ' && word_end {
+        out.push('ς');
+    } else {
+        out.extend(c.to_lowercase());
+    }
+}
+
+pub(super) fn sentence_case(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut capital_next = true;
+    for c in input.chars() {
+        if c.is_alphabetic() && capital_next {
+            out.extend(c.to_uppercase());
+            capital_next = false;
+        } else {
+            out.push(c);
+            if matches!(c, '.' | '!' | '?' | '\n' | '\r') {
+                capital_next = true;
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn invert_case(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_letter = false;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_lowercase() {
+            out.extend(c.to_uppercase());
+        } else if c.is_uppercase() {
+            let word_end = is_word_end(prev_letter, &mut chars);
+            push_lower(&mut out, c, word_end);
+        } else {
+            out.push(c);
+        }
+        if c.is_alphabetic() {
+            prev_letter = true;
+        } else if !is_mark(c) {
+            prev_letter = false;
+        }
+    }
+    out
+}
+
+fn words(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut prev: Option<char> = None;
+    for (i, &c) in chars.iter().enumerate() {
+        if is_mark(c) {
+            if !current.is_empty() {
+                current.push(c);
+            }
+            continue;
+        }
+        if !c.is_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            prev = None;
+            continue;
+        }
+        if let Some(p) = prev {
+            let next = chars[i + 1..].iter().find(|&&n| !is_mark(n));
+            let after_lower = p.is_lowercase() && c.is_uppercase();
+            let acronym_end =
+                p.is_uppercase() && c.is_uppercase() && next.is_some_and(|n| n.is_lowercase());
+            if after_lower || acronym_end {
+                words.push(std::mem::take(&mut current));
+            }
+        }
+        current.push(c);
+        prev = Some(c);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+pub(super) fn join_words(line: &str, separator: char) -> String {
+    let lowered: Vec<String> = words(line).iter().map(|w| w.to_lowercase()).collect();
+    lowered.join(&separator.to_string())
+}
+
+pub(super) fn camel_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for (i, word) in words(line).iter().enumerate() {
+        if i == 0 {
+            out.push_str(&word.to_lowercase());
+        } else {
+            out.push_str(&capitalise(word));
+        }
+    }
+    out
+}
+
+pub(super) fn slug_line(line: &str) -> String {
+    let folded: Vec<String> = words(&line.replace(is_apostrophe, ""))
+        .iter()
+        .map(|word| to_ascii(word).to_lowercase())
+        .filter(|word| !word.is_empty())
+        .collect();
+    folded.join("-")
+}
+
+// Letters with no canonical decomposition, plus punctuation that has a plain twin.
+const FOLDS: &[(&str, &str)] = &[
+    ("Æǽ", "AE"),
+    ("æ", "ae"),
+    ("Œ", "OE"),
+    ("œ", "oe"),
+    ("Ĳ", "IJ"),
+    ("ĳ", "ij"),
+    ("ØǾ", "O"),
+    ("øǿ", "o"),
+    ("ĐÐ", "D"),
+    ("đð", "d"),
+    ("Ħ", "H"),
+    ("ħ", "h"),
+    ("ŁĿ", "L"),
+    ("łŀ", "l"),
+    ("Ŧ", "T"),
+    ("ŧ", "t"),
+    ("Ŋ", "N"),
+    ("ŋ", "n"),
+    ("ı", "i"),
+    ("ĸ", "k"),
+    ("ſ", "s"),
+    ("Þ", "Th"),
+    ("þ", "th"),
+    ("ß", "ss"),
+    ("‘’‚′", "'"),
+    ("“”„″", "\""),
+    ("‐‑‒–—―−", "-"),
+    ("…", "..."),
+];
+
+pub(super) fn to_ascii(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.nfd() {
+        if c.is_ascii() {
+            out.push(c);
+        } else if c.is_whitespace() {
+            out.push(' ');
+        } else if let Some((_, plain)) = FOLDS.iter().find(|(from, _)| from.contains(c)) {
+            out.push_str(plain);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Transform;
+    use super::super::tests::run;
+
+    #[test]
+    fn upper_expands_sharp_s() {
+        assert_eq!(run(Transform::Upper, "straße ok"), "STRASSE OK");
+    }
+
+    #[test]
+    fn lower_keeps_every_character() {
+        assert_eq!(run(Transform::Lower, "HELLO World"), "hello world");
+        assert_eq!(run(Transform::Lower, "İstanbul"), "i\u{307}stanbul");
+    }
+
+    #[test]
+    fn title_capitalises_each_word() {
+        assert_eq!(
+            run(Transform::Title, "the qUICK brown-fox don't STOP"),
+            "The Quick Brown-Fox Don't Stop"
+        );
+    }
+
+    #[test]
+    fn sentence_only_raises_the_target_letter() {
+        assert_eq!(
+            run(
+                Transform::Sentence,
+                "hello NASA. i'm on iPhone? ok!\nhttps://x/Y"
+            ),
+            "Hello NASA. I'm on iPhone? Ok!\nHttps://x/Y"
+        );
+    }
+
+    #[test]
+    fn camel_splits_words_and_case_changes() {
+        assert_eq!(
+            run(Transform::Camel, "hello world_foo-bar HTTPServer"),
+            "helloWorldFooBarHttpServer"
+        );
+        assert_eq!(
+            run(Transform::Camel, "first line\nsecond one"),
+            "firstLine\nsecondOne"
+        );
+        assert_eq!(run(Transform::Camel, "H2O 4K"), "h2o4k");
+        assert_eq!(run(Transform::Snake, "H2O 4K fooBar"), "h2o_4k_foo_bar");
+    }
+
+    #[test]
+    fn words_keep_marks_from_every_script() {
+        assert_eq!(run(Transform::Snake, "हिन्दी Test"), "हिन्दी_test");
+        assert_eq!(run(Transform::Camel, "हिन्दी test"), "हिन्दीTest");
+        assert_eq!(run(Transform::Kebab, "हिन्दी Test"), "हिन्दी-test");
+    }
+
+    #[test]
+    fn snake_and_kebab() {
+        assert_eq!(
+            run(Transform::Snake, "Hello World-fooBar"),
+            "hello_world_foo_bar"
+        );
+        assert_eq!(
+            run(Transform::Kebab, "Hello World-fooBar"),
+            "hello-world-foo-bar"
+        );
+        assert_eq!(run(Transform::Snake, "a b\n\nc d"), "a_b\n\nc_d");
+    }
+
+    #[test]
+    fn invert_swaps_case() {
+        assert_eq!(run(Transform::Invert, "aBc 12 Dé"), "AbC 12 dÉ");
+    }
+
+    #[test]
+    fn slug_folds_accents_and_drops_punctuation() {
+        assert_eq!(
+            run(Transform::Slug, "  Crème Brûlée — 100% Great!\nSecond Line"),
+            "creme-brulee-100-great\nsecond-line"
+        );
+        assert_eq!(run(Transform::Slug, "Việt Nam"), "viet-nam");
+        assert_eq!(run(Transform::Slug, "Œuvre"), "oeuvre");
+        assert_eq!(run(Transform::Slug, "Æsop"), "aesop");
+        assert_eq!(run(Transform::Slug, "\u{132}sselmeer"), "ijsselmeer");
+        assert_eq!(run(Transform::Slug, "Don't stop"), "dont-stop");
+    }
+
+    #[test]
+    fn ascii_folds_quotes_dashes_and_accents() {
+        assert_eq!(
+            run(Transform::Ascii, "Café “quoted” – naïve😀 ß…"),
+            "Cafe \"quoted\" - naive ss..."
+        );
+        assert_eq!(run(Transform::Ascii, "Việt Nam"), "Viet Nam");
+        assert_eq!(
+            run(Transform::Ascii, "a\u{2005}b\u{2007}c\u{205f}d"),
+            "a b c d"
+        );
+        assert_eq!(run(Transform::Ascii, "Øre Đà łódź þ"), "Ore Da lodz th");
+    }
+
+    #[test]
+    fn combining_marks_stay_with_their_letter() {
+        assert_eq!(run(Transform::Title, "e\u{301}cole"), "E\u{301}cole");
+        assert_eq!(
+            run(Transform::Snake, "cafe\u{301} noir"),
+            "cafe\u{301}_noir"
+        );
+        assert_eq!(run(Transform::Slug, "cafe\u{301} noir"), "cafe-noir");
+    }
+}
