@@ -126,8 +126,9 @@ pub trait Platform {
     /// Empties the clipboard, but only if it still holds the copy it held at that
     /// number. Says whether it did.
     fn clear_clipboard(&self, number: i64) -> Result<bool, Error>;
-    /// Whether the clipboard still holds what `write_clipboard` put there last. In
-    /// doubt it says no.
+    /// Whether the clipboard still holds what `write_clipboard` put there last. It
+    /// goes by the number after that write, so our own clip copied back by another
+    /// program does not count. In doubt it says no.
     fn holds_own_copy(&self) -> bool;
     fn remember_target(&self);
     fn paste(&self) -> Result<Pasted, Error>;

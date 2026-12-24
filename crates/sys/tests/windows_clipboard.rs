@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::env;
 use std::io::Write;
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
@@ -713,12 +714,16 @@ fn own_copy_is_known_from_a_private_one() {
         GetClipboardData(CF_TEXT).unwrap();
         CloseClipboard().unwrap();
     }
-    // Past the test harness's capture: whether deriving a format counts.
-    let _ = writeln!(
-        std::io::stderr(),
-        "clipboard number: {number} written, {} pasted",
-        clipboard::change_number()
+    let formats = powershell(
+        "Add-Type -AssemblyName System.Windows.Forms
+         $data = [System.Windows.Forms.Clipboard]::GetDataObject()
+         $data.GetFormats() | ForEach-Object { $null = $data.GetData($_); $_ }",
     );
+    assert!(formats.contains("UnicodeText"), "{formats}");
+    report(&format!(
+        "number {number} after our write, {} after others read it",
+        clipboard::change_number()
+    ));
     assert!(clipboard::holds_own_copy());
     assert!(read().unwrap().is_none());
     assert!(clipboard::holds_own_copy());
@@ -740,6 +745,58 @@ fn own_copy_is_known_from_a_private_one() {
     raw_formats();
     assert_eq!(promised.asked().len(), 2);
     assert!(clipboard::holds_own_copy());
+}
+
+/// Win+V reads every copy at once, and must not make ours look like another one.
+#[test]
+fn clipboard_history_does_not_take_our_copy_away() {
+    const KEY: &str = r"HKCU\Software\Microsoft\Clipboard";
+    // It changes a setting of the person who runs the tests.
+    if env::var_os("GITHUB_ACTIONS").is_none() {
+        return report("history: not tried outside GitHub");
+    }
+    let _turn = serial();
+    let reg = |args: &[&str]| Command::new("reg").args(args).output().unwrap();
+    let value = "EnableClipboardHistory";
+    reg(&["add", KEY, "/v", value, "/t", "REG_DWORD", "/d", "1", "/f"]);
+    thread::sleep(Duration::from_secs(2));
+    clipboard::write(&[text_format("ours, for the history")]).unwrap();
+    let number = clipboard::change_number();
+    thread::sleep(Duration::from_secs(3));
+    let history = powershell(
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime
+         $board = [Windows.ApplicationModel.DataTransfer.Clipboard,
+             Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+         $items = [Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult,
+             Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+         \"on: $($board::IsHistoryEnabled())\"
+         $wait = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+             $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+             $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }
+         $found = $wait[0].MakeGenericMethod($items).Invoke($null, @($board::GetHistoryItemsAsync()))
+         $null = $found.Wait(5000)
+         \"$($found.Result.Status), items: $($found.Result.Items.Count)\"
+         Get-Service cbdhsvc* | ForEach-Object { \"$($_.Name) $($_.Status)\" }",
+    );
+    report(&format!(
+        "history: {}; number {number} after our write, {} three seconds later",
+        history.replace("\r\n", "; "),
+        clipboard::change_number()
+    ));
+    let is_ours = clipboard::holds_own_copy();
+    reg(&["delete", KEY, "/v", value, "/f"]);
+    assert!(is_ours);
+}
+
+fn powershell(script: &str) -> String {
+    let args = ["-NoProfile", "-STA", "-Command", script];
+    let output = Command::new("powershell").args(args).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Past the test harness's capture, for what only a real system can tell.
+fn report(line: &str) {
+    let _ = writeln!(std::io::stderr(), "clipboard {line}");
 }
 
 #[test]
