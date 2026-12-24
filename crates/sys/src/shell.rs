@@ -3,6 +3,7 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::str::FromStr;
@@ -11,7 +12,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-const ICON_SIZE: u32 = 32;
+// By their width in pixels.
+#[cfg(windows)]
+const DRAWINGS: [(u32, &[u8]); 4] = [
+    (
+        16,
+        include_bytes!("../../../packaging/icon/hoardling-16.png"),
+    ),
+    (
+        20,
+        include_bytes!("../../../packaging/icon/hoardling-20.png"),
+    ),
+    (
+        24,
+        include_bytes!("../../../packaging/icon/hoardling-24.png"),
+    ),
+    (
+        32,
+        include_bytes!("../../../packaging/icon/hoardling-32.png"),
+    ),
+];
+#[cfg(target_os = "macos")]
+const DRAWING: &[u8] = include_bytes!("../../../packaging/icon/hoardlingTemplate@2x.png");
 // Windows has room for 128 units, and the last one has to be zero.
 const LONGEST_TOOLTIP: usize = 127;
 const ERROR_HOTKEY_NOT_REGISTERED: i32 = 1419;
@@ -111,7 +133,11 @@ impl Shell {
 
     pub fn set_paused(&self, on: bool) {
         self.pause_item.set_checked(on);
-        if let Ok(icon) = make_icon(on) {
+        self.draw_icon(on);
+    }
+
+    fn draw_icon(&self, paused: bool) {
+        if let Ok(icon) = make_icon(paused) {
             let _ = set_tray_icon(&self.tray, icon);
         }
     }
@@ -159,7 +185,8 @@ impl Shell {
 
     /// For the moments after which the system may have dropped our hotkeys,
     /// which [`crate::wake`] tells about. Returns the ones it did not give back.
-    /// They keep their id and are tried again the next time.
+    /// They keep their id and are tried again the next time. On Windows the tray
+    /// icon is drawn again too, since a new taskbar can have another scaling.
     pub fn register_again(&self) -> Vec<(u32, Error)> {
         let keys: Vec<(u32, HotKey, String)> = self
             .hotkeys
@@ -167,6 +194,9 @@ impl Shell {
             .iter()
             .map(|(id, key)| (*id, key.hotkey, key.text.clone()))
             .collect();
+        if cfg!(windows) {
+            self.draw_icon(self.pause_item.is_checked());
+        }
         let mut refused = Vec::new();
         for (id, hotkey, text) in keys {
             // Fails when the system has dropped it, which is why we are here.
@@ -285,42 +315,50 @@ fn set_tray_icon(tray: &TrayIcon, icon: Icon) -> tray_icon::Result<()> {
 }
 
 fn make_icon(paused: bool) -> Result<Icon, Error> {
-    Icon::from_rgba(icon_pixels(paused), ICON_SIZE, ICON_SIZE).map_err(os_error)
+    #[cfg(windows)]
+    let drawing = drawing_for(taskbar_dpi());
+    #[cfg(target_os = "macos")]
+    let drawing = DRAWING;
+    let (pixels, size) = icon_pixels(drawing, paused)?;
+    // Only macOS looks at the scale: two pixels of the drawing to a point.
+    Icon::from_rgba_with_scale(pixels, size, size, 2.0).map_err(os_error)
 }
 
-// A heap with a ground line under it, drawn on a 32 pixel grid so that it
-// still reads when the system halves it for a 16 pixel tray.
-fn in_mark(x: f32, y: f32) -> bool {
-    let heap = y <= 22.0 && (x - 16.0).powi(2) + (y - 22.0).powi(2) <= 11.0 * 11.0;
-    let ground = (4.0..28.0).contains(&x) && (25.0..29.0).contains(&y);
-    heap || ground
+/// The drawing that Windows does not have to resize, or else the next larger one.
+/// shortcut: none is larger than 32 pixels, add 40 and 48 if it looks soft above 200 %.
+#[cfg(windows)]
+fn drawing_for(dpi: u32) -> &'static [u8] {
+    let wanted = 16 * dpi / 96;
+    let fitting = DRAWINGS.iter().find(|(size, _)| *size >= wanted);
+    fitting.unwrap_or(&DRAWINGS[DRAWINGS.len() - 1]).1
 }
 
-fn icon_pixels(paused: bool) -> Vec<u8> {
-    // macOS recolours a template using only the alpha, Windows shows the colour.
-    let (r, g, b) = if cfg!(target_os = "macos") {
-        (0, 0, 0)
-    } else {
-        (0x22, 0xb8, 0xa6)
-    };
-    let strength = if paused { 0.4 } else { 1.0 };
-    const STEPS: u32 = 4;
-    let mut out = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
-    for py in 0..ICON_SIZE {
-        for px in 0..ICON_SIZE {
-            let mut inside = 0;
-            for sy in 0..STEPS {
-                for sx in 0..STEPS {
-                    let x = px as f32 + (sx as f32 + 0.5) / STEPS as f32;
-                    let y = py as f32 + (sy as f32 + 0.5) / STEPS as f32;
-                    inside += u32::from(in_mark(x, y));
-                }
-            }
-            let coverage = inside as f32 / (STEPS * STEPS) as f32;
-            out.extend_from_slice(&[r, g, b, (coverage * strength * 255.0).round() as u8]);
+/// Zero while there is no taskbar. `register_again` follows once there is one.
+#[cfg(windows)]
+fn taskbar_dpi() -> u32 {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    // SAFETY: the class name is a constant, and a window that is gone gives zero.
+    unsafe {
+        FindWindowW(windows::core::w!("Shell_TrayWnd"), None)
+            .map_or(0, |taskbar| GetDpiForWindow(taskbar))
+    }
+}
+
+/// The drawing as rows of RGBA, and its width, which is its height too.
+fn icon_pixels(drawing: &[u8], paused: bool) -> Result<(Vec<u8>, u32), Error> {
+    let mut reader = png::Decoder::new(Cursor::new(drawing))
+        .read_info()
+        .map_err(os_error)?;
+    let size = reader.info().width;
+    let mut pixels = vec![0; (size * size * 4) as usize];
+    reader.next_frame(&mut pixels).map_err(os_error)?;
+    if paused {
+        for alpha in pixels.iter_mut().skip(3).step_by(4) {
+            *alpha = *alpha / 5 * 2;
         }
     }
-    out
+    Ok((pixels, size))
 }
 
 fn fit_tooltip(text: &str) -> &str {
@@ -442,24 +480,45 @@ pub(crate) mod tests {
         }
     }
 
-    fn alpha_total(paused: bool) -> u32 {
-        icon_pixels(paused)
-            .iter()
-            .skip(3)
-            .step_by(4)
-            .map(|alpha| u32::from(*alpha))
-            .sum()
+    fn alpha_total(pixels: &[u8]) -> u32 {
+        let alphas = pixels.iter().skip(3).step_by(4);
+        alphas.map(|alpha| u32::from(*alpha)).sum()
     }
 
     #[test]
     fn icon_has_a_mark_and_dims_when_paused() {
-        let pixels = icon_pixels(false);
-        assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
-        let alpha_at = |x: usize, y: usize| pixels[(y * ICON_SIZE as usize + x) * 4 + 3];
-        assert_eq!(alpha_at(16, 18), 255);
-        assert_eq!(alpha_at(0, 0), 0);
-        assert!(alpha_total(true) < alpha_total(false) / 2);
-        assert!(alpha_total(true) > 0);
+        #[cfg(windows)]
+        let drawings = DRAWINGS;
+        #[cfg(target_os = "macos")]
+        let drawings = [(36, DRAWING)];
+        for (width, drawing) in drawings {
+            let (pixels, size) = icon_pixels(drawing, false).unwrap();
+            assert_eq!(size, width);
+            // The lower middle is inside the bundle, the corner is not.
+            let alpha_at = |x: u32, y: u32| pixels[((y * size + x) * 4 + 3) as usize];
+            assert_eq!(alpha_at(size / 2, size * 7 / 8), 255, "{size}");
+            assert_eq!(alpha_at(0, 0), 0, "{size}");
+
+            let (paused, _) = icon_pixels(drawing, true).unwrap();
+            assert!(alpha_total(&paused) < alpha_total(&pixels) / 2, "{size}");
+            assert!(alpha_total(&paused) > 0, "{size}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_drawing_fits_the_scaling() {
+        for (percent, size) in [
+            (100, 16),
+            (125, 20),
+            (150, 24),
+            (175, 32),
+            (200, 32),
+            (300, 32),
+        ] {
+            let (_, width) = icon_pixels(drawing_for(96 * percent / 100), false).unwrap();
+            assert_eq!(width, size, "{percent} %");
+        }
     }
 
     #[test]
@@ -623,6 +682,11 @@ pub(crate) mod tests {
             let as_wanted = || shell.tray.rect().is_some() == shown;
             pump_until(Duration::from_secs(3), as_wanted);
             assert!(as_wanted(), "wanted the icon shown: {shown}");
+        }
+
+        #[test]
+        fn the_taskbar_tells_its_scaling() {
+            assert!(taskbar_dpi() >= 96);
         }
 
         #[test]

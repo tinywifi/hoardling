@@ -52,5 +52,9 @@ def write_iconset(folder):
 
 write_ico(HERE / "hoardling.ico")
 write_iconset(HERE / "hoardling.iconset")
+# The Windows tray shows one of these, by the scaling of the display.
+for size in (16, 20, 24, 32):
+    name = TUNED.get(size, "hoardling.svg")
+    render(name, size).save(HERE / f"hoardling-{size}.png", optimize=True)
 render("hoardling-template.svg", 18).save(HERE / "hoardlingTemplate.png", optimize=True)
 render("hoardling-template.svg", 36).save(HERE / "hoardlingTemplate@2x.png", optimize=True)
