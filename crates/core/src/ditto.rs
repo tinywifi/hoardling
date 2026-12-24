@@ -232,16 +232,19 @@ fn private_folder() -> io::Result<TempDir> {
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o700));
+        builder.tempdir()
     }
     // Windows keeps other users out of the profile. %TEMP% is normally inside
     // it, but may have been moved to a folder everyone can read.
     #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA")
-        && let Ok(folder) = builder.tempdir_in(Path::new(&local).join("Temp"))
     {
-        return Ok(folder);
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::other("there is no private folder for the copy"))?;
+        builder
+            .tempdir_in(local.join("Temp"))
+            .or_else(|_| builder.tempdir_in(&local))
     }
-    builder.tempdir()
 }
 
 fn part(db: &Path, ending: &str) -> PathBuf {
@@ -270,24 +273,30 @@ fn copy_parts(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[derive(PartialEq)]
-struct Stamp {
-    parts: [Option<(u64, SystemTime)>; 3],
-    // Holds SQLite's change counter, which moves even when the clock doesn't.
-    header: Vec<u8>,
+struct Part {
+    len: u64,
+    modified: SystemTime,
+    // The database keeps a change counter here and the log a number for each
+    // time it starts over. They move even when size and time don't.
+    head: Vec<u8>,
 }
 
-fn stamp(db: &Path) -> io::Result<Stamp> {
-    let mut parts = [None; 3];
-    for (slot, ending) in parts.iter_mut().zip(PARTS) {
-        *slot = match fs::metadata(part(db, ending)) {
-            Ok(meta) => Some((meta.len(), meta.modified()?)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
+fn stamp(db: &Path) -> io::Result<Vec<Option<Part>>> {
+    let look = |ending| {
+        let file = match File::open(part(db, ending)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            opened => opened?,
         };
-    }
-    let mut header = Vec::new();
-    File::open(db)?.take(100).read_to_end(&mut header)?;
-    Ok(Stamp { parts, header })
+        let meta = file.metadata()?;
+        let mut head = Vec::new();
+        file.take(100).read_to_end(&mut head)?;
+        Ok(Some(Part {
+            len: meta.len(),
+            modified: meta.modified()?,
+            head,
+        }))
+    };
+    PARTS.into_iter().map(look).collect()
 }
 
 // Copies until nothing moved during the copy.
@@ -615,6 +624,35 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
         assert_eq!(copies, TRIES);
+    }
+
+    #[test]
+    fn a_save_shows_even_when_size_and_time_stay_the_same() {
+        for mode in ["DELETE", "WAL"] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("a.db");
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "journal_mode", mode).unwrap();
+            db.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
+                .unwrap();
+            // After this the next save starts the log again from its beginning.
+            db.execute_batch("PRAGMA wal_checkpoint").unwrap();
+            let look = || {
+                for ending in PARTS {
+                    if let Ok(file) = File::options().write(true).open(part(&path, ending)) {
+                        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+                    }
+                }
+                let sizes = PARTS.map(|e| fs::metadata(part(&path, e)).map_or(0, |m| m.len()));
+                (sizes, stamp(&path).unwrap())
+            };
+            let before = look();
+            assert!(before == look(), "{mode}");
+            db.execute_batch("UPDATE t SET x = 2").unwrap();
+            let after = look();
+            assert_eq!(before.0, after.0, "{mode}");
+            assert!(before.1 != after.1, "{mode}");
+        }
     }
 
     #[test]

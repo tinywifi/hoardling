@@ -798,8 +798,12 @@ fn a_copy_taken_while_ditto_saves_is_whole_or_refused() {
         }
         let path = s.path();
         let done = AtomicBool::new(false);
-        let read_all = || {
-            for _ in 0..4 {
+        let read_some = || {
+            let mut copies = 0;
+            for _ in 0..20 {
+                if copies == 3 {
+                    break;
+                }
                 let mut db = match ditto::open(&path) {
                     Ok(db) => db,
                     Err(DittoError::Io(e)) if e.kind() == ErrorKind::ResourceBusy => continue,
@@ -814,8 +818,9 @@ fn a_copy_taken_while_ditto_saves_is_whole_or_refused() {
                 if rounds.len() != CLIPS || rounds.iter().any(|r| r.is_err() || *r != rounds[0]) {
                     return Err(format!("{mode}: a mix of saves"));
                 }
+                copies += 1;
             }
-            Ok(())
+            Ok(copies)
         };
         let result = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -827,14 +832,17 @@ fn a_copy_taken_while_ditto_saves_is_whole_or_refused() {
                     }
                     db.execute("UPDATE Data SET ooData = ?1", [text(round)])
                         .unwrap();
-                    std::thread::sleep(Duration::from_millis(50));
+                    std::thread::sleep(Duration::from_millis(100));
                 }
             });
-            let result = read_all();
+            let result = read_some();
             done.store(true, Ordering::Relaxed);
             result
         });
-        assert_eq!(result, Ok(()));
+        assert!(
+            result.as_ref().is_ok_and(|copies| *copies > 0),
+            "{result:?}"
+        );
         assert_eq!(s.read().0.len(), CLIPS);
     }
 }
@@ -903,6 +911,17 @@ fn the_private_copy_is_closed_to_others_and_always_removed() {
     drop(file);
     assert!(matches!(ditto::open(&path), Err(DittoError::Damaged(_))));
     assert_eq!(held(), 0, "after a damaged file");
+
+    // Not %TEMP%, which may be open to others.
+    #[cfg(windows)]
+    {
+        fs::write(&path, &whole).unwrap();
+        fs::remove_dir(&temp).unwrap();
+        let _db = ditto::open(&path).unwrap();
+        let profile = fs::read_dir(temp.parent().unwrap()).unwrap();
+        let mut names = profile.map(|f| f.unwrap().file_name().into_string().unwrap());
+        assert!(names.any(|name| name.starts_with("hoardling-ditto-")));
+    }
 }
 
 #[test]
