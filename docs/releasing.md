@@ -68,7 +68,8 @@ folder it names instead, for installed and portable copies alike.
 
 Installing over an older version replaces the program and leaves the data folder
 alone. The portable copy is any folder with a file called `portable` in it.
-Extracting a newer zip over it keeps `data`.
+Extracting a newer zip over it keeps `data`. Setup refuses to install into such a
+folder.
 
 If Hoardling is running, Setup and the uninstaller ask first and then close it
 with `hoardling quit`. They never end it by force on their own.

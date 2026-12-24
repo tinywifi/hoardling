@@ -90,9 +90,12 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  if FileExists(ExpandConstant('{app}\portable')) then
+    Result := ExpandConstant('There is a portable copy of Hoardling in {app}. ') +
+      'Update it with the portable zip, or install into another folder.'
   { After a silent failure Setup still asks through the Restart Manager, }
   { which only ends the program if it was told to with /FORCECLOSEAPPLICATIONS. }
-  if not CloseHoardling(WizardSilent) and not WizardSilent then
+  else if not CloseHoardling(WizardSilent) and not WizardSilent then
     Result := 'Hoardling is still running. Quit it, then run Setup again.';
 end;
 

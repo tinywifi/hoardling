@@ -255,11 +255,20 @@ Check 'the usual folder was kept' ((Hashes) -eq $before)
 $null = Install
 Set-Content "$app\portable" ''
 MakeClips "$app\data"
+Check 'setup refuses to install over it' ((Install) -ne 0)
 UninstallWithoutBox "$app\data"
 Check 'the program is gone' (-not (Test-Path $exe))
 Check 'its clips were kept' (Test-Path "$app\data\hoardling.db")
 Check 'the usual folder was kept' ((Hashes) -eq $before)
 Remove-Item -Recurse $app
+
+'== setup pointed at a portable copy'
+$portable = "$work\portable copy"
+$null = New-Item -ItemType Directory $portable
+Set-Content "$portable\portable" ''
+Check 'setup refuses' ((Install "/DIR=`"$portable`"") -ne 0)
+Check 'nothing was added' (((Get-ChildItem $portable).Name -join ' ') -eq 'portable')
+CheckRemoved
 
 Remove-Item -Recurse $data
 
