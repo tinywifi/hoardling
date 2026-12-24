@@ -4,7 +4,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
+use toml_edit::{
+    Array, ArrayOfTables, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value,
+};
 
 const FILE: &str = "settings.toml";
 const MAX_BACKUPS: u32 = 99;
@@ -722,20 +724,48 @@ fn write_changes(table: &mut dyn TableLike, old: &InlineTable, new: &InlineTable
     }
 }
 
+// An entry of a list, as it stands in the file.
+struct Entry {
+    // As the app would write it, or `None` when it cannot be read.
+    text: Option<String>,
+    item: Item,
+    // What follows its comma on the same line.
+    comment: String,
+}
+
+fn entries_of(key: &str, in_file: Option<&Item>) -> Vec<Entry> {
+    let entry = |(item, comment)| Entry {
+        text: entry_text(key, &item),
+        item,
+        comment,
+    };
+    match in_file {
+        Some(Item::ArrayOfTables(tables)) => {
+            let items = tables.iter().cloned().map(Item::Table);
+            items.map(|item| entry((item, String::new()))).collect()
+        }
+        Some(Item::Value(Value::Array(array))) => {
+            let items = array.iter().cloned().map(Item::Value);
+            let comments = comments_of(array).into_iter().skip(1);
+            items.zip(comments).map(entry).collect()
+        }
+        Some(item) => {
+            let mut item = item.clone();
+            if let Some(value) = item.as_value_mut() {
+                // A comment behind it would swallow the end of the list.
+                value.decor_mut().clear();
+            }
+            vec![entry((item, String::new()))]
+        }
+        None => Vec::new(),
+    }
+}
+
 // Entries that we could not read, and those that someone added since the file was loaded, are not
 // the app's to remove. They stay behind the entries it knows.
 fn write_list(table: &mut dyn TableLike, key: &str, old: &Array, new: &Array) {
     let in_file = table.get(key);
-    let entries: Vec<Item> = match in_file {
-        Some(Item::ArrayOfTables(tables)) => tables.iter().cloned().map(Item::Table).collect(),
-        Some(Item::Value(Value::Array(array))) => array.iter().cloned().map(Item::Value).collect(),
-        Some(item) => vec![item.clone()],
-        None => Vec::new(),
-    };
-    let texts = entries
-        .into_iter()
-        .map(|item| (entry_text(key, &item), item));
-    let mut found: Vec<(Option<String>, Item)> = texts.collect();
+    let mut found = entries_of(key, in_file);
     // After a list in brackets, a [[rule]] added by hand would make the file unreadable.
     let as_tables = new.iter().all(Value::is_inline_table)
         && in_file.is_none_or(|item| item.is_array_of_tables() || item.is_table());
@@ -744,21 +774,25 @@ fn write_list(table: &mut dyn TableLike, key: &str, old: &Array, new: &Array) {
     let mut list = Vec::new();
     for value in new {
         let text = value.to_string();
-        match found.iter().position(|(t, _)| t.as_ref() == Some(&text)) {
-            Some(at) => list.push(found.remove(at).1),
+        match found.iter().position(|e| e.text.as_ref() == Some(&text)) {
+            Some(at) => list.push(found.remove(at)),
             // Someone took it out since.
             None if known(&text) => {}
-            None => list.push(Item::Value(value.clone())),
+            None => list.push(Entry {
+                text: Some(text),
+                item: Item::Value(value.clone()),
+                comment: String::new(),
+            }),
         }
     }
-    found.retain(|(text, _)| text.as_ref().is_none_or(|text| !known(text)));
-    list.extend(found.into_iter().map(|(_, item)| item));
+    found.retain(|e| e.text.as_ref().is_none_or(|text| !known(text)));
+    list.append(&mut found);
 
     if list.is_empty() {
         table.remove(key);
     } else if as_tables {
         let mut tables = ArrayOfTables::new();
-        for mut entry in list.into_iter().filter_map(|item| item.into_table().ok()) {
+        for mut entry in list.into_iter().filter_map(|e| e.item.into_table().ok()) {
             // Tables are written by position, which would bring the old order back.
             entry.set_position(None);
             tables.push(entry);
@@ -770,16 +804,61 @@ fn write_list(table: &mut dyn TableLike, key: &str, old: &Array, new: &Array) {
             }
         }
     } else {
-        let mut array = match in_file {
+        let array = match in_file {
             Some(Item::Value(Value::Array(array))) => array.clone(),
             _ => Array::new(),
         };
-        array.clear();
-        for entry in list.into_iter().filter_map(|item| item.into_value().ok()) {
-            array.push_formatted(entry);
-        }
-        set_like(table, key, Value::Array(array));
+        set_like(table, key, Value::Array(refill(array, list)));
     }
+}
+
+fn refill(mut array: Array, list: Vec<Entry>) -> Array {
+    let join = |comment: &str, gap: &str, line: &str| {
+        // Without a new line the comment would swallow what follows.
+        let rest = if comment.is_empty() || gap.contains('\n') {
+            gap
+        } else {
+            line
+        };
+        format!("{comment}{rest}")
+    };
+    let mut comment = comments_of(&array).swap_remove(0);
+    let end = split_comment(text_of(Some(array.trailing()))).1.to_string();
+    array.clear();
+    for entry in list {
+        let Ok(mut value) = entry.item.into_value() else {
+            continue;
+        };
+        let gap = value.decor().prefix();
+        if gap.is_some() || !comment.is_empty() {
+            let prefix = join(&comment, split_comment(text_of(gap)).1, "\n  ");
+            value.decor_mut().set_prefix(prefix);
+        }
+        array.push_formatted(value);
+        comment = entry.comment;
+    }
+    array.set_trailing(join(&comment, &end, "\n"));
+    array
+}
+
+// The comment behind the opening bracket, and then the one behind each entry. The library keeps
+// them in front of whatever comes next.
+fn comments_of(array: &Array) -> Vec<String> {
+    let gaps = array.iter().map(|value| value.decor().prefix());
+    gaps.chain([Some(array.trailing())])
+        .map(|gap| split_comment(text_of(gap)).0.to_string())
+        .collect()
+}
+
+fn split_comment(gap: &str) -> (&str, &str) {
+    match gap.find('\n') {
+        Some(end) if gap[..end].contains('#') => gap.split_at(end),
+        _ => ("", gap),
+    }
+}
+
+fn text_of(gap: Option<&RawString>) -> &str {
+    gap.and_then(RawString::as_str).unwrap_or("")
 }
 
 // An entry of a list as the app would write it, or `None` when it cannot be read.
@@ -1253,6 +1332,41 @@ mod tests {
         let back = Settings::load(dir.path());
         assert_eq!(back.settings, s);
         assert!(back.pause_recording, "the bad entries are still there");
+    }
+
+    #[test]
+    fn a_comment_stays_with_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "skip_apps = [ # mine\n  \"a\", # first\n  \"b\", # second\n  # above c\n  \"c\", # third\n]\n";
+        write(dir.path(), body);
+        change(dir.path(), |s| s.skip_apps = texts(&["c", "a", "d"]));
+        assert_eq!(
+            read(dir.path()),
+            "skip_apps = [ # mine\n  # above c\n  \"c\", # third\n  \"a\", # first\n  \"d\",\n]\n"
+        );
+
+        for body in [body.replace('\n', "\r\n"), body.replace("\"c\",", "\"c\"")] {
+            for list in [&["b", "c", "d"][..], &["c", "b"], &["d", "a"]] {
+                write(dir.path(), &body);
+                let s = change(dir.path(), |s| s.skip_apps = texts(list));
+                let back = Settings::load(dir.path());
+                assert_eq!((back.settings, back.problem), (s, None));
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_behind_a_single_value_does_no_harm() {
+        let dir = tempfile::tempdir().unwrap();
+        for body in [
+            "skip_apps = 'old' # why\nocr = true\n",
+            "[[skip_apps]]\nx = 1 # why\n",
+            "skip_apps = [ # none yet\n]\n",
+        ] {
+            write(dir.path(), body);
+            let s = change(dir.path(), |s| s.skip_apps.insert(0, "new".to_string()));
+            assert_eq!(Settings::load(dir.path()).settings, s, "{body}");
+        }
     }
 
     #[test]
