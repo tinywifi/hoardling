@@ -292,12 +292,16 @@ fn ends_before(next: Option<char>) -> bool {
     next.is_none_or(|c| c.is_whitespace() || "'\"*|)]}<>.,;:!?\\`".contains(c))
 }
 
-// Whether the address goes on behind its end, after an escaped character as in
-// `x\u0026id=1`, or in place of a value as in `utm_source=<name>`.
+// Whether the address may go on behind its end, after an escaped character as in
+// `x\u0026id=1`, or around a placeholder as in `utm_source=a<name>&id=1`.
 fn is_cut(address: &str, after: &str) -> bool {
-    let mut after = after.chars();
-    match after.next() {
-        Some('\\') => after.next().is_some_and(|c| !"\"\\nrt".contains(c)),
+    let tag = ["</", "<br>", "<br/", "<br "];
+    let mut chars = after.chars();
+    let (first, second) = (chars.next(), chars.next());
+    match first {
+        Some('\\') => second.is_some_and(|c| !"\"\\nrt".contains(c)),
+        Some('<') if !tag.iter().any(|t| after.starts_with(t)) => true,
+        Some('"' | '`') if second.is_some_and(|c| c.is_alphanumeric() || c == '&') => true,
         Some(c) if !c.is_whitespace() => {
             let last = address.rsplit(['?', '&']).next().unwrap_or_default();
             last.split_once('=')
@@ -470,6 +474,8 @@ mod tests {
             ("[text](", ")text"),
             ("[", "](x)"),
             ("<a href=\"", "\">"),
+            ("<b>", "</b>"),
+            ("<b>", "<br>next"),
             ("<", ">"),
             ("url('", "')"),
             ("'see ", "',"),
@@ -519,6 +525,10 @@ mod tests {
             r"https://a.com/?utm_term=a\b&id=1",
             "https://a.com/?utm_source=<source>&id=1",
             "https://a.com/?id=1&utm_source=`name`",
+            "https://a.com/?utm_source=a<b>&id=1",
+            "https://a.com/?utm_source=a<brand>",
+            "https://a.com/?utm_source=a\"b\"&id=1",
+            "https://a.com/?utm_source=a`b`&id=1",
             "\"https://a.com/?utm_source=\" + name",
             "see https://a.com/?gclid=1&utm_source={name}&id=1",
             "see https://a.com/?utm_source=x.Next",
