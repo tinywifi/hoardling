@@ -1,6 +1,7 @@
 use hoardling_core::{Capture, Format};
 use std::fmt;
 
+mod clock;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub mod fake;
 
@@ -13,6 +14,8 @@ pub mod shell;
 mod strips;
 #[cfg(windows)]
 pub mod windows;
+
+pub use clock::utc_offset_minutes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {

@@ -1942,7 +1942,9 @@ name = "hoardling"
 version = "0.1.0"
 dependencies = [
  "hoardling-core",
+ "hoardling-sys",
  "i-slint-backend-testing",
+ "png",
  "slint",
  "slint-build",
  "tempfile",

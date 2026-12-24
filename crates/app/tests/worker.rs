@@ -1,0 +1,270 @@
+use hoardling::preview::Content;
+use hoardling::settings::Settings;
+use hoardling::worker::{self, Job, Reply};
+use hoardling_core::{Capture, ClipId, Format, Row, Store};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct Worker {
+    jobs: Sender<Job>,
+    replies: Receiver<Reply>,
+}
+
+impl Worker {
+    fn new(settings: &Settings) -> Worker {
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let jobs = worker::spawn(Store::in_memory().unwrap(), settings, reply).unwrap();
+        Worker { jobs, replies }
+    }
+
+    fn send(&self, job: Job) {
+        self.jobs.send(job).unwrap();
+    }
+
+    fn next(&self) -> Reply {
+        self.replies.recv_timeout(PATIENCE).expect("a reply")
+    }
+
+    fn store(&self, formats: &[(&str, &[u8])]) {
+        self.send(Job::Capture(capture(formats)));
+        assert!(matches!(self.next(), Reply::Changed));
+    }
+
+    fn list(&self, input: &str) -> Vec<Row> {
+        self.send(list(input, 7));
+        match self.next() {
+            Reply::Rows { ticket: 7, rows } => rows,
+            _ => panic!("no rows for {input}"),
+        }
+    }
+
+    fn lines(&self, input: &str) -> Vec<String> {
+        self.list(input).into_iter().map(|r| r.preview).collect()
+    }
+}
+
+fn capture(formats: &[(&str, &[u8])]) -> Capture {
+    let formats = formats.iter().map(|(name, data)| Format {
+        name: name.to_string(),
+        data: data.to_vec(),
+    });
+    Capture {
+        formats: formats.collect(),
+        source_app: None,
+        at: now(),
+    }
+}
+
+fn now() -> i64 {
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap();
+    since.as_millis() as i64
+}
+
+fn list(input: &str, ticket: u64) -> Job {
+    Job::List {
+        input: input.into(),
+        limit: 100,
+        ticket,
+    }
+}
+
+#[test]
+fn copies_are_stored_and_found() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one")]);
+    worker.store(&[("text/plain", b"two")]);
+    worker.store(&[("text/plain", b"one")]);
+    assert_eq!(worker.lines(""), ["one", "two"]);
+    assert_eq!(worker.lines("tw"), ["two"]);
+}
+
+#[test]
+fn stale_searches_are_dropped() {
+    let (send, replies) = mpsc::channel();
+    let (go, gate) = mpsc::channel::<()>();
+    let reply = move |reply| {
+        let _ = send.send(reply);
+        let _ = gate.recv();
+    };
+    let settings = Settings::default();
+    let jobs = worker::spawn(Store::in_memory().unwrap(), &settings, reply).unwrap();
+
+    // The worker is held in its first reply while the others pile up.
+    jobs.send(list("a", 1)).unwrap();
+    assert!(matches!(
+        replies.recv_timeout(PATIENCE),
+        Ok(Reply::Rows { ticket: 1, .. })
+    ));
+    for ticket in 2..=5 {
+        jobs.send(list("a", ticket)).unwrap();
+        jobs.send(Job::Preview(ClipId(ticket as i64))).unwrap();
+    }
+    jobs.send(Job::Stop).unwrap();
+    drop(go);
+
+    let rest: Vec<Reply> = replies.iter().collect();
+    assert!(matches!(
+        rest[..],
+        [
+            Reply::Rows { ticket: 5, .. },
+            Reply::Preview(ClipId(5), _),
+            Reply::Stopped
+        ]
+    ));
+}
+
+#[test]
+fn bad_query_reports_a_problem() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one")]);
+    for input in ["/[/", "since:never"] {
+        worker.send(list(input, 1));
+        match worker.next() {
+            Reply::Problem(text) => assert!(text.starts_with("bad "), "{text}"),
+            _ => panic!("{input} was accepted"),
+        }
+    }
+    assert_eq!(worker.lines(""), ["one"]);
+}
+
+#[test]
+fn plain_paste_keeps_only_text() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one"), ("text/html", b"<b>one</b>")]);
+    let id = worker.list("")[0].id;
+
+    for (plain, want) in [
+        (true, vec!["text/plain"]),
+        (false, vec!["text/plain", "text/html"]),
+    ] {
+        worker.send(Job::Paste { id, plain });
+        let Reply::Ready(formats) = worker.next() else {
+            panic!("nothing to paste");
+        };
+        let names: Vec<_> = formats.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, want);
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+}
+
+#[test]
+fn plain_paste_of_an_image_keeps_it() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("image/png", b"png")]);
+    let id = worker.list("")[0].id;
+    worker.send(Job::Paste { id, plain: true });
+    assert!(matches!(worker.next(), Reply::Ready(formats) if formats.len() == 1));
+}
+
+#[test]
+fn pasting_moves_a_clip_to_the_top_unless_switched_off() {
+    for (paste_moves_up, want) in [(true, ["one", "two"]), (false, ["two", "one"])] {
+        let worker = Worker::new(&Settings {
+            paste_moves_up,
+            ..Settings::default()
+        });
+        worker.store(&[("text/plain", b"one")]);
+        worker.store(&[("text/plain", b"two")]);
+        let id = worker.list("")[1].id;
+        worker.send(Job::Paste { id, plain: false });
+        assert!(matches!(worker.next(), Reply::Ready(_)));
+        if paste_moves_up {
+            assert!(matches!(worker.next(), Reply::Changed));
+        }
+        assert_eq!(worker.lines(""), want);
+    }
+}
+
+#[test]
+fn pasting_a_deleted_clip_is_a_problem() {
+    let worker = Worker::new(&Settings::default());
+    worker.send(Job::Paste {
+        id: ClipId(9),
+        plain: false,
+    });
+    assert!(matches!(worker.next(), Reply::Problem(_)));
+}
+
+#[test]
+fn too_large_a_copy_is_told() {
+    let worker = Worker::new(&Settings {
+        max_clip_mb: 1,
+        ..Settings::default()
+    });
+    worker.send(Job::Capture(capture(&[(
+        "text/plain",
+        &vec![b'a'; (1 << 20) + 1],
+    )])));
+    match worker.next() {
+        Reply::Problem(text) => assert!(text.contains("1 MB"), "{text}"),
+        _ => panic!("nothing was said"),
+    }
+    assert!(worker.list("").is_empty());
+}
+
+#[test]
+fn limits_are_applied() {
+    let worker = Worker::new(&Settings {
+        max_clips: Some(1),
+        ..Settings::default()
+    });
+    worker.store(&[("text/plain", b"one")]);
+    worker.store(&[("text/plain", b"two")]);
+    assert_eq!(worker.lines(""), ["two", "one"]);
+    worker.send(Job::Expire);
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.lines(""), ["two"]);
+}
+
+#[test]
+fn deleting_removes_the_clip() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one")]);
+    let id = worker.list("")[0].id;
+    worker.send(Job::Delete(vec![id]));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(worker.list("").is_empty());
+}
+
+#[test]
+fn previews_are_made_from_the_stored_clip() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one\ntwo")]);
+    let id = worker.list("")[0].id;
+    worker.send(Job::Preview(id));
+    match worker.next() {
+        Reply::Preview(of, preview) => {
+            assert_eq!(of, id);
+            assert!(matches!(preview.content, Content::Text(text) if text == "one\ntwo"));
+        }
+        _ => panic!("no preview"),
+    }
+}
+
+#[test]
+fn everything_copied_before_the_end_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let (send, replies) = mpsc::channel();
+    let reply = move |reply| {
+        let _ = send.send(reply);
+    };
+    let store = Store::open(&path).unwrap().store;
+    let jobs = worker::spawn(store, &Settings::default(), reply).unwrap();
+    for n in 0..20 {
+        let text = format!("clip {n}");
+        let copied = capture(&[("text/plain", text.as_bytes())]);
+        jobs.send(Job::Capture(copied)).unwrap();
+    }
+    jobs.send(Job::Stop).unwrap();
+    let last = replies.iter().last();
+    assert!(matches!(last, Some(Reply::Stopped)));
+
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.recent(100, None).unwrap().len(), 20);
+}

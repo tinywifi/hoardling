@@ -1,22 +1,22 @@
 pub mod archive;
 mod clip;
 pub mod compare;
+#[cfg(feature = "store")]
+mod expire;
 pub mod qr;
 mod rules;
 #[cfg(feature = "scripts")]
 pub mod script;
-#[cfg(feature = "store")]
-mod expire;
 #[cfg(feature = "store")]
 mod search;
 #[cfg(feature = "store")]
 mod store;
 pub mod transform;
 
-pub use clip::{Capture, ClipId, Format, Kind};
-pub use rules::{PatternSpec, RuleError, RuleSpec, Rules};
+pub use clip::{Capture, ClipId, Format, Kind, percent_decode};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
+pub use rules::{PatternSpec, RuleError, RuleSpec, Rules};
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
