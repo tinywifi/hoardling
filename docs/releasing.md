@@ -186,7 +186,8 @@ download page.
 
 ## Icon
 
-The drawings are the SVG files in `packaging/icon`. The main one sits on a 16
-pixel grid. 20 and 24 pixels have their own drawings, because the main one blurs
-there, and so has 16 pixels on macOS. After a change, run
+The icon is a spotted cloth tied into a bundle, with a yellow slip sticking out.
+The drawings are the SVG files in `packaging/icon`. The main one is for 32 pixels
+and more. 16, 20 and 24 pixels have simpler drawings of their own, because the
+main one blurs there, and so has 16 pixels on macOS. After a change, run
 `uv run packaging/icon/render.py` and commit what it writes.
