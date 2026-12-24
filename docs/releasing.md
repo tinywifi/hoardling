@@ -90,6 +90,9 @@ folder. With `HOARDLING_DATA`, in a folder with a `portable` file, or when the
 usual folder is a link to another one, the uninstaller says where they are and
 leaves them.
 
+Before it removes the program, the uninstaller runs `hoardling give-back-win-v`,
+which returns Win+V to Windows if Hoardling had taken it.
+
 ARM64 needs one more row in the `windows` matrix, `{ arch: arm64, runner: <an
 ARM64 runner> }`. The scripts take `arm64` already, but no ARM64 build has been
 made or tested yet. In December 2026 GitHub's `windows-11-arm` machines had Rust

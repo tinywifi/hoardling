@@ -65,23 +65,30 @@ begin
   end;
 end;
 
-{ Closes Hoardling through its own quit command. Never ends it by force. }
-function CloseHoardling(Silent: Boolean): Boolean;
+{ Runs one of Hoardling's commands and gives it ten seconds. A program that does }
+{ not know the command ends at once with an error, which is fine here. }
+procedure Tell(Command: String);
 var
   Code, Tries: Integer;
+begin
+  Exec(ExpandConstant('{app}\hoardling.exe'), Command, '', SW_HIDE, ewNoWait, Code);
+  Tries := 0;
+  while IsRunning and (Tries < 100) do
+  begin
+    Sleep(100);
+    Tries := Tries + 1;
+  end;
+end;
+
+{ Closes Hoardling through its own quit command. Never ends it by force. }
+function CloseHoardling(Silent: Boolean): Boolean;
 begin
   while IsRunning do
   begin
     if not Silent and (MsgBox('Hoardling is running. Click OK to close it and continue.',
       mbConfirmation, MB_OKCANCEL) <> IDOK) then
       Break;
-    Exec(ExpandConstant('{app}\hoardling.exe'), 'quit', '', SW_HIDE, ewNoWait, Code);
-    Tries := 0;
-    while IsRunning and (Tries < 100) do
-    begin
-      Sleep(100);
-      Tries := Tries + 1;
-    end;
+    Tell('quit');
     if Silent then
       Break;
   end;
@@ -183,11 +190,9 @@ begin
 end;
 
 { If Hoardling took Win+V from Windows, only Hoardling knows how to hand it back. }
-{ Once the program has a command line switch that does it, run it here with Exec, }
-{ hidden, and wait for it to end. Until then Win+V stays dead after an uninstall. }
 procedure GiveBackWinV;
 begin
-  Log('Win+V was not handed back: hoardling.exe has no switch for it yet.');
+  Tell('give-back-win-v');
 end;
 
 procedure RemoveClips;

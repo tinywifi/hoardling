@@ -67,14 +67,22 @@ public static class Desktop {
 '@
 
 # Stands in for a running Hoardling. It quits when told to, unless it is stubborn.
+# It writes down what it was asked and refuses commands it does not know.
+$asked = "$work\asked.txt"
+$env:STAND_IN_LOG = $asked
 Set-Content "$work\stand-in.cs" @'
+using System;
+using System.IO;
 using System.Threading;
 static class StandIn {
-    static void Main(string[] args) {
+    static int Main(string[] args) {
+        File.AppendAllText(Environment.GetEnvironmentVariable("STAND_IN_LOG"), args[0] + "\n");
         var quit = new EventWaitHandle(false, EventResetMode.ManualReset, "HoardlingStandIn");
-        if (args.Length > 0 && args[0] == "quit") quit.Set();
-        else if (args.Length > 0 && args[0] == "stubborn") Thread.Sleep(300000);
-        else quit.WaitOne(300000);
+        if (args[0] == "quit") quit.Set();
+        else if (args[0] == "stubborn") Thread.Sleep(300000);
+        else if (args[0] == "patient") quit.WaitOne(300000);
+        else return 2;
+        return 0;
     }
 }
 '@
@@ -206,6 +214,7 @@ Set-ItemProperty $approved Hoardling ([byte[]](3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 $process = StartStandIn
 Check 'the uninstaller succeeds' ((Uninstall) -eq 0)
 Check 'the running copy quit' $process.HasExited
+Check 'it was asked to give Win+V back after it quit' (((Get-Content $asked | Select-Object -Last 2) -join ' ') -eq 'quit give-back-win-v')
 CheckRemoved
 Check 'the login entry is gone' (-not (LoginEntry) -and -not (Get-ItemProperty $approved).Hoardling)
 Check 'the clips were kept' ((Hashes) -eq $before)
