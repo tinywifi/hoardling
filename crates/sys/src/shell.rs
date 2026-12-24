@@ -159,15 +159,16 @@ impl Shell {
     /// new keys work but the system did not let go of the old ones.
     pub fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
         let hotkey = parse_hotkey(keys)?;
-        {
-            let hotkeys = self.hotkeys.borrow();
-            let same = |key: &Key| key.hotkey.id() == hotkey.id();
-            if hotkeys.get(&id).is_some_and(|key| key.held && same(key)) {
-                return Ok(());
-            }
-            if hotkeys.iter().any(|(other, key)| *other != id && same(key)) {
-                return Err(Error::Hotkey(keys.to_string(), HotkeyProblem::Taken));
-            }
+        let owner = self
+            .hotkeys
+            .borrow()
+            .iter()
+            .find(|(_, key)| key.hotkey.id() == hotkey.id())
+            .map(|(owner, _)| *owner);
+        match owner {
+            Some(owner) if owner == id => return self.renew(id, hotkey, keys),
+            Some(_) => return Err(Error::Hotkey(keys.to_string(), HotkeyProblem::Taken)),
+            None => {}
         }
         self.register(hotkey, keys)?;
         let key = Key {
@@ -201,17 +202,25 @@ impl Shell {
         }
         let mut refused = Vec::new();
         for (id, hotkey, text) in keys {
-            // Fails when the system has dropped it, which is why we are here.
-            let _ = self.manager.unregister(hotkey);
-            let result = self.register(hotkey, &text);
-            if let Some(key) = self.hotkeys.borrow_mut().get_mut(&id) {
-                key.held = result.is_ok();
-            }
-            if let Err(error) = result {
+            if let Err(error) = self.renew(id, hotkey, &text) {
                 refused.push((id, error));
             }
         }
         refused
+    }
+
+    // The system may have dropped a hotkey without a word, so this asks anew.
+    fn renew(&self, id: u32, hotkey: HotKey, keys: &str) -> Result<(), Error> {
+        // Fails when the system has dropped it.
+        let _ = self.manager.unregister(hotkey);
+        let result = self.register(hotkey, keys);
+        let key = Key {
+            hotkey,
+            text: keys.to_string(),
+            held: result.is_ok(),
+        };
+        self.hotkeys.borrow_mut().insert(id, key);
+        result
     }
 
     fn register(&self, hotkey: HotKey, keys: &str) -> Result<(), Error> {
@@ -838,6 +847,19 @@ pub(crate) mod tests {
             assert_eq!(*seen.borrow(), vec![Event::Hotkey(2)]);
             seen.borrow_mut().clear();
             press(VK_F8, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(1)]);
+        }
+
+        #[test]
+        fn setting_the_same_keys_brings_a_lost_hotkey_back() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            lose("Ctrl+Alt+Shift+F9");
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            press(VK_F9, &seen);
             assert_eq!(*seen.borrow(), vec![Event::Hotkey(1)]);
         }
 
