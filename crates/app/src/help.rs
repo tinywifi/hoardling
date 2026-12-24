@@ -295,7 +295,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Transfer, "restore-backup", "Restore a backup", "Replaces the history with a backup. The history you have now is kept beside it."),
     setting(Area::Transfer, "scheduled-backup", "Back up regularly", "Writes a copy of the history to a folder you choose, every day or every week, and keeps the newest few.", Control::List).not_measured(),
     command(Area::Transfer, "export-settings", "Export settings", "Writes settings, keys and rules to one file. Passwords and paired machines are left out."),
-    command(Area::Transfer, "import-settings", "Import settings", "Takes over settings from a file and shows what changes first. Scripts and outside programs stay off until you turn them on yourself."),
+    command(Area::Transfer, "import-settings", "Import settings", "Takes over settings from a file and shows what changes first. It does not turn on scripts, sync or anything else that acts by itself."),
     setting(Area::Sync, "sync", "Sync with your other machines", "Lets you send clips to machines you paired, over the local network and encrypted. While it is on, this computer listens for them.", Control::Switch).not_measured(),
     command(Area::Sync, "pair", "Pair a machine", "Shows an eight-digit code to type on the other machine. Each code works once."),
     command(Area::Sync, "unpair", "Forget this machine", "Stops sending to it and refuses what it sends."),
