@@ -142,10 +142,14 @@ pub struct GlobalHotkey {
 /// for commands, clips and groups.
 pub fn global_hotkey(text: &str) -> Result<GlobalHotkey, String> {
     let chord =
-        normalize(text).ok_or("this is not a key combination; write it like Ctrl+Shift+V")?;
+        normalize(text).ok_or("This is not a key combination; write it like Ctrl+Shift+V")?;
     let (held, key) = split_chord(&chord);
     if !can_be_registered(key) {
-        return Err("this key cannot be used for a hotkey; choose another one".into());
+        return Err("This key cannot be used for a hotkey; choose another one".into());
+    }
+    // It is registered as the main Enter key there, which would then fire too.
+    if cfg!(windows) && key == "Numenter" {
+        return Err("Windows cannot tell Number pad Enter from Enter; choose another key".into());
     }
     let holds = |name: &str| held.split('+').any(|part| part == name);
     if !is_function_key(key) && !["Ctrl", "Alt", "Cmd"].into_iter().any(holds) {
@@ -462,8 +466,16 @@ mod tests {
             let why = global_hotkey(bad).unwrap_err();
             let says = ["write", "choose", "hold"];
             assert!(says.iter().any(|word| why.contains(word)), "{why}");
+            assert!(why.starts_with(char::is_uppercase), "{why}");
             assert!(!why.contains("chord") && !why.contains("Numadd"), "{why}");
             assert!(!why.contains("Num5"), "{why}");
+        }
+    }
+
+    #[test]
+    fn number_pad_enter_is_no_hotkey_on_windows() {
+        for text in ["Ctrl+NumEnter", "Ctrl+Shift+numenter"] {
+            assert_eq!(global_hotkey(text).is_err(), cfg!(windows), "{text}");
         }
     }
 

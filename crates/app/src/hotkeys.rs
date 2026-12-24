@@ -1142,7 +1142,9 @@ mod tests {
             ..press("NumpadEnter")
         };
         assert!(record(pad).unwrap().is_err());
-        assert_eq!(recorded(press("NumpadEnter")).chord, "Ctrl+Numenter");
+        // Without a virtual key it is a Mac, unless this test runs on Windows.
+        let other = record(press("NumpadEnter")).unwrap();
+        assert_eq!(other.is_err(), cfg!(windows));
     }
 
     #[test]
@@ -1215,6 +1217,9 @@ mod tests {
         codes.extend(('A'..='Z').map(|c| format!("Key{c}")));
         codes.extend((0..10).flat_map(|n| [format!("Digit{n}"), format!("Numpad{n}")]));
         codes.extend((1..=24).map(|n| format!("F{n}")));
+        if cfg!(windows) {
+            codes.retain(|code| code != "NumpadEnter");
+        }
         for code in codes {
             let found = recorded(Press {
                 shift: true,
