@@ -50,9 +50,27 @@ pub fn claim(dir: &Path) -> io::Result<Claim> {
 
 impl Server {
     /// Answers commands on a thread of its own, one after the other, for as
-    /// long as the process runs. `on` holds up every later command, and since
-    /// release builds abort on a panic, it must not panic.
-    pub fn listen(mut self, on: impl Fn(Command) -> Answer + Send + 'static) -> io::Result<()> {
+    /// long as the process runs. `control_on` is asked for every command, and
+    /// `on` only sees the ones that are allowed. `on` holds up every later
+    /// command, and since release builds abort on a panic, it must not panic.
+    pub fn listen(
+        self,
+        control_on: impl Fn() -> bool + Send + 'static,
+        on: impl Fn(Command) -> Answer + Send + 'static,
+    ) -> io::Result<()> {
+        let elevated = os::elevated();
+        self.serve(move |command| {
+            if allowed(&command, control_on(), elevated) {
+                on(command)
+            } else if elevated {
+                Err("Hoardling runs as administrator and only takes show, hide and quit".into())
+            } else {
+                Err("Command line control is turned off in the settings of Hoardling".into())
+            }
+        })
+    }
+
+    fn serve(mut self, on: impl Fn(Command) -> Answer + Send + 'static) -> io::Result<()> {
         thread::Builder::new()
             .name("commands".into())
             .spawn(move || {
@@ -66,6 +84,16 @@ impl Server {
                 }
             })
             .map(drop)
+    }
+}
+
+/// A second start and the installer need the window and `quit`. Everything else
+/// is open to any program of this user, so the user has to want that, and an
+/// elevated Hoardling would lend those programs its rights.
+fn allowed(command: &Command, control_on: bool, elevated: bool) -> bool {
+    match command {
+        Command::Start { .. } | Command::Show | Command::Hide | Command::Quit => true,
+        _ => control_on && !elevated,
     }
 }
 
@@ -214,7 +242,8 @@ mod os;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Barrier, mpsc};
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::{Arc, Barrier, mpsc};
 
     pub fn first(dir: &Path) -> Server {
         match claim(dir).unwrap() {
@@ -249,7 +278,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (tell, told) = mpsc::channel();
         first(dir.path())
-            .listen(move |command| {
+            .serve(move |command| {
                 let answer = match command {
                     Command::Search(_) => Err("nothing found".to_string()),
                     _ => Ok("line\nline".to_string()),
@@ -274,13 +303,77 @@ mod tests {
     }
 
     #[test]
+    fn only_the_window_and_quit_are_always_allowed() {
+        let file = || std::env::temp_dir().join("clips");
+        let always = [
+            Command::Start { hidden: false },
+            Command::Start { hidden: true },
+            Command::Show,
+            Command::Hide,
+            Command::Quit,
+        ];
+        let controlled = [
+            Command::Pause,
+            Command::Resume,
+            Command::Copy(1),
+            Command::Paste(1),
+            Command::Add("x".into()),
+            Command::Search("x".into()),
+            Command::Export(file()),
+            Command::Import(file()),
+            Command::Backup(file()),
+        ];
+        for control_on in [false, true] {
+            for elevated in [false, true] {
+                for command in &always {
+                    assert!(allowed(command, control_on, elevated), "{command:?}");
+                }
+                for command in &controlled {
+                    let want = control_on && !elevated;
+                    assert_eq!(allowed(command, control_on, elevated), want, "{command:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_that_is_not_allowed_never_reaches_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tell, told) = mpsc::channel();
+        let control = Arc::new(AtomicBool::new(false));
+        let control_on = Arc::clone(&control);
+        first(dir.path())
+            .listen(
+                move || control_on.load(Relaxed),
+                move |command| {
+                    tell.send(command).unwrap();
+                    Ok(String::new())
+                },
+            )
+            .unwrap();
+        let client = running(dir.path());
+
+        assert!(client.send(&Command::Paste(1)).unwrap().is_err());
+        assert!(client.send(&Command::Quit).unwrap().is_ok());
+        // Turning it on counts at once, but never for an elevated copy, which
+        // is what the Windows runner tests.
+        control.store(true, Relaxed);
+        let answer = client.send(&Command::Paste(2)).unwrap();
+        assert_eq!(answer.is_err(), os::elevated());
+
+        let mut want = vec![Command::Quit];
+        want.extend(answer.is_ok().then_some(Command::Paste(2)));
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), want);
+    }
+
+    #[test]
     fn a_start_during_the_first_ones_start_waits_for_it() {
         let dir = tempfile::tempdir().unwrap();
         let server = first(dir.path());
         let client = running(dir.path());
         let sent = thread::spawn(move || client.send(&Command::Show));
         thread::sleep(Duration::from_millis(300));
-        server.listen(echo).unwrap();
+        server.serve(echo).unwrap();
         assert_eq!(sent.join().unwrap().unwrap(), Ok("show".into()));
     }
 
@@ -319,7 +412,7 @@ mod tests {
     fn a_first_that_ended_makes_room() {
         let dir = tempfile::tempdir().unwrap();
         drop(first(dir.path()));
-        first(dir.path()).listen(echo).unwrap();
+        first(dir.path()).serve(echo).unwrap();
         let answer = running(dir.path()).send(&Command::Hide).unwrap();
         assert_eq!(answer, Ok("hide".into()));
     }
@@ -327,7 +420,7 @@ mod tests {
     #[test]
     fn oversized_message_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        first(dir.path()).listen(echo).unwrap();
+        first(dir.path()).serve(echo).unwrap();
         let client = running(dir.path());
 
         let error = client
@@ -350,7 +443,7 @@ mod tests {
     fn nonsense_does_not_reach_the_app() {
         let dir = tempfile::tempdir().unwrap();
         first(dir.path())
-            .listen(|command| panic!("{command:?} got through"))
+            .serve(|command| panic!("{command:?} got through"))
             .unwrap();
         let client = running(dir.path());
         for message in [
@@ -373,7 +466,7 @@ mod tests {
     #[test]
     fn a_slow_client_does_not_shut_out_the_next() {
         let dir = tempfile::tempdir().unwrap();
-        first(dir.path()).listen(echo).unwrap();
+        first(dir.path()).serve(echo).unwrap();
         let client = running(dir.path());
         let mut slow = greeted(&client);
         // One byte at a time, so no single wait is ever long.
@@ -397,7 +490,7 @@ mod tests {
 
         let (tell, told) = mpsc::channel();
         server
-            .listen(move |command| {
+            .serve(move |command| {
                 tell.send(command).unwrap();
                 Ok(String::new())
             })
@@ -410,7 +503,7 @@ mod tests {
     fn a_panic_in_one_command_does_not_end_the_server() {
         let dir = tempfile::tempdir().unwrap();
         first(dir.path())
-            .listen(|command| match command {
+            .serve(|command| match command {
                 Command::Pause => panic!("a bug in one command"),
                 command => echo(command),
             })

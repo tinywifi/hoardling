@@ -60,6 +60,12 @@ pub fn claim(dir: &Path) -> io::Result<Claim> {
     })))
 }
 
+/// All programs of a user have the same rights here, and no other user can
+/// connect.
+pub fn elevated() -> bool {
+    false
+}
+
 /// The folder for the socket and the lock, which only we can enter. It is
 /// inside the data folder unless that makes the path of the socket too
 /// long. Then it is in /tmp, under a name that every start arrives at.
@@ -204,7 +210,7 @@ mod tests {
         fs::create_dir(dir.path().join("run")).unwrap();
         // Dropping a listener leaves its file, as a crash does.
         drop(UnixListener::bind(dir.path().join("run/socket")).unwrap());
-        first(dir.path()).listen(echo).unwrap();
+        first(dir.path()).serve(echo).unwrap();
         let answer = running(dir.path()).send(&Command::Show).unwrap();
         assert_eq!(answer, Ok("show".into()));
     }
@@ -212,7 +218,7 @@ mod tests {
     #[test]
     fn a_socket_that_answers_is_never_replaced() {
         let dir = tempfile::tempdir().unwrap();
-        first(dir.path()).listen(echo).unwrap();
+        first(dir.path()).serve(echo).unwrap();
         fs::remove_file(dir.path().join("run/lock")).unwrap();
         let answer = running(dir.path()).send(&Command::Show).unwrap();
         assert_eq!(answer, Ok("show".into()));
@@ -222,7 +228,7 @@ mod tests {
     fn a_long_folder_name_works() {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("long name ".repeat(12));
-        first(&dir).listen(echo).unwrap();
+        first(&dir).serve(echo).unwrap();
         let folder = private_folder(&dir.canonicalize().unwrap()).unwrap();
         let answer = running(&dir).send(&Command::Show);
         let mode = mode(&folder);

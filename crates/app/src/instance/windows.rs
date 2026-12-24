@@ -14,7 +14,7 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{
     GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -257,6 +257,29 @@ fn current_user() -> io::Result<String> {
     }
 }
 
+/// Whether this process has more rights than the user's normal programs. Those
+/// can still connect, because Windows does not label the pipe. If Windows does
+/// not say, the answer is the careful one.
+pub fn elevated() -> bool {
+    let mut token = HANDLE::default();
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut length = 0;
+    // SAFETY: the size given is that of `elevation`.
+    let asked = unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).and_then(|()| {
+            let token = OwnedHandle::from_raw_handle(token.0);
+            GetTokenInformation(
+                HANDLE(token.as_raw_handle()),
+                TokenElevation,
+                Some((&raw mut elevation).cast()),
+                size_of_val(&elevation) as u32,
+                &mut length,
+            )
+        })
+    };
+    asked.is_err() || elevation.TokenIsElevated != 0
+}
+
 fn owner(pipe: HANDLE) -> io::Result<String> {
     let mut id = PSID::default();
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
@@ -434,7 +457,7 @@ mod tests {
     fn a_pipe_of_another_user_is_not_trusted() {
         let dir = tempfile::tempdir().unwrap();
         first(dir.path())
-            .listen(|command| panic!("{command:?} got through"))
+            .serve(|command| panic!("{command:?} got through"))
             .unwrap();
         let name = running(dir.path()).0.name;
         // Expecting somebody else makes our own pipe the foreign one.
