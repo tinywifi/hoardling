@@ -43,8 +43,9 @@ pub fn max_bytes(name: &str) -> usize {
         // UTF-16 can shrink to half, and a bitmap to almost nothing. This has
         // room for an 8K screen.
         "CF_UNICODETEXT" | "CF_DIB" | "CF_DIBV5" => 2 * MAX_CLIP_BYTES,
-        // Each character of a path can become nine.
-        "CF_HDROP" => MAX_CLIP_BYTES / 4,
+        // Room for thousands of long paths. Millions of tiny ones would each
+        // take many times their size in memory.
+        "CF_HDROP" => MAX_CLIP_BYTES / 16,
         _ => MAX_CLIP_BYTES,
     }
 }

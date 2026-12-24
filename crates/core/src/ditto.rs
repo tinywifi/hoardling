@@ -395,9 +395,8 @@ impl DittoDb {
 
     /// Hands over one clip at a time, until `each` returns false. An error means
     /// that clips are missing, so whatever was made of the earlier ones has to
-    /// be undone. When only
-    /// some formats of a clip are unusable, each of those is reported as
-    /// skipped just before the clip itself.
+    /// be undone. When only some formats of a clip are unusable, each of those is
+    /// reported as skipped just before the clip itself.
     pub fn clips(
         &mut self,
         mut each: impl FnMut(Result<Incoming, Skipped>) -> bool,
