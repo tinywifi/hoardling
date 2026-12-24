@@ -36,6 +36,15 @@ impl Item {
         let left = self.at.duration_since(now).unwrap_or_default();
         left.min(self.after)
     }
+
+    /// Also moves the end closer after a clock set back.
+    fn settle(&mut self, now: SystemTime) -> Duration {
+        let wait = self.wait(now);
+        if !wait.is_zero() {
+            self.at = now + wait;
+        }
+        wait
+    }
 }
 
 #[derive(Debug, Default)]
@@ -101,8 +110,8 @@ impl Timers {
     }
 
     /// How long until something is due. `None` when the app needs no timer.
-    pub fn next(&self, now: SystemTime) -> Option<Duration> {
-        self.items.iter().map(|item| item.wait(now)).min()
+    pub fn next(&mut self, now: SystemTime) -> Option<Duration> {
+        self.items.iter_mut().map(|item| item.settle(now)).min()
     }
 
     /// Takes off the list what is due. `change` is the clipboard's change number
@@ -110,10 +119,7 @@ impl Timers {
     pub fn take(&mut self, now: SystemTime, change: i64) -> Vec<Due> {
         let mut due = Vec::new();
         self.items.retain_mut(|item| {
-            let wait = item.wait(now);
-            if !wait.is_zero() {
-                // Moves the end closer after a clock set back.
-                item.at = now + wait;
+            if !item.settle(now).is_zero() {
                 return true;
             }
             if item.what != Due::ClearClipboard || item.change == change {
@@ -199,6 +205,14 @@ mod tests {
         assert_eq!(timers.next(at(0)), Some(secs(30)));
         assert_eq!(timers.take(at(0), 5), []);
         assert_eq!(timers.take(at(30), 5), [Due::ClearClipboard]);
+    }
+
+    #[test]
+    fn asking_for_the_next_one_is_enough_after_a_clock_set_back() {
+        let mut timers = Timers::default();
+        timers.clear_clipboard(5, secs(30), at(0) + HOUR);
+        assert_eq!(timers.next(at(0)), Some(secs(30)));
+        assert_eq!(timers.next(at(20)), Some(secs(10)));
     }
 
     #[test]
