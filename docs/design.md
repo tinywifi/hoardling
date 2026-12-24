@@ -49,6 +49,17 @@ Slint uses its software renderer, so no GPU driver is loaded. Hiding the window
 drops thumbnails, list rows and the preview. What stays resident is the listener,
 the hotkeys, the tray icon and a small SQLite page cache.
 
+### Optional features
+
+Sync, OCR, scripting and update checks can each be turned off. A feature that is
+off starts no thread, opens no socket and loads no library, and its commands are
+hidden. Turning one off takes effect at once, without a restart.
+
+Features that are on follow nearly the same rule: they load on first use and are
+released after two idle minutes. The exception is receiving over sync, which has
+to keep listening. Small tools such as text changes and QR codes have no switch,
+because unused code costs no memory worth saving.
+
 ## Storage
 
 SQLite in WAL mode. A clip row holds kind, a short preview, source app, times,
@@ -114,4 +125,5 @@ desktop before each release.
 
 `scripts/bench` fills a database with 1,000 clips, starts the release build, lets
 it settle, then records private working set, private bytes, CPU time, time to show
-the window and search time. SparkClip gets the same run on the same machine.
+the window and search time. It runs once with every optional feature on and once
+with all of them off. SparkClip gets the same run on the same machine.
