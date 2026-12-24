@@ -129,18 +129,18 @@ impl Store {
         if limit == 0 {
             return Ok(indexed(Vec::new()));
         }
-        let mut sql = Sql::new(q);
+        let sql = Sql::new(q);
         match &q.matching {
             Match::All => Ok(indexed(self.run_indexed(sql, limit)?)),
-            Match::Plain(text) if text.chars().count() < 3 => {
+            Match::Plain(text) => {
+                if text.chars().count() >= 3 && self.index_is_whole()? {
+                    match self.search_index(q, text, limit) {
+                        Err(e) => self.note_index_damage(e)?,
+                        found => return found,
+                    }
+                }
                 let re = scan_regex(&regex::escape(text), false)?;
                 self.scan(sql, limit, &re)
-            }
-            Match::Plain(text) => {
-                sql.trigram(text);
-                let rows = self.run_indexed(sql, limit)?;
-                let cut_short = self.long_text_missed(Sql::new(q), limit, &rows)?;
-                Ok(Found { rows, cut_short })
             }
             Match::Wildcard(pattern) => {
                 let re = scan_regex(&wildcard_pattern(pattern), true)?;
@@ -169,6 +169,14 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(&text)?;
         let rows = stmt.query_map(params_from_iter(sql.values), row_from)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    fn search_index(&self, q: &Query, text: &str, limit: u32) -> Result<Found, Error> {
+        let mut sql = Sql::new(q);
+        sql.trigram(text);
+        let rows = self.run_indexed(sql, limit)?;
+        let cut_short = self.long_text_missed(Sql::new(q), limit, &rows)?;
+        Ok(Found { rows, cut_short })
     }
 
     // Whether the search passed over a clip with more text than the index holds.
@@ -241,7 +249,7 @@ impl Store {
 
     // Incremental blob reads touch only the pages of the first bytes, however
     // large the clip is.
-    fn read_head(&self, format_id: i64, buf: &mut Vec<u8>) -> Result<(), Error> {
+    pub(crate) fn read_head(&self, format_id: i64, buf: &mut Vec<u8>) -> Result<(), Error> {
         let mut blob = self
             .conn
             .blob_open(MAIN_DB, "formats", "data", format_id, true)?;

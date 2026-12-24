@@ -502,6 +502,95 @@ fn thousands_of_clean_ups_do_not_break_the_index() {
     assert_eq!(hits(&store, "clip 2055"), 1);
 }
 
+// Both make `add` fail: a structure record with more levels than FTS5 reads,
+// and one that says the index is empty while its pages are still there.
+const BROKEN_INDEX: [&str; 2] = ["x'00000000ff0000018f51000000'", "zeroblob(9)"];
+
+fn break_index(path: &Path, record: &str) {
+    let side = rusqlite::Connection::open(path).unwrap();
+    let changed = side
+        .execute(
+            &format!("UPDATE clip_text_data SET block = {record} WHERE id = 10"),
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+fn assert_index_is_whole(path: &Path, word: &str, clips: i64) {
+    let side = rusqlite::Connection::open(path).unwrap();
+    let count = |sql: &str| -> i64 { side.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let indexed = count("SELECT count(*) FROM clip_text_docsize");
+    assert_eq!(indexed, clips, "clips in the index");
+    let found = count(&format!(
+        "SELECT count(*) FROM clip_text WHERE clip_text MATCH '{word}'"
+    ));
+    assert_eq!(found, clips, "clips the index finds");
+    assert_eq!(count("SELECT count(*) FROM meta"), 0, "work left");
+}
+
+#[test]
+fn a_damaged_index_loses_no_clip_and_is_rebuilt() {
+    for record in BROKEN_INDEX {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        let doomed = new_id(store.add(&text("filler qjzxkwvq", 0)).unwrap());
+        drop(store);
+        let mut store = filled_store(&path, 40);
+        break_index(&path, record);
+
+        new_id(store.add(&text("filler new", 100)).unwrap());
+        new_id(store.add(&text("filler newer", 101)).unwrap());
+        assert_eq!(previews(&store, 1), ["filler newer"]);
+        // Nothing is missing from a search while the index is out of use.
+        assert_eq!(hits(&store, "filler new"), 2);
+        assert_eq!(hits(&store, &filler(7)), 1);
+        assert_eq!(store.delete(&[doomed]).unwrap(), 1);
+
+        // Clips come and go while it is rebuilt, too.
+        assert!(store.compact(200).unwrap());
+        new_id(store.add(&text("filler during", 102)).unwrap());
+        assert!(store.compact(200).unwrap());
+        assert_eq!(hits(&store, "filler during"), 1);
+        compact_all(&mut store);
+
+        assert_index_is_whole(&path, "filler", 43);
+        assert_eq!(hits(&store, "filler during"), 1);
+        assert_eq!(hits(&store, &filler(7)), 1);
+        assert!(!contains(&disk_bytes(&path), b"qjz"), "{record}");
+    }
+}
+
+#[test]
+fn whatever_meets_a_damaged_index_first_has_it_rebuilt() {
+    type Work = fn(&mut Store, ClipId);
+    let first: [(&str, Work); 3] = [
+        ("delete", |s, id| assert_eq!(s.delete(&[id]).unwrap(), 1)),
+        ("search", |s, _| assert_eq!(hits(s, "filler 12"), 1)),
+        ("compact", |s, _| assert!(s.compact(200).unwrap())),
+    ];
+    for (name, work) in first {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = filled_store(&path, 20);
+        let ids: Vec<ClipId> = store
+            .recent(2, None)
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        // Leaves something for `compact` to do.
+        store.delete(&[ids[0]]).unwrap();
+        break_index(&path, BROKEN_INDEX[0]);
+        work(&mut store, ids[1]);
+        compact_all(&mut store);
+        let clips = store.recent(100, None).unwrap().len() as i64;
+        assert!(clips >= 18, "{name}");
+        assert_index_is_whole(&path, "filler", clips);
+    }
+}
+
 #[test]
 fn compact_gives_up_at_once_when_it_cannot_get_a_lock() {
     let dir = tempfile::tempdir().unwrap();
