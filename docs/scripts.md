@@ -1,9 +1,37 @@
 # Scripts
 
-A script runs on a clip when it is copied or pasted. It is written in Rhai, a small
-embedded language whose syntax resembles Rust and JavaScript. Scripts come from
-settings and may have been copied from the internet, so they only ever see the one
-clip they are given.
+A script runs on a clip when it is copied, when it is pasted, or when you ask for it.
+It is written in Rhai, a small
+embedded language whose syntax resembles Rust and JavaScript. Scripts may
+have been copied from the internet, so they only ever see the one clip they are
+given. Scripts are off until you turn on "Scripts" in the settings.
+
+## Files
+
+Each script is one file whose name ends in `.rhai`, in the `scripts` folder inside
+Hoardling's data folder. Create the folder if it is not there. The file name without
+`.rhai` is the name of the script. The first line says when it runs:
+
+| first line       | the script runs            |
+|------------------|----------------------------|
+| `// use: copy`   | on every copy              |
+| `// use: paste`  | on every paste             |
+| `// use: demand` | only when you ask for it   |
+
+Scripts for the same use run one after another in the order of their names, ignoring
+case. Each one sees what the one before it changed. To set the order, start the names
+with numbers, such as `10-links.rhai` and `20-trim.rhai`.
+
+Hoardling reads the files at the first use and again after two minutes without one.
+Opening the list of scripts reads them at once.
+
+A file may be at most 64 KiB, and only the first 32 files run. All the scripts of one
+copy or paste have 10 seconds together. A script that has started is not stopped by
+this, only by its own limits.
+
+If a script fails, or a script for that use cannot run, none of the changes are kept
+and the message names the script and the line. The scripts after it still run, so
+that one of them can still drop the clip.
 
 ## The clip
 
@@ -77,7 +105,7 @@ with `try { ... } catch { ... }`.
 
 ## Limits
 
-A run stops with an error, and the clip is saved unchanged, when it exceeds any of:
+A run stops with an error, and the clip stays unchanged, when it exceeds any of:
 
 - 1,000,000 operations
 - 250 ms of wall time, without the time spent waiting for programs
@@ -94,26 +122,38 @@ Errors carry the line number of the failing statement.
 
 ## Examples
 
-Drop clips copied from a password manager:
+On copy, drop clips from a password manager:
 
 ```rust
+// use: copy
 if clip.app == "KeePassXC.exe" || clip.app == "1Password.exe" {
     skip();
 }
 ```
 
-Strip tracking parameters from copied links and file them in a group:
+On copy, strip tracking parameters from links and file them in a group:
 
 ```rust
-if matches(clip.text, "^https?://\\S+$") {
+// use: copy
+if clip.text != () && matches(clip.text, "^https?://\\S+$") {
     clip.text = replace(clip.text, "[?&]utm_[a-z]+=[^&]*", "");
     clip.group = "links";
 }
 ```
 
-Sort the lines of a clip with a program listed as `sort`:
+On paste, leave out the spaces and empty lines at the end:
 
 ```rust
+// use: paste
+if clip.text != () {
+    clip.text = replace(clip.text, "\\s+$", "");
+}
+```
+
+On demand, sort the lines with a program listed as `sort`:
+
+```rust
+// use: demand
 if clip.text != () {
     clip.text = run("sort", clip.text);
 }

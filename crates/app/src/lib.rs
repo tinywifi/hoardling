@@ -11,6 +11,7 @@ pub mod log;
 pub mod notices;
 pub mod programs;
 pub mod reader;
+pub mod scripts;
 pub mod settings;
 pub mod settings_file;
 pub mod settings_view;
