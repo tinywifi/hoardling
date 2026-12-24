@@ -329,6 +329,8 @@ export component MainWindow inherits Window {
 
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
+    // What stands in for the list while it is empty.
+    property <string> nothing: root.rows.length > 0 ? "" : root.query.is-empty ? "Nothing copied yet" : "No matches";
 
     title: "Hoardling";
     preferred-width: 720px;
@@ -414,6 +416,11 @@ export component MainWindow inherits Window {
             return true;
         }
         return false;
+    }
+
+    pure function label-of(clip: ClipRow) -> string {
+        let label = clip.line + ", " + clip.age + clip.age-unit;
+        return clip.pinned ? label + ", kept" : label;
     }
 
     function move(by: int, extend: bool) -> bool {
@@ -541,7 +548,7 @@ export component MainWindow inherits Window {
                             chosen => { root.chosen(index, false); }
 
                             accessible-role: list-item;
-                            accessible-label: clip.line + ", " + clip.age + clip.age-unit;
+                            accessible-label: root.label-of(clip);
                             accessible-item-index: index;
                             accessible-item-selectable: true;
                             accessible-item-selected: self.selected || clip.marked;
@@ -550,11 +557,11 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.rows.length == 0: Label {
+                if !root.nothing.is-empty: Label {
                     x: Theme.edge;
                     y: Theme.gap;
                     height: Theme.row;
-                    text: root.query.is-empty ? "Nothing copied yet" : "No matches";
+                    text: root.nothing;
                     color: Theme.quiet;
                 }
 
@@ -609,6 +616,18 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    // The focus stays in the search field, so nothing else would tell a screen reader which clip is
+    // selected. With `visible: false` it would not be told either.
+    spoken := Rectangle {
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: 1px;
+        accessible-role: text;
+        accessible-label: root.has-selection ? root.label-of(root.rows[root.selected]) : root.nothing;
+        accessible-live-region: polite;
     }
 
     // With no frame, this is all that separates the window from a white page behind it.

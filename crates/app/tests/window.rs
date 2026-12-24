@@ -5,7 +5,7 @@ use std::time::Duration;
 use hoardling::footer::hints;
 use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme};
-use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery};
 use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{Color, ComponentHandle, LogicalPosition, ModelRc, SharedString, VecModel};
@@ -683,6 +683,35 @@ fn luminance(colour: Color) -> f32 {
         }
     };
     0.2126 * linear(colour.red()) + 0.7152 * linear(colour.green()) + 0.0722 * linear(colour.blue())
+}
+
+#[test]
+fn a_screen_reader_hears_what_is_selected() {
+    let mut rows = clips(3);
+    rows[0].pinned = true;
+    let fixture = Fixture::new(rows);
+    let heard = || {
+        let found = ElementHandle::find_by_element_id(&fixture.window, "MainWindow::spoken");
+        let found: Vec<_> = found.collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].accessible_live_region(),
+            Some(AccessibleLiveness::Polite)
+        );
+        found[0].accessible_label().unwrap()
+    };
+    assert_eq!(heard(), "clip 1, 3m, kept");
+    assert_eq!(
+        fixture.built_rows()[0].accessible_label().unwrap(),
+        "clip 1, 3m, kept"
+    );
+    fixture.press(Key::DownArrow);
+    assert_eq!(heard(), "clip 2, 3m");
+
+    fixture.window.set_rows(ModelRc::default());
+    assert_eq!(heard(), "Nothing copied yet");
+    fixture.type_text("a");
+    assert_eq!(heard(), "No matches");
 }
 
 #[test]
