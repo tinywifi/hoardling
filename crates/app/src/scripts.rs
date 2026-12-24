@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use hoardling_core::script::{Outcome, Runner, Script, ScriptClip, ScriptError};
 
@@ -17,6 +17,8 @@ pub const MAX_SCRIPTS: usize = 32;
 /// stopped, so the last one can go past this by its own limits.
 pub const TOTAL_TIME: Duration = Duration::from_secs(10);
 pub const IDLE: Duration = Duration::from_secs(2 * 60);
+
+const LEFT: &str = "The clip was left unchanged.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Use {
@@ -51,14 +53,44 @@ pub struct Ran {
 
 pub struct Scripts {
     folder: PathBuf,
-    loaded: Option<Vec<Loaded>>,
+    loaded: Option<Loaded>,
     last_used: Option<Instant>,
 }
 
 struct Loaded {
+    seen: Vec<Seen>,
+    items: Vec<Item>,
+}
+
+/// What a look at the folder tells about one entry, without opening it.
+#[derive(PartialEq, Eq)]
+struct Seen {
+    name: String,
+    path: PathBuf,
+    file: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+struct Item {
     name: String,
     used: Option<Use>,
-    script: Result<Script, String>,
+    script: Result<Script, Problem>,
+    /// Whether the log was told that this one has no use.
+    told: bool,
+}
+
+struct Problem {
+    said: String,
+    /// The engine's own words. They quote the script, which may hold a secret,
+    /// so only the list shows them.
+    detail: Option<String>,
+}
+
+impl From<String> for Problem {
+    fn from(said: String) -> Problem {
+        Problem { said, detail: None }
+    }
 }
 
 impl Scripts {
@@ -71,14 +103,9 @@ impl Scripts {
         }
     }
 
-    /// Forgets what was read, so that the next use reads the files again.
-    pub fn reload(&mut self) {
-        self.loaded = None;
-    }
-
     /// Reads the files now and gives them in the order in which they run.
     pub fn list(&mut self, now: Instant) -> Result<Vec<Listed>, String> {
-        self.reload();
+        self.loaded = None;
         self.last_used = Some(now);
         Ok(self
             .load()?
@@ -86,7 +113,11 @@ impl Scripts {
             .map(|s| Listed {
                 name: s.name.clone(),
                 used: s.used,
-                problem: s.script.as_ref().err().cloned(),
+                problem: s
+                    .script
+                    .as_ref()
+                    .err()
+                    .map(|p| p.detail.clone().unwrap_or_else(|| p.said.clone())),
             })
             .collect())
     }
@@ -150,48 +181,49 @@ impl Scripts {
         }
         let start = clock();
         self.last_used = Some(start);
-        let all = match self.load() {
-            Ok(all) => all,
-            Err(error) => return unchanged(clip, Some(error)),
+        let items = match self.load() {
+            Ok(items) => items,
+            Err(e) => return unchanged(clip, Some(format!("{e} {LEFT}"))),
         };
-        let chosen: Vec<&Loaded> = all
-            .iter()
-            .filter(|s| s.used == Some(used) && only.is_none_or(|name| s.name == name))
-            .collect();
-        if chosen.is_empty() {
-            let error = only.map(|_| {
-                "There is no script with this name to run on demand. Choose one from the list."
-                    .to_owned()
-            });
-            return unchanged(clip, error);
-        }
 
         let allowed = switches.outside_programs && !switches.elevated;
         let late = || clock().saturating_duration_since(start) >= TOTAL_TIME;
         let mut current = clip.clone();
-        let mut error = None;
-        for loaded in chosen {
-            let name = &loaded.name;
-            if late() {
-                error.get_or_insert_with(|| {
-                    format!(
-                        "The scripts took more than {} seconds together, so \"{name}\" and those \
-                         after it did not run. Make them faster or use fewer.",
-                        TOTAL_TIME.as_secs()
-                    )
-                });
-                break;
+        let mut said = Vec::new();
+        let (mut failed, mut found, mut was_late) = (false, false, false);
+        for item in items {
+            let name = &item.name;
+            // It may be meant for this copy or paste, so it counts as failed.
+            if item.used.is_none() && used != Use::Demand {
+                failed = true;
+                if let (false, Err(p)) = (item.told, &item.script) {
+                    item.told = true;
+                    said.push(format!("Script \"{name}\" did not run. {}", p.said));
+                }
+                continue;
             }
-            let script = match &loaded.script {
+            if item.used != Some(used) || only.is_some_and(|only| only != name) {
+                continue;
+            }
+            found = true;
+            if !was_late && late() {
+                (failed, was_late) = (true, true);
+                said.push(format!(
+                    "The scripts took more than {} seconds together, so \"{name}\" and those after \
+                     it may not start programs. Make them faster or use fewer.",
+                    TOTAL_TIME.as_secs()
+                ));
+            }
+            let script = match &item.script {
                 Ok(script) => script,
-                Err(problem) => {
-                    error
-                        .get_or_insert_with(|| format!("Script \"{name}\" did not run. {problem}"));
+                Err(p) => {
+                    failed = true;
+                    said.push(format!("Script \"{name}\" did not run. {}", p.said));
                     continue;
                 }
             };
             // What the runner said is safe to show; what a script throws is not.
-            let failed = RefCell::new(None);
+            let refused = RefCell::new(None);
             let watched = |program: &str, input: &str| {
                 let answer = if late() {
                     Err("the scripts ran out of time".to_owned())
@@ -199,50 +231,68 @@ impl Scripts {
                     runner(program, input)
                 };
                 if let Err(e) = &answer {
-                    *failed.borrow_mut() = Some(e.clone());
+                    *refused.borrow_mut() = Some(e.clone());
                 }
                 answer
             };
             let watched: Option<Runner<'_>> = if allowed { Some(&watched) } else { None };
-            // After an error no change is kept, but the later scripts still run,
-            // so that one which drops private copies can still do so.
-            let input = if error.is_none() {
-                current.clone()
-            } else {
+            // After a failure no change is kept, but the later scripts still
+            // run, so that one which drops private copies can still do so.
+            let input = if failed {
                 clip.clone()
+            } else {
+                current.clone()
             };
             match script.run_with(input, watched) {
                 Ok(Outcome::Keep(changed)) => current = changed,
                 Ok(Outcome::Skip) => {
                     return Ran {
                         outcome: Outcome::Skip,
-                        error,
+                        error: (!said.is_empty()).then(|| said.join(" ")),
                     };
                 }
                 Err(e) => {
-                    error.get_or_insert_with(|| {
-                        describe(name, &e, failed.into_inner().as_deref(), switches)
-                    });
+                    failed = true;
+                    said.push(describe(
+                        name,
+                        &e,
+                        refused.into_inner().as_deref(),
+                        switches,
+                    ));
                 }
             }
         }
         self.last_used = Some(clock());
-        match error {
-            None => Ran {
+        if only.is_some() && !found {
+            let error =
+                "There is no script with this name to run on demand. Choose one from the list.";
+            return unchanged(clip, Some(error.to_owned()));
+        }
+        if failed {
+            let error = (!said.is_empty()).then(|| format!("{} {LEFT}", said.join(" ")));
+            unchanged(clip, error)
+        } else {
+            Ran {
                 outcome: Outcome::Keep(current),
                 error: None,
-            },
-            Some(e) => unchanged(clip, Some(format!("{e} The clip was left unchanged."))),
+            }
         }
     }
 
-    fn load(&mut self) -> Result<&[Loaded], String> {
-        if self.loaded.is_none() {
-            self.loaded = Some(read_folder(&self.folder).map_err(|e| {
-                format!("The scripts folder could not be read ({e}). Check that you may open it.")
-            })?);
+    /// Looks at the folder, and reads the files again if anything in it differs.
+    fn load(&mut self) -> Result<&mut [Item], String> {
+        let seen = look(&self.folder).map_err(|e| {
+            format!("The scripts folder could not be read ({e}). Check that you may open it.")
+        })?;
+        if self.loaded.as_ref().is_none_or(|l| l.seen != seen) {
+            let items = seen
+                .iter()
+                .enumerate()
+                .map(|(at, entry)| read_script(entry, at < MAX_SCRIPTS))
+                .collect();
+            self.loaded = Some(Loaded { seen, items });
         }
-        Ok(self.loaded.as_deref().unwrap_or_default())
+        Ok(self.loaded.as_mut().map_or(&mut [], |l| &mut l.items))
     }
 }
 
@@ -253,69 +303,89 @@ fn unchanged(clip: ScriptClip, error: Option<String>) -> Ran {
     }
 }
 
-fn read_folder(folder: &Path) -> io::Result<Vec<Loaded>> {
+fn look(folder: &Path) -> io::Result<Vec<Seen>> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    let mut files = Vec::new();
+    let mut seen = Vec::new();
     for entry in entries {
-        let path = entry?.path();
+        let entry = entry?;
+        let path = entry.path();
         let is_script = path
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("rhai"));
-        // Anything but a file, a pipe for one, could block the read.
-        if is_script && path.is_file() {
-            let name = path
+        let hidden = entry.file_name().as_encoded_bytes().starts_with(b".");
+        if !is_script || hidden || entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        // Through a link, to what it points at.
+        let metadata = fs::metadata(&path).ok();
+        seen.push(Seen {
+            name: path
                 .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy()
-                .into_owned();
-            files.push((name, path));
-        }
+                .into_owned(),
+            file: metadata.as_ref().is_some_and(fs::Metadata::is_file),
+            len: metadata.as_ref().map_or(0, fs::Metadata::len),
+            modified: metadata.and_then(|m| m.modified().ok()),
+            path,
+        });
     }
-    files.sort_by_cached_key(|(name, path)| (name.to_lowercase(), path.clone()));
-    Ok(files
-        .into_iter()
-        .enumerate()
-        .map(|(at, (name, path))| read_script(name, &path, at < MAX_SCRIPTS))
-        .collect())
+    seen.sort_by_cached_key(|s| (s.name.to_lowercase(), s.path.clone()));
+    Ok(seen)
 }
 
-fn read_script(name: String, path: &Path, within_count: bool) -> Loaded {
+fn read_script(entry: &Seen, within_count: bool) -> Item {
     let mut bytes = Vec::new();
-    let read = fs::File::open(path).and_then(|f| {
-        f.take(MAX_FILE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map(drop)
-    });
+    // Anything but a file, a pipe for one, could block the read.
+    let read = if entry.file {
+        fs::File::open(&entry.path).and_then(|f| {
+            f.take(MAX_FILE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map(drop)
+        })
+    } else {
+        Err(io::Error::other(
+            "it is not a file, or a link that leads nowhere",
+        ))
+    };
     // The use is read even from a file that cannot run, so that a copy or a
     // paste can say that it did not.
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let used = use_of(text);
     let script = if let Err(e) = read {
-        Err(format!(
-            "The file could not be read ({e}). Check that you may open it."
-        ))
+        Err(format!("The file could not be read ({e}). Check that you may open it.").into())
     } else if !within_count {
-        Err(format!(
-            "Only the first {MAX_SCRIPTS} scripts run. Remove some."
-        ))
+        Err(format!("Only the first {MAX_SCRIPTS} scripts run. Remove some.").into())
     } else if bytes.len() > MAX_FILE_BYTES {
-        Err(format!(
-            "The file is larger than {} KiB. Make it shorter.",
-            MAX_FILE_BYTES / 1024
-        ))
+        let most = MAX_FILE_BYTES / 1024;
+        Err(format!("The file is larger than {most} KiB. Make it shorter.").into())
     } else if std::str::from_utf8(&bytes).is_err() {
-        Err("The file is not UTF-8 text. Save it as UTF-8.".to_owned())
+        Err("The file is not UTF-8 text. Save it as UTF-8."
+            .to_owned()
+            .into())
     } else if used.is_none() {
-        Err("The first line has to be // use: copy, // use: paste or // use: demand.".to_owned())
+        let said = "The first line has to be // use: copy, // use: paste or // use: demand.";
+        Err(said.to_owned().into())
     } else {
-        Script::compile(text).map_err(|e| format!("It has a mistake: {e}."))
+        Script::compile(text).map_err(|e| {
+            let at = e.line.map(|line| format!(" at line {line}"));
+            Problem {
+                said: format!("It has a mistake{}.", at.unwrap_or_default()),
+                detail: Some(format!("It has a mistake: {e}.")),
+            }
+        })
     };
-    Loaded { name, used, script }
+    Item {
+        name: entry.name.clone(),
+        used,
+        script,
+        told: false,
+    }
 }
 
 fn use_of(text: &str) -> Option<Use> {
@@ -338,6 +408,11 @@ fn describe(
 ) -> String {
     let message = error.message.as_str();
     let runtime = message.strip_prefix("Runtime error: ").unwrap_or(message);
+    // From inside a function of the script, rhai adds where it was.
+    let runtime = match runtime.split_once("\nin ") {
+        Some((inner, _)) => inner.rfind(" (line ").map_or(inner, |at| &inner[..at]),
+        None => runtime,
+    };
     let why = if let Some(failed) = program_failed.filter(|f| *f == runtime) {
         failed.to_owned()
     } else if runtime == "scripts may not start programs" {
@@ -365,6 +440,10 @@ fn describe(
             ("bad pattern", "a pattern is not valid"),
             ("programs took more than", "its programs took too long"),
             (
+                "Too many operations",
+                "it goes over the limit of operations",
+            ),
+            (
                 "Function not found",
                 "it calls a function that does not exist, or with the wrong kind of value",
             ),
@@ -389,7 +468,6 @@ fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
     use std::thread;
 
     const ON: Switches = Switches {
@@ -520,6 +598,7 @@ mod tests {
         for (body, why) in [
             // Which of the two limits comes first depends on the machine.
             ("loop { }", "limit"),
+            ("fn inner() { loop { } }\ninner();", "limit"),
             ("nothing();", "function that does not exist"),
             ("x = 1;", "never set"),
             ("clip.text = 1;", "wrong type"),
@@ -617,70 +696,225 @@ mod tests {
     }
 
     #[test]
-    fn one_copy_has_a_total_time() {
-        let (_dir, mut s) = folder(&[
-            ("1.rhai", "// use: copy\nclip.text = run(\"x\", \"\");"),
-            ("2.rhai", "// use: copy\nskip();"),
-        ]);
-        let now = std::cell::Cell::new(Instant::now());
-        let slow = |_: &str, _: &str| {
-            now.set(now.get() + TOTAL_TIME);
-            Ok("late".to_owned())
-        };
-        let ran = s.on_copy(clip("a"), ON, &slow, &|| now.get());
-        assert_eq!(text(&ran), "a");
-        assert!(ran.error.unwrap().contains("\"2\""));
-    }
-
-    #[test]
     fn engine_is_gone_after_two_minutes() {
-        let (dir, mut s) = folder(&[("a.rhai", "// use: copy\nclip.text = \"old\";")]);
+        let (_dir, mut s) = folder(&[("a.rhai", "// use: copy\n")]);
         assert_eq!(s.expiry(), None);
         let start = Instant::now();
         s.on_copy(clip("a"), ON, &no_programs, &|| start);
-        fs::write(
-            dir.path().join("scripts/a.rhai"),
-            "// use: copy\nclip.text = \"new\";",
-        )
-        .unwrap();
-        // A copy does not look at the folder again.
-        assert_eq!(text(&copy(&mut s, "a")), "old");
         let at = s.expiry().unwrap();
         s.expire(at - Duration::from_secs(1));
         assert!(s.loaded.is_some());
         s.expire(at);
         assert!(s.loaded.is_none() && s.expiry().is_none());
-        assert_eq!(text(&copy(&mut s, "a")), "new");
     }
 
     #[test]
-    fn copies_keep_their_order_while_a_program_runs() {
+    fn a_new_edited_or_removed_script_counts_at_the_next_copy() {
+        let (dir, mut s) = folder(&[("a.rhai", "// use: copy\nclip.text += \"1\";")]);
+        let file = |name: &str| dir.path().join("scripts").join(name);
+        assert_eq!(text(&copy(&mut s, "")), "1");
+        fs::write(file("a.rhai"), "// use: copy\nclip.text += \"22\";").unwrap();
+        assert_eq!(text(&copy(&mut s, "")), "22");
+        fs::write(file("b.rhai"), "// use: copy\nskip();").unwrap();
+        assert_eq!(copy(&mut s, "").outcome, Outcome::Skip);
+        fs::remove_file(file("b.rhai")).unwrap();
+        assert_eq!(text(&copy(&mut s, "")), "22");
+    }
+
+    #[test]
+    fn a_script_without_a_use_is_said_once_and_keeps_the_clip_unchanged() {
+        let (dir, mut s) = folder(&[
+            ("a.rhai", "// use: copy\nclip.text = \"changed\";"),
+            ("typo.rhai", "// use: cpoy\nskip();"),
+            (".hidden.rhai", "skip();"),
+        ]);
+        let utf16: Vec<u8> = std::iter::once(0xfeff)
+            .chain("// use: copy\nskip();".encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        fs::write(dir.path().join("scripts/wide.rhai"), utf16).unwrap();
+        fs::create_dir(dir.path().join("scripts/folder.rhai")).unwrap();
+        let first = copy(&mut s, "a");
+        assert_eq!(text(&first), "a");
+        let error = first.error.unwrap();
+        assert!(error.contains("\"typo\" did not run"), "{error}");
+        assert!(error.contains("\"wide\" did not run"), "{error}");
+        assert!(
+            !error.contains("hidden") && !error.contains("folder"),
+            "{error}"
+        );
+        // The log keeps every line, so each sentence is given once.
+        let second = s.on_paste(clip("a"), ON, &no_programs, &Instant::now);
+        assert_eq!((text(&second), second.error.as_deref()), ("a", None));
+        let second = copy(&mut s, "a");
+        assert_eq!((text(&second), second.error.as_deref()), ("a", None));
+        fs::write(dir.path().join("scripts/typo.rhai"), "// use: cpy\n").unwrap();
+        assert!(copy(&mut s, "a").error.unwrap().contains("\"typo\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_other_things_that_are_no_files() {
+        let (dir, mut s) = folder(&[]);
+        let target = dir.path().join("elsewhere");
+        fs::write(&target, "// use: copy\nclip.text = \"linked\";").unwrap();
+        let link = |to: &Path, name: &str| {
+            std::os::unix::fs::symlink(to, dir.path().join("scripts").join(name)).unwrap();
+        };
+        link(&target, "good.rhai");
+        assert_eq!(text(&copy(&mut s, "a")), "linked");
+        link(&dir.path().join("gone"), "dead.rhai");
+        let _socket =
+            std::os::unix::net::UnixListener::bind(dir.path().join("scripts/socket.rhai")).unwrap();
+        let error = copy(&mut s, "a").error.unwrap();
+        assert!(error.contains("\"dead\" did not run"), "{error}");
+        assert!(error.contains("\"socket\" did not run"), "{error}");
+    }
+
+    #[test]
+    fn every_failure_of_a_copy_is_said() {
+        let (_dir, mut s) = folder(&[
+            ("1.rhai", "// use: copy\nnothing();"),
+            ("2.rhai", "// use: copy\nlet = ;"),
+            ("3.rhai", "// use: copy\n1 / 0;"),
+        ]);
+        let error = copy(&mut s, "a").error.unwrap();
+        for name in ["\"1\"", "\"2\"", "\"3\""] {
+            assert!(error.contains(name), "{error}");
+        }
+        assert_eq!(error.matches("The clip was left unchanged.").count(), 1);
+    }
+
+    #[test]
+    fn a_mistake_in_a_script_is_quoted_only_in_the_list() {
         let (_dir, mut s) = folder(&[(
             "a.rhai",
-            "// use: copy\nif clip.text == \"first\" { clip.text = run(\"slow\", clip.text); }",
+            "// use: copy\nlet x = #{ hunter2: 1, hunter2: 2 };",
         )]);
-        // As the app does it: one thread owns the scripts and takes copies in turn.
-        let (copies, inbox) = mpsc::channel();
-        let (done, results) = mpsc::channel();
-        let worker = thread::spawn(move || {
-            let slow = |_: &str, input: &str| {
-                thread::sleep(Duration::from_millis(200));
-                Ok(input.to_owned())
+        let error = copy(&mut s, "a").error.unwrap();
+        assert!(error.contains("It has a mistake at line 2."), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
+        let listed = s.list(Instant::now()).unwrap();
+        assert!(listed[0].problem.as_deref().unwrap().contains("hunter2"));
+    }
+
+    #[test]
+    fn after_the_time_is_up_scripts_still_run_without_programs() {
+        let (_dir, mut s) = folder(&[
+            (
+                "1.rhai",
+                "// use: copy\nrun(\"x\", \"\");\ntry { run(\"x\", \"\"); } catch { }",
+            ),
+            ("2.rhai", "// use: copy\n"),
+            ("3.rhai", "// use: copy\nskip();"),
+        ]);
+        let now = std::cell::Cell::new(Instant::now());
+        let asked = std::cell::Cell::new(0);
+        let slow = |_: &str, _: &str| {
+            asked.set(asked.get() + 1);
+            now.set(now.get() + TOTAL_TIME);
+            Ok(String::new())
+        };
+        let ran = s.on_copy(clip("a"), ON, &slow, &|| now.get());
+        assert_eq!(ran.outcome, Outcome::Skip);
+        assert_eq!(asked.get(), 1);
+        let error = ran.error.unwrap();
+        assert_eq!(error.matches("10 seconds").count(), 1, "{error}");
+    }
+
+    #[test]
+    fn a_failure_inside_a_function_says_why() {
+        let (_dir, mut s) = folder(&[(
+            "a.rhai",
+            "// use: copy\nfn inner() { run(\"x\", \"\") }\nfn twice() { inner() }\ntwice();",
+        )]);
+        let fails = |_: &str, _: &str| Err("the program failed with exit code 3".to_owned());
+        let error = s
+            .on_copy(clip("a"), ON, &fails, &Instant::now)
+            .error
+            .unwrap();
+        assert!(error.contains("exit code 3"), "{error}");
+        let off = Switches {
+            outside_programs: false,
+            ..ON
+        };
+        let error = s
+            .on_copy(clip("a"), off, &fails, &Instant::now)
+            .error
+            .unwrap();
+        assert!(error.contains("is off"), "{error}");
+    }
+
+    /// Core gives only a message. A text that core words differently fails here.
+    #[test]
+    fn each_text_of_core_and_of_the_engine_is_known() {
+        let grow = "let w = \"w\"; for i in 0..11 { w += w; }";
+        for (body, why) in [
+            (
+                "matches(clip.text + clip.text, \"a\");".to_owned(),
+                "text is too long for a pattern search",
+            ),
+            (
+                format!("matches(\"a\", \"{}\");", "a".repeat(1001)),
+                "pattern is too long",
+            ),
+            (
+                format!("replace(\"a\", \"{}\", \"\");", "(a)".repeat(17)),
+                "pattern has too many groups",
+            ),
+            (
+                format!("{grow} replace(\"a\", \"a\", w);"),
+                "replacement is too long",
+            ),
+            (
+                "let w = \"w\"; for i in 0..10 { w += w; } replace(clip.text, \"\", w);".to_owned(),
+                "result is too long",
+            ),
+            (
+                "run(\"long\", \"\");".to_owned(),
+                "the program's answer is too long",
+            ),
+            (
+                "loop { run(\"slow\", \"\"); }".to_owned(),
+                "its programs took too long",
+            ),
+            (
+                "matches(\"a\", \"(\");".to_owned(),
+                "a pattern is not valid",
+            ),
+            ("let a = []; a[5];".to_owned(), "past the end of a list"),
+            ("let t = \"a\"; t[5];".to_owned(), "past the end of a text"),
+        ] {
+            let (_dir, mut s) = folder(&[("a.rhai", &format!("// use: copy\n{body}"))]);
+            let runner = |name: &str, _: &str| {
+                if name == "slow" {
+                    thread::sleep(Duration::from_secs(5));
+                    Ok(String::new())
+                } else {
+                    Ok("a".repeat(4 * 1024 * 1024 + 1))
+                }
             };
-            for input in inbox {
-                let ran = s.on_copy(input, ON, &slow, &Instant::now);
-                done.send(ran).unwrap();
-            }
-        });
-        for input in ["first", "second", "third"] {
-            copies.send(clip(input)).unwrap();
+            let input = "a".repeat(40 * 1024);
+            let error = s
+                .on_copy(clip(&input), ON, &runner, &Instant::now)
+                .error
+                .expect(why);
+            assert!(error.contains(why), "{why}: {error}");
         }
-        // The thread that sends is free while the program runs.
-        assert!(results.try_recv().is_err());
-        drop(copies);
-        let order: Vec<String> = results.iter().map(|r| text(&r).to_owned()).collect();
-        assert_eq!(order, ["first", "second", "third"]);
-        worker.join().unwrap();
+        let (_dir, mut s) = folder(&[("a.rhai", "// use: copy\n")]);
+        let error = copy(&mut s, &"a".repeat(4 * 1024 * 1024 + 1))
+            .error
+            .unwrap();
+        assert!(error.contains("clip is too large for scripts"), "{error}");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_says_what_happens_to_the_clip() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("scripts"), "").unwrap();
+        let mut s = Scripts::new(dir.path());
+        let error = copy(&mut s, "a").error.unwrap();
+        assert!(error.contains("The clip was left unchanged."), "{error}");
     }
 
     #[test]
@@ -706,7 +940,7 @@ mod tests {
         for (example, used) in examples.iter().zip(uses) {
             let (_dir, mut s) = folder(&[("e.rhai", example)]);
             let input = match used {
-                Use::Copy => "https://example.org/a?utm_source=x",
+                Use::Copy => "https://example.org/a?utm_source=y&b=1#c",
                 Use::Paste => "done  \n\n",
                 Use::Demand => "b\na",
             };
@@ -728,12 +962,42 @@ mod tests {
                 Use::Demand => s.on_demand("e", image, ON, &sorts, &Instant::now),
             };
             assert_eq!(ran.error, None, "{example}");
+            // Nor on a long one.
+            let long = clip(&"a".repeat(70 * 1024));
+            let ran = match used {
+                Use::Copy => s.on_copy(long, ON, &sorts, &Instant::now),
+                Use::Paste => s.on_paste(long, ON, &sorts, &Instant::now),
+                Use::Demand => s.on_demand("e", long, ON, &sorts, &Instant::now),
+            };
+            assert_eq!(ran.error, None, "{example}");
+        }
+        for (link, want) in [
+            ("https://x/a?utm_source=x", "https://x/a"),
+            ("https://x/a?b=1&utm_source_platform=x", "https://x/a?b=1"),
+            ("https://x/a?utm_a=1&utm_b=2#c", "https://x/a#c"),
+        ] {
+            let (_dir, mut s) = folder(&[("e.rhai", examples[1])]);
+            assert_eq!(text(&copy(&mut s, link)), want);
+        }
+        for app in [
+            "KeePassXC.exe",
+            "1Password.exe",
+            "org.keepassxc.keepassxc",
+            "com.1password.1password",
+        ] {
+            let (_dir, mut s) = folder(&[("e.rhai", examples[0])]);
+            let input = ScriptClip {
+                app: Some(app.to_owned()),
+                ..clip("a")
+            };
+            let ran = s.on_copy(input, ON, &no_programs, &Instant::now);
+            assert_eq!(ran.outcome, Outcome::Skip, "{app}");
         }
         assert_eq!(
             results,
             [
-                "https://example.org/a?utm_source=x",
-                "https://example.org/a",
+                "https://example.org/a?utm_source=y&b=1#c",
+                "https://example.org/a?b=1#c",
                 "done",
                 "a\nb",
             ]

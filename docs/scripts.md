@@ -22,16 +22,21 @@ Scripts for the same use run one after another in the order of their names, igno
 case. Each one sees what the one before it changed. To set the order, start the names
 with numbers, such as `10-links.rhai` and `20-trim.rhai`.
 
-Hoardling reads the files at the first use and again after two minutes without one.
-Opening the list of scripts reads them at once.
+Before each copy or paste, Hoardling looks at the names, sizes and times of the files
+and reads them again if anything differs. So a new or edited script counts at once. A
+change of permissions alone is seen when you open the list of scripts, or after two
+minutes without a copy or paste.
 
-A file may be at most 64 KiB, and only the first 32 files run. All the scripts of one
-copy or paste have 10 seconds together. A script that has started is not stopped by
-this, only by its own limits.
+A file may be at most 64 KiB, and only the first 32 files run. Files whose name starts
+with a dot are ignored. One copy or paste can take about 15 seconds at worst: after 10
+seconds no script may start a program, and a script that has started is stopped only by
+its own limits. Many later scripts that all use their full time can add a few seconds.
 
-If a script fails, or a script for that use cannot run, none of the changes are kept
-and the message names the script and the line. The scripts after it still run, so
-that one of them can still drop the clip.
+**A clip is kept when the script that would have dropped it fails.** If a script
+fails, or a script for that use cannot run, none of the changes are kept and the
+message names the script and the line. The scripts after it still run, so that one of
+them can still drop the clip. A file whose first line says no use counts as a failure
+at every copy and paste, and is named once.
 
 ## The clip
 
@@ -43,6 +48,9 @@ The script has one variable, `clip`:
 | `clip.title`  | string or `()`  | yes      |
 | `clip.group`  | string or `()`  | yes      |
 | `clip.app`    | string or `()`  | no       |
+
+`clip.app` is the program the clip was copied from: its file name on Windows, such as
+`notepad.exe`, and its bundle identifier on macOS, such as `com.apple.TextEdit`.
 
 `()` means the value is absent, for example `clip.text` on an image. Assigning `()`
 clears a field. Assigning any other type (a number, say) is an error that names the
@@ -98,7 +106,7 @@ only what you trust.
 
 Time spent waiting for programs does not count against the 250 ms below. It has a limit of its own:
 once a script has waited 5 seconds in total, the next `run` is an error. The script and its programs
-together therefore take little more than 10 seconds at worst.
+together therefore take up to about 15 seconds at worst.
 
 An error from `run` stops the script and leaves the clip as it was, unless the script catches it
 with `try { ... } catch { ... }`.
@@ -126,7 +134,8 @@ On copy, drop clips from a password manager:
 
 ```rust
 // use: copy
-if clip.app == "KeePassXC.exe" || clip.app == "1Password.exe" {
+if clip.app == "KeePassXC.exe" || clip.app == "1Password.exe"
+    || clip.app == "org.keepassxc.keepassxc" || clip.app == "com.1password.1password" {
     skip();
 }
 ```
@@ -135,8 +144,9 @@ On copy, strip tracking parameters from links and file them in a group:
 
 ```rust
 // use: copy
-if clip.text != () && matches(clip.text, "^https?://\\S+$") {
-    clip.text = replace(clip.text, "[?&]utm_[a-z]+=[^&]*", "");
+if clip.text != () && clip.text.bytes <= 65536 && matches(clip.text, "^https?://\\S+$") {
+    let link = replace(clip.text, "([?&])(utm_[a-z_]+=[^&#]*&?)+", "$1");
+    clip.text = replace(link, "[?&]($|#)", "$1");
     clip.group = "links";
 }
 ```
@@ -145,7 +155,8 @@ On paste, leave out the spaces and empty lines at the end:
 
 ```rust
 // use: paste
-if clip.text != () {
+// Patterns search at most 64 KiB, so a longer text is left as it is.
+if clip.text != () && clip.text.bytes <= 65536 {
     clip.text = replace(clip.text, "\\s+$", "");
 }
 ```
