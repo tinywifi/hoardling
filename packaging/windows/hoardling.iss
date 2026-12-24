@@ -193,11 +193,40 @@ begin
   Tell('give-back-win-v');
 end;
 
-procedure RemoveClips;
+{ DelTree removes a link inside the folder, but not what the link points to. }
+function HoldsLink(Folder: String): Boolean;
+var
+  Found: TFindRec;
 begin
-  if DirExists(UsualDataFolder) and not DelTree(UsualDataFolder, True, True, True) then
+  Result := False;
+  if FindFirst(Folder + '\*', Found) then
+  try
+    repeat
+      if (Found.Name <> '.') and (Found.Name <> '..') then
+        if Found.Attributes and FILE_ATTRIBUTE_REPARSE_POINT <> 0 then
+          Result := True
+        else if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+          Result := HoldsLink(Folder + '\' + Found.Name);
+    until Result or not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+procedure RemoveClips;
+var
+  Linked: Boolean;
+begin
+  if not DirExists(UsualDataFolder) then
+    Exit;
+  Linked := HoldsLink(UsualDataFolder);
+  if not DelTree(UsualDataFolder, True, True, True) then
     MsgBox('Some of your clips or settings could not be deleted. They are still in ' + UsualDataFolder +
-      '. Another program may be using them.', mbError, MB_OK);
+      '. Another program may be using them.', mbError, MB_OK)
+  else if Linked then
+    MsgBox('Something in your clips folder was a link to another place. The link was removed, ' +
+      'but the files it pointed to are still there. Delete them yourself if you want them gone.',
+      mbInformation, MB_OK);
 end;
 
 function InitializeUninstall: Boolean;
