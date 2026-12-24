@@ -1,6 +1,8 @@
 mod address;
 pub mod archive;
 pub mod bounded;
+#[cfg(feature = "sqlite")]
+mod cipher;
 pub mod clean;
 mod clip;
 pub mod compare;

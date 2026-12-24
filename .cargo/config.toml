@@ -1,0 +1,10 @@
+# The cipher of SQLCipher is crates/core/src/cipher.rs. Without the first flag the build looks
+# for OpenSSL on Windows and quietly links another library elsewhere. The other two leave out
+# its log, which would print to standard error and the log of macOS.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=hoardling_sqlcipher_setup -DSQLCIPHER_OMIT_LOG -DSQLCIPHER_OMIT_LOG_DEVICE"
+
+# On Windows for ARM the cipher cannot find out by itself that the processor has AES, and
+# falls back to a much slower way.
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+aes"]

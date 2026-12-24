@@ -37,8 +37,9 @@ END
 $rc = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\rc.exe" | Select-Object -Last 1
 & $rc /nologo /c65001 /fo "$work\hoardling.res" "$work\hoardling.rc"
 
-# The C runtime is linked in, so nobody has to install it first.
-$env:RUSTFLAGS = '-C target-feature=+crt-static'
+# The C runtime is linked in, so nobody has to install it first. This replaces the flags in
+# .cargo/config.toml, so the one for ARM is repeated.
+$env:RUSTFLAGS = '-C target-feature=+crt-static' + $(if ($Arch -eq 'arm64') { ',+aes' })
 # DEPENDENTLOADFLAG makes Windows take the libraries the program imports from System32 only, never from beside it.
 cargo rustc --release --locked -p hoardling --bin hoardling --target $target -- `
     -C "link-arg=$work\hoardling.res" `

@@ -206,7 +206,8 @@ removes Hoardling for real, so it refuses to start where Hoardling is in use.
 `packaging/notices.py` collects the licence texts of everything linked into the
 program. It fails if a dependency is under a licence that is not on its list. The
 Rust standard library has a fixed entry, `packaging/licences/rust-std.txt`. Check
-it when a new Rust version changes what the library is built from.
+it when a new Rust version changes what the library is built from. SQLCipher has one too,
+`packaging/licences/SQLCipher.txt`, because cargo counts its source as a build tool.
 Slint's royalty-free licence also asks for a visible credit in the app or on the
 download page.
 

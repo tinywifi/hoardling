@@ -63,6 +63,8 @@ control, Win+V and elevated mode.
 
 A feature that is off starts no thread, opens no socket and loads no library, and
 its commands are hidden. Turning one off takes effect at once, without a restart.
+The encrypted database differs in one point: SQLite is always built with its cipher,
+which sets 48 KB aside when it starts.
 
 Features that are on follow nearly the same rule: they load on first use and are
 released after two idle minutes. The exception is receiving over sync, which has
