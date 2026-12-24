@@ -28,7 +28,7 @@ use windows::core::{PCWSTR, w};
 
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy};
-use crate::clipboard::assemble;
+use crate::clipboard::{assemble, read_until_fetched, wait};
 use crate::origin::address_in_html;
 use crate::{Copied, Error, Fields};
 
@@ -152,14 +152,25 @@ fn look_at_copy(title: bool) -> Look {
 
 /// Meant for the worker thread: blocks for up to a few seconds (more if it
 /// has to wait out a stuck owner and retry) when another program holds the
-/// clipboard or renders slowly.
+/// clipboard or renders slowly, or while it has only put a promise there in words.
 ///
 /// `want` is asked before any data is, and only about copies that are not marked
-/// private. It does not know the address of a page yet, and it can be asked again
-/// if a newer copy comes in between.
+/// private. It does not know the address of a page yet, and it can be asked again.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
-    let ids = ids()?;
     TITLES.store(with.title, Ordering::Relaxed);
+    let mut known = None;
+    let is_there = |sequence: &u32| is_same_copy(*sequence);
+    read_until_fetched(RETRY_AFTER, is_there, || read_now(want, with, &mut known))
+}
+
+/// `known` keeps the source for the next read of the same copy, since the windows
+/// can be other ones by then.
+fn read_now(
+    want: &dyn Fn(&Source) -> Wanted,
+    with: Fields,
+    known: &mut Option<(u32, Source)>,
+) -> Result<Option<(Copied, u32)>, Error> {
+    let ids = ids()?;
     for _ in 0..NEWER_COPIES {
         let look = look_at_copy(with.title);
         let sequence = look.sequence;
@@ -170,7 +181,11 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
         if private || unsafe { CountClipboardFormats() } == 0 {
             return Ok(None);
         }
-        let mut source = look.source(with.title);
+        let mut source = match known.take() {
+            Some((seen, source)) if is_same_copy(seen) => source,
+            _ => look.source(with.title),
+        };
+        *known = Some((sequence, source.clone()));
         let wanted = want(&source);
         if matches!(wanted, Wanted::Nothing { .. }) {
             return Ok(None);
@@ -182,7 +197,8 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
         source.page_address = taken.address;
         let formats = taken.formats.into_iter();
         let formats = formats.filter_map(|raw| convert_one(raw, ids)).collect();
-        return assemble(formats, &taken.reads, source, Vec::new());
+        let copied = assemble(formats, &taken.reads, source, Vec::new())?;
+        return Ok(copied.map(|copied| (copied, sequence)));
     }
     Ok(None)
 }
@@ -224,8 +240,7 @@ fn with_copy<T: Send + 'static>(
     // The clip is lost when the owner was stuck, so look once more unless
     // something newer has been copied since.
     if result.is_err() {
-        thread::sleep(RETRY_AFTER);
-        if !is_same_copy(sequence) {
+        if !wait(RETRY_AFTER, || is_same_copy(sequence)) {
             return Ok(None);
         }
         result = attempt();

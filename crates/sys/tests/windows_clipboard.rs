@@ -594,6 +594,22 @@ fn owner_that_delivers_too_late_is_asked_again() {
 }
 
 #[test]
+fn placeholder_copy_makes_room_for_the_real_one() {
+    let _turn = serial();
+    let placeholder = "Retrieving data. Wait a few seconds and try to cut or copy again.";
+    raw_set(&[(CF_UNICODETEXT, utf16z(placeholder))]);
+    let started = Instant::now();
+    let reader = thread::spawn(read);
+    thread::sleep(Duration::from_millis(1300));
+    assert!(!reader.is_finished());
+    raw_set(&[(CF_UNICODETEXT, utf16z("A1"))]);
+    // The event for the new one brings the next read.
+    assert_eq!(reader.join().unwrap().unwrap(), None);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(read_capture().text(), Some("A1"));
+}
+
+#[test]
 fn source_is_the_one_at_the_moment_of_the_copy() {
     let _turn = serial();
     let count = Rc::new(Cell::new(0u32));

@@ -1,6 +1,6 @@
 use super::front::Watch;
 use super::origin;
-use crate::clipboard::assemble;
+use crate::clipboard::{assemble, read_until_fetched};
 use crate::{Copied, Error, Fields};
 use block2::RcBlock;
 use hoardling_core::{Format, Source, Wanted};
@@ -16,6 +16,7 @@ use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSTimer};
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::Duration;
 
 const OWN_TYPE: &str = "app.hoardling.own";
 const SOURCE_TYPE: &str = "org.nspasteboard.source";
@@ -42,6 +43,7 @@ const PICTURES: [&str; 6] = [
     "org.webmproject.webp",
 ];
 const MAX_FORMAT_BYTES: usize = 64 << 20;
+const RETRY_AFTER: Duration = Duration::from_secs(1);
 const POLL_SECONDS: f64 = 0.25;
 const POLL_TOLERANCE_SECONDS: f64 = 0.1;
 
@@ -104,9 +106,13 @@ impl Drop for Listener {
 ///
 /// `want` is asked before any data is, and only about copies that are not marked
 /// private. It is asked about every app that can have made the copy, and does not
-/// know the address of a page yet.
+/// know the address of a page yet. It can be asked again.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
-    autoreleasepool(|_| read_pasteboard(want, with))
+    let mut known = None;
+    let is_there = |count: &isize| *count == change_count();
+    read_until_fetched(RETRY_AFTER, is_there, || {
+        autoreleasepool(|_| read_pasteboard(want, with, &mut known))
+    })
 }
 
 /// Call from a worker thread for the same reasons as `read`.
@@ -185,10 +191,13 @@ fn has_private_item(types: &[Vec<String>]) -> bool {
         .any(|t| t == OWN_TYPE || PRIVATE_TYPES.contains(&t.as_str()))
 }
 
+/// `known` keeps the sources for the next read of the same copy, since the windows
+/// can be other ones by then.
 fn read_pasteboard(
     want: &dyn Fn(&Source) -> Wanted,
     with: Fields,
-) -> Result<Option<Copied>, Error> {
+    known: &mut Option<(isize, Vec<Source>)>,
+) -> Result<Option<(Copied, isize)>, Error> {
     let pb = NSPasteboard::generalPasteboard();
     let access = access_behavior(&pb);
     if access == Access::AlwaysDeny {
@@ -213,11 +222,12 @@ fn read_pasteboard(
         .and_then(|at| read_data(&items[at], SOURCE_TYPE, &mut reads))
         .map(|id| String::from_utf8_lossy(&id).into_owned())
         .filter(|id| !id.is_empty());
-    let mut sources = if item_with(REMOTE_TYPE).is_some() {
-        vec![origin::remote_source(declared)]
-    } else {
-        origin::sources(before, declared, with.title)
+    let mut sources = match known.take() {
+        Some((count, sources)) if count == before => sources,
+        _ if item_with(REMOTE_TYPE).is_some() => vec![origin::remote_source(declared)],
+        _ => origin::sources(before, declared, with.title),
     };
+    *known = Some((before, sources.clone()));
 
     let offers = offers(&types);
     let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
@@ -265,7 +275,8 @@ fn read_pasteboard(
         Verdict::Fine => {}
     }
     let source = sources.remove(0);
-    assemble(merge_items(read), &wanted, source, sources)
+    let copied = assemble(merge_items(read), &wanted, source, sources)?;
+    Ok(copied.map(|copied| (copied, before)))
 }
 
 #[derive(Default)]

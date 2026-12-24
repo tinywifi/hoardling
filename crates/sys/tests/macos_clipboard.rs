@@ -194,6 +194,22 @@ fn a_text_that_cannot_be_read_is_not_left_out_silently() {
 }
 
 #[test]
+fn placeholder_copy_makes_room_for_the_real_one() {
+    let _guard = lock();
+    let placeholder = b"Retrieving data. Wait a few seconds and try to cut or copy again.";
+    copy_elsewhere(&[&[("public.utf8-plain-text", placeholder)]]);
+    let started = Instant::now();
+    let reader = std::thread::spawn(read);
+    std::thread::sleep(Duration::from_millis(1300));
+    assert!(!reader.is_finished());
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"A1")]]);
+    // The event for the new one brings the next read.
+    assert_eq!(reader.join().expect("no panic").expect("read"), None);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(read_capture().text(), Some("A1"));
+}
+
+#[test]
 fn an_address_is_only_read_if_it_is_needed() {
     let _guard = lock();
     copy_elsewhere(&[&[

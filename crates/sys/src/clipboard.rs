@@ -4,13 +4,21 @@
 
 use std::fmt;
 use std::iter;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hoardling_core::{Capture, Format, Source};
 
 use crate::Error;
 
 const OTHER_TEXTS: [&str; 3] = ["text/html", "text/rtf", "text/uri-list"];
+
+/// What Excel for the web puts on the clipboard until it has the cells.
+// shortcut: only the English text is known, and in other languages it is saved like
+// any other copy. Add those once somebody has seen them.
+const FETCHING: &str = "Retrieving data. Wait a few seconds and try to cut or copy again";
+const FETCH_TRIES: u32 = 5;
+const WAIT_STEP: Duration = Duration::from_millis(50);
 
 /// What else to find out about a copy. Leave out what no rule needs and what is
 /// not recorded, since these can hold private text and cost time.
@@ -98,9 +106,57 @@ fn now_ms() -> i64 {
     since.map_or(0, |time| time.as_millis() as i64)
 }
 
+/// Reads again after a `pause` while a copy only says that its data is still being
+/// fetched. `read` gives the number of the copy too. Once `is_there` denies that
+/// one there is a newer copy, and the event for that brings the next read.
+pub(crate) fn read_until_fetched<N>(
+    pause: Duration,
+    is_there: impl Fn(&N) -> bool,
+    mut read: impl FnMut() -> Result<Option<(Copied, N)>, Error>,
+) -> Result<Option<Copied>, Error> {
+    for tries_left in (0..=FETCH_TRIES).rev() {
+        let Some((copied, number)) = read()? else {
+            return Ok(None);
+        };
+        if !is_placeholder(&copied) {
+            return Ok(Some(copied));
+        }
+        if tries_left == 0 || !wait(pause, || is_there(&number)) {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
+fn is_placeholder(copied: &Copied) -> bool {
+    copied.capture.text().is_some_and(|text| {
+        let text = text.trim().trim_end_matches('.');
+        text.eq_ignore_ascii_case(FETCHING)
+    })
+}
+
+/// Ends early with `false` once `go_on` says no.
+pub(crate) fn wait(time: Duration, go_on: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + time;
+    loop {
+        if !go_on() {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        thread::sleep(left.min(WAIT_STEP));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    const FETCHING_TEXT: &str =
+        "Retrieving data. Wait a few seconds and try to cut or copy again.\r\n";
 
     fn format(name: &str, data: &[u8]) -> Format {
         Format {
@@ -115,6 +171,73 @@ mod tests {
             .map(|(name, text)| format(name, text.as_bytes()))
             .collect();
         assemble(formats, &[], Source::default(), Vec::new())
+    }
+
+    fn numbered(formats: &[(&str, &str)]) -> Result<Option<(Copied, u32)>, Error> {
+        Ok(copied(formats)?.map(|copied| (copied, 1)))
+    }
+
+    fn text_of(read: Result<Option<Copied>, Error>) -> Option<String> {
+        let copied = read.unwrap()?;
+        copied.capture.text().map(String::from)
+    }
+
+    #[test]
+    fn placeholder_copy_is_read_again() {
+        let pause = Duration::from_millis(10);
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            numbered(&[("text/plain", [FETCHING_TEXT, "A1"][reads.get() / 3])])
+        };
+        let started = Instant::now();
+        let text = text_of(read_until_fetched(pause, |_| true, read));
+        assert_eq!(text.as_deref(), Some("A1"));
+        assert_eq!(reads.get(), 3);
+        assert!(started.elapsed() >= pause * 2);
+    }
+
+    #[test]
+    fn placeholder_that_never_goes_is_not_saved() {
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            numbered(&[
+                ("text/html", "<table>"),
+                ("text/plain", &FETCHING_TEXT.to_uppercase()),
+            ])
+        };
+        let text = text_of(read_until_fetched(Duration::ZERO, |_| true, read));
+        assert_eq!(text, None);
+        assert_eq!(reads.get(), 6);
+    }
+
+    #[test]
+    fn placeholder_is_left_for_a_newer_copy_at_once() {
+        let started = Instant::now();
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            numbered(&[("text/plain", FETCHING_TEXT)])
+        };
+        let is_there = |_: &u32| started.elapsed() < Duration::from_millis(100);
+        let read = read_until_fetched(Duration::from_secs(20), is_there, read);
+        assert_eq!(text_of(read), None);
+        assert_eq!(reads.get(), 1);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_text_about_the_placeholder_is_not_one() {
+        let text = format!("Excel said: {FETCHING_TEXT}");
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            numbered(&[("text/plain", &text)])
+        };
+        let read = read_until_fetched(Duration::ZERO, |_| true, read);
+        assert_eq!(text_of(read).as_deref(), Some(&*text));
+        assert_eq!(reads.get(), 1);
     }
 
     #[test]
