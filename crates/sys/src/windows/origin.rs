@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, w};
 
-use super::owner::{OpenedClipboard, executable, file_name, process_of};
+use super::owner::{OpenedClipboard, executable, file_name, is_same_copy, process_of, sequence};
 use crate::origin::{MAX_TITLE, Origin, address_in_html, clean_title};
 
 const DEADLINE: Duration = Duration::from_secs(1);
@@ -22,41 +22,46 @@ const DEADLINE: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone)]
 pub struct Seen {
     origin: Origin,
-    owner: usize,
+    sequence: u32,
 }
 
 /// Call this as soon as the clipboard changes, before focus or a title moves
 /// on. It only asks the system, never another program, so it is quick enough
 /// for the listener's callback even when the program that copied has hung.
 pub fn look() -> Seen {
-    let owner = clipboard_owner();
+    // Taken first, so that a copy made during the rest counts as a later one.
+    let sequence = sequence();
     // SAFETY: plain queries with no pointers.
     let (front, own_pid) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
     Seen {
-        origin: judge(owner, Some(front), own_pid),
-        owner: number(owner),
+        origin: judge(clipboard_owner(), Some(front), own_pid),
+        sequence,
     }
 }
 
 /// Adds the page address, for which it has to open the clipboard. Call it on
 /// the worker thread once `clipboard::read` has returned a clip: that turns
 /// away private clips and has already waited for a slow owner. It returns
-/// within about a second, without the address if that is not to be had or if
-/// another program has taken the clipboard since `look`.
+/// within about a second. Title and address are left out if something else has
+/// been copied since `look`, because the clip that was read may be the later one.
 pub fn origin(seen: Seen) -> Origin {
-    Origin {
-        page_address: page_address(seen.owner),
-        ..seen.origin
+    let page_address = page_address(seen.sequence);
+    if is_same_copy(seen.sequence) {
+        Origin {
+            page_address,
+            ..seen.origin
+        }
+    } else {
+        Origin {
+            window_title: None,
+            ..seen.origin
+        }
     }
 }
 
 fn clipboard_owner() -> Option<HWND> {
     // SAFETY: plain query. It fails when nobody owns the clipboard.
     unsafe { GetClipboardOwner() }.ok()
-}
-
-fn number(window: Option<HWND>) -> usize {
-    window.map_or(0, |window| window.0 as usize)
 }
 
 fn judge(owner: Option<HWND>, front: Option<HWND>, own_pid: u32) -> Origin {
@@ -123,12 +128,12 @@ fn titled_window_of(pid: u32) -> Option<HWND> {
 
 // Asking for data can block for as long as the owner likes if it has not
 // rendered it yet, so that happens on a thread we can leave behind.
-fn page_address(owner: usize) -> Option<String> {
-    // SAFETY: plain queries; IsHungAppWindow accepts any handle value.
+fn page_address(seen: u32) -> Option<String> {
+    // SAFETY: plain queries.
     let html = unsafe {
         let html = RegisterClipboardFormatW(w!("HTML Format"));
         IsClipboardFormatAvailable(html).ok()?;
-        if IsHungAppWindow(HWND(owner as *mut _)).as_bool() {
+        if clipboard_owner().is_some_and(|owner| IsHungAppWindow(owner).as_bool()) {
             return None;
         }
         html
@@ -136,14 +141,14 @@ fn page_address(owner: usize) -> Option<String> {
     let (tx, rx) = mpsc::channel();
     thread::Builder::new()
         .name("clipboard-address".into())
-        .spawn(move || tx.send(read_address(html, owner)))
+        .spawn(move || tx.send(read_address(html, seen)))
         .ok()?;
     rx.recv_timeout(DEADLINE).ok().flatten()
 }
 
-fn read_address(html: u32, owner: usize) -> Option<String> {
+fn read_address(html: u32, seen: u32) -> Option<String> {
     let _open = OpenedClipboard::acquire().ok()?;
-    if number(clipboard_owner()) != owner {
+    if !is_same_copy(seen) {
         return None;
     }
     // SAFETY: the clipboard is open, so the memory stays valid while locked.
@@ -163,8 +168,9 @@ fn read_address(html: u32, owner: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader};
-    use std::process::{Child, Command, Stdio};
+    use crate::windows::clipboard;
+    use std::io::{BufRead, BufReader, Lines, Write};
+    use std::process::{Child, ChildStdout, Command, Stdio};
     use std::sync::{Mutex, MutexGuard, OnceLock};
     use std::time::Instant;
     use std::{env, fs};
@@ -176,7 +182,7 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_BOTTOM,
         HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SMTO_NORMAL, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, WINDOW_EX_STYLE, WM_NULL,
+        SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, WM_NULL, WM_RENDERFORMAT,
         WNDCLASSW, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
     use windows::core::PCWSTR;
@@ -184,24 +190,30 @@ mod tests {
     const ROLE: &str = "HOARDLING_ORIGIN_TEST";
     const HELPER: &str = "origin-helper.exe";
     const PAGE: &[u8] =
-        b"Version:0.9\r\nSourceURL:https://ann:secret@example.com/page\r\n<html>hi</html>\0";
+        b"Version:0.9\r\nSourceURL:https://ann:secret@example.com/page\r\n<!--StartFragment-->hi<!--EndFragment-->\0";
+    const OTHER_PAGE: &[u8] =
+        b"Version:0.9\r\nSourceURL:https://example.com/other\r\n<!--StartFragment-->ho<!--EndFragment-->\0";
 
     /// A second program. It opens its windows, takes the clipboard through a
-    /// hidden one and then never answers a message again.
+    /// hidden one and then never answers a message again, unless its job is to
+    /// deliver a page.
     struct Program {
         child: Child,
+        output: Lines<BufReader<ChildStdout>>,
         windows: Vec<usize>,
         _turn: MutexGuard<'static, ()>,
     }
 
     impl Program {
-        /// `job` is what it does with the clipboard, see `take_clipboard`, or
-        /// the number of a frame window to put its own window into.
+        /// `job` is one of
+        /// - `page`: puts a page on the clipboard, and another at `copy_again`,
+        /// - `promise`: offers a page and never delivers it,
+        /// - `deliver`: offers a page and delivers it when asked,
+        /// - the number of a frame window to put its own window into.
         fn start(job: &str, titles: &[&str]) -> Program {
-            static TURN: Mutex<()> = Mutex::new(());
             static COPY: OnceLock<std::path::PathBuf> = OnceLock::new();
 
-            let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+            let turn = turn();
             // Its own file name tells it apart from the program running the tests.
             let copy = COPY.get_or_init(|| {
                 let own = env::current_exe().unwrap();
@@ -215,25 +227,36 @@ mod tests {
                 .args(["--exact", "windows::origin::tests::helper_program"])
                 .args(["--ignored", "--nocapture"])
                 .env(ROLE, role.join("|"))
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let output = BufReader::new(child.stdout.take().unwrap());
-            let ready = output
-                .lines()
-                .map_while(Result::ok)
-                .find_map(|line| line.strip_prefix("windows").map(str::to_string));
-            let program = Program {
+            let output = BufReader::new(child.stdout.take().unwrap()).lines();
+            let mut program = Program {
                 child,
-                windows: ready
-                    .iter()
-                    .flat_map(|line| line.split_whitespace())
-                    .map(|window| window.parse().unwrap())
-                    .collect(),
+                output,
+                windows: Vec::new(),
                 _turn: turn,
             };
-            assert!(ready.is_some(), "the helper program did not start");
+            let ready = program.wait_for("windows");
+            program.windows = ready
+                .split_whitespace()
+                .map(|window| window.parse().unwrap())
+                .collect();
             program
+        }
+
+        fn wait_for(&mut self, word: &str) -> String {
+            self.output
+                .by_ref()
+                .map_while(Result::ok)
+                .find_map(|line| line.strip_prefix(word).map(str::to_string))
+                .expect("the helper program stopped")
+        }
+
+        fn copy_again(&mut self) {
+            writeln!(self.child.stdin.as_ref().unwrap()).unwrap();
+            self.wait_for("copied");
         }
 
         fn window(&self, at: usize) -> HWND {
@@ -246,6 +269,12 @@ mod tests {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+
+    // The clipboard belongs to the whole desktop session, so tests take turns.
+    fn turn() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     #[test]
@@ -262,15 +291,35 @@ mod tests {
                 // Leaves the first one nearest the front.
                 let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
                 unsafe { SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0, flags) }.unwrap();
-                number(Some(window)).to_string()
+                (window.0 as usize).to_string()
             })
             .collect();
-        match job.parse::<usize>() {
-            Ok(frame) => open_app_window(HWND(frame as *mut _)),
-            Err(_) => take_clipboard(job),
+        let owner = open_hidden_window();
+        match job {
+            "page" => copy(owner, Some(PAGE)),
+            "promise" | "deliver" => copy(owner, None),
+            frame => open_app_window(HWND(frame.parse::<usize>().unwrap() as *mut _)),
         }
         println!("\nwindows {}", windows.join(" "));
-        thread::sleep(Duration::from_secs(60));
+        if job == "deliver" {
+            loop {
+                pump();
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        for _ in std::io::stdin().lines() {
+            copy(owner, Some(OTHER_PAGE));
+            println!("\ncopied");
+        }
+    }
+
+    fn pump() {
+        let mut message = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&message);
+            }
+        }
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -298,24 +347,31 @@ mod tests {
         .unwrap()
     }
 
-    unsafe extern "system" fn app_proc(
+    unsafe extern "system" fn window_proc(
         window: HWND,
         message: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if message == WM_RENDERFORMAT {
+            put(Some(PAGE));
+        }
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    fn register_class(class: PCWSTR) {
+        let info = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        unsafe { RegisterClassW(&info) };
     }
 
     fn open_app_window(frame: HWND) {
         let class = w!("Windows.UI.Core.CoreWindow");
-        let info = WNDCLASSW {
-            lpfnWndProc: Some(app_proc),
-            lpszClassName: class,
-            ..Default::default()
-        };
+        register_class(class);
         unsafe {
-            RegisterClassW(&info);
             CreateWindowExW(
                 WS_EX_NOPARENTNOTIFY,
                 class,
@@ -334,14 +390,13 @@ mod tests {
         }
     }
 
-    /// `page` puts a page on the clipboard, `promise` offers one that is never
-    /// delivered.
-    fn take_clipboard(job: &str) {
+    fn open_hidden_window() -> HWND {
+        let class = w!("HoardlingOriginOwner");
+        register_class(class);
         unsafe {
-            let html = RegisterClipboardFormatW(w!("HTML Format"));
-            let owner = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
+            CreateWindowExW(
+                Default::default(),
+                class,
                 w!("hidden owner"),
                 Default::default(),
                 0,
@@ -353,26 +408,37 @@ mod tests {
                 None,
                 None,
             )
-            .unwrap();
-            let opened = (0..100).any(|_| {
-                let opened = OpenClipboard(Some(owner)).is_ok();
-                if !opened {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                opened
-            });
-            assert!(opened, "the helper could not open the clipboard");
-            EmptyClipboard().unwrap();
-            if job == "promise" {
-                let _ = SetClipboardData(html, None);
-            } else {
-                let global = GlobalAlloc(GMEM_MOVEABLE, PAGE.len()).unwrap();
-                let ptr = GlobalLock(global);
-                std::ptr::copy_nonoverlapping(PAGE.as_ptr(), ptr as *mut u8, PAGE.len());
-                let _ = GlobalUnlock(global);
-                SetClipboardData(html, Some(HANDLE(global.0))).unwrap();
+        }
+        .unwrap()
+    }
+
+    fn copy(owner: HWND, page: Option<&[u8]>) {
+        let opened = (0..100).any(|_| {
+            let opened = unsafe { OpenClipboard(Some(owner)) }.is_ok();
+            if !opened {
+                thread::sleep(Duration::from_millis(20));
             }
-            CloseClipboard().unwrap();
+            opened
+        });
+        assert!(opened, "the test could not open the clipboard");
+        unsafe { EmptyClipboard() }.unwrap();
+        put(page);
+        unsafe { CloseClipboard() }.unwrap();
+    }
+
+    /// Without a page it is only promised.
+    fn put(page: Option<&[u8]>) {
+        unsafe {
+            let html = RegisterClipboardFormatW(w!("HTML Format"));
+            let Some(page) = page else {
+                let _ = SetClipboardData(html, None);
+                return;
+            };
+            let global = GlobalAlloc(GMEM_MOVEABLE, page.len()).unwrap();
+            let ptr = GlobalLock(global);
+            std::ptr::copy_nonoverlapping(page.as_ptr(), ptr as *mut u8, page.len());
+            let _ = GlobalUnlock(global);
+            SetClipboardData(html, Some(HANDLE(global.0))).unwrap();
         }
     }
 
@@ -450,14 +516,9 @@ mod tests {
         // The frame has to answer while the other program moves in.
         let frame = thread::spawn(move || {
             let frame = open_window("Photos");
-            tx.send(number(Some(frame))).unwrap();
+            tx.send(frame.0 as usize).unwrap();
             while stopped.recv_timeout(Duration::from_millis(5)) == Err(TIMEOUT) {
-                let mut message = MSG::default();
-                unsafe {
-                    while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
-                        DispatchMessageW(&message);
-                    }
-                }
+                pump();
             }
         });
         let window = rx.recv().unwrap();
@@ -499,7 +560,7 @@ mod tests {
     fn a_stuck_window_of_our_own_does_not_hold_us_up() {
         let (tx, rx) = mpsc::channel();
         let stuck = thread::spawn(move || {
-            tx.send(number(Some(open_window("Stuck")))).unwrap();
+            tx.send(open_window("Stuck").0 as usize).unwrap();
             thread::sleep(Duration::from_secs(2));
         });
         let window = HWND(rx.recv().unwrap() as *mut _);
@@ -523,14 +584,82 @@ mod tests {
     }
 
     #[test]
-    fn the_address_of_a_later_copy_is_left_out() {
+    fn a_later_copy_by_another_program_lends_nothing() {
         let first = Program::start("page", &["Invoice"]);
         let seen = look();
         drop(first);
         let _second = Program::start("page", &["Other"]);
         let origin = origin(seen);
-        assert_eq!(origin.window_title.as_deref(), Some("Invoice"));
+        assert_is_helper(&origin);
         assert_eq!(origin.page_address, None);
+        assert_eq!(origin.window_title, None);
+    }
+
+    #[test]
+    fn a_later_copy_by_the_same_owner_lends_nothing() {
+        let mut program = Program::start("page", &["Invoice"]);
+        let seen = look();
+        let owner = clipboard_owner();
+        program.copy_again();
+        assert_eq!(clipboard_owner(), owner);
+        let origin = origin(seen);
+        assert_is_helper(&origin);
+        assert_eq!(origin.page_address, None);
+        assert_eq!(origin.window_title, None);
+    }
+
+    #[test]
+    fn a_later_copy_without_an_owner_lends_nothing() {
+        let _turn = turn();
+        let copy_without_owner = |page| {
+            let owner = open_hidden_window();
+            copy(owner, Some(page));
+            close(owner);
+            assert_eq!(clipboard_owner(), None);
+        };
+        copy_without_owner(PAGE);
+        let page = origin(look()).page_address;
+        assert_eq!(page.as_deref(), Some("https://example.com/page"));
+        let seen = look();
+        copy_without_owner(OTHER_PAGE);
+        let origin = origin(seen);
+        assert_eq!(origin.page_address, None);
+        assert_eq!(origin.window_title, None);
+    }
+
+    #[test]
+    fn a_page_delivered_on_request_keeps_its_address() {
+        let _program = Program::start("deliver", &["Invoice"]);
+        let seen = look();
+        let clip = clipboard::read();
+        // Past the test harness's capture: it shows whether delivering counts
+        // as a change to the clipboard.
+        let _ = writeln!(
+            std::io::stderr(),
+            "clipboard number: {} promised, {} delivered",
+            seen.sequence,
+            sequence()
+        );
+        assert!(clip.unwrap().is_some());
+        let origin = origin(seen);
+        assert_eq!(origin.window_title.as_deref(), Some("Invoice"));
+        assert_eq!(
+            origin.page_address.as_deref(),
+            Some("https://example.com/page")
+        );
+    }
+
+    #[test]
+    fn what_we_write_ourselves_is_a_later_copy() {
+        let _program = Program::start("deliver", &["Invoice"]);
+        let seen = look();
+        assert!(clipboard::read().unwrap().is_some());
+        let text = hoardling_core::Format {
+            name: "text/plain".to_string(),
+            data: b"ours".to_vec(),
+        };
+        clipboard::write(&[text]).unwrap();
+        assert_eq!(origin(seen).window_title, None);
     }
 
     #[test]

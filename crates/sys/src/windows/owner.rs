@@ -1,11 +1,14 @@
 // What the clipboard and origin modules share: opening the clipboard, and
 // telling which program a window belongs to.
 
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HWND};
-use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -19,6 +22,28 @@ use crate::Error;
 const OPEN_TRIES: u32 = 10;
 const OPEN_WAIT: Duration = Duration::from_millis(20);
 const MAX_PATH_UNITS: usize = 1 << 15;
+
+/// First and last sequence number of the copy we opened last. The number also
+/// rises when an owner delivers data it had only promised, which happens while
+/// we read and is not a new copy.
+static OPENED: Mutex<(u32, u32)> = Mutex::new((0, 0));
+
+fn opened() -> MutexGuard<'static, (u32, u32)> {
+    OPENED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn sequence() -> u32 {
+    // SAFETY: plain query.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Whether the clipboard still holds the copy it held at the number `seen`.
+/// Data delivered to another program looks like a new copy.
+pub(super) fn is_same_copy(seen: u32) -> bool {
+    let now = sequence();
+    let (first, last) = *opened();
+    now == seen || (now == last && (first..=last).contains(&seen))
+}
 
 /// The clipboard, opened for a window of ours. Without a window every opener
 /// counts as the same one, so two programs could hold the clipboard at once,
@@ -51,6 +76,11 @@ impl OpenedClipboard {
             }
             // SAFETY: the window is ours.
             if unsafe { OpenClipboard(Some(window)) }.is_ok() {
+                let now = sequence();
+                let mut opened = opened();
+                if opened.1 != now {
+                    *opened = (now, now);
+                }
                 return Ok(Self(window));
             }
         }
@@ -62,6 +92,12 @@ impl OpenedClipboard {
 
 impl Drop for OpenedClipboard {
     fn drop(&mut self) {
+        let now = sequence();
+        // SAFETY: plain query.
+        let written = unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == self.0);
+        let mut opened = opened();
+        *opened = (if written { now } else { opened.0 }, now);
+        drop(opened);
         // SAFETY: this thread opened the clipboard and made the window.
         unsafe {
             let _ = CloseClipboard();
