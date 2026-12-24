@@ -10,6 +10,7 @@ license = "MIT"
 
 [workspace.dependencies]
 hoardling-core = { path = "crates/core" }
+global-hotkey = { version = "0.11", default-features = false }
 blake3 = { version = "1", features = ["pure"] }
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 getrandom = "0.3"

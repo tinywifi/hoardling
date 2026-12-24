@@ -7,6 +7,8 @@ pub mod fake;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod ocr;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod shell;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
