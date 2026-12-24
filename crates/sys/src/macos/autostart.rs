@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::autostart::Entry;
+use crate::autostart::{Entry, is_gone};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -7,11 +7,11 @@ const LABEL: &str = "cc.tinywifi.hoardling";
 
 pub fn set(on: bool) -> Result<(), Error> {
     let dir = agents_dir()?;
+    let exe = std::env::current_exe().map_err(io_error)?;
     if on {
-        let exe = std::env::current_exe().map_err(io_error)?;
         enable(&dir, &exe)
     } else {
-        disable(&dir)
+        disable(&dir, &exe)
     }
 }
 
@@ -21,12 +21,49 @@ pub(crate) fn current() -> Result<Entry, Error> {
 }
 
 fn entry(dir: &Path, exe: &Path) -> Result<Entry, Error> {
+    let Some(found) = read(dir)? else {
+        return Ok(Entry::Missing);
+    };
+    if found == body(exe)?.as_bytes() {
+        return Ok(Entry::Current);
+    }
+    let program = program(&found)?;
+    Ok(if program == exe || may_exist(&program) {
+        Entry::Other
+    } else {
+        Entry::Missing
+    })
+}
+
+fn read(dir: &Path) -> Result<Option<Vec<u8>>, Error> {
     match fs::read(plist_path(dir)) {
-        Ok(found) if found == body(exe)?.as_bytes() => Ok(Entry::Current),
-        Ok(_) => Ok(Entry::Other),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Entry::Missing),
+        Ok(found) => Ok(Some(found)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io_error(e)),
     }
+}
+
+// shortcut: reads the XML form that we write, and not a binary property list.
+// Such an entry counts as one that cannot be read, so it is never removed.
+fn program(plist: &[u8]) -> Result<PathBuf, Error> {
+    std::str::from_utf8(plist)
+        .ok()
+        .and_then(|text| text.split_once("<key>ProgramArguments</key>"))
+        .and_then(|(_, rest)| rest.split_once("<string>"))
+        .and_then(|(_, rest)| rest.split_once("</string>"))
+        .map(|(program, _)| PathBuf::from(unescape_xml(program)))
+        .ok_or_else(|| Error::Os("the login entry cannot be read and was left as it is".into()))
+}
+
+// Also yes when the system cannot tell, so that the entry is left alone.
+fn may_exist(program: &Path) -> bool {
+    // An unmounted drive takes its folder under /Volumes with it.
+    let volume: PathBuf = if program.starts_with("/Volumes") {
+        program.components().take(3).collect()
+    } else {
+        "/".into()
+    };
+    !is_gone(program, &volume, Path::try_exists)
 }
 
 fn agents_dir() -> Result<PathBuf, Error> {
@@ -55,7 +92,20 @@ fn enable(dir: &Path, exe: &Path) -> Result<(), Error> {
     fs::rename(&partial, &path).map_err(io_error)
 }
 
-fn disable(dir: &Path) -> Result<(), Error> {
+fn disable(dir: &Path, exe: &Path) -> Result<(), Error> {
+    let Some(found) = read(dir)? else {
+        return Ok(());
+    };
+    let program = program(&found)?;
+    if program != exe {
+        return if may_exist(&program) {
+            Err(Error::Os(
+                "the login entry belongs to another program and was left as it is".into(),
+            ))
+        } else {
+            Ok(())
+        };
+    }
     match fs::remove_file(plist_path(dir)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_error(e)),
         _ => Ok(()),
@@ -105,6 +155,15 @@ fn escape_xml(text: &str) -> Result<String, Error> {
     Ok(out)
 }
 
+// The reverse of `escape_xml`, so `&amp;` comes last.
+fn unescape_xml(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
 fn io_error(e: std::io::Error) -> Error {
     Error::Os(e.to_string())
 }
@@ -126,6 +185,10 @@ mod tests {
             "<string>/Apps/A&amp;B &lt;x&gt; &quot;q&quot; &apos;r&apos;/hoardling</string>"
         ));
         assert!(!text.contains("A&B"));
+        assert_eq!(
+            program(text.as_bytes()).unwrap(),
+            Path::new("/Apps/A&B <x> \"q\" 'r'/hoardling")
+        );
     }
 
     #[test]
@@ -158,9 +221,10 @@ mod tests {
         enable(&dir, Path::new("/tmp/other")).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("/tmp/other"));
 
-        disable(&dir).unwrap();
+        let other = Path::new("/tmp/other");
+        disable(&dir, other).unwrap();
         assert!(!path.exists());
-        disable(&dir).unwrap();
+        disable(&dir, other).unwrap();
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -174,13 +238,27 @@ mod tests {
 
         enable(&dir, exe).unwrap();
         assert_eq!(entry(&dir, exe).unwrap(), Entry::Current);
-        let other = Path::new("/tmp/other");
-        assert_eq!(entry(&dir, other).unwrap(), Entry::Other);
+        // The one in the entry is not there, so it starts nothing.
+        let ours = std::env::current_exe().unwrap();
+        assert_eq!(entry(&dir, &ours).unwrap(), Entry::Missing);
+        disable(&dir, &ours).unwrap();
+        assert!(plist_path(&dir).exists());
+
+        enable(&dir, &ours).unwrap();
+        assert_eq!(entry(&dir, exe).unwrap(), Entry::Other);
+        assert!(disable(&dir, exe).is_err());
+        assert!(plist_path(&dir).exists());
+        enable(&dir, exe).unwrap();
 
         let path = plist_path(&dir);
         let text = fs::read_to_string(&path).unwrap();
         fs::write(&path, text.replace("<string>--hidden</string>", "")).unwrap();
         assert_eq!(entry(&dir, exe).unwrap(), Entry::Other);
+
+        fs::write(&path, b"bplist00\x00").unwrap();
+        assert!(entry(&dir, exe).is_err());
+        assert!(disable(&dir, exe).is_err());
+        assert!(path.exists());
 
         // A folder in the place of the file cannot be read.
         fs::remove_file(&path).unwrap();
@@ -191,6 +269,6 @@ mod tests {
 
     #[test]
     fn off_without_a_folder_is_fine() {
-        disable(&temp_dir("missing")).unwrap();
+        disable(&temp_dir("missing"), Path::new("/tmp/other")).unwrap();
     }
 }

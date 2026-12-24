@@ -1,5 +1,6 @@
 use crate::Error;
-use crate::autostart::Entry;
+use crate::autostart::{Entry, is_gone};
+use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_UNSUPPORTED_TYPE, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_ROUTINE_FLAGS, REG_SZ,
@@ -25,24 +26,60 @@ pub(crate) fn current() -> Result<Entry, Error> {
 fn entry(name: &str) -> Result<Entry, Error> {
     let name = wide(name);
     let name = PCWSTR(name.as_ptr());
-    let command = match value(RUN_KEY, name, RRF_RT_REG_SZ | RRF_NOEXPAND) {
-        Ok(Some(data)) => Some(data),
-        Ok(None) => return Ok(Entry::Missing),
-        Err(ERROR_UNSUPPORTED_TYPE) => None,
-        Err(e) => return Err(read_error(e)),
+    let Some(command) = command(name)? else {
+        return Ok(Entry::Missing);
     };
     let approved = value(APPROVED_KEY, name, RRF_RT_REG_BINARY).map_err(read_error)?;
     // Not documented by Microsoft: the first byte is odd when switched off.
     if approved.is_some_and(|flags| flags.first().is_some_and(|flags| flags & 1 == 1)) {
         return Ok(Entry::SwitchedOff);
     }
-    let ours = launch_command()?;
     // Paths do not differ by case on Windows.
-    let current = command.is_some_and(|data| text(&data).eq_ignore_ascii_case(&ours));
-    Ok(if current {
+    Ok(if command.eq_ignore_ascii_case(&launch_command()?) {
         Entry::Current
-    } else {
+    } else if starts_this(&command)? || runs_something(&command) {
         Entry::Other
+    } else {
+        Entry::Missing
+    })
+}
+
+// The command line of the entry, if there is one.
+fn command(name: PCWSTR) -> Result<Option<String>, Error> {
+    match value(RUN_KEY, name, RRF_RT_REG_SZ | RRF_NOEXPAND) {
+        Ok(data) => Ok(data.map(|data| text(&data))),
+        Err(ERROR_UNSUPPORTED_TYPE) => Err(Error::Os(
+            "the startup entry is not plain text and was left as it is".into(),
+        )),
+        Err(e) => Err(read_error(e)),
+    }
+}
+
+// What the command may name as its program. Without quotes Windows tries each
+// part that ends before a space.
+fn programs(command: &str) -> impl Iterator<Item = &str> {
+    let quoted = command
+        .strip_prefix('"')
+        .map(|rest| rest.split_once('"').map_or(rest, |(program, _)| program));
+    let parts = quoted.is_none().then(|| {
+        let ends = command.match_indices(' ').map(|(end, _)| end);
+        ends.chain([command.len()]).map(|end| &command[..end])
+    });
+    quoted.into_iter().chain(parts.into_iter().flatten())
+}
+
+fn starts_this(command: &str) -> Result<bool, Error> {
+    let exe = own_executable()?.display().to_string();
+    Ok(programs(command).any(|program| program.eq_ignore_ascii_case(&exe)))
+}
+
+// Also yes when Windows cannot tell, so that the entry is left alone.
+fn runs_something(command: &str) -> bool {
+    programs(command).any(|program| {
+        let program = Path::new(program);
+        // The drive or the share, or nothing for a name without one.
+        let volume = program.ancestors().last().unwrap_or(program);
+        !program.is_dir() && !is_gone(program, volume, Path::try_exists)
     })
 }
 
@@ -86,7 +123,21 @@ fn text(data: &[u8]) -> String {
 fn set_value(name: &str, on: bool) -> Result<(), Error> {
     let name = wide(name);
     let name = PCWSTR(name.as_ptr());
-    if on { add(name) } else { remove(name) }
+    if on {
+        return add(name);
+    }
+    let Some(command) = command(name)? else {
+        return Ok(());
+    };
+    if starts_this(&command)? {
+        remove(name)
+    } else if runs_something(&command) {
+        Err(Error::Os(
+            "the startup entry belongs to another program and was left as it is".into(),
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 fn add(name: PCWSTR) -> Result<(), Error> {
@@ -144,10 +195,12 @@ impl Drop for OpenKey {
     }
 }
 
+fn own_executable() -> Result<PathBuf, Error> {
+    std::env::current_exe().map_err(|e| Error::Os(format!("cannot find our own executable: {e}")))
+}
+
 fn launch_command() -> Result<String, Error> {
-    let exe = std::env::current_exe()
-        .map_err(|e| Error::Os(format!("cannot find our own executable: {e}")))?;
-    Ok(format!("\"{}\" --hidden", exe.display()))
+    Ok(format!("\"{}\" --hidden", own_executable()?.display()))
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -248,16 +301,44 @@ mod tests {
         entries.run(&stored.to_uppercase().replace("--HIDDEN", "--hidden"));
         assert_eq!(is(), Entry::Current);
 
+        let windows = std::env::var("SystemRoot").unwrap();
         for other in [
-            r#""C:\elsewhere\hoardling.exe" --hidden"#.to_string(),
+            format!(r#""{windows}\System32\cmd.exe" --hidden"#),
+            format!(r"{windows}\System32\cmd.exe --hidden"),
             stored.replace(" --hidden", ""),
-            String::new(),
         ] {
             entries.run(&other);
             assert_eq!(is(), Entry::Other, "{other}");
         }
+        entries.run(r#""C:\elsewhere\hoardling.exe" --hidden"#);
+        assert_eq!(is(), Entry::Missing);
         entries.write(RUN_KEY, REG_BINARY, &[1, 2, 3]);
-        assert_eq!(is(), Entry::Other);
+        assert!(entry(entries.0).is_err());
+    }
+
+    #[test]
+    fn turning_off_leaves_what_is_not_ours() {
+        let entries = Entries::new("HoardlingAutostartKeepTest");
+        let windows = std::env::var("SystemRoot").unwrap();
+        let other = format!(r#""{windows}\System32\cmd.exe" --hidden"#);
+        entries.run(&other);
+        assert!(set_value(entries.0, false).is_err());
+        assert_eq!(read(entries.0), Some(other));
+
+        entries.write(RUN_KEY, REG_BINARY, &[1, 2, 3]);
+        assert!(set_value(entries.0, false).is_err());
+        assert!(entry(entries.0).is_err());
+
+        let gone = r#""C:\elsewhere\hoardling.exe" --hidden"#;
+        entries.run(gone);
+        set_value(entries.0, false).unwrap();
+        assert_eq!(read(entries.0).as_deref(), Some(gone));
+
+        // This program without `--hidden` is still this program.
+        let exe = std::env::current_exe().unwrap();
+        entries.run(&format!("\"{}\"", exe.display()));
+        set_value(entries.0, false).unwrap();
+        assert_eq!(read(entries.0), None);
     }
 
     #[test]
