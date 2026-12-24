@@ -21,14 +21,13 @@ pub fn prepare(window: WindowHandle<'_>) -> Result<(), Error> {
 }
 
 /// Puts the window above all others, or without `on_top` above the ordinary
-/// ones. The app in front stays there unless `activate` is set.
+/// ones. With `activate` it also gets the keyboard. Otherwise the app in front
+/// stays there.
 pub fn raise(window: WindowHandle<'_>, on_top: bool, activate: bool) -> Result<(), Error> {
     let (window, mtm) = native(window)?;
     let app = NSApplication::sharedApplication(mtm);
     // `give_way` hides the whole app, and no window of a hidden app shows.
-    if app.isHidden() {
-        app.unhideWithoutActivation();
-    }
+    app.unhideWithoutActivation();
     // An app that covers the whole screen can be above the menu bar, and the
     // toolkits only go up to the level of floating panels, which is below that.
     window.setLevel(if on_top {

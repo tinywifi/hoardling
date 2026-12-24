@@ -3,8 +3,11 @@
 //!
 //! `prepare` comes once for each native window, before it is shown for the
 //! first time. `raise` comes each time right after the toolkit has shown it,
-//! and again when the choice whether it stays on top changes. Both need the
-//! thread the window belongs to, which on macOS is the main thread.
+//! always with `activate`: a window that never had the keyboard does not close
+//! with Esc or when another one comes to the front. Without `activate` it is
+//! only for a window that is open already, when the choice whether it stays on
+//! top changes. Both need the thread the window belongs to, which on macOS is
+//! the main thread.
 
 #[cfg(target_os = "macos")]
 pub use crate::macos::window::{prepare, raise};

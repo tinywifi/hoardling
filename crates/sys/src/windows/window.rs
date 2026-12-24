@@ -1,7 +1,8 @@
 use crate::Error;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
@@ -30,24 +31,23 @@ pub fn prepare(window: WindowHandle<'_>) -> Result<(), Error> {
 }
 
 /// Puts the window above all others, or without `on_top` above those that do
-/// not stay on top themselves. The keyboard stays with the app that has it
-/// unless `activate` is set.
+/// not stay on top themselves. With `activate` it also gets the keyboard.
+/// Otherwise the app in front keeps it.
 pub fn raise(window: WindowHandle<'_>, on_top: bool, activate: bool) -> Result<(), Error> {
     let hwnd = own_window(window)?;
     place(hwnd, HWND_TOPMOST)?;
-    if !on_top {
-        // Only in this order does it end up above the app in front.
-        place(hwnd, HWND_NOTOPMOST)?;
-    }
-    // SAFETY: the window is ours.
-    let refused = activate && !unsafe { SetForegroundWindow(hwnd) }.as_bool();
-    if on_top {
-        place_over_the_front(hwnd)?;
-    }
-    if refused {
+    // A window that is only now put on top lands under the one in front if that
+    // one stays on top as well, as that of a game can. The second time lifts it.
+    // Without `on_top` it is only above the app in front if it was on top before.
+    place(hwnd, if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST })?;
+    if activate && !take_the_keyboard(hwnd) {
         return Err(Error::Os(
             "Windows did not give the window the keyboard".into(),
         ));
+    }
+    // SAFETY: plain query.
+    if on_top && is_under(hwnd, unsafe { GetForegroundWindow() }) {
+        return Err(Error::Os("the window is under the app in front".into()));
     }
     Ok(())
 }
@@ -59,31 +59,22 @@ fn place(hwnd: HWND, place: HWND) -> Result<(), Error> {
         .map_err(|e| Error::Os(format!("cannot put the window above the others: {e}")))
 }
 
-// A window that is only now put on top lands under the one in front if that one
-// stays on top as well, as that of a game can. Asking again lifts it. By its
-// documentation Windows allows that only to a program that may come to the
-// front, and sharing the input of the one in front makes us count as one without
-// taking the keyboard.
-fn place_over_the_front(hwnd: HWND) -> Result<(), Error> {
-    // SAFETY: plain query.
-    let front = unsafe { GetForegroundWindow() };
-    if !is_under(hwnd, front) {
-        return Ok(());
-    }
-    // SAFETY: plain queries, and the two threads are parted again at once.
+// Windows often refuses this to a program in the background, even after its own
+// hotkey. The program with the latest input may do it, and this event moves
+// nothing.
+fn take_the_keyboard(hwnd: HWND) -> bool {
+    let nothing = INPUT {
+        r#type: INPUT_MOUSE,
+        ..Default::default()
+    };
+    // SAFETY: the window is ours, and the event is a plain value.
     unsafe {
-        let ours = GetCurrentThreadId();
-        let theirs = GetWindowThreadProcessId(front, None);
-        if AttachThreadInput(ours, theirs, true).as_bool() {
-            let placed = place(hwnd, HWND_TOPMOST);
-            let _ = AttachThreadInput(ours, theirs, false);
-            placed?;
+        if GetForegroundWindow() == hwnd {
+            return true;
         }
+        SendInput(&[nothing], size_of::<INPUT>() as i32);
+        SetForegroundWindow(hwnd).as_bool()
     }
-    if is_under(hwnd, front) {
-        return Err(Error::Os("the window is under the app in front".into()));
-    }
-    Ok(())
 }
 
 fn is_under(hwnd: HWND, other: HWND) -> bool {

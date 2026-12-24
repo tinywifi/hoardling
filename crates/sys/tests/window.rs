@@ -31,6 +31,12 @@ mod cover {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
+            // Only that one process may come to the front.
+            #[cfg(windows)]
+            // SAFETY: takes no pointers.
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(process.id())
+            };
             let mut line = String::new();
             BufReader::new(process.stdout.take().unwrap())
                 .read_line(&mut line)
@@ -77,6 +83,10 @@ mod system {
     use std::num::NonZeroIsize;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+        KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+    };
     use windows::Win32::UI::WindowsAndMessaging::*;
     use windows::core::{PCWSTR, w};
 
@@ -108,19 +118,45 @@ mod system {
         ]);
     }
 
-    /// The other app, which lets anybody come to the front as a hotkey would.
+    /// The other app. It is in front and got the latest key, like one that
+    /// somebody is typing in, so Windows protects it from others.
     pub fn cover(kind: &str) {
         let above = if kind == "topmost" {
             WS_EX_TOPMOST
         } else {
             WINDOW_EX_STYLE::default()
         };
-        // SAFETY: the window stays on this thread.
+        // Mapped to nothing.
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0xE8),
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: the window stays on this thread, and the events are plain values.
         unsafe {
             let size = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             let hwnd = create(above, WS_POPUP | WS_VISIBLE, (0, 0), size);
-            let _ = SetForegroundWindow(hwnd);
-            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let comes_to_the_front = || {
+                let nothing = INPUT {
+                    r#type: INPUT_MOUSE,
+                    ..Default::default()
+                };
+                SendInput(&[nothing], size_of::<INPUT>() as i32);
+                let _ = SetForegroundWindow(hwnd);
+                GetForegroundWindow() == hwnd
+            };
+            if !wait_for(comes_to_the_front) {
+                println!("it did not come to the front");
+                return;
+            }
+            let keys = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+            SendInput(&keys, size_of::<INPUT>() as i32);
+            pump(Duration::from_millis(200));
             println!("{}", hwnd.0 as isize);
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -276,12 +312,7 @@ mod system {
 
     fn covered(kind: &str) -> Cover {
         let cover = Cover::start(kind);
-        let window = HWND(cover.window as *mut _);
-        let covers = || {
-            // SAFETY: only asks. Either of the two programs may be allowed to.
-            let _ = unsafe { SetForegroundWindow(window) };
-            in_front() == cover.window && on_top_at(IN_OURS) == cover.window
-        };
+        let covers = || in_front() == cover.window && on_top_at(IN_OURS) == cover.window;
         assert!(wait_for(covers), "the {kind} cover is not in front");
         cover
     }
@@ -347,11 +378,32 @@ mod system {
         unsafe { SetWindowPos(other, Some(HWND_TOP), 0, 0, 0, 0, flags) }.unwrap();
         pump(Duration::from_millis(100));
         assert_eq!(on_top_at(IN_OURS), cover.window);
+
+        raise(ours.handle(), false, true).unwrap();
+        assert!(wait_for(|| in_front() == ours.0.0 as isize));
+        assert_eq!(on_top_at(IN_OURS), ours.0.0 as isize);
+        assert!(!ours.has(WS_EX_TOPMOST));
     }
 
     fn comes_to_the_front_only_when_asked() {
         let ours = Ours::new();
         prepare(ours.handle()).unwrap();
+        let cover = covered("topmost");
+        ours.show();
+        let mut lock = 0u32;
+        // SAFETY: the window is ours, and `lock` outlives the call.
+        unsafe {
+            let _ = SetForegroundWindow(ours.0);
+            let to = Some((&raw mut lock).cast());
+            SystemParametersInfoW(SPI_GETFOREGROUNDLOCKTIMEOUT, 0, to, Default::default()).unwrap();
+        }
+        pump(Duration::from_millis(100));
+        // If it does, the rest shows nothing about how `raise` gets it.
+        let enough = in_front() == ours.0.0 as isize;
+        println!("asking alone gets the keyboard: {enough}, foreground lock {lock} ms");
+        ours.hide();
+        drop(cover);
+
         let cover = covered("topmost");
         ours.show();
         raise(ours.handle(), true, false).unwrap();
@@ -414,12 +466,13 @@ mod system {
             ("shows_over_an_app_that_covers_the_monitor", &|| {
                 shows_over(&app, "borderless")
             }),
-            ("shows_again_after_the_app_was_hidden", &|| {
-                shows_again_after_the_app_was_hidden(&app)
-            }),
             ("another_thread_is_refused", &another_thread_is_refused),
             ("shows_over_an_app_in_a_space_of_its_own", &|| {
                 shows_over(&app, "fullscreen")
+            }),
+            // These two leave the app active.
+            ("shows_again_after_the_app_was_hidden", &|| {
+                shows_again_after_the_app_was_hidden(&app)
             }),
             ("comes_to_the_front_when_asked", &|| {
                 comes_to_the_front_when_asked(&app)
@@ -603,20 +656,38 @@ mod system {
     }
 
     fn shows_again_after_the_app_was_hidden(app: &NSApplication) {
+        let own = Some(std::process::id() as i32);
         let ours = Ours::new();
         prepare(ours.handle()).unwrap();
         ours.show();
         raise(ours.handle(), true, false).unwrap();
-        app.hide(None);
-        assert!(wait_for(app, || app.isHidden() && !ours.is_on_top()));
-        let (_cover, front) = covered(app, "borderless");
+        // The last time it was active before, as after `give_way`.
+        for activate in [false, true, true] {
+            app.hide(None);
+            assert!(wait_for(app, || {
+                app.isHidden() && !app.isActive() && !ours.is_on_top()
+            }));
+            let (_cover, front) = covered(app, "borderless");
 
-        ours.show();
-        raise(ours.handle(), true, false).unwrap();
-        assert!(wait_for(app, || !app.isHidden() && ours.is_on_top()));
-        run(app, Duration::from_millis(300));
-        assert!(!app.isActive());
-        assert_eq!(in_front(), front, "the front app changed");
+            ours.show();
+            raise(ours.handle(), true, activate).unwrap();
+            assert!(wait_for(app, || !app.isHidden() && ours.is_on_top()));
+            if activate {
+                let has_the_keyboard =
+                    || app.isActive() && in_front() == own && ours.0.isKeyWindow();
+                assert!(
+                    wait_for(app, has_the_keyboard),
+                    "active {}, in front {:?}, key window {}",
+                    app.isActive(),
+                    in_front(),
+                    ours.0.isKeyWindow()
+                );
+            } else {
+                run(app, Duration::from_millis(300));
+                assert!(!app.isActive());
+                assert_eq!(in_front(), front, "the front app changed");
+            }
+        }
     }
 
     fn another_thread_is_refused() {
@@ -636,7 +707,7 @@ mod system {
     fn comes_to_the_front_when_asked(app: &NSApplication) {
         let ours = Ours::new();
         prepare(ours.handle()).unwrap();
-        let cover = Cover::start("borderless");
+        let (cover, _) = covered(app, "borderless");
         ours.show();
         raise(ours.handle(), true, true).unwrap();
         let own = Some(std::process::id() as i32);
