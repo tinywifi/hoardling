@@ -83,6 +83,26 @@ pub enum SendError {
     CutOff,
 }
 
+impl fmt::Display for SendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SendError::NotAllowed(why) => return write!(f, "{why}"),
+            SendError::NotFound => "the other machine cannot be reached at its address",
+            SendError::Refused => {
+                "the other machine did not take the clip. Sync may be off there, it may have stopped, or it may not accept this kind of clip"
+            }
+            SendError::NoAnswer => {
+                "the other machine did not answer. It may be asleep, or a firewall is in the way"
+            }
+            SendError::WrongKey => {
+                "the machine at this address is not paired with this one. Pair them again"
+            }
+            SendError::Cancelled => "sending was cancelled",
+            SendError::CutOff => "the connection to the other machine was lost",
+        })
+    }
+}
+
 #[derive(Debug)]
 pub enum PairError {
     /// The other machine was not reached, or the user stopped.
@@ -102,7 +122,19 @@ pub struct Received {
 pub enum Refusal {
     FileKind,
     FolderFull,
+    DriveFull,
+    /// The drive cannot store that a file came from another computer.
+    NoMark,
     NotSaved,
+}
+
+impl Refusal {
+    fn of(e: &io::Error, otherwise: Refusal) -> Refusal {
+        match e.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Refusal::DriveFull,
+            _ => otherwise,
+        }
+    }
 }
 
 impl fmt::Display for Refusal {
@@ -113,6 +145,12 @@ impl fmt::Display for Refusal {
             }
             Refusal::FolderFull => {
                 "the folder for received files holds at most 2 GB, so some have to be deleted first"
+            }
+            Refusal::DriveFull => {
+                "the drive with the folder for received files is full, so make room on it first"
+            }
+            Refusal::NoMark => {
+                "this drive cannot mark files as coming from another computer, so none are accepted. Move Hoardling to a drive with NTFS on Windows or APFS on macOS"
             }
             Refusal::NotSaved => "the files could not be saved",
         })
@@ -292,15 +330,18 @@ pub fn listen(
     folder: PathBuf,
     on: impl Fn(Received) + Send + 'static,
 ) -> io::Result<Listener> {
-    let folder: Arc<Path> = folder.into();
+    let inbox = Arc::new(Inbox {
+        folder,
+        private: AtomicBool::new(false),
+    });
     let on = Arc::new(Mutex::new(on));
     open(port, &peers.clone(), move |socket, shared| {
         while let Some((stream, from)) = shared.next(&socket) {
             let guest = shared.admit(from.ip());
-            let (peers, folder, on) = (peers.clone(), folder.clone(), on.clone());
+            let (peers, inbox, on) = (peers.clone(), inbox.clone(), on.clone());
             // Without a thread for it the connection is closed.
             let _ = thread::Builder::new().spawn(move || {
-                take_clip(stream, &guest, &peers, &folder, &on);
+                take_clip(stream, &guest, &peers, &inbox, &on);
             });
             // Others queue in the system meanwhile.
             while Arc::strong_count(&shared) > MAX_THREADS && !shared.stopped() {
@@ -314,7 +355,7 @@ fn take_clip(
     stream: TcpStream,
     guest: &Guest,
     peers: &Peers,
-    folder: &Path,
+    inbox: &Inbox,
     on: &Mutex<impl Fn(Received)>,
 ) -> Option<()> {
     let known: Vec<Peer> = peers.list().iter().map(|m| m.peer()).collect();
@@ -352,7 +393,7 @@ fn take_clip(
             return None;
         }
         // The switches may have changed after the connection was opened.
-        let clip = incoming(receives(&from), folder, formats, &stopped)?;
+        let clip = incoming(receives(&from), inbox, formats, &stopped)?;
         let kept = clip.is_ok();
         on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
         if !kept {
@@ -390,7 +431,7 @@ fn kind_of(format: &str) -> Option<Kind> {
 /// told to stop.
 fn incoming(
     kinds: Kinds,
-    folder: &Path,
+    inbox: &Inbox,
     formats: Vec<Format>,
     stopped: &dyn Fn() -> bool,
 ) -> Option<Result<Capture, Refusal>> {
@@ -406,7 +447,7 @@ fn incoming(
         return None;
     }
     clip.formats = if files {
-        match save_files(folder, &clip.formats, stopped) {
+        match save_files(inbox, &clip.formats, stopped) {
             Ok(list) => vec![list],
             Err(_) if stopped() => return None,
             Err(why) => return Some(Err(why)),
@@ -422,9 +463,16 @@ fn since_1970() -> Duration {
     since.unwrap_or_default()
 }
 
+/// Where received files are saved.
+struct Inbox {
+    folder: PathBuf,
+    /// It was made private since we began to listen.
+    private: AtomicBool,
+}
+
 /// Saves all files or none, and gives the list of where they are now.
 fn save_files(
-    folder: &Path,
+    inbox: &Inbox,
     formats: &[Format],
     stopped: &dyn Fn() -> bool,
 ) -> Result<Format, Refusal> {
@@ -435,8 +483,10 @@ fn save_files(
     if files.iter().any(|(name, _)| acts_when_seen(name)) {
         return Err(Refusal::FileKind);
     }
-    private_folder(folder).map_err(|_| Refusal::NotSaved)?;
-    let held = held_by(folder).map_err(|_| Refusal::NotSaved)?;
+    let folder = &inbox.folder;
+    let not_saved = |e| Refusal::of(&e, Refusal::NotSaved);
+    private_folder(folder, &inbox.private).map_err(not_saved)?;
+    let held = held_by(folder, stopped).map_err(not_saved)?;
     let more: u64 = files.iter().map(|(_, data)| space(data.len() as u64)).sum();
     if held.saturating_add(more) > MAX_FOLDER {
         return Err(Refusal::FolderFull);
@@ -449,11 +499,11 @@ fn save_files(
         let number = numbers.entry(name.to_lowercase()).or_insert(1);
         match save_file(folder, &name, data, number, stopped) {
             Ok(path) => saved.push(path),
-            Err(_) => {
+            Err(why) => {
                 for path in saved {
                     let _ = fs::remove_file(path);
                 }
-                return Err(Refusal::NotSaved);
+                return Err(why);
             }
         }
     }
@@ -465,12 +515,21 @@ fn save_files(
 }
 
 /// The space that is taken by the files directly in a folder.
-fn held_by(folder: &Path) -> io::Result<u64> {
-    let entries = fs::read_dir(folder)?.flatten();
-    Ok(entries
-        .filter_map(|entry| entry.metadata().ok())
-        .filter(|about| about.is_file())
-        .fold(0, |sum, about| sum.saturating_add(space(about.len()))))
+fn held_by(folder: &Path, stopped: &dyn Fn() -> bool) -> io::Result<u64> {
+    let mut held: u64 = 0;
+    for entry in fs::read_dir(folder)? {
+        if stopped() {
+            return Err(io::Error::other("stopped"));
+        }
+        match entry.and_then(|entry| entry.metadata()) {
+            Ok(about) if about.is_file() => held = held.saturating_add(space(about.len())),
+            Ok(_) => {}
+            // It was deleted a moment ago.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(held)
 }
 
 /// Empty files take space too, and without a limit there could be millions.
@@ -485,7 +544,7 @@ fn save_file(
     data: &[u8],
     number: &mut u32,
     stopped: &dyn Fn() -> bool,
-) -> io::Result<PathBuf> {
+) -> Result<PathBuf, Refusal> {
     let (stem, ending) = split_ending(name);
     while *number <= MAX_SAME_NAME && !stopped() {
         let path = folder.join(match *number {
@@ -503,10 +562,10 @@ fn save_file(
                 return filled.map(|()| path);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+            Err(e) => return Err(Refusal::of(&e, Refusal::NotSaved)),
         }
     }
-    Err(io::ErrorKind::AlreadyExists.into())
+    Err(Refusal::NotSaved)
 }
 
 fn fill(
@@ -514,13 +573,14 @@ fn fill(
     path: &Path,
     data: &[u8],
     stopped: &dyn Fn() -> bool,
-) -> io::Result<()> {
-    mark(&file, path)?;
+) -> Result<(), Refusal> {
+    mark(&file, path).map_err(|e| Refusal::of(&e, Refusal::NoMark))?;
     for part in data.chunks(PART as usize) {
         if stopped() {
-            return Err(io::Error::other("stopped"));
+            return Err(Refusal::NotSaved);
         }
-        file.write_all(part)?;
+        let written = file.write_all(part);
+        written.map_err(|e| Refusal::of(&e, Refusal::NotSaved))?;
     }
     Ok(())
 }
@@ -1282,6 +1342,13 @@ mod tests {
         Format {
             name: name.to_string(),
             data: data.to_vec(),
+        }
+    }
+
+    fn inbox(folder: &Path) -> Inbox {
+        Inbox {
+            folder: folder.to_path_buf(),
+            private: AtomicBool::new(false),
         }
     }
 
@@ -2142,7 +2209,7 @@ mod tests {
             fs::write(name, "").unwrap();
         }
         let files = [format("file:new", b"1"), format("file:taken", b"2")];
-        let saved = save_files(dir.path(), &files, &|| false);
+        let saved = save_files(&inbox(dir.path()), &files, &|| false);
         assert_eq!(saved, Err(Refusal::NotSaved));
         assert_eq!(names_in(dir.path()).len(), MAX_SAME_NAME as usize);
     }
@@ -2157,7 +2224,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let asked = AtomicUsize::new(0);
             let stopped = || asked.fetch_add(1, Ordering::Relaxed) >= 5;
-            assert!(save_files(dir.path(), &files, &stopped).is_err());
+            assert!(save_files(&inbox(dir.path()), &files, &stopped).is_err());
             assert!(names_in(dir.path()).is_empty());
             assert!(asked.into_inner() < 8);
         }
@@ -2169,7 +2236,7 @@ mod tests {
         fs::write(dir.path().join("a (3).txt"), "mine").unwrap();
         let mut files = vec![format("file:a.txt", b""); 3];
         files.push(format("file:A.TXT", b""));
-        save_files(dir.path(), &files, &|| false).unwrap();
+        save_files(&inbox(dir.path()), &files, &|| false).unwrap();
         let expect = ["A (5).TXT", "a (2).txt", "a (3).txt", "a (4).txt", "a.txt"];
         assert_eq!(names_in(dir.path()), expect);
         assert_eq!(fs::read(dir.path().join("a (3).txt")).unwrap(), b"mine");
@@ -2199,6 +2266,80 @@ mod tests {
         }
         send(std::slice::from_ref(&small)).unwrap();
         assert!(matches!(send(&[small]), Err(SyncError::Closed)));
+    }
+
+    #[test]
+    fn folder_is_counted_in_full_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, size) in [("a", 0), ("b", 9000)] {
+            fs::write(dir.path().join(name), vec![0; size]).unwrap();
+        }
+        fs::create_dir(dir.path().join("c")).unwrap();
+        assert_eq!(held_by(dir.path(), &|| false).unwrap(), BLOCK + 9000);
+        assert!(held_by(dir.path(), &|| true).is_err());
+        assert!(held_by(&dir.path().join("a"), &|| false).is_err());
+
+        // Without the right to enter it, the names can be listed but not looked at.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let rights = |mode| fs::Permissions::from_mode(mode);
+            fs::set_permissions(dir.path(), rights(0o600)).unwrap();
+            let held = held_by(dir.path(), &|| false);
+            let root = fs::metadata(dir.path().join("a")).is_ok();
+            fs::set_permissions(dir.path(), rights(0o700)).unwrap();
+            assert_eq!(held.is_ok(), root);
+        }
+    }
+
+    #[test]
+    fn refusal_names_the_cause() {
+        for (kind, refusal) in [
+            (io::ErrorKind::StorageFull, Refusal::DriveFull),
+            (io::ErrorKind::QuotaExceeded, Refusal::DriveFull),
+            (io::ErrorKind::InvalidFilename, Refusal::NoMark),
+        ] {
+            assert_eq!(Refusal::of(&kind.into(), Refusal::NoMark), refusal);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a drive with exFAT, and its path in HOARDLING_EXFAT"]
+    fn drive_without_streams_takes_no_files() {
+        let drive = std::env::var("HOARDLING_EXFAT").unwrap();
+        let dir = tempfile::tempdir_in(drive).unwrap();
+        let saved = save_files(&inbox(dir.path()), &[format("file:a", b"1")], &|| false);
+        assert_eq!(saved, Err(Refusal::NoMark));
+        assert!(names_in(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn folder_that_is_there_already_is_made_private() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        crate::peers::tests::icacls(dir.path(), &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        let folder = dir.path().join("in");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("old"), "mine").unwrap();
+        #[cfg(unix)]
+        let private = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+            || fs::metadata(&folder).unwrap().permissions().mode() & 0o777 == 0o700
+        };
+        #[cfg(windows)]
+        let private = || {
+            let paths = [folder.clone(), folder.join("old")];
+            paths
+                .iter()
+                .all(|path| crate::peers::tests::entries(path).0 == 1)
+        };
+        assert!(!private());
+        let files = [format("file:a", b"1")];
+        save_files(&inbox(&folder), &files, &|| false).unwrap();
+        assert!(private());
+        assert_eq!(names_in(&folder), ["a", "old"]);
     }
 
     #[test]
@@ -2268,7 +2409,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("in här");
         let files = [format("file:setup å.exe", b"MZ"), format("file:empty", b"")];
-        save_files(&folder, &files, &|| false).unwrap();
+        save_files(&inbox(&folder), &files, &|| false).unwrap();
         assert_eq!(fs::read(folder.join("setup å.exe")).unwrap(), b"MZ");
         for name in names_in(&folder) {
             let path = folder.join(name);

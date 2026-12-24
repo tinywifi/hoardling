@@ -5,7 +5,10 @@ use std::{
     io::{self, Write},
     net::SocketAddr,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, ThreadId},
 };
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
@@ -168,6 +171,23 @@ pub enum WhyNot {
     Unreadable,
 }
 
+impl fmt::Display for WhyNot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            WhyNot::NotPaired => "that machine is no longer paired with this one",
+            WhyNot::Kind(_) => "this kind of clip is not sent to that machine",
+            WhyNot::App => "the clip may come from an app whose clips are never sent",
+            WhyNot::Wipe => "the clip is wiped after one paste, so no copy of it is sent",
+            WhyNot::PublicAddress => "the address of that machine is not on a local network",
+            WhyNot::TooLarge => "the clip is larger than 64 MB",
+            WhyNot::FileKind => {
+                "one of the files is a shortcut, a theme or a settings file, and those are never sent"
+            }
+            WhyNot::Unreadable => "one of the files is gone, cannot be read or is a folder",
+        })
+    }
+}
+
 /// Has to be asked before anything is opened for this clip.
 pub fn allowed(sw: &Switches, c: &Outgoing) -> Result<(), WhyNot> {
     may_go(sw, c.clip.kind(), c)
@@ -229,6 +249,11 @@ impl Peers {
     /// It is asked for here so that it cannot be forgotten.
     pub fn load(dir: &Path, never_send: &[String]) -> io::Result<Peers> {
         fs::create_dir_all(dir)?;
+        #[cfg(windows)]
+        if !keeps_access_lists(dir)? {
+            let why = "sync needs a drive that can keep its key private, and the one with the data folder cannot. Move Hoardling to a drive with NTFS";
+            return Err(io::Error::new(io::ErrorKind::Unsupported, why));
+        }
         let text = match fs::read_to_string(dir.join(FILE)) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
             text => text?,
@@ -456,28 +481,68 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Makes a folder that only the user can open. One that is there already stays as it is.
-pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
+/// Makes a folder that only the user can open. One that is there already may have been moved
+/// here, so it is made private again, but only until `done`, because Windows then goes through
+/// every file in it.
+pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> io::Result<()> {
     #[cfg(unix)]
     let made =
         std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path);
     #[cfg(windows)]
     let made = fs::create_dir(path);
     match made {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-        made => made?,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if done.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            make_private(path)?;
+        }
+        made => {
+            made?;
+            make_private(path).inspect_err(|_| {
+                let _ = fs::remove_dir(path);
+            })?;
+        }
     }
-    #[cfg(windows)]
-    make_private(path).inspect_err(|_| {
-        let _ = fs::remove_dir(path);
-    })?;
+    done.store(true, Ordering::Relaxed);
     Ok(())
 }
 
 #[cfg(unix)]
 fn make_private(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+    let mode = if path.is_dir() { 0o700 } else { 0o600 };
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    let text = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str());
+    text.chain(std::iter::once(0)).collect()
+}
+
+/// FAT and exFAT have no access lists. Windows still reports that it has set one there.
+#[cfg(windows)]
+fn keeps_access_lists(path: &Path) -> io::Result<bool> {
+    use windows::{
+        Win32::{
+            Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW},
+            System::SystemServices::FILE_PERSISTENT_ACLS,
+        },
+        core::PCWSTR,
+    };
+    let path = wide(path);
+    // The root of a drive can be a folder, and it is no longer than the path or `MAX_PATH`.
+    let mut root = vec![0; path.len().max(260) + 1];
+    let mut flags = 0;
+    // SAFETY: both texts end with a zero, and the calls write only into the buffers they are
+    // given.
+    unsafe {
+        GetVolumePathNameW(PCWSTR(path.as_ptr()), &mut root)?;
+        let root = PCWSTR(root.as_ptr());
+        GetVolumeInformationW(root, None, None, None, Some(&mut flags), None)?;
+    }
+    Ok(flags & FILE_PERSISTENT_ACLS != 0)
 }
 
 /// Leaves the user as the only one on the access list, without what the folder would add. A
@@ -485,7 +550,6 @@ fn make_private(path: &Path) -> io::Result<()> {
 /// folder gets the same list.
 #[cfg(windows)]
 fn make_private(path: &Path) -> io::Result<()> {
-    use std::{iter, os::windows::ffi::OsStrExt};
     use windows::{
         Win32::{
             Foundation::{HLOCAL, LocalFree},
@@ -519,11 +583,7 @@ fn make_private(path: &Path) -> io::Result<()> {
             ..TRUSTEE_W::default()
         },
     };
-    let path: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(iter::once(0))
-        .collect();
+    let path = wide(path);
     let mut list: *mut ACL = std::ptr::null_mut();
     // SAFETY: the path ends with a zero, both calls only read what they are given, and the
     // list that the first one makes is freed once, after its last use.
@@ -717,6 +777,17 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a drive with exFAT, and its path in HOARDLING_EXFAT"]
+    fn drive_without_access_lists_gets_no_key() {
+        let drive = std::env::var("HOARDLING_EXFAT").unwrap();
+        let dir = tempfile::tempdir_in(drive).unwrap();
+        let err = Peers::load(dir.path(), &[]).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     // With a file that is half read, a save would drop the other half.
     #[test]
     fn damaged_list_is_an_error_and_stays_as_it_is() {
@@ -835,7 +906,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(windows)]
-    fn icacls(path: &Path, more: &[&str]) -> String {
+    pub(crate) fn icacls(path: &Path, more: &[&str]) -> String {
         let out = std::process::Command::new("icacls")
             .arg(path)
             .args(more)
