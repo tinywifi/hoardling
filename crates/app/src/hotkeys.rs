@@ -65,6 +65,8 @@ pub struct Hotkeys {
     last_id: u32,
     /// An app is in front that gets the keys itself.
     off: bool,
+    /// What the last `fill` could not use.
+    rejected: Vec<Problem>,
 }
 
 // The ids below this are left to hotkeys that are not in the table.
@@ -101,15 +103,18 @@ impl Hotkeys {
             });
         }
 
+        // A target with a rejected text keeps the key it has.
         let gone: Vec<Target> = self
             .entries
             .iter()
             .filter(|entry| !plan.iter().any(|(target, _)| *target == entry.target))
+            .filter(|entry| !problems.iter().any(|p| p.target == entry.target))
             .map(|entry| entry.target.clone())
             .collect();
         for target in gone {
             problems.extend(self.remove(system, &target));
         }
+        self.rejected = problems.clone();
         // Keys that move from one entry to another have to be free first.
         for entry in &mut self.entries {
             let moves = plan
@@ -137,6 +142,8 @@ impl Hotkeys {
                 problems.push(Problem { target, sentence });
             }
         }
+        // One that gave its key away and got no other.
+        self.entries.retain(|entry| !entry.keys.is_empty());
         problems
     }
 
@@ -164,10 +171,12 @@ impl Hotkeys {
         }
         self.change(system, &target, &hotkey.chord)
             .map_err(refusal)?;
+        self.rejected.retain(|p| p.target != target);
         Ok(hotkey)
     }
 
     pub fn remove(&mut self, system: &dyn System, target: &Target) -> Option<Problem> {
+        self.rejected.retain(|p| p.target != *target);
         let at = self.entries.iter().position(|e| e.target == *target)?;
         let entry = self.entries.remove(at);
         // Also one with a problem: the shell may still keep it to try again.
@@ -215,7 +224,8 @@ impl Hotkeys {
 
     /// The hotkeys that do not work, for the status.
     pub fn problems(&self) -> Vec<Problem> {
-        self.entries.iter().filter_map(Entry::problem).collect()
+        let refused = self.entries.iter().filter_map(Entry::problem);
+        refused.chain(self.rejected.iter().cloned()).collect()
     }
 
     fn entry(&self, target: &Target) -> Option<&Entry> {
@@ -718,6 +728,47 @@ mod tests {
         table.refused(id, &error);
         table.remove(&system, &Target::Window);
         assert!(system.holds().is_empty());
+    }
+
+    #[test]
+    fn a_rejected_entry_stays_in_the_status() {
+        let (system, mut table) = (Fake::default(), Hotkeys::default());
+        let all = list(&[(Target::Window, "Ctrl+F1"), (command("pause"), "Ctrl+F1")]);
+        let found = table.fill(&system, &all);
+        assert_eq!(table.problems(), found);
+        table.set(&system, command("settings"), "Ctrl+F2").unwrap();
+        assert_eq!(table.problems(), found);
+        table.set(&system, command("pause"), "Ctrl+F3").unwrap();
+        assert_eq!(table.problems(), []);
+
+        table.fill(&system, &all);
+        table.remove(&system, &command("pause"));
+        assert_eq!(table.problems(), []);
+
+        table.fill(&system, &all);
+        assert_eq!(table.fill(&system, &all[..1]), []);
+        assert_eq!(table.problems(), []);
+    }
+
+    #[test]
+    fn a_rejected_text_keeps_the_working_key() {
+        let (system, mut table) = (Fake::default(), Hotkeys::default());
+        let pause = command("pause");
+        table.fill(&system, &list(&[(pause.clone(), "Ctrl+F1")]));
+        for rejected in [
+            list(&[(pause.clone(), "Shift+A")]),
+            list(&[(Target::Window, "Ctrl+F2"), (pause.clone(), "Ctrl+F2")]),
+        ] {
+            let found = table.fill(&system, &rejected);
+            assert_eq!(table.problems(), found);
+            assert_eq!(table.keys(&pause), Some("Ctrl+F1"));
+            assert!(system.holds().contains(&"Ctrl+F1".to_string()));
+        }
+        // Unless an earlier entry now has that key.
+        let taken = list(&[(Target::Window, "Ctrl+F1"), (pause.clone(), "Shift+A")]);
+        table.fill(&system, &taken);
+        assert_eq!(table.keys(&pause), None);
+        assert_eq!(system.holds(), ["Ctrl+F1"]);
     }
 
     #[test]
