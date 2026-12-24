@@ -7,6 +7,7 @@ use hoardling::view::{self, Call, View};
 use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event};
+use slint::language::KeyboardModifiers;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, SharedString};
 use std::path::Path;
@@ -90,8 +91,11 @@ impl App {
         rows.map(|row| row.line.into()).collect()
     }
 
+    /// Like a click on that row.
     fn select(&self, index: i32) {
-        self.window().set_selected(index);
+        let window = self.window();
+        window.set_selected(index);
+        window.invoke_moved(index, KeyboardModifiers::default());
         settle();
     }
 
@@ -239,6 +243,22 @@ fn deleting_goes_on_to_the_next_clip() {
     app.copy("five");
     app.until("a new list", |app| app.lines() == ["five", "four"]);
     assert_eq!(app.selected_line(), "four");
+}
+
+#[test]
+fn a_list_on_its_way_does_not_bring_a_deleted_clip_back() {
+    let app = App::open_with(&["one", "two"]);
+    app.until("its preview", |app| {
+        app.window().get_preview().text == "two"
+    });
+    app.copy("three");
+    let next = || app.calls.recv_timeout(PATIENCE).unwrap();
+    next()(&app.view);
+    let rows = next();
+    app.press(Key::Delete);
+    rows(&app.view);
+    assert_eq!(app.lines(), ["one"]);
+    app.until("a new list", |app| app.lines() == ["three", "one"]);
 }
 
 #[test]
