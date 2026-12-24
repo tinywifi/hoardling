@@ -34,6 +34,12 @@ type Layout = [Option<char>; 0x33];
 
 static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
 
+/// A character that one key press types, with that key and its modifiers.
+pub(super) type Typing = (char, u16, CGEventFlags);
+
+// Read along with `LAYOUT`, for typing text. Keys with fewer modifiers come first.
+pub(super) static TYPING: Mutex<Vec<Typing>> = Mutex::new(Vec::new());
+
 // The same for a US keyboard, used until a layout has been read. The gap is
 // the extra key of ISO keyboards.
 const US_KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `";
@@ -47,13 +53,13 @@ const FUNCTION_KEYS: [u16; 20] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Step {
-    code: u16,
-    up: bool,
-    flags: CGEventFlags,
+pub(super) struct Step {
+    pub(super) code: u16,
+    pub(super) up: bool,
+    pub(super) flags: CGEventFlags,
 }
 
-trait Desktop {
+pub(super) trait Desktop {
     fn trusted(&self) -> bool;
     fn frontmost(&self) -> Option<Pid>;
     fn running(&self, pid: Pid) -> bool;
@@ -168,7 +174,7 @@ fn copy_from(
 }
 
 // Makes sure keys sent now go to the remembered app and nowhere else.
-fn reach(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Blocked> {
+pub(super) fn reach(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Blocked> {
     if !desktop.trusted() {
         return Err(Blocked::NeedsPermission);
     }
@@ -195,7 +201,7 @@ fn wait_for_front(desktop: &dyn Desktop, pid: Pid) -> bool {
     false
 }
 
-fn lock_target() -> MutexGuard<'static, Option<Pid>> {
+pub(super) fn lock_target() -> MutexGuard<'static, Option<Pid>> {
     TARGET.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -275,7 +281,7 @@ fn own_pid() -> Pid {
     std::process::id() as Pid
 }
 
-struct System;
+pub(super) struct System;
 
 impl Desktop for System {
     fn trusted(&self) -> bool {
@@ -344,7 +350,7 @@ impl Desktop for System {
 
 // A modifier still held from the hotkey would join the chord, and a key of the
 // chord that is already down would arrive as a repeat.
-fn releases(chords: &[Step], is_down: impl Fn(u16) -> bool) -> Vec<Step> {
+pub(super) fn releases(chords: &[Step], is_down: impl Fn(u16) -> bool) -> Vec<Step> {
     let mut codes = MODIFIERS.to_vec();
     for step in chords {
         if !codes.contains(&step.code) {
@@ -384,7 +390,7 @@ fn read_layout() -> Option<Layout> {
         return None;
     }
     let keyboard = CGEventSource::keyboard_type(None);
-    let typed_by = |code| {
+    let translate = |code, action, state, options| {
         let mut dead = 0u32;
         let mut length = 0usize;
         let mut text = [0u16; 4];
@@ -392,10 +398,10 @@ fn read_layout() -> Option<Layout> {
             UCKeyTranslate(
                 bytes.as_ptr(),
                 code,
-                KEY_ACTION_DISPLAY,
-                COMMAND_STATE,
+                action,
+                state,
                 keyboard,
-                NO_DEAD_KEYS,
+                options,
                 &mut dead,
                 text.len(),
                 &mut length,
@@ -405,12 +411,38 @@ fn read_layout() -> Option<Layout> {
         if status != 0 || length != 1 {
             return None;
         }
-        char::from_u32(u32::from(text[0])).map(|c| c.to_ascii_lowercase())
+        char::from_u32(u32::from(text[0]))
+    };
+    // Dead keys give nothing here, so they are not used for typing.
+    let states = [
+        (0, CGEventFlags::empty()),
+        (SHIFT_STATE, CGEventFlags::MaskShift),
+        (OPTION_STATE, CGEventFlags::MaskAlternate),
+        (
+            SHIFT_STATE | OPTION_STATE,
+            CGEventFlags::MaskShift | CGEventFlags::MaskAlternate,
+        ),
+    ];
+    *TYPING.lock().unwrap_or_else(|e| e.into_inner()) = states
+        .into_iter()
+        .flat_map(|(state, flags)| {
+            (0..0x32).filter_map(move |code| {
+                let c = translate(code, KEY_ACTION_DOWN, state, 0)?;
+                (!c.is_control()).then_some((c, code, flags))
+            })
+        })
+        .collect();
+    let typed_by = |code| {
+        translate(code, KEY_ACTION_DISPLAY, COMMAND_STATE, NO_DEAD_KEYS)
+            .map(|c| c.to_ascii_lowercase())
     };
     Some(std::array::from_fn(|code| typed_by(code as u16)))
 }
 
+const KEY_ACTION_DOWN: u16 = 0;
 const KEY_ACTION_DISPLAY: u16 = 3;
+const SHIFT_STATE: u32 = 2;
+const OPTION_STATE: u32 = 8;
 // cmdKey is 0x100 in event modifiers, and UCKeyTranslate takes them shifted right by 8.
 const COMMAND_STATE: u32 = 1;
 const NO_DEAD_KEYS: u32 = 1;

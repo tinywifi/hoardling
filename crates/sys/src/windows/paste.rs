@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// A key and whether it goes up.
-type Step = (VIRTUAL_KEY, bool);
+pub(super) type Step = (VIRTUAL_KEY, bool);
 
 static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 
@@ -105,15 +105,15 @@ pub fn target_app() -> Option<String> {
 // A window handle can be reused by another window after the first closes, so
 // the owning thread, process and process start time are kept with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Target {
+pub(super) struct Target {
     hwnd: usize,
-    thread: u32,
+    pub(super) thread: u32,
     pid: u32,
     started: Option<u64>,
 }
 
 impl Target {
-    fn capture(hwnd: HWND) -> Option<Target> {
+    pub(super) fn capture(hwnd: HWND) -> Option<Target> {
         let mut pid = 0u32;
         // SAFETY: `pid` outlives the call.
         let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
@@ -128,12 +128,12 @@ impl Target {
         })
     }
 
-    fn handle(&self) -> HWND {
+    pub(super) fn handle(&self) -> HWND {
         HWND(self.hwnd as *mut _)
     }
 }
 
-fn lock_target() -> MutexGuard<'static, Option<Target>> {
+pub(super) fn lock_target() -> MutexGuard<'static, Option<Target>> {
     TARGET
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -166,7 +166,7 @@ fn copy_from(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<
 }
 
 // Makes sure keys sent now go to the remembered window and nowhere else.
-fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
+pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     let hwnd = target.handle();
     // SAFETY: IsWindow accepts any handle value.
     let alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
@@ -335,7 +335,7 @@ unsafe fn force_foreground(target: HWND) {
     }
 }
 
-fn layout_of(thread: u32) -> HKL {
+pub(super) fn layout_of(thread: u32) -> HKL {
     // SAFETY: plain queries.
     unsafe {
         let layout = GetKeyboardLayout(thread);
@@ -399,7 +399,7 @@ fn key_typing(c: char, layout: HKL) -> Option<VIRTUAL_KEY> {
 
 // A modifier still held from the hotkey would join the chord, and a key of the
 // chord that is already down would arrive as a repeat.
-fn held_keys(chords: &[Step]) -> Vec<VIRTUAL_KEY> {
+pub(super) fn held_keys(chords: &[Step]) -> Vec<VIRTUAL_KEY> {
     let mut keys = MODIFIERS.to_vec();
     for (key, _) in chords {
         if !keys.contains(key) {
@@ -410,12 +410,12 @@ fn held_keys(chords: &[Step]) -> Vec<VIRTUAL_KEY> {
     keys
 }
 
-fn is_down(key: VIRTUAL_KEY) -> bool {
+pub(super) fn is_down(key: VIRTUAL_KEY) -> bool {
     // SAFETY: plain query. The top bit means the key is down right now.
     unsafe { GetAsyncKeyState(key.0.into()) < 0 }
 }
 
-fn with_releases(held: &[VIRTUAL_KEY], chords: &[Step]) -> Vec<Step> {
+pub(super) fn with_releases(held: &[VIRTUAL_KEY], chords: &[Step]) -> Vec<Step> {
     let mut steps = Vec::new();
     if held
         .iter()
@@ -451,7 +451,7 @@ fn is_extended(key: VIRTUAL_KEY) -> bool {
     )
 }
 
-fn key_input(key: VIRTUAL_KEY, up: bool, layout: HKL) -> INPUT {
+pub(super) fn key_input(key: VIRTUAL_KEY, up: bool, layout: HKL) -> INPUT {
     let mut flags = KEYBD_EVENT_FLAGS(0);
     if up {
         flags |= KEYEVENTF_KEYUP;
@@ -482,7 +482,7 @@ fn type_steps(chords: &[Step], layout: HKL) -> Result<(), Error> {
     send_all(&steps, |steps| send_input(steps, layout))
 }
 
-fn send_input(steps: &[Step], layout: HKL) -> usize {
+pub(super) fn send_input(steps: &[Step], layout: HKL) -> usize {
     let inputs: Vec<INPUT> = steps
         .iter()
         .map(|&(key, up)| key_input(key, up, layout))
@@ -491,12 +491,15 @@ fn send_input(steps: &[Step], layout: HKL) -> usize {
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize }
 }
 
-fn send_all(steps: &[Step], send: impl Fn(&[Step]) -> usize) -> Result<(), Error> {
+pub(super) fn send_all<K: Copy + PartialEq>(
+    steps: &[(K, bool)],
+    mut send: impl FnMut(&[(K, bool)]) -> usize,
+) -> Result<(), Error> {
     let sent = send(steps);
     if sent == steps.len() {
         return Ok(());
     }
-    let mut down: Vec<VIRTUAL_KEY> = Vec::new();
+    let mut down: Vec<K> = Vec::new();
     for &(key, up) in steps.iter().take(sent) {
         down.retain(|other| *other != key);
         if !up {

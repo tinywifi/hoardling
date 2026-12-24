@@ -18,6 +18,8 @@ pub mod place;
 pub mod shell;
 #[cfg(any(windows, test))]
 mod strips;
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub mod type_text;
 pub mod volume;
 #[cfg(windows)]
 pub mod windows;
