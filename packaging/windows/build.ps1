@@ -35,7 +35,7 @@ BEGIN
 END
 "@ | Set-Content "$work\hoardling.rc"
 $rc = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\rc.exe" | Select-Object -Last 1
-& $rc /nologo /fo "$work\hoardling.res" "$work\hoardling.rc"
+& $rc /nologo /c65001 /fo "$work\hoardling.res" "$work\hoardling.rc"
 
 # The C runtime is linked in, so nobody has to install it first.
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
