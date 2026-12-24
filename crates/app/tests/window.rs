@@ -8,7 +8,10 @@ use hoardling::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewK
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery};
 use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
-use slint::{Color, ComponentHandle, LogicalPosition, ModelRc, SharedString, VecModel};
+use slint::{
+    Color, ComponentHandle, Image, LogicalPosition, ModelRc, Rgb8Pixel, SharedPixelBuffer,
+    SharedString, VecModel,
+};
 
 #[derive(Debug, PartialEq)]
 enum Call {
@@ -346,6 +349,41 @@ fn the_size_of_the_preview_is_known() {
     fixture.send(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
     assert_eq!(fixture.window.get_preview_width(), 2.0 * width);
     assert_eq!(fixture.window.get_preview_height(), 2.0 * height);
+
+    // The size of a window that was never shown.
+    fixture.send(WindowEvent::Resized {
+        size: slint::LogicalSize::new(0.0, 0.0),
+    });
+    assert_eq!(fixture.window.get_preview_width(), 0.0);
+    assert_eq!(fixture.window.get_preview_height(), 0.0);
+}
+
+#[test]
+fn an_image_keeps_its_pixels() {
+    let fixture = Fixture::new(clips(1));
+    let shown = |width, height| {
+        let pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+        fixture.window.set_preview(PreviewData {
+            kind: PreviewKind::Image,
+            image: Image::from_rgb8(pixels),
+            ..Default::default()
+        });
+        let mut found = ElementHandle::find_by_accessible_label(&fixture.window, "Copied image");
+        let size = found.next().unwrap().size();
+        let scale = fixture.window.window().scale_factor();
+        (size.width * scale, size.height * scale)
+    };
+    for scale_factor in [1.0, 2.0] {
+        fixture.send(WindowEvent::ScaleFactorChanged { scale_factor });
+        assert_eq!(shown(64, 40), (64.0, 40.0));
+
+        let room = (
+            fixture.window.get_preview_width(),
+            fixture.window.get_preview_height(),
+        );
+        assert_eq!(shown(room.0 as u32, room.1 as u32), room);
+        assert_eq!(shown(4 * room.0 as u32, 4), (room.0, 1.0));
+    }
 }
 
 #[test]

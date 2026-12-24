@@ -77,6 +77,10 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     let weak = window.as_weak();
+    let model = shown.clone();
+    window.on_preview_resized(move || show_preview(&weak.unwrap(), &model));
+
+    let weak = window.as_weak();
     let anchor = Cell::new(window.get_selected());
     window.on_moved(move |index, held| {
         if !held.shift {
@@ -121,12 +125,17 @@ fn show_rows(window: &MainWindow, shown: &Rc<VecModel<Clip>>) {
 
 fn show_preview(window: &MainWindow, shown: &VecModel<Clip>) {
     let clip = shown.row_data(window.get_selected() as usize);
-    window.set_preview(clip.map(|clip| clip.preview).unwrap_or_default());
+    let mut preview = clip.map(|clip| clip.preview).unwrap_or_default();
+    if preview.kind == PreviewKind::Image {
+        let wide = window.get_preview_width() / PICTURE.0 as f32;
+        let high = window.get_preview_height() / PICTURE.1 as f32;
+        preview.image = picture(wide.min(high).min(1.0));
+    }
+    window.set_preview(preview);
     window.set_keys(hints(window, &Keymap::default()));
 }
 
 fn sample_clips(count: usize) -> Vec<Clip> {
-    let picture = picture();
     let table: String = (1..=120)
         .map(|n| {
             format!(
@@ -148,7 +157,7 @@ fn sample_clips(count: usize) -> Vec<Clip> {
             "fn retry<T, E>(mut attempts: u32, run: impl Fn() -> Result<T, E>) -> Result<T, E> {\n    loop {\n        match run() {\n            Ok(value) => return Ok(value),\n            Err(error) if attempts <= 1 => return Err(error),\n            Err(_) => attempts -= 1,\n        }\n    }\n}",
         ),
         colour("Figma", "#2F6F62", Color::from_rgb_u8(0x2f, 0x6f, 0x62)),
-        image("Snipping Tool", &picture),
+        image("Snipping Tool"),
         files(
             "File Explorer",
             &[
@@ -274,12 +283,10 @@ fn colour(source: &str, text: &str, colour: Color) -> Clip {
     clip
 }
 
-fn image(source: &str, image: &Image) -> Clip {
-    let size = image.size();
-    let detail = format!("{} \u{d7} {}", size.width, size.height);
+fn image(source: &str) -> Clip {
+    let detail = format!("{} \u{d7} {}", PICTURE.0, PICTURE.1);
     let mut clip = clip(PreviewKind::Image, source, "Image", detail);
-    clip.row.thumbnail = image.clone();
-    clip.preview.image = image.clone();
+    clip.row.thumbnail = picture(40.0 / PICTURE.1 as f32);
     clip
 }
 
@@ -299,9 +306,12 @@ fn files(source: &str, files: &[(&str, &str)]) -> Clip {
     clip
 }
 
-/// Hills at dusk.
-fn picture() -> Image {
-    let (width, height) = (960, 600);
+const PICTURE: (u32, u32) = (960, 600);
+
+/// Hills at dusk, painted at the size they are shown in because Slint shrinks an image badly.
+fn picture(scale: f32) -> Image {
+    let part = |side: u32| ((side as f32 * scale).round() as u32).max(1);
+    let (width, height) = (part(PICTURE.0), part(PICTURE.1));
     let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
     for (index, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
         let x = (index as u32 % width) as f32 / width as f32;
