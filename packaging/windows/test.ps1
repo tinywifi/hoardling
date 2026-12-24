@@ -220,6 +220,18 @@ Check 'the clips were kept' ((Hashes) -eq $before)
 Check "a portable copy's login entry was kept" ([bool](LoginEntry))
 Remove-ItemProperty $run Hoardling
 
+'== uninstalling by hand, box ticked, one file in use'
+$null = Install
+$inUse = [IO.File]::Open("$data\hoardling.db", 'Open', 'Read', 'None')
+UninstallByHand $true
+$null = WaitFor 'Uninstall' "Some of your clips or settings could not be deleted. They are still in $data. Another program may be using them."
+Check 'it says that clips are left' $true
+[Desktop]::Click((WaitFor 'Uninstall' 'OK'))
+LastWindow
+CheckRemoved
+Check 'the file in use is still there' (Test-Path "$data\hoardling.db")
+$inUse.Close()
+
 '== uninstalling by hand, box ticked'
 $null = Install
 $elsewhere = "$work\elsewhere"

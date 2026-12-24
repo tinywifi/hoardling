@@ -190,6 +190,13 @@ begin
   Log('Win+V was not handed back: hoardling.exe has no switch for it yet.');
 end;
 
+procedure RemoveClips;
+begin
+  if DirExists(UsualDataFolder) and not DelTree(UsualDataFolder, True, True, True) then
+    MsgBox('Some of your clips or settings could not be deleted. They are still in ' + UsualDataFolder +
+      '. Another program may be using them.', mbError, MB_OK);
+end;
+
 function InitializeUninstall: Boolean;
 var
   Folder: String;
@@ -218,7 +225,7 @@ begin
       begin
         RemoveLoginEntry;
         if DeleteClips then
-          DelTree(ExpandConstant('{userappdata}\Hoardling'), True, True, True);
+          RemoveClips;
       end;
   end;
 end;
