@@ -220,6 +220,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::TextTools, "text-chain", "Several steps in one", "Runs text tools one after another, in an order you save under a name.", Control::List),
     command(Area::TextTools, "insert-guid", "Paste a GUID", "Pastes a new random identifier."),
     command(Area::TextTools, "insert-timestamp", "Paste the date and time", "Pastes the current date and time in the format you chose."),
+    setting(Area::TextTools, "timestamp-format", "Date and time format", "How the date and time are written when you paste them. YYYY, MM, DD, HH, mm and ss stand for the year, month, day, hour, minute and second.", Control::Text),
     command(Area::Editing, "edit", "Edit", "Opens the clip's text in the built-in editor. Saving keeps only plain text."),
     command(Area::Editing, "edit-outside", "Edit in another program", "Opens the clip in a program you choose and takes over what you save there. A readable copy sits in a temporary file until you finish.").not_measured(),
     setting(Area::Editing, "outside-editor", "Program for editing", "The program that \"Edit in another program\" starts, one for text and one for images.", Control::List),
