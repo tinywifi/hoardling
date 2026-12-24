@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/sys"]
+members = ["crates/core", "crates/sys", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,8 @@ qrcode = { version = "0.15", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 similar = { version = "3.3", default-features = false, features = ["std"] }
+tempfile = "3"
+toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde"] }
 unicode-normalization = { version = "0.1", default-features = false }
 unicode-segmentation = "1"
 

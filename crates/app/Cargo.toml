@@ -1,0 +1,20 @@
+[package]
+name = "hoardling"
+description = "Clipboard history manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "hoardling"
+path = "src/main.rs"
+
+[dependencies]
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
