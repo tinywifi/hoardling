@@ -36,6 +36,9 @@ const IDLE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 type Digest = [u8; 32];
 
+/// Stands last in the record of a clip that was deleted for good.
+const DISCARDED: Digest = [0; 32];
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
     Unchanged,
@@ -239,6 +242,14 @@ impl Session {
         self.closed = true;
     }
 
+    /// Ends the session and removes the file whatever it holds, for a clip that was
+    /// deleted for good. Returns the files that stay, which are those the person
+    /// saved under another name.
+    pub fn discard(mut self) -> Vec<PathBuf> {
+        self.mark_discarded();
+        self.remove_files()
+    }
+
     fn poll_at(&mut self, now: Instant) -> Result<Status, Error> {
         // Asked first, so that everything a process wrote before it ended is seen.
         let running = self.process.as_mut().is_some_and(Process::running);
@@ -279,6 +290,12 @@ impl Session {
         }
         self.closed = true;
         Ok(Status::Finished(self.remove_files()))
+    }
+
+    /// The record finishes the job at the next start if the file is in use now.
+    fn mark_discarded(&mut self) {
+        self.known.push(DISCARDED);
+        let _ = add_to_record(&self.folder, &DISCARDED);
     }
 
     fn remove_files(&self) -> Vec<PathBuf> {
@@ -455,15 +472,16 @@ fn remove_known(folder: &Path, known: &[Digest], max_bytes: u64, kept: &mut Vec<
 
 fn has_changes(path: &Path, known: &[Digest], max_bytes: u64) -> bool {
     let name = path.file_name().unwrap_or_default();
-    // Finder leaves this in every folder it shows.
-    if name == ".DS_Store" {
+    let is_clip = name == TEXT_FILE || name == IMAGE_FILE;
+    // Finder leaves a .DS_Store in every folder it shows.
+    if name == ".DS_Store" || is_clip && known.last() == Some(&DISCARDED) {
         return false;
     }
     let Ok(Some(bytes)) = read_file(path, max_bytes) else {
         return true;
     };
     let digest = digest(&bytes);
-    if name == TEXT_FILE || name == IMAGE_FILE {
+    if is_clip {
         // Going back to an older version is a change too.
         known.last() != Some(&digest)
     } else {
@@ -1121,6 +1139,41 @@ mod tests {
     }
 
     #[test]
+    fn a_discarded_session_removes_its_file_whatever_it_holds() {
+        for (content, reported) in [("one", false), ("secret", false), ("secret", true)] {
+            let mut desk = Desk::running("one");
+            desk.save(content);
+            if reported {
+                assert!(matches!(desk.settled(), Ok(Status::Saved(_))));
+            }
+            desk.end_process();
+            assert!(desk.session.discard().is_empty());
+            assert!(!desk.dir.path().exists());
+        }
+    }
+
+    #[test]
+    fn discarding_keeps_what_was_saved_under_another_name() {
+        let desk = Desk::text("one");
+        let file = desk.session.file.clone();
+        let other = desk.session.folder.join("shopping list.txt");
+        fs::write(&other, "milk").unwrap();
+        desk.save("secret");
+        assert_eq!(desk.session.discard(), [other.as_path()]);
+        assert!(other.exists() && !file.exists());
+    }
+
+    #[test]
+    fn the_next_start_ends_what_discarding_could_not() {
+        let mut desk = Desk::text("one");
+        desk.save("secret");
+        desk.session.mark_discarded();
+        std::mem::forget(desk.session);
+        assert!(sweep(desk.dir.path(), LIMIT).unwrap().is_empty());
+        assert!(!desk.dir.path().exists());
+    }
+
+    #[test]
     fn a_save_that_was_not_taken_over_outlives_the_session() {
         for reported in [false, true] {
             let mut desk = Desk::text("one");
@@ -1337,6 +1390,22 @@ mod tests {
         };
         assert_eq!(status, Status::Saved(b"one two".to_vec()));
         desk.end_process();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_discarded_file_that_is_in_use_goes_at_the_next_start() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let desk = Desk::text("one");
+        let file = desk.session.file.clone();
+        desk.save("secret");
+        let in_use = fs::File::options().read(true).share_mode(1).open(&file);
+        let in_use = in_use.unwrap();
+        assert!(desk.session.discard().is_empty());
+        assert!(file.exists());
+        drop(in_use);
+        assert!(sweep(desk.dir.path(), LIMIT).unwrap().is_empty());
+        assert!(!desk.dir.path().exists());
     }
 
     #[cfg(windows)]
