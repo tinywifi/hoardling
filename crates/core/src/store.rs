@@ -18,7 +18,7 @@ const REINDEX_KEY: &str = "reindex";
 const INDEX_DAMAGED: i64 = i64::MAX;
 pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
 // How long a step that goes clip by clip holds the write lock before it stops.
-const STEP_TIME: Duration = Duration::from_millis(15);
+const STEP_TIME: Duration = Duration::from_millis(5);
 // Whichever commit takes the log past its limit copies it into the database.
 // The limit is lower during a step, so that `add` is not the one to do it.
 const LOG_PAGES: u32 = 1000;
@@ -27,9 +27,9 @@ const LOCK_POLL: Duration = Duration::from_millis(2);
 const LOCK_POLLS: i32 = 1000;
 // Index pages one step of `compact` writes. A step can go over, because FTS5
 // only stops between two trigrams.
-const MERGE_PAGES: i32 = 16;
+const MERGE_PAGES: i32 = 8;
 const EMPTIED_PER_STEP: u32 = 64;
-const AUTOMERGE_DEFAULT: i64 = 4;
+const MERGE_PAGES_PER_ADD: i32 = 32;
 // In an FTS5 data table the rowids from here on hold the marks of deleted rows.
 // This is part of its file format: segment ids from 1 << 16 up, shifted by 37.
 const FIRST_TOMBSTONE_ROWID: i64 = 1 << 53;
@@ -62,7 +62,8 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
     CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
     CREATE VIRTUAL TABLE clip_text USING fts5(
         text, content='', contentless_delete=1, tokenize='trigram'
-    );"];
+    );
+    INSERT INTO clip_text (clip_text, rank) VALUES ('automerge', 0);"];
 
 #[derive(Debug)]
 pub enum Error {
@@ -199,10 +200,26 @@ impl Store {
         if size > self.max_clip_bytes {
             return Ok(Added::TooLarge);
         }
-        self.try_add(c, size).or_else(|e| {
+        let added = self.try_add(c, size).or_else(|e| {
             self.note_index_damage(e)?;
             self.try_add(c, size)
-        })
+        })?;
+        self.merge_a_little();
+        Ok(added)
+    }
+
+    // FTS5's own merging is off in the schema. It would do up to 64 pages for
+    // every level of the index inside the commit of one clip, which can take a
+    // second. While a clean-up is pending, `compact` does all the merging. The
+    // clip is saved by now, so an error here is not the caller's: damage is
+    // noted, and anything else is met again by the next merge.
+    fn merge_a_little(&self) {
+        if !matches!(meta(&self.conn, SCRUB_KEY), Ok(None)) {
+            return;
+        }
+        if let Err(e) = self.merge(MERGE_PAGES_PER_ADD) {
+            let _ = self.note_index_damage(e);
+        }
     }
 
     fn try_add(&mut self, c: &Capture, size: u64) -> Result<Added, Error> {
@@ -330,8 +347,7 @@ impl Store {
     ///
     /// The lock is only held for short transactions, but pause a few
     /// milliseconds between calls so that a waiting `add` on another connection
-    /// gets its turn. Until the last step new clips are merged into the index
-    /// by this alone, so keep calling once it has begun. A step never
+    /// gets its turn. A step never
     /// waits for a lock: if another connection holds it, nothing is done and
     /// work is left. A step releases up to `pages` free pages, at most 256, and
     /// with zero pages free ones stay and count as work left.
@@ -374,13 +390,9 @@ impl Store {
             self.rebuild_index(from)?;
             return Ok(true);
         }
-        if pending.is_some() {
-            let merging = self.index_has_deleted_text()?;
-            self.let_adds_merge(!merging)?;
-            if merging {
-                self.merge_index()?;
-                return Ok(true);
-            }
+        if pending.is_some() && self.index_has_deleted_text()? {
+            self.merge_index()?;
+            return Ok(true);
         }
         if free > 0 && pages > 0 {
             let left = self.release_pages(pages.min(FREE_PAGES_PER_DELETE))?;
@@ -409,13 +421,17 @@ impl Store {
             e.sqlite_error_code(),
             Some(ErrorCode::DatabaseCorrupt | ErrorCode::ConstraintViolation)
         ));
-        if !suspect || meta(&self.conn, REINDEX_KEY)? == Some(INDEX_DAMAGED) {
+        if !suspect || self.index_is_damaged()? {
             return Err(e);
         }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         count_delete(&tx)?;
         set_meta(&tx, REINDEX_KEY, INDEX_DAMAGED)?;
         Ok(tx.commit()?)
+    }
+
+    fn index_is_damaged(&self) -> Result<bool, Error> {
+        Ok(meta(&self.conn, REINDEX_KEY)? == Some(INDEX_DAMAGED))
     }
 
     pub(crate) fn index_is_whole(&self) -> Result<bool, Error> {
@@ -425,6 +441,10 @@ impl Store {
     // Empties a damaged index, then fills it from the stored text with the
     // newest clips first, a little of either in each step.
     fn rebuild_index(&self, from: i64) -> Result<(), Error> {
+        // Each step adds a segment, so they are merged before there are many.
+        if from != INDEX_DAMAGED && self.merge(MERGE_PAGES)? {
+            return Ok(());
+        }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         if from == INDEX_DAMAGED {
             // Rows up to 10 are FTS5's own records, which `delete-all` resets.
@@ -438,7 +458,6 @@ impl Store {
                     "INSERT INTO clip_text (clip_text) VALUES ('delete-all')",
                     [],
                 )?;
-                self.let_adds_merge(true)?;
                 let end = "SELECT COALESCE(MAX(id), 0) + 1 FROM clips";
                 set_meta(&tx, REINDEX_KEY, tx.query_row(end, [], |r| r.get(0))?)?;
             }
@@ -490,21 +509,23 @@ impl Store {
     }
 
     fn merge_index(&self) -> Result<(), Error> {
-        let merge = |pages: i32| -> Result<bool, Error> {
-            let before = self.conn.total_changes();
-            self.conn
-                .prepare_cached("INSERT INTO clip_text (clip_text, rank) VALUES ('merge', ?1)")?
-                .execute([pages])?;
-            // FTS5 documents one change as "found nothing to merge".
-            Ok(self.conn.total_changes() - before > 1)
-        };
         // A negative count starts a rewrite of the whole index. Only do that
         // when no merge is under way, or every `add` would start it again.
-        if !merge(MERGE_PAGES)? {
+        if !self.merge(MERGE_PAGES)? {
             self.add_passing_segment()?;
-            merge(-MERGE_PAGES)?;
+            self.merge(-MERGE_PAGES)?;
         }
         Ok(())
+    }
+
+    // Returns whether there was anything to merge.
+    fn merge(&self, pages: i32) -> Result<bool, Error> {
+        let before = self.conn.total_changes();
+        self.conn
+            .prepare_cached("INSERT INTO clip_text (clip_text, rank) VALUES ('merge', ?1)")?
+            .execute([pages])?;
+        // FTS5 documents one change as "found nothing to merge".
+        Ok(self.conn.total_changes() - before > 1)
     }
 
     // Rewriting an index of one segment puts it one level higher each time, and
@@ -516,24 +537,6 @@ impl Store {
         tx.execute("INSERT INTO clip_text (rowid, text) VALUES (-1, 'aaa')", [])?;
         tx.execute("DELETE FROM clip_text WHERE rowid = -1", [])?;
         Ok(tx.commit()?)
-    }
-
-    // FTS5 has an insert carry on any merge that is under way, hundreds of pages
-    // at a time, so that is off while `compact` does the merging.
-    fn let_adds_merge(&self, on: bool) -> Result<(), Error> {
-        let wanted = if on { AUTOMERGE_DEFAULT } else { 0 };
-        let current: Option<i64> = self
-            .conn
-            .prepare_cached("SELECT v FROM clip_text_config WHERE k = 'automerge'")?
-            .query_row([], |r| r.get(0))
-            .optional()?;
-        if current.unwrap_or(AUTOMERGE_DEFAULT) != wanted {
-            self.conn.execute(
-                "INSERT INTO clip_text (clip_text, rank) VALUES ('automerge', ?1)",
-                [wanted],
-            )?;
-        }
-        Ok(())
     }
 
     // Copying the log does not block writers when passive, so what is left for

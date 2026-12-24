@@ -369,9 +369,9 @@ fn clean_up_leaves_room_for_adds_and_deletes_between_steps() {
     let mut store = filled_store(&path, 600);
     let first = new_id(store.add(&text("qjzxkwvq-first", 1000)).unwrap());
     let second = new_id(store.add(&text("xvvqzzkj-second", 1001)).unwrap());
-    // The index is one large segment from here on.
-    let old = new_id(store.add(&text("old", 1002)).unwrap());
-    store.delete(&[old]).unwrap();
+    // The index is one large segment once its oldest clip is cleaned up.
+    let oldest = store.recent(1, Some(2)).unwrap()[0].id;
+    store.delete(&[oldest]).unwrap();
     compact_all(&mut store);
 
     let mut other = Store::open(&path).unwrap().store;
@@ -457,6 +457,43 @@ fn an_add_during_the_clean_up_does_not_do_its_work() {
         assert!(i < 6000, "the clean-up never ends");
     }
     assert!(i > 5010);
+}
+
+#[test]
+fn no_add_merges_much_of_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    // Each clean-up leaves the index a level higher, and FTS5 lets one insert
+    // merge 64 pages for every level.
+    for i in 0..70 {
+        let id = new_id(store.add(&text(&format!("short {i}"), i)).unwrap());
+        store.delete(&[id]).unwrap();
+        compact_all(&mut store);
+    }
+
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let wal = dir.path().join("clips.db-wal");
+    let mut most = 0;
+    for i in 0..1300 {
+        if i >= 700 {
+            side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+        }
+        store.add(&text(&filler(i), i as i64)).unwrap();
+        if i >= 700 {
+            most = most.max(fs::metadata(&wal).unwrap().len() / 4096);
+        }
+    }
+    assert!(most < 150, "one add wrote {most} pages");
+
+    // Merging in small pieces still has to keep up with the clips.
+    let segments: i64 = side
+        .query_row("SELECT count(DISTINCT segid) FROM clip_text_idx", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(segments < 40, "{segments} segments");
 }
 
 #[test]
@@ -653,7 +690,7 @@ fn report(name: &str, mut times: Vec<Duration>) {
         times.len(),
         percentile(&times, 50),
         percentile(&times, 99),
-        times[times.len() - 1]
+        times.iter().rev().take(4).collect::<Vec<_>>()
     );
 }
 
