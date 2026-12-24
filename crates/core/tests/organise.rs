@@ -990,3 +990,22 @@ fn a_replaced_buffer_is_not_in_the_file() {
     let store = Store::open(&path).unwrap().store;
     assert_eq!(store.buffer(2).unwrap(), [format("text/plain", "fine")]);
 }
+
+#[test]
+fn around_shows_neighbours_in_order() {
+    let (mut store, [a, b, c, d, e]) = store_with(["a", "b", "c", "d", "e"]);
+    let around = |store: &Store, id, n| previews(store.around(id, n).unwrap());
+    assert_eq!(around(&store, c, 1), ["d", "c", "b"]);
+    assert_eq!(around(&store, c, 9), ["e", "d", "c", "b", "a"]);
+    assert_eq!(around(&store, c, 0), ["c"]);
+    assert_eq!(around(&store, e, 2), ["e", "d", "c"]);
+    assert_eq!(around(&store, a, 2), ["c", "b", "a"]);
+
+    store.delete(&[b, d]).unwrap();
+    assert_eq!(around(&store, c, 1), ["e", "c", "a"]);
+    assert!(store.around(b, 1).unwrap().is_empty());
+    assert_eq!(store.row(b).unwrap(), None);
+    assert_eq!(store.row(c).unwrap(), Some(row(&store, c)));
+    store.undo_delete().unwrap();
+    assert_eq!(around(&store, b, 1), ["c", "b", "a"]);
+}

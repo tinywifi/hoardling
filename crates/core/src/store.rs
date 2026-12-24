@@ -301,6 +301,35 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    pub fn row(&self, id: ClipId) -> Result<Option<Row>, Error> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM clips c WHERE c.id = ?1 AND c.deleted_at IS NULL"
+            ))?
+            .query_row([id.0], row_from)
+            .optional()?)
+    }
+
+    /// The clip with up to `each_side` newer and older ones, newest first like
+    /// `recent`. Empty when the clip is gone.
+    pub fn around(&self, id: ClipId, each_side: u32) -> Result<Vec<Row>, Error> {
+        let Some(row) = self.row(id)? else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ROW_COLUMNS} FROM clips c WHERE c.deleted_at IS NULL AND c.seq > ?2
+             ORDER BY c.seq LIMIT ?1"
+        ))?;
+        let newer = stmt.query_map(params![each_side, row.seq], row_from)?;
+        let mut rows: Vec<Row> = newer.collect::<Result<_, _>>()?;
+        rows.reverse();
+        let older = self.recent(each_side, Some(row.seq))?;
+        rows.push(row);
+        rows.extend(older);
+        Ok(rows)
+    }
+
     pub fn formats(&self, id: ClipId) -> Result<Vec<Format>, Error> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT f.name, f.data FROM clips c JOIN formats f ON f.clip_id = c.id
