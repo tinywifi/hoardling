@@ -1,8 +1,12 @@
-//! "Read text in this image", without the window.
+//! "Read text in this image" and "Save image as a file", without the window.
 
+use hoardling_core::transform::timestamp;
 use hoardling_core::{Capture, ClipId, Format, Incoming};
 use hoardling_sys::ocr::OcrError;
 use std::fmt;
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -136,9 +140,99 @@ impl Finished {
     }
 }
 
+#[derive(Debug)]
+pub enum SaveError {
+    NoPicture,
+    /// Ask the person, then call `save` again with `replace`.
+    Exists,
+    Failed(io::Error),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SaveError::NoPicture => Refused::NoPicture.fmt(f),
+            SaveError::Exists => write!(
+                f,
+                "A file of that name is already there. Choose another name, or replace it."
+            ),
+            SaveError::Failed(e) => write!(
+                f,
+                "The picture was not saved: {e}. Check the folder and its free space, \
+                 then try again."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+/// The local date and time of the clip, and nothing of what it holds.
+pub fn suggested_name(used_at: i64, utc_offset_minutes: i32) -> String {
+    let second = used_at.div_euclid(1000).rem_euclid(60);
+    let time = timestamp(used_at, utc_offset_minutes).replace(':', ".");
+    format!("{time}.{second:02}.png")
+}
+
+/// Writes the stored PNG as it is. A clip holds its picture in no other format,
+/// since capture and import turn pictures into PNG.
+pub fn save(path: &Path, formats: &[Format], replace: bool) -> Result<(), SaveError> {
+    let picture = formats.iter().find(|f| f.name == PNG);
+    let png = &picture.ok_or(SaveError::NoPicture)?.data;
+    write_whole(path, replace, |file| file.write_all(png))
+}
+
+// The file appears complete or not at all: it is written under another name in
+// the same folder, which is removed again if anything fails.
+fn write_whole(
+    path: &Path,
+    replace: bool,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<(), SaveError> {
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".hoardling-").suffix(".tmp");
+    // Without this only the user could open the saved picture.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut new = builder
+        .tempfile_in(folder.unwrap_or(Path::new(".")))
+        .map_err(SaveError::Failed)?;
+    write(new.as_file_mut())
+        .and_then(|()| match new.as_file().sync_all() {
+            // macOS says this for drives that cannot sync, though the write worked.
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(()),
+            synced => synced,
+        })
+        .map_err(SaveError::Failed)?;
+
+    let done = if replace {
+        new.persist(path)
+    } else {
+        new.persist_noclobber(path).or_else(|failed| {
+            // Some drives, such as exFAT on macOS, cannot rename without
+            // replacing. Looking first leaves only a very short gap there.
+            let unsupported = failed.error.kind() == io::ErrorKind::Unsupported;
+            if unsupported && path.symlink_metadata().is_err() {
+                failed.file.persist(path)
+            } else {
+                Err(failed)
+            }
+        })
+    };
+    match done {
+        Ok(_) => Ok(()),
+        Err(e) if !replace && e.error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(SaveError::Exists)
+        }
+        Err(e) => Err(SaveError::Failed(e.error)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     const CLIP: ClipId = ClipId(7);
     // 2026-12-25 14:30:05 UTC.
@@ -152,19 +246,95 @@ mod tests {
         }]
     }
 
+    fn names(folder: &Path) -> Vec<String> {
+        let entries = fs::read_dir(folder).unwrap();
+        entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
     fn outcome_of(read: Result<String, OcrError>) -> Outcome {
         let job = Reading::default().start(CLIP, picture()).unwrap();
         job.run(|_, _| read).outcome(AT)
     }
 
     #[test]
+    fn saved_file_equals_the_stored_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        save(&dir.path().join("a.png"), &picture(), false).unwrap();
+        assert_eq!(fs::read(dir.path().join("a.png")).unwrap(), BYTES);
+        assert_eq!(names(dir.path()), ["a.png"]);
+    }
+
+    #[test]
+    fn existing_file_is_not_replaced_silently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        fs::write(&path, "mine").unwrap();
+        let refused = save(&path, &picture(), false);
+        assert!(matches!(refused, Err(SaveError::Exists)));
+        assert_eq!(fs::read(&path).unwrap(), b"mine");
+        assert_eq!(names(dir.path()), ["a.png"]);
+        save(&path, &picture(), true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), BYTES);
+        assert_eq!(names(dir.path()), ["a.png"]);
+    }
+
+    #[test]
+    fn a_write_that_fails_half_way_leaves_the_folder_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        let full = |file: &mut File| {
+            file.write_all(b"half")?;
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        };
+        assert!(matches!(
+            write_whole(&path, false, full),
+            Err(SaveError::Failed(_))
+        ));
+        assert!(names(dir.path()).is_empty());
+        fs::write(&path, "mine").unwrap();
+        assert!(write_whole(&path, true, full).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"mine");
+        assert_eq!(names(dir.path()), ["a.png"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_file_has_the_usual_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+        fs::write(dir.path().join("plain"), "").unwrap();
+        save(&dir.path().join("a.png"), &picture(), false).unwrap();
+        assert_eq!(
+            mode(&dir.path().join("a.png")),
+            mode(&dir.path().join("plain"))
+        );
+    }
+
+    #[test]
     fn a_clip_without_a_picture_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
         let text = vec![Format {
             name: "text/plain".into(),
             data: b"words".to_vec(),
         }];
+        let saved = save(&dir.path().join("a.png"), &text, false);
+        assert!(matches!(saved, Err(SaveError::NoPicture)));
+        assert!(names(dir.path()).is_empty());
         let started = Reading::default().start(CLIP, text);
         assert!(matches!(started, Err(Refused::NoPicture)));
+    }
+
+    #[test]
+    fn suggested_name_is_the_date_of_the_clip() {
+        assert_eq!(suggested_name(AT, 0), "2026-12-25 14.30.05.png");
+        assert_eq!(suggested_name(AT, 600), "2026-12-26 00.30.05.png");
+        for odd in [i64::MIN, -1, i64::MAX] {
+            let name = suggested_name(odd, -720);
+            assert!(!name.contains(|c| r#"<>:"/\|?*"#.contains(c)), "{name}");
+        }
     }
 
     #[test]
