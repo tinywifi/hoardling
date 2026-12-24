@@ -33,6 +33,8 @@ pub enum Blocked {
     NeedsPermission,
     ElevatedTarget,
     NoTarget,
+    /// The target is still open but the system would not bring it forward.
+    NotInFront,
 }
 
 #[derive(Debug)]

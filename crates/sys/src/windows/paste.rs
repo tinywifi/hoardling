@@ -1,5 +1,5 @@
 use crate::{Blocked, Error, Pasted};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{
@@ -7,8 +7,8 @@ use windows::Win32::Security::{
     TOKEN_QUERY, TokenIntegrityLevel,
 };
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
-    OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes,
+    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindow, SW_RESTORE, SetForegroundWindow, ShowWindow,
 };
 
-static TARGET: AtomicUsize = AtomicUsize::new(0);
+static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 
 const FOCUS_WAIT: Duration = Duration::from_millis(300);
 const FOCUS_POLL: Duration = Duration::from_millis(10);
@@ -40,43 +40,97 @@ const MODIFIERS: [VIRTUAL_KEY; 8] = [
     VK_RWIN,
 ];
 
+/// Call from the main thread, when the hotkey fires and before our window opens.
 pub fn remember_target() {
     // SAFETY: plain queries with no pointers.
     let hwnd = unsafe { GetForegroundWindow() };
-    if is_usable(hwnd) {
-        set_target(hwnd);
+    // SAFETY: plain query.
+    if !is_usable(hwnd, unsafe { GetCurrentProcessId() }) {
+        return;
+    }
+    if let Some(target) = Target::capture(hwnd) {
+        *lock_target() = Some(target);
     }
 }
 
+/// Blocks for up to 300 ms waiting for the target to come forward, so call it
+/// from the worker thread. It touches no thread-bound state and works from any thread.
 pub fn paste() -> Result<Pasted, Error> {
-    let Some(target) = current_target() else {
+    let target = lock_target().clone();
+    let Some(target) = target else {
         return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
     };
-    if is_elevated_relative_to_us(target) {
+    // SAFETY: plain query.
+    paste_to(&target, unsafe { GetCurrentProcessId() })
+}
+
+// A window handle can be reused by another window after the first closes, so
+// the owning thread, process and process start time are kept with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Target {
+    hwnd: usize,
+    thread: u32,
+    pid: u32,
+    started: Option<u64>,
+}
+
+impl Target {
+    fn capture(hwnd: HWND) -> Option<Target> {
+        let mut pid = 0u32;
+        // SAFETY: `pid` outlives the call.
+        let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if thread == 0 || pid == 0 {
+            return None;
+        }
+        Some(Target {
+            hwnd: hwnd.0 as usize,
+            thread,
+            pid,
+            started: process_start(pid),
+        })
+    }
+
+    fn handle(&self) -> HWND {
+        HWND(self.hwnd as *mut _)
+    }
+}
+
+fn lock_target() -> MutexGuard<'static, Option<Target>> {
+    TARGET
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn paste_to(target: &Target, own_pid: u32) -> Result<Pasted, Error> {
+    let hwnd = target.handle();
+    // SAFETY: IsWindow accepts any handle value.
+    let alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
+    if !alive || Target::capture(hwnd).as_ref() != Some(target) || !is_usable(hwnd, own_pid) {
+        return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
+    }
+    if is_elevated_relative_to_us(hwnd) {
         return Ok(Pasted::OnlyCopied(Blocked::ElevatedTarget));
     }
-    if !bring_to_front(target) {
-        return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
+    if !bring_to_front(hwnd) {
+        return Ok(Pasted::OnlyCopied(Blocked::NotInFront));
     }
     send_paste_keys(&held_modifiers())?;
     Ok(Pasted::Sent)
 }
 
-fn set_target(hwnd: HWND) {
-    TARGET.store(hwnd.0 as usize, Ordering::Relaxed);
-}
-
-fn current_target() -> Option<HWND> {
-    let raw = TARGET.load(Ordering::Relaxed);
-    if raw == 0 {
-        return None;
+fn process_start(pid: u32) -> Option<u64> {
+    // SAFETY: the handle is closed before returning; the out values live on our stack.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        let got = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user);
+        let _ = CloseHandle(process);
+        got.ok()?;
+        Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
-    let hwnd = HWND(raw as *mut _);
-    // SAFETY: IsWindow accepts any handle value.
-    unsafe { IsWindow(Some(hwnd)) }.as_bool().then_some(hwnd)
 }
 
-fn is_usable(hwnd: HWND) -> bool {
+fn is_usable(hwnd: HWND, own_pid: u32) -> bool {
     if hwnd.0.is_null() {
         return false;
     }
@@ -87,7 +141,7 @@ fn is_usable(hwnd: HWND) -> bool {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == GetCurrentProcessId() {
+        if pid == own_pid {
             return false;
         }
     }
@@ -274,16 +328,16 @@ fn send_paste_keys(held: &[VIRTUAL_KEY]) -> Result<(), Error> {
     if sent as usize == inputs.len() {
         return Ok(());
     }
-    // Do not leave Ctrl stuck down after a partial send.
-    // SAFETY: as above.
-    unsafe {
-        SendInput(
-            &[key_input(VK_CONTROL, true)],
-            std::mem::size_of::<INPUT>() as i32,
-        );
-    }
+    // Whichever of these went down must not stay down; an extra key-up is harmless.
+    let cleanup_sent = if sent == 0 {
+        0
+    } else {
+        let ups = [UNASSIGNED_KEY, VK_V, VK_CONTROL].map(|key| key_input(key, true));
+        // SAFETY: as above.
+        unsafe { SendInput(&ups, std::mem::size_of::<INPUT>() as i32) }
+    };
     Err(Error::Os(format!(
-        "the system accepted {sent} of {} key events",
+        "the system accepted {sent} of {} key events (cleanup released {cleanup_sent} of 3 keys)",
         inputs.len()
     )))
 }
@@ -291,7 +345,7 @@ fn send_paste_keys(held: &[VIRTUAL_KEY]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -369,8 +423,8 @@ mod tests {
     #[test]
     fn pastes_into_a_window_we_open() {
         let hwnd = open_probe_window();
-        set_target(hwnd);
-        let result = paste();
+        let target = Target::capture(hwnd).expect("probe target");
+        let result = paste_to(&target, 0);
         pump_until(|| GOT_CTRL_V.load(Ordering::SeqCst), Duration::from_secs(3));
         // SAFETY: we own the window.
         unsafe {
@@ -383,18 +437,41 @@ mod tests {
     #[test]
     fn closed_target_gives_no_target() {
         let hwnd = open_probe_window();
-        set_target(hwnd);
+        let target = Target::capture(hwnd).expect("probe target");
         // SAFETY: we own the window.
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
+        assert_eq!(
+            paste_to(&target, 0).unwrap(),
+            Pasted::OnlyCopied(Blocked::NoTarget)
+        );
+    }
+
+    #[test]
+    fn a_reused_handle_with_another_owner_gives_no_target() {
+        let hwnd = open_probe_window();
+        let mut target = Target::capture(hwnd).expect("probe target");
+        target.pid += 1;
+        let result = paste_to(&target, 0);
+        // SAFETY: we own the window.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        assert_eq!(result.unwrap(), Pasted::OnlyCopied(Blocked::NoTarget));
+    }
+
+    #[test]
+    fn with_nothing_remembered_there_is_no_target() {
+        *lock_target() = None;
         assert_eq!(paste().unwrap(), Pasted::OnlyCopied(Blocked::NoTarget));
     }
 
     #[test]
     fn our_own_windows_are_not_remembered() {
         let hwnd = open_probe_window();
-        assert!(!is_usable(hwnd));
+        // SAFETY: plain query.
+        assert!(!is_usable(hwnd, unsafe { GetCurrentProcessId() }));
         // SAFETY: we own the window.
         unsafe {
             let _ = DestroyWindow(hwnd);
@@ -405,8 +482,8 @@ mod tests {
     fn desktop_and_taskbar_are_not_targets() {
         // SAFETY: plain queries.
         unsafe {
-            assert!(!is_usable(GetDesktopWindow()));
-            assert!(!is_usable(GetShellWindow()));
+            assert!(!is_usable(GetDesktopWindow(), 0));
+            assert!(!is_usable(GetShellWindow(), 0));
         }
         assert!(is_shell_class("Shell_TrayWnd"));
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
