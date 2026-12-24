@@ -81,22 +81,48 @@ fn starts_list_item(line: &str) -> bool {
     }
 }
 
+// Headings and table rows, as Markdown writes them.
+fn stands_alone(line: &str) -> bool {
+    let line = line.trim_start();
+    let title = line.trim_start_matches('#');
+    line.starts_with('|') || (title.len() < line.len() && title.starts_with(' '))
+}
+
+// Chinese and Japanese characters and their punctuation, which are written without spaces.
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{3400}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}' | '\u{ff01}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
+}
+
+fn joins_without_space(before: &str, after: &str) -> bool {
+    let mut back = before.chars().rev();
+    let last = back.next();
+    let hyphenated = matches!(last, Some('-' | '\u{2010}'))
+        && back.next().is_some_and(char::is_alphabetic)
+        && after.starts_with(char::is_alphabetic);
+    hyphenated || (last.is_some_and(is_cjk) && after.starts_with(is_cjk))
+}
+
 pub(super) fn join_wrapped(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut last_break = "";
     let mut in_paragraph = false;
     for (line, ending) in input.split_inclusive('\n').map(split_break) {
         let blank = line.trim().is_empty();
-        if in_paragraph && !blank && !starts_list_item(line) {
+        let alone = stands_alone(line);
+        if in_paragraph && !blank && !alone && !starts_list_item(line) {
+            let line = line.trim_start();
             out.truncate(out.trim_end().len());
-            out.push(' ');
-            out.push_str(line.trim_start());
+            if !joins_without_space(&out, line) {
+                out.push(' ');
+            }
+            out.push_str(line);
         } else {
             out.push_str(last_break);
             out.push_str(line);
         }
         last_break = ending;
-        in_paragraph = !blank;
+        in_paragraph = !blank && !alone;
     }
     out.push_str(last_break);
     out
@@ -323,5 +349,36 @@ mod tests {
             run(Transform::JoinWrapped, "a\r\nb\r\n\r\nc\nd\r\n"),
             "a b\r\n\r\nc d\r\n"
         );
+    }
+
+    #[test]
+    fn japanese_and_chinese_lines_join_without_a_space() {
+        assert_eq!(
+            run(
+                Transform::JoinWrapped,
+                "これは長い、\n文章です。\n终于\n好了"
+            ),
+            "これは長い、文章です。终于好了"
+        );
+        assert_eq!(run(Transform::JoinWrapped, "日本\nabc\n語"), "日本 abc 語");
+        assert_eq!(run(Transform::JoinWrapped, "한국\n사람"), "한국 사람");
+    }
+
+    #[test]
+    fn a_hyphenated_word_joins_without_a_space() {
+        assert_eq!(
+            run(Transform::JoinWrapped, "a well-\nknown"),
+            "a well-known"
+        );
+        assert_eq!(
+            run(Transform::JoinWrapped, "this -\nor that"),
+            "this - or that"
+        );
+    }
+
+    #[test]
+    fn headings_and_tables_keep_their_lines() {
+        let text = "# Title\nsome\n| a | b |\n| - | - |\n## Next\n#tag";
+        assert_eq!(run(Transform::JoinWrapped, text), text);
     }
 }
