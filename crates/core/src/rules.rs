@@ -6,10 +6,13 @@ use std::time::{Duration, Instant};
 use regex_automata::util::syntax;
 use serde::{Deserialize, Serialize};
 
-use crate::Capture;
 use crate::bounded::{self, Clock, Exceeded, Replacer};
+use crate::markup::{self, Unreadable};
+use crate::{Capture, clip};
 
 const SCAN_LIMIT: usize = 256 * 1024;
+// Where patterns look for text. The others count only without plain text.
+const TEXTS: [&str; 4] = ["text/plain", "text/html", "text/rtf", "text/uri-list"];
 /// For all patterns together, however long the text is.
 const TIME_LIMIT: Duration = Duration::from_millis(100);
 
@@ -68,7 +71,8 @@ pub struct PatternSpec {
 }
 
 /// Which formats to keep: `text`, `html`, `rtf`, `image`, `files`, or a name from
-/// `Format` such as `win:*`. With both lists filled, `only` is used.
+/// `Format` such as `win:*`. With both lists filled, a format has to be in `only`
+/// and not in `without`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppFormats {
@@ -166,25 +170,47 @@ impl fmt::Display for Problem {
     }
 }
 
-/// What to read of a copy.
+/// What to do with the formats of a copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wanted {
-    Nothing { rule: String },
+    Nothing {
+        rule: String,
+    },
     All,
-    Only(Vec<String>),
-    Without(Vec<String>),
+    /// Chosen by a formats rule. An empty `only` stands for every format.
+    Chosen {
+        only: Vec<String>,
+        without: Vec<String>,
+        /// A pattern has to see the text, even if it is not kept.
+        judge: bool,
+    },
 }
 
 impl Wanted {
-    /// `format` is the name it would have in `Format`.
-    pub fn takes(&self, format: &str) -> bool {
+    /// Which of the formats that a copy offers to read before `Rules::allows` is
+    /// asked. After that, drop those that `keeps` does not want. The names are
+    /// those that they would have in `Format`.
+    pub fn reads<'a>(&self, offered: &[&'a str]) -> Vec<&'a str> {
+        let judged = match self {
+            Wanted::Chosen { judge: true, .. } if offered.contains(&TEXTS[0]) => &TEXTS[..1],
+            Wanted::Chosen { judge: true, .. } => &TEXTS[1..],
+            _ => &[],
+        };
+        let offered = offered.iter().copied();
+        offered
+            .filter(|format| self.keeps(format) || judged.contains(format))
+            .collect()
+    }
+
+    pub fn keeps(&self, format: &str) -> bool {
         let format = letters(format);
         let listed = |list: &[String]| list.iter().any(|f| glob_match(&letters(f), &format));
         match self {
             Wanted::Nothing { .. } => false,
             Wanted::All => true,
-            Wanted::Only(list) => listed(list),
-            Wanted::Without(list) => !listed(list),
+            Wanted::Chosen { only, without, .. } => {
+                (only.is_empty() || listed(only)) && !listed(without)
+            }
         }
     }
 }
@@ -195,8 +221,9 @@ pub enum Verdict {
     No {
         rule: String,
     },
-    /// The pattern took too long. The copy must not be saved, since it may be
-    /// one that the pattern is there to keep out.
+    /// The pattern took too long, or there was no telling what the text is. The
+    /// copy must not be saved, since it may be one that the pattern is there to
+    /// keep out.
     Stopped {
         rule: String,
     },
@@ -228,8 +255,11 @@ pub enum RulePart {
     OtherApp,
     Title,
     Address,
-    /// Bytes of the plain text, or of what is left of it after replacing invalid UTF-8.
-    Text(Range<usize>),
+    /// Bytes of the plain text, or of what is left of it after replacing invalid
+    /// UTF-8. `None` if there is a match, but not a place in the plain text to show.
+    Text(Option<Range<usize>>),
+    /// The text could not be taken out of the copy. That counts as a match.
+    Unreadable,
     /// The pattern took too long. It leaves a copy out all the same, but files nothing.
     Stopped,
 }
@@ -281,23 +311,40 @@ impl Pattern {
         })
     }
 
-    fn fits(&self, text: &str, s: &Source, clock: &mut Clock) -> Result<bool, Exceeded> {
-        let for_app = self.app.as_ref().is_none_or(|app| app.find(s).is_some());
-        Ok(for_app && self.regex.is_match(text, clock)?)
+    fn is_for(&self, s: &Source) -> bool {
+        self.app.as_ref().is_none_or(|app| app.find(s).is_some())
+    }
+
+    fn find<'a>(
+        &self,
+        texts: &'a [Judged],
+        clock: &mut Clock,
+    ) -> Result<Option<&'a Judged<'a>>, Exceeded> {
+        for text in texts {
+            if self.regex.is_match(&text.text, clock)? {
+                return Ok(Some(text));
+            }
+        }
+        Ok(None)
     }
 
     fn explain(
         &self,
-        text: &str,
+        texts: &Result<Vec<Judged>, Unreadable>,
         s: &Source,
         effect: RuleEffect,
         time: Duration,
     ) -> Option<Matched> {
+        if !self.is_for(s) {
+            return None;
+        }
         let mut clock = Clock::until(Instant::now() + time);
-        let part = match self.fits(text, s, &mut clock) {
-            Ok(false) => return None,
-            Ok(true) => RulePart::Text(self.place(text, time).unwrap_or(0..text.len())),
-            Err(Exceeded) => RulePart::Stopped,
+        let part = match texts.as_ref().map(|texts| self.find(texts, &mut clock)) {
+            Ok(Ok(None)) => return None,
+            Ok(Ok(Some(found))) if found.as_copied => RulePart::Text(self.place(&found.text, time)),
+            Ok(Ok(Some(_))) => RulePart::Text(None),
+            Ok(Err(Exceeded)) => RulePart::Stopped,
+            Err(Unreadable) => RulePart::Unreadable,
         };
         Some(Matched {
             rule: self.rule.clone(),
@@ -328,19 +375,24 @@ enum Test {
 }
 
 impl Test {
-    fn fits(&self, text: Option<&str>, s: &Source, clock: &mut Clock) -> bool {
+    fn fits(&self, texts: &[Judged], s: &Source, clock: &mut Clock) -> bool {
         match self {
             Test::App(app) => app.find(s).is_some(),
             Test::Pattern(pattern) => {
-                text.is_some_and(|text| pattern.fits(text, s, clock) == Ok(true))
+                pattern.is_for(s) && matches!(pattern.find(texts, clock), Ok(Some(_)))
             }
         }
     }
 
-    fn explain(&self, text: Option<&str>, s: &Source, time: Duration) -> Option<Matched> {
+    fn explain(
+        &self,
+        texts: &Result<Vec<Judged>, Unreadable>,
+        s: &Source,
+        time: Duration,
+    ) -> Option<Matched> {
         match self {
             Test::App(app) => app.matched(s, RuleEffect::File),
-            Test::Pattern(pattern) => pattern.explain(text?, s, RuleEffect::File, time),
+            Test::Pattern(pattern) => pattern.explain(texts, s, RuleEffect::File, time),
         }
     }
 }
@@ -589,11 +641,11 @@ fn formats_rule(spec: &AppFormats) -> Result<Option<(AppName, Wanted)>, Reason> 
         names.map(format_name).collect()
     };
     let (only, without) = (names(&spec.only)?, names(&spec.without)?);
-    let wanted = match (only.is_empty(), without.is_empty()) {
-        (false, _) => Some(Wanted::Only(only)),
-        (true, false) => Some(Wanted::Without(without)),
-        (true, true) => None,
-    };
+    let wanted = (!only.is_empty() || !without.is_empty()).then_some(Wanted::Chosen {
+        only,
+        without,
+        judge: false,
+    });
     both(AppName::new(&spec.app)?, wanted)
 }
 
@@ -657,12 +709,47 @@ fn usable<S, T>(
     rules
 }
 
-fn scanned_text(c: &Capture) -> Option<Cow<'_, str>> {
-    let bytes = &c.formats.iter().find(|f| f.name == "text/plain")?.data;
-    let bytes = &bytes[..bytes.len().min(SCAN_LIMIT)];
-    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-    Some(String::from_utf8_lossy(bytes))
+/// A text of a copy for patterns to look at.
+struct Judged<'a> {
+    text: Cow<'a, str>,
+    /// It is the plain text, and not taken out of something else.
+    as_copied: bool,
+}
+
+fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Unreadable> {
+    let [plain, html, rtf, files] = TEXTS.map(|name| {
+        let format = c.formats.iter().find(|f| f.name == name);
+        format.map(|f| &f.data[..]).filter(|data| !data.is_empty())
+    });
+    let start = |data: &'a [u8]| &data[..data.len().min(SCAN_LIMIT)];
+    let mut texts = Vec::new();
+    if let Some(data) = plain {
+        let data = start(data);
+        let data = data.strip_suffix(b"\n").unwrap_or(data);
+        let data = data.strip_suffix(b"\r").unwrap_or(data);
+        let text = String::from_utf8_lossy(data);
+        let is_blank = text.trim().is_empty();
+        texts.push(Judged {
+            text,
+            as_copied: true,
+        });
+        if !is_blank {
+            return Ok(texts);
+        }
+    }
+    let others = [
+        html.map(|data| markup::from_html(data, SCAN_LIMIT, clock))
+            .transpose()?,
+        rtf.map(|data| markup::from_rtf(data, SCAN_LIMIT, clock))
+            .transpose()?,
+        files.map(|data| clip::percent_decode(&String::from_utf8_lossy(start(data)))),
+    ];
+    let others = others.into_iter().flatten();
+    texts.extend(others.filter(|text| !text.is_empty()).map(|text| Judged {
+        text: text.into(),
+        as_copied: false,
+    }));
+    Ok(texts)
 }
 
 impl Rules {
@@ -699,10 +786,15 @@ impl Rules {
     pub fn before_reading(&self, s: &Source) -> Wanted {
         match self.left_out_by(s).next() {
             Some(found) => Wanted::Nothing { rule: found.rule },
-            None => match self.formats_for(s) {
-                Some((_, wanted)) => wanted.clone(),
-                None => Wanted::All,
-            },
+            None => {
+                let mut wanted = self
+                    .formats_for(s)
+                    .map_or(Wanted::All, |(_, wanted)| wanted.clone());
+                if let Wanted::Chosen { judge, .. } = &mut wanted {
+                    *judge = self.patterns.iter().any(|p| p.is_for(s));
+                }
+                wanted
+            }
         }
     }
 
@@ -711,16 +803,21 @@ impl Rules {
         if let Some(found) = self.left_out_by(s).next() {
             return Verdict::No { rule: found.rule };
         }
-        let Some(text) = scanned_text(c) else {
+        let patterns: Vec<_> = self.patterns.iter().filter(|p| p.is_for(s)).collect();
+        let Some(first) = patterns.first() else {
             return Verdict::Yes;
         };
         // The rest of the time is for `group_for`.
         let mut clock = Clock::until(Instant::now() + self.time * 3 / 4);
-        for pattern in &self.patterns {
+        let Ok(texts) = texts_of(c, &mut clock) else {
+            let rule = first.rule.clone();
+            return Verdict::Stopped { rule };
+        };
+        for pattern in patterns {
             let rule = || pattern.rule.clone();
-            match pattern.fits(&text, s, &mut clock) {
-                Ok(false) => {}
-                Ok(true) => return Verdict::No { rule: rule() },
+            match pattern.find(&texts, &mut clock) {
+                Ok(None) => {}
+                Ok(Some(_)) => return Verdict::No { rule: rule() },
                 Err(Exceeded) => return Verdict::Stopped { rule: rule() },
             }
         }
@@ -730,29 +827,27 @@ impl Rules {
     /// The group for a copy, the outermost name first. A pattern that takes too
     /// long files nothing.
     pub fn group_for(&self, c: &Capture, s: &Source) -> Option<Vec<String>> {
-        let text = scanned_text(c);
         let mut clock = Clock::until(Instant::now() + self.time / 4);
+        let texts = texts_of(c, &mut clock).unwrap_or_default();
         let mut rules = self.file_rules.iter();
-        let (_, group) = rules.find(|(test, _)| test.fits(text.as_deref(), s, &mut clock))?;
+        let (_, group) = rules.find(|(test, _)| test.fits(&texts, s, &mut clock))?;
         Some(group.clone())
     }
 
     /// Every rule that applies to a copy, for showing what the rules do. Each
     /// pattern gets all of the time here, so this can take longer than `allows`.
     pub fn explain(&self, c: &Capture, s: &Source) -> Vec<Matched> {
-        let text = scanned_text(c);
+        let texts = texts_of(c, &mut Clock::until(Instant::now() + self.time));
+        let effect = RuleEffect::LeaveOut;
         let mut found: Vec<Matched> = self.left_out_by(s).collect();
-        if let Some(text) = &text {
-            let patterns = self.patterns.iter();
-            let effect = RuleEffect::LeaveOut;
-            found.extend(patterns.filter_map(|p| p.explain(text, s, effect, self.time)));
-        }
+        let patterns = self.patterns.iter();
+        found.extend(patterns.filter_map(|p| p.explain(&texts, s, effect, self.time)));
         found.extend(self.formats_for(s).map(|(rule, _)| rule));
         for (test, _) in &self.file_rules {
-            let Some(rule) = test.explain(text.as_deref(), s, self.time) else {
+            let Some(rule) = test.explain(&texts, s, self.time) else {
                 continue;
             };
-            let files = rule.part != RulePart::Stopped;
+            let files = !matches!(rule.part, RulePart::Stopped | RulePart::Unreadable);
             found.push(rule);
             if files {
                 break;
@@ -1090,10 +1185,10 @@ mod tests {
             ("text/rtf", false),
             ("text/uri-list", false),
         ] {
-            assert_eq!(excel.takes(format), in_excel, "{format}");
-            assert_eq!(word.takes(format), in_excel, "{format}");
+            assert_eq!(excel.keeps(format), in_excel, "{format}");
+            assert_eq!(word.keeps(format), in_excel, "{format}");
         }
-        assert!(!excel.takes("win:x") && word.takes("win:x"));
+        assert!(!excel.keeps("win:x") && word.keeps("win:x"));
     }
 
     #[test]
@@ -1412,15 +1507,15 @@ mod tests {
                 of("code, word", RulePart::OtherApp, true),
                 of("inbox", RulePart::Title, true),
                 of("mail", RulePart::Address, false),
-                of("sk-", RulePart::Text(4..7), false),
-                of("-a", RulePart::Text(6..8), true),
+                of("sk-", RulePart::Text(Some(4..7)), false),
+                of("-a", RulePart::Text(Some(6..8)), true),
                 Matched {
                     effect: RuleEffect::ChooseFormats,
                     ..of("chr*", RulePart::Program, true)
                 },
                 Matched {
                     effect: RuleEffect::File,
-                    ..of("abc", RulePart::Text(7..10), false)
+                    ..of("abc", RulePart::Text(Some(7..10)), false)
                 },
             ]
         );
@@ -1489,25 +1584,170 @@ mod tests {
             app_formats: vec![
                 formats("excel", &["text/plain"], &[]),
                 formats("excel", &[], &["text/html"]),
+                formats("outlook", &["text/*", "win:*"], &["html", "win:Link*"]),
                 formats("*", &[], &["Text/RTF ", "win:*"]),
             ],
             ..Default::default()
         });
         let wants = |app: &str| r.before_reading(&from(app, r"C:\app.exe"));
+        let offered = [
+            "text/html",
+            "text/plain",
+            "text/rtf",
+            "win:Embed Source",
+            "win:Link Source",
+            "image/png",
+        ];
+        let reads = |app: &str| wants(app).reads(&offered);
 
-        let excel = wants("EXCEL.EXE");
-        assert_eq!(excel, Wanted::Only(strs(&["text/plain"])));
-        assert!(excel.takes("text/plain"));
-        assert!(!excel.takes("text/html") && !excel.takes("image/png"));
-
-        let word = wants("winword.exe");
-        assert_eq!(word, Wanted::Without(strs(&["Text/RTF", "win:*"])));
-        assert!(word.takes("text/plain") && word.takes("mac:com.example"));
-        assert!(!word.takes("text/rtf") && !word.takes("win:Embed Source"));
-
-        assert!(!wants("keepass.exe").takes("text/plain"));
+        assert_eq!(reads("EXCEL.EXE"), ["text/plain"]);
+        assert_eq!(
+            reads("outlook.exe"),
+            ["text/plain", "text/rtf", "win:Embed Source"]
+        );
+        assert_eq!(
+            reads("winword.exe"),
+            ["text/html", "text/plain", "image/png"]
+        );
+        assert!(wants("winword.exe").keeps("mac:com.example"));
+        assert!(reads("keepass.exe").is_empty());
         assert_eq!(r.before_reading(&Source::default()), Wanted::All);
-        assert!(Wanted::All.takes("image/png"));
+        assert_eq!(Wanted::All.reads(&offered), offered);
+    }
+
+    fn copy(formats: &[(&str, &str)]) -> Capture {
+        let formats = formats.iter().map(|(name, data)| Format {
+            name: name.to_string(),
+            data: data.as_bytes().to_vec(),
+        });
+        Capture {
+            formats: formats.collect(),
+            source_app: None,
+            at: 0,
+        }
+    }
+
+    #[test]
+    fn pattern_sees_text_that_a_formats_rule_leaves_out() {
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("hunter2", None), pat("other", Some("word"))],
+            app_formats: vec![
+                formats("chrome", &["html"], &[]),
+                formats("edge", &[], &["text"]),
+                formats("excel", &["image"], &[]),
+            ],
+            ..Default::default()
+        });
+        // What the clipboard has, and what is left of it for `allows`.
+        let judged = |app: &str, offered: &[(&str, &str)]| {
+            let s = from(app, r"C:\app.exe");
+            let wanted = r.before_reading(&s);
+            let names: Vec<&str> = offered.iter().map(|(name, _)| *name).collect();
+            let read = wanted.reads(&names);
+            let mut c = copy(offered);
+            c.formats.retain(|f| read.contains(&f.name.as_str()));
+            let verdict = r.allows(&c, &s);
+            c.formats.retain(|f| wanted.keeps(&f.name));
+            let kept: Vec<String> = c.formats.into_iter().map(|f| f.name).collect();
+            (verdict == Verdict::Yes, kept)
+        };
+        let secret = [
+            ("text/plain", "hunter2"),
+            ("text/html", "hunter<b>2</b>"),
+            ("image/png", ""),
+        ];
+        let harmless = [("text/plain", "x"), ("text/html", "x"), ("image/png", "")];
+        for (app, kept) in [
+            ("chrome.exe", vec!["text/html"]),
+            ("edge.exe", vec!["text/html", "image/png"]),
+            ("excel.exe", vec!["image/png"]),
+        ] {
+            assert!(!judged(app, &secret).0, "{app}");
+            assert!(!judged(app, &secret[1..]).0, "{app}");
+            assert_eq!(judged(app, &harmless), (true, strs(&kept)), "{app}");
+        }
+
+        // The HTML of a large table takes long to make, and is not needed here.
+        let excel = r.before_reading(&from("excel.exe", r"C:\excel.exe"));
+        let offered = ["text/plain", "text/html", "text/rtf", "image/png", "win:x"];
+        assert_eq!(excel.reads(&offered), ["text/plain", "image/png"]);
+        assert_eq!(
+            excel.reads(&offered[1..]),
+            ["text/html", "text/rtf", "image/png"]
+        );
+        let word_only = rules(RuleSpec {
+            skip_patterns: vec![pat("other", Some("word"))],
+            app_formats: vec![formats("excel", &["image"], &[])],
+            ..Default::default()
+        });
+        let excel = word_only.before_reading(&from("excel.exe", r"C:\excel.exe"));
+        assert_eq!(excel.reads(&offered), ["image/png"]);
+    }
+
+    #[test]
+    fn pattern_sees_copies_without_plain_text() {
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("^hunter2$", None), pat(r"old key\.txt", None)],
+            file_rules: vec![file(None, Some("^fine$"), &["Work"])],
+            ..Default::default()
+        });
+        let verdict = |formats: &[(&str, &str)]| r.allows(&copy(formats), &Source::default());
+        let html = ("text/html", "<p>hun<b>t</b>er&#50;</p>");
+        let rtf = ("text/rtf", r"{\rtf1 hun{\b t}er\'32\par}");
+        let rule = "^hunter2$".to_string();
+        let no = Verdict::No { rule: rule.clone() };
+        for secret in [
+            &[html][..],
+            &[rtf],
+            &[("text/plain", ""), html],
+            &[("text/plain", " \r\n"), rtf],
+            &[("text/html", "<img>"), rtf],
+            &[("image/png", ""), html],
+        ] {
+            assert_eq!(verdict(secret), no, "{secret:?}");
+        }
+        let files = (
+            "text/uri-list",
+            "file:///C:/a.txt\r\nfile:///C:/old%20key.txt\r\n",
+        );
+        assert_ne!(verdict(&[files]), Verdict::Yes);
+
+        // The text is not known, so it could be the one to keep out.
+        let unknown = Verdict::Stopped { rule };
+        assert_eq!(verdict(&[("text/html", "x &unheard; y")]), unknown);
+        assert_eq!(verdict(&[("text/rtf", "x")]), unknown);
+
+        let fine = [("text/html", "<i>fine</i>")];
+        assert_eq!(verdict(&fine), Verdict::Yes);
+        let group = r.group_for(&copy(&fine), &Source::default());
+        assert_eq!(group, Some(strs(&["Work"])));
+        for harmless in [
+            &[("text/html", ""), ("image/png", "x")][..],
+            &[("text/plain", "fine"), ("text/rtf", "x")],
+            &[("win:x", "hunter2")],
+            &[],
+        ] {
+            assert_eq!(verdict(harmless), Verdict::Yes, "{harmless:?}");
+        }
+    }
+
+    #[test]
+    fn text_from_html_has_no_place_in_the_copy() {
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("hunter2", None)],
+            ..Default::default()
+        });
+        let parts = |formats: &[(&str, &str)]| -> Vec<RulePart> {
+            let found = r.explain(&copy(formats), &Source::default());
+            found.into_iter().map(|m| m.part).collect()
+        };
+        let html = ("text/html", "<p>hunter2</p>");
+        assert_eq!(parts(&[html]), [RulePart::Text(None)]);
+        assert_eq!(
+            parts(&[("text/plain", "a hunter2"), html]),
+            [RulePart::Text(Some(2..9))]
+        );
+        assert_eq!(parts(&[("text/html", "<p")]), [RulePart::Unreadable]);
     }
 
     #[test]
@@ -1581,7 +1821,7 @@ mod tests {
             let found = r.explain(&c, &Source::default());
             assert_eq!(saved(&r, &c), found.is_empty());
             found.first().map(|m| match &m.part {
-                RulePart::Text(range) => text[range.clone()].to_string(),
+                RulePart::Text(Some(range)) => text[range.clone()].to_string(),
                 part => panic!("{part:?}"),
             })
         };

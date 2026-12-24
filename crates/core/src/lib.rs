@@ -8,6 +8,7 @@ pub mod ditto;
 #[cfg(feature = "store")]
 mod expire;
 mod incoming;
+mod markup;
 pub mod qr;
 mod rules;
 #[cfg(feature = "scripts")]
