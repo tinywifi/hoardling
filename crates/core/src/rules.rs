@@ -1,15 +1,17 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
-use regex::{Regex, RegexBuilder};
 use regex_automata::util::syntax;
 use serde::{Deserialize, Serialize};
 
 use crate::Capture;
+use crate::bounded::{self, Clock, Exceeded, Replacer};
 
 const SCAN_LIMIT: usize = 256 * 1024;
-const REGEX_SIZE_LIMIT: usize = 1 << 20;
+/// For all patterns together, however long the text is.
+const TIME_LIMIT: Duration = Duration::from_millis(100);
 
 /// Where a copy came from. Titles and addresses are private, so `Debug` hides them.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -58,6 +60,8 @@ pub struct RuleSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternSpec {
+    /// A regular expression. The line break at the end of a copy is not looked
+    /// at, so that `$` fits in front of it.
     pub pattern: String,
     #[serde(default)]
     pub app: Option<String>,
@@ -145,7 +149,14 @@ impl Wanted {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Yes,
-    No { rule: String },
+    No {
+        rule: String,
+    },
+    /// The pattern took too long. The copy must not be saved, since it may be
+    /// one that the pattern is there to keep out.
+    Stopped {
+        rule: String,
+    },
 }
 
 /// A rule that applies to a copy, and what it found there.
@@ -176,6 +187,8 @@ pub enum RulePart {
     Address,
     /// Bytes of the plain text, or of what is left of it after replacing invalid UTF-8.
     Text(Range<usize>),
+    /// The pattern took too long. It leaves a copy out all the same, but files nothing.
+    Stopped,
 }
 
 #[derive(Debug)]
@@ -187,13 +200,14 @@ pub struct Rules {
     patterns: Vec<Pattern>,
     app_formats: Vec<(AppName, Wanted)>,
     file_rules: Vec<(Test, Vec<String>)>,
+    time: Duration,
     dead: Vec<DeadRule>,
 }
 
 #[derive(Debug)]
 struct Pattern {
     rule: String,
-    regex: Regex,
+    regex: bounded::Pattern,
     app: Option<AppName>,
 }
 
@@ -202,13 +216,13 @@ impl Pattern {
         if spec.pattern.trim().is_empty() {
             return Ok(None);
         }
-        let regex = RegexBuilder::new(&spec.pattern)
-            .size_limit(REGEX_SIZE_LIMIT)
-            .dfa_size_limit(REGEX_SIZE_LIMIT)
-            .build()
-            .map_err(|e| RuleError::BadPattern {
+        // `R` lets `^` and `$` see the line ends of Windows. The second try is
+        // for a reason that shows the pattern as it was written.
+        let regex = bounded::Pattern::new(&format!("(?R){}", spec.pattern))
+            .or_else(|_| bounded::Pattern::new(&spec.pattern))
+            .map_err(|reason| RuleError::BadPattern {
                 pattern: spec.pattern.clone(),
-                reason: e.to_string(),
+                reason,
             })?;
         if fits_nothing(&spec.pattern) {
             dead.push(DeadRule {
@@ -223,17 +237,42 @@ impl Pattern {
         }))
     }
 
-    fn find(&self, text: &str, s: &Source, effect: RuleEffect) -> Option<Matched> {
-        if let Some(app) = &self.app {
-            app.find(s)?;
-        }
-        let found = self.regex.find(text)?;
+    fn fits(&self, text: &str, s: &Source, clock: &mut Clock) -> Result<bool, Exceeded> {
+        let for_app = self.app.as_ref().is_none_or(|app| app.find(s).is_some());
+        Ok(for_app && self.regex.is_match(text, clock)?)
+    }
+
+    fn explain(
+        &self,
+        text: &str,
+        s: &Source,
+        effect: RuleEffect,
+        time: Duration,
+    ) -> Option<Matched> {
+        let mut clock = Clock::until(Instant::now() + time);
+        let part = match self.fits(text, s, &mut clock) {
+            Ok(false) => return None,
+            Ok(true) => RulePart::Text(self.place(text, time).unwrap_or(0..text.len())),
+            Err(Exceeded) => RulePart::Stopped,
+        };
         Some(Matched {
             rule: self.rule.clone(),
             effect,
-            part: RulePart::Text(found.range()),
+            part,
             guessed: s.guessed && self.app.is_some(),
         })
+    }
+
+    // The matcher tells only whether there is a match, but it can replace one, so
+    // the place is found by putting a mark on either side.
+    fn place(&self, text: &str, time: Duration) -> Option<Range<usize>> {
+        let mark = ('\u{e000}'..='\u{f8ff}').find(|&c| !text.contains(c))?;
+        let mut clock = Clock::until(Instant::now() + time);
+        let marks = Replacer::new(&format!("(?R){}", self.rule), &format!("{mark}$0{mark}"));
+        let marked = marks.ok()?.replace_all(text, usize::MAX, &mut clock).ok()?;
+        let start = marked.find(mark)?;
+        let len = marked[start + mark.len_utf8()..].find(mark)?;
+        Some(start..start + len)
     }
 }
 
@@ -257,10 +296,19 @@ impl Test {
         Ok(app.map(Test::App))
     }
 
-    fn find(&self, text: Option<&str>, s: &Source) -> Option<Matched> {
+    fn fits(&self, text: Option<&str>, s: &Source, clock: &mut Clock) -> bool {
+        match self {
+            Test::App(app) => app.find(s).is_some(),
+            Test::Pattern(pattern) => {
+                text.is_some_and(|text| pattern.fits(text, s, clock) == Ok(true))
+            }
+        }
+    }
+
+    fn explain(&self, text: Option<&str>, s: &Source, time: Duration) -> Option<Matched> {
         match self {
             Test::App(app) => app.matched(s, RuleEffect::File),
-            Test::Pattern(pattern) => pattern.find(text?, s, RuleEffect::File),
+            Test::Pattern(pattern) => pattern.explain(text?, s, RuleEffect::File, time),
         }
     }
 }
@@ -451,9 +499,10 @@ fn chosen_formats(spec: &AppFormats) -> Option<Wanted> {
 
 fn scanned_text(c: &Capture) -> Option<Cow<'_, str>> {
     let bytes = &c.formats.iter().find(|f| f.name == "text/plain")?.data;
-    Some(String::from_utf8_lossy(
-        &bytes[..bytes.len().min(SCAN_LIMIT)],
-    ))
+    let bytes = &bytes[..bytes.len().min(SCAN_LIMIT)];
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    Some(String::from_utf8_lossy(bytes))
 }
 
 impl Rules {
@@ -489,6 +538,7 @@ impl Rules {
             skip_pages: phrases(&spec.skip_pages),
             patterns,
             file_rules,
+            time: TIME_LIMIT,
             dead,
         })
     }
@@ -520,44 +570,62 @@ impl Rules {
 
     /// Goes by the program in `s`, not by `c.source_app`.
     pub fn allows(&self, c: &Capture, s: &Source) -> Verdict {
-        let found = self.left_out_by(s).next().or_else(|| {
-            let text = scanned_text(c)?;
-            let mut patterns = self.patterns.iter();
-            patterns.find_map(|p| p.find(&text, s, RuleEffect::LeaveOut))
-        });
-        match found {
-            Some(found) => Verdict::No { rule: found.rule },
-            None => Verdict::Yes,
+        if let Some(found) = self.left_out_by(s).next() {
+            return Verdict::No { rule: found.rule };
         }
+        let Some(text) = scanned_text(c) else {
+            return Verdict::Yes;
+        };
+        // The rest of the time is for `group_for`.
+        let mut clock = Clock::until(Instant::now() + self.time * 3 / 4);
+        for pattern in &self.patterns {
+            let rule = || pattern.rule.clone();
+            match pattern.fits(&text, s, &mut clock) {
+                Ok(false) => {}
+                Ok(true) => return Verdict::No { rule: rule() },
+                Err(Exceeded) => return Verdict::Stopped { rule: rule() },
+            }
+        }
+        Verdict::Yes
     }
 
-    /// The group for a copy, the outermost name first.
+    /// The group for a copy, the outermost name first. A pattern that takes too
+    /// long files nothing.
     pub fn group_for(&self, c: &Capture, s: &Source) -> Option<Vec<String>> {
-        let (_, group) = self.filed_by(scanned_text(c).as_deref(), s)?;
-        Some(group.to_vec())
+        let text = scanned_text(c);
+        let mut clock = Clock::until(Instant::now() + self.time / 4);
+        let mut rules = self.file_rules.iter();
+        let (_, group) = rules.find(|(test, _)| test.fits(text.as_deref(), s, &mut clock))?;
+        Some(group.clone())
     }
 
-    /// Every rule that applies to a copy, for showing what the rules do.
+    /// Every rule that applies to a copy, for showing what the rules do. Each
+    /// pattern gets all of the time here, so this can take longer than `allows`.
     pub fn explain(&self, c: &Capture, s: &Source) -> Vec<Matched> {
         let text = scanned_text(c);
         let mut found: Vec<Matched> = self.left_out_by(s).collect();
         if let Some(text) = &text {
             let patterns = self.patterns.iter();
-            found.extend(patterns.filter_map(|p| p.find(text, s, RuleEffect::LeaveOut)));
+            let effect = RuleEffect::LeaveOut;
+            found.extend(patterns.filter_map(|p| p.explain(text, s, effect, self.time)));
         }
         found.extend(self.formats_for(s).map(|(rule, _)| rule));
-        found.extend(self.filed_by(text.as_deref(), s).map(|(rule, _)| rule));
+        for (test, _) in &self.file_rules {
+            let Some(rule) = test.explain(text.as_deref(), s, self.time) else {
+                continue;
+            };
+            let files = rule.part != RulePart::Stopped;
+            found.push(rule);
+            if files {
+                break;
+            }
+        }
         found
     }
 
     fn formats_for(&self, s: &Source) -> Option<(Matched, &Wanted)> {
         let mut rules = self.app_formats.iter();
         rules.find_map(|(app, wanted)| Some((app.matched(s, RuleEffect::ChooseFormats)?, wanted)))
-    }
-
-    fn filed_by(&self, text: Option<&str>, s: &Source) -> Option<(Matched, &[String])> {
-        let mut rules = self.file_rules.iter();
-        rules.find_map(|(test, group)| Some((test.find(text, s)?, &group[..])))
     }
 
     fn left_out_by(&self, s: &Source) -> impl Iterator<Item = Matched> {
@@ -645,8 +713,12 @@ mod tests {
         }
     }
 
+    // Far more time than any test needs, so that a busy machine can't fail them.
     fn rules(spec: RuleSpec) -> Rules {
-        Rules::compile(&spec).unwrap()
+        Rules {
+            time: Duration::from_secs(60),
+            ..Rules::compile(&spec).unwrap()
+        }
     }
 
     #[test]
@@ -1135,6 +1207,113 @@ mod tests {
         let code = from("Code.exe", r"C:\app.exe");
         assert_eq!(r.group_for(&image, &code), named(&["Work"]));
         assert_eq!(r.group_for(&image, &Source::default()), None);
+    }
+
+    const HOSTILE: &str = "(a|aa|aaa|aaaa){1,1000}b";
+
+    #[test]
+    fn slow_pattern_is_stopped_and_counts_as_a_match() {
+        let c = clip(&"a".repeat(SCAN_LIMIT), None);
+        let s = Source::default();
+        let r = Rules::compile(&RuleSpec {
+            skip_patterns: vec![pat(HOSTILE, None), pat("^a", None)],
+            file_rules: vec![
+                file(None, Some(HOSTILE), &["Slow"]),
+                file(None, Some("^a"), &["Work"]),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let started = Instant::now();
+        let rule = HOSTILE.to_string();
+        assert_eq!(r.allows(&c, &s), Verdict::Stopped { rule });
+        assert_eq!(r.group_for(&c, &s), None);
+        // The limit is a tenth of this, but the machine may be busy.
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let found = r.explain(&c, &s);
+        let stopped = |m: &Matched| m.part == RulePart::Stopped;
+        assert_eq!(
+            found.iter().map(stopped).collect::<Vec<_>>(),
+            [true, false, true, false]
+        );
+    }
+
+    #[test]
+    fn pattern_with_anchor_quote_and_umlaut_matches() {
+        let place = |pattern: &str, text: &str| {
+            let r = rules(RuleSpec {
+                skip_patterns: vec![pat(pattern, None)],
+                ..Default::default()
+            });
+            let c = clip(text, None);
+            let found = r.explain(&c, &Source::default());
+            assert_eq!(saved(&r, &c), found.is_empty());
+            found.first().map(|m| match &m.part {
+                RulePart::Text(range) => text[range.clone()].to_string(),
+                part => panic!("{part:?}"),
+            })
+        };
+        let found = |text: &str| Some(text.to_string());
+        let quoted = "\"Schlüssel: geheim\"";
+        for end in ["", "\n", "\r\n"] {
+            let text = format!("{quoted}{end}");
+            assert_eq!(place("^\"Schlüssel: .+\"$", &text), found(quoted));
+        }
+        assert_eq!(place("^\"Schlüssel", "ein \"Schlüssel"), None);
+        assert_eq!(place("(?i)SCHLÜSSEL$", "ein Schlüssel"), found("Schlüssel"));
+        assert_eq!(place("(?m)^geheim$", "ä\r\ngeheim\r\nö"), found("geheim"));
+        assert_eq!(place("(?x) \\d+ # number", "nr 12"), found("12"));
+        assert_eq!(place("(ü)(b)", "\u{e000}über üb"), found("üb"));
+    }
+
+    #[test]
+    #[ignore = "timing, run it in release: cargo test --release -p hoardling-core -- --ignored --nocapture rule_time"]
+    fn rule_time() {
+        let prose = "Mail a.b@c.de or see https://a.com/p?id=1 on 25/12/2026, costs 12.50.\n";
+        let prose = prose.repeat(SCAN_LIMIT / prose.len() + 1);
+        let every = [
+            r"\b(?:\d[ -]?){13,16}\b",
+            r"sk-[a-zA-Z0-9]{20,}",
+            r"(?i)password\s*[:=]",
+            r"^[A-Z]{2}\d{2}[A-Z0-9 ]{11,30}$",
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+            r"[\w.+-]+@example\.com",
+            r"eyJ[\w-]+\.[\w-]+\.[\w-]+",
+            r"\b\d{3}-\d{2}-\d{4}\b",
+            r"(?m)^secret",
+            r"ghp_\w{36}",
+        ];
+        let mut cases: Vec<(&str, &[&str], &str)> = vec![("all ten", &every, &prose)];
+        cases.extend(
+            every
+                .iter()
+                .map(|p| (*p, std::slice::from_ref(p), &prose[..])),
+        );
+        let long_run = "a".repeat(SCAN_LIMIT);
+        cases.push(("hostile", &[HOSTILE], &long_run));
+        for (name, patterns, text) in cases {
+            let r = Rules::compile(&RuleSpec {
+                skip_patterns: patterns.iter().map(|p| pat(p, None)).collect(),
+                ..Default::default()
+            })
+            .unwrap();
+            let c = clip(text, None);
+            let mut times: Vec<_> = (0..20)
+                .map(|_| {
+                    let started = Instant::now();
+                    let verdict = r.allows(&c, &Source::default());
+                    (started.elapsed(), verdict == Verdict::Yes)
+                })
+                .collect();
+            times.sort();
+            let worst = times[times.len() - 1];
+            println!(
+                "{name}: median {:?}, worst {:?}, finished {}",
+                times[10].0, worst.0, worst.1
+            );
+            assert!(worst.0 < TIME_LIMIT);
+        }
     }
 
     #[test]
