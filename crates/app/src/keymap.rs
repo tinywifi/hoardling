@@ -160,13 +160,17 @@ pub fn global_hotkey(text: &str) -> Result<GlobalHotkey, String> {
         ));
     }
     let mac = cfg!(target_os = "macos");
-    let copies = held == if mac { "Cmd+" } else { "Ctrl+" } && ["C", "X", "V"].contains(&key);
+    let common = held == if mac { "Cmd+" } else { "Ctrl+" };
+    let copies = common && ["C", "X", "V"].contains(&key);
+    let letter = key.len() == 1 && key.starts_with(|c: char| c.is_ascii_alphabetic());
     let warning = if copies {
         Some("Other apps use this key to copy, cut or paste, and will no longer get it.")
     } else if !mac && holds("Ctrl") && holds("Alt") && key.len() == 1 {
         Some(
             "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type.",
         )
+    } else if (common && letter) || (!mac && chord == "Alt+F4") {
+        Some("Other programs lose this shortcut while Hoardling runs.")
     } else {
         None
     };
@@ -482,6 +486,22 @@ mod tests {
             assert_eq!(warning.is_some_and(|w| w.contains("AltGr")), expected);
         }
         assert_eq!(global_hotkey("Ctrl+Alt+F5").unwrap().warning, None);
+    }
+
+    #[test]
+    fn common_shortcuts_of_other_programs_come_with_a_warning() {
+        let mac = cfg!(target_os = "macos");
+        let held = if mac { "Cmd" } else { "Ctrl" };
+        let lost = |text: &str| {
+            let warning = global_hotkey(text).unwrap().warning;
+            warning.is_some_and(|w| w.contains("lose this shortcut"))
+        };
+        assert!(lost(&format!("{held}+A")) && lost(&format!("{held}+Z")));
+        for free in ["1", "F5", "Shift+A"] {
+            assert!(!lost(&format!("{held}+{free}")), "{free}");
+        }
+        assert_eq!(lost("Alt+F4"), !mac);
+        assert!(!lost("Ctrl+Alt+F4"));
     }
 
     #[test]
