@@ -16,9 +16,9 @@ const SCRUB_KEY: &str = "scrub";
 // been emptied, then the lowest clip id that is back in it.
 const REINDEX_KEY: &str = "reindex";
 const INDEX_DAMAGED: i64 = i64::MAX;
-pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
+const FREE_PAGES_PER_DELETE: u32 = 256;
 // How long a step that goes clip by clip holds the write lock before it stops.
-const STEP_TIME: Duration = Duration::from_millis(5);
+pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
 // Whichever commit takes the log past its limit copies it into the database.
 // The limit is lower during a step, so that `add` is not the one to do it.
 const LOG_PAGES: u32 = 1000;
@@ -341,14 +341,24 @@ impl Store {
     /// Right after `delete` the clip is gone from every query. Three copies can
     /// remain on disk until this returns false: on free pages of the file, in
     /// the write-ahead log, and as trigrams in the search index. What is pending is noted in the file, so the clean-up
-    /// carries on after a restart.
+    /// carries on when this is next called, also after a restart. A search
+    /// index that was found damaged is rebuilt here as well.
     ///
-    /// The lock is only held for short transactions, but pause a few
-    /// milliseconds between calls so that a waiting `add` on another connection
-    /// gets its turn. A step never
-    /// waits for a lock: if another connection holds it, nothing is done and
-    /// work is left. A step releases up to `pages` free pages, at most 256, and
-    /// with zero pages it gets no further than the index.
+    /// When to call it, each time until it returns false:
+    /// - After every start, once the window can be used, even if nothing is
+    ///   deleted in that session.
+    /// - After the user deletes something.
+    /// - After `expire` at most once an hour, because removing one clip rewrites
+    ///   the whole search index. Do not call `expire` until it is finished.
+    ///
+    /// Pause 5 ms between calls, so that a waiting `add` on another connection
+    /// gets its turn. If it still returns true after a minute, something else
+    /// keeps the file in use: try again every few minutes. Quitting need not
+    /// wait for it.
+    ///
+    /// A step never waits for a lock: if another connection holds it, nothing
+    /// is done and work is left. A step releases up to `pages` free pages, at
+    /// most 256, and with zero pages it gets no further than the index.
     pub fn compact(&mut self, pages: u32) -> Result<bool, Error> {
         let pending = meta(&self.conn, SCRUB_KEY)?;
         let free = self.free_pages()?;
@@ -360,7 +370,7 @@ impl Store {
 
     // Runs one step of work that nobody waits for. It returns whether work is
     // left, which is also the answer when another connection holds the lock.
-    fn background_step(
+    pub(crate) fn background_step(
         &mut self,
         step: impl FnOnce(&mut Store) -> Result<bool, Error>,
     ) -> Result<bool, Error> {
@@ -551,7 +561,7 @@ impl Store {
         Ok(busy == 0)
     }
 
-    pub(crate) fn release_pages(&mut self, pages: u32) -> Result<u32, Error> {
+    fn release_pages(&mut self, pages: u32) -> Result<u32, Error> {
         // incremental_vacuum(0) would free everything at once.
         if pages > 0 {
             // The pragma frees one page each time a row is read from it.

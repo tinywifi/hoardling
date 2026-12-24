@@ -1,8 +1,10 @@
 use crate::ClipId;
-use crate::store::{Error, Store, delete_in};
-use rusqlite::{TransactionBehavior, params};
+use crate::store::{Error, STEP_TIME, Store, delete_in};
+use rusqlite::{Transaction, TransactionBehavior, params};
+use std::time::Instant;
 
 const DAY_MS: i64 = 86_400_000;
+const CLIPS_PER_STEP: u32 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Expiry {
@@ -18,34 +20,62 @@ impl Store {
         Ok(())
     }
 
-    /// Removes clips over the limits and returns how many went. Kept clips are
-    /// neither removed nor counted.
-    pub fn expire(&mut self, rule: &Expiry, now: i64) -> Result<usize, Error> {
-        let tx = self
+    /// Removes some of the clips over the limits, oldest first, and returns
+    /// whether there may be more; call it again until there are not. Kept clips
+    /// are neither removed nor counted.
+    ///
+    /// The write lock is held for short transactions only. As with `compact`, pause
+    /// 5 ms between calls, and take true as well to mean that another connection
+    /// held the lock.
+    ///
+    /// The removed text stays in the file until `compact` has run. That rewrites
+    /// the whole search index even for one clip, so start it at most once an hour
+    /// after an expiry and never after each copy, and do not call `expire` again
+    /// until it has returned false.
+    pub fn expire(&mut self, rule: &Expiry, now: i64) -> Result<bool, Error> {
+        self.background_step(|store| store.expire_step(rule, now))
+    }
+
+    fn expire_step(&self, rule: &Expiry, now: i64) -> Result<bool, Error> {
+        let cutoff = rule.max_age_days.map_or(i64::MIN, |days| {
+            now.saturating_sub(i64::from(days).saturating_mul(DAY_MS))
+        });
+        // This can take a while in a long history, so it runs before the lock.
+        let doomed: Vec<(i64, i64)> = self
             .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut doomed: Vec<ClipId> = Vec::new();
-        if let Some(days) = rule.max_age_days {
-            let cutoff = now.saturating_sub(i64::from(days).saturating_mul(DAY_MS));
-            let mut stmt =
-                tx.prepare_cached("SELECT id FROM clips WHERE keep = 0 AND used_at < ?1")?;
-            let ids = stmt.query_map([cutoff], |r| r.get(0).map(ClipId))?;
-            doomed.extend(ids.collect::<Result<Vec<_>, _>>()?);
+            .prepare_cached(
+                "SELECT id, seq FROM clips
+                 WHERE keep = 0 AND (used_at < ?1 OR (?2 IS NOT NULL AND seq <=
+                     (SELECT seq FROM clips WHERE keep = 0 ORDER BY seq DESC LIMIT 1 OFFSET ?2)))
+                 ORDER BY seq LIMIT ?3",
+            )?
+            .query_map(params![cutoff, rule.max_clips, CLIPS_PER_STEP], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        if doomed.is_empty() {
+            return Ok(false);
         }
-        if let Some(max) = rule.max_clips {
-            let mut stmt = tx.prepare_cached(
-                "SELECT id FROM clips WHERE keep = 0 ORDER BY seq DESC LIMIT -1 OFFSET ?1",
-            )?;
-            let ids = stmt.query_map([max], |r| r.get(0).map(ClipId))?;
-            doomed.extend(ids.collect::<Result<Vec<_>, _>>()?);
+
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let started = Instant::now();
+        let mut left = doomed.len() == CLIPS_PER_STEP as usize;
+        for (id, seq) in doomed {
+            if started.elapsed() >= STEP_TIME {
+                left = true;
+                break;
+            }
+            // It may have been used or kept since it was picked.
+            let unchanged: bool = tx
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM clips WHERE id = ?1 AND seq = ?2 AND keep = 0)",
+                )?
+                .query_row([id, seq], |r| r.get(0))?;
+            if unchanged {
+                delete_in(&tx, &[ClipId(id)])?;
+            }
         }
-        doomed.sort();
-        doomed.dedup();
-        let removed = delete_in(&tx, &doomed)?;
         tx.commit()?;
-        if removed > 0 {
-            self.release_pages(crate::store::FREE_PAGES_PER_DELETE)?;
-        }
-        Ok(removed)
+        Ok(left)
     }
 }

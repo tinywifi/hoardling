@@ -218,7 +218,7 @@ fn deleted_and_expired_clips_are_not_found() {
         max_clips: None,
         max_age_days: Some(1),
     };
-    assert_eq!(store.expire(&rule, NOW).unwrap(), 1);
+    assert!(!store.expire(&rule, NOW).unwrap());
     assert_eq!(find(&store, "unique"), ["gamma unique"]);
     assert!(find(&store, "beta").is_empty());
     assert!(find(&store, "/beta/").is_empty());

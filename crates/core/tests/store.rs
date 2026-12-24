@@ -1,4 +1,4 @@
-use hoardling_core::{Added, Capture, ClipId, Error, Format, Kind, Query, Store};
+use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, Kind, Query, Store};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -742,9 +742,14 @@ fn compact_speed() {
     };
     let mut store = Store::open(&path).unwrap().store;
     let clips = 50_000;
+    let mut filling = Vec::new();
     for i in 0..clips {
-        store.add(&text(&body(i), i as i64)).unwrap();
+        let clip = text(&body(i), i as i64);
+        let t = Instant::now();
+        store.add(&clip).unwrap();
+        filling.push(t.elapsed());
     }
+    report("filling", filling);
     println!(
         "{clips} clips, {} MB",
         fs::metadata(&path).unwrap().len() >> 20
@@ -795,27 +800,54 @@ fn compact_speed() {
     println!("no clean-up");
     others(&mut || std::thread::sleep(Duration::from_secs(10)));
 
-    for pause in [5, 0] {
-        // An old clip, so the largest segment of the index has to be rewritten.
-        let doomed = store.recent(1, Some(1000)).unwrap()[0].id;
-        store.delete(&[doomed]).unwrap();
-        println!("clean-up, {pause} ms between steps");
+    let mut work = |name: &str, step: &mut dyn FnMut() -> bool| {
+        println!("{name}");
         others(&mut || {
+            // The other two connections have to be open first.
+            std::thread::sleep(Duration::from_millis(300));
             let started = Instant::now();
             let mut steps = Vec::new();
             loop {
                 let t = Instant::now();
-                let more = store.compact(256).unwrap();
+                let more = step();
                 steps.push(t.elapsed());
                 if !more {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(pause));
+                std::thread::sleep(Duration::from_millis(5));
             }
             println!("  took {:?}", started.elapsed());
             report("  step", steps);
         });
-    }
+    };
+
+    // An old clip, so the largest segment of the index has to be rewritten.
+    let doomed = store.recent(1, Some(1000)).unwrap()[0].id;
+    store.delete(&[doomed]).unwrap();
+    work("clean-up", &mut || store.compact(256).unwrap());
+
+    let mut image = text("", 1);
+    image.formats[0].name = "win:Big".into();
+    image.formats[0].data = vec![7; 60 << 20];
+    let image = new_id(store.add(&image).unwrap());
+    work("deleting 60 MiB", &mut || {
+        store.delete(&[image]).unwrap() == 0
+    });
+    work("clean-up after 60 MiB", &mut || store.compact(256).unwrap());
+
+    let clips = store.recent(u32::MAX, None).unwrap().len() as u32;
+    let rule = Expiry {
+        max_clips: Some(clips - 10_000),
+        max_age_days: None,
+    };
+    work("expiry of 10,000 clips", &mut || {
+        store.expire(&rule, 0).unwrap()
+    });
+    work("clean-up after it", &mut || store.compact(256).unwrap());
+
+    break_index(&path, BROKEN_INDEX[0]);
+    store.add(&text("found damaged", 1)).unwrap();
+    work("rebuild of the index", &mut || store.compact(256).unwrap());
 
     compact_all(&mut store);
     let t = Instant::now();
