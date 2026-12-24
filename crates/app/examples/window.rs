@@ -2,6 +2,7 @@
 //!
 //! cargo run --example window -- --theme dark --clips 1000 --select 5 --query "" --notice ""
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use hoardling::footer::hints;
@@ -77,7 +78,22 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     let weak = window.as_weak();
-    window.on_moved(move |_| show_preview(&weak.unwrap(), &shown));
+    let anchor = Cell::new(window.get_selected());
+    window.on_moved(move |index, held| {
+        if !held.shift {
+            anchor.set(index);
+        }
+        let from = anchor.get();
+        let marked = |at| from != index && (from.min(index)..=from.max(index)).contains(&at);
+        for (at, mut clip) in shown.iter().enumerate() {
+            let marked = marked(at as i32);
+            if clip.row.marked != marked {
+                clip.row.marked = marked;
+                shown.set_row_data(at, clip);
+            }
+        }
+        show_preview(&weak.unwrap(), &shown);
+    });
 
     let weak = window.as_weak();
     window.on_chosen(move |index, plain| {

@@ -267,18 +267,85 @@ fn keys_can_be_changed() {
 }
 
 #[test]
-fn moving_the_selection_is_reported_once() {
+fn only_a_person_moves_the_selection() {
     let fixture = Fixture::new(clips(3));
     let moves = Rc::new(RefCell::new(Vec::new()));
     let log = moves.clone();
-    fixture
-        .window
-        .on_moved(move |index| log.borrow_mut().push(index));
+    fixture.window.on_moved(move |index, held| {
+        log.borrow_mut().push((index, held.shift, held.control));
+    });
 
     fixture.press(Key::DownArrow);
+    fixture.press_with(Key::Shift, Key::DownArrow);
     fixture.press(Key::DownArrow);
-    fixture.press(Key::DownArrow);
-    assert_eq!(moves.take(), [1, 2]);
+    assert_eq!(
+        moves.take(),
+        [(1, false, false), (2, true, false), (2, false, false)]
+    );
+
+    let click = |row: usize| fixture.built_rows()[row].mock_single_click(PointerEventButton::Left);
+    fixture.send(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    click(0);
+    click(0);
+    fixture.send(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    click(1);
+    assert_eq!(
+        moves.take(),
+        [(0, false, true), (0, false, true), (1, false, false)]
+    );
+
+    fixture.window.set_selected(2);
+    fixture
+        .window
+        .set_rows(ModelRc::new(VecModel::from(clips(2))));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert_eq!(moves.take(), []);
+}
+
+#[test]
+fn several_clips_can_be_selected() {
+    let mut rows = clips(4);
+    rows[1].marked = true;
+    rows[2].marked = true;
+    let fixture = Fixture::new(rows);
+    fixture.window.set_selected(2);
+    let selected = fixture.built_rows().into_iter();
+    let selected: Vec<_> = selected.map(|row| row.accessible_item_selected()).collect();
+    assert_eq!(selected, [false, true, true, false].map(Some));
+}
+
+#[test]
+fn the_size_of_the_preview_is_known() {
+    let fixture = Fixture::new(clips(1));
+    let resized = Rc::new(RefCell::new(0));
+    let count = resized.clone();
+    fixture
+        .window
+        .on_preview_resized(move || *count.borrow_mut() += 1);
+    let before = (
+        fixture.window.get_preview_width(),
+        fixture.window.get_preview_height(),
+    );
+    assert!(before.0 > 300.0 && before.1 > 200.0, "{before:?}");
+
+    fixture.send(WindowEvent::Resized {
+        size: slint::LogicalSize::new(900.0, 600.0),
+    });
+    assert!(fixture.window.get_preview_width() > before.0);
+    assert!(fixture.window.get_preview_height() > before.1);
+    assert!(resized.take() > 0);
+
+    let (width, height) = (
+        fixture.window.get_preview_width(),
+        fixture.window.get_preview_height(),
+    );
+    fixture.send(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+    assert_eq!(fixture.window.get_preview_width(), 2.0 * width);
+    assert_eq!(fixture.window.get_preview_height(), 2.0 * height);
 }
 
 #[test]
@@ -573,6 +640,7 @@ fn text_is_readable_in_both_themes() {
             (theme.get_text(), theme.get_hover()),
             (theme.get_quiet(), theme.get_surface()),
             (theme.get_quiet(), theme.get_hover()),
+            (theme.get_text(), theme.get_marked()),
             (theme.get_on_accent(), theme.get_accent()),
         ] {
             let ratio = contrast(text, behind);
