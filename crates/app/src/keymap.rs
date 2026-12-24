@@ -1,4 +1,5 @@
 use crate::help;
+use crate::hotkeys;
 use crate::settings::Stored;
 use std::collections::{BTreeMap, BTreeSet};
 use toml_edit::{InlineTable, Value};
@@ -59,9 +60,9 @@ impl Keymap {
     /// Any id is taken, also one that only a newer version knows. `None` takes the key away.
     pub fn bind(&mut self, id: &str, chord: Option<&str>) -> Result<(), String> {
         let chord = match chord {
-            Some(text) => {
-                normalize(text).ok_or_else(|| format!("\"{text}\" is not a valid key chord"))?
-            }
+            Some(text) => normalize(text).ok_or_else(|| {
+                format!("\"{text}\" is not a key combination; write it like Ctrl+Shift+V")
+            })?,
             None => String::new(),
         };
         if is_typed(&chord) {
@@ -140,15 +141,22 @@ pub struct GlobalHotkey {
 /// Every key that is registered with the system has to pass this: the one for the window, and those
 /// for commands, clips and groups.
 pub fn global_hotkey(text: &str) -> Result<GlobalHotkey, String> {
-    let chord = normalize(text).ok_or_else(|| format!("\"{text}\" is not a valid key chord"))?;
+    let chord =
+        normalize(text).ok_or("this is not a key combination; write it like Ctrl+Shift+V")?;
     let (held, key) = split_chord(&chord);
     if !can_be_registered(key) {
-        return Err(format!("{key} is not a key that a hotkey can use"));
+        return Err("this key cannot be used for a hotkey; choose another one".into());
     }
     let holds = |name: &str| held.split('+').any(|part| part == name);
     if !is_function_key(key) && !["Ctrl", "Alt", "Cmd"].into_iter().any(holds) {
+        let shown = hotkeys::name(&chord, |_| None);
+        let held = if cfg!(target_os = "macos") {
+            "Control, Option or Command"
+        } else {
+            "Ctrl, Alt or the Windows key"
+        };
         return Err(format!(
-            "{chord} is needed in other apps; hold Ctrl, Alt, Cmd or Win with it, or use an F key"
+            "{shown} is needed in other apps; hold {held} with it, or use an F key"
         ));
     }
     let mac = cfg!(target_os = "macos");
@@ -435,6 +443,23 @@ mod tests {
             "",
         ] {
             assert!(global_hotkey(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn refused_hotkeys_say_what_to_do_in_plain_words() {
+        for bad in [
+            "Ctrl+",
+            "Ctrl+Banana",
+            "Ctrl+NumLock",
+            "Num5",
+            "Shift+NumAdd",
+        ] {
+            let why = global_hotkey(bad).unwrap_err();
+            let says = ["write", "choose", "hold"];
+            assert!(says.iter().any(|word| why.contains(word)), "{why}");
+            assert!(!why.contains("chord") && !why.contains("Numadd"), "{why}");
+            assert!(!why.contains("Num5"), "{why}");
         }
     }
 
