@@ -275,6 +275,11 @@ impl Stored for Keymap {
             }
             let id = command.replace('_', "-") + which;
             let bound = match chord.as_str() {
+                // With a chord, `warnings` names it; without one it would pass in silence.
+                Some("") if help::entry(split(&id).0).is_none() => {
+                    problems.push(format!("{name}.{key} is not a command"));
+                    continue;
+                }
                 Some("") => self.bind(&id, None),
                 Some(text) => self.bind(&id, Some(text)),
                 None => Err("must be text".to_string()),

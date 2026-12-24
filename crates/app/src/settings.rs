@@ -946,6 +946,12 @@ fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
+    // Without this a power cut can bring the old file back. The new one is in place either way,
+    // so a failure here is not one of the save.
+    #[cfg(unix)]
+    if result.is_ok() {
+        let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
+    }
     result
 }
 
@@ -1431,6 +1437,14 @@ mod tests {
         assert_eq!(Settings::load(dir.path()).settings, s);
         change(dir.path(), |s| s.active_group.clear());
         assert_eq!(read(dir.path()), "");
+    }
+
+    #[test]
+    fn an_unknown_key_without_a_chord_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "[keys]\nfold_clip = ''\npreview = ''\n");
+        let problem = Settings::load(dir.path()).problem.unwrap();
+        assert_eq!(problem, "keys.fold_clip is not a command");
     }
 
     #[test]
