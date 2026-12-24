@@ -14,8 +14,9 @@ use crate::{Capture, clip};
 const SCAN_LIMIT: usize = 256 * 1024;
 // Where patterns look for text. The others count only without plain text.
 const TEXTS: [&str; 4] = ["text/plain", "text/html", "text/rtf", "text/uri-list"];
-/// For all patterns together, however long the text is.
-const TIME_LIMIT: Duration = Duration::from_millis(100);
+/// For all patterns together, however long the text is. Copies are judged on a
+/// worker where nobody waits for them, and one that is not judged in time is lost.
+const TIME_LIMIT: Duration = Duration::from_millis(250);
 
 /// An app, by what the system tells about it.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -2315,6 +2316,32 @@ mod tests {
     const HOSTILE: &str = "(a|aa|aaa|aaaa){1,1000}b";
 
     #[test]
+    fn copy_that_cannot_be_judged_in_time_is_refused() {
+        let spec = RuleSpec {
+            skip_patterns: vec![pat("first", None), pat("second", None)],
+            ..Default::default()
+        };
+        let limited = |time| Rules {
+            time,
+            ..Rules::compile(&spec).0
+        };
+        let s = Source::default();
+        for c in [clip("x", None), copy(&[("text/html", "<p>x")])] {
+            let rule = "first".to_string();
+            let verdict = limited(Duration::ZERO).allows(&c, &s);
+            assert!(verdict == Verdict::Stopped { rule });
+            let found = limited(Duration::ZERO).explain(&c, &s);
+            assert!(found.iter().all(|m| m.part == RulePart::Stopped));
+            assert_eq!(found.len(), 2);
+            assert_eq!(
+                limited(Duration::from_secs(60)).allows(&c, &s),
+                Verdict::Yes
+            );
+        }
+        assert_eq!(Rules::compile(&spec).0.time, Duration::from_millis(250));
+    }
+
+    #[test]
     fn slow_pattern_is_stopped_and_counts_as_a_match() {
         let c = clip(&"a".repeat(SCAN_LIMIT), None);
         let s = Source::default();
@@ -2326,6 +2353,8 @@ mod tests {
             ],
             ..Default::default()
         });
+        let time = Duration::from_millis(100);
+        let r = Rules { time, ..r };
         let started = Instant::now();
         let rule = HOSTILE.to_string();
         assert_eq!(r.allows(&c, &s), Verdict::Stopped { rule });
