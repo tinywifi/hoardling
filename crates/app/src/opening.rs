@@ -23,6 +23,20 @@ pub struct Opened<U> {
     // Larger than `size` where the screen had no room for it.
     wanted: Size<Logical>,
     moved: bool,
+    monitors: Vec<Monitor<U>>,
+}
+
+impl<U: Unit> Opened<U> {
+    /// Moves and resizes the window to `rect`. Call it before the window is shown, and once more
+    /// afterwards if it is elsewhere.
+    pub fn put(&self, position: impl Fn(Point<U>), size: impl Fn(Size<U>)) {
+        // On macOS a new size moves the upper edge, and on Windows both can change when the window
+        // gets to a monitor with another scaling. The second round puts that right.
+        for _ in 0..2 {
+            position(Point::new(self.rect.x, self.rect.y));
+            size(Size::new(self.rect.width, self.rect.height));
+        }
+    }
 }
 
 impl Places {
@@ -44,7 +58,7 @@ impl Places {
     }
 
     /// `caret` is only called if the setting asks for it, because another app has to answer.
-    /// `None` only without a monitor.
+    /// `None` only without a monitor that has room for a window.
     pub fn open<U: Unit>(
         &self,
         at: OpenAt,
@@ -69,8 +83,9 @@ impl Places {
     }
 
     /// Takes over where the window is now. True if there is something new to write. The place it
-    /// was opened at is not new, so it does not matter which moves were our own.
-    pub fn keep<U: Unit>(
+    /// was opened at is not new, so it does not matter which moves were our own. A place it got
+    /// because the monitors changed is not new either.
+    pub fn keep<U: Unit + PartialEq>(
         &mut self,
         monitors: &[Monitor<U>],
         opened: &mut Opened<U>,
@@ -87,6 +102,25 @@ impl Places {
         if !monitors.iter().any(visible) {
             return false;
         }
+        let Some((last, size)) = measure(monitors, now) else {
+            return false;
+        };
+        let unless_changed = |now, opened, wanted| if same(now, opened) { wanted } else { now };
+        let (was, wanted) = (opened.size, opened.wanted);
+        let wanted = Size::new(
+            unless_changed(size.width, was.width, wanted.width),
+            unless_changed(size.height, was.height, wanted.height),
+        );
+        if opened.monitors != monitors {
+            *opened = Opened {
+                rect: now,
+                size,
+                wanted,
+                moved: false,
+                monitors: monitors.to_vec(),
+            };
+            return false;
+        }
         opened.moved |= !(same(now.x, opened.rect.x)
             && same(now.y, opened.rect.y)
             && same(now.width, opened.rect.width)
@@ -94,18 +128,7 @@ impl Places {
         if !opened.moved {
             return false;
         }
-        let Some((last, size)) = measure(monitors, now) else {
-            return false;
-        };
-        let unless_changed = |now, opened, wanted| if same(now, opened) { wanted } else { now };
-        let Opened {
-            size: was, wanted, ..
-        } = opened;
-        let size = Size::new(
-            unless_changed(size.width, was.width, wanted.width),
-            unless_changed(size.height, was.height, wanted.height),
-        );
-        let kept = Kept { last, size };
+        let kept = Kept { last, size: wanted };
         let place = |old: &&mut Kept| old.last.monitor == kept.last.monitor;
         match self.0.iter_mut().find(place) {
             Some(old) if *old == kept => return false,
@@ -159,6 +182,7 @@ fn fit<U: Unit>(
         size,
         wanted,
         moved: false,
+        monitors: monitors.to_vec(),
     })
 }
 
@@ -180,6 +204,7 @@ fn same(a: f64, b: f64) -> bool {
 mod tests {
     use super::*;
     use hoardling_sys::place::Physical;
+    use std::cell::Cell;
 
     // The main monitor with a taskbar at the bottom, and one with twice the scaling to the left.
     fn two_monitors() -> Vec<Monitor<Physical>> {
@@ -349,6 +374,49 @@ mod tests {
         let opened = places.open(OpenAt::Last, &main, || None, point(ON_LEFT));
         assert_eq!(opened.unwrap().rect, Rect::new(600.0, 300.0, 720.0, 440.0));
         assert_eq!(open(&places, OpenAt::Last, ON_LEFT).rect, left);
+    }
+
+    #[test]
+    fn a_monitor_that_goes_away_does_not_count_as_a_move() {
+        let mut places = Places::default();
+        let main = Rect::new(50.0, 60.0, 900.0, 600.0);
+        put(&mut places, ON_MAIN, main);
+        let caret = || Some(Rect::new(-3000.0, 1500.0, 2.0, 40.0));
+        let mut opened = places
+            .open(OpenAt::Caret, &two_monitors(), caret, point(ON_LEFT))
+            .unwrap();
+        // Resized, so the size the window opened with no longer counts.
+        let left = Rect::new(-3000.0, 100.0, 1800.0, 1200.0);
+        assert!(places.keep(&two_monitors(), &mut opened, left));
+
+        let only_main = [two_monitors().remove(0)];
+        let by_windows = Rect::new(200.0, 100.0, 900.0, 600.0);
+        assert!(!places.keep(&only_main, &mut opened, by_windows));
+        assert!(!places.keep(&only_main, &mut opened, by_windows));
+        assert_eq!(open(&places, OpenAt::Last, ON_MAIN).rect, main);
+        assert_eq!(open(&places, OpenAt::Last, ON_LEFT).rect, left);
+
+        let moved = Rect::new(300.0, 100.0, 900.0, 600.0);
+        assert!(places.keep(&only_main, &mut opened, moved));
+        assert_eq!(open(&places, OpenAt::Last, ON_MAIN).rect, moved);
+    }
+
+    // As macOS and winit do it: the place is worked out from the height at that moment, and a new
+    // size leaves the lower edge where it is.
+    #[test]
+    fn the_window_ends_up_where_it_should_with_another_height() {
+        let mut places = Places::default();
+        let main = Rect::new(50.0, 60.0, 900.0, 600.0);
+        put(&mut places, ON_MAIN, main);
+        let now = Cell::new(Rect::<Physical>::new(0.0, 0.0, 720.0, 440.0));
+        open(&places, OpenAt::Last, ON_MAIN).put(
+            |at| now.set(Rect::new(at.x, at.y, now.get().width, now.get().height)),
+            |size| {
+                let top = now.get().bottom() - size.height;
+                now.set(Rect::new(now.get().x, top, size.width, size.height));
+            },
+        );
+        assert_eq!(now.get(), main);
     }
 
     #[test]
