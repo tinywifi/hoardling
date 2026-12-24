@@ -29,14 +29,14 @@ const POLLS: u32 = 15;
 const SETTLE: Duration = Duration::from_millis(20);
 
 // What each key types with Command held, by virtual key code. The letter keys
-// and the punctuation among them all sit below 0x32.
-type Layout = [Option<char>; 0x32];
+// and the punctuation among them all sit below 0x33.
+type Layout = [Option<char>; 0x33];
 
 static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
 
 // The same for a US keyboard, used until a layout has been read. The gap is
 // the extra key of ISO keyboards.
-const US_KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t ";
+const US_KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `";
 
 // Left and right of Shift, Control, Option and Command.
 const MODIFIERS: [u16; 8] = [0x38, 0x3C, 0x3B, 0x3E, 0x3A, 0x3D, 0x37, 0x36];
@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn letters_follow_the_layout() {
-        let mut dvorak: Layout = [None; 0x32];
+        let mut dvorak: Layout = [None; 0x33];
         dvorak[47] = Some('v');
         assert_eq!(key_typing('v', Some(&dvorak)), Some(47));
         // Not on this layout, so the US place is the best guess for a digit
@@ -715,7 +715,7 @@ mod tests {
 
     #[test]
     fn without_a_layout_keys_are_those_of_a_us_keyboard() {
-        assert_eq!(US_KEYS.chars().count(), 0x32);
+        assert_eq!(US_KEYS.chars().count(), 0x33);
         for (c, code) in [
             ('a', 0),
             ('v', 9),
@@ -723,6 +723,7 @@ mod tests {
             ('0', 29),
             (';', 41),
             ('.', 47),
+            ('`', 50),
         ] {
             assert_eq!(key_typing(c, None), Some(code), "{c}");
         }
