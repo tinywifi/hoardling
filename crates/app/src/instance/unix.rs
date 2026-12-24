@@ -5,8 +5,6 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
-const SOCKET: &str = "socket";
-
 // The limit on macOS, with the closing zero. Linux allows four more.
 const MAX_SOCKET_PATH: usize = 104;
 
@@ -30,8 +28,8 @@ pub struct Stream {
 
 pub fn claim(dir: &Path) -> io::Result<Claim> {
     let user = user();
-    let folder = private_folder(dir)?;
-    let path = folder.join(SOCKET);
+    let folder = private_folder(dir.join("run"))?;
+    let path = socket_path(&folder)?;
     let lock = File::options()
         .write(true)
         .create(true)
@@ -68,22 +66,27 @@ pub fn elevated() -> bool {
     false
 }
 
-/// The folder for the socket and the lock, which only we can enter. It is
-/// inside the data folder unless that makes the path of the socket too
-/// long. Then it is in /tmp, under a name that every start arrives at.
-pub fn private_folder(dir: &Path) -> io::Result<PathBuf> {
-    let user = user();
-    let mut folder = dir.join("run");
-    if folder.join(SOCKET).as_os_str().len() >= MAX_SOCKET_PATH {
-        let name = blake3::hash(dir.as_os_str().as_encoded_bytes()).to_hex();
-        folder = PathBuf::from(format!("/tmp/hoardling-{user}-{}", &name[..32]));
+/// Beside the lock, unless that is too long for a socket. Then it is in /tmp,
+/// under a name that every start arrives at. The lock stays where it is: were
+/// the system to tidy up /tmp, the next start would otherwise be first too.
+fn socket_path(folder: &Path) -> io::Result<PathBuf> {
+    let path = folder.join("socket");
+    if path.as_os_str().len() < MAX_SOCKET_PATH {
+        return Ok(path);
     }
+    let name = blake3::hash(folder.as_os_str().as_encoded_bytes()).to_hex();
+    let far = format!("/tmp/hoardling-{}-{}", user(), &name[..32]);
+    Ok(private_folder(far.into())?.join("socket"))
+}
+
+/// Makes a folder that only we can enter, or makes sure that it is one.
+fn private_folder(folder: PathBuf) -> io::Result<PathBuf> {
     match DirBuilder::new().mode(0o700).create(&folder) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}
     }
     let found = fs::symlink_metadata(&folder)?;
-    if !found.is_dir() || found.uid() != user {
+    if !found.is_dir() || found.uid() != user() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("{} is not a folder of this user", folder.display()),
@@ -291,10 +294,14 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("long name ".repeat(12));
         first(&dir).serve(echo).unwrap();
-        let folder = private_folder(&dir.canonicalize().unwrap()).unwrap();
-        let answer = running(&dir).send(&Command::Show);
-        let mode = mode(&folder);
-        fs::remove_dir_all(&folder).unwrap();
+        let client = running(&dir);
+        let folder = client.0.path.parent().unwrap();
+        let answer = client.send(&Command::Show);
+        let mode = mode(folder);
+        // As a system that tidies up /tmp does.
+        fs::remove_dir_all(folder).unwrap();
+        running(&dir);
+        fs::remove_dir_all(folder).unwrap();
         assert_eq!(answer.unwrap(), Ok("show".into()));
         assert_eq!(mode, 0o700);
         assert!(!folder.starts_with(parent.path()));
