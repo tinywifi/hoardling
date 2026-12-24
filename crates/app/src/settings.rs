@@ -955,7 +955,8 @@ mod tests {
         let body = "hotkey = \"Ctrl+Alt+H\"\nmax_clips = 5000000\nmax_age_days = 0\nmax_clip_mb = 2000\nautostart = true\nsync = false\nocr = true\nscripts = false\nupdate_check = false\ntheme = \"dark\"\n\n[keys]\npaste = \"Enter\"\npaste_plain = \"Ctrl+Enter\"\npage_up = \"PageUp\"\npreview = \"Space\"\nkeep = \"Ctrl+K\"\n";
         write(dir.path(), body);
         let loaded = Settings::load(dir.path());
-        assert_eq!(loaded.problem, None);
+        // The build before this one gave Space to the preview, which the search field needs.
+        assert!(loaded.problem.unwrap().contains("keys.preview"));
         let s = loaded.settings;
         assert_eq!(s.hotkey, "Ctrl+Alt+H");
         assert_eq!((s.max_clips, s.max_age_days), (Some(5_000_000), None));
@@ -967,7 +968,6 @@ mod tests {
             let mut keys = Keymap::default();
             keys.bind("paste-plain", Some("Ctrl+Enter")).unwrap();
             keys.bind("keep", Some("Ctrl+K")).unwrap();
-            keys.bind("preview", Some("Space")).unwrap();
             keys
         });
         s.save(dir.path()).unwrap();
