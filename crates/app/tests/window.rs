@@ -2,6 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use hoardling::footer::hints;
+use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
 use slint::language::ColorScheme;
@@ -18,14 +20,26 @@ enum Call {
 
 struct Fixture {
     window: MainWindow,
+    keys: Keymap,
     calls: Rc<RefCell<Vec<Call>>>,
 }
 
 impl Fixture {
     fn new(rows: Vec<ClipRow>) -> Self {
+        Self::with_keys(rows, Keymap::default())
+    }
+
+    fn with_keys(rows: Vec<ClipRow>, keys: Keymap) -> Self {
         i_slint_backend_testing::init_no_event_loop();
         let window = MainWindow::new().unwrap();
         window.set_rows(ModelRc::new(VecModel::from(rows)));
+
+        let weak = window.as_weak();
+        let map = keys.clone();
+        window.on_key(move |text, held| {
+            let run = |id: &str| weak.unwrap().invoke_run(id.into());
+            map.pressed(&text, &held).is_some_and(run)
+        });
 
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
@@ -38,7 +52,11 @@ impl Fixture {
         window.on_dismissed(move || log.borrow_mut().push(Call::Dismissed));
 
         window.show().unwrap();
-        let fixture = Self { window, calls };
+        let fixture = Self {
+            window,
+            keys,
+            calls,
+        };
         fixture.send(WindowEvent::WindowActiveChanged(true));
         fixture
     }
@@ -51,6 +69,26 @@ impl Fixture {
     fn press(&self, key: impl Into<SharedString>) {
         let text = key.into();
         self.send(WindowEvent::KeyPressed { text: text.clone() });
+        self.send(WindowEvent::KeyReleased { text });
+    }
+
+    fn press_with(&self, modifier: Key, key: Key) {
+        self.send(WindowEvent::KeyPressed {
+            text: modifier.into(),
+        });
+        self.press(key);
+        self.send(WindowEvent::KeyReleased {
+            text: modifier.into(),
+        });
+    }
+
+    /// The first press and `times` repeats.
+    fn hold(&self, key: Key, times: usize) {
+        let text = SharedString::from(key);
+        self.send(WindowEvent::KeyPressed { text: text.clone() });
+        for _ in 0..times {
+            self.send(WindowEvent::KeyPressRepeated { text: text.clone() });
+        }
         self.send(WindowEvent::KeyReleased { text });
     }
 
@@ -80,6 +118,7 @@ impl Fixture {
     }
 
     fn texts(&self) -> Vec<String> {
+        self.window.set_keys(hints(&self.window, &self.keys));
         self.with_role(AccessibleRole::Text)
             .iter()
             .filter_map(|text| text.accessible_label())
@@ -131,10 +170,7 @@ fn enter_chooses_selected() {
 #[test]
 fn shift_enter_chooses_plain() {
     let fixture = Fixture::new(clips(3));
-    fixture.send(WindowEvent::KeyPressed {
-        text: Key::Shift.into(),
-    });
-    fixture.press(Key::Return);
+    fixture.press_with(Key::Shift, Key::Return);
     assert_eq!(fixture.calls(), [Call::Chosen(0, true)]);
 }
 
@@ -162,6 +198,72 @@ fn arrows_stop_at_both_ends() {
         fixture.press(Key::DownArrow);
     }
     assert_eq!(fixture.window.get_selected(), 2);
+}
+
+#[test]
+fn pages_and_both_ends_are_one_key_away() {
+    let fixture = Fixture::new(clips(1000));
+    let selected = || fixture.window.get_selected();
+    fixture.press(Key::PageDown);
+    let page = selected();
+    assert!((8..13).contains(&page), "{page} rows");
+    fixture.press(Key::PageDown);
+    assert_eq!(selected(), 2 * page);
+    fixture.press(Key::PageUp);
+    assert_eq!(selected(), page);
+
+    // Slint says Control for Cmd on macOS.
+    let (first, last) = if cfg!(target_os = "macos") {
+        (Key::UpArrow, Key::DownArrow)
+    } else {
+        (Key::Home, Key::End)
+    };
+    fixture.press_with(Key::Control, last);
+    assert_eq!(selected(), 999);
+    fixture.press(Key::PageDown);
+    assert_eq!(selected(), 999);
+    fixture.press_with(Key::Control, first);
+    assert_eq!(selected(), 0);
+}
+
+#[test]
+fn home_and_end_move_in_the_search() {
+    let fixture = Fixture::new(clips(3));
+    fixture.window.set_selected(1);
+    fixture.type_text("bc");
+    fixture.press(Key::Home);
+    fixture.type_text("a");
+    fixture.press(Key::End);
+    fixture.type_text("d");
+    assert_eq!(fixture.window.get_query(), "abcd");
+    assert_eq!(fixture.window.get_selected(), 1);
+}
+
+#[test]
+fn keys_can_be_changed() {
+    let mut keys = Keymap::default();
+    keys.bind("down", Some("F2")).unwrap();
+    keys.bind("delete", None).unwrap();
+    keys.bind("paste", Some("Ctrl+Insert")).unwrap();
+    let fixture = Fixture::with_keys(clips(3), keys);
+
+    fixture.press(Key::F2);
+    fixture.press(Key::DownArrow);
+    assert_eq!(fixture.window.get_selected(), 1);
+    fixture.press(Key::Delete);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), []);
+
+    let texts = fixture.texts();
+    let paste = if cfg!(target_os = "macos") {
+        Key::Meta
+    } else {
+        Key::Control
+    };
+    assert!(texts.contains(&"Ctrl+Insert".into()));
+    assert!(!texts.contains(&"remove".into()));
+    fixture.press_with(paste, Key::Insert);
+    assert_eq!(fixture.calls(), [Call::Chosen(1, false)]);
 }
 
 #[test]
@@ -221,12 +323,22 @@ fn delete_edits_the_search_when_text_follows_the_cursor() {
 #[test]
 fn holding_delete_removes_one_clip() {
     let fixture = Fixture::new(clips(3));
-    let text = SharedString::from(Key::Delete);
-    fixture.send(WindowEvent::KeyPressed { text: text.clone() });
-    for _ in 0..5 {
-        fixture.send(WindowEvent::KeyPressRepeated { text: text.clone() });
-    }
+    fixture.hold(Key::Delete, 5);
     assert_eq!(fixture.calls(), [Call::Removed(0)]);
+
+    fixture.hold(Key::DownArrow, 1);
+    assert_eq!(fixture.window.get_selected(), 2);
+}
+
+#[test]
+fn delete_with_a_modifier_removes_nothing() {
+    let fixture = Fixture::new(clips(3));
+    fixture.type_text("ab");
+    fixture.calls();
+    for modifier in [Key::Control, Key::Shift, Key::Alt, Key::Meta] {
+        fixture.press_with(modifier, Key::Delete);
+    }
+    assert_eq!(fixture.calls(), []);
 }
 
 #[test]
@@ -379,6 +491,41 @@ fn every_preview_starts_at_the_top() {
 }
 
 #[test]
+fn keys_scroll_the_preview() {
+    let fixture = Fixture::new(clips(3));
+    let files = (0..200).map(|n| PreviewFile {
+        name: format!("file {n}").into(),
+        folder: "".into(),
+    });
+    let text = "line\n".repeat(200);
+    let mut preview = PreviewData {
+        kind: PreviewKind::Prose,
+        text: text.as_str().into(),
+        files: ModelRc::new(files.collect::<VecModel<_>>()),
+        ..Default::default()
+    };
+    for (kind, label) in [
+        (PreviewKind::Prose, text.as_str()),
+        (PreviewKind::Files, "file 5"),
+    ] {
+        preview.kind = kind;
+        fixture.window.set_preview(preview.clone());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        let top = fixture.top_of(label);
+        fixture.press_with(Key::Alt, Key::UpArrow);
+        assert_eq!(fixture.top_of(label), top);
+        fixture.press_with(Key::Alt, Key::DownArrow);
+        assert_eq!(fixture.top_of(label), top - 56.0);
+        fixture.press_with(Key::Alt, Key::PageDown);
+        fixture.press_with(Key::Alt, Key::PageUp);
+        assert_eq!(fixture.top_of(label), top - 56.0);
+        fixture.press_with(Key::Alt, Key::PageUp);
+        assert_eq!(fixture.top_of(label), top);
+    }
+    assert_eq!(fixture.window.get_selected(), 0);
+}
+
+#[test]
 fn kept_clips_sit_under_one_divider() {
     let mut rows = clips(6);
     rows[2].pinned = true;
@@ -457,6 +604,7 @@ fn every_control_has_an_accessible_name() {
     let mut rows = clips(3);
     rows[2].pinned = true;
     let fixture = Fixture::new(rows);
+    fixture.texts();
     let previews = [
         PreviewKind::Nothing,
         PreviewKind::Prose,

@@ -1,20 +1,13 @@
 use crate::help;
 use crate::settings::Stored;
+use slint::language::KeyboardModifiers;
+use slint::platform::Key;
 use std::collections::{BTreeMap, BTreeSet};
 use toml_edit::{InlineTable, Value};
 
-const PREVIEW: &str = if cfg!(target_os = "macos") {
-    "Cmd+P"
-} else {
-    "Ctrl+P"
-};
-const KEEP: &str = if cfg!(target_os = "macos") {
-    "Cmd+K"
-} else {
-    "Ctrl+K"
-};
+const MAC: bool = cfg!(target_os = "macos");
 
-const DEFAULTS: [(&str, &str); 12] = [
+const DEFAULTS: [(&str, &str); 18] = [
     ("paste", "Enter"),
     ("paste-plain", "Shift+Enter"),
     ("delete", "Delete"),
@@ -23,10 +16,17 @@ const DEFAULTS: [(&str, &str); 12] = [
     ("down", "Down"),
     ("page-up", "PageUp"),
     ("page-down", "PageDown"),
-    ("first", "Home"),
-    ("last", "End"),
-    ("preview", PREVIEW),
-    ("keep", KEEP),
+    // Home and End alone belong to the search field.
+    ("first", if MAC { "Cmd+Up" } else { "Ctrl+Home" }),
+    ("last", if MAC { "Cmd+Down" } else { "Ctrl+End" }),
+    ("extend-up", "Shift+Up"),
+    ("extend-down", "Shift+Down"),
+    ("scroll-up", "Alt+Up"),
+    ("scroll-down", "Alt+Down"),
+    ("scroll-page-up", "Alt+PageUp"),
+    ("scroll-page-down", "Alt+PageDown"),
+    ("preview", if MAC { "Cmd+P" } else { "Ctrl+P" }),
+    ("keep", if MAC { "Cmd+K" } else { "Ctrl+K" }),
 ];
 
 /// The keys of the window, by command id. What follows a colon in an id says which one, as in
@@ -49,6 +49,13 @@ impl Default for Keymap {
 impl Keymap {
     pub fn command(&self, chord: &str) -> Option<&str> {
         self.commands_on(&normalize(chord)?).first().copied()
+    }
+
+    /// The command for a key press in the window, given the way Slint reports it.
+    pub fn pressed(&self, text: &str, held: &KeyboardModifiers) -> Option<&str> {
+        self.commands_on(&pressed_chord(text, held)?)
+            .first()
+            .copied()
     }
 
     /// Empty when the command has no key.
@@ -126,6 +133,79 @@ fn default_chord(id: &str) -> Option<&'static str> {
     found.map(|(_, chord)| *chord)
 }
 
+fn pressed_chord(text: &str, held: &KeyboardModifiers) -> Option<String> {
+    let mut chars = text.chars();
+    let (Some(pressed), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    let named = [
+        (Key::Return, "Enter"),
+        (Key::Escape, "Escape"),
+        (Key::Delete, "Delete"),
+        (Key::Backspace, "Backspace"),
+        (Key::Tab, "Tab"),
+        (Key::Backtab, "Tab"),
+        (Key::Space, "Space"),
+        (Key::Insert, "Insert"),
+        (Key::UpArrow, "Up"),
+        (Key::DownArrow, "Down"),
+        (Key::LeftArrow, "Left"),
+        (Key::RightArrow, "Right"),
+        (Key::Home, "Home"),
+        (Key::End, "End"),
+        (Key::PageUp, "PageUp"),
+        (Key::PageDown, "PageDown"),
+        (Key::Pause, "Pause"),
+        (Key::ScrollLock, "Scrolllock"),
+        (Key::Menu, "Menu"),
+    ];
+    let f1 = u32::from(char::from(Key::F1));
+    let key = match named.iter().find(|(key, _)| char::from(*key) == pressed) {
+        Some((_, name)) => name.to_string(),
+        None if (f1..f1 + 24).contains(&u32::from(pressed)) => {
+            format!("F{}", u32::from(pressed) - f1 + 1)
+        }
+        // A modifier on its own, or a key without a name here.
+        None if pressed.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&pressed) => {
+            return None;
+        }
+        None => pressed.to_uppercase().collect(),
+    };
+    // On macOS Slint says Control for Cmd, and Meta for Control.
+    let (ctrl, cmd) = if MAC {
+        (held.meta, held.control)
+    } else {
+        (held.control, held.meta)
+    };
+    let mods = [
+        (ctrl, "Ctrl+"),
+        (held.alt, "Alt+"),
+        (held.shift, "Shift+"),
+        (cmd, "Cmd+"),
+    ];
+    let mods = mods.iter().filter(|(on, _)| *on).map(|(_, name)| *name);
+    Some(mods.collect::<String>() + &key)
+}
+
+/// A chord with the names that are printed on the keyboard.
+pub fn readable(chord: &str) -> String {
+    let (held, key) = split_chord(chord);
+    let held = if MAC {
+        held.replace("Alt", "Option")
+    } else {
+        held.replace("Cmd", "Win")
+    };
+    let key = match key {
+        "Escape" => "Esc",
+        "PageUp" => "Page Up",
+        "PageDown" => "Page Down",
+        "Enter" if MAC => "Return",
+        "Delete" if MAC => "Fn+Delete",
+        _ => key,
+    };
+    held + key
+}
+
 /// A key that works in every app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalHotkey {
@@ -148,11 +228,10 @@ pub fn global_hotkey(text: &str) -> Result<GlobalHotkey, String> {
             "{chord} is needed in other apps; hold Ctrl, Alt, Cmd or Win with it, or use an F key"
         ));
     }
-    let mac = cfg!(target_os = "macos");
-    let copies = held == if mac { "Cmd+" } else { "Ctrl+" } && ["C", "X", "V"].contains(&key);
+    let copies = held == if MAC { "Cmd+" } else { "Ctrl+" } && ["C", "X", "V"].contains(&key);
     let warning = if copies {
         Some("Other apps use this key to copy, cut or paste, and will no longer get it.")
-    } else if !mac && holds("Ctrl") && holds("Alt") && key.len() == 1 {
+    } else if !MAC && holds("Ctrl") && holds("Alt") && key.len() == 1 {
         Some(
             "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type.",
         )
@@ -459,10 +538,10 @@ mod tests {
 
     #[test]
     fn default_key_table_is_complete() {
-        let (keep, preview) = if cfg!(target_os = "macos") {
-            ("Cmd+K", "Cmd+P")
+        let (first, last, keep, preview) = if cfg!(target_os = "macos") {
+            ("Cmd+Up", "Cmd+Down", "Cmd+K", "Cmd+P")
         } else {
-            ("Ctrl+K", "Ctrl+P")
+            ("Ctrl+Home", "Ctrl+End", "Ctrl+K", "Ctrl+P")
         };
         let expect = [
             ("paste", "Enter"),
@@ -473,8 +552,14 @@ mod tests {
             ("down", "Down"),
             ("page-up", "PageUp"),
             ("page-down", "PageDown"),
-            ("first", "Home"),
-            ("last", "End"),
+            ("first", first),
+            ("last", last),
+            ("extend-up", "Shift+Up"),
+            ("extend-down", "Shift+Down"),
+            ("scroll-up", "Alt+Up"),
+            ("scroll-down", "Alt+Down"),
+            ("scroll-page-up", "Alt+PageUp"),
+            ("scroll-page-down", "Alt+PageDown"),
             ("preview", preview),
             ("keep", keep),
         ];
@@ -483,7 +568,63 @@ mod tests {
             assert_eq!(map.chord(id), chord);
             assert_eq!(map.command(chord), Some(id));
         }
-        assert_eq!(map.command("Space"), None);
+        assert_eq!(map.bindings.len(), expect.len());
+        for typed in ["Space", "Home", "End", "Ctrl+Delete", "Shift+Delete"] {
+            assert_eq!(map.command(typed), None, "{typed}");
+        }
+    }
+
+    #[test]
+    fn key_presses_find_their_command() {
+        let held = |names: &str| {
+            let mut held = KeyboardModifiers::default();
+            held.alt = names.contains("alt");
+            held.shift = names.contains("shift");
+            held.control = names.contains("main");
+            held.meta = names.contains("other");
+            held
+        };
+        let mut map = Keymap::default();
+        map.bind("text-upper", Some("Ctrl+Alt+Shift+Cmd+F12"))
+            .unwrap();
+        map.bind("text-lower", Some("Shift+Tab")).unwrap();
+        for (text, names, id) in [
+            (Key::Return.into(), "", Some("paste")),
+            (Key::Return.into(), "shift", Some("paste-plain")),
+            (Key::Delete.into(), "", Some("delete")),
+            (Key::Delete.into(), "main", None),
+            (Key::DownArrow.into(), "shift", Some("extend-down")),
+            (Key::PageUp.into(), "alt", Some("scroll-page-up")),
+            ("p".into(), "main", Some("preview")),
+            ("P".into(), "main shift", None),
+            ("p".into(), "", None),
+            ("p".into(), "other", None),
+            (Key::F12.into(), "main other alt shift", Some("text-upper")),
+            (Key::Backtab.into(), "shift", Some("text-lower")),
+            (Key::Shift.into(), "shift", None),
+            (Key::SysReq.into(), "", None),
+            ("ab".into(), "", None),
+            ("".into(), "", None),
+        ] {
+            let text: slint::SharedString = text;
+            assert_eq!(map.pressed(&text, &held(names)), id, "{text:?} {names}");
+        }
+    }
+
+    #[test]
+    fn chords_are_shown_as_on_the_keyboard() {
+        let mac = cfg!(target_os = "macos");
+        for (chord, windows, macos) in [
+            ("Shift+Enter", "Shift+Enter", "Shift+Return"),
+            ("Delete", "Delete", "Fn+Delete"),
+            ("Escape", "Esc", "Esc"),
+            ("Alt+PageUp", "Alt+Page Up", "Option+Page Up"),
+            ("Shift+Cmd+K", "Shift+Win+K", "Shift+Cmd+K"),
+            ("Ctrl++", "Ctrl++", "Ctrl++"),
+            ("", "", ""),
+        ] {
+            assert_eq!(readable(chord), if mac { macos } else { windows });
+        }
     }
 
     #[test]
