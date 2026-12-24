@@ -126,7 +126,29 @@ impl Cleaner {
         self.clean_until(text, app, Instant::now() + TIME_LIMIT)
     }
 
+    /// Like `clean`, and tells which rules changed the text, by their positions in
+    /// the list given to `compile`.
+    pub fn clean_reporting(
+        &self,
+        text: &str,
+        app: &App,
+    ) -> (Result<Option<String>, Stopped>, Vec<usize>) {
+        let mut changed = Vec::new();
+        let end = Instant::now() + TIME_LIMIT;
+        (self.run(text, app, end, &mut changed), changed)
+    }
+
     fn clean_until(&self, text: &str, app: &App, end: Instant) -> Result<Option<String>, Stopped> {
+        self.run(text, app, end, &mut Vec::new())
+    }
+
+    fn run(
+        &self,
+        text: &str,
+        app: &App,
+        end: Instant,
+        changed: &mut Vec<usize>,
+    ) -> Result<Option<String>, Stopped> {
         let room = text.len().saturating_add(MAX_GROWTH);
         let mut clock = Clock::until(end);
         let mut cleaned: Option<String> = None;
@@ -136,6 +158,9 @@ impl Cleaner {
                 .work
                 .run(input, room, &mut clock)
                 .map_err(|Exceeded| Stopped { rule: step.rule })?;
+            if output != input {
+                changed.push(step.rule);
+            }
             cleaned = Some(output);
         }
         Ok(cleaned.filter(|c| c != text))
@@ -780,5 +805,19 @@ mod tests {
             );
             assert!(worst.0 < Duration::from_millis(100));
         }
+    }
+
+    #[test]
+    fn reports_the_rules_that_changed_the_text() {
+        let replace = |pattern: &str| Rule {
+            action: Action::Replace {
+                pattern: pattern.into(),
+                with: "y".into(),
+            },
+            app: None,
+        };
+        let (cleaner, _) = Cleaner::compile(&[replace("x"), replace("zzz"), replace("y")]);
+        let (cleaned, changed) = cleaner.clean_reporting("x", &App::default());
+        assert_eq!((cleaned, changed), (Ok(Some("y".into())), vec![0]));
     }
 }
