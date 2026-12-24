@@ -38,8 +38,9 @@ pub fn new_code() -> String {
     }
 }
 
-/// Pairs from the machine that shows the code. Any result uses the code up. Only make a new
-/// one when the user asks for it, or an attacker gets to keep guessing.
+/// Pairs from the machine that shows the code. Once anything has been sent the code is used
+/// up, whatever the result. Only make a new one when the user asks for it, or an attacker gets
+/// to keep guessing. Used codes are forgotten on exit, so never store one.
 pub fn offer_pairing<S: Read + Write>(
     s: S,
     me: &Identity,
@@ -144,8 +145,8 @@ fn peer(noise: &HandshakeState, name: Vec<u8>) -> Result<Peer, SyncError> {
     Ok(Peer { name, public })
 }
 
-/// What both sides derive from the code and their opening messages, laid out as in
-/// RFC 9382: one key per direction to prove knowledge of the code, and one to go on with.
+/// What both sides derive from the code and their opening messages: one key per direction to
+/// prove knowledge of the code, and one to go on with.
 struct Shared {
     transcript: Vec<u8>,
     offer: Key,
@@ -254,6 +255,21 @@ mod tests {
         let (offer, accept) = m.pair(pipe(), "12345678", "12345679");
         assert!(matches!(offer, Err(SyncError::Closed)), "{offer:?}");
         assert!(matches!(accept, Err(SyncError::WrongCode)), "{accept:?}");
+    }
+
+    #[test]
+    fn a_short_proof_is_refused() {
+        let shared = Shared {
+            transcript: b"seen by both".to_vec(),
+            offer: Key::default(),
+            accept: Key::default(),
+            next: Key::default(),
+        };
+        let proof = shared.proof(&shared.offer);
+        assert!(shared.check(&shared.offer, &proof).is_ok());
+        for short in [&proof[..0], &proof[..1], &proof[..31]] {
+            assert!(shared.check(&shared.offer, short).is_err());
+        }
     }
 
     #[test]

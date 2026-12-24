@@ -17,6 +17,8 @@ use std::{
 const PROTOCOL: u8 = 1;
 const MAX_HANDSHAKE: usize = 512;
 const PATIENCE: Duration = Duration::from_secs(30);
+/// For a connection that has not yet shown whose it is. Anyone on the network can open one.
+const STRANGER_PATIENCE: Duration = Duration::from_secs(5);
 /// Bytes a second, well below any usable local network.
 const SLOWEST: u64 = 64 * 1024;
 
@@ -93,6 +95,13 @@ impl<S> Timed<S> {
         Timed {
             stream,
             until: Instant::now() + PATIENCE,
+        }
+    }
+
+    fn from_stranger(stream: S) -> Timed<S> {
+        Timed {
+            stream,
+            until: Instant::now() + STRANGER_PATIENCE,
         }
     }
 
@@ -202,6 +211,12 @@ mod tests {
         let written = write_frame(&mut late, b"hello");
         assert!(matches!(written, Err(SyncError::TimedOut)), "{written:?}");
         assert_eq!(late.stream.0, 0);
+    }
+
+    #[test]
+    fn a_stranger_gets_little_time() {
+        let stream = Timed::from_stranger(Drip(0));
+        assert!(stream.until <= Instant::now() + STRANGER_PATIENCE);
     }
 
     #[test]

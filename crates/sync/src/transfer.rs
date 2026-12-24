@@ -122,7 +122,7 @@ fn answer<S: Read + Write>(
     me: &Identity,
     known: &[Peer],
 ) -> Result<(usize, Channel<S>), SyncError> {
-    let mut s = Timed::new(s);
+    let mut s = Timed::from_stranger(s);
     let prologue = prologue("transfer");
     let mut noise = me.noise(PATTERN, &prologue)?.build_responder()?;
     keys::expect_empty(&mut noise, &read_first(&mut s)?)?;
@@ -130,6 +130,7 @@ fn answer<S: Read + Write>(
         .get_remote_static()
         .and_then(|key| known.iter().position(|peer| peer.public == key))
         .ok_or(SyncError::UnknownPeer)?;
+    s.allow(0);
     // The first message can be a recording. Our answer holds a new key, and only the real
     // sender can use it, so nothing in a recording decrypts after this point.
     write_first(&mut s, &keys::step(&mut noise, b"")?)?;

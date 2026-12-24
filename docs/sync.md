@@ -48,9 +48,10 @@ also makes each side prove that it holds the private key it sends.
 A recording of a pairing holds nothing to test guesses against. Someone who takes
 part in one can test a single code, and then the attempt is over.
 
-A code is used up as soon as `offer_pairing` or `accept_pairing` is called with it,
-whatever happens next. Calling again with the same code fails before anything is
-sent. One wrong attempt therefore ends pairing until the user starts it again.
+A code is used up before `offer_pairing` or `accept_pairing` sends anything, whatever
+happens next. Calling again with the same code fails before anything is sent. One wrong
+attempt therefore ends pairing until the user starts it again. Used codes are remembered
+until the app exits, for each identity.
 
 Someone between the two machines can make one guess against each of them, so two in
 all, each with a chance of one in 100 million.
@@ -96,9 +97,10 @@ machine gets only the clips that someone chose to send to it.
 
 ## Time limits
 
-Pairing has 30 seconds from the moment the function is called. A transfer has 30
-seconds to get to the go ahead, then another 30 plus one second for every 64 KiB of
-the clip. The limit is checked before every read and write, so sending a byte at a
+Pairing has 30 seconds from the moment the function is called. A sender has 30 seconds
+to get to the go ahead. A receiver waits five seconds for message 1, because anyone on
+the network can open a connection, and then 30 for the size. The body gets another 30
+plus one second for every 64 KiB of the clip. The limit is checked before every read and write, so sending a byte at a
 time does not get around it.
 
 The library cannot interrupt a read or write that is already waiting, and it starts
@@ -108,7 +110,11 @@ these functions away from the thread that draws the window.
 ## What the app has to do
 
 - Close the connection as soon as a function returns.
-- Make a new code only when the user asks for one, never after a failed attempt.
+- Listen for pairing on a port of its own, and only while a code is shown. Nothing in
+  the first message tells the two kinds of connection apart, so on a shared port a clip
+  that arrives during pairing would use up the code and be refused.
+- Make a new code only when the user asks for one, never after a failed attempt, and
+  never store one.
 - Keep the private key somewhere only the user can read, and wipe the copy that
   `to_bytes` gives.
 - Limit how many connections it handles at once.
@@ -122,7 +128,8 @@ these functions away from the thread that draws the window.
 ## What this does not protect against
 
 - Someone who can see the code while it is shown and reaches the machine first.
-- Someone who breaks connections. Each broken pairing uses up a code.
+- Someone who gets in the way of pairing. Connecting first, without knowing the code, is
+  enough to use it up.
 - Someone who watches the traffic. They see which machines talk, when, and roughly
   how large a clip is.
 - A machine that has been taken over. Its key lets the thief act as that machine
@@ -138,6 +145,8 @@ pairing again repairs that. After a transfer, the receiver may have a clip that 
 sender reports as failed, and sending it again gives it twice.
 
 The `spake2` and `snow` crates have had no independent audit that they publish, and
-`spake2` does not promise to run in constant time. Private keys, connection keys and
-the secrets derived from the code are wiped after use. Copies that those two crates
-make on the way, such as the code and Noise's chaining key, are not.
+`spake2` does not promise to run in constant time. This crate wipes its own copies of
+private keys, connection keys and the secrets derived from the code after use. The two
+crates keep copies that are not wiped, among them Noise's chaining key, from which the
+keys of that connection can be worked out. Someone who can read the memory of the app
+soon after a transfer may therefore recover them. Clip contents are not wiped either.
