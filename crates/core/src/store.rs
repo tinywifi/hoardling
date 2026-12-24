@@ -836,7 +836,10 @@ mod tests {
             count_delete(&store.conn).unwrap();
             let mut seen = 0;
             let fail_later = move |ctx: AuthContext<'_>| match ctx.action {
-                AuthAction::Pragma { pragma_name, .. } if pragma_name == "wal_autocheckpoint" => {
+                AuthAction::Pragma {
+                    pragma_name: "wal_autocheckpoint",
+                    ..
+                } => {
                     seen += 1;
                     if seen > allowed {
                         Authorization::Deny
