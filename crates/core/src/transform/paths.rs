@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::TransformError;
 use super::encode::url_decode;
 use super::lines::split_break;
@@ -5,33 +7,44 @@ use super::lines::split_break;
 const FILE_URL: &str = "file://";
 
 /// Converts one path per line. Spaces, quotes and line breaks around a path stay.
+/// `convert` also gets whether the path is quoted, and gives the offset of what it can't read.
 pub(super) fn convert_paths(
     input: &str,
-    convert: fn(&str) -> String,
+    convert: fn(&str, bool) -> Result<String, usize>,
 ) -> Result<String, TransformError> {
     let mut out = String::with_capacity(input.len());
     for (index, (line, ending)) in input.split_inclusive('\n').map(split_break).enumerate() {
         let indent = line.len() - line.trim_start().len();
-        let quoted = line.trim();
-        let path = unquote(quoted);
-        let start = indent + (quoted.len() - path.len()) / 2;
+        let trimmed = line.trim();
+        let path = unquote(trimmed);
+        let start = indent + (trimmed.len() - path.len()) / 2;
+        let column = |offset: usize| line[..start + offset].chars().count() + 1;
+        let unclear = |offset| TransformError::UnclearPath {
+            line: index + 1,
+            column: column(offset),
+        };
         out.push_str(&line[..start]);
-        match path.get(..FILE_URL.len()) {
+        out.push_str(&match path.get(..FILE_URL.len()) {
             Some(scheme) if scheme.eq_ignore_ascii_case(FILE_URL) => {
-                let url = start + FILE_URL.len();
-                let local = file_url_path(&path[FILE_URL.len()..]).map_err(|e| match e {
-                    TransformError::InvalidPercent { column, .. } => {
+                let url = &path[FILE_URL.len()..];
+                let end = url.find(['?', '#']).unwrap_or(url.len());
+                // This may as well be a folder called `C#` that the program did not encode.
+                if url[end..].contains(['/', '.']) {
+                    return Err(unclear(FILE_URL.len() + end));
+                }
+                let local = file_url_path(&url[..end]).map_err(|e| match e {
+                    TransformError::InvalidPercent { column: at, .. } => {
                         TransformError::InvalidPercent {
                             line: index + 1,
-                            column: line[..url].chars().count() + column,
+                            column: column(FILE_URL.len()) + at - 1,
                         }
                     }
                     other => other,
                 })?;
-                out.push_str(&convert(&local));
+                convert(&local, true).map_err(|_| unclear(0))?
             }
-            _ => out.push_str(&convert(path)),
-        }
+            _ => convert(path, path.len() < trimmed.len()).map_err(unclear)?,
+        });
         out.push_str(&line[start + path.len()..]);
         out.push_str(ending);
     }
@@ -47,7 +60,7 @@ fn unquote(text: &str) -> &str {
 
 // Takes what follows `file://`: an optional server name, then the encoded path.
 fn file_url_path(url: &str) -> Result<String, TransformError> {
-    let path = url_decode(url.split(['?', '#']).next().unwrap_or(url))?;
+    let path = url_decode(url)?;
     let path = match path.strip_prefix("localhost") {
         Some(rest) if rest.starts_with('/') => rest,
         _ => &path,
@@ -69,32 +82,79 @@ fn drive(path: &str) -> Option<(char, &str)> {
     Some((letter, rest))
 }
 
+const ESCAPED: &str = " ()[]{}'&;";
+
+// Reads the path as a shell would, if every character that needs an escape has one.
+fn without_escapes(path: &str) -> Option<String> {
+    let mut out = String::with_capacity(path.len());
+    let mut chars = path.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push(chars.next().filter(|&next| ESCAPED.contains(next))?);
+        } else if ESCAPED.contains(c) {
+            return None;
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+// Decides if a `\` separates folders or was put there by a shell. The error is its offset.
+fn unescape(path: &str, quoted: bool) -> Result<Cow<'_, str>, usize> {
+    let Some(first) = path.find('\\') else {
+        return Ok(path.into());
+    };
+    let rooted = drive(path).map_or(path, |(_, rest)| rest);
+    if path.starts_with(r"\\") || (rooted.len() < path.len() && rooted.starts_with('\\')) {
+        return Ok(path.into());
+    }
+    if !quoted && let Some(plain) = without_escapes(path) {
+        return Ok(plain.into());
+    }
+    if path.starts_with('/') || path.starts_with("~/") {
+        return Err(first);
+    }
+    match path.find("\\ ") {
+        Some(at) => Err(at),
+        None => Ok(path.into()),
+    }
+}
+
 /// `C:\work` becomes `/mnt/c/work`, the form that Linux on Windows uses, and
 /// `\\server\share` becomes `//server/share`. Any other path only has its slashes turned.
-pub(super) fn to_posix(path: &str) -> String {
-    if path.starts_with('/') || path.starts_with("~/") {
-        return path.to_string();
+pub(super) fn to_posix(path: &str, quoted: bool) -> Result<String, usize> {
+    if path.starts_with('/') || path.starts_with("~/") || path.starts_with(r"\\.\") {
+        return Ok(path.to_string());
     }
-    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
-        return format!("//{}", share.replace('\\', "/"));
-    }
-    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-    match drive(path) {
+    let path = match path.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.get(..4) {
+            Some(unc) if unc.eq_ignore_ascii_case(r"UNC\") => {
+                return Ok(format!("//{}", rest[4..].replace('\\', "/")));
+            }
+            _ if drive(rest).is_some() => rest,
+            _ => return Ok(path.to_string()),
+        },
+        None => path,
+    };
+    let path = unescape(path, quoted)?;
+    Ok(match drive(&path) {
         Some((letter, rest)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             let letter = letter.to_ascii_lowercase();
             format!("/mnt/{letter}{}", rest.replace('\\', "/"))
         }
-        Some(_) => path.to_string(),
+        Some(_) => path.into_owned(),
         None => path.replace('\\', "/"),
-    }
+    })
 }
 
 /// `/mnt/c/work`, `/cygdrive/c/work` and `/c/work` become `C:\work`, and
 /// `//server/share` becomes `\\server\share`. Any other path only has its slashes turned.
-pub(super) fn to_windows(path: &str) -> String {
+pub(super) fn to_windows(path: &str, quoted: bool) -> Result<String, usize> {
     if path.contains("://") {
-        return path.to_string();
+        return Ok(path.to_string());
     }
+    let path = unescape(path, quoted)?;
     for root in ["/mnt/", "/cygdrive/", "/"] {
         let Some(rest) = path.strip_prefix(root) else {
             continue;
@@ -102,10 +162,10 @@ pub(super) fn to_windows(path: &str) -> String {
         let (letter, rest) = rest.split_once('/').unwrap_or((rest, ""));
         if letter.len() == 1 && letter.bytes().all(|b| b.is_ascii_alphabetic()) {
             let letter = letter.to_ascii_uppercase();
-            return format!(r"{letter}:\{}", rest.replace('/', "\\"));
+            return Ok(format!(r"{letter}:\{}", rest.replace('/', "\\")));
         }
     }
-    path.replace('/', "\\")
+    Ok(path.replace('/', "\\"))
 }
 
 #[cfg(test)]
@@ -224,5 +284,82 @@ mod tests {
             Transform::WindowsPath.apply("file:///C:/%FF").unwrap_err(),
             TransformError::NotText
         );
+    }
+
+    fn unclear(t: Transform, input: &str) -> bool {
+        matches!(t.apply(input), Err(TransformError::UnclearPath { .. }))
+    }
+
+    #[test]
+    fn shell_escapes_are_undone() {
+        for (escaped, win, unix) in [
+            (
+                r"/mnt/c/Program\ Files/x",
+                r"C:\Program Files\x",
+                r"/mnt/c/Program\ Files/x",
+            ),
+            (
+                r"C:/Program\ Files\ \(x86\)/Tom\'s\ \&\ Co",
+                r"C:\Program Files (x86)\Tom's & Co",
+                "/mnt/c/Program Files (x86)/Tom's & Co",
+            ),
+            (r"My\ Files/שלום\ é", r"My Files\שלום é", "My Files/שלום é"),
+            (r"~/a\ b", r"~\a b", r"~/a\ b"),
+        ] {
+            assert_eq!(windows(escaped), win);
+            assert_eq!(posix(escaped), unix);
+        }
+    }
+
+    #[test]
+    fn mixed_slashes_in_a_windows_path_are_separators() {
+        for (path, win) in [
+            (r"C:/work\src\x", r"C:\work\src\x"),
+            (r"C:\a b\ c", r"C:\a b\ c"),
+            (r"src/app\(group)\[id]", r"src\app\(group)\[id]"),
+        ] {
+            assert_eq!(windows(path), win);
+        }
+    }
+
+    #[test]
+    fn an_unclear_backslash_is_an_error() {
+        for path in [
+            r"/mnt/c/work\src",
+            r"/mnt/c/a\\b",
+            r"/mnt/c/a b\ c",
+            r"/c/app\(group)",
+            r"/c/a\",
+            r#""/mnt/c/Program\ Files/x""#,
+            r"C:/a b\ c",
+            "file:///mnt/c/a%5Cb",
+        ] {
+            assert!(unclear(Transform::WindowsPath, path), "{path}");
+        }
+        assert!(unclear(Transform::PosixPath, r"C:/a b\ c"));
+        assert_eq!(
+            Transform::WindowsPath.apply("/c/a\n  /c/é\\x").unwrap_err(),
+            TransformError::UnclearPath { line: 2, column: 7 }
+        );
+    }
+
+    #[test]
+    fn a_file_address_with_a_bare_hash_in_a_name_is_an_error() {
+        for url in [
+            "file:///C:/C#/a.txt",
+            "file:///C:/in C#.txt",
+            "file:///C:/a?/b",
+        ] {
+            assert!(unclear(Transform::WindowsPath, url), "{url}");
+        }
+        assert_eq!(windows("file:///C:/a.html?x=1#top"), r"C:\a.html");
+    }
+
+    #[test]
+    fn only_known_verbatim_paths_are_converted() {
+        assert_eq!(posix(r"\\?\unc\server\share"), "//server/share");
+        for path in [r"\\?\Volume{b75e}\a", r"\\.\COM1"] {
+            assert_eq!(posix(path), path);
+        }
     }
 }
