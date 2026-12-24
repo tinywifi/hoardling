@@ -59,9 +59,11 @@ fn place(hwnd: HWND, place: HWND) -> Result<(), Error> {
         .map_err(|e| Error::Os(format!("cannot put the window above the others: {e}")))
 }
 
-// If the window in front stays on top as well, as that of a game can, Windows
-// keeps those of other programs under it. Sharing its input for a moment makes
-// us count as the program in front, without taking the keyboard.
+// A window that is only now put on top lands under the one in front if that one
+// stays on top as well, as that of a game can. Asking again lifts it. By its
+// documentation Windows allows that only to a program that may come to the
+// front, and sharing the input of the one in front makes us count as one without
+// taking the keyboard.
 fn place_over_the_front(hwnd: HWND) -> Result<(), Error> {
     // SAFETY: plain query.
     let front = unsafe { GetForegroundWindow() };

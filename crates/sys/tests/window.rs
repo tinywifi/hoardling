@@ -575,9 +575,8 @@ mod system {
         assert!(!app.isActive());
     }
 
-    fn shows_over(app: &NSApplication, kind: &str) {
-        let ours = Ours::new();
-        prepare(ours.handle()).unwrap();
+    /// Returns once the other app covers the screen, with the app in front.
+    fn covered(app: &NSApplication, kind: &str) -> (Cover, Option<i32>) {
         let cover = Cover::start(kind);
         assert!(
             wait_for(app, || on_top() == cover.window),
@@ -586,7 +585,13 @@ mod system {
         // Newer systems may refuse this, and then another app stays in front.
         let is_front = wait_for(app, || in_front() == Some(cover.pid() as i32));
         println!("the {kind} cover is the app in front: {is_front}");
-        let front = in_front();
+        (cover, in_front())
+    }
+
+    fn shows_over(app: &NSApplication, kind: &str) {
+        let ours = Ours::new();
+        prepare(ours.handle()).unwrap();
+        let (_cover, front) = covered(app, kind);
 
         ours.show();
         raise(ours.handle(), true, false).unwrap();
@@ -602,10 +607,9 @@ mod system {
         prepare(ours.handle()).unwrap();
         ours.show();
         raise(ours.handle(), true, false).unwrap();
-        let cover = Cover::start("borderless");
         app.hide(None);
         assert!(wait_for(app, || app.isHidden() && !ours.is_on_top()));
-        let front = in_front();
+        let (_cover, front) = covered(app, "borderless");
 
         ours.show();
         raise(ours.handle(), true, false).unwrap();
@@ -613,7 +617,6 @@ mod system {
         run(app, Duration::from_millis(300));
         assert!(!app.isActive());
         assert_eq!(in_front(), front, "the front app changed");
-        drop(cover);
     }
 
     fn another_thread_is_refused() {
