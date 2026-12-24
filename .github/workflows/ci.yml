@@ -2,7 +2,7 @@ name: checks
 
 on:
   push:
-    branches: [main, next, "work/win-*"]
+    branches: [main, next, "work/win-*", "!work/win-bench"]
 
 permissions:
   contents: read
