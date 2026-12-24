@@ -639,7 +639,9 @@ fn owner_is_unknown(s: &Source) -> bool {
 
 /// Some apps leave the copying to a small program of their own. It lies next to
 /// the app or below, or has an identifier that begins with that of the app. Only
-/// under `Program Files` does a folder belong to one app alone.
+/// under `Program Files` does a folder belong to one app alone. Programs in one
+/// folder there count as one, so a copy by Excel passes as one by Word while Word
+/// is in front.
 fn is_helper_of_front(s: &Source) -> bool {
     let (Some(owner), Some(front)) = (&s.path, &s.front.path) else {
         return false;
