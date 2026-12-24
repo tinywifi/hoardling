@@ -584,6 +584,45 @@ fn a_scrolled_list_stays_until_the_person_goes_on() {
 }
 
 #[test]
+fn the_scroll_marks_can_be_dragged() {
+    let fixture = Fixture::new(clips(1000));
+    fixture.window.set_preview(PreviewData {
+        kind: PreviewKind::Prose,
+        text: "line\n".repeat(200).into(),
+        ..Default::default()
+    });
+    let marks: Vec<_> =
+        ElementHandle::find_by_element_id(&fixture.window, "ScrollMark::mark").collect();
+    assert_eq!(marks.len(), 2);
+    let text = "line\n".repeat(200);
+    let (row, line) = (fixture.top_of("clip 1, 3m"), fixture.top_of(&text));
+
+    for mark in &marks {
+        let from = mark.absolute_position();
+        let to = LogicalPosition::new(from.x, from.y + 2000.0);
+        mark.mock_drag(to, PointerEventButton::Left);
+    }
+    let last = fixture.built_rows().pop().unwrap();
+    assert_eq!(last.accessible_item_index(), Some(999));
+    assert!(last.absolute_position().y < 600.0);
+    assert!(fixture.top_of(&text) < line - 1000.0);
+
+    // The rows stay under the mark, and the wheel and the search still work.
+    fixture.window.set_selected(1);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert_eq!(
+        fixture.built_rows().pop().unwrap().accessible_item_index(),
+        Some(999)
+    );
+    let at = marks[0].absolute_position();
+    fixture.scroll(at.x + 1.0, at.y + 1.0, 100_000.0);
+    assert_eq!(fixture.top_of("clip 1, 3m"), row);
+    fixture.calls();
+    fixture.type_text("a");
+    assert_eq!(fixture.calls(), [Call::Search("a".into())]);
+}
+
+#[test]
 fn a_key_shows_the_selection_even_if_it_stays() {
     let fixture = Fixture::new(clips(1000));
     fixture.scroll(100.0, 200.0, -5000.0);
