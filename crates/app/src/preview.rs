@@ -4,8 +4,8 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::borrow::Cow;
 use std::io::Cursor;
 
-// The window lays out all the text it gets, seen or not.
-const LONGEST_TEXT: usize = 10_000;
+// The window lays out all the text it gets, seen or not, and stands still for that long.
+const LONGEST_TEXT: usize = 16 * 1024;
 const MOST_FILES: usize = 1000;
 // Enough for the preview at twice the usual scale.
 const LONGEST_SIDE: u32 = 1600;
@@ -63,12 +63,14 @@ fn count(n: usize, one: &str) -> String {
 }
 
 fn text(text: &str) -> Preview {
-    let content = match text.char_indices().nth(LONGEST_TEXT) {
-        Some((end, _)) => Content::Text(format!("{}\n…", &text[..end])),
-        None => match colour(text.trim()) {
+    let content = if text.len() > LONGEST_TEXT {
+        let end = text.floor_char_boundary(LONGEST_TEXT);
+        Content::Text(format!("{}\n…", &text[..end]))
+    } else {
+        match colour(text.trim()) {
             Some(rgb) => Content::Colour(text.trim().to_string(), rgb),
             None => Content::Text(text.to_string()),
-        },
+        }
     };
     Preview {
         size: count(text.chars().count(), "character"),
@@ -221,12 +223,13 @@ mod tests {
 
     #[test]
     fn long_text_is_cut_on_a_character() {
-        let preview = clip("text/plain", "é".repeat(LONGEST_TEXT + 5).as_bytes());
-        assert_eq!(preview.size, "10005 characters");
-        let Content::Text(text) = preview.content else {
+        let text = format!("a{}", "é".repeat(LONGEST_TEXT / 2));
+        let preview = clip("text/plain", text.as_bytes());
+        assert_eq!(preview.size, "8193 characters");
+        let Content::Text(shown) = preview.content else {
             panic!("{:?}", preview.content);
         };
-        assert_eq!(text, "é".repeat(LONGEST_TEXT) + "\n…");
+        assert_eq!(shown, format!("{}\n…", &text[..LONGEST_TEXT - 1]));
         assert_eq!(clip("text/plain", b"a").size, "1 character");
     }
 
