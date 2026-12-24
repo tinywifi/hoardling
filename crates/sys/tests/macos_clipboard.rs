@@ -268,3 +268,65 @@ fn listener_reports_foreign_changes_only() {
     spin(1.0);
     assert_eq!(hits.get(), 1, "stopped listener still fired");
 }
+
+#[test]
+fn marker_on_a_later_item_skips_the_whole_clip() {
+    let _guard = lock();
+    copy_elsewhere(&[
+        &[("public.file-url", b"file:///tmp/one.txt")],
+        &[
+            ("public.file-url", b"file:///tmp/two.txt"),
+            ("org.nspasteboard.ConcealedType", b""),
+        ],
+    ]);
+    assert_eq!(clipboard::read().expect("read"), None);
+}
+
+#[test]
+fn several_text_items_become_one_text() {
+    let _guard = lock();
+    copy_elsewhere(&[
+        &[("public.utf8-plain-text", b"alpha")],
+        &[("public.utf8-plain-text", b"beta")],
+    ]);
+    assert_eq!(read_capture().text(), Some("alpha\nbeta"));
+}
+
+#[test]
+fn several_images_survive_a_write_back() {
+    let _guard = lock();
+    let mut second = PNG_2X2.to_vec();
+    second.extend_from_slice(b"second");
+    copy_elsewhere(&[&[("public.png", &PNG_2X2)], &[("public.png", &second)]]);
+    let capture = read_capture();
+    assert_eq!(data(&capture, "image/png"), Some(&PNG_2X2[..]));
+    assert_eq!(data(&capture, "mac:public.png#2"), Some(&second[..]));
+
+    clipboard::write(&capture.formats).expect("write");
+    let pb = NSPasteboard::generalPasteboard();
+    let items = pb.pasteboardItems().expect("items");
+    assert_eq!(items.len(), 2);
+    let png = NSString::from_str("public.png");
+    let stored = items.iter().nth(1).and_then(|i| i.dataForType(&png));
+    assert_eq!(stored.map(|d| d.to_vec()), Some(second));
+}
+
+#[test]
+fn a_copy_right_after_our_write_is_reported() {
+    let _guard = lock();
+    let hits = Rc::new(Cell::new(0));
+    let counter = hits.clone();
+    let _listener =
+        Listener::new(Box::new(move || counter.set(counter.get() + 1))).expect("listener");
+    clipboard::write(&[Format {
+        name: "text/plain".to_string(),
+        data: b"ours".to_vec(),
+    }])
+    .expect("write");
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"theirs")]]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while hits.get() == 0 && Instant::now() < deadline {
+        spin(0.05);
+    }
+    assert_eq!(hits.get(), 1);
+}

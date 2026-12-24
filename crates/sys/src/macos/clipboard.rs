@@ -13,7 +13,7 @@ use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSTimer};
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const OWN_TYPE: &str = "app.hoardling.own";
@@ -25,18 +25,24 @@ const PRIVATE_TYPES: [&str; 3] = [
 ];
 const FILE_URL: &str = "public.file-url";
 const TIFF: &str = "public.tiff";
+const TEXT: &str = "public.utf8-plain-text";
+const MAX_ITEMS: usize = 1024;
 const PNG: &str = "public.png";
 const MAX_FORMAT_BYTES: usize = 64 << 20;
 const POLL_SECONDS: f64 = 0.25;
 const POLL_TOLERANCE_SECONDS: f64 = 0.1;
 
-/// Change count right after our own last write, so the poll can skip it.
+/// Change count after our own last write, so the poll can skip it.
 static OWN_COUNT: AtomicIsize = AtomicIsize::new(-1);
+/// True from before we clear the pasteboard until `OWN_COUNT` is stored, so a
+/// poll in between never reports our half-written clip.
+static WRITING: AtomicBool = AtomicBool::new(false);
 /// Frontmost app when the last change was noticed. The copy has usually
 /// happened in that app, while by the time the clip is read focus may have moved.
 static FRONTMOST_AT_CHANGE: Mutex<Option<String>> = Mutex::new(None);
 
-/// Polls the pasteboard change count on the run loop of the thread that creates it.
+/// Polls the pasteboard change count on the run loop of the thread that
+/// creates it, which is the main thread in the app. It never reads content.
 pub struct Listener {
     timer: Retained<NSTimer>,
 }
@@ -46,8 +52,13 @@ impl Listener {
         let last = Cell::new(change_count());
         let tick = RcBlock::new(move |_timer: NonNull<NSTimer>| {
             autoreleasepool(|_| {
+                // The count is read before the flag: a clear we did not see
+                // coming yet has already raised the flag.
                 let now = change_count();
-                if now == last.replace(now) || now == OWN_COUNT.load(Ordering::Relaxed) {
+                if WRITING.load(Ordering::SeqCst) {
+                    return;
+                }
+                if now == last.replace(now) || now == OWN_COUNT.load(Ordering::SeqCst) {
                     return;
                 }
                 remember_frontmost();
@@ -70,10 +81,14 @@ impl Drop for Listener {
     }
 }
 
+/// Call from a worker thread, not the UI thread. Reading a promised type waits
+/// for the app that offered it, and the first read can wait for the user to
+/// answer the system's paste permission prompt.
 pub fn read() -> Result<Option<Capture>, Error> {
     autoreleasepool(|_| read_pasteboard())
 }
 
+/// Call from a worker thread for the same reasons as `read`.
 pub fn write(formats: &[Format]) -> Result<(), Error> {
     autoreleasepool(|_| write_pasteboard(formats))
 }
@@ -101,55 +116,96 @@ fn access_denied() -> Error {
     )
 }
 
-fn access_behavior(pb: &NSPasteboard) -> Option<NSPasteboardAccessBehavior> {
-    // Before macOS 15.4 the property does not exist and nothing is asked.
-    pb.respondsToSelector(sel!(accessBehavior))
-        .then(|| pb.accessBehavior())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Default,
+    Ask,
+    AlwaysAllow,
+    AlwaysDeny,
+    /// macOS before 15.4 has no such setting and never asks.
+    Unknown,
+}
+
+fn access_behavior(pb: &NSPasteboard) -> Access {
+    if !pb.respondsToSelector(sel!(accessBehavior)) {
+        return Access::Unknown;
+    }
+    let behavior = pb.accessBehavior();
+    if behavior == NSPasteboardAccessBehavior::Ask {
+        Access::Ask
+    } else if behavior == NSPasteboardAccessBehavior::AlwaysAllow {
+        Access::AlwaysAllow
+    } else if behavior == NSPasteboardAccessBehavior::AlwaysDeny {
+        Access::AlwaysDeny
+    } else {
+        Access::Default
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Fine,
+    Denied,
+    /// The pasteboard changed while we read it; the next poll reads the new clip.
+    Changed,
+}
+
+fn judge(access: Access, tried: usize, got: usize, changed: bool) -> Verdict {
+    if changed {
+        Verdict::Changed
+    } else if tried > 0 && got == 0 && matches!(access, Access::Ask | Access::Default) {
+        // When asking, the system hands back nothing if the user said no.
+        Verdict::Denied
+    } else {
+        Verdict::Fine
+    }
+}
+
+fn has_private_item(types: &[Vec<String>]) -> bool {
+    types
+        .iter()
+        .flatten()
+        .any(|t| t == OWN_TYPE || PRIVATE_TYPES.contains(&t.as_str()))
 }
 
 fn read_pasteboard() -> Result<Option<Capture>, Error> {
     let pb = NSPasteboard::generalPasteboard();
-    let behavior = access_behavior(&pb);
-    if behavior == Some(NSPasteboardAccessBehavior::AlwaysDeny) {
+    let access = access_behavior(&pb);
+    if access == Access::AlwaysDeny {
         return Err(access_denied());
     }
+    let before = pb.changeCount();
     let Some(items) = pb.pasteboardItems() else {
         return Ok(None);
     };
-    let Some(first) = items.iter().next() else {
-        return Ok(None);
-    };
-    let types: Vec<String> = first.types().iter().map(|t| t.to_string()).collect();
-    if types
+    let items: Vec<Retained<NSPasteboardItem>> = items.iter().collect();
+    let types: Vec<Vec<String>> = items
         .iter()
-        .any(|t| t == OWN_TYPE || PRIVATE_TYPES.contains(&t.as_str()))
-    {
+        .map(|item| item.types().iter().map(|t| t.to_string()).collect())
+        .collect();
+    if items.is_empty() || has_private_item(&types) {
         return Ok(None);
     }
 
     let mut reads = Reads::default();
-    let mut formats = read_formats(&first, &types, &mut reads);
-    let urls = file_urls(&items, &mut reads);
-    if !urls.is_empty() {
-        formats.push(Format {
-            name: "text/uri-list".to_string(),
-            data: urls.join("\r\n").into_bytes(),
-        });
+    let read: Vec<Vec<(String, Vec<u8>)>> = items
+        .iter()
+        .zip(&types)
+        .map(|(item, types)| read_item(item, types, &mut reads))
+        .collect();
+    let changed = pb.changeCount() != before;
+    match judge(access, reads.tried, reads.got, changed) {
+        Verdict::Denied => return Err(access_denied()),
+        Verdict::Changed => return Ok(None),
+        Verdict::Fine => {}
     }
-
-    // With Ask or Deny the system hands back nothing instead of an error.
-    if reads.tried > 0
-        && reads.got == 0
-        && behavior != Some(NSPasteboardAccessBehavior::AlwaysAllow)
-    {
-        return Err(access_denied());
-    }
+    let formats = merge_items(read);
     if formats.is_empty() {
         return Ok(None);
     }
     Ok(Some(Capture {
         formats,
-        source_app: source_app(&first, &types),
+        source_app: source_app(&items, &types),
         at: now_millis(),
     }))
 }
@@ -160,33 +216,41 @@ struct Reads {
     got: usize,
 }
 
-fn read_formats(item: &NSPasteboardItem, types: &[String], reads: &mut Reads) -> Vec<Format> {
-    let mut formats = Vec::new();
+/// Data of the types we keep from one item, as pasteboard type and bytes.
+fn read_item(
+    item: &NSPasteboardItem,
+    types: &[String],
+    reads: &mut Reads,
+) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
     for ty in types {
-        let Some(name) = format_name(ty) else {
+        let kept = ty == FILE_URL || format_name(ty).is_some();
+        if !kept {
             continue;
-        };
-        let Some(data) = read_data(item, ty, reads) else {
-            continue;
-        };
-        formats.push(Format { name, data });
+        }
+        if let Some(data) = read_data(item, ty, reads) {
+            out.push((ty.clone(), data));
+        }
     }
     let has_png = types.iter().any(|t| t == PNG);
     if !has_png && types.iter().any(|t| t == TIFF) {
         let png = read_data(item, TIFF, reads).and_then(|tiff| tiff_to_png(&tiff));
         if let Some(data) = png {
-            formats.push(Format {
-                name: "image/png".to_string(),
-                data,
-            });
+            out.push((PNG.to_string(), data));
         }
     }
-    formats
+    out
 }
 
 fn read_data(item: &NSPasteboardItem, ty: &str, reads: &mut Reads) -> Option<Vec<u8>> {
     reads.tried += 1;
-    let data = item.dataForType(&NSString::from_str(ty))?;
+    let ty = NSString::from_str(ty);
+    if ty.to_string() == FILE_URL {
+        let url = item.stringForType(&ty)?;
+        reads.got += 1;
+        return Some(url.to_string().into_bytes());
+    }
+    let data = item.dataForType(&ty)?;
     reads.got += 1;
     if data.length() > MAX_FORMAT_BYTES {
         return None;
@@ -194,34 +258,69 @@ fn read_data(item: &NSPasteboardItem, ty: &str, reads: &mut Reads) -> Option<Vec
     Some(data.to_vec())
 }
 
-fn file_urls(items: &NSArray<NSPasteboardItem>, reads: &mut Reads) -> Vec<String> {
-    let ty = NSString::from_str(FILE_URL);
-    let mut urls = Vec::new();
-    for item in items.iter() {
-        if !item.types().iter().any(|t| t.to_string() == FILE_URL) {
-            continue;
-        }
-        reads.tried += 1;
-        if let Some(url) = item.stringForType(&ty) {
-            reads.got += 1;
-            urls.push(url.to_string());
+/// One value per format name: text and file urls of all items are joined, any
+/// other type keeps the first item's value and the later ones go under
+/// `mac:<type>#<item number>`.
+fn merge_items(items: Vec<Vec<(String, Vec<u8>)>>) -> Vec<Format> {
+    let mut formats: Vec<Format> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut texts: Vec<Vec<u8>> = Vec::new();
+    let mut urls: Vec<Vec<u8>> = Vec::new();
+    let mut text_at = None;
+    let mut urls_at = None;
+    for (n, item) in items.into_iter().enumerate() {
+        for (ty, data) in item {
+            let (list, at, name) = match ty.as_str() {
+                TEXT => (&mut texts, &mut text_at, "text/plain"),
+                FILE_URL => (&mut urls, &mut urls_at, "text/uri-list"),
+                _ => {
+                    let Some(name) = format_name(&ty) else {
+                        continue;
+                    };
+                    let name = if seen.contains(&ty) {
+                        format!("mac:{ty}#{}", n + 1)
+                    } else {
+                        name
+                    };
+                    seen.push(ty);
+                    formats.push(Format { name, data });
+                    continue;
+                }
+            };
+            if at.is_none() {
+                *at = Some(formats.len());
+                formats.push(Format {
+                    name: name.to_string(),
+                    data: Vec::new(),
+                });
+            }
+            list.push(data);
         }
     }
-    urls
+    if let Some(at) = text_at {
+        formats[at].data = texts.join(&b'\n');
+    }
+    if let Some(at) = urls_at {
+        formats[at].data = urls.join(&b"\r\n"[..]);
+    }
+    formats
 }
 
-fn source_app(item: &NSPasteboardItem, types: &[String]) -> Option<String> {
-    if types.iter().any(|t| t == SOURCE_TYPE) {
-        let declared = item.stringForType(&NSString::from_str(SOURCE_TYPE));
-        if let Some(id) = declared.map(|s| s.to_string()).filter(|s| !s.is_empty()) {
-            return Some(id);
-        }
-    }
-    let seen = FRONTMOST_AT_CHANGE
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone());
-    seen.or_else(frontmost_bundle)
+fn source_app(items: &[Retained<NSPasteboardItem>], types: &[Vec<String>]) -> Option<String> {
+    let declared = items
+        .iter()
+        .zip(types)
+        .filter(|(_, types)| types.iter().any(|t| t == SOURCE_TYPE))
+        .find_map(|(item, _)| item.stringForType(&NSString::from_str(SOURCE_TYPE)))
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty());
+    // Only what the poll recorded: asking NSWorkspace here would tie read() to the main thread.
+    declared.or_else(|| {
+        FRONTMOST_AT_CHANGE
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    })
 }
 
 fn tiff_to_png(tiff: &[u8]) -> Option<Vec<u8>> {
@@ -244,7 +343,7 @@ fn now_millis() -> i64 {
 /// Name in a capture for a pasteboard type, or `None` when the type is not kept.
 fn format_name(ty: &str) -> Option<String> {
     let name = match ty {
-        "public.utf8-plain-text" => "text/plain",
+        TEXT => "text/plain",
         "public.html" => "text/html",
         "public.rtf" => "text/rtf",
         PNG => "image/png",
@@ -257,7 +356,7 @@ fn format_name(ty: &str) -> Option<String> {
 }
 
 fn is_marker(ty: &str) -> bool {
-    ty == OWN_TYPE || ty == SOURCE_TYPE || ty.starts_with("org.nspasteboard.")
+    ty == OWN_TYPE || ty.starts_with("org.nspasteboard.")
 }
 
 /// Types the system adds on its own from another one, or keeps for old software.
@@ -275,39 +374,49 @@ fn is_derived(ty: &str) -> bool {
         || (ty.starts_with("NS") && ty.ends_with("PboardType"))
 }
 
-fn pasteboard_type(name: &str) -> Option<String> {
+/// Pasteboard type and zero-based item a format name is written to.
+fn target_of(name: &str) -> Option<(String, usize)> {
     let ty = match name {
-        "text/plain" => "public.utf8-plain-text",
+        "text/plain" => TEXT,
         "text/html" => "public.html",
         "text/rtf" => "public.rtf",
         "image/png" => PNG,
-        _ => return name.strip_prefix("mac:").map(str::to_string),
+        _ => {
+            let raw = name.strip_prefix("mac:")?;
+            if let Some((ty, n)) = raw.rsplit_once('#')
+                && let Ok(n) = n.parse::<usize>()
+                && (2..=MAX_ITEMS).contains(&n)
+            {
+                return Some((ty.to_string(), n - 1));
+            }
+            return Some((raw.to_string(), 0));
+        }
     };
-    Some(ty.to_string())
+    Some((ty.to_string(), 0))
 }
 
 fn write_pasteboard(formats: &[Format]) -> Result<(), Error> {
-    let main = NSPasteboardItem::new();
-    let mut items = vec![main.clone()];
+    let mut items = vec![NSPasteboardItem::new()];
     for format in formats {
         if format.name == "text/uri-list" {
-            add_urls(&main, &mut items, &format.data);
-            continue;
-        }
-        if let Some(ty) = pasteboard_type(&format.name) {
-            set_data(&main, &format.data, &ty);
+            add_urls(&mut items, &format.data);
+        } else if let Some((ty, at)) = target_of(&format.name) {
+            set_data(item_at(&mut items, at), &format.data, &ty);
         }
     }
-    set_data(&main, b"1", OWN_TYPE);
+    set_data(&items[0], b"1", OWN_TYPE);
 
     let writers: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = items
         .into_iter()
         .map(ProtocolObject::from_retained)
         .collect();
     let pb = NSPasteboard::generalPasteboard();
-    pb.clearContents();
+    WRITING.store(true, Ordering::SeqCst);
+    // The count clearing returns is ours; a copy by another app after it gets a later one.
+    let count = pb.clearContents();
     let written = pb.writeObjects(&NSArray::from_retained_slice(&writers));
-    OWN_COUNT.store(pb.changeCount(), Ordering::Relaxed);
+    OWN_COUNT.store(count, Ordering::SeqCst);
+    WRITING.store(false, Ordering::SeqCst);
     if written {
         Ok(())
     } else {
@@ -315,28 +424,127 @@ fn write_pasteboard(formats: &[Format]) -> Result<(), Error> {
     }
 }
 
-fn add_urls(
-    main: &Retained<NSPasteboardItem>,
-    items: &mut Vec<Retained<NSPasteboardItem>>,
-    list: &[u8],
-) {
+fn item_at(items: &mut Vec<Retained<NSPasteboardItem>>, at: usize) -> &NSPasteboardItem {
+    while items.len() <= at {
+        items.push(NSPasteboardItem::new());
+    }
+    &items[at]
+}
+
+fn add_urls(items: &mut Vec<Retained<NSPasteboardItem>>, list: &[u8]) {
     let list = String::from_utf8_lossy(list);
     let urls = list
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .take(MAX_ITEMS);
     for (i, url) in urls.enumerate() {
-        let item = if i == 0 {
-            main.clone()
-        } else {
-            let item = NSPasteboardItem::new();
-            items.push(item.clone());
-            item
-        };
-        set_data(&item, url.as_bytes(), FILE_URL);
+        set_data(item_at(items, i), url.as_bytes(), FILE_URL);
     }
 }
 
 fn set_data(item: &NSPasteboardItem, data: &[u8], ty: &str) {
     item.setData_forType(&NSData::with_bytes(data), &NSString::from_str(ty));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn types(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    fn item(parts: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+        parts
+            .iter()
+            .map(|(ty, data)| (ty.to_string(), data.to_vec()))
+            .collect()
+    }
+
+    fn names(formats: &[Format]) -> Vec<&str> {
+        formats.iter().map(|f| f.name.as_str()).collect()
+    }
+
+    #[test]
+    fn marker_on_any_item_makes_the_clip_private() {
+        let plain = types(&["public.file-url"]);
+        let marked = types(&["public.file-url", "org.nspasteboard.ConcealedType"]);
+        assert!(!has_private_item(&[plain.clone(), plain.clone()]));
+        assert!(has_private_item(&[plain.clone(), marked]));
+        assert!(has_private_item(&[plain, types(&[OWN_TYPE])]));
+    }
+
+    #[test]
+    fn text_of_several_items_is_joined_with_newlines() {
+        let items = vec![
+            item(&[("public.utf8-plain-text", b"one")]),
+            item(&[("public.utf8-plain-text", b"two")]),
+            item(&[("public.utf8-plain-text", b"three")]),
+        ];
+        let formats = merge_items(items);
+        assert_eq!(names(&formats), ["text/plain"]);
+        assert_eq!(formats[0].data, b"one\ntwo\nthree");
+    }
+
+    #[test]
+    fn later_items_of_other_formats_get_a_numbered_name() {
+        let items = vec![
+            item(&[("public.png", b"first")]),
+            item(&[("public.png", b"second"), ("public.html", b"<p>")]),
+            item(&[("public.png", b"third")]),
+        ];
+        let formats = merge_items(items);
+        assert_eq!(
+            names(&formats),
+            [
+                "image/png",
+                "mac:public.png#2",
+                "text/html",
+                "mac:public.png#3"
+            ]
+        );
+        assert_eq!(formats[0].data, b"first");
+        assert_eq!(formats[1].data, b"second");
+    }
+
+    #[test]
+    fn file_urls_are_joined_across_items() {
+        let items = vec![
+            item(&[("public.file-url", b"file:///a")]),
+            item(&[("public.file-url", b"file:///b")]),
+        ];
+        let formats = merge_items(items);
+        assert_eq!(names(&formats), ["text/uri-list"]);
+        assert_eq!(formats[0].data, b"file:///a\r\nfile:///b");
+    }
+
+    #[test]
+    fn written_names_say_which_item_they_belong_to() {
+        assert_eq!(target_of("text/html"), Some(("public.html".to_string(), 0)));
+        assert_eq!(
+            target_of("mac:public.png#2"),
+            Some(("public.png".to_string(), 1))
+        );
+        assert_eq!(target_of("mac:a#b"), Some(("a#b".to_string(), 0)));
+        assert_eq!(target_of("mac:a#1"), Some(("a#1".to_string(), 0)));
+        assert_eq!(target_of("win:x"), None);
+    }
+
+    #[test]
+    fn no_data_is_a_denial_only_where_the_system_asks() {
+        use Access::*;
+        assert_eq!(judge(Ask, 3, 0, false), Verdict::Denied);
+        assert_eq!(judge(Default, 3, 0, false), Verdict::Denied);
+        assert_eq!(judge(Unknown, 3, 0, false), Verdict::Fine);
+        assert_eq!(judge(AlwaysAllow, 3, 0, false), Verdict::Fine);
+        assert_eq!(judge(Ask, 3, 1, false), Verdict::Fine);
+        assert_eq!(judge(Ask, 0, 0, false), Verdict::Fine);
+    }
+
+    #[test]
+    fn a_change_during_the_read_is_not_a_denial() {
+        assert_eq!(judge(Access::Ask, 3, 0, true), Verdict::Changed);
+        assert_eq!(judge(Access::Ask, 3, 2, true), Verdict::Changed);
+    }
 }
