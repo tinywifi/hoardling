@@ -45,6 +45,10 @@ pub struct Query {
     pub app: Option<String>,
     /// The name of a group. Clips in the groups inside it are found as well.
     pub group: Option<String>,
+    /// Only clips that are marked "keep" or pinned.
+    pub kept: bool,
+    pub window: Option<String>,
+    pub page: Option<String>,
     pub after: Option<i64>,
     pub before: Option<i64>,
 }
@@ -86,6 +90,9 @@ impl Query {
             kind: None,
             app: None,
             group: None,
+            kept: false,
+            window: None,
+            page: None,
             after: None,
             before: None,
         };
@@ -264,10 +271,20 @@ impl Sql {
             let n = sql.bind((kind as u8).into());
             sql.conds.push(format!("c.kind = ?{n}"));
         }
-        if let Some(app) = &q.app {
-            let n = sql.bind(format!("%{}%", like_escape(app)).into());
+        // LIKE would only ignore the case of ASCII letters.
+        for (column, part) in [
+            ("source_app", &q.app),
+            ("window_title", &q.window),
+            ("page_address", &q.page),
+        ] {
+            if let Some(part) = part {
+                let n = sql.bind(fold(part).into());
+                sql.conds.push(format!("instr(fold(c.{column}), ?{n}) > 0"));
+            }
+        }
+        if q.kept {
             sql.conds
-                .push(format!("c.source_app LIKE ?{n} ESCAPE '\\'"));
+                .push("(c.keep = 1 OR c.pin IS NOT NULL)".to_string());
         }
         if let Some(name) = &q.group {
             let n = sql.bind(fold(name).into());
@@ -332,17 +349,6 @@ pub(crate) fn fold(s: &str) -> String {
         .collect()
 }
 
-fn like_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if matches!(c, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 fn token_spans(input: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut at = 0;
@@ -385,6 +391,9 @@ fn apply_filter(q: &mut Query, token: &str, zone: Zone) -> Result<bool, QueryErr
         "kind" => q.kind = Some(parse_kind(value).ok_or_else(bad)?),
         "app" => q.app = Some(value.to_string()),
         "in" => q.group = Some(value.to_string()),
+        "window" => q.window = Some(value.to_string()),
+        "page" => q.page = Some(value.to_string()),
+        "is" if value.eq_ignore_ascii_case("kept") => q.kept = true,
         "since" => q.after = Some(parse_time(value, zone, false).ok_or_else(bad)?),
         "until" => q.before = Some(parse_time(value, zone, true).ok_or_else(bad)?),
         _ => return Ok(false),
@@ -420,6 +429,7 @@ impl Zone {
 
 // A span like 3d counts back from now. A date or `today` is read in the user's
 // zone; `until` includes the whole day, so it means the start of the next one.
+// A date with a time means that moment for both.
 fn parse_time(v: &str, zone: Zone, end_of_day: bool) -> Option<i64> {
     if let Some(ms) = parse_span(v) {
         return Some(zone.now.saturating_sub(ms));
@@ -427,7 +437,12 @@ fn parse_time(v: &str, zone: Zone, end_of_day: bool) -> Option<i64> {
     let day = match v.to_ascii_lowercase().as_str() {
         "today" => zone.today(),
         "yesterday" => zone.today() - 1,
-        _ => parse_date(v)?,
+        _ => match v.split_once(['T', 't']) {
+            Some((date, clock)) => {
+                return Some(zone.day_start(parse_date(date)?) + parse_clock(clock)?);
+            }
+            None => parse_date(v)?,
+        },
     };
     Some(zone.day_start(day + i64::from(end_of_day)))
 }
@@ -441,6 +456,13 @@ fn parse_span(v: &str) -> Option<i64> {
     };
     let n: i64 = v[..v.len() - 1].parse().ok()?;
     n.checked_mul(unit).filter(|ms| *ms >= 0)
+}
+
+fn parse_clock(v: &str) -> Option<i64> {
+    let (hours, minutes) = v.split_once(':')?;
+    let (h, m): (i64, i64) = (hours.parse().ok()?, minutes.parse().ok()?);
+    let ok = (0..24).contains(&h) && (0..60).contains(&m);
+    ok.then_some((h * 60 + m) * 60_000)
 }
 
 // Days since 1970-01-01.

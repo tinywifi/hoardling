@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, Expiry, Format, Kind, Match, Origin, Query, QueryError, Store,
+    Added, Capture, Expiry, Format, Kind, Match, Origin, Pin, Query, QueryError, Store,
 };
 
 const DAY: i64 = 86_400_000;
@@ -418,5 +418,95 @@ fn hostile_timing() {
         let t = std::time::Instant::now();
         let found = store.search_report(&q, 10).unwrap();
         println!("{pattern}: {:?} cut_short={}", t.elapsed(), found.cut_short);
+    }
+}
+
+fn clip_from(text: &str, window: &str, page: &str) -> Capture {
+    Capture {
+        origin: Origin {
+            window_title: Some(window.into()),
+            page_address: Some(page.into()),
+        },
+        ..clip(text, Some("Проводник.exe"), NOW)
+    }
+}
+
+#[test]
+fn is_kept_filters() {
+    let mut store = store_with(&["one", "two", "three", "is:odd"]);
+    let ids: Vec<_> = store.recent(10, None).unwrap();
+    let id = |name: &str| ids.iter().find(|r| r.preview == name).unwrap().id;
+    store.set_keep(id("one"), true).unwrap();
+    store.set_pin(&[id("three")], Some(Pin::Bottom)).unwrap();
+    assert_eq!(find(&store, "is:kept"), ["three", "one"]);
+    assert_eq!(find(&store, "IS:Kept thr"), ["three"]);
+    assert_eq!(find(&store, "is:kept /o/"), ["one"]);
+    // Anything else after "is:" is ordinary text.
+    assert_eq!(find(&store, "is:odd"), ["is:odd"]);
+    assert!(find(&store, "is:pinned").is_empty());
+}
+
+#[test]
+fn window_filter_ignores_case_in_cyrillic() {
+    let mut store = Store::in_memory().unwrap();
+    store
+        .add(&clip_from(
+            "one",
+            "Входящие — Почта",
+            "https://a.example/Путь",
+        ))
+        .unwrap();
+    store
+        .add(&clip_from("two", "ΟΔΥΣΣΕΑΣ 100%", "https://b.example/x_y"))
+        .unwrap();
+    store
+        .add(&clip_from("three", "DİYARBAKIR", "https://c.example/xzy"))
+        .unwrap();
+    for (query, expected) in [
+        ("window:ПОЧТА", "one"),
+        ("window:\"входящие — п\"", "one"),
+        ("window:οδυσσεας", "two"),
+        ("window:Οδυσσεασ", "two"),
+        ("window:100%", "two"),
+        ("window:diyarbakır", "three"),
+        ("window:diyarbakir", "three"),
+        ("page:ПУТЬ", "one"),
+        ("page:B.EXAMPLE", "two"),
+        ("page:x_y", "two"),
+        ("window:почта page:a.ex o", "one"),
+    ] {
+        assert_eq!(find(&store, query), [expected], "{query}");
+    }
+    assert_eq!(find(&store, "app:ПРОВОД").len(), 3);
+    for query in ["window:0_", "page:почта", "window:%%"] {
+        assert!(find(&store, query).is_empty(), "{query}");
+    }
+    store.add(&clip("no origin", None, NOW)).unwrap();
+    assert!(find(&store, "window:o page:o app:o").is_empty());
+}
+
+#[test]
+fn since_accepts_a_time() {
+    let q = Query::parse("since:2026-12-25T14:30 until:2026-12-25T15:00", NOW, 420).unwrap();
+    let midnight = 1_798_131_600_000;
+    let hour = 3_600_000;
+    assert_eq!(q.after, Some(midnight + 14 * hour + hour / 2));
+    assert_eq!(q.before, Some(midnight + 15 * hour));
+    let q = Query::parse("since:2026-12-25t00:00", NOW, 420).unwrap();
+    assert_eq!(q.after, Some(midnight));
+    for bad in [
+        "since:2026-12-25T24:00",
+        "since:2026-12-25T14:60",
+        "since:2026-12-25T14",
+        "since:2026-12-25T",
+        "since:2026-12-25T-1:00",
+        "since:2026-13-25T14:30",
+        "since:T14:30",
+        "until:2026-12-25T1:2:3",
+    ] {
+        assert!(
+            matches!(Query::parse(bad, NOW, 0), Err(QueryError::Filter { .. })),
+            "{bad}"
+        );
     }
 }
