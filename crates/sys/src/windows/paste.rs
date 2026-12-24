@@ -1,3 +1,5 @@
+use super::owner;
+use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
 use crate::{Blocked, Error, Pasted};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -6,19 +8,25 @@ use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
+use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes,
     OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
-    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
+    GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+    VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT,
+    VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN,
+    VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB, VK_UP, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId,
     IsIconic, IsWindow, SW_RESTORE, SetForegroundWindow, ShowWindow,
 };
+
+/// A key and whether it goes up.
+type Step = (VIRTUAL_KEY, bool);
 
 static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 
@@ -56,12 +64,38 @@ pub fn remember_target() {
 /// Blocks for up to 300 ms waiting for the target to come forward, so call it
 /// from the worker thread. It touches no thread-bound state and works from any thread.
 pub fn paste() -> Result<Pasted, Error> {
+    paste_with(&[Keystroke::PASTE])
+}
+
+/// `paste` for an app that takes other keys. They are sent in the order given.
+pub fn paste_with(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     let target = lock_target().clone();
     let Some(target) = target else {
         return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
     };
     // SAFETY: plain query.
-    paste_to(&target, unsafe { GetCurrentProcessId() })
+    paste_to(&target, unsafe { GetCurrentProcessId() }, keystrokes)
+}
+
+/// Asks the remembered app to copy, and waits up to a second for the clipboard
+/// to change. Call it from the worker thread, like `paste`.
+pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
+    let target = lock_target().clone();
+    let Some(target) = target else {
+        return Ok(Copied::NotSent(Blocked::NoTarget));
+    };
+    // SAFETY: plain query.
+    copy_from(&target, unsafe { GetCurrentProcessId() }, keystrokes)
+}
+
+/// The program that owns the remembered window, such as `putty.exe`.
+/// `None` once that window has closed.
+pub fn target_app() -> Option<String> {
+    let target = lock_target().clone()?;
+    if Target::capture(target.handle()).as_ref() != Some(&target) {
+        return None;
+    }
+    owner::file_name(&owner::executable(owner::process_of(target.handle())?)?)
 }
 
 // A window handle can be reused by another window after the first closes, so
@@ -101,21 +135,42 @@ fn lock_target() -> MutexGuard<'static, Option<Target>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn paste_to(target: &Target, own_pid: u32) -> Result<Pasted, Error> {
+fn paste_to(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
+    let steps = chord_steps(keystrokes, layout_of(target.thread))?;
+    if let Err(blocked) = reach(target, own_pid) {
+        return Ok(Pasted::OnlyCopied(blocked));
+    }
+    type_steps(&steps)?;
+    Ok(Pasted::Sent)
+}
+
+fn copy_from(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<Copied, Error> {
+    let steps = chord_steps(keystrokes, layout_of(target.thread))?;
+    if let Err(blocked) = reach(target, own_pid) {
+        return Ok(Copied::NotSent(blocked));
+    }
+    // SAFETY: plain query.
+    let sequence = || unsafe { GetClipboardSequenceNumber() };
+    let before = sequence();
+    type_steps(&steps)?;
+    Ok(wait_for_copy(|| sequence() != before, std::thread::sleep))
+}
+
+// Makes sure keys sent now go to the remembered window and nowhere else.
+fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     let hwnd = target.handle();
     // SAFETY: IsWindow accepts any handle value.
     let alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
     if !alive || Target::capture(hwnd).as_ref() != Some(target) || !is_usable(hwnd, own_pid) {
-        return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
+        return Err(Blocked::NoTarget);
     }
     if is_elevated_relative_to_us(hwnd) {
-        return Ok(Pasted::OnlyCopied(Blocked::ElevatedTarget));
+        return Err(Blocked::ElevatedTarget);
     }
     if !bring_to_front(hwnd) {
-        return Ok(Pasted::OnlyCopied(Blocked::NotInFront));
+        return Err(Blocked::NotInFront);
     }
-    send_paste_keys(&held_modifiers())?;
-    Ok(Pasted::Sent)
+    Ok(())
 }
 
 fn process_start(pid: u32) -> Option<u64> {
@@ -271,16 +326,87 @@ unsafe fn force_foreground(target: HWND) {
     }
 }
 
-fn held_modifiers() -> Vec<VIRTUAL_KEY> {
-    MODIFIERS
-        .into_iter()
-        // SAFETY: plain query. The top bit means the key is down right now.
-        .filter(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
-        .collect()
+fn layout_of(thread: u32) -> HKL {
+    // SAFETY: plain queries.
+    unsafe {
+        let layout = GetKeyboardLayout(thread);
+        if layout.is_invalid() {
+            GetKeyboardLayout(0)
+        } else {
+            layout
+        }
+    }
 }
 
-// Each step is a key and whether it goes up.
-fn key_steps(held: &[VIRTUAL_KEY]) -> Vec<(VIRTUAL_KEY, bool)> {
+fn chord_steps(keystrokes: &[Keystroke], layout: HKL) -> Result<Vec<Step>, Error> {
+    let mut steps = Vec::new();
+    for (key, up) in keystrokes.iter().flat_map(|keystroke| keystroke.steps()) {
+        steps.push((virtual_key(key, layout)?, up));
+    }
+    if steps.is_empty() {
+        return Err(Error::Os("there is no keystroke to send".into()));
+    }
+    Ok(steps)
+}
+
+fn virtual_key(key: Key, layout: HKL) -> Result<VIRTUAL_KEY, Error> {
+    Ok(match key {
+        Key::Ctrl => VK_LCONTROL,
+        Key::Alt => VK_LMENU,
+        Key::Shift => VK_LSHIFT,
+        Key::Cmd => VK_LWIN,
+        // Letters and digits have the same code on every layout.
+        Key::Char(c) if c.is_ascii_alphanumeric() => {
+            VIRTUAL_KEY(u16::from(c.to_ascii_uppercase() as u8))
+        }
+        Key::Char(c) => key_typing(c, layout).ok_or_else(|| no_key_types(c))?,
+        Key::Function(number) => VIRTUAL_KEY(VK_F1.0 + u16::from(number) - 1),
+        Key::Enter => VK_RETURN,
+        Key::Escape => VK_ESCAPE,
+        Key::Tab => VK_TAB,
+        Key::Space => VK_SPACE,
+        Key::Backspace => VK_BACK,
+        Key::Insert => VK_INSERT,
+        Key::Delete => VK_DELETE,
+        Key::Home => VK_HOME,
+        Key::End => VK_END,
+        Key::PageUp => VK_PRIOR,
+        Key::PageDown => VK_NEXT,
+        Key::Left => VK_LEFT,
+        Key::Right => VK_RIGHT,
+        Key::Up => VK_UP,
+        Key::Down => VK_DOWN,
+    })
+}
+
+fn key_typing(c: char, layout: HKL) -> Option<VIRTUAL_KEY> {
+    let unit = u16::try_from(u32::from(c)).ok()?;
+    // SAFETY: plain query.
+    let found = unsafe { VkKeyScanExW(unit, layout) };
+    // The high byte holds the modifiers the character needs, and is -1 with
+    // the rest when no key types it.
+    u8::try_from(found).ok().map(|key| VIRTUAL_KEY(key.into()))
+}
+
+// A modifier still held from the hotkey would join the chord, and a key of the
+// chord that is already down would arrive as a repeat.
+fn held_keys(chords: &[Step]) -> Vec<VIRTUAL_KEY> {
+    let mut keys = MODIFIERS.to_vec();
+    for (key, _) in chords {
+        if !keys.contains(key) {
+            keys.push(*key);
+        }
+    }
+    keys.retain(|key| is_down(*key));
+    keys
+}
+
+fn is_down(key: VIRTUAL_KEY) -> bool {
+    // SAFETY: plain query. The top bit means the key is down right now.
+    unsafe { GetAsyncKeyState(key.0.into()) < 0 }
+}
+
+fn with_releases(held: &[VIRTUAL_KEY], chords: &[Step]) -> Vec<Step> {
     let mut steps = Vec::new();
     if held
         .iter()
@@ -290,27 +416,50 @@ fn key_steps(held: &[VIRTUAL_KEY]) -> Vec<(VIRTUAL_KEY, bool)> {
         steps.push((UNASSIGNED_KEY, true));
     }
     steps.extend(held.iter().map(|key| (*key, true)));
-    steps.extend([
-        (VK_CONTROL, false),
-        (VK_V, false),
-        (VK_V, true),
-        (VK_CONTROL, true),
-    ]);
+    steps.extend(chords);
     steps
 }
 
+// The system takes these for keys of the number pad unless they are marked as
+// extended, and with Num Lock on it then lifts Shift around them.
+fn is_extended(key: VIRTUAL_KEY) -> bool {
+    matches!(
+        key,
+        VK_INSERT
+            | VK_DELETE
+            | VK_HOME
+            | VK_END
+            | VK_PRIOR
+            | VK_NEXT
+            | VK_LEFT
+            | VK_RIGHT
+            | VK_UP
+            | VK_DOWN
+            | VK_RCONTROL
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+    )
+}
+
 fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    if is_extended(key) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    // Remote desktop windows and some terminals go by the scan code.
+    // SAFETY: plain query.
+    let scan = unsafe { MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_VSC) };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: key,
-                wScan: 0,
-                dwFlags: if up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    KEYBD_EVENT_FLAGS(0)
-                },
+                wScan: scan as u16,
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -318,36 +467,47 @@ fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
     }
 }
 
-fn send_paste_keys(held: &[VIRTUAL_KEY]) -> Result<(), Error> {
-    let inputs: Vec<INPUT> = key_steps(held)
-        .into_iter()
-        .map(|(key, up)| key_input(key, up))
-        .collect();
+fn type_steps(chords: &[Step]) -> Result<(), Error> {
+    send_all(&with_releases(&held_keys(chords), chords), send_input)
+}
+
+fn send_input(steps: &[Step]) -> usize {
+    let inputs: Vec<INPUT> = steps.iter().map(|&(key, up)| key_input(key, up)).collect();
     // SAFETY: the slice and struct size describe valid INPUT records.
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent as usize == inputs.len() {
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize }
+}
+
+fn send_all(steps: &[Step], send: impl Fn(&[Step]) -> usize) -> Result<(), Error> {
+    let sent = send(steps);
+    if sent == steps.len() {
         return Ok(());
     }
-    // Whichever of these went down must not stay down; an extra key-up is harmless.
-    let cleanup_sent = if sent == 0 {
-        0
-    } else {
-        let ups = [UNASSIGNED_KEY, VK_V, VK_CONTROL].map(|key| key_input(key, true));
-        // SAFETY: as above.
-        unsafe { SendInput(&ups, std::mem::size_of::<INPUT>() as i32) }
-    };
+    let mut down: Vec<VIRTUAL_KEY> = Vec::new();
+    for &(key, up) in steps.iter().take(sent) {
+        down.retain(|other| *other != key);
+        if !up {
+            down.insert(0, key);
+        }
+    }
+    let ups: Vec<Step> = down.into_iter().map(|key| (key, true)).collect();
+    let released = if ups.is_empty() { 0 } else { send(&ups) };
     Err(Error::Os(format!(
-        "the system accepted {sent} of {} key events (cleanup released {cleanup_sent} of 3 keys)",
-        inputs.len()
+        "the system accepted {sent} of {} key events (cleanup released {released} of {} keys)",
+        steps.len(),
+        ups.len()
     )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::cell::RefCell;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL, VK_OEM_1,
+        VK_SHIFT, VK_V,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
         PeekMessageW, RegisterClassW, SW_SHOW, WM_KEYDOWN, WNDCLASSW, WS_EX_TOPMOST,
@@ -355,8 +515,22 @@ mod tests {
     };
     use windows::core::w;
 
-    static GOT_CTRL_V: AtomicBool = AtomicBool::new(false);
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Press {
+        key: u16,
+        ctrl: bool,
+        shift: bool,
+        extended: bool,
+        scan: bool,
+    }
 
+    thread_local! {
+        // Filled on the thread that owns the probe window.
+        static SEEN: RefCell<Vec<Press>> = const { RefCell::new(Vec::new()) };
+    }
+
+    // Keeps every key but the modifiers, and empties the clipboard on Ctrl+C,
+    // which the system counts as a change.
     unsafe extern "system" fn probe_proc(
         hwnd: HWND,
         msg: u32,
@@ -365,14 +539,68 @@ mod tests {
     ) -> LRESULT {
         // SAFETY: called by the system on the thread that owns the window.
         unsafe {
-            if msg == WM_KEYDOWN
-                && wparam.0 == usize::from(VK_V.0)
-                && GetKeyState(VK_CONTROL.0.into()) < 0
-            {
-                GOT_CTRL_V.store(true, Ordering::SeqCst);
+            if msg == WM_KEYDOWN {
+                let press = Press {
+                    key: wparam.0 as u16,
+                    ctrl: GetKeyState(VK_CONTROL.0.into()) < 0,
+                    shift: GetKeyState(VK_SHIFT.0.into()) < 0,
+                    extended: lparam.0 & (1 << 24) != 0,
+                    scan: (lparam.0 >> 16) & 0xFF != 0,
+                };
+                if ![VK_CONTROL.0, VK_SHIFT.0].contains(&press.key) {
+                    SEEN.with_borrow_mut(|seen| seen.push(press));
+                }
+                if press.key == VK_C.0 && press.ctrl && OpenClipboard(Some(hwnd)).is_ok() {
+                    let _ = EmptyClipboard();
+                    let _ = CloseClipboard();
+                }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+    }
+
+    fn press(key: VIRTUAL_KEY, ctrl: bool, shift: bool, extended: bool) -> Press {
+        Press {
+            key: key.0,
+            ctrl,
+            shift,
+            extended,
+            scan: true,
+        }
+    }
+
+    fn seen() -> Vec<Press> {
+        SEEN.with_borrow(|seen| seen.clone())
+    }
+
+    fn keys(texts: &[&str]) -> Vec<Keystroke> {
+        texts
+            .iter()
+            .map(|text| Keystroke::parse(text).expect(text))
+            .collect()
+    }
+
+    fn us_layout() -> HKL {
+        // SAFETY: the name is static.
+        unsafe { LoadKeyboardLayoutW(w!("00000409"), KLF_NOTELLSHELL) }.expect("US layout")
+    }
+
+    fn close(hwnd: HWND) {
+        // SAFETY: the window belongs to this thread.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    // The window has to handle messages while the copy waits, as another app would.
+    fn copy_from_probe(keystroke: &str) -> (Copied, Vec<Press>) {
+        let hwnd = open_probe_window();
+        let target = Target::capture(hwnd).expect("probe target");
+        let keystrokes = keys(&[keystroke]);
+        let copying = std::thread::spawn(move || copy_from(&target, 0, &keystrokes));
+        pump_until(|| copying.is_finished(), Duration::from_secs(5));
+        close(hwnd);
+        (copying.join().expect("copy thread").unwrap(), seen())
     }
 
     fn open_probe_window() -> HWND {
@@ -402,6 +630,7 @@ mod tests {
             .expect("probe window");
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
+            SEEN.with_borrow_mut(Vec::clear);
             hwnd
         }
     }
@@ -424,14 +653,65 @@ mod tests {
     fn pastes_into_a_window_we_open() {
         let hwnd = open_probe_window();
         let target = Target::capture(hwnd).expect("probe target");
-        let result = paste_to(&target, 0);
-        pump_until(|| GOT_CTRL_V.load(Ordering::SeqCst), Duration::from_secs(3));
-        // SAFETY: we own the window.
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
+        let result = paste_to(&target, 0, &[Keystroke::PASTE]);
+        pump_until(|| !seen().is_empty(), Duration::from_secs(3));
+        close(hwnd);
         assert_eq!(result.unwrap(), Pasted::Sent);
-        assert!(GOT_CTRL_V.load(Ordering::SeqCst), "window never saw Ctrl+V");
+        assert_eq!(seen(), [press(VK_V, true, false, false)]);
+    }
+
+    #[test]
+    fn a_shift_held_from_the_hotkey_is_let_go_for_good() {
+        let hwnd = open_probe_window();
+        let target = Target::capture(hwnd).expect("probe target");
+        send_input(&[(VK_RSHIFT, false)]);
+        pump_until(|| is_down(VK_RSHIFT), Duration::from_secs(1));
+        let held_before = is_down(VK_RSHIFT);
+        let result = paste_to(&target, 0, &[Keystroke::PASTE]);
+        pump_until(|| !seen().is_empty(), Duration::from_secs(3));
+        let held_after = is_down(VK_RSHIFT);
+        send_input(&[(VK_RSHIFT, true)]);
+        close(hwnd);
+        assert!(held_before, "the test could not hold Shift");
+        assert_eq!(result.unwrap(), Pasted::Sent);
+        assert_eq!(seen(), [press(VK_V, true, false, false)]);
+        assert!(!held_after);
+    }
+
+    #[test]
+    fn several_chords_arrive_in_order_and_nothing_stays_down() {
+        let hwnd = open_probe_window();
+        let target = Target::capture(hwnd).expect("probe target");
+        let result = paste_to(&target, 0, &keys(&["Ctrl+B", "Shift+Insert"]));
+        pump_until(|| seen().len() >= 2, Duration::from_secs(3));
+        let stuck: Vec<_> = [VK_LCONTROL, VK_LSHIFT, VK_INSERT]
+            .into_iter()
+            .filter(|key| is_down(*key))
+            .collect();
+        close(hwnd);
+        assert_eq!(result.unwrap(), Pasted::Sent);
+        assert_eq!(
+            seen(),
+            [
+                press(VK_B, true, false, false),
+                press(VK_INSERT, false, true, true)
+            ]
+        );
+        assert!(stuck.is_empty(), "{stuck:?}");
+    }
+
+    #[test]
+    fn a_copy_that_reaches_the_clipboard_is_reported() {
+        let (result, seen) = copy_from_probe("Ctrl+C");
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(result, Copied::Changed);
+    }
+
+    #[test]
+    fn a_copy_the_app_ignores_is_reported_as_nothing() {
+        let (result, seen) = copy_from_probe("Ctrl+Insert");
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(result, Copied::Nothing);
     }
 
     #[test]
@@ -443,7 +723,7 @@ mod tests {
             let _ = DestroyWindow(hwnd);
         }
         assert_eq!(
-            paste_to(&target, 0).unwrap(),
+            paste_to(&target, 0, &[Keystroke::PASTE]).unwrap(),
             Pasted::OnlyCopied(Blocked::NoTarget)
         );
     }
@@ -453,7 +733,7 @@ mod tests {
         let hwnd = open_probe_window();
         let mut target = Target::capture(hwnd).expect("probe target");
         target.pid += 1;
-        let result = paste_to(&target, 0);
+        let result = paste_to(&target, 0, &[Keystroke::PASTE]);
         // SAFETY: we own the window.
         unsafe {
             let _ = DestroyWindow(hwnd);
@@ -465,6 +745,69 @@ mod tests {
     fn with_nothing_remembered_there_is_no_target() {
         *lock_target() = None;
         assert_eq!(paste().unwrap(), Pasted::OnlyCopied(Blocked::NoTarget));
+        assert_eq!(
+            copy_with(&keys(&["Ctrl+C"])).unwrap(),
+            Copied::NotSent(Blocked::NoTarget)
+        );
+        assert_eq!(target_app(), None);
+    }
+
+    #[test]
+    fn the_target_is_named_until_its_window_closes() {
+        let hwnd = open_probe_window();
+        *lock_target() = Target::capture(hwnd);
+        let open = target_app();
+        close(hwnd);
+        let closed = target_app();
+        *lock_target() = None;
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(open.as_deref(), exe.file_name().and_then(|n| n.to_str()));
+        assert_eq!(closed, None);
+    }
+
+    #[test]
+    fn a_key_the_layout_lacks_is_an_error() {
+        let layout = us_layout();
+        assert_eq!(virtual_key(Key::Char(';'), layout).unwrap(), VK_OEM_1);
+        for text in ["Ctrl+?", "Ctrl+\u{416}", "Ctrl+\u{1F600}"] {
+            let error = chord_steps(&keys(&[text]), layout).unwrap_err();
+            assert!(error.to_string().contains("no key"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_empty_list_is_an_error() {
+        assert!(chord_steps(&[], us_layout()).is_err());
+    }
+
+    #[test]
+    fn function_keys_have_their_own_codes() {
+        let layout = us_layout();
+        assert_eq!(virtual_key(Key::Function(1), layout).unwrap(), VK_F1);
+        assert_eq!(virtual_key(Key::Function(24), layout).unwrap().0, 0x87);
+    }
+
+    #[test]
+    fn a_partial_send_lets_go_of_what_went_down() {
+        let steps = chord_steps(&keys(&["Ctrl+Shift+V", "Alt+B"]), us_layout()).unwrap();
+        let ups_after = |accepted: usize| {
+            let calls = RefCell::new(Vec::new());
+            let result = send_all(&steps, |sent| {
+                calls.borrow_mut().push(sent.to_vec());
+                if calls.borrow().len() == 1 {
+                    accepted
+                } else {
+                    sent.len()
+                }
+            });
+            assert!(result.is_err());
+            calls.into_inner().split_off(1)
+        };
+        assert!(ups_after(0).is_empty());
+        assert_eq!(ups_after(2), [[(VK_LSHIFT, true), (VK_LCONTROL, true)]]);
+        assert_eq!(ups_after(4), [[(VK_LSHIFT, true), (VK_LCONTROL, true)]]);
+        assert!(ups_after(6).is_empty());
+        assert_eq!(ups_after(7), [[(VK_LMENU, true)]]);
     }
 
     #[test]
@@ -499,37 +842,41 @@ mod tests {
         assert!(blocks_paste(None, Some(0x2000)));
     }
 
+    fn paste_steps() -> Vec<Step> {
+        chord_steps(&[Keystroke::PASTE], us_layout()).unwrap()
+    }
+
     #[test]
     fn plain_paste_is_four_events() {
         assert_eq!(
-            key_steps(&[]),
-            vec![
-                (VK_CONTROL, false),
+            with_releases(&[], &paste_steps()),
+            [
+                (VK_LCONTROL, false),
                 (VK_V, false),
                 (VK_V, true),
-                (VK_CONTROL, true)
+                (VK_LCONTROL, true)
             ]
         );
     }
 
     #[test]
-    fn held_modifiers_are_released_and_not_pressed_again() {
-        let steps = key_steps(&[VK_LSHIFT, VK_LMENU]);
-        assert_eq!(steps[0], (UNASSIGNED_KEY, false));
-        assert_eq!(steps[1], (UNASSIGNED_KEY, true));
-        assert_eq!(steps[2], (VK_LSHIFT, true));
-        assert_eq!(steps[3], (VK_LMENU, true));
-        assert!(
-            !steps
-                .iter()
-                .any(|&(key, up)| !up && (key == VK_LSHIFT || key == VK_LMENU))
+    fn held_keys_are_released_first_and_not_pressed_again() {
+        let steps = with_releases(&[VK_LSHIFT, VK_LMENU], &paste_steps());
+        assert_eq!(
+            steps[..4],
+            [
+                (UNASSIGNED_KEY, false),
+                (UNASSIGNED_KEY, true),
+                (VK_LSHIFT, true),
+                (VK_LMENU, true)
+            ]
         );
-        assert_eq!(steps.last(), Some(&(VK_CONTROL, true)));
+        assert_eq!(steps[4..], paste_steps());
     }
 
     #[test]
     fn shift_alone_needs_no_filler_key() {
-        let steps = key_steps(&[VK_RSHIFT]);
+        let steps = with_releases(&[VK_RSHIFT], &paste_steps());
         assert_eq!(steps[0], (VK_RSHIFT, true));
         assert!(!steps.iter().any(|&(key, _)| key == UNASSIGNED_KEY));
     }

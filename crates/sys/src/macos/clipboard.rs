@@ -93,7 +93,7 @@ pub fn write(formats: &[Format]) -> Result<(), Error> {
     autoreleasepool(|_| write_pasteboard(formats))
 }
 
-fn change_count() -> isize {
+pub(super) fn change_count() -> isize {
     NSPasteboard::generalPasteboard().changeCount()
 }
 
