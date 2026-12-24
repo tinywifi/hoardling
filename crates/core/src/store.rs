@@ -1,4 +1,4 @@
-use crate::{Capture, ClipId, Format, Kind, QueryError};
+use crate::{Capture, ClipId, Format, GroupId, Kind, QueryError};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,12 @@ pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
 
 // One entry per schema version. Nothing has shipped yet, so version 1 is
 // still edited in place; once it ships, changes go in a new entry.
-const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
+const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        parent INTEGER REFERENCES clip_groups(id),
+        name TEXT NOT NULL
+    );
+    CREATE TABLE clips (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         seq INTEGER NOT NULL,
         hash BLOB NOT NULL,
@@ -24,10 +29,12 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
         created_at INTEGER NOT NULL,
         used_at INTEGER NOT NULL,
         size INTEGER NOT NULL,
-        keep INTEGER NOT NULL DEFAULT 0
+        keep INTEGER NOT NULL DEFAULT 0,
+        group_id INTEGER REFERENCES clip_groups(id)
     );
     CREATE UNIQUE INDEX clips_hash ON clips(hash);
     CREATE UNIQUE INDEX clips_seq ON clips(seq);
+    CREATE INDEX clips_group ON clips(group_id) WHERE group_id IS NOT NULL;
     CREATE TABLE formats (
         id INTEGER PRIMARY KEY,
         clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
@@ -45,7 +52,15 @@ pub enum Error {
     Db(rusqlite::Error),
     Io(std::io::Error),
     Query(QueryError),
-    NewerSchema { found: i64, supported: i64 },
+    NewerSchema {
+        found: i64,
+        supported: i64,
+    },
+    /// The clip or group is gone, or never was.
+    Missing,
+    EmptyName,
+    /// A group would have ended up inside itself.
+    GroupLoop,
 }
 
 impl fmt::Display for Error {
@@ -58,6 +73,9 @@ impl fmt::Display for Error {
                 f,
                 "the history was written by a newer Hoardling (schema {found}, this one reads {supported})"
             ),
+            Error::Missing => write!(f, "that clip or group is not there any more"),
+            Error::EmptyName => write!(f, "a group needs a name"),
+            Error::GroupLoop => write!(f, "a group cannot be moved into itself"),
         }
     }
 }
@@ -68,7 +86,7 @@ impl std::error::Error for Error {
             Error::Db(e) => Some(e),
             Error::Io(e) => Some(e),
             Error::Query(e) => Some(e),
-            Error::NewerSchema { .. } => None,
+            _ => None,
         }
     }
 }
@@ -100,6 +118,8 @@ pub struct Row {
     pub source_app: Option<String>,
     pub used_at: i64,
     pub size: u64,
+    pub keep: bool,
+    pub group: Option<GroupId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +141,8 @@ pub struct Store {
 }
 
 pub(crate) const ROW_COLUMNS: &str =
-    "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size";
+    "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id";
+pub(crate) const ROW_WIDTH: usize = 9;
 
 pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -132,6 +153,8 @@ pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         source_app: r.get(4)?,
         used_at: r.get(5)?,
         size: r.get::<_, i64>(6)?.max(0) as u64,
+        keep: r.get(7)?,
+        group: r.get::<_, Option<i64>>(8)?.map(GroupId),
     })
 }
 
@@ -359,6 +382,7 @@ impl Store {
         conn.pragma_update(None, "cache_size", -256)?;
         conn.pragma_update(None, "mmap_size", 0)?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        crate::search::add_functions(&conn)?;
         migrate(&conn)?;
         Ok(Store {
             conn,

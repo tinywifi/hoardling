@@ -1,9 +1,10 @@
 use crate::Kind;
-use crate::store::{Error, ROW_COLUMNS, Row, Store, row_from};
+use crate::store::{Error, ROW_COLUMNS, ROW_WIDTH, Row, Store, row_from};
 use regex::{Regex, RegexBuilder};
-use rusqlite::MAIN_DB;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::params_from_iter;
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
+use rusqlite::{Connection, MAIN_DB};
 use std::fmt;
 use std::io::Read;
 use std::time::{Duration, Instant};
@@ -42,6 +43,8 @@ pub struct Query {
     pub matching: Match,
     pub kind: Option<Kind>,
     pub app: Option<String>,
+    /// The name of a group. Clips in the groups inside it are found as well.
+    pub group: Option<String>,
     pub after: Option<i64>,
     pub before: Option<i64>,
 }
@@ -82,6 +85,7 @@ impl Query {
             matching: Match::All,
             kind: None,
             app: None,
+            group: None,
             after: None,
             before: None,
         };
@@ -173,7 +177,7 @@ impl Store {
                 break;
             }
             let mut hit = false;
-            for column in [7, 8] {
+            for column in [ROW_WIDTH, ROW_WIDTH + 1] {
                 let Some(format_id) = r.get::<_, Option<i64>>(column)? else {
                     continue;
                 };
@@ -258,6 +262,15 @@ impl Sql {
             sql.conds
                 .push(format!("c.source_app LIKE ?{n} ESCAPE '\\'"));
         }
+        if let Some(name) = &q.group {
+            let n = sql.bind(fold(name).into());
+            sql.conds.push(format!(
+                "c.group_id IN (WITH RECURSIVE named(id) AS (
+                     SELECT id FROM clip_groups WHERE fold(name) = ?{n}
+                     UNION SELECT g.id FROM clip_groups g JOIN named ON g.parent = named.id
+                 ) SELECT id FROM named)"
+            ));
+        }
         if let Some(after) = q.after {
             let n = sql.bind(after.into());
             sql.conds.push(format!("c.used_at >= ?{n}"));
@@ -291,6 +304,31 @@ impl Sql {
     }
 }
 
+pub(crate) fn add_functions(conn: &Connection) -> rusqlite::Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_INNOCUOUS;
+    conn.create_scalar_function("fold", 1, flags, |ctx| {
+        Ok(match ctx.get_raw(0) {
+            ValueRef::Text(t) => Some(fold(&String::from_utf8_lossy(t))),
+            _ => None,
+        })
+    })
+}
+
+// Upper case comes first, so that letters with two lower-case forms, like σ and
+// ς or i and ı, end up the same. İ on its own would keep a separate dot.
+pub(crate) fn fold(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    s.chars()
+        .map(|c| if c == 'İ' { 'I' } else { c })
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn like_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -304,21 +342,24 @@ fn like_escape(s: &str) -> String {
 
 fn token_spans(input: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
-    let mut start = None;
-    for (i, c) in input.char_indices() {
-        match (c.is_whitespace(), start) {
-            (false, None) => start = Some(i),
-            (true, Some(s)) => {
-                spans.push((s, i));
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(s) = start {
-        spans.push((s, input.len()));
+    let mut at = 0;
+    while let Some(blank) = input[at..].find(|c: char| !c.is_whitespace()) {
+        let start = at + blank;
+        let rest = &input[start..];
+        let plain = || rest.find(char::is_whitespace).unwrap_or(rest.len());
+        at = start + quoted_filter(rest).unwrap_or_else(plain);
+        spans.push((start, at));
     }
     spans
+}
+
+// The length of a filter like in:"my group" at the start of the text.
+fn quoted_filter(text: &str) -> Option<usize> {
+    let open = text.find(":\"")? + 2;
+    let close = open + text[open..].find('"')? + 1;
+    let one_word = !text[..open].contains(char::is_whitespace);
+    let ends = text[close..].chars().next().is_none_or(char::is_whitespace);
+    (one_word && ends).then_some(close)
 }
 
 // Returns false when the token is not a filter, so it is searched as text.
@@ -326,6 +367,10 @@ fn apply_filter(q: &mut Query, token: &str, zone: Zone) -> Result<bool, QueryErr
     let Some((name, value)) = token.split_once(':') else {
         return Ok(false);
     };
+    let value = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value);
     if value.is_empty() {
         return Ok(false);
     }
@@ -336,6 +381,7 @@ fn apply_filter(q: &mut Query, token: &str, zone: Zone) -> Result<bool, QueryErr
     match name.to_ascii_lowercase().as_str() {
         "kind" => q.kind = Some(parse_kind(value).ok_or_else(bad)?),
         "app" => q.app = Some(value.to_string()),
+        "in" => q.group = Some(value.to_string()),
         "since" => q.after = Some(parse_time(value, zone, false).ok_or_else(bad)?),
         "until" => q.before = Some(parse_time(value, zone, true).ok_or_else(bad)?),
         _ => return Ok(false),

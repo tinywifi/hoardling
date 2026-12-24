@@ -3,6 +3,8 @@ use crate::store::{Error, Store, delete_in};
 use rusqlite::{TransactionBehavior, params};
 
 const DAY_MS: i64 = 86_400_000;
+// Clips that nothing protects from the limits.
+const UNPROTECTED: &str = "keep = 0 AND group_id IS NULL";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Expiry {
@@ -18,8 +20,8 @@ impl Store {
         Ok(())
     }
 
-    /// Removes clips over the limits and returns how many went. Kept clips are
-    /// neither removed nor counted.
+    /// Removes clips over the limits and returns how many went. Kept clips and
+    /// those in a group are neither removed nor counted.
     pub fn expire(&mut self, rule: &Expiry, now: i64) -> Result<usize, Error> {
         let tx = self
             .conn
@@ -27,15 +29,16 @@ impl Store {
         let mut doomed: Vec<ClipId> = Vec::new();
         if let Some(days) = rule.max_age_days {
             let cutoff = now.saturating_sub(i64::from(days).saturating_mul(DAY_MS));
-            let mut stmt =
-                tx.prepare_cached("SELECT id FROM clips WHERE keep = 0 AND used_at < ?1")?;
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT id FROM clips WHERE {UNPROTECTED} AND used_at < ?1"
+            ))?;
             let ids = stmt.query_map([cutoff], |r| r.get(0).map(ClipId))?;
             doomed.extend(ids.collect::<Result<Vec<_>, _>>()?);
         }
         if let Some(max) = rule.max_clips {
-            let mut stmt = tx.prepare_cached(
-                "SELECT id FROM clips WHERE keep = 0 ORDER BY seq DESC LIMIT -1 OFFSET ?1",
-            )?;
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT id FROM clips WHERE {UNPROTECTED} ORDER BY seq DESC LIMIT -1 OFFSET ?1"
+            ))?;
             let ids = stmt.query_map([max], |r| r.get(0).map(ClipId))?;
             doomed.extend(ids.collect::<Result<Vec<_>, _>>()?);
         }
