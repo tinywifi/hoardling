@@ -13,20 +13,81 @@ fn lines_of(input: &str) -> impl Iterator<Item = &str> {
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
 }
 
+fn split_break(segment: &str) -> (&str, &str) {
+    let (line, _) = trailing_break_split(segment);
+    segment.split_at(line.len())
+}
+
 // Each line keeps the break it came with, so a file with mixed endings stays mixed.
 pub(super) fn per_line(input: &str, f: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(input.len());
-    for segment in input.split_inclusive('\n') {
-        let (text, ending) = match segment.strip_suffix("\r\n") {
-            Some(text) => (text, "\r\n"),
-            None => match segment.strip_suffix('\n') {
-                Some(text) => (text, "\n"),
-                None => (segment, ""),
-            },
-        };
-        out.push_str(&f(text));
+    for (line, ending) in input.split_inclusive('\n').map(split_break) {
+        out.push_str(&f(line));
         out.push_str(ending);
     }
+    out
+}
+
+fn is_space(c: char) -> bool {
+    c.is_whitespace()
+        && !matches!(
+            c,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+}
+
+// A space that stands alone is left as it is, because a no-break space is often there on purpose.
+pub(super) fn collapse_spaces(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        let mut several = false;
+        while is_space(c) && chars.next_if(|&next| is_space(next)).is_some() {
+            several = true;
+        }
+        out.push(if several || c == '\t' { ' ' } else { c });
+    }
+    out
+}
+
+fn starts_list_item(line: &str) -> bool {
+    let Some((marker, _)) = line.trim_start().split_once(char::is_whitespace) else {
+        return false;
+    };
+    if matches!(marker, "-" | "*" | "+" | "•" | "◦" | "▪" | "‣" | "·" | "–") {
+        return true;
+    }
+    let mut label = marker.chars();
+    let end = label.next_back();
+    let label = label.as_str();
+    // Four digits are more likely a year at the start of a wrapped line.
+    let number = (1..=3).contains(&label.len()) && label.bytes().all(|b| b.is_ascii_digit());
+    let letter = label.chars().count() == 1 && label.chars().all(char::is_alphabetic);
+    match end {
+        Some('.') => number,
+        Some(')') => number || letter,
+        _ => false,
+    }
+}
+
+pub(super) fn join_wrapped(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut last_break = "";
+    let mut in_paragraph = false;
+    for (line, ending) in input.split_inclusive('\n').map(split_break) {
+        let blank = line.trim().is_empty();
+        if in_paragraph && !blank && !starts_list_item(line) {
+            out.truncate(out.trim_end().len());
+            out.push(' ');
+            out.push_str(line.trim_start());
+        } else {
+            out.push_str(last_break);
+            out.push_str(line);
+        }
+        last_break = ending;
+        in_paragraph = !blank;
+    }
+    out.push_str(last_break);
     out
 }
 
@@ -166,5 +227,78 @@ mod tests {
     fn mixed_endings_stay_as_they_were() {
         assert_eq!(run(Transform::Camel, "A b\r\nc d\ne f"), "aB\r\ncD\neF");
         assert_eq!(run(Transform::TrimLines, " a \r\n b \n c "), "a\r\nb\nc");
+    }
+
+    #[test]
+    fn runs_of_spaces_become_one() {
+        let cases = [
+            ("a  b\t\tc \t d", "a b c d"),
+            ("  a\tb  ", " a b "),
+            ("a \r\n\r\n  b\n", "a \r\n\r\n b\n"),
+            ("a\u{a0} \u{a0}b", "a b"),
+            ("a\n \t \nb", "a\n \nb"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(run(Transform::CollapseSpaces, input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_lone_special_space_stays() {
+        for text in [
+            "«\u{a0}oui\u{a0}»",
+            "日本\u{3000}語",
+            "a\u{2028}b",
+            "a\u{b}\u{b}b",
+        ] {
+            assert_eq!(run(Transform::CollapseSpaces, text), text);
+        }
+    }
+
+    #[test]
+    fn wrapped_lines_join_and_paragraphs_stay() {
+        assert_eq!(
+            run(
+                Transform::JoinWrapped,
+                "The first paragraph \nwas wrapped\n  twice.\n\nThe second\none too.\n"
+            ),
+            "The first paragraph was wrapped twice.\n\nThe second one too.\n"
+        );
+        assert_eq!(
+            run(Transform::JoinWrapped, "\n\na\nb\n \n\nc"),
+            "\n\na b\n \n\nc"
+        );
+    }
+
+    #[test]
+    fn list_items_keep_their_lines() {
+        let list = "To buy:\n- milk\n* eggs\n  • bread\n1. tea\n12) salt\nb) rice\n– oil";
+        assert_eq!(run(Transform::JoinWrapped, list), list);
+        assert_eq!(
+            run(
+                Transform::JoinWrapped,
+                "- one item\n  over two lines\n- another"
+            ),
+            "- one item over two lines\n- another"
+        );
+    }
+
+    #[test]
+    fn text_that_only_resembles_a_list_is_joined() {
+        assert_eq!(
+            run(
+                Transform::JoinWrapped,
+                "minus\n-5 degrees in\n1984. Then\n3.5 more"
+            ),
+            "minus -5 degrees in 1984. Then 3.5 more"
+        );
+    }
+
+    #[test]
+    fn joined_lines_keep_the_breaks_that_are_left() {
+        assert_eq!(
+            run(Transform::JoinWrapped, "a\r\nb\r\n\r\nc\nd\r\n"),
+            "a b\r\n\r\nc d\r\n"
+        );
     }
 }

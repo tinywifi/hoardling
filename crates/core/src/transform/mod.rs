@@ -7,7 +7,9 @@ use std::fmt;
 
 use case::{camel_line, invert_case, join_words, sentence_case, slug_line, title_case, to_ascii};
 use json::reformat_json;
-use lines::{join_lines, join_non_empty, per_line, sort_lines, unique_lines};
+use lines::{
+    collapse_spaces, join_lines, join_non_empty, join_wrapped, per_line, sort_lines, unique_lines,
+};
 pub use stamp::{guid, timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -22,7 +24,9 @@ pub enum Transform {
     Invert,
     Trim,
     TrimLines,
+    CollapseSpaces,
     JoinLines,
+    JoinWrapped,
     OneBreakBetween,
     TwoBreaksBetween,
     Slug,
@@ -64,7 +68,9 @@ impl Transform {
         Transform::Invert,
         Transform::Trim,
         Transform::TrimLines,
+        Transform::CollapseSpaces,
         Transform::JoinLines,
+        Transform::JoinWrapped,
         Transform::OneBreakBetween,
         Transform::TwoBreaksBetween,
         Transform::Slug,
@@ -89,7 +95,9 @@ impl Transform {
             Transform::Invert => "invert",
             Transform::Trim => "trim",
             Transform::TrimLines => "trim-lines",
+            Transform::CollapseSpaces => "collapse-spaces",
             Transform::JoinLines => "join-lines",
+            Transform::JoinWrapped => "join-wrapped",
             Transform::OneBreakBetween => "one-break",
             Transform::TwoBreaksBetween => "two-breaks",
             Transform::Slug => "slug",
@@ -115,7 +123,9 @@ impl Transform {
             Transform::Invert => invert_case(input),
             Transform::Trim => input.trim().to_string(),
             Transform::TrimLines => per_line(input, |line| line.trim().to_string()),
+            Transform::CollapseSpaces => collapse_spaces(input),
             Transform::JoinLines => join_lines(input),
+            Transform::JoinWrapped => join_wrapped(input),
             Transform::OneBreakBetween => join_non_empty(input, 1),
             Transform::TwoBreaksBetween => join_non_empty(input, 2),
             Transform::Slug => per_line(input, slug_line),
@@ -166,6 +176,40 @@ mod tests {
                 let _ = t.apply(input);
             }
         }
+    }
+
+    // Hotkeys and settings store these, so a released id may never change.
+    #[test]
+    fn ids_never_change() {
+        let ids: Vec<_> = Transform::ALL.iter().map(|t| t.id()).collect();
+        assert_eq!(
+            ids,
+            [
+                "upper",
+                "lower",
+                "title",
+                "sentence",
+                "camel",
+                "snake",
+                "kebab",
+                "invert",
+                "trim",
+                "trim-lines",
+                "collapse-spaces",
+                "join-lines",
+                "join-wrapped",
+                "one-break",
+                "two-breaks",
+                "slug",
+                "ascii",
+                "forward-slashes",
+                "back-slashes",
+                "pretty-json",
+                "minify-json",
+                "sort-lines",
+                "unique-lines",
+            ]
+        );
     }
 
     #[test]
