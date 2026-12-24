@@ -3,6 +3,14 @@ use qrcode::{EcLevel, QrCode, types::QrError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLong;
 
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this text is too long for a QR code")
+    }
+}
+
+impl std::error::Error for TooLong {}
+
 /// A square grid of modules, row by row, without the quiet zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Qr {
@@ -40,6 +48,7 @@ mod tests {
     #[test]
     fn qr_too_long() {
         assert_eq!(qr(&"a".repeat(4000)), Err(TooLong));
+        assert_eq!(TooLong.to_string(), "this text is too long for a QR code");
     }
 
     #[test]
