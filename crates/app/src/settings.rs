@@ -524,16 +524,39 @@ impl Settings {
         let mut settings = Settings::default();
         let mut problems = Vec::new();
         let mut unread = Vec::new();
+        let mut limits = Vec::new();
         for key in Settings::KEYS {
             if let Some(Ok(value)) = table.get(key).cloned().map(Item::into_value) {
                 let before = problems.len();
                 settings.put(key, &value, &mut problems);
                 if problems.len() > before && PRIVACY.contains(key) {
-                    unread.push(*key);
+                    unread.push(key.to_string());
                 }
             }
         }
         problems.extend(settings.keys.warnings());
+        for (key, _) in table {
+            if !Settings::KEYS.contains(&key) {
+                problems.push(format!("{key} is not known"));
+            }
+        }
+        let keys = table.get("keys").and_then(Item::as_table_like);
+        for (key, _) in keys.into_iter().flat_map(TableLike::iter) {
+            if help::entry(&key.replace('_', "-")).is_some_and(|e| e.control != Control::None) {
+                problems.push(format!("keys.{key} is a setting and not a command"));
+            }
+        }
+
+        let all = Value::InlineTable(table.clone().into_inline_table());
+        without_effect(&all, "", &["max_"], &mut limits);
+        if !limits.is_empty() && !table.contains_key("max_clips") {
+            settings.max_clips = None;
+            let names = limits.join(" and ");
+            let why =
+                format!("the number of clips is not limited, because {names} could not be used");
+            problems.insert(0, why);
+        }
+        without_effect(&all, "", &["skip_", "only_", "hide_"], &mut unread);
         if !unread.is_empty() {
             let names = unread.join(" and ");
             let why = format!("recording is paused, because {names} could not be read whole");
@@ -625,6 +648,36 @@ impl Settings {
                         false
                     }
                 });
+        }
+    }
+}
+
+// Finds names that begin like a rule or a limit and do nothing where they stand: typing errors,
+// names of a newer version, and lines that landed under the wrong heading.
+fn without_effect(value: &Value, path: &str, starts: &[&str], found: &mut Vec<String>) {
+    if let Value::Array(list) = value {
+        for (i, entry) in list.iter().enumerate() {
+            without_effect(entry, &format!("{path}[{}]", i + 1), starts, found);
+        }
+    }
+    for (key, value) in value.as_inline_table().into_iter().flatten() {
+        let plain = key.to_lowercase().replace('-', "_");
+        let works = match path {
+            "" => Settings::KEYS.contains(&key),
+            // A command such as `skip_next`.
+            "keys" => {
+                help::entry(&plain.replace('_', "-")).is_some_and(|e| e.control == Control::None)
+            }
+            _ => false,
+        };
+        let name = if path.is_empty() {
+            key.to_string()
+        } else {
+            format!("{path}.{key}")
+        };
+        without_effect(value, &name, starts, found);
+        if !works && starts.iter().any(|start| plain.starts_with(start)) {
+            found.push(name);
         }
     }
 }
@@ -1046,6 +1099,74 @@ mod tests {
         }
         fs::remove_file(dir.path().join(FILE)).unwrap();
         assert!(!Settings::load(dir.path()).pause_recording);
+    }
+
+    #[test]
+    fn every_unknown_name_is_reported_and_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        for (body, name, pauses) in [
+            ("skip_app = ['KeePass']\n", "skip_app", true),
+            ("skip-apps = ['KeePass']\n", "skip-apps", true),
+            ("Only_apps = ['word']\n", "Only_apps", true),
+            ("hide_texts = true\n", "hide_texts", true),
+            ("[keys]\nskip_apps = ['KeePass']\n", "keys.skip_apps", true),
+            // This one could be a key, by its form.
+            ("[keys]\nskip_apps = 'KeePass'\n", "keys.skip_apps", true),
+            (
+                "[kind_limits]\nhide_text = true\n",
+                "kind_limits.hide_text",
+                true,
+            ),
+            (
+                "[[clean_replace]]\npattern = 'a'\nskip_windows = ['Bank']\n",
+                "clean_replace[1].skip_windows",
+                true,
+            ),
+            ("[newer]\nonly_here = 1\n", "newer.only_here", true),
+            ("[newer]\nflavour = 'mint'\n", "newer", false),
+            ("flavour = 'mint'\n", "flavour", false),
+            ("[keys]\ntheme = 'dark'\n", "keys.theme", false),
+        ] {
+            write(dir.path(), body);
+            let file = Settings::load(dir.path());
+            assert_eq!(file.pause_recording, pauses, "{body}");
+            assert_eq!(file.settings.max_clips, Some(1000), "{body}");
+            let problem = file.problem.unwrap_or_default();
+            assert!(problem.contains(name), "{body}: {problem}");
+            assert_eq!(problem.starts_with("recording is paused"), pauses);
+            change(dir.path(), |s| s.ocr = true);
+            let text = read(dir.path());
+            assert!(body.lines().all(|line| text.contains(line)), "{text}");
+        }
+        write(dir.path(), "[keys]\nskip_next = 'Ctrl+N'\n");
+        assert_eq!(Settings::load(dir.path()).problem, None, "a command");
+    }
+
+    #[test]
+    fn a_limit_under_another_name_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for (body, name) in [
+            ("max_clip = 0\n", "max_clip"),
+            ("max-clips = 5000\n", "max-clips"),
+            ("[keys]\nmax_clips = 5000\n", "keys.max_clips"),
+            ("[keys]\nmax_clips = '5000'\n", "keys.max_clips"),
+            ("[newer]\nmax_items = 3\n", "newer.max_items"),
+        ] {
+            write(dir.path(), body);
+            change(dir.path(), |s| s.ocr = true);
+            let file = Settings::load(dir.path());
+            assert_eq!(file.settings.max_clips, None, "{body}");
+            assert!(!file.pause_recording);
+            let problem = file.problem.unwrap();
+            assert!(problem.contains(name), "{body}: {problem}");
+        }
+        write(dir.path(), "max_clips = 50\nmax_clip = 0\n");
+        let file = Settings::load(dir.path());
+        assert_eq!(file.settings.max_clips, Some(50));
+        assert!(file.problem.unwrap().contains("max_clip is not known"));
+        write(dir.path(), "max_age_days = 30\n");
+        let file = Settings::load(dir.path());
+        assert_eq!((file.settings.max_clips, file.problem), (Some(1000), None));
     }
 
     #[test]
