@@ -85,7 +85,8 @@ pub struct RuleSpec {
     /// Names of apps, or full paths if they contain a slash. A folder stands for
     /// every app in it. On macOS an app also goes by its bundle identifier. The
     /// app in front counts as well as the one that owns the clipboard. If neither
-    /// is known, every entry counts as a match. Copies from another device are not left out.
+    /// is known, every entry counts as a match, and so does a name if only the
+    /// identifier of one is known. Copies from another device are not left out.
     pub skip_apps: Vec<String>,
     /// The app in front counts only if the owner is unknown or a helper of it.
     /// Copies from another device are left out.
@@ -603,6 +604,8 @@ struct AppName {
     /// The ways to write it, of which one has to fit.
     globs: Vec<Vec<char>>,
     is_path: bool,
+    /// It looks like `com.example.notes`.
+    is_identifier: bool,
 }
 
 impl AppName {
@@ -632,6 +635,10 @@ impl AppName {
         }
         let with = |ending: &&str| base.iter().copied().chain(ending.chars()).collect();
         let mut globs: Vec<Vec<char>> = endings.iter().map(with).collect();
+        let is_file =
+            base.ends_with(&['.', 'a', 'p', 'p']) || base.ends_with(&['.', 'e', 'x', 'e']);
+        let dots = base.iter().filter(|c| **c == '.').count();
+        let is_identifier = !is_path && !is_file && dots >= 2 && !base.contains(&' ');
         // Finder shows apps with their ending, but macOS tells their names without
         // it. The other one is for rules that come from Windows.
         for ending in [['.', 'a', 'p', 'p'], ['.', 'e', 'x', 'e']] {
@@ -641,6 +648,7 @@ impl AppName {
             rule: rule.to_string(),
             globs,
             is_path,
+            is_identifier,
         }))
     }
 
@@ -655,7 +663,7 @@ impl AppName {
 
     /// What is known of an app is not what the rule goes by.
     fn cannot_tell(&self, program: &Option<String>, path: &Option<String>) -> bool {
-        if self.is_path {
+        if self.is_path || self.is_identifier && path.is_some() {
             path.is_none()
         } else {
             program.is_none()
@@ -1213,7 +1221,12 @@ impl Rules {
         let apps = self.skip_apps.iter().filter(|_| !s.remote);
         let apps = apps.filter_map(move |a| {
             let part = a.find(s).or_else(|| a.find_front(s));
-            let part = part.or(nowhere.then_some(RulePart::Unreadable))?;
+            let is_nameless =
+                |program, path: &Option<String>| path.is_some() && a.cannot_tell(program, path);
+            let in_doubt = nowhere
+                || is_nameless(&s.program, &s.path)
+                || is_nameless(&s.front.program, &s.front.path);
+            let part = part.or(in_doubt.then_some(RulePart::Unreadable))?;
             Some((a.rule.clone(), part))
         });
         apps.chain(self.missing_from_only_apps(s))
@@ -1500,6 +1513,44 @@ mod tests {
     }
 
     #[test]
+    fn name_is_a_match_if_only_the_identifier_is_known() {
+        let nameless = |identifier: &str| App {
+            program: None,
+            path: Some(identifier.into()),
+        };
+        let part = |rule: &str, owner: App, front: App| {
+            let r = rules(RuleSpec {
+                skip_apps: strs(&[rule]),
+                ..Default::default()
+            });
+            let s = Source {
+                program: owner.program,
+                path: owner.path,
+                front,
+                ..Default::default()
+            };
+            let found = r.explain(&clip("x", None), &s);
+            assert_eq!(r.before_reading(&s) == Wanted::All, found.is_empty());
+            found.into_iter().next().map(|m| m.part)
+        };
+        let notes = || app("Notes", "com.apple.Notes");
+        for rule in ["Microsoft Remote Desktop", "Battle.net", "Foo.app"] {
+            let desktop = || nameless("com.microsoft.rdc.macos");
+            let unknown = Some(RulePart::Unreadable);
+            assert_eq!(part(rule, desktop(), App::default()), unknown, "{rule}");
+            assert_eq!(part(rule, notes(), desktop()), unknown, "{rule}");
+            assert_eq!(part(rule, notes(), notes()), None, "{rule}");
+        }
+        for rule in ["org.keepassxc.keepassxc", "com.1password.*"] {
+            let desktop = nameless("com.microsoft.rdc.macos");
+            assert_eq!(part(rule, desktop, notes()), None, "{rule}");
+        }
+        let rule = "org.keepassxc.*";
+        let keepass = nameless("org.keepassxc.keepassxc");
+        assert_eq!(part(rule, keepass, notes()), Some(RulePart::Path));
+    }
+
+    #[test]
     fn pattern_limited_to_app() {
         let r = rules(RuleSpec {
             skip_patterns: vec![pat(r"^sk-[a-z0-9]+$", Some("chrome"))],
@@ -1536,6 +1587,12 @@ mod tests {
             ..Default::default()
         };
         assert_ne!(by_name.allows(&secret, &only_identifier), Verdict::Yes);
+        let by_identifier = rules(RuleSpec {
+            skip_patterns: vec![pat("hunter2", Some("com.apple.Notes"))],
+            ..Default::default()
+        });
+        let verdict = by_identifier.allows(&secret, &only_identifier);
+        assert_eq!(verdict, Verdict::Yes);
 
         let in_front = Source {
             front: app("chrome.exe", r"C:\chrome.exe"),
