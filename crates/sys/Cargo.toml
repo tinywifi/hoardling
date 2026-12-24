@@ -23,6 +23,7 @@ objc2-core-graphics = { workspace = true, features = ["CGEvent", "CGEventSource"
 objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSObject", "NSEnumerator", "NSValue", "block2", "NSError", "NSOperation", "NSURL", "NSURLCache", "NSURLCredentialStorage", "NSURLError", "NSHTTPCookieStorage", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSPropertyList"] }
 
 [target.'cfg(windows)'.dependencies]
+hoardling-core = { workspace = true, features = ["windows-formats"] }
 png = { workspace = true }
 windows = { workspace = true, features = [
     "std",

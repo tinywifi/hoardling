@@ -10,7 +10,8 @@ license.workspace = true
 default = ["store"]
 store = ["dep:rusqlite", "dep:regex-automata"]
 scripts = ["dep:rhai"]
-ditto = ["dep:png", "dep:rusqlite", "dep:tempfile"]
+ditto = ["dep:rusqlite", "dep:tempfile", "windows-formats"]
+windows-formats = ["dep:png"]
 
 [dependencies]
 blake3.workspace = true

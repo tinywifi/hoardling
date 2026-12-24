@@ -15,6 +15,8 @@ mod search;
 mod store;
 pub mod text_export;
 pub mod transform;
+#[cfg(feature = "windows-formats")]
+pub mod windows_formats;
 
 pub use clip::{Capture, ClipId, Format, Kind};
 #[cfg(feature = "store")]
