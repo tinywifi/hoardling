@@ -443,21 +443,27 @@ impl View {
         };
         let now = now_ms();
         let shown: Vec<ClipRow> = rows.iter_mut().map(|row| clip_row(row, now)).collect();
-        let model = Rc::new(VecModel::from(shown));
 
         let old = selected(&window);
-        let index = if self.follow.replace(true) {
+        let searched = !self.follow.replace(true);
+        let index = if searched {
+            0
+        } else {
             let kept = self.rows.borrow().get(old).map(|row| row.id);
             let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
             found.unwrap_or(old.min(rows.len().saturating_sub(1)))
-        } else {
-            0
         };
         self.rows.replace(rows);
-        self.model.replace(model.clone());
         window.set_loading(false);
         window.set_selected(index as i32);
-        window.set_rows(ModelRc::from(model));
+        if searched {
+            // A new model takes the list back to its top.
+            let model = Rc::new(VecModel::from(shown));
+            self.model.replace(model.clone());
+            window.set_rows(ModelRc::from(model));
+        } else {
+            self.model.borrow().set_vec(shown);
+        }
         self.show_keys(&window);
         self.preview();
         if let Some(id) = self.waiting.take() {
