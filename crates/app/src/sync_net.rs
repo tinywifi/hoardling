@@ -1,4 +1,4 @@
-use crate::peers::{Kinds, Outgoing, PeerId, Peers, WhyNot, allowed, private_folder};
+use crate::peers::{Kinds, Outgoing, PeerId, Peers, WhyNot, allowed, may_go, private_folder};
 use hoardling_core::{Capture, Format, Kind};
 use hoardling_sync::{Announced, Peer, SyncError, accept_pairing, offer_pairing};
 use std::{
@@ -34,12 +34,17 @@ const MAX_BYTES: u64 = 64 << 20;
 /// Everything in the folder for received files, in which the smallest file counts as one block.
 const MAX_FOLDER: u64 = 2 << 30;
 const BLOCK: u64 = 4096;
+/// How much of a file is read or written before we look whether to stop.
+const PART: u64 = 1 << 20;
 const MAX_SAME_NAME: u32 = 999;
 const MAX_FILE_NAME: usize = 200;
 
 const CONNECT: Duration = Duration::from_secs(5);
 /// How long nothing may move on a connection.
 const SILENCE: Duration = Duration::from_secs(10);
+/// How long the receiver may take to answer once it has begun to. It can have to wait for its
+/// place, save many files and wait for the app, and a clip that it keeps must not look lost.
+const ANSWER: Duration = Duration::from_secs(30);
 /// How long someone who has not shown who they are may take in all.
 const STRANGER: Duration = Duration::from_secs(5);
 /// How long a paired machine waits for its place.
@@ -122,22 +127,45 @@ pub fn send(
 }
 
 fn deliver(peers: &Peers, to: &PeerId, c: Outgoing, cancel: &AtomicBool) -> Result<(), SendError> {
-    let machine = peers
-        .find(to)
-        .ok_or(SendError::NotAllowed(WhyNot::NotPaired))?;
+    let find = || {
+        let machine = peers.find(to);
+        machine.ok_or(SendError::NotAllowed(WhyNot::NotPaired))
+    };
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    let machine = find()?;
     allowed(&machine.switches, &c).map_err(SendError::NotAllowed)?;
-    let formats = outgoing(machine.switches.send, c.clip).map_err(SendError::NotAllowed)?;
-    let stop = || cancel.load(Ordering::Relaxed);
-    let mut wire = connect(machine.address, &stop)?;
-    hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats)
-        .map_err(|e| wire.why(&e))
+    let (kind, mut clip) = (c.clip.kind(), c.clip);
+    let formats = std::mem::take(&mut clip.formats);
+    let formats = outgoing(machine.switches.send, kind, formats, &cancelled);
+    let formats = formats.map_err(|why| match cancelled() {
+        true => SendError::Cancelled,
+        false => SendError::NotAllowed(why),
+    })?;
+
+    let stop = || cancelled() || peers.find(to).is_none();
+    let sent = connect(machine.address, &stop).and_then(|mut wire| {
+        // Files were read and a connection was opened, so the rules may have changed.
+        let machine = find()?;
+        may_go(&machine.switches, kind, &clip, c.wipe).map_err(SendError::NotAllowed)?;
+        let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
+        sent.map_err(|e| wire.why(&e))
+    });
+    match sent {
+        Err(SendError::Cancelled) if !cancelled() => Err(SendError::NotAllowed(WhyNot::NotPaired)),
+        sent => sent,
+    }
 }
 
-fn outgoing(kinds: Kinds, clip: Capture) -> Result<Vec<Format>, WhyNot> {
-    let formats = if clip.kind() == Kind::Files {
-        read_files(&clip.formats)?
+fn outgoing(
+    kinds: Kinds,
+    kind: Kind,
+    formats: Vec<Format>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<Format>, WhyNot> {
+    let formats = if kind == Kind::Files {
+        read_files(&formats, stopped)?
     } else {
-        keep(kinds, clip.formats)
+        keep(kinds, formats)
     };
     let size: usize = formats
         .iter()
@@ -161,7 +189,7 @@ fn keep(kinds: Kinds, mut formats: Vec<Format>) -> Vec<Format> {
         .collect()
 }
 
-fn read_files(formats: &[Format]) -> Result<Vec<Format>, WhyNot> {
+fn read_files(formats: &[Format], stopped: &dyn Fn() -> bool) -> Result<Vec<Format>, WhyNot> {
     let list = formats.iter().find(|f| f.name == FILE_LIST);
     let list = list.and_then(|f| std::str::from_utf8(&f.data).ok());
     let uris = list
@@ -184,7 +212,7 @@ fn read_files(formats: &[Format]) -> Result<Vec<Format>, WhyNot> {
             return Err(WhyNot::FileKind);
         }
         let name = format!("{FILE}{name}");
-        let data = read_file(&path, left + 1).map_err(|_| WhyNot::Unreadable)?;
+        let data = read_file(&path, left + 1, stopped).map_err(|_| WhyNot::Unreadable)?;
         left = left
             .checked_sub(data.len() as u64)
             .ok_or(WhyNot::TooLarge)?;
@@ -196,14 +224,20 @@ fn read_files(formats: &[Format]) -> Result<Vec<Format>, WhyNot> {
     Ok(files)
 }
 
-fn read_file(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+fn read_file(path: &Path, most: u64, stopped: &dyn Fn() -> bool) -> io::Result<Vec<u8>> {
     // Opening a pipe would wait for someone to write to it.
     if !fs::metadata(path)?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut data = Vec::new();
-    fs::File::open(path)?.take(most).read_to_end(&mut data)?;
-    Ok(data)
+    let mut file = fs::File::open(path)?.take(most);
+    // In parts, because a network share can be slow.
+    while !stopped() {
+        if file.by_ref().take(PART).read_to_end(&mut data)? == 0 {
+            return Ok(data);
+        }
+    }
+    Err(io::Error::other("stopped"))
 }
 
 /// Listens for clips from paired machines until the listener is stopped or dropped. `on` is
@@ -258,7 +292,7 @@ fn take_clip(
         guest.put_out() || id.is_some_and(|id| receives(id) == Kinds::default())
     };
     let mut wire = Held {
-        stream: Wire::new(stream, &stopped, STRANGER).ok()?,
+        stream: Wire::new(stream, &stopped, STRANGER, SILENCE).ok()?,
         held: Vec::new(),
     };
     let mut wanted = false;
@@ -445,7 +479,7 @@ fn fill(
     stopped: &dyn Fn() -> bool,
 ) -> io::Result<()> {
     mark(&file, path)?;
-    for part in data.chunks(1 << 20) {
+    for part in data.chunks(PART as usize) {
         if stopped() {
             return Err(io::Error::other("stopped"));
         }
@@ -561,7 +595,7 @@ fn split_ending(name: &str) -> (&str, &str) {
 
 /// Characters that change the reading direction can make `exe` at the end look like `txt`.
 fn turns_text(c: char) -> bool {
-    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Windows opens a device for these names, in any folder and with any ending.
@@ -662,7 +696,7 @@ pub fn offer_pair(
         drop(socket);
         let work = move || {
             let stop = || shared.stopped();
-            let wire = Wire::new(stream, &stop, SILENCE);
+            let wire = Wire::new(stream, &stop, SILENCE, SILENCE);
             let wire = wire.map_err(|_| PairError::Net(SendError::CutOff))?;
             pair(wire, from.ip(), &theirs, |s| {
                 offer_pairing(s, theirs.identity(), &my_name, &code)
@@ -754,7 +788,7 @@ fn connect(to: SocketAddr, stop: &dyn Fn() -> bool) -> Result<Wire<'_>, SendErro
         }
         match connected.recv_timeout(LONGEST_PAUSE) {
             Ok(Ok(stream)) => {
-                return Wire::new(stream, stop, SILENCE).map_err(|_| SendError::CutOff);
+                return Wire::new(stream, stop, SILENCE, ANSWER).map_err(|_| SendError::CutOff);
             }
             Ok(Err(e)) => return Err(unreached(e.kind())),
             Err(RecvTimeoutError::Timeout) => {}
@@ -780,12 +814,19 @@ struct Wire<'a> {
     opened: Instant,
     /// How long the other side has in all until we first write to it.
     first: Duration,
+    /// How long a read may wait once something has been read.
+    answer: Duration,
     wrote: bool,
     heard: bool,
 }
 
 impl<'a> Wire<'a> {
-    fn new(stream: TcpStream, stop: &'a dyn Fn() -> bool, first: Duration) -> io::Result<Wire<'a>> {
+    fn new(
+        stream: TcpStream,
+        stop: &'a dyn Fn() -> bool,
+        first: Duration,
+        answer: Duration,
+    ) -> io::Result<Wire<'a>> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
         Ok(Wire {
@@ -793,6 +834,7 @@ impl<'a> Wire<'a> {
             stop,
             opened: Instant::now(),
             first,
+            answer,
             wrote: false,
             heard: false,
         })
@@ -804,10 +846,11 @@ impl<'a> Wire<'a> {
 
     fn wait(
         &mut self,
+        most: Duration,
         mut step: impl FnMut(&mut TcpStream) -> io::Result<usize>,
     ) -> io::Result<usize> {
         let until = if self.wrote {
-            Instant::now() + SILENCE
+            Instant::now() + most
         } else {
             self.opened + self.first
         };
@@ -848,7 +891,8 @@ impl<'a> Wire<'a> {
 
 impl Read for Wire<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let count = self.wait(|s| s.read(buf))?;
+        let most = if self.heard { self.answer } else { SILENCE };
+        let count = self.wait(most, |s| s.read(buf))?;
         self.heard |= count > 0;
         Ok(count)
     }
@@ -856,7 +900,7 @@ impl Read for Wire<'_> {
 
 impl Write for Wire<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let count = self.wait(|s| s.write(buf))?;
+        let count = self.wait(SILENCE, |s| s.write(buf))?;
         self.wrote = true;
         Ok(count)
     }
@@ -1442,8 +1486,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cancel_ends_a_send_that_is_half_done() {
+    /// Ends a send while the other machine no longer reads, and gives its result.
+    fn end_half_way(end: impl FnOnce(&Machine, &PeerId, &AtomicBool)) -> Result<(), SendError> {
         let (desk, laptop) = (machine(), machine());
         let socket = TcpListener::bind(here(0)).unwrap();
         let to = desk.knows(&laptop, socket.local_addr().unwrap().port());
@@ -1465,11 +1509,50 @@ mod tests {
         let large = "x".repeat(32 << 20);
         let told = desk.start_send(&to, text(&large), cancel.clone());
         assert!(told.recv_timeout(Duration::from_secs(1)).is_err());
-        cancel.store(true, Ordering::Relaxed);
+        end(&desk, &to, &cancel);
         let result = told.recv_timeout(Duration::from_secs(1));
-        assert_eq!(result, Ok(Err(SendError::Cancelled)));
         drop(go_on);
         assert!(!receiving.join().unwrap());
+        result.unwrap()
+    }
+
+    #[test]
+    fn cancel_ends_a_send_that_is_half_done() {
+        let result = end_half_way(|_, _, cancel| cancel.store(true, Ordering::Relaxed));
+        assert_eq!(result, Err(SendError::Cancelled));
+    }
+
+    #[test]
+    fn cancel_ends_reading_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        fs::write(&path, vec![b'x'; 3 * PART as usize]).unwrap();
+        for (least, whole) in [(1, false), (2, false), (9, true)] {
+            let asked = AtomicUsize::new(0);
+            let stopped = || asked.fetch_add(1, Ordering::Relaxed) >= least;
+            assert_eq!(read_file(&path, MAX_BYTES, &stopped).is_ok(), whole);
+        }
+        let (desk, laptop) = (machine(), machine());
+        let to = desk.knows(&laptop, 1);
+        let cancel = Arc::new(AtomicBool::new(true));
+        let told = desk.start_send(&to, clip_of_files(&[&path]), cancel);
+        assert_eq!(told.recv_timeout(LONG), Ok(Err(SendError::Cancelled)));
+    }
+
+    #[test]
+    fn removing_a_machine_ends_what_is_sent_to_it() {
+        let result = end_half_way(|desk, to, _| desk.peers.remove(to));
+        assert_eq!(result, Err(SendError::NotAllowed(WhyNot::NotPaired)));
+    }
+
+    #[test]
+    fn sender_waits_while_the_clip_is_taken_in() {
+        let (desk, laptop) = (machine(), machine());
+        laptop.knows(&desk, 1);
+        let on = |_: Received| thread::sleep(SILENCE + Duration::from_secs(1));
+        let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
+        let to = desk.knows(&laptop, listener.port());
+        assert_eq!(desk.send(&to, text("hello")), Ok(()));
     }
 
     #[test]
@@ -1850,7 +1933,7 @@ mod tests {
             .unwrap();
         let uri = String::from_utf8(out.stdout).unwrap();
         assert!(uri.starts_with("file:///.file/id="), "{uri}");
-        let files = read_files(&[format(FILE_LIST, uri.as_bytes())]);
+        let files = read_files(&[format(FILE_LIST, uri.as_bytes())], &|| false);
         assert_eq!(files, Err(WhyNot::Unreadable));
     }
 
@@ -1888,6 +1971,7 @@ mod tests {
             ("evil.exe. . ", "evil.exe"),
             ("a\0b\nc\u{7f}.txt", "abc.txt"),
             ("fdp\u{202e}txt.exe", "fdptxt.exe"),
+            ("fdp\u{61c}txt.exe", "fdptxt.exe"),
             ("CON", "_CON"),
             ("nul.txt", "_nul.txt"),
             ("aux .tar.gz", "_aux .tar.gz"),

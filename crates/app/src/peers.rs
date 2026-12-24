@@ -167,22 +167,26 @@ pub enum WhyNot {
 
 /// Has to be asked before anything is opened for this clip.
 pub fn allowed(sw: &Switches, c: &Outgoing) -> Result<(), WhyNot> {
-    if c.wipe {
-        return Err(WhyNot::Wipe);
-    }
     let app = Capture {
         formats: Vec::new(),
         source_app: c.clip.source_app.clone(),
         at: c.clip.at,
     };
+    may_go(sw, c.clip.kind(), &app, c.wipe)
+}
+
+/// The same for a clip whose formats have been taken out of `app`.
+pub(crate) fn may_go(sw: &Switches, kind: Kind, app: &Capture, wipe: bool) -> Result<(), WhyNot> {
+    if wipe {
+        return Err(WhyNot::Wipe);
+    }
     let never = RuleSpec {
         skip_apps: sw.never_send.clone(),
         ..RuleSpec::default()
     };
-    if !Rules::compile(&never).is_ok_and(|rules| rules.allows(&app)) {
+    if !Rules::compile(&never).is_ok_and(|rules| rules.allows(app)) {
         return Err(WhyNot::App);
     }
-    let kind = c.clip.kind();
     if !sw.send.holds(kind) {
         return Err(WhyNot::Kind(kind));
     }
@@ -197,6 +201,8 @@ pub struct Peers(Arc<Inner>);
 struct Inner {
     me: Identity,
     known: Mutex<Known>,
+    /// Held while the list is written, so that an older one never replaces a newer one.
+    saving: Mutex<()>,
     /// Held while a clip is handed over to the app.
     turn: Mutex<()>,
     /// The thread that holds `turn`.
@@ -211,26 +217,28 @@ struct Known {
 
 impl Peers {
     /// Makes the key of this machine on first use. A damaged file is an error and is left as it
-    /// is, since a fresh one would drop every pairing. `never_send` is the list of apps from the
+    /// is, since a fresh one would drop every pairing. So is a missing key once there are others. `never_send` is the list of apps from the
     /// settings. It is asked for here so that it cannot be forgotten.
     pub fn load(dir: &Path, never_send: &[String]) -> io::Result<Peers> {
         fs::create_dir_all(dir)?;
-        let me = load_key(dir)?;
         let text = match fs::read_to_string(dir.join(FILE)) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
             text => text?,
         };
         let mut known = Known::parse(&text).map_err(|why| damaged(FILE, &why))?;
         known.never_send = never_send.to_vec();
+        let me = load_key(dir, known.machines.is_empty())?;
         Ok(Peers(Arc::new(Inner {
             me,
             known: Mutex::new(known),
+            saving: Mutex::default(),
             turn: Mutex::default(),
             handing: Mutex::default(),
         })))
     }
 
     pub fn save(&self, dir: &Path) -> io::Result<()> {
+        let _saving = lock(&self.0.saving);
         let text = self.known().to_toml();
         replace_private(dir, FILE, text.as_bytes())
     }
@@ -394,10 +402,16 @@ fn damaged(file: &str, why: &str) -> io::Error {
     )
 }
 
-fn load_key(dir: &Path) -> io::Result<Identity> {
+fn load_key(dir: &Path, may_be_new: bool) -> io::Result<Identity> {
     let path = dir.join(KEY_FILE);
     let bytes = match fs::read(&path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if !may_be_new {
+                return Err(damaged(
+                    KEY_FILE,
+                    "it is missing, and the paired machines know it",
+                ));
+            }
             let me = Identity::generate();
             replace_private(dir, KEY_FILE, &*Zeroizing::new(me.to_bytes()))?;
             return Ok(me);
@@ -704,6 +718,7 @@ pub(crate) mod tests {
             "[[machine]]\nname = \"a\"\nkey = \"{}\"\naddress = \"10.0.0.1:1\"\n",
             PeerId([7; 32])
         );
+        Peers::load(dir.path(), &[]).unwrap();
         fs::write(dir.path().join(FILE), text).unwrap();
         let peers = Peers::load(dir.path(), &[]).unwrap();
         assert_eq!(peers.list()[0].switches, Switches::default());
@@ -716,6 +731,42 @@ pub(crate) mod tests {
         let err = Peers::load(dir.path(), &[]).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(dir.path().join(KEY_FILE)).unwrap(), b"short");
+    }
+
+    // A new key would drop every pairing without a word.
+    #[test]
+    fn missing_key_is_an_error_once_there_are_machines() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        peers.save(dir.path()).unwrap();
+        fs::remove_file(dir.path().join(KEY_FILE)).unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        peers.save(dir.path()).unwrap();
+        fs::remove_file(dir.path().join(KEY_FILE)).unwrap();
+        let err = Peers::load(dir.path(), &[]).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains(KEY_FILE), "{err}");
+        assert!(!dir.path().join(KEY_FILE).exists());
+    }
+
+    #[test]
+    fn two_saves_at_once_both_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        thread::scope(|s| {
+            for n in 0..2 {
+                let (peers, dir) = (&peers, dir.path());
+                s.spawn(move || {
+                    for i in 0..50 {
+                        peers.add(peer("laptop", 2 * i + n), address("10.0.0.1:1"));
+                        peers.save(dir).unwrap();
+                    }
+                });
+            }
+        });
+        // Whichever save came last, it holds what both threads added.
+        assert_eq!(Peers::load(dir.path(), &[]).unwrap().list().len(), 100);
     }
 
     #[test]
