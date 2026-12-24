@@ -31,9 +31,13 @@ impl Platform for Windows {
         paste::remember_target();
     }
 
-    // Hiding the window is enough here, and so is showing it.
+    // Hiding the window is enough here.
     fn give_way(&self) {}
-    fn come_forward(&self) {}
+
+    fn come_forward(&self) {
+        paste::come_forward();
+    }
+
     fn ask_to_paste(&self) {}
 
     fn take_win_v(&self) -> Result<bool, Error> {
