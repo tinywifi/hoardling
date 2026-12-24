@@ -25,6 +25,8 @@ line.
 - `skip()` drops the clip and stops the script.
 - `matches(text, pattern)` is true when the regular expression matches anywhere in text.
 - `replace(text, pattern, with)` replaces every match; `$1` style references work in `with`.
+- `run(name, text)` gives text to a program from your list and returns what the program wrote.
+  See [Programs](#programs).
 
 Patterns use the Rust `regex` syntax, which never backtracks. A pattern may be at most
 1,000 bytes and must compile to a program of at most 64 KiB. The text searched may be at
@@ -37,14 +39,45 @@ again after every match, for example `a*b|a` on a long run of `a`. On text near 
 limit those end with the time limit error.
 
 The usual Rhai string, array, map and math functions are available. Not available:
-`eval`, modules and `import`, files, network, processes, timers. `print` and `debug` do nothing.
+`eval`, modules and `import`, files, network, timers, and any program that is not on the list. `print` and `debug` do nothing.
+
+## Programs
+
+A script can start a program only when "Let scripts start programs" is on, and only one from the
+list in the settings. The script says the name of an entry. The path and the arguments come from
+the settings, so a script cannot change them. Without the switch, `run` is an error.
+
+A listed program can do anything you can, including reading files and using the network, so list
+only what you trust.
+
+- There is no shell. Each argument reaches the program as it is written, so `*`, `$HOME`, `%PATH%`,
+  `|` and `>` have no special meaning. A Windows batch file is the exception, since Windows runs it
+  with `cmd.exe`: its arguments are escaped, and one that cannot be is an error.
+- Give the full path. A name alone is looked up in `PATH`, which is often shorter for an app than
+  in a terminal, above all on macOS.
+- The text goes to standard input as UTF-8. Standard output has to be UTF-8 too; anything else is an
+  error. It is returned as it is, with the line end that most programs add. `trim()` removes it.
+- What the program writes to standard error is thrown away, because it may contain the clip.
+- A program has 5 seconds and may write 4 MiB. Past either limit it is ended, and `run` is an
+  error; a cut-off output is never returned.
+- An exit code other than 0 is an error that shows the code.
+- `run` waits until the program and everything it started have closed the output. When it returns,
+  whatever is still running of them is ended. A process on macOS that moves to another process group
+  or session gets away from this.
+
+Time spent waiting for programs does not count against the 250 ms below. It has a limit of its own:
+once a script has waited 5 seconds in total, the next `run` is an error. The script and its programs
+together therefore take little more than 10 seconds at worst.
+
+An error from `run` stops the script and leaves the clip as it was, unless the script catches it
+with `try { ... } catch { ... }`.
 
 ## Limits
 
 A run stops with an error, and the clip is saved unchanged, when it exceeds any of:
 
 - 1,000,000 operations
-- 250 ms of wall time
+- 250 ms of wall time, without the time spent waiting for programs
 - strings of 4 MiB, arrays of 10,000 items
 - function call depth of 32
 
@@ -72,5 +105,13 @@ Strip tracking parameters from copied links and file them in a group:
 if matches(clip.text, "^https?://\\S+$") {
     clip.text = replace(clip.text, "[?&]utm_[a-z]+=[^&]*", "");
     clip.group = "links";
+}
+```
+
+Sort the lines of a clip with a program listed as `sort`:
+
+```rust
+if clip.text != () {
+    clip.text = run("sort", clip.text);
 }
 ```
