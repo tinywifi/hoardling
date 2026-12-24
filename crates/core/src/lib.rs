@@ -5,6 +5,7 @@ pub mod compare;
 pub mod ditto;
 #[cfg(feature = "store")]
 mod expire;
+mod incoming;
 pub mod qr;
 mod rules;
 #[cfg(feature = "scripts")]
@@ -21,6 +22,7 @@ pub mod windows_formats;
 pub use clip::{Capture, ClipId, Format, Kind};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
+pub use incoming::{Incoming, Skipped};
 pub use rules::{PatternSpec, RuleError, RuleSpec, Rules};
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};

@@ -17,6 +17,7 @@ use tempfile::TempDir;
 
 use crate::archive::{MAX_FORMATS, MAX_GROUP_LEVELS};
 use crate::{Capture, Format};
+pub use crate::{Incoming, Skipped};
 
 // The largest clip the store accepts by default.
 const MAX_CLIP_BYTES: usize = 64 << 20;
@@ -41,22 +42,6 @@ const MAIN_COLUMNS: [&str; 6] = [
     "lParentID",
 ];
 const DATA_COLUMNS: [&str; 4] = ["lID", "lParentID", "strClipBoardFormat", "ooData"];
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Incoming {
-    pub capture: Capture,
-    /// Outermost group first, empty at the top level.
-    pub group: Vec<String>,
-    pub keep: bool,
-    pub title: Option<String>,
-}
-
-/// A clip, or one format of a clip, that could not be brought over.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Skipped {
-    pub what: String,
-    pub why: &'static str,
-}
 
 #[derive(Debug)]
 pub enum DittoError {
@@ -399,7 +384,9 @@ impl DittoDb {
         self.clips == 0
     }
 
-    /// Hands over one clip at a time, until `each` returns false. When only
+    /// Hands over one clip at a time, until `each` returns false. An error means
+    /// that clips are missing, so whatever was made of the earlier ones has to
+    /// be undone. When only
     /// some formats of a clip are unusable, each of those is reported as
     /// skipped just before the clip itself.
     pub fn clips(

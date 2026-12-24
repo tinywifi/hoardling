@@ -5,8 +5,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use hoardling_core::Format;
-use hoardling_core::ditto::{self, DittoError, Incoming, Skipped};
+use hoardling_core::ditto::{self, DittoError};
+use hoardling_core::{Format, Incoming, Skipped};
 use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
@@ -588,6 +588,57 @@ fn stops_when_told_to() {
         .unwrap();
         assert_eq!(calls, stop_after);
     }
+}
+
+// The store takes the clips this way when it imports.
+fn import(
+    feed: impl FnOnce(&mut dyn FnMut(Result<Incoming, Skipped>) -> bool) -> Result<(), DittoError>,
+    store: &mut dyn FnMut(&Incoming) -> Result<(), &'static str>,
+) -> (usize, Option<&'static str>, Result<(), DittoError>) {
+    let mut calls = 0;
+    let mut failed = None;
+    let fed = feed(&mut |next| {
+        calls += 1;
+        failed = next.ok().and_then(|clip| store(&clip).err());
+        failed.is_none()
+    });
+    (calls, failed, fed)
+}
+
+#[test]
+fn a_read_error_half_way_reaches_the_caller() {
+    let s = Sample::new();
+    // Without a primary key an id can point at a row that doesn't exist.
+    s.db.execute_batch(
+        "DROP TABLE Data;
+         CREATE TABLE Data(lID INTEGER, lParentID INTEGER, strClipBoardFormat TEXT, ooData BLOB);",
+    )
+    .unwrap();
+    for text in ["one", "two", "three", "four"] {
+        s.text(text);
+    }
+    s.db.execute_batch("UPDATE Data SET lID = rowid; UPDATE Data SET lID = 99 WHERE lID = 3;")
+        .unwrap();
+    let mut db = ditto::open(&s.path()).unwrap();
+    let (calls, failed, fed) = import(|each| db.clips(each), &mut |_| Ok(()));
+    assert_eq!((calls, failed), (2, None));
+    assert!(matches!(fed, Err(DittoError::Damaged(_))), "{fed:?}");
+}
+
+#[test]
+fn stops_when_the_store_fails() {
+    let s = Sample::new();
+    for text in ["one", "two", "three"] {
+        s.text(text);
+    }
+    let mut db = ditto::open(&s.path()).unwrap();
+    let mut full = |clip: &Incoming| match clip.capture.text() {
+        Some("two") => Err("disk full"),
+        _ => Ok(()),
+    };
+    let (calls, failed, fed) = import(|each| db.clips(each), &mut full);
+    assert_eq!((calls, failed), (2, Some("disk full")));
+    assert!(fed.is_ok());
 }
 
 #[test]
