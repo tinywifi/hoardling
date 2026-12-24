@@ -9,8 +9,12 @@ use toml_edit::{DocumentMut, InlineTable, Item, Value};
 const HEADER: &str = "# Hoardling settings, written by version ";
 const MAX_BYTES: u64 = 1 << 20;
 const MAX_ENTRIES: usize = 1000;
-const SHOWN_ENTRIES: usize = 20;
+// For names this version does not know. Values are never cut.
+const SHOWN_NAMES: usize = 20;
 const SHOWN_CHARS: usize = 60;
+
+// Lists in which the order can matter.
+const ORDERED: [&str; 2] = ["app_formats", "file_rules"];
 
 // Every setting stands in exactly one of these five lists. One that stands in none is neither
 // exported nor imported.
@@ -389,47 +393,52 @@ fn keep_known_keys(value: &mut Value, current: &Settings, plan: &mut Plan) {
     *value = Value::InlineTable(taken);
 }
 
-// A value for people. Of a table only what differs from `other` is told, and of a long list what
-// differs comes first.
+// A value for people, nothing cut off. Of a table only what differs from `other` is told, and of
+// most lists what differs comes first.
 fn words(key: &str, value: &Value, other: &Value) -> String {
+    let control = help::entry(&key.replace('_', "-")).map(|e| e.control);
     let none_is_zero = matches!(
-        help::entry(&key.replace('_', "-")).map(|e| e.control),
+        control,
         Some(Control::Number {
             zero_means_none: true,
             ..
         })
     ) || key == "kind_limits";
     match value {
-        Value::String(text) => match help::entry(&key.replace('_', "-")).map(|e| e.control) {
-            Some(Control::Choice(_)) => shown(text.value()),
-            _ => one(value, false),
-        },
+        Value::String(text) if matches!(control, Some(Control::Choice(_))) => shown(text.value()),
         Value::Array(list) if !list.is_empty() => {
-            let had: Vec<String> = other
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|v| one(v, false))
-                .collect();
             let mut entries: Vec<String> = list.iter().map(|v| one(v, false)).collect();
-            entries.sort_by_key(|entry| had.contains(entry));
+            if !ORDERED.contains(&key) {
+                let had: Vec<String> = other
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|v| one(v, false))
+                    .collect();
+                entries.sort_by_key(|entry| had.contains(entry));
+            }
             let count = entries.len();
             let noun = if count == 1 { "entry" } else { "entries" };
-            format!("{count} {noun}: {}", cut(entries, "; "))
+            format!("{count} {noun}: {}", entries.join("; "))
         }
         Value::InlineTable(table) => {
             let empty = InlineTable::new();
             let other = other.as_inline_table().unwrap_or(&empty);
-            let differs = table
+            // Also the names that only the other side has, so that a removed key is named.
+            let gone = other.iter().filter(|(name, _)| !table.contains_key(name));
+            table
                 .iter()
-                .filter(|(name, v)| other.get(name).is_none_or(|o| !same(o, v)))
-                .map(|(name, v)| format!("{}: {}", shown(name), one(v, none_is_zero)))
-                .collect::<Vec<_>>();
-            if differs.is_empty() {
-                "not set".to_string()
-            } else {
-                cut(differs, ", ")
-            }
+                .map(|(name, _)| name)
+                .chain(gone.map(|(name, _)| name))
+                .filter(|name| {
+                    table.get(name).map(Value::to_string) != other.get(name).map(Value::to_string)
+                })
+                .map(|name| {
+                    let now = table.get(name).map(|v| one(v, none_is_zero));
+                    format!("{}: {}", shown(name), now.as_deref().unwrap_or("not set"))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
         }
         _ => one(value, none_is_zero),
     }
@@ -443,54 +452,66 @@ fn one(value: &Value, none_is_zero: bool) -> String {
         Value::String(text) if text.value().is_empty() => "not set".to_string(),
         Value::String(text) => format!("\"{}\"", shown(text.value())),
         Value::Array(list) if list.is_empty() => "none".to_string(),
-        Value::Array(list) => cut(list.iter().map(|v| one(v, false)).collect(), ", "),
-        Value::InlineTable(table) => {
-            let parts = table
-                .iter()
-                .map(|(name, v)| format!("{} {}", shown(name), one(v, none_is_zero)))
-                .filter(|part| !part.ends_with(" not set") && !part.ends_with(" none"));
-            shown(&parts.collect::<Vec<_>>().join(" "))
+        Value::Array(list) => {
+            let entries: Vec<String> = list.iter().map(|v| one(v, false)).collect();
+            entries.join(", ")
         }
+        Value::InlineTable(table) => table
+            .iter()
+            .map(|(name, v)| format!("{} {}", shown(name), one(v, none_is_zero)))
+            .filter(|part| !part.ends_with(" not set") && !part.ends_with(" none"))
+            .collect::<Vec<_>>()
+            .join(" "),
         _ => "?".to_string(),
     }
 }
 
-fn cut(mut entries: Vec<String>, between: &str) -> String {
-    let more = entries.len().saturating_sub(SHOWN_ENTRIES);
-    entries.truncate(SHOWN_ENTRIES);
-    if more > 0 {
-        entries.push(format!("and {more} more"));
-    }
-    entries.join(between)
-}
-
-// Text from a file, made fit to show: one line, not too long, and nothing that is invisible or
-// turns the line around.
+// Text from a file, made fit to show: on one line, with nothing that is invisible or turns the
+// line around, and with no quote that could be taken for the end of it.
 fn shown(text: &str) -> String {
     let mut out = String::new();
-    for (i, c) in text.chars().enumerate() {
-        if i == SHOWN_CHARS {
-            out.push('…');
-            break;
-        }
+    for c in text.chars() {
         match c {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' => out.push('\u{fffd}'),
-            '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => out.push('\u{fffd}'),
-            '\u{e0000}'..='\u{e007f}' => out.push('\u{fffd}'),
-            c if c.is_control() => out.push('\u{fffd}'),
+            '"' => out.push_str("\\\""),
+            c if invisible(c) => out.push_str(&format!("<U+{:04X}>", u32::from(c))),
             c => out.push(c),
         }
     }
     out
 }
 
+fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
+}
+
 fn name_safely(names: &mut Vec<String>) {
-    let more = names.len().saturating_sub(SHOWN_ENTRIES);
-    names.truncate(SHOWN_ENTRIES);
+    let more = names.len().saturating_sub(SHOWN_NAMES);
+    names.truncate(SHOWN_NAMES);
     for name in names.iter_mut() {
-        *name = shown(name);
+        let start: String = name.chars().take(SHOWN_CHARS).collect();
+        let cut = if start.len() < name.len() { "…" } else { "" };
+        *name = shown(&start) + cut;
     }
     if more > 0 {
         names.push(format!("and {more} more"));
@@ -695,7 +716,7 @@ mod tests {
             "\"bad\\u202ename\" = 1\n[keys]\ncopy_only = 'Ctrl+D'\nfold_clip = 'Ctrl+J'\n[newer]\nx = 1\n",
             &now,
         );
-        assert_eq!(plan.unknown, ["bad\u{fffd}name", "newer", "keys.fold_clip"]);
+        assert_eq!(plan.unknown, ["bad<U+202E>name", "newer", "keys.fold_clip"]);
         assert_eq!(ids(&plan), ["keys"]);
         assert_eq!(plan.changes[0].new, "copy_only: \"Ctrl+D\"");
         let many: String = (0..100)
@@ -795,5 +816,65 @@ mod tests {
         assert_eq!(lists.iter().map(|list| list.len()).sum::<usize>(), count);
         let value = Value::from("x");
         assert!(super::refusal("not_decided", &value, Some(&value)).is_some());
+    }
+
+    #[test]
+    fn nothing_that_differs_is_cut() {
+        let long = "x".repeat(100);
+        let mut now = Settings::default();
+        set(
+            &mut now,
+            &format!("skip_patterns = [{{ pattern = '{long}a' }}]\n"),
+        );
+        let plan = plan_of(
+            &format!("skip_patterns = [{{ pattern = '{long}b' }}]\n"),
+            &now,
+        );
+        assert!(plan.changes[0].old.contains(&format!("{long}a")));
+        assert!(plan.changes[0].new.contains(&format!("{long}b")));
+
+        let many: String = (0..30).map(|n| format!("'app{n}',")).collect();
+        let plan = plan_of(&format!("skip_apps = [{many}]\n"), &Settings::default());
+        assert!(plan.changes[0].new.contains("\"app29\""));
+
+        let rule = format!("file_rules = [{{ pattern = '{long}', group = ['Target'] }}]\n");
+        let plan = plan_of(&rule, &Settings::default());
+        assert!(
+            plan.changes[0].new.contains("Target"),
+            "{}",
+            plan.changes[0].new
+        );
+
+        let plan = plan_of("skip_apps = ['x\"; \"KeePass']\n", &Settings::default());
+        assert_eq!(plan.changes[0].new, r#"1 entry: "x\"; \"KeePass""#);
+    }
+
+    #[test]
+    fn a_removed_key_is_named() {
+        let mut now = Settings::default();
+        now.keys.bind("text-upper", Some("Ctrl+U")).unwrap();
+        let plan = plan_of("[keys]\ncopy_only = 'F4'\n", &now);
+        let new = &plan.changes[0].new;
+        assert!(new.contains("text_upper: not set"), "{new}");
+    }
+
+    #[test]
+    fn invisible_characters_are_told_apart() {
+        for c in [
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{180b}',
+            '\u{3164}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{fff9}',
+            '\u{e0100}',
+            '\u{200b}',
+        ] {
+            let plan = plan_of(&format!("skip_apps = ['a{c}']\n"), &Settings::default());
+            let code = format!("\"a<U+{:04X}>\"", u32::from(c));
+            assert!(plan.changes[0].new.ends_with(&code), "{code}");
+        }
     }
 }
