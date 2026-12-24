@@ -2,6 +2,7 @@
 //! for other programs, so it belongs on the worker thread.
 
 use crate::settings::Settings;
+use hoardling_core::template::{self, TooLarge, Values};
 use hoardling_core::transform::Transform;
 use hoardling_core::{Capture, ClipId, Format, Kind};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
@@ -29,6 +30,7 @@ const LINE_END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 const TAKING: Duration = Duration::from_millis(100);
 const CHECKS: u32 = 3;
 const BETWEEN_CHECKS: Duration = Duration::from_millis(50);
+const MOST_LEFT: usize = 500;
 
 /// What the system does for a paste. The app passes the functions of `hoardling_sys`, and
 /// `thread::sleep` for `pause`.
@@ -398,6 +400,40 @@ fn path_of(address: &str) -> Option<(String, char)> {
     (!path.contains(char::is_control)).then_some((path, separator))
 }
 
+/// What a template asks for, to be answered before the window hides.
+pub fn questions(clip: &[Format]) -> Vec<String> {
+    let text = text_of(clip).unwrap_or_default();
+    let asks = template::parse(text).asks;
+    asks.into_iter().map(str::to_string).collect()
+}
+
+/// A template with everything filled in.
+pub struct Filled {
+    pub formats: Vec<Format>,
+    /// How often the left arrow key has to be pressed after the paste, for `Then`.
+    pub left: usize,
+    /// The place for the cursor is too far from the end to go there, so it stays at the end.
+    pub cursor_stays: bool,
+}
+
+/// Only the text of a template is pasted. The answers are in the order of `questions`.
+pub fn fill(clip: Vec<Format>, values: &Values) -> Result<Filled, TooLarge> {
+    let Some(text) = text_of(&clip) else {
+        return Ok(Filled {
+            formats: clip,
+            left: 0,
+            cursor_stays: false,
+        });
+    };
+    let filled = template::parse(text).fill(values)?;
+    let cursor_stays = filled.back > MOST_LEFT;
+    Ok(Filled {
+        formats: vec![format(TEXT, filled.text)],
+        left: if cursor_stays { 0 } else { filled.back },
+        cursor_stays,
+    })
+}
+
 fn format(name: &str, data: impl Into<Vec<u8>>) -> Format {
     Format {
         name: name.into(),
@@ -424,6 +460,12 @@ mod tests {
     use std::convert::Infallible;
 
     const PNG: &str = "image/png";
+    const NOW: Values = Values {
+        now: 1_798_229_045_678,
+        offset_minutes: 420,
+        clipboard: "copied",
+        answers: &[],
+    };
 
     fn clip(formats: &[(&str, &str)]) -> Vec<Format> {
         formats.iter().map(|(n, d)| format(n, *d)).collect()
@@ -562,6 +604,50 @@ mod tests {
         let none = file_paths(&clip(&[(TEXT, "/Users/ann")]));
         assert!(none.formats.is_empty());
         assert_eq!(none.left_out, 0);
+    }
+
+    #[test]
+    fn a_template_asks_first_and_is_then_filled() {
+        let copied = clip(&[
+            (
+                TEXT,
+                "{=ask:Name}, {=date}{=cursor}: {=clipboard} {=ask:Day} {=ask:Name}",
+            ),
+            (HTML, "<b>{=ask:Name}</b>"),
+        ]);
+        assert_eq!(questions(&copied), ["Name", "Day"]);
+        let answers = ["Ann".to_string(), "Monday".to_string()];
+        let values = Values {
+            answers: &answers,
+            ..NOW
+        };
+        let filled = fill(copied, &values).unwrap();
+        let text = "Ann, 2026-12-26: copied Monday Ann";
+        assert_eq!(filled.formats, clip(&[(TEXT, text)]));
+        assert_eq!(filled.left, ": copied Monday Ann".len());
+        assert!(!filled.cursor_stays);
+        let image = clip(&[(PNG, "picture")]);
+        assert!(questions(&image).is_empty());
+        assert_eq!(fill(image.clone(), &NOW).unwrap().formats, image);
+    }
+
+    #[test]
+    fn a_cursor_far_from_the_end_stays_there() {
+        for (after, left, cursor_stays) in [(500, 500, false), (501, 0, true)] {
+            let text = format!("{{=cursor}}{}", "é".repeat(after));
+            let filled = fill(clip(&[(TEXT, &text)]), &NOW).unwrap();
+            assert_eq!((filled.left, filled.cursor_stays), (left, cursor_stays));
+        }
+    }
+
+    #[test]
+    fn a_template_that_grows_too_large_is_not_pasted() {
+        let clipboard = "c".repeat(template::MAX_FILLED);
+        let values = Values {
+            clipboard: &clipboard,
+            ..NOW
+        };
+        assert!(fill(clip(&[(TEXT, "{=clipboard}.")]), &values).is_err());
     }
 }
 
@@ -959,6 +1045,34 @@ mod desk_tests {
             Outcome::Unfinished(Why::Blocked(Blocked::NoTarget))
         ));
         assert_eq!(world.pressed(), [keys(&[USUAL_KEYS])]);
+    }
+
+    #[test]
+    fn template_leaves_the_stored_clip_alone() {
+        let mut store = Store::in_memory().unwrap();
+        let template = vec![
+            format(TEXT, b"<{=clipboard}{=cursor}>"),
+            format(HTML, b"<b>{=clipboard}</b>"),
+        ];
+        let id = add(&mut store, template.clone());
+        let values = Values {
+            now: 0,
+            offset_minutes: 0,
+            clipboard: "copied",
+            answers: &[],
+        };
+        let filled = fill(store.formats(id).unwrap(), &values).unwrap();
+        let world = World::new();
+        let target = world.target(&Settings::default());
+        let then = Then {
+            left: filled.left,
+            enter: false,
+        };
+        let outcome = world.with_desk(|desk| paste(&filled.formats, then, &target, desk));
+        assert!(matches!(outcome, Outcome::Pasted));
+        assert_eq!(*world.pasted.borrow(), [text("<copied>")]);
+        assert_eq!(world.pressed()[1], keys(&["Left"]));
+        assert_eq!(store.formats(id).unwrap(), template);
     }
 
     struct Line {
