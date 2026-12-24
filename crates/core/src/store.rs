@@ -1,9 +1,12 @@
-use crate::{Capture, ClipId, Format, Kind};
+use crate::{Capture, ClipId, Format, Kind, QueryError};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+// Longer text is indexed only up to this point; short queries and regexes still
+// see more.
+const INDEXED_TEXT_BYTES: usize = 256 * 1024;
 const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
 
@@ -29,12 +32,16 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
         name TEXT NOT NULL,
         data BLOB NOT NULL
     );
-    CREATE UNIQUE INDEX formats_clip ON formats(clip_id, name);"];
+    CREATE UNIQUE INDEX formats_clip ON formats(clip_id, name);
+    CREATE VIRTUAL TABLE clip_text USING fts5(
+        text, content='', contentless_delete=1, tokenize='trigram'
+    );"];
 
 #[derive(Debug)]
 pub enum Error {
     Db(rusqlite::Error),
     Io(std::io::Error),
+    Query(QueryError),
     NewerSchema { found: i64, supported: i64 },
 }
 
@@ -43,6 +50,7 @@ impl fmt::Display for Error {
         match self {
             Error::Db(e) => write!(f, "database error: {e}"),
             Error::Io(e) => write!(f, "file error: {e}"),
+            Error::Query(e) => write!(f, "{e}"),
             Error::NewerSchema { found, supported } => write!(
                 f,
                 "the history was written by a newer Hoardling (schema {found}, this one reads {supported})"
@@ -56,6 +64,7 @@ impl std::error::Error for Error {
         match self {
             Error::Db(e) => Some(e),
             Error::Io(e) => Some(e),
+            Error::Query(e) => Some(e),
             Error::NewerSchema { .. } => None,
         }
     }
@@ -64,6 +73,12 @@ impl std::error::Error for Error {
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
         Error::Db(e)
+    }
+}
+
+impl From<QueryError> for Error {
+    fn from(e: QueryError) -> Self {
+        Error::Query(e)
     }
 }
 
@@ -101,7 +116,8 @@ pub struct Store {
     max_clip_bytes: u64,
 }
 
-pub(crate) const ROW_COLUMNS: &str = "id, seq, kind, preview, source_app, used_at, size";
+pub(crate) const ROW_COLUMNS: &str =
+    "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size";
 
 pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -197,6 +213,11 @@ impl Store {
                 insert.execute(params![id, f.name, f.data])?;
             }
         }
+        // A moved clip keeps its text unless it is a file list: those hash only
+        // the uri list, so the plain text beside it can differ between copies.
+        if !moved || kind == Kind::Files as u8 {
+            index_text(&tx, id, c)?;
+        }
         tx.commit()?;
 
         let id = ClipId(id);
@@ -209,7 +230,7 @@ impl Store {
 
     pub fn recent(&self, limit: u32, before_seq: Option<i64>) -> Result<Vec<Row>, Error> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {ROW_COLUMNS} FROM clips WHERE seq < ?2 ORDER BY seq DESC LIMIT ?1"
+            "SELECT {ROW_COLUMNS} FROM clips c WHERE c.seq < ?2 ORDER BY c.seq DESC LIMIT ?1"
         ))?;
         let rows = stmt.query_map(params![limit, before_seq.unwrap_or(i64::MAX)], row_from)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -307,11 +328,35 @@ fn migrate(conn: &Connection) -> Result<(), Error> {
 
 pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<usize> {
     let mut stmt = conn.prepare_cached("DELETE FROM clips WHERE id = ?1")?;
+    let mut unindex = conn.prepare_cached("DELETE FROM clip_text WHERE rowid = ?1")?;
     let mut removed = 0;
     for id in ids {
         removed += stmt.execute([id.0])?;
+        unindex.execute([id.0])?;
     }
     Ok(removed)
+}
+
+fn index_text(conn: &Connection, id: i64, c: &Capture) -> rusqlite::Result<()> {
+    conn.prepare_cached("DELETE FROM clip_text WHERE rowid = ?1")?
+        .execute([id])?;
+    let mut text = String::new();
+    for name in ["text/plain", "text/uri-list"] {
+        let Some(f) = c.formats.iter().find(|f| f.name == name) else {
+            continue;
+        };
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let room = INDEXED_TEXT_BYTES.saturating_sub(text.len());
+        text.push_str(&String::from_utf8_lossy(&f.data[..f.data.len().min(room)]));
+    }
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    conn.prepare_cached("INSERT INTO clip_text (rowid, text) VALUES (?1, ?2)")?
+        .execute(params![id, text])?;
+    Ok(())
 }
 
 fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {
