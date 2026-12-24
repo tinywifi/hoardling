@@ -59,6 +59,7 @@ pub enum TransformError {
     InvalidBase64 { line: usize, column: usize },
     InvalidPercent { line: usize, column: usize },
     NotText,
+    JsonTooDeep { limit: usize },
 }
 
 impl fmt::Display for TransformError {
@@ -77,6 +78,9 @@ impl fmt::Display for TransformError {
                 )
             }
             Self::NotText => write!(f, "the decoded data is not text"),
+            Self::JsonTooDeep { limit } => {
+                write!(f, "this JSON is nested more than {limit} levels deep")
+            }
         }
     }
 }

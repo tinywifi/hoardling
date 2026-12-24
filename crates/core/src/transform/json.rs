@@ -7,6 +7,7 @@ struct JsonWriter<'a> {
     pos: usize,
     out: String,
     pretty: bool,
+    too_deep: bool,
 }
 
 // The error is the byte offset where parsing gave up.
@@ -18,9 +19,13 @@ pub(super) fn reformat_json(text: &str, pretty: bool) -> Result<String, Transfor
         pos: 0,
         out: String::with_capacity(text.len()),
         pretty,
+        too_deep: false,
     };
     match writer.document() {
         Ok(()) => Ok(writer.out),
+        Err(_) if writer.too_deep => Err(TransformError::JsonTooDeep {
+            limit: MAX_JSON_DEPTH,
+        }),
         Err(at) => {
             let (line, column) = position_of(text, at);
             Err(TransformError::InvalidJson { line, column })
@@ -71,6 +76,7 @@ impl JsonWriter<'_> {
 
     fn open(&mut self, depth: usize, bracket: char, close: u8) -> Result<bool, usize> {
         if depth >= MAX_JSON_DEPTH {
+            self.too_deep = true;
             return Err(self.pos);
         }
         self.pos += 1;
@@ -283,5 +289,15 @@ mod tests {
     fn json_error_reports_position() {
         let err = Transform::PrettyJson.apply("{\n  \"a\": }").unwrap_err();
         assert_eq!(err, TransformError::InvalidJson { line: 2, column: 8 });
+    }
+
+    #[test]
+    fn json_that_is_too_deep_is_not_called_invalid() {
+        let nested = |depth| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        assert_eq!(run(Transform::MinifyJson, &nested(128)), nested(128));
+        assert_eq!(
+            Transform::PrettyJson.apply(&nested(129)).unwrap_err(),
+            TransformError::JsonTooDeep { limit: 128 }
+        );
     }
 }
