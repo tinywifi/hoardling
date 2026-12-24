@@ -20,6 +20,7 @@ pub struct Server {
 
 pub struct Client {
     path: PathBuf,
+    user: libc::uid_t,
 }
 
 pub struct Stream {
@@ -28,6 +29,7 @@ pub struct Stream {
 }
 
 pub fn claim(dir: &Path) -> io::Result<Claim> {
+    let user = user();
     let folder = private_folder(dir)?;
     let path = folder.join(SOCKET);
     let lock = File::options()
@@ -39,14 +41,14 @@ pub fn claim(dir: &Path) -> io::Result<Claim> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            return Ok(Claim::Running(super::Client(Client { path })));
+            return Ok(Claim::Running(super::Client(Client { path, user })));
         }
         Err(TryLockError::Error(e)) => return Err(e),
     }
     // Somebody may have deleted the lock file of a running instance, so
     // the socket only goes once nobody answers there.
     match UnixStream::connect(&path) {
-        Ok(_) => return Ok(Claim::Running(super::Client(Client { path }))),
+        Ok(_) => return Ok(Claim::Running(super::Client(Client { path, user }))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(&path)?,
         Err(e) => return Err(e),
@@ -70,8 +72,7 @@ pub fn elevated() -> bool {
 /// inside the data folder unless that makes the path of the socket too
 /// long. Then it is in /tmp, under a name that every start arrives at.
 pub fn private_folder(dir: &Path) -> io::Result<PathBuf> {
-    // SAFETY: always succeeds and touches no memory.
-    let user = unsafe { libc::geteuid() };
+    let user = user();
     let mut folder = dir.join("run");
     if folder.join(SOCKET).as_os_str().len() >= MAX_SOCKET_PATH {
         let name = blake3::hash(dir.as_os_str().as_encoded_bytes()).to_hex();
@@ -92,6 +93,46 @@ pub fn private_folder(dir: &Path) -> io::Result<PathBuf> {
     Ok(folder)
 }
 
+fn user() -> libc::uid_t {
+    // SAFETY: always succeeds and touches no memory.
+    unsafe { libc::geteuid() }
+}
+
+/// The user that the other side runs as.
+fn peer(socket: &UnixStream) -> io::Result<libc::uid_t> {
+    #[cfg(target_os = "linux")]
+    let (result, user) = {
+        let mut peer = libc::ucred {
+            pid: 0,
+            uid: libc::uid_t::MAX,
+            gid: 0,
+        };
+        let mut size = size_of_val(&peer) as libc::socklen_t;
+        // SAFETY: the size given is that of `peer`.
+        let result = unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut peer).cast(),
+                &mut size,
+            )
+        };
+        (result, peer.uid)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (result, user) = {
+        let (mut user, mut group) = (libc::uid_t::MAX, 0);
+        // SAFETY: both pointers are to values that outlive the call.
+        let result = unsafe { libc::getpeereid(socket.as_raw_fd(), &mut user, &mut group) };
+        (result, user)
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(user)
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
@@ -101,14 +142,14 @@ impl Drop for Server {
 impl Server {
     pub fn next(&mut self, talk: impl FnOnce(&mut Stream)) -> io::Result<()> {
         let (socket, _) = self.listener.accept()?;
-        talk(&mut Stream::new(socket, Instant::now())?);
+        talk(&mut Stream::new(socket, user(), Instant::now())?);
         Ok(())
     }
 }
 
 impl Client {
     pub fn connect(&self, until: Instant) -> io::Result<Stream> {
-        Stream::new(UnixStream::connect(&self.path)?, until)
+        Stream::new(UnixStream::connect(&self.path)?, self.user, until)
     }
 }
 
@@ -123,7 +164,15 @@ pub fn not_ready(e: &io::Error) -> bool {
 impl Stream {
     // Waits with poll, because macOS refuses to set a time limit on a
     // socket whose other side has already closed.
-    fn new(socket: UnixStream, until: Instant) -> io::Result<Stream> {
+    fn new(socket: UnixStream, user: libc::uid_t, until: Instant) -> io::Result<Stream> {
+        // The folder may be inside one that somebody else can write to, and be
+        // another one by now.
+        if peer(&socket)? != user {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "another user has taken the place of Hoardling",
+            ));
+        }
         socket.set_nonblocking(true)?;
         Ok(Stream { socket, until })
     }
@@ -193,6 +242,19 @@ mod tests {
         assert_eq!(mode(&dir.path().join("run")), 0o700);
         assert_eq!(mode(&dir.path().join("run/socket")), 0o600);
         assert_eq!(mode(&dir.path().join("run/lock")), 0o600);
+    }
+
+    #[test]
+    fn a_socket_of_another_user_is_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        first(dir.path())
+            .serve(|command| panic!("{command:?} got through"))
+            .unwrap();
+        // Expecting somebody else makes our own socket the foreign one.
+        let mut client = running(dir.path());
+        client.0.user += 1;
+        let error = client.send(&Command::Show).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

@@ -13,8 +13,10 @@ use windows::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    GetAce, GetSidSubAuthority, GetTokenInformation, LABEL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    SYSTEM_MANDATORY_LABEL_ACE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
+    TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -31,6 +33,9 @@ use windows::Win32::System::Threading::{
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 const BUFFER: u32 = 64 * 1024;
+
+// The integrity level of a program that was started the usual way.
+const NORMAL_LEVEL: u32 = 0x2000;
 
 // The only instance of the pipe. It is reused for every client, so the
 // name is never free for another program to take.
@@ -141,7 +146,7 @@ impl Client {
             })?;
         let stream = Stream::new(pipe.into(), until)?;
         // Any program could have taken the name before we started.
-        if owner(stream.handle())? != self.user {
+        if !is_trusted(stream.handle(), &self.user)? {
             return Err(not_ours());
         }
         Ok(stream)
@@ -151,7 +156,7 @@ impl Client {
 fn not_ours() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "Hoardling is already running as an administrator or another user",
+        "another user or a sandboxed program has taken the place of Hoardling",
     )
 }
 
@@ -280,24 +285,39 @@ pub fn elevated() -> bool {
     asked.is_err() || elevation.TokenIsElevated != 0
 }
 
-fn owner(pipe: HANDLE) -> io::Result<String> {
+/// Whether the pipe was made by this user, and not by a program that has fewer
+/// rights than normal ones, such as the inside of a browser.
+fn is_trusted(pipe: HANDLE, user: &str) -> io::Result<bool> {
     let mut id = PSID::default();
+    let mut labels = std::ptr::null_mut();
+    let mut label = std::ptr::null_mut();
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: `id` points into the descriptor, which is freed after its use.
+    // SAFETY: `id` and the labels are in the descriptor, which is freed after
+    // their use. The level of a label is the first and only part of its id.
     unsafe {
         GetSecurityInfo(
             pipe,
             SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
+            OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
             Some(&mut id),
             None,
             None,
-            None,
+            Some(&mut labels),
             Some(&mut descriptor),
         )
         .ok()?;
         let _descriptor = Allocated(descriptor.0);
-        id_text(id)
+        if id_text(id)? != user {
+            return Ok(false);
+        }
+        // Windows labels whatever such a program makes. No label means normal.
+        if labels.is_null() || (*labels).AceCount == 0 {
+            return Ok(true);
+        }
+        GetAce(labels, 0, &mut label)?;
+        let label = label.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+        let level = PSID((&raw mut (*label).SidStart).cast());
+        Ok(*GetSidSubAuthority(level, 0) >= NORMAL_LEVEL)
     }
 }
 
@@ -327,7 +347,7 @@ impl Drop for Allocated {
 #[cfg(test)]
 mod tests {
     use super::super::Client;
-    use super::super::tests::{first, running};
+    use super::super::tests::{echo, first, running};
     use super::*;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::Win32::Foundation::HANDLE;
@@ -339,7 +359,9 @@ mod tests {
     use windows::Win32::Security::{
         CREATE_RESTRICTED_TOKEN_FLAGS, CreateRestrictedToken, DACL_SECURITY_INFORMATION,
         ImpersonateLoggedOnUser, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-        RevertToSelf, SID_AND_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY,
+        RevertToSelf, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+        TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        TokenIntegrityLevel,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::core::{HSTRING, PWSTR};
@@ -395,22 +417,40 @@ mod tests {
         text(descriptor)
     }
 
-    // Windows keeps everything about us except the right to be let in as
-    // `user`, which is how any other account looks to the pipe.
-    fn connect_without_being(user: &str, client: &Client) -> io::Result<Stream> {
+    const SANDBOXED_LEVEL: u32 = 0x1000;
+    const SE_GROUP_INTEGRITY: u32 = 0x20;
+
+    fn id(text: &str) -> Allocated {
         let mut id = PSID::default();
+        unsafe { ConvertStringSidToSidW(&HSTRING::from(text), &mut id).unwrap() };
+        Allocated(id.0)
+    }
+
+    // Lets this thread act with our own rights at an integrity level. Without
+    // the right to be let in as `user`, that is how any other account looks
+    // to the pipe.
+    fn as_program<T>(level: u32, user: Option<&str>, act: impl FnOnce() -> T) -> T {
+        let user = user.map(id);
+        let without: Vec<_> = user
+            .iter()
+            .map(|user| SID_AND_ATTRIBUTES {
+                Sid: PSID(user.0),
+                Attributes: 0,
+            })
+            .collect();
+        let level = id(&format!("S-1-16-{level}"));
+        let label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: PSID(level.0),
+                Attributes: SE_GROUP_INTEGRITY,
+            },
+        };
         let mut ours = HANDLE::default();
         let mut other = HANDLE::default();
         unsafe {
-            ConvertStringSidToSidW(&HSTRING::from(user), &mut id).unwrap();
-            let id = Allocated(id.0);
-            let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE;
+            let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE | TOKEN_ADJUST_DEFAULT;
             OpenProcessToken(GetCurrentProcess(), access, &mut ours).unwrap();
             let ours = OwnedHandle::from_raw_handle(ours.0);
-            let without = [SID_AND_ATTRIBUTES {
-                Sid: PSID(id.0),
-                Attributes: 0,
-            }];
             CreateRestrictedToken(
                 HANDLE(ours.as_raw_handle()),
                 CREATE_RESTRICTED_TOKEN_FLAGS(0),
@@ -421,11 +461,23 @@ mod tests {
             )
             .unwrap();
             let other = OwnedHandle::from_raw_handle(other.0);
-            ImpersonateLoggedOnUser(HANDLE(other.as_raw_handle())).unwrap();
-            let result = client.0.connect(Instant::now() + TURN_LIMIT);
+            let token = HANDLE(other.as_raw_handle());
+            SetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                (&raw const label).cast(),
+                size_of_val(&label) as u32,
+            )
+            .unwrap();
+            ImpersonateLoggedOnUser(token).unwrap();
+            let result = act();
             RevertToSelf().unwrap();
             result
         }
+    }
+
+    fn connect(client: &Client) -> io::Result<Stream> {
+        client.0.connect(Instant::now() + TURN_LIMIT)
     }
 
     #[test]
@@ -440,7 +492,8 @@ mod tests {
             as_windows_writes(&format!("O:{user}D:P(A;;FA;;;{user})"))
         );
 
-        let error = connect_without_being(&user, &client).err().unwrap();
+        let stranger = as_program(NORMAL_LEVEL, Some(&user), || connect(&client));
+        let error = stranger.err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 
         // The same caller gets into a pipe that is open to everyone.
@@ -450,7 +503,53 @@ mod tests {
             name,
             user: user.clone(),
         });
-        connect_without_being(&user, &open).unwrap();
+        as_program(NORMAL_LEVEL, Some(&user), || connect(&open)).unwrap();
+    }
+
+    #[test]
+    fn a_normal_installer_can_quit_an_elevated_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        first(dir.path()).serve(echo).unwrap();
+        let client = running(dir.path());
+        let answer = as_program(NORMAL_LEVEL, None, || client.send(&Command::Quit));
+        assert_eq!(answer.unwrap(), Ok("quit".into()));
+    }
+
+    #[test]
+    fn sandboxed_programs_are_kept_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let _server = first(dir.path());
+        let client = running(dir.path());
+        let inside = as_program(SANDBOXED_LEVEL, None, || connect(&client));
+        let error = inside.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_pipe_of_a_sandboxed_program_is_not_trusted() {
+        let user = current_user().unwrap();
+        let name = format!(r"\\.\pipe\hoardling-test-{}", std::process::id());
+        let rights = format!("O:{user}D:(A;;GA;;;WD)");
+        let make = || create(&name, &rights);
+        let client = Client(super::Client {
+            name: name.clone(),
+            user,
+        });
+
+        let taken = as_program(SANDBOXED_LEVEL, None, make).unwrap();
+        let error = connect(&client).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        drop(taken);
+
+        let _ours = make().unwrap();
+        connect(&client).unwrap();
+    }
+
+    #[test]
+    fn elevation_is_noticed() {
+        // Only administrators may open a whole disk.
+        let disk = File::open(r"\\.\PhysicalDrive0");
+        assert_eq!(elevated(), disk.is_ok());
     }
 
     #[test]
