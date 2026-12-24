@@ -17,12 +17,22 @@ pub fn type_text(_text: &str, _delay: Duration, _stop: &AtomicBool) -> Result<Ty
     ))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Typed {
     /// Characters of the text that were typed; CR LF counts as two.
     pub typed: usize,
     /// False when the stop flag, Escape or a change of window ended it early.
     pub finished: bool,
+}
+
+// Without `typed`, which is the length of a password, so that no log gets it.
+impl std::fmt::Debug for Typed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut shown = f.debug_struct("Typed");
+        shown
+            .field("finished", &self.finished)
+            .finish_non_exhaustive()
+    }
 }
 
 // Two calls at once would mix their keys.
@@ -301,6 +311,15 @@ mod tests {
 
     fn typed(typed: usize, finished: bool) -> Typed {
         Typed { typed, finished }
+    }
+
+    #[test]
+    fn the_result_does_not_print_how_much_was_typed() {
+        // For a password that is its length.
+        assert_eq!(
+            format!("{:?}", typed(12, true)),
+            "Typed { finished: true, .. }"
+        );
     }
 
     #[test]
