@@ -84,7 +84,8 @@ pub(crate) fn from_html(
     limit: usize,
     clock: &mut Clock,
 ) -> Result<(String, bool), NoText> {
-    let html = String::from_utf8_lossy(html);
+    let html = std::str::from_utf8(html).map_err(|_| NoText::Unclear)?;
+    clock.check()?;
     let mut rest = html.trim_end_matches('\0');
     if rest.contains('\0') {
         return Err(NoText::Unclear);
@@ -107,6 +108,8 @@ pub(crate) fn from_html(
                 None => (c, 1),
             },
             '&' => reference(rest)?.unwrap_or((c, 1)),
+            // Somebody has put it in place of a letter that could not be read.
+            '\u{fffd}' => return Err(NoText::Unclear),
             _ => (c, c.len_utf8()),
         };
         rest = &rest[len..];
@@ -347,7 +350,8 @@ struct Rtf {
 }
 
 /// Stops after `limit` bytes of text, and tells if it had to. Bytes that belong to another code page than
-/// 1252 are refused. Most programs write such letters by their number as well.
+/// 1252 are refused, and so are those of an unknown one. Most programs write such
+/// letters by their number as well.
 pub(crate) fn from_rtf(
     rtf: &[u8],
     limit: usize,
@@ -368,7 +372,7 @@ pub(crate) fn from_rtf(
             fallback: 1,
         },
         foreign_fonts: HashMap::new(),
-        foreign: false,
+        foreign: true,
         first_font: 0,
         defined_font: 0,
         to_skip: 0,
@@ -600,6 +604,7 @@ mod tests {
             ("Schl\u{fc}ssel \u{1f511}", "Schl\u{fc}ssel \u{1f511}"),
             ("", ""),
             ("<img src=x>", ""),
+            ("<b title='\u{fffd}'>x", "x"),
         ] {
             assert_eq!(html(markup).as_deref(), Ok(text), "{markup}");
         }
@@ -614,9 +619,12 @@ mod tests {
             "<!-- a",
             "<style>a",
             "a\0b",
+            "a\u{fffd}b",
         ] {
             assert_eq!(html(markup), Err(Unclear), "{markup}");
         }
+        let latin = from_html(b"Schl\xfcssel", LIMIT, &mut clock());
+        assert_eq!(latin, Err(Unclear));
     }
 
     #[test]
@@ -657,11 +665,19 @@ mod tests {
             r"plain",
             r"{\rtf1\ansi\ansicpg1251 \'ef}",
             r"{\rtf1\mac \'ef}",
+            r"{\rtf1\ansi \'ef}",
         ] {
             let result = from_rtf(file.as_bytes(), LIMIT, &mut clock());
             assert_eq!(result, Err(Unclear), "{file}");
         }
         assert_eq!(rtf(&"{".repeat(MAX_DEPTH + 1)), Err(Unclear));
+        for (file, text) in [
+            (r"{\rtf1 a}", "a"),
+            (r"{\rtf1{\fonttbl{\f0\fcharset0 A;}}\f0 \'ef}", "ï"),
+        ] {
+            let result = from_rtf(file.as_bytes(), LIMIT, &mut clock());
+            assert_eq!(result, Ok((text.into(), false)), "{file}");
+        }
     }
 
     #[test]
