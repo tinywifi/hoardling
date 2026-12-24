@@ -249,7 +249,7 @@ component Preview inherits Rectangle {
             width: self.source.width * 1px * self.fit;
             height: self.source.height * 1px * self.fit;
             accessible-role: image;
-            accessible-label: "Copied image";
+            accessible-label: @tr("Copied image");
             // Nobody asks a hidden window for this, so it would hold on to the last image.
             changed source => { }
         }
@@ -332,7 +332,7 @@ export component MainWindow inherits Window {
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
     // What stands in for the list while it is empty.
-    property <string> nothing: root.rows.length > 0 ? "" : root.query.is-empty ? "Nothing copied yet" : "No matches";
+    property <string> nothing: root.rows.length > 0 ? "" : root.query.is-empty ? @tr("Nothing copied yet") : @tr("No matches");
 
     title: "Hoardling";
     preferred-width: 720px;
@@ -421,8 +421,10 @@ export component MainWindow inherits Window {
     }
 
     pure function label-of(clip: ClipRow) -> string {
-        let label = clip.line + ", " + clip.age + clip.age-unit;
-        return clip.pinned ? label + ", kept" : label;
+        if clip.pinned {
+            return @tr("{}, {}{}, kept", clip.line, clip.age, clip.age-unit);
+        }
+        return @tr("{}, {}{}", clip.line, clip.age, clip.age-unit);
     }
 
     function move(by: int, extend: bool) -> bool {
@@ -469,7 +471,7 @@ export component MainWindow inherits Window {
 
             hint := QuietLabel {
                 x: Theme.edge;
-                text: "Search";
+                text: @tr("Search");
                 font-size: 15px;
                 visible: root.query.is-empty && input.preedit-text.is-empty;
                 accessible-role: none;
@@ -486,7 +488,7 @@ export component MainWindow inherits Window {
                 selection-background-color: Theme.accent;
                 selection-foreground-color: Theme.on-accent;
                 vertical-alignment: center;
-                accessible-label: "Search clips";
+                accessible-label: @tr("Search clips");
                 edited => { root.search(self.text); }
                 key-pressed(event) => { return root.handle(event); }
                 changed has-focus => {
@@ -511,7 +513,7 @@ export component MainWindow inherits Window {
 
                 clips := ListView {
                     accessible-role: list;
-                    accessible-label: "Clips";
+                    accessible-label: @tr("Clips");
                     accessible-item-count: root.rows.length;
 
                     for clip[index] in root.rows: VerticalLayout {
@@ -526,7 +528,7 @@ export component MainWindow inherits Window {
                             height: Theme.row;
                             QuietLabel {
                                 x: Theme.edge;
-                                text: "kept";
+                                text: @tr("kept");
                             }
                         }
 
