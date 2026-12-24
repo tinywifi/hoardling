@@ -1295,3 +1295,20 @@ fn a_copy_with_nothing_to_clean_is_stored_as_it_is() {
         assert!(store.original(id).unwrap().is_empty());
     }
 }
+
+#[test]
+fn a_template_mark_stays_with_the_clip() {
+    let (mut store, [a, b]) = store_with(["a", "b"]);
+    let template = |store: &Store, id| store.details(id).unwrap().unwrap().template;
+    assert!(!template(&store, a));
+    store.set_template(a, true).unwrap();
+    store.add(&text("a")).unwrap();
+    assert!(template(&store, a));
+    assert_eq!(store.set_text(a, "Dear {name}").unwrap(), a);
+    assert!(template(&store, a));
+    assert_eq!(store.set_text(a, "b").unwrap(), b);
+    assert!(template(&store, b));
+    store.set_template(b, false).unwrap();
+    assert!(!template(&store, b));
+    assert!(matches!(store.set_template(a, true), Err(Error::Missing)));
+}

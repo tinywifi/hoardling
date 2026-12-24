@@ -40,6 +40,7 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         pin_order INTEGER,
         expires_at INTEGER,
         wipe_after_paste INTEGER NOT NULL DEFAULT 0,
+        template INTEGER NOT NULL DEFAULT 0,
         hotkey TEXT,
         title TEXT,
         window_title TEXT,
@@ -165,6 +166,8 @@ pub struct Details {
     pub origin: Origin,
     pub expires_at: Option<i64>,
     pub wipe_after_paste: bool,
+    /// Placeholders in the text are filled in when pasting.
+    pub template: bool,
     /// The text was cleaned, and `restore_original` can undo that.
     pub has_original: bool,
 }
@@ -378,7 +381,7 @@ impl Store {
         Ok(self
             .conn
             .prepare_cached(
-                "SELECT created_at, window_title, page_address, expires_at, wipe_after_paste,
+                "SELECT created_at, window_title, page_address, expires_at, wipe_after_paste, template,
                     EXISTS (SELECT 1 FROM formats WHERE clip_id = clips.id AND original = 1)
                  FROM clips WHERE id = ?1 AND deleted_at IS NULL",
             )?
@@ -391,7 +394,8 @@ impl Store {
                     },
                     expires_at: r.get(3)?,
                     wipe_after_paste: r.get(4)?,
-                    has_original: r.get(5)?,
+                    template: r.get(5)?,
+                    has_original: r.get(6)?,
                 })
             })
             .optional()?)

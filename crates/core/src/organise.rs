@@ -391,6 +391,18 @@ impl Store {
         Ok(tx.commit()?)
     }
 
+    /// Marks a clip whose placeholders are filled in when it is pasted.
+    pub fn set_template(&mut self, id: ClipId, on: bool) -> Result<(), Error> {
+        let changed = self
+            .conn
+            .prepare_cached("UPDATE clips SET template = ?2 WHERE id = ?1 AND deleted_at IS NULL")?
+            .execute(params![id.0, on])?;
+        if changed == 0 {
+            return Err(Error::Missing);
+        }
+        Ok(())
+    }
+
     // Takes the write lock at once, so what is checked first still holds when
     // the change is made.
     pub(crate) fn begin(&mut self) -> rusqlite::Result<Transaction<'_>> {
@@ -426,10 +438,10 @@ fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
     let mut values: Vec<Value> = conn
         .prepare_cached(
             "SELECT id, seq, used_at, keep, group_id, pin, pin_order, title, hotkey,
-                    expires_at, wipe_after_paste
+                    expires_at, wipe_after_paste, template
              FROM clips WHERE id = ?1",
         )?
-        .query_row([from.0], |r| (0..11).map(|i| r.get(i)).collect())?;
+        .query_row([from.0], |r| (0..12).map(|i| r.get(i)).collect())?;
     values[0] = into.into();
     delete_in(conn, &[from])?;
     conn.prepare_cached(
@@ -443,7 +455,8 @@ fn merge(conn: &Connection, from: ClipId, into: i64) -> rusqlite::Result<()> {
             title = COALESCE(title, ?8),
             hotkey = COALESCE(hotkey, ?9),
             expires_at = MIN(COALESCE(expires_at, ?10), COALESCE(?10, expires_at)),
-            wipe_after_paste = MAX(wipe_after_paste, ?11)
+            wipe_after_paste = MAX(wipe_after_paste, ?11),
+            template = MAX(template, ?12)
          WHERE id = ?1",
     )?
     .execute(params_from_iter(values))?;
