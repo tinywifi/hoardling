@@ -2,7 +2,6 @@ use hoardling_core::{Capture, Format};
 use std::fmt;
 
 mod clock;
-#[cfg(not(any(windows, target_os = "macos")))]
 pub mod fake;
 
 #[cfg(target_os = "macos")]
@@ -16,6 +15,12 @@ mod strips;
 pub mod windows;
 
 pub use clock::utc_offset_minutes;
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use fake::start;
+#[cfg(target_os = "macos")]
+pub use macos::platform::start;
+#[cfg(windows)]
+pub use windows::platform::start;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -62,12 +67,30 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Belongs to the UI thread.
 pub trait Platform {
-    /// `None` when the clipboard is empty, marked private, or was last written by us.
-    fn read_clipboard(&self) -> Result<Option<Capture>, Error>;
-    fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error>;
+    fn clipboard(&self) -> Box<dyn Clipboard>;
+    /// Keeps the app in front as the one to paste into. Comes before our window opens.
     fn remember_target(&self);
-    fn paste(&self) -> Result<Pasted, Error>;
+    /// Hands the front back to that app. Comes after our window is hidden.
+    fn give_way(&self);
+    /// Makes our app the active one. Comes after our window is shown.
+    fn come_forward(&self);
+    /// Shows the system's own question where pasting needs a permission.
+    fn ask_to_paste(&self);
+    /// Replaces the hotkey with the same id.
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;
+    /// Shows in the tray whether copies are being recorded.
+    fn set_paused(&self, on: bool);
     fn set_autostart(&self, on: bool) -> Result<(), Error>;
+}
+
+/// Each call can block for seconds while another program is slow, so this never goes on the UI
+/// thread.
+pub trait Clipboard: Send {
+    /// `None` when the clipboard is empty, marked private, or was last written by us.
+    fn read(&self) -> Result<Option<Capture>, Error>;
+    fn write(&self, formats: &[Format]) -> Result<(), Error>;
+    /// Sends the paste keys to the remembered app.
+    fn paste(&self) -> Result<Pasted, Error>;
 }

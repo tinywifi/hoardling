@@ -40,17 +40,16 @@ const MODIFIERS: [VIRTUAL_KEY; 8] = [
     VK_RWIN,
 ];
 
-/// Call from the main thread, when the hotkey fires and before our window opens.
+/// Call from the main thread, when the hotkey fires and before our window opens. With the taskbar
+/// or the desktop in front there is no target, rather than the one from last time.
 pub fn remember_target() {
     // SAFETY: plain queries with no pointers.
-    let hwnd = unsafe { GetForegroundWindow() };
-    // SAFETY: plain query.
-    if !is_usable(hwnd, unsafe { GetCurrentProcessId() }) {
+    let (hwnd, own_pid) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
+    let found = Target::capture(hwnd);
+    if found.as_ref().is_some_and(|target| target.pid == own_pid) {
         return;
     }
-    if let Some(target) = Target::capture(hwnd) {
-        *lock_target() = Some(target);
-    }
+    *lock_target() = found.filter(|_| is_usable(hwnd, own_pid));
 }
 
 /// Blocks for up to 300 ms waiting for the target to come forward, so call it
@@ -159,7 +158,13 @@ fn class_name(hwnd: HWND) -> String {
 fn is_shell_class(class: &str) -> bool {
     matches!(
         class,
-        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW"
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "Progman"
+            | "WorkerW"
+            // Where the tray icons go that do not fit, on Windows 10 and on 11.
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
     )
 }
 
@@ -487,6 +492,7 @@ mod tests {
         }
         assert!(is_shell_class("Shell_TrayWnd"));
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
+        assert!(is_shell_class("TopLevelWindowForOverflowXamlIsland"));
         assert!(!is_shell_class("Notepad"));
     }
 

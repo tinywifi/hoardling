@@ -1,0 +1,66 @@
+use super::{autostart, clipboard, paste};
+use crate::shell::Shell;
+use crate::{Clipboard, Error, Event, Pasted, Platform};
+use hoardling_core::{Capture, Format};
+use std::rc::Rc;
+
+struct Windows {
+    shell: Shell,
+    _listener: clipboard::Listener,
+}
+
+/// Call on the UI thread once its event loop is running. `on_event` runs in the middle of system
+/// calls, so it should only post the event.
+pub fn start(on_event: impl Fn(Event) + 'static) -> Result<Box<dyn Platform>, Error> {
+    let on_event: Rc<dyn Fn(Event)> = Rc::new(on_event);
+    let changed = on_event.clone();
+    let shell = Shell::new(on_event)?;
+    let listener = clipboard::Listener::new(Box::new(move || changed(Event::ClipboardChanged)))?;
+    Ok(Box::new(Windows {
+        shell,
+        _listener: listener,
+    }))
+}
+
+impl Platform for Windows {
+    fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(System)
+    }
+
+    fn remember_target(&self) {
+        paste::remember_target();
+    }
+
+    // Hiding the window is enough here, and so is showing it.
+    fn give_way(&self) {}
+    fn come_forward(&self) {}
+    fn ask_to_paste(&self) {}
+
+    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
+        self.shell.set_hotkey(id, keys)
+    }
+
+    fn set_paused(&self, on: bool) {
+        self.shell.set_paused(on);
+    }
+
+    fn set_autostart(&self, on: bool) -> Result<(), Error> {
+        autostart::set(on)
+    }
+}
+
+struct System;
+
+impl Clipboard for System {
+    fn read(&self) -> Result<Option<Capture>, Error> {
+        clipboard::read()
+    }
+
+    fn write(&self, formats: &[Format]) -> Result<(), Error> {
+        clipboard::write(formats)
+    }
+
+    fn paste(&self) -> Result<Pasted, Error> {
+        paste::paste()
+    }
+}
