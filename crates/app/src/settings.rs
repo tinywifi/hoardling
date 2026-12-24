@@ -793,7 +793,8 @@ fn back_up(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = dir.join(format!("{FILE}.tmp"));
+    // Another copy of the app may be saving at the same time.
+    let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
     let result = write_synced(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -1182,9 +1183,11 @@ mod tests {
     #[test]
     fn save_leaves_only_the_file_behind() {
         let dir = tempfile::tempdir().unwrap();
+        // Another copy of the app could be writing under this name.
+        fs::create_dir(dir.path().join("settings.toml.tmp")).unwrap();
         change(dir.path(), |s| s.autostart = true);
         assert!(Settings::load(dir.path()).settings.autostart);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
