@@ -62,7 +62,15 @@ pub(super) fn base64_decode(input: &str) -> Result<String, TransformError> {
     if held_bits == 6 || held != 0 || !padded {
         return Err(invalid(input.trim_end().len()));
     }
-    String::from_utf8(out).map_err(|_| TransformError::NotText)
+    into_text(out)
+}
+
+fn into_text(bytes: Vec<u8>) -> Result<String, TransformError> {
+    // Windows ends clipboard text at the first zero, so the rest would be lost.
+    if bytes.contains(&0) {
+        return Err(TransformError::NotText);
+    }
+    String::from_utf8(bytes).map_err(|_| TransformError::NotText)
 }
 
 /// Meant for one value inside an address, so `/`, `?`, `&` and the like are encoded as well.
@@ -103,7 +111,7 @@ pub(super) fn url_decode(input: &str) -> Result<String, TransformError> {
             return Err(TransformError::InvalidPercent { line, column });
         }
     }
-    String::from_utf8(out).map_err(|_| TransformError::NotText)
+    into_text(out)
 }
 
 #[cfg(test)]
@@ -116,7 +124,7 @@ mod tests {
         "f",
         "fo",
         "foo",
-        "a b&c=d/é?+%~\r\n\t\0",
+        "a b&c=d/é?+%~\r\n\t",
         "שלום עולם",
         "Привет, е\u{308}",
         "👨\u{200d}👩\u{200d}👧 🏳️\u{200d}🌈",
@@ -186,6 +194,15 @@ mod tests {
     fn decoded_bytes_must_be_text() {
         assert_eq!(
             fails(Transform::Base64Decode, "Zm9v//79"),
+            TransformError::NotText
+        );
+        // Windows ends clipboard text at the first zero, so the rest would be lost.
+        assert_eq!(
+            fails(Transform::Base64Decode, "YQBi"),
+            TransformError::NotText
+        );
+        assert_eq!(
+            fails(Transform::UrlDecode, "a%00b"),
             TransformError::NotText
         );
         assert_eq!(
