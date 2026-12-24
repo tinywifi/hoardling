@@ -6,6 +6,7 @@ use std::{
     net::SocketAddr,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread::{self, ThreadId},
 };
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 use zeroize::Zeroizing;
@@ -194,6 +195,10 @@ pub struct Peers(Arc<Inner>);
 struct Inner {
     me: Identity,
     known: Mutex<Known>,
+    /// Held while a clip is handed over to the app.
+    turn: Mutex<()>,
+    /// The thread that holds `turn`.
+    handing: Mutex<Option<ThreadId>>,
 }
 
 #[derive(Default)]
@@ -218,6 +223,8 @@ impl Peers {
         Ok(Peers(Arc::new(Inner {
             me,
             known: Mutex::new(known),
+            turn: Mutex::default(),
+            handing: Mutex::default(),
         })))
     }
 
@@ -256,8 +263,11 @@ impl Peers {
         id
     }
 
+    /// Ends the connections of this machine. No clip from it arrives once this has returned, so
+    /// it waits for one that is being handed over.
     pub fn remove(&self, id: &PeerId) {
         self.known().machines.retain(|m| m.id != *id);
+        self.settle();
     }
 
     /// For a machine that is not in the list, nothing is allowed.
@@ -265,10 +275,12 @@ impl Peers {
         self.find(id).map(|m| m.switches).unwrap_or_default()
     }
 
+    /// Waits like `remove`, so that nothing arrives any more that is turned off here.
     pub fn set_switches(&self, id: &PeerId, switches: Switches) {
         if let Some(machine) = self.known().machines.iter_mut().find(|m| m.id == *id) {
             machine.switches = switches;
         }
+        self.settle();
     }
 
     pub fn set_never_send(&self, apps: &[String]) {
@@ -279,9 +291,30 @@ impl Peers {
         &self.0.me
     }
 
-    fn known(&self) -> MutexGuard<'_, Known> {
-        self.0.known.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Does `work`, which looks at the rules and hands a clip to the app, while no one else does.
+    pub(crate) fn hand_over<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _turn = lock(&self.0.turn);
+        *lock(&self.0.handing) = Some(thread::current().id());
+        let result = work();
+        *lock(&self.0.handing) = None;
+        result
     }
+
+    /// Waits until a clip that was let through before now has been handed over. The app may
+    /// change the rules while it is given a clip, and that must not wait for itself.
+    pub(crate) fn settle(&self) {
+        if *lock(&self.0.handing) != Some(thread::current().id()) {
+            drop(lock(&self.0.turn));
+        }
+    }
+
+    fn known(&self) -> MutexGuard<'_, Known> {
+        lock(&self.0.known)
+    }
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Known {

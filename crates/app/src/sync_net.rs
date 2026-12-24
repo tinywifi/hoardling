@@ -181,7 +181,8 @@ fn read_file(path: &Path, most: u64) -> io::Result<Vec<u8>> {
 
 /// Listens for clips from paired machines until the listener is stopped or dropped. `on` is
 /// called on other threads, for one clip at a time. It has to return soon, because the sender
-/// waits for it. Received files are saved in `folder`, which is made when the first one comes.
+/// waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`. So `on`
+/// must never wait for a thread that calls one of these. It may call them itself. Received files are saved in `folder`, which is made when the first one comes.
 pub fn start(
     peers: Peers,
     folder: PathBuf,
@@ -199,7 +200,7 @@ pub fn listen(
 ) -> io::Result<Listener> {
     let folder: Arc<Path> = folder.into();
     let on = Arc::new(Mutex::new(on));
-    open(port, move |socket, shared| {
+    open(port, &peers.clone(), move |socket, shared| {
         while let Some((stream, from)) = shared.next(&socket) {
             let guest = shared.admit(from.ip());
             let (peers, folder, on) = (peers.clone(), folder.clone(), on.clone());
@@ -252,12 +253,15 @@ fn take_clip(
         hoardling_sync::receive_if(&mut wire, peers.identity(), &known, MAX_BYTES, accept);
     let (sender, formats) = received.ok()?;
     let from = PeerId::from(known.get(sender)?);
-    if stopped() {
-        return None;
-    }
-    // The switches are read now, since they may have changed after the connection was opened.
-    let clip = incoming(peers.switches(&from).receive, folder, formats)?;
-    on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
+    peers.hand_over(|| {
+        if stopped() {
+            return None;
+        }
+        // The switches may have changed after the connection was opened.
+        let clip = incoming(receives(&from), folder, formats)?;
+        on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
+        Some(())
+    })?;
     wire.release().ok()
 }
 
@@ -484,8 +488,8 @@ pub fn offer_pair(
     code: &str,
     done: impl FnOnce(Result<PeerId, PairError>) + Send + 'static,
 ) -> io::Result<Listener> {
-    let (peers, my_name, code) = (peers.clone(), my_name.to_string(), code.to_string());
-    open(0, move |socket, shared| {
+    let (theirs, my_name, code) = (peers.clone(), my_name.to_string(), code.to_string());
+    open(0, peers, move |socket, shared| {
         let Some((stream, from)) = shared.next(&socket) else {
             return;
         };
@@ -494,8 +498,8 @@ pub fn offer_pair(
             let stop = || shared.stopped();
             let wire = Wire::new(stream, &stop, SILENCE);
             let wire = wire.map_err(|_| PairError::Net(SendError::CutOff))?;
-            pair(wire, from.ip(), &peers, |s| {
-                offer_pairing(s, peers.identity(), &my_name, &code)
+            pair(wire, from.ip(), &theirs, |s| {
+                offer_pairing(s, theirs.identity(), &my_name, &code)
             })
         };
         in_background(work, Err(PairError::Net(SendError::CutOff)), done);
@@ -732,6 +736,7 @@ impl<S> Write for Held<S> {
 /// An open port. It is closed when this is stopped or dropped.
 pub struct Listener {
     port: u16,
+    peers: Peers,
     shared: Arc<Shared>,
     thread: JoinHandle<()>,
 }
@@ -748,7 +753,10 @@ impl Listener {
         all
     }
 
-    /// Nothing listens any more when this returns, and connections that are open end.
+    /// Connections that are open end, and no clip arrives any more once this has returned. It
+    /// waits for a clip that is being handed over. If this computer lets no connection to itself
+    /// through, it takes a second, and the port stays open until the next one from outside. So
+    /// this and dropping do not belong on the thread that draws the window.
     pub fn stop(self) {}
 }
 
@@ -763,6 +771,7 @@ impl Drop for Listener {
             let _ = TcpStream::connect_timeout(&own, Duration::from_millis(100));
             thread::sleep(Duration::from_millis(5));
         }
+        self.peers.settle();
     }
 }
 
@@ -783,6 +792,7 @@ fn own_addresses() -> Vec<IpAddr> {
 // Only IPv4, so that one socket is enough. A home network always has it.
 fn open(
     port: u16,
+    peers: &Peers,
     accept: impl FnOnce(TcpListener, Arc<Shared>) + Send + 'static,
 ) -> io::Result<Listener> {
     let socket = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
@@ -792,6 +802,7 @@ fn open(
     let thread = thread::Builder::new().spawn(move || accept(socket, theirs))?;
     Ok(Listener {
         port,
+        peers: peers.clone(),
         shared,
         thread,
     })
@@ -1376,6 +1387,81 @@ mod tests {
         same.truncate(1);
         let again = shared.admit(ip(11));
         assert!(again.take_place(id));
+    }
+
+    /// Two machines send. While the first clip is in the callback, the second is complete and
+    /// waits. `end` gets the second machine, and nothing may arrive once it has returned.
+    fn end_while_one_waits(end: impl FnOnce(&Peers, &PeerId, Listener) + Send) {
+        let (desk, tower, laptop) = (machine(), machine(), machine());
+        let (tell, got) = mpsc::channel();
+        let (go_on, until) = mpsc::channel::<()>();
+        let on = move |r: Received| {
+            tell.send(r.from).unwrap();
+            let _ = until.recv();
+        };
+        let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
+        let port = listener.port();
+        let ids = [&desk, &tower].map(|m| laptop.knows(m, 1));
+
+        let _first = desk.start_send(&desk.knows(&laptop, port), text("one"), Arc::default());
+        assert!(got.recv_timeout(LONG).unwrap() == ids[0]);
+        let to = tower.knows(&laptop, port);
+        let second = tower.start_send(&to, text("two"), Arc::default());
+        assert!(second.recv_timeout(Duration::from_millis(500)).is_err());
+
+        thread::scope(|s| {
+            let ending = s.spawn(|| end(&laptop.peers, &ids[1], listener));
+            thread::sleep(Duration::from_millis(300));
+            drop(go_on);
+            ending.join().unwrap();
+        });
+        assert!(got.recv_timeout(Duration::from_millis(500)).is_err());
+        assert!(second.recv_timeout(LONG).unwrap().is_err());
+    }
+
+    #[test]
+    fn nothing_arrives_after_stop() {
+        end_while_one_waits(|_, _, listener| listener.stop());
+    }
+
+    #[test]
+    fn nothing_arrives_from_a_removed_machine() {
+        let mut kept = None;
+        end_while_one_waits(|peers, id, listener| {
+            peers.remove(id);
+            kept = Some(listener);
+        });
+    }
+
+    #[test]
+    fn nothing_arrives_once_its_switch_is_off() {
+        let mut kept = None;
+        end_while_one_waits(|peers, id, listener| {
+            let mut switches = peers.switches(id);
+            switches.receive.text = false;
+            peers.set_switches(id, switches);
+            kept = Some(listener);
+        });
+    }
+
+    #[test]
+    fn a_callback_can_remove_its_machine_and_stop() {
+        let (desk, laptop) = (machine(), machine());
+        let from = laptop.knows(&desk, 1);
+        let (hand_over, listener) = mpsc::channel::<Listener>();
+        let (tell, told) = mpsc::channel();
+        let peers = laptop.peers.clone();
+        let on = move |r: Received| {
+            peers.set_switches(&r.from, peers.switches(&r.from));
+            peers.remove(&r.from);
+            listener.recv().unwrap().stop();
+            tell.send(r.from).unwrap();
+        };
+        let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
+        let to = desk.knows(&laptop, listener.port());
+        hand_over.send(listener).unwrap();
+        let _sending = desk.start_send(&to, text("hello"), Arc::default());
+        assert!(told.recv_timeout(Duration::from_secs(5)).unwrap() == from);
     }
 
     #[test]
