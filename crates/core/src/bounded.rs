@@ -9,6 +9,8 @@ use regex_automata::util::primitives::{NonMaxUsize, PatternID, StateID};
 use regex_automata::util::syntax;
 
 const PATTERN_SIZE_LIMIT: usize = 1 << 20;
+// It is read once for every match, and the clock can't be checked while it is.
+const REPLACEMENT_SIZE_LIMIT: usize = 1 << 20;
 // Pattern states times group positions, which is what a search may have to hold.
 const SLOT_LIMIT: usize = 1 << 18;
 
@@ -123,6 +125,9 @@ pub struct Replacer {
 
 impl Replacer {
     pub fn new(pattern: &str, with: &str) -> Result<Replacer, String> {
+        if with.len() > REPLACEMENT_SIZE_LIMIT {
+            return Err("its replacement is longer than 1 MiB".to_owned());
+        }
         let groups = if with.contains('$') {
             WhichCaptures::All
         } else {
@@ -152,6 +157,7 @@ impl Replacer {
         let mut from = 0;
         let mut last_end = None;
         while search.find(from, groups.slots_mut(), clock)? {
+            clock.check()?;
             let Some(found) = groups.get_match() else {
                 break;
             };
@@ -389,6 +395,7 @@ mod tests {
         assert!(Pattern::new(&groups).is_ok());
         assert!(Replacer::new(&groups, "x").is_ok());
         assert!(Replacer::new(&groups, "$1").is_err());
+        assert!(Replacer::new("a", &"$9".repeat(600_000)).is_err());
         assert!(Replacer::new(r"([\w.+-]+)@([\w-]+)\.([\w.-]+)", "$1").is_ok());
     }
 
@@ -426,6 +433,16 @@ mod tests {
         let mut clock = Clock::until(Instant::now());
         let stopped = pattern.each_match("a", &mut clock, |_, _| true);
         assert_eq!(stopped, Err(Exceeded));
+    }
+
+    #[test]
+    fn a_long_replacement_is_stopped() {
+        let started = Instant::now();
+        let replacer = Replacer::new("a", &"$9".repeat(500_000)).unwrap();
+        let mut clock = Clock::until(Instant::now() + Duration::from_millis(50));
+        let replaced = replacer.replace_all(&"a".repeat(2000), usize::MAX, &mut clock);
+        assert_eq!(replaced, Err(Exceeded));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
