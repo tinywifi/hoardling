@@ -110,6 +110,7 @@ pub struct Change {
     pub new: String,
     /// What the person should know before saying yes. To be shown with the change.
     pub warning: Option<&'static str>,
+    was: Value,
     value: Value,
 }
 
@@ -162,7 +163,12 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     name.push(format!(".{}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
     // `create_new` does not follow a link that someone put there.
-    let mut file = fs::File::create_new(&tmp)?;
+    let mut options = fs::File::options();
+    options.write(true).create_new(true);
+    // The file holds rules, which nobody else on this computer has to read.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp)?;
     let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| fs::rename(&tmp, path));
@@ -242,6 +248,7 @@ pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
                 old: words(&key, &old, &value),
                 new: words(&key, &value, &old),
                 warning: warning(&key, &old, &value),
+                was: old,
                 value,
             }),
             (why, _) => plan.left_out.push(LeftOut {
@@ -256,12 +263,22 @@ pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
     Ok(plan)
 }
 
-/// Changes what the plan lists and nothing else.
-pub fn apply(plan: &Plan, settings: &mut Settings) {
+/// Changes what the plan lists and nothing else. A setting that was changed since `read` stays as
+/// it is, and its label is returned.
+pub fn apply(plan: &Plan, settings: &mut Settings) -> Vec<&'static str> {
+    let mut skipped = Vec::new();
     for change in &plan.changes {
-        // `read` has set each of these already, on a copy.
-        let _ = settings.set(change.id, change.value.clone());
+        if settings
+            .get(change.id)
+            .is_some_and(|v| same(&v, &change.was))
+        {
+            // `read` has set each of these already, on a copy.
+            let _ = settings.set(change.id, change.value.clone());
+        } else {
+            skipped.push(change.label);
+        }
     }
+    skipped
 }
 
 const NOT_UNDERSTOOD: &str =
@@ -291,8 +308,13 @@ fn refusal(key: &str, old: &Value, new: Option<&Value>) -> Option<&'static str> 
         return Some("It could delete clips that you have now. Set the limit here if you want it.");
     }
     let typed = match key {
-        "paste_separator" => text.chars().any(char::is_alphanumeric),
-        "timestamp_format" => text.chars().any(char::is_control),
+        "paste_separator" => {
+            text.chars().count() > 8 || !text.chars().all(|c| " \t\n,;|-_./:".contains(c))
+        }
+        // The letters of the date and time, and no words.
+        "timestamp_format" => text
+            .chars()
+            .any(|c| c.is_control() || c.is_alphabetic() && !"YMDHmsTZ".contains(c)),
         _ => false,
     };
     if typed {
@@ -912,5 +934,42 @@ mod tests {
         assert!(warnings[1].unwrap().contains("never expire"));
         assert!(warnings[2].unwrap().contains("terminal"));
         assert_eq!(warnings[3], None);
+    }
+
+    #[test]
+    fn apply_leaves_what_changed_meanwhile() {
+        let mut now = Settings::default();
+        let plan = plan_of("skip_apps = ['a']\nocr = true\n", &now);
+        now.skip_apps = vec!["bank".into()];
+        apply(&plan, &mut now);
+        assert_eq!(now.skip_apps, ["bank"]);
+        assert!(now.ocr);
+    }
+
+    #[test]
+    fn only_plain_marks_are_taken_as_text_to_type() {
+        for body in [
+            "paste_separator = \"\\u001b\"",
+            "paste_separator = \"\\r\\n\"",
+            "paste_separator = ':(){ :|:& };:'",
+            "paste_separator = ',,,,,,,,,'",
+            "timestamp_format = 'rm x'",
+        ] {
+            let plan = plan_of(body, &Settings::default());
+            assert!(plan.changes.is_empty(), "{body}");
+            assert_eq!(plan.left_out.len(), 1, "{body}");
+        }
+        let fine = "paste_separator = \" | \\t\"\ntimestamp_format = 'DD.MM.YYYY THH:mm:ss Z'";
+        assert_eq!(plan_of(fine, &Settings::default()).changes.len(), 2);
+    }
+
+    #[test]
+    fn an_export_is_only_for_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.toml");
+        export(&Settings::default(), &path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }
