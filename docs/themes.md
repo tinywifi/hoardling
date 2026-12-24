@@ -51,6 +51,8 @@ Text has to stay readable, so each of these needs a contrast of at least 4.5 to 
 - `quiet` on `surface` and on `hover`
 - `on-accent` on `accent`
 
+The selected row has to stand out, so `accent` on `surface` needs at least 3 to 1.
+
 A half-transparent colour is judged as it looks on what lies under it.
 
 ## When a theme is refused

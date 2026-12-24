@@ -3,7 +3,9 @@ use toml_edit::{Document, Item};
 
 const VERSION: i64 = 1;
 const MOST_BYTES: u64 = 16 * 1024;
-const LEAST_CONTRAST: f64 = 4.5;
+const TEXT_CONTRAST: f64 = 4.5;
+// WCAG asks this of a colour that alone shows a state, here which row is selected.
+const STATE_CONTRAST: f64 = 3.0;
 
 const NAMES: &str = "surface, text, quiet, line, mark, hover, marked, accent and on-accent";
 
@@ -192,27 +194,46 @@ fn colour(text: &str) -> Option<Colour> {
     })
 }
 
-// Every text and background that meet in the .slint files.
+// Every text and background that meet in the .slint files, and the selected row in the list.
 fn check(theme: &Theme) -> Result<(), String> {
     let pairs = [
-        ("text", theme.text, "surface", theme.surface),
-        ("text", theme.text, "hover", theme.hover),
-        ("text", theme.text, "marked", theme.marked),
-        ("quiet", theme.quiet, "surface", theme.surface),
-        ("quiet", theme.quiet, "hover", theme.hover),
-        ("on-accent", theme.on_accent, "accent", theme.accent),
+        (TEXT_CONTRAST, "text", theme.text, "surface", theme.surface),
+        (TEXT_CONTRAST, "text", theme.text, "hover", theme.hover),
+        (TEXT_CONTRAST, "text", theme.text, "marked", theme.marked),
+        (
+            TEXT_CONTRAST,
+            "quiet",
+            theme.quiet,
+            "surface",
+            theme.surface,
+        ),
+        (TEXT_CONTRAST, "quiet", theme.quiet, "hover", theme.hover),
+        (
+            TEXT_CONTRAST,
+            "on-accent",
+            theme.on_accent,
+            "accent",
+            theme.accent,
+        ),
+        (
+            STATE_CONTRAST,
+            "accent",
+            theme.accent,
+            "surface",
+            theme.surface,
+        ),
     ];
     let surface = [theme.surface.red, theme.surface.green, theme.surface.blue].map(f64::from);
-    for (ink_name, ink, back_name, back) in pairs {
+    for (least, ink_name, ink, back_name, back) in pairs {
         let back = over(back, surface);
         let (a, b) = (luminance(over(ink, back)), luminance(back));
         let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-        if ratio < LEAST_CONTRAST {
+        if ratio < least {
             // Rounded down, so that 4.497 is not shown as 4.5.
             let shown = (ratio * 10.0).floor() / 10.0;
             return Err(format!(
                 "In the theme file, {ink_name} on {back_name} has a contrast of {shown:.1} to 1 \
-                 and needs at least 4.5 to 1; change one of the two colours."
+                 and needs at least {least:.1} to 1; change one of the two colours."
             ));
         }
     }
@@ -222,7 +243,7 @@ fn check(theme: &Theme) -> Result<(), String> {
 fn over(colour: Colour, under: [f64; 3]) -> [f64; 3] {
     let alpha = f64::from(colour.alpha) / 255.0;
     let top = [colour.red, colour.green, colour.blue].map(f64::from);
-    std::array::from_fn(|i| top[i] * alpha + under[i] * (1.0 - alpha))
+    std::array::from_fn(|i| (top[i] * alpha + under[i] * (1.0 - alpha)).round())
 }
 
 // Relative luminance as WCAG defines it.
@@ -299,11 +320,28 @@ mod tests {
                 "on-accent",
                 "accent",
             ),
+            (
+                "on-accent = \"#1f1e1c\"\naccent = \"#f6f5f2\"",
+                "accent",
+                "surface",
+            ),
         ] {
             let said = refusal(&format!("{LIGHT}{set}\n"));
             let pair = format!("{text} on {back} has a contrast of ");
             assert!(said.contains(&pair), "{set}: {said}");
         }
+    }
+
+    #[test]
+    fn text_needs_four_and_a_half_to_one() {
+        let white =
+            format!("{LIGHT}surface = \"#ffffff\"\nhover = \"#ffffff\"\nmarked = \"#ffffff\"\n");
+        parse(&format!("{white}text = \"#767676\"\n")).unwrap();
+        let said = refusal(&format!("{white}text = \"#777777\"\n"));
+        assert!(
+            said.contains("text on surface") && said.contains("4.4 to 1"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -314,6 +352,11 @@ mod tests {
         // A background that is mostly clear looks like the surface under it.
         parse(&format!("{LIGHT}hover = \"#00000008\"\n")).unwrap();
         let said = refusal(&format!("{DARK}accent = \"#e58a4e20\"\n"));
+        assert!(said.contains("on-accent on accent"), "{said}");
+        // On the surface this white would pass.
+        let said = refusal(&format!(
+            "{LIGHT}accent = \"#903000\"\non-accent = \"#ffffff80\"\n"
+        ));
         assert!(said.contains("on-accent on accent"), "{said}");
         let said = refusal(&format!("{LIGHT}surface = \"#ffffff80\"\n"));
         assert!(
