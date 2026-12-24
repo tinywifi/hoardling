@@ -23,7 +23,7 @@ fn panic_entry_holds_no_clip_text() {
 
     let file = std::fs::read_to_string(dir.path().join("kept").join("log.txt")).unwrap();
     let entries = log::recent();
-    assert_eq!(file.lines().collect::<Vec<_>>(), entries[1..]);
+    assert_eq!(file.lines().collect::<Vec<_>>(), entries);
     assert_eq!(entries.len(), 3);
     for entry in &entries[1..] {
         assert!(entry.contains("panic: "), "{entry}");

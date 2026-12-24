@@ -20,11 +20,18 @@ static PATH: OnceLock<PathBuf> = OnceLock::new();
 
 /// Writes the log into this folder from now on. Until then, and for good if it
 /// is never called, notes stay in memory: the folder may be one that must not be
-/// written to. The first call counts.
+/// written to. Those kept so far are written then. The first call counts.
 pub fn keep_in(dir: &Path) {
-    let path = PATH.get_or_init(|| dir.join(FILE));
     let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
-    log.get_or_insert_with(Log::open).path = Some(path.clone());
+    // Under the lock, so that no note is written twice.
+    if PATH.set(dir.join(FILE)).is_ok()
+        && let Some(log) = log.as_mut()
+    {
+        log.path = PATH.get().cloned();
+        for line in &log.lines {
+            let _ = append(&dir.join(FILE), line);
+        }
+    }
 }
 
 pub fn note(area: &str, message: &str) {
