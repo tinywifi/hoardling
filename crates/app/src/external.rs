@@ -39,7 +39,7 @@ type Digest = [u8; 32];
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
     Unchanged,
-    /// The new content. Call `taken_over` once it is stored.
+    /// The new content. Call `taken_over` once it is stored, or `refused`.
     Saved(Vec<u8>),
     /// The session is over and its files are gone, except for these. They hold
     /// something that was not taken over.
@@ -193,7 +193,7 @@ impl Session {
     }
 
     /// Looks at the file and the process once. Every save is reported, but the next
-    /// one only after `taken_over`. An error is about one save: the session goes on,
+    /// one only after `taken_over` or `refused`. An error is about one save: the session goes on,
     /// and the person can save again.
     pub fn poll(&mut self) -> Result<Status, Error> {
         self.poll_at(Instant::now())
@@ -207,6 +207,12 @@ impl Session {
             // If this fails and the app dies, the file is kept without need.
             let _ = add_to_record(&self.folder, &digest);
         }
+    }
+
+    /// The app could not store what `poll` reported last. The file keeps it, and the
+    /// next save is reported as usual.
+    pub fn refused(&mut self) {
+        self.waiting = None;
     }
 
     /// The person is done. Keep polling until `Finished`, so that a save from just
@@ -819,6 +825,24 @@ mod tests {
             desk.after(MOMENT).unwrap(),
             Status::Saved(b"one two three".to_vec())
         );
+    }
+
+    #[test]
+    fn a_refused_save_stays_and_later_ones_still_count() {
+        let mut desk = Desk::text("one");
+        let file = desk.session.file.clone();
+        desk.save("too long");
+        assert!(matches!(desk.settled(), Ok(Status::Saved(_))));
+        desk.session.refused();
+        desk.quiet(SECOND);
+        desk.save("short");
+        desk.takes("short");
+        desk.save("too long again");
+        assert!(matches!(desk.settled(), Ok(Status::Saved(_))));
+        desk.session.refused();
+        desk.session.finish();
+        assert_eq!(finished(desk.after(MOMENT)), [file.as_path()]);
+        assert_eq!(fs::read(&file).unwrap(), b"too long again");
     }
 
     #[test]
