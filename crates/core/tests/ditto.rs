@@ -457,14 +457,109 @@ fn a_huge_format_is_skipped_and_the_rest_of_the_clip_stays() {
     let id = s.text("big");
     s.db.execute(
         "INSERT INTO Data(lParentID, strClipBoardFormat, ooData) VALUES (?1, 'Huge', zeroblob(?2))",
-        params![id, (128 << 20) + 1],
+        params![id, (64 << 20) + 1],
     )
     .unwrap();
     let (clips, skipped) = s.read();
     assert_eq!(clips[0].capture.formats, [format("text/plain", b"big")]);
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].what, "Huge in \"big\"");
-    assert_eq!(skipped[0].why, "it is larger than 128 MB");
+    assert_eq!(skipped[0].why, "it is too large");
+}
+
+// The largest clip the store takes is 64 MB, and text matters most.
+#[test]
+fn a_clip_is_filled_up_to_what_the_store_takes() {
+    let s = Sample::new();
+    let id = s.clip("full", &[]);
+    for name in ["A", "B", "C"] {
+        s.db.execute(
+            "INSERT INTO Data(lParentID, strClipBoardFormat, ooData)
+             VALUES (?1, ?2, zeroblob(30 << 20))",
+            params![id, name],
+        )
+        .unwrap();
+    }
+    s.db.execute(
+        "INSERT INTO Data(lParentID, strClipBoardFormat, ooData)
+         VALUES (?1, 'CF_UNICODETEXT', ?2)",
+        params![id, utf16("full")],
+    )
+    .unwrap();
+    let (clips, skipped) = s.read();
+    let names: Vec<_> = clips[0].capture.formats.iter().map(|f| &f.name).collect();
+    assert_eq!(names, ["text/plain", "win:A", "win:B"]);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].what, "C in \"full\"");
+}
+
+#[test]
+fn a_clip_has_a_limited_number_of_formats() {
+    let s = Sample::new();
+    let names: Vec<String> = (0..300).map(|n| format!("Format {n}")).collect();
+    let formats: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+    s.clip("many", &formats);
+    let (clips, skipped) = s.read();
+    assert_eq!(clips[0].capture.formats.len(), 256);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].what, "other formats in \"many\"");
+}
+
+#[test]
+fn a_format_name_longer_than_windows_allows_is_skipped() {
+    let s = Sample::new();
+    let longest = "n".repeat(255);
+    let formats: [(&str, &[u8]); 3] = [(&longest, b"x"), (&"n".repeat(256), b"x"), ("", b"x")];
+    s.clip("names", &formats);
+    let (clips, skipped) = s.read();
+    assert_eq!(
+        clips[0].capture.formats,
+        [format(&format!("win:{longest}"), b"x")]
+    );
+    let what: Vec<_> = skipped.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(what, ["a format in \"names\"", "a format in \"names\""]);
+}
+
+// Columns with these names hide SQLite's own row number.
+#[test]
+fn columns_named_after_the_row_number_change_nothing() {
+    let s = Sample::new();
+    s.db.execute_batch(
+        "DROP TABLE Data;
+         CREATE TABLE Data(lID INTEGER PRIMARY KEY, lParentID INTEGER,
+             strClipBoardFormat TEXT, ooData BLOB, rowid INTEGER DEFAULT 2,
+             _rowid_ INTEGER DEFAULT 2, oid INTEGER DEFAULT 2);",
+    )
+    .unwrap();
+    s.clip("right", &[("Custom", b"right")]);
+    s.db.execute_batch(
+        "INSERT INTO Data(lParentID, strClipBoardFormat, ooData)
+         VALUES (99, 'Huge', zeroblob((128 << 20) + 1));",
+    )
+    .unwrap();
+    assert_eq!(s.only().capture.formats, [format("win:Custom", b"right")]);
+}
+
+// Here the id itself lies, and points at a row that is far too large.
+#[test]
+fn the_size_limit_holds_for_the_data_that_is_loaded() {
+    let s = Sample::new();
+    s.db.execute_batch(
+        "DROP TABLE Data;
+         CREATE TABLE Data(lID INTEGER, lParentID INTEGER, strClipBoardFormat TEXT, ooData BLOB);",
+    )
+    .unwrap();
+    s.clip("lie", &[("Custom", b"small")]);
+    s.db.execute_batch(
+        "UPDATE Data SET lID = 2;
+         INSERT INTO Data(lParentID, strClipBoardFormat, ooData)
+         VALUES (99, 'Huge', zeroblob((64 << 20) + 1));",
+    )
+    .unwrap();
+    let (clips, skipped) = s.read();
+    assert_eq!(clips, []);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].why, "it is too large");
 }
 
 #[test]
@@ -516,6 +611,14 @@ fn refuses_what_is_not_a_ditto_database() {
         )
         .unwrap();
     assert!(matches!(ditto::open(&path), Err(DittoError::NotDitto)));
+
+    let s = Sample::new();
+    s.text("x");
+    s.db.execute_batch(
+        "ALTER TABLE Data RENAME TO Hidden; CREATE VIEW Data AS SELECT * FROM Hidden",
+    )
+    .unwrap();
+    assert!(matches!(ditto::open(&s.path()), Err(DittoError::NotDitto)));
 }
 
 #[test]

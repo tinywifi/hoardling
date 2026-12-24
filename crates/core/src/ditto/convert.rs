@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 
+use super::MAX_CLIP_BYTES;
+
 const MAX_PIXELS: u64 = 32 << 20;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -28,14 +30,33 @@ pub fn name(name: &str) -> String {
     }
 }
 
-/// Whether another format gives the same thing in better quality.
-pub fn is_second_choice(name: &str) -> bool {
-    matches!(name, "CF_TEXT" | "CF_DIB" | "CF_DIBV5")
+/// Lowest first: what Hoardling can show, then what is only wanted when a
+/// better format is missing, then what it merely keeps.
+pub fn rank(name: &str) -> u8 {
+    match name {
+        "CF_TEXT" | "CF_DIB" | "CF_DIBV5" => 1,
+        "CF_UNICODETEXT" | "HTML Format" | "Rich Text Format" | "PNG" | "image/png"
+        | "CF_HDROP" => 0,
+        _ => 2,
+    }
+}
+
+/// How much of a format may be loaded for the result to have a chance of
+/// fitting in a clip.
+pub fn max_bytes(name: &str) -> usize {
+    match name {
+        // UTF-16 can shrink to half, and a bitmap to almost nothing. This has
+        // room for an 8K screen.
+        "CF_UNICODETEXT" | "CF_DIB" | "CF_DIBV5" => 2 * MAX_CLIP_BYTES,
+        // Each character of a path can become nine.
+        "CF_HDROP" => MAX_CLIP_BYTES / 4,
+        _ => MAX_CLIP_BYTES,
+    }
 }
 
 pub fn data(name: &str, mut data: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     let converted = match name {
-        "" => return Err("its format has no name"),
+        "" => return Err("its name is missing or too long"),
         "CF_UNICODETEXT" => utf16_text(&data).into_bytes(),
         "CF_TEXT" => ansi_text(&data).into_bytes(),
         "HTML Format" => html_fragment(&data).ok_or(BAD_HTML)?,

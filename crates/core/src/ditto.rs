@@ -15,12 +15,14 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags, Row};
 use tempfile::TempDir;
 
+use crate::archive::{MAX_FORMATS, MAX_GROUP_LEVELS};
 use crate::{Capture, Format};
 
-// Room for a 32-bit bitmap of an 8K screen.
-const MAX_FORMAT_BYTES: i64 = 128 << 20;
-// As deep as an export file can hold.
-const MAX_GROUP_LEVELS: usize = 64;
+// The largest clip the store accepts by default.
+const MAX_CLIP_BYTES: usize = 64 << 20;
+// Windows allows 255 characters, and Ditto's text is UTF-16.
+const MAX_NAME_BYTES: usize = 510;
+const TOO_LARGE: &str = "it is too large";
 const LABEL_CHARS: usize = 60;
 
 const TRIES: u32 = 5;
@@ -38,7 +40,7 @@ const MAIN_COLUMNS: [&str; 6] = [
     "bIsGroup",
     "lParentID",
 ];
-const DATA_COLUMNS: [&str; 3] = ["lParentID", "strClipBoardFormat", "ooData"];
+const DATA_COLUMNS: [&str; 4] = ["lID", "lParentID", "strClipBoardFormat", "ooData"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Incoming {
@@ -347,10 +349,11 @@ fn columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
 }
 
 fn read_groups(conn: &Connection) -> rusqlite::Result<HashMap<i64, Group>> {
-    conn.prepare(
-        "SELECT lID, substr(mText, 1, 500), CAST(lParentID AS INTEGER)
+    conn.prepare(&format!(
+        "SELECT lID, {}, CAST(lParentID AS INTEGER)
          FROM Main WHERE ifnull(bIsGroup, 0) <> 0",
-    )?
+        start_of("mText")
+    ))?
     .query_map([], |r| {
         let mut name = text(r, 1)?;
         if name.trim().is_empty() {
@@ -360,6 +363,12 @@ fn read_groups(conn: &Connection) -> rusqlite::Result<HashMap<i64, Group>> {
         Ok((r.get(0)?, Group { name, parent }))
     })?
     .collect()
+}
+
+// SQL for the start of a text. The size is looked at first, since SQLite would
+// load all of an oversized one just to shorten it.
+fn start_of(column: &str) -> String {
+    format!("substr(CASE WHEN octet_length({column}) <= 65536 THEN {column} END, 1, 2000)")
 }
 
 // Ditto cuts labels at 500 UTF-16 units, sometimes inside a character, so this
@@ -375,9 +384,9 @@ fn text(row: &Row<'_>, column: usize) -> rusqlite::Result<String> {
 type Unusable<'a> = (&'a str, &'static str);
 
 struct Stored {
-    row: i64,
+    id: i64,
     name: String,
-    size: Option<i64>,
+    has_data: bool,
 }
 
 impl DittoDb {
@@ -398,16 +407,16 @@ impl DittoDb {
         mut each: impl FnMut(Result<Incoming, Skipped>) -> bool,
     ) -> Result<(), DittoError> {
         let mut query = self.conn.prepare(&format!(
-            "SELECT lID, CAST(lDate AS INTEGER), substr(mText, 1, 2000),
-                 ifnull(lDontAutoDelete, 0) <> 0, CAST(lParentID AS INTEGER),
-                 substr({}, 1, 2000)
+            "SELECT lID, CAST(lDate AS INTEGER), {},
+                 ifnull(lDontAutoDelete, 0) <> 0, CAST(lParentID AS INTEGER), {}
              FROM Main WHERE ifnull(bIsGroup, 0) = 0 ORDER BY lID",
-            self.quick_paste
+            start_of("mText"),
+            start_of(self.quick_paste)
         ))?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let label = text(row, 2)?;
-            let what = short(&label);
+            let what = short(&label, "a clip without a name");
             let stored = self.stored(row.get(0)?)?;
             let (formats, skipped) = self.formats(&stored)?;
             if formats.is_empty() {
@@ -418,7 +427,7 @@ impl DittoDb {
                 continue;
             }
             for (name, why) in skipped {
-                let what = format!("{} in \"{what}\"", short(name));
+                let what = format!("{} in \"{what}\"", short(name, "a format"));
                 if !each(Err(Skipped { what, why })) {
                     return Ok(());
                 }
@@ -452,23 +461,24 @@ impl DittoDb {
         Ok(())
     }
 
-    // Sizes first and data later, so that nothing oversized is ever loaded.
+    // One more than the limit, so that the rest can be reported.
     fn stored(&self, clip: i64) -> rusqlite::Result<Vec<Stored>> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT rowid, strClipBoardFormat,
-                 CASE typeof(ooData) WHEN 'blob' THEN length(ooData) END
-             FROM Data WHERE lParentID = ?1",
-        )?;
+        let mut query = self.conn.prepare_cached(&format!(
+            "SELECT lID, CASE WHEN octet_length(strClipBoardFormat) <= {MAX_NAME_BYTES}
+                 THEN strClipBoardFormat END, typeof(ooData) = 'blob'
+             FROM Data WHERE lParentID = ?1 ORDER BY lID LIMIT {}",
+            MAX_FORMATS + 1
+        ))?;
         let mut stored: Vec<Stored> = query
             .query_map([clip], |r| {
                 Ok(Stored {
-                    row: r.get(0)?,
+                    id: r.get(0)?,
                     name: text(r, 1)?,
-                    size: r.get(2)?,
+                    has_data: r.get(2)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
-        stored.sort_by_key(|s| (convert::is_second_choice(&s.name), s.row));
+        stored.sort_by_key(|s| (convert::rank(&s.name), s.id));
         Ok(stored)
     }
 
@@ -478,31 +488,42 @@ impl DittoDb {
     ) -> rusqlite::Result<(Vec<Format>, Vec<Unusable<'a>>)> {
         let mut formats: Vec<Format> = Vec::new();
         let mut skipped = Vec::new();
-        for Stored { row, name, size } in stored {
+        let mut room = MAX_CLIP_BYTES;
+        for Stored { id, name, has_data } in stored.iter().take(MAX_FORMATS) {
             let target = convert::name(name);
             if formats.iter().any(|f| f.name == target) {
                 continue;
             }
-            let converted = match *size {
-                None | Some(0) => Err("it is empty"),
-                Some(n) if n > MAX_FORMAT_BYTES => Err("it is larger than 128 MB"),
-                Some(_) => convert::data(name, self.load(*row)?),
+            let loaded = if *has_data {
+                self.load(*id, convert::max_bytes(name))?.ok_or(TOO_LARGE)
+            } else {
+                Err("it is empty")
             };
-            match converted {
-                Ok(data) => formats.push(Format { name: target, data }),
+            match loaded.and_then(|data| convert::data(name, data)) {
+                Ok(data) if data.len() > room => skipped.push((name.as_str(), TOO_LARGE)),
+                Ok(data) => {
+                    room -= data.len();
+                    formats.push(Format { name: target, data });
+                }
                 Err(why) => skipped.push((name.as_str(), why)),
             }
+        }
+        if stored.len() > MAX_FORMATS {
+            skipped.push(("other formats", "there are too many"));
         }
         Ok((formats, skipped))
     }
 
-    fn load(&self, row: i64) -> rusqlite::Result<Vec<u8>> {
-        let blob = self
-            .conn
-            .blob_open(MAIN_DB, c"Data", c"ooData", row, true)?;
+    // Nothing if it is larger than `max`. The size has to come from the opened
+    // data: `lID` need not be the row number in a file Ditto didn't write.
+    fn load(&self, id: i64, max: usize) -> rusqlite::Result<Option<Vec<u8>>> {
+        let blob = self.conn.blob_open(MAIN_DB, c"Data", c"ooData", id, true)?;
+        if blob.len() > max {
+            return Ok(None);
+        }
         let mut data = vec![0; blob.len()];
         blob.read_at_exact(&mut data, 0)?;
-        Ok(data)
+        Ok(Some(data))
     }
 
     // A parent that is missing ends the path, and so does one already in it.
@@ -539,10 +560,10 @@ fn is_automatic(label: &str, capture: &Capture, stored: &[Stored]) -> bool {
         })
 }
 
-fn short(label: &str) -> String {
+fn short(label: &str, nameless: &str) -> String {
     let line = label.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
-        return "a clip without a name".to_string();
+        return nameless.to_string();
     }
     match line.char_indices().nth(LABEL_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),

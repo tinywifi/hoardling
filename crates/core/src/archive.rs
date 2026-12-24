@@ -15,8 +15,8 @@ const FLAG_TITLE: u8 = 4;
 const FLAGS_KNOWN: u8 = FLAG_KEEP | FLAG_SOURCE | FLAG_TITLE;
 
 const MAX_FORMAT_BYTES: u64 = 1 << 30;
-const MAX_FORMATS: usize = 256;
-const MAX_GROUP_LEVELS: usize = 64;
+pub(crate) const MAX_FORMATS: usize = 256;
+pub(crate) const MAX_GROUP_LEVELS: usize = 64;
 const MAX_NAME_BYTES: u32 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
