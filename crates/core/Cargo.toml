@@ -6,11 +6,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+scripts = ["dep:rhai"]
+
 [dependencies]
 blake3.workspace = true
 getrandom.workspace = true
 qrcode.workspace = true
 regex.workspace = true
+rhai = { workspace = true, optional = true }
 serde.workspace = true
 similar.workspace = true
 unicode-normalization.workspace = true

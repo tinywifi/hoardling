@@ -24,7 +24,8 @@ objc2-core-graphics = { version = "0.3", default-features = false }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "objc2-core-foundation"] }
 png = { version = "0.18", default-features = false }
 qrcode = { version = "0.15", default-features = false }
-regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+rhai = { version = "1.27", default-features = false, features = ["std", "sync", "no_module", "no_time", "no_closure", "no_custom_syntax"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 similar = { version = "3.3", default-features = false, features = ["std"] }
 tempfile = "3"
