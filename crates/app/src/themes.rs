@@ -1,0 +1,387 @@
+use std::io;
+use toml_edit::{Document, Item};
+
+const VERSION: i64 = 1;
+const MOST_BYTES: u64 = 16 * 1024;
+const LEAST_CONTRAST: f64 = 4.5;
+
+const NAMES: &str = "surface, text, quiet, line, mark, hover, marked, accent and on-accent";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Colour {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+    pub alpha: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    Light,
+    Dark,
+}
+
+/// The colours of `ui/theme.slint`, under the same names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theme {
+    pub base: Base,
+    pub surface: Colour,
+    pub text: Colour,
+    pub quiet: Colour,
+    pub line: Colour,
+    pub mark: Colour,
+    pub hover: Colour,
+    pub marked: Colour,
+    pub accent: Colour,
+    pub on_accent: Colour,
+}
+
+const fn solid(rgb: u32) -> Colour {
+    let [_, red, green, blue] = rgb.to_be_bytes();
+    Colour {
+        red,
+        green,
+        blue,
+        alpha: 255,
+    }
+}
+
+/// The same values as in `ui/theme.slint`.
+pub const fn built_in(base: Base) -> Theme {
+    match base {
+        Base::Light => Theme {
+            base,
+            surface: solid(0xf6f5f2),
+            text: solid(0x1f1e1c),
+            quiet: solid(0x6b6862),
+            line: solid(0xe0dcd4),
+            mark: solid(0xb5b1a8),
+            hover: solid(0xeceae4),
+            marked: solid(0xecd8cb),
+            accent: solid(0xc0561a),
+            on_accent: solid(0xffffff),
+        },
+        Base::Dark => Theme {
+            base,
+            surface: solid(0x1c1c1a),
+            text: solid(0xe9e7e1),
+            quiet: solid(0x98948b),
+            line: solid(0x34332f),
+            mark: solid(0x5c5a54),
+            hover: solid(0x262624),
+            marked: solid(0x543b29),
+            accent: solid(0xe58a4e),
+            on_accent: solid(0x1c1c1a),
+        },
+    }
+}
+
+impl Theme {
+    fn slot(&mut self, name: &str) -> Option<&mut Colour> {
+        Some(match name {
+            "surface" => &mut self.surface,
+            "text" => &mut self.text,
+            "quiet" => &mut self.quiet,
+            "line" => &mut self.line,
+            "mark" => &mut self.mark,
+            "hover" => &mut self.hover,
+            "marked" => &mut self.marked,
+            "accent" => &mut self.accent,
+            "on-accent" => &mut self.on_accent,
+            _ => return None,
+        })
+    }
+}
+
+// What stands in the file is never repeated: the setting may name a wrong file, with secrets in it.
+pub fn parse(text: &str) -> Result<Theme, String> {
+    let line = |at: usize| 1 + text.bytes().take(at).filter(|&b| b == b'\n').count();
+    let file = Document::parse(text).map_err(|error| {
+        let at = line(error.span().map_or(0, |span| span.start));
+        format!("Line {at} of the theme file is not valid TOML; correct that line.")
+    })?;
+    let table = file.as_table();
+    let line_of = |name: &str| {
+        let span = table
+            .get_key_value(name)
+            .and_then(|(key, item)| key.span().or_else(|| item.span()));
+        line(span.map_or(0, |span| span.start))
+    };
+
+    // Before anything else, because a later version may have names that this one does not know.
+    match table.get("version").map(Item::as_integer) {
+        Some(Some(VERSION)) => {}
+        Some(Some(later)) if later > VERSION => {
+            return Err("The theme file was made for a later version of Hoardling; \
+                        update Hoardling or use an older theme."
+                .into());
+        }
+        Some(_) => {
+            let at = line_of("version");
+            return Err(format!(
+                "Line {at} of the theme file must read version = 1."
+            ));
+        }
+        None => return Err("The theme file needs the line version = 1.".into()),
+    }
+    let base = match table.get("based-on").map(Item::as_str) {
+        Some(Some("light")) => Base::Light,
+        Some(Some("dark")) => Base::Dark,
+        Some(_) => {
+            let at = line_of("based-on");
+            return Err(format!(
+                "Line {at} of the theme file must say \"light\" or \"dark\" after based-on."
+            ));
+        }
+        None => {
+            return Err("The theme file needs the line based-on = \"light\" or \
+                        based-on = \"dark\"."
+                .into());
+        }
+    };
+
+    let mut theme = built_in(base);
+    for (name, item) in table.iter() {
+        if name == "version" || name == "based-on" {
+            continue;
+        }
+        let Some(slot) = theme.slot(name) else {
+            let at = line_of(name);
+            return Err(format!(
+                "Line {at} of the theme file has a name that is not a colour; \
+                 the colours are {NAMES}."
+            ));
+        };
+        let Some(colour) = item.as_str().and_then(colour) else {
+            let at = line_of(name);
+            return Err(format!(
+                "Line {at} of the theme file needs a colour written as \
+                 \"#rrggbb\" or \"#rrggbbaa\"."
+            ));
+        };
+        *slot = colour;
+    }
+    if theme.surface.alpha != 255 {
+        let at = line_of("surface");
+        return Err(format!(
+            "The surface colour on line {at} of the theme file is half-transparent; \
+             write it as \"#rrggbb\"."
+        ));
+    }
+    check(&theme)?;
+    Ok(theme)
+}
+
+fn colour(text: &str) -> Option<Colour> {
+    let hex = text.strip_prefix('#')?;
+    if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    let rgba = if hex.len() == 6 {
+        value << 8 | 0xff
+    } else {
+        value
+    };
+    let [red, green, blue, alpha] = rgba.to_be_bytes();
+    Some(Colour {
+        red,
+        green,
+        blue,
+        alpha,
+    })
+}
+
+// Every text and background that meet in the .slint files.
+fn check(theme: &Theme) -> Result<(), String> {
+    let pairs = [
+        ("text", theme.text, "surface", theme.surface),
+        ("text", theme.text, "hover", theme.hover),
+        ("text", theme.text, "marked", theme.marked),
+        ("quiet", theme.quiet, "surface", theme.surface),
+        ("quiet", theme.quiet, "hover", theme.hover),
+        ("on-accent", theme.on_accent, "accent", theme.accent),
+    ];
+    let surface = [theme.surface.red, theme.surface.green, theme.surface.blue].map(f64::from);
+    for (ink_name, ink, back_name, back) in pairs {
+        let back = over(back, surface);
+        let (a, b) = (luminance(over(ink, back)), luminance(back));
+        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        if ratio < LEAST_CONTRAST {
+            // Rounded down, so that 4.497 is not shown as 4.5.
+            let shown = (ratio * 10.0).floor() / 10.0;
+            return Err(format!(
+                "In the theme file, {ink_name} on {back_name} has a contrast of {shown:.1} to 1 \
+                 and needs at least 4.5 to 1; change one of the two colours."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn over(colour: Colour, under: [f64; 3]) -> [f64; 3] {
+    let alpha = f64::from(colour.alpha) / 255.0;
+    let top = [colour.red, colour.green, colour.blue].map(f64::from);
+    std::array::from_fn(|i| top[i] * alpha + under[i] * (1.0 - alpha))
+}
+
+// Relative luminance as WCAG defines it.
+fn luminance(rgb: [f64; 3]) -> f64 {
+    let [r, g, b] = rgb.map(|part| {
+        let part = part / 255.0;
+        if part <= 0.04045 {
+            part / 12.92
+        } else {
+            ((part + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// `read` returns the start of the file, at most as many bytes as it is asked for.
+pub fn load(read: impl FnOnce(u64) -> io::Result<Vec<u8>>) -> Result<Theme, String> {
+    let bytes = read(MOST_BYTES + 1).map_err(
+        |_| "The theme file could not be read; check that it is there and that you may open it.",
+    )?;
+    if bytes.len() as u64 > MOST_BYTES {
+        return Err("The theme file is larger than 16 KiB; name a theme file instead.".into());
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "The theme file is not UTF-8 text; save it as UTF-8.")?;
+    parse(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIGHT: &str = "version = 1\nbased-on = \"light\"\n";
+    const DARK: &str = "version = 1\nbased-on = \"dark\"\n";
+
+    fn refusal(text: &str) -> String {
+        parse(text).unwrap_err()
+    }
+
+    #[test]
+    fn built_in_themes_pass_the_check() {
+        for base in [Base::Light, Base::Dark] {
+            assert_eq!(check(&built_in(base)), Ok(()), "{base:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_set_comes_from_the_base() {
+        assert_eq!(parse(LIGHT), Ok(built_in(Base::Light)));
+        let theme = parse(&format!(
+            "{DARK}on-accent = \"#000000\"\nline = \"#12345678\"\n"
+        ));
+        let expect = Theme {
+            on_accent: solid(0),
+            line: Colour {
+                alpha: 0x78,
+                ..solid(0x123456)
+            },
+            ..built_in(Base::Dark)
+        };
+        assert_eq!(theme, Ok(expect));
+    }
+
+    #[test]
+    fn low_contrast_is_refused() {
+        for (set, text, back) in [
+            ("text = \"#bbbbbb\"", "text", "surface"),
+            ("hover = \"#777777\"", "text", "hover"),
+            ("marked = \"#777777\"", "text", "marked"),
+            ("quiet = \"#999999\"", "quiet", "surface"),
+            ("hover = \"#d8d8d8\"", "quiet", "hover"),
+            (
+                "on-accent = \"#000000\"\naccent = \"#333333\"",
+                "on-accent",
+                "accent",
+            ),
+        ] {
+            let said = refusal(&format!("{LIGHT}{set}\n"));
+            let pair = format!("{text} on {back} has a contrast of ");
+            assert!(said.contains(&pair), "{set}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_half_transparent_colour_is_judged_on_its_background() {
+        // Black at half strength looks grey on white, and hardly shows on black.
+        let said = refusal(&format!("{LIGHT}text = \"#00000060\"\n"));
+        assert!(said.contains("text on surface"), "{said}");
+        // A background that is mostly clear looks like the surface under it.
+        parse(&format!("{LIGHT}hover = \"#00000008\"\n")).unwrap();
+        let said = refusal(&format!("{DARK}accent = \"#e58a4e20\"\n"));
+        assert!(said.contains("on-accent on accent"), "{said}");
+        let said = refusal(&format!("{LIGHT}surface = \"#ffffff80\"\n"));
+        assert!(
+            said.contains("surface") && said.contains("line 3"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_told_with_its_line() {
+        for (text, part) in [
+            (format!("{LIGHT}txet = \"#000000\"\n"), "line 3"),
+            (format!("{LIGHT}[more]\n"), "line 3"),
+            (format!("{LIGHT}text = \"black\"\n"), "line 3"),
+            (format!("{LIGHT}text = \"#12345\"\n"), "line 3"),
+            (format!("{LIGHT}text = \"#+12345\"\n"), "line 3"),
+            (format!("{LIGHT}text = \"#é1234\"\n"), "line 3"),
+            (format!("{LIGHT}text = 5\n"), "line 3"),
+            (format!("{LIGHT}text = \n"), "line 3"),
+            ("version = 1\nbased-on = \"grey\"\n".into(), "line 2"),
+            ("version = 1\n".into(), "based-on"),
+            ("based-on = \"light\"\n".into(), "version = 1"),
+            ("version = \"1\"\nbased-on = \"light\"\n".into(), "line 1"),
+            ("version = 2\nshiny = true\n".into(), "later version"),
+        ] {
+            let said = refusal(&text);
+            assert!(said.to_lowercase().contains(part), "{text:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn what_stands_in_the_file_is_not_repeated() {
+        for line in [
+            "hunter2 = 1",
+            "text = \"hunter2\"",
+            "text = hunter2",
+            "a = \"hunter2",
+        ] {
+            let said = refusal(&format!("{LIGHT}{line}\n"));
+            assert!(!said.contains("hunter2"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_read_up_to_a_limit() {
+        let file = |bytes: Vec<u8>| {
+            load(move |limit| Ok(bytes.into_iter().take(limit as usize).collect()))
+        };
+        assert_eq!(file(LIGHT.into()), Ok(built_in(Base::Light)));
+        // Notepad may put a mark in front.
+        let marked = format!("\u{feff}{LIGHT}");
+        assert_eq!(file(marked.into()), Ok(built_in(Base::Light)));
+        let long = format!("{LIGHT}#{}\n", "x".repeat(20_000));
+        assert!(file(long.into()).unwrap_err().contains("larger than"));
+        assert!(file(vec![0xff]).unwrap_err().contains("UTF-8"));
+        let gone = load(|_| Err(io::ErrorKind::NotFound.into()));
+        assert!(gone.unwrap_err().contains("could not be read"));
+    }
+
+    #[test]
+    fn the_example_in_the_manual_loads() {
+        let manual = include_str!("../../../docs/themes.md").replace("\r\n", "\n");
+        let (_, rest) = manual.split_once("```toml\n").unwrap();
+        let (example, _) = rest.split_once("```").unwrap();
+        let theme = parse(example).unwrap();
+        assert_ne!(theme, built_in(theme.base));
+        for name in NAMES.replace(" and", ",").split(", ") {
+            assert!(example.contains(&format!("\n{name} = ")), "{name}");
+        }
+    }
+}

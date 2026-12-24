@@ -10,5 +10,6 @@ pub mod programs;
 pub mod reader;
 pub mod settings;
 pub mod settings_file;
+pub mod themes;
 pub mod timers;
 pub mod update;
