@@ -1,4 +1,6 @@
 pub mod archive;
+#[cfg(feature = "store")]
+mod buffers;
 mod clip;
 pub mod compare;
 #[cfg(feature = "store")]

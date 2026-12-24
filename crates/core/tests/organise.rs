@@ -936,3 +936,57 @@ fn list_and_search_agree_after_every_change() {
         check_list_and_search_agree(&store, &words);
     }
 }
+
+#[test]
+fn buffers_hold_every_format_apart_from_the_history() {
+    let (mut store, [_]) = store_with(["a"]);
+    let rich = [
+        format("text/plain", "one"),
+        format("text/html", "<b>one</b>"),
+    ];
+    assert!(store.buffer(1).unwrap().is_empty());
+    store.set_buffer(1, &rich).unwrap();
+    store
+        .set_buffer(3, &[format("text/plain", "three")])
+        .unwrap();
+    assert_eq!(store.buffer(1).unwrap(), rich);
+    assert!(store.buffer(2).unwrap().is_empty());
+    assert_eq!(list(&store), ["a"]);
+    assert!(find(&store, "three").is_empty());
+
+    store.set_buffer(1, &rich[..1]).unwrap();
+    assert_eq!(store.buffer(1).unwrap(), rich[..1]);
+    store.set_buffer(1, &[]).unwrap();
+    assert!(store.buffer(1).unwrap().is_empty());
+    assert_eq!(store.buffer(3).unwrap().len(), 1);
+
+    for slot in [0, 4, 255] {
+        assert!(matches!(store.buffer(slot), Err(Error::NoSuchBuffer(s)) if s == slot));
+        assert!(matches!(
+            store.set_buffer(slot, &rich),
+            Err(Error::NoSuchBuffer(_))
+        ));
+    }
+    store.set_max_clip_bytes(4);
+    assert!(matches!(store.set_buffer(3, &rich), Err(Error::TooLarge)));
+    assert_eq!(store.buffer(3).unwrap().len(), 1);
+}
+
+#[test]
+fn a_replaced_buffer_is_not_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store
+        .set_buffer(2, &[format("text/plain", "qjzxkwvq")])
+        .unwrap();
+    assert!(file_holds(&path, "qjzxkwvq"));
+    store
+        .set_buffer(2, &[format("text/plain", "fine")])
+        .unwrap();
+    clean_up(&mut store);
+    assert!(!file_holds(&path, "qjzxkwvq"));
+    drop(store);
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.buffer(2).unwrap(), [format("text/plain", "fine")]);
+}

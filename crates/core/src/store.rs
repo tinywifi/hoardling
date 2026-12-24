@@ -54,6 +54,13 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         data BLOB NOT NULL
     );
     CREATE UNIQUE INDEX formats_clip ON formats(clip_id, name);
+    CREATE TABLE buffers (
+        id INTEGER PRIMARY KEY,
+        slot INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        data BLOB NOT NULL
+    );
+    CREATE UNIQUE INDEX buffers_slot ON buffers(slot, name);
     CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
     CREATE VIRTUAL TABLE clip_text USING fts5(
         text, content='', contentless_delete=1, tokenize='trigram'
@@ -76,6 +83,7 @@ pub enum Error {
     HotkeyTaken(HotkeyTarget),
     /// The new content is over the size limit for a clip.
     TooLarge,
+    NoSuchBuffer(u8),
 }
 
 impl fmt::Display for Error {
@@ -93,6 +101,7 @@ impl fmt::Display for Error {
             Error::GroupLoop => write!(f, "a group cannot be moved into itself"),
             Error::HotkeyTaken(_) => write!(f, "another clip or group has that hotkey"),
             Error::TooLarge => write!(f, "the clip would be too large"),
+            Error::NoSuchBuffer(slot) => write!(f, "there is no copy buffer {slot}"),
         }
     }
 }
@@ -178,6 +187,13 @@ pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         pin: r.get::<_, Option<i64>>(9)?.map(Pin::from_number),
         title: r.get(TITLE_COLUMN)?,
         hotkey: r.get(11)?,
+    })
+}
+
+pub(crate) fn format_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Format> {
+    Ok(Format {
+        name: r.get(0)?,
+        data: r.get(1)?,
     })
 }
 
@@ -289,12 +305,7 @@ impl Store {
             "SELECT f.name, f.data FROM clips c JOIN formats f ON f.clip_id = c.id
              WHERE c.id = ?1 AND c.deleted_at IS NULL ORDER BY f.id",
         )?;
-        let rows = stmt.query_map([id.0], |r| {
-            Ok(Format {
-                name: r.get(0)?,
-                data: r.get(1)?,
-            })
-        })?;
+        let rows = stmt.query_map([id.0], format_from)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
