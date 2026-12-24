@@ -69,7 +69,7 @@ impl Keymap {
                 "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
             ));
         }
-        if chord.is_empty() && rank(id) == DEFAULTS.len() {
+        if chord.is_empty() && default_chord(id).is_none() {
             self.bindings.remove(id);
         } else {
             self.bindings.insert(id.to_string(), chord);
@@ -77,7 +77,8 @@ impl Keymap {
         Ok(())
     }
 
-    /// Keys with more than one command. The first command named is the one that runs.
+    /// Keys with more than one command. The first command named is the one that runs: a key that
+    /// someone chose goes before a default, also before one that a later version adds.
     pub fn conflicts(&self) -> Vec<(String, Vec<String>)> {
         let chords: BTreeSet<&String> = self.bindings.values().filter(|c| !c.is_empty()).collect();
         let mut found = Vec::new();
@@ -115,16 +116,14 @@ impl Keymap {
     fn commands_on(&self, chord: &str) -> Vec<&str> {
         let on_chord = self.bindings.iter().filter(|(_, c)| *c == chord);
         let mut ids: Vec<&str> = on_chord.map(|(id, _)| id.as_str()).collect();
-        ids.sort_by_key(|id| rank(id));
+        ids.sort_by_key(|id| default_chord(id) == Some(chord));
         ids
     }
 }
 
-// On a shared key the command that comes first in `DEFAULTS` wins, so that Enter still pastes when
-// "delete" was put on it by mistake.
-fn rank(id: &str) -> usize {
-    let found = DEFAULTS.iter().position(|(known, _)| *known == id);
-    found.unwrap_or(DEFAULTS.len())
+fn default_chord(id: &str) -> Option<&'static str> {
+    let found = DEFAULTS.iter().find(|(known, _)| *known == id);
+    found.map(|(_, chord)| *chord)
 }
 
 /// A key that works in every app.
@@ -352,9 +351,9 @@ mod tests {
         let mut map = Keymap::default();
         map.bind("delete", Some("enter")).unwrap();
         map.bind("copy-only", Some("Enter")).unwrap();
-        let ids = ["paste", "delete", "copy-only"].map(String::from).to_vec();
+        let ids = ["copy-only", "delete", "paste"].map(String::from).to_vec();
         assert_eq!(map.conflicts(), [("Enter".to_string(), ids)]);
-        assert_eq!(map.command("Enter"), Some("paste"));
+        assert_eq!(map.command("Enter"), Some("copy-only"));
     }
 
     #[test]
@@ -435,6 +434,16 @@ mod tests {
         for fine in ["Ctrl+Space", "Alt+7", "F5", "Shift+Tab", "Insert"] {
             assert!(map.bind("keep", Some(fine)).is_ok(), "{fine}");
         }
+    }
+
+    #[test]
+    fn a_chosen_key_beats_a_default() {
+        let mut map = Keymap::default();
+        let taken = map.chord("preview").to_string();
+        map.bind("text-upper", Some(&taken)).unwrap();
+        assert_eq!(map.command(&taken), Some("text-upper"));
+        let ids = ["text-upper", "preview"].map(String::from).to_vec();
+        assert_eq!(map.conflicts(), [(taken, ids)]);
     }
 
     #[test]
