@@ -1,12 +1,11 @@
 use crate::ocr::OcrError;
 use ::windows::Globalization::Language;
 use ::windows::Graphics::Imaging::{
-    BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
-    ExifOrientationMode, SoftwareBitmap,
+    BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
+    ColorManagementMode, ExifOrientationMode, SoftwareBitmap,
 };
-use ::windows::Media::Ocr::OcrEngine;
+use ::windows::Media::Ocr::{OcrEngine, OcrLine};
 use ::windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
-use ::windows::Win32::System::Com::CoFreeUnusedLibraries;
 use ::windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use ::windows::core::Error as WinError;
 use std::sync::mpsc;
@@ -15,11 +14,14 @@ use std::time::Duration;
 const MAX_PIXELS: u64 = 100_000_000;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+// Wide enough to hold a whole line of text, so a line cut by one strip is
+// complete in its neighbour.
+const OVERLAP: u32 = 400;
 
-/// Reads text from a PNG. Blocks until done, so call it from a worker thread.
-/// The work runs on a thread of its own with its own apartment; if the engine
-/// has not answered after 30 seconds that thread is left behind and an error
-/// is returned.
+/// Reads text from a PNG; other formats are refused. Blocks until done, so
+/// call it from a worker thread. The work runs on a thread of its own with its
+/// own apartment; if the engine has not answered after 30 seconds that thread
+/// is left behind and an error is returned.
 pub fn recognise(png: &[u8]) -> Result<String, OcrError> {
     let (width, height) = png_size(png).ok_or(OcrError::BadImage)?;
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
@@ -67,10 +69,7 @@ impl Apartment {
 
 impl Drop for Apartment {
     fn drop(&mut self) {
-        unsafe {
-            RoUninitialize();
-            CoFreeUnusedLibraries();
-        }
+        unsafe { RoUninitialize() };
     }
 }
 
@@ -78,24 +77,104 @@ fn failed(error: WinError) -> OcrError {
     OcrError::Failed(error.message())
 }
 
+struct Pixels {
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+}
+
+/// A band of rows handed to the engine. It owns the lines whose centre falls
+/// in `own_top..own_bottom`; the rest of the band is only context.
+#[derive(Debug, PartialEq)]
+struct Strip {
+    top: u32,
+    bottom: u32,
+    own_top: u32,
+    own_bottom: u32,
+}
+
+fn plan_strips(height: u32, limit: u32, overlap: u32) -> Vec<Strip> {
+    if height <= limit {
+        return vec![Strip {
+            top: 0,
+            bottom: height,
+            own_top: 0,
+            own_bottom: height,
+        }];
+    }
+    let overlap = overlap.min(limit / 4);
+    let step = limit - 2 * overlap;
+    (0..height)
+        .step_by(step as usize)
+        .map(|own_top| {
+            let own_bottom = (own_top + step).min(height);
+            Strip {
+                top: own_top.saturating_sub(overlap),
+                bottom: (own_bottom + overlap).min(height),
+                own_top,
+                own_bottom,
+            }
+        })
+        .collect()
+}
+
 fn run(png: &[u8]) -> Result<String, OcrError> {
     let _apartment = Apartment::enter()?;
-    let bitmap = decode(png)?;
+    let limit = OcrEngine::MaxImageDimension().map_err(failed)?;
+    let pixels = decode(png, limit)?;
     let engine = engine()?;
+    let mut lines = Vec::new();
+    for strip in plan_strips(pixels.height, limit, OVERLAP) {
+        read_strip(&engine, &pixels, &strip, &mut lines)?;
+    }
+    Ok(lines.join("\n"))
+}
+
+fn read_strip(
+    engine: &OcrEngine,
+    pixels: &Pixels,
+    strip: &Strip,
+    lines: &mut Vec<String>,
+) -> Result<(), OcrError> {
+    let bitmap = strip_bitmap(pixels, strip)?;
     let result = engine
         .RecognizeAsync(&bitmap)
         .and_then(|op| op.join())
         .map_err(failed)?;
-    let mut lines = Vec::new();
     for line in result.Lines().map_err(failed)? {
-        let text = line.Text().map_err(failed)?;
-        lines.push(text.to_string_lossy());
+        // A line without a position is kept by the strip that sees it.
+        let centre = line_centre(&line).map_or(strip.own_top as f32, |y| strip.top as f32 + y);
+        if centre >= strip.own_top as f32 && centre < strip.own_bottom as f32 {
+            let text = line.Text().map_err(failed)?;
+            lines.push(text.to_string_lossy());
+        }
     }
     let _ = bitmap.Close();
-    Ok(lines.join("\n"))
+    Ok(())
 }
 
-fn decode(png: &[u8]) -> Result<SoftwareBitmap, OcrError> {
+fn line_centre(line: &OcrLine) -> Option<f32> {
+    let word = line.Words().ok()?.GetAt(0).ok()?;
+    let rect = word.BoundingRect().ok()?;
+    Some(rect.Y + rect.Height / 2.0)
+}
+
+fn strip_bitmap(pixels: &Pixels, strip: &Strip) -> Result<SoftwareBitmap, OcrError> {
+    let row = pixels.width as usize * 4;
+    let rows = &pixels.bgra[strip.top as usize * row..strip.bottom as usize * row];
+    let writer = DataWriter::new().map_err(failed)?;
+    writer.WriteBytes(rows).map_err(failed)?;
+    let buffer = writer.DetachBuffer().map_err(failed)?;
+    SoftwareBitmap::CreateCopyFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        pixels.width as i32,
+        (strip.bottom - strip.top) as i32,
+    )
+    .map_err(failed)
+}
+
+fn decode(png: &[u8], limit: u32) -> Result<Pixels, OcrError> {
     let stream = InMemoryRandomAccessStream::new().map_err(failed)?;
     let writer = DataWriter::CreateDataWriter(&stream).map_err(failed)?;
     writer.WriteBytes(png).map_err(failed)?;
@@ -108,37 +187,57 @@ fn decode(png: &[u8]) -> Result<SoftwareBitmap, OcrError> {
     let decoder = BitmapDecoder::CreateAsync(&stream)
         .and_then(|op| op.join())
         .map_err(|_| OcrError::BadImage)?;
-    let width = decoder.PixelWidth().map_err(failed)?;
-    let height = decoder.PixelHeight().map_err(failed)?;
-    let limit = OcrEngine::MaxImageDimension().map_err(failed)?;
+    let mut width = decoder.PixelWidth().map_err(failed)?;
+    let mut height = decoder.PixelHeight().map_err(failed)?;
 
+    // Only the width is shrunk here; a tall image is cut into strips instead,
+    // so its text keeps its size.
     let transform = BitmapTransform::new().map_err(failed)?;
-    if width > limit || height > limit {
-        let scale = f64::from(limit) / f64::from(width.max(height));
+    if width > limit {
+        let scale = f64::from(limit) / f64::from(width);
+        height = ((f64::from(height) * scale).floor() as u32).max(1);
+        width = limit;
+        transform.SetScaledWidth(width).map_err(failed)?;
+        transform.SetScaledHeight(height).map_err(failed)?;
         transform
-            .SetScaledWidth(scaled(width, scale))
-            .map_err(failed)?;
-        transform
-            .SetScaledHeight(scaled(height, scale))
+            .SetInterpolationMode(BitmapInterpolationMode::Fant)
             .map_err(failed)?;
     }
-    let bitmap = decoder
-        .GetSoftwareBitmapTransformedAsync(
+    let data = decoder
+        .GetPixelDataTransformedAsync(
             BitmapPixelFormat::Bgra8,
-            BitmapAlphaMode::Premultiplied,
+            BitmapAlphaMode::Straight,
             &transform,
             ExifOrientationMode::IgnoreExifOrientation,
             ColorManagementMode::DoNotColorManage,
         )
         .and_then(|op| op.join())
+        .and_then(|provider| provider.DetachPixelData())
         .map_err(|_| OcrError::BadImage)?;
     let _ = stream.Close();
-    Ok(bitmap)
+
+    if data.len() != width as usize * height as usize * 4 {
+        return Err(OcrError::BadImage);
+    }
+    let mut bgra = data.to_vec();
+    flatten_on_white(&mut bgra);
+    Ok(Pixels {
+        width,
+        height,
+        bgra,
+    })
 }
 
-fn scaled(side: u32, scale: f64) -> u32 {
-    // Rounding down keeps the long side at or under the limit.
-    ((f64::from(side) * scale).floor() as u32).max(1)
+// Transparent pixels are usually stored as black, which hides dark text.
+fn flatten_on_white(bgra: &mut [u8]) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            let ink = u32::from(*channel) * alpha;
+            *channel = ((ink + 255 * (255 - alpha) + 127) / 255) as u8;
+        }
+        pixel[3] = 255;
+    }
 }
 
 fn engine() -> Result<OcrEngine, OcrError> {
@@ -360,6 +459,27 @@ mod tests {
             recognise(&header_only(20_000, 20_000)),
             Err(OcrError::BadImage)
         ));
+    }
+
+    #[test]
+    fn strips_cover_the_image_and_fit_the_limit() {
+        assert_eq!(plan_strips(500, 1000, 100).len(), 1);
+        let strips = plan_strips(2500, 1000, 100);
+        assert_eq!(strips.first().map(|s| s.top), Some(0));
+        assert_eq!(strips.last().map(|s| s.bottom), Some(2500));
+        for pair in strips.windows(2) {
+            assert_eq!(pair[0].own_bottom, pair[1].own_top);
+            assert!(pair[1].top < pair[0].bottom, "strips must overlap");
+        }
+        assert!(strips.iter().all(|s| s.bottom - s.top <= 1000));
+    }
+
+    #[test]
+    fn transparent_pixels_become_white() {
+        let mut pixels = [0, 0, 0, 0, 10, 20, 30, 255, 0, 0, 0, 128];
+        flatten_on_white(&mut pixels);
+        assert_eq!(pixels[..8], [255, 255, 255, 255, 10, 20, 30, 255]);
+        assert!(pixels[8] > 120 && pixels[8] < 135 && pixels[11] == 255);
     }
 
     #[test]
