@@ -2,6 +2,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use block2::RcBlock;
+use hoardling_core::App;
 use objc2::MainThreadMarker;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
@@ -30,7 +31,7 @@ pub fn watch(on_change: Box<OnChange>) -> Result<Watch, Error> {
     Ok(autoreleasepool(|_| {
         let workspace = NSWorkspace::sharedWorkspace();
         let front = workspace.frontmostApplication();
-        on_change(front.and_then(|app| name_of(&app)).as_deref());
+        on_change(front.map(|app| names_of(&app)).unwrap_or_default());
         observe(workspace.notificationCenter(), on_change)
     }))
 }
@@ -43,7 +44,7 @@ fn observe(center: Retained<NSNotificationCenter>, on_change: Box<OnChange>) -> 
         autoreleasepool(|_| {
             // SAFETY: the notification is valid while the block runs.
             let app = activated_app(unsafe { note.as_ref() });
-            on_change(app.and_then(|app| name_of(&app)).as_deref());
+            on_change(app.map(|app| names_of(&app)).unwrap_or_default());
         });
     });
     // SAFETY: without a queue the block runs on the thread that posts, which is
@@ -72,14 +73,19 @@ fn activated_app(note: &NSNotification) -> Option<Retained<NSRunningApplication>
     note.userInfo()?.objectForKey(key)?.downcast().ok()
 }
 
-fn name_of(app: &NSRunningApplication) -> Option<String> {
-    let name = app.bundleIdentifier().or_else(|| app.localizedName())?;
-    Some(name.to_string())
+fn names_of(app: &NSRunningApplication) -> App {
+    App {
+        program: app.localizedName().map(|name| name.to_string()),
+        path: app
+            .bundleIdentifier()
+            .map(|identifier| identifier.to_string()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hoardling_core::AppList;
     use objc2_foundation::{NSDictionary, NSString};
     use std::cell::RefCell;
 
@@ -108,10 +114,15 @@ mod tests {
         let sink = Rc::clone(&seen);
         let watch = observe(
             center.clone(),
-            Box::new(move |name| sink.borrow_mut().push(name.map(String::from))),
+            Box::new(move |app| sink.borrow_mut().push(app)),
         );
         activate(&center, &finder);
-        assert_eq!(*seen.borrow(), [Some(FINDER.to_string())]);
+        assert_eq!(*seen.borrow(), [names_of(&finder)]);
+        let name = finder.localizedName().unwrap().to_string();
+        for entry in [FINDER.to_string(), name] {
+            let (list, _) = AppList::new(&[entry]);
+            assert!(list.has(&seen.borrow()[0]));
+        }
         drop(watch);
         activate(&center, &finder);
         assert_eq!(seen.borrow().len(), 1);

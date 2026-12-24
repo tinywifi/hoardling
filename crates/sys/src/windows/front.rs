@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use hoardling_core::App;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -90,10 +91,10 @@ fn report(on_change: &OnChange, window: HWND) {
     // SAFETY: plain query.
     let front = unsafe { GetForegroundWindow() };
     let window = if front.is_invalid() { window } else { front };
-    on_change(program_of(window).as_deref());
+    on_change(app_of(window).unwrap_or_default());
 }
 
-fn program_of(window: HWND) -> Option<String> {
+fn app_of(window: HWND) -> Option<App> {
     // A null parent would make the search below go through the whole desktop.
     if window.is_invalid() {
         return None;
@@ -126,13 +127,17 @@ fn program_of(window: HWND) -> Option<String> {
         queried.ok()?;
     }
     let path = String::from_utf16_lossy(path.get(..len as usize)?);
-    let name = path.rsplit('\\').next()?;
-    (!name.is_empty()).then(|| name.to_string())
+    let program = path.rsplit('\\').next().map(String::from);
+    Some(App {
+        program,
+        path: Some(path),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hoardling_core::AppList;
     use std::process::Command;
     use std::time::{Duration, Instant};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -198,18 +203,24 @@ mod tests {
     const SOON: Duration = Duration::from_secs(10);
     const A_WHILE: Duration = Duration::from_millis(300);
 
-    type Seen = Rc<RefCell<Vec<Option<String>>>>;
+    type Seen = Rc<RefCell<Vec<App>>>;
 
     fn recording() -> (Box<OnChange>, Seen) {
         let seen = Seen::default();
         let sink = Rc::clone(&seen);
-        let record = move |name: Option<&str>| sink.borrow_mut().push(name.map(String::from));
-        (Box::new(record), seen)
+        (Box::new(move |app| sink.borrow_mut().push(app)), seen)
     }
 
-    fn own_name() -> Option<String> {
+    /// How many were seen, all of them this program by its name and its path.
+    fn own(seen: &Seen) -> usize {
         let exe = std::env::current_exe().unwrap();
-        Some(exe.file_name()?.to_str()?.to_string())
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        let seen = seen.borrow();
+        for entry in [name, exe.to_str().unwrap()] {
+            let (list, _) = AppList::new(&[entry.to_string()]);
+            assert!(seen.iter().all(|app| list.has(app)), "{entry}");
+        }
+        seen.len()
     }
 
     #[test]
@@ -222,15 +233,14 @@ mod tests {
         let (record_too, seen_too) = recording();
         let watching = watch(record).unwrap();
         let _too = watch(record_too).unwrap();
-        assert_eq!(*seen.borrow(), [own_name()]);
+        assert_eq!(own(&seen), 1);
 
         second.bring_to_front();
         pump_until(
             || seen.borrow().len() > 1 && seen_too.borrow().len() > 1,
             SOON,
         );
-        assert_eq!(*seen.borrow(), [own_name(), own_name()]);
-        assert_eq!(*seen_too.borrow(), [own_name(), own_name()]);
+        assert_eq!((own(&seen), own(&seen_too)), (2, 2));
 
         drop(watching);
         first.bring_to_front();
@@ -249,14 +259,15 @@ mod tests {
         let mut other = Command::new("winver.exe").spawn().unwrap();
         let named = || {
             let seen = seen.borrow();
-            let last = seen.last().cloned().flatten();
-            last.is_some_and(|name| name.eq_ignore_ascii_case("winver.exe"))
+            let (list, _) = AppList::new(&[r"C:\Windows\System32\winver.exe".into()]);
+            seen.last().is_some_and(|app| list.has(app))
         };
         pump_until(named, SOON);
         let was_named = named();
         let _ = other.kill();
         let _ = other.wait();
-        assert!(was_named, "saw {:?}", seen.borrow());
+        let programs: Vec<_> = seen.take().into_iter().map(|app| app.path).collect();
+        assert!(was_named, "saw {programs:?}");
     }
 
     #[test]
@@ -268,8 +279,8 @@ mod tests {
         let holder = Rc::new(RefCell::new(None));
         let (record, seen) = recording();
         let ending = Rc::clone(&holder);
-        let watching = watch(Box::new(move |name| {
-            record(name);
+        let watching = watch(Box::new(move |app| {
+            record(app);
             drop(ending.borrow_mut().take());
         }));
         *holder.borrow_mut() = Some(watching.unwrap());
