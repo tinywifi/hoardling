@@ -1,4 +1,4 @@
-use crate::peers::{Kinds, Outgoing, PeerId, Peers, WhyNot, allowed};
+use crate::peers::{Kinds, Outgoing, PeerId, Peers, WhyNot, allowed, private_folder};
 use hoardling_core::{Capture, Format, Kind};
 use hoardling_sync::{Peer, SyncError, accept_pairing, offer_pairing};
 use std::{
@@ -172,17 +172,23 @@ fn read_file(path: &Path, most: u64) -> io::Result<Vec<u8>> {
 
 /// Listens for clips from paired machines until the listener is stopped or dropped. `on` is
 /// called on other threads, for one clip at a time. It has to return soon, because the sender
-/// waits for it.
-pub fn start(peers: Peers, on: impl Fn(Received) + Send + 'static) -> io::Result<Listener> {
-    listen(PORT, peers, on)
+/// waits for it. Received files are saved in `folder`, which is made when the first one comes.
+pub fn start(
+    peers: Peers,
+    folder: PathBuf,
+    on: impl Fn(Received) + Send + 'static,
+) -> io::Result<Listener> {
+    listen(PORT, peers, folder, on)
 }
 
 /// `start` on another port, where 0 means any that is free.
 pub fn listen(
     port: u16,
     peers: Peers,
+    folder: PathBuf,
     on: impl Fn(Received) + Send + 'static,
 ) -> io::Result<Listener> {
+    let folder: Arc<Path> = folder.into();
     let on = Arc::new(Mutex::new(on));
     open(port, move |socket, shared| {
         loop {
@@ -190,10 +196,10 @@ pub fn listen(
             let Some((stream, _)) = shared.next(&socket) else {
                 return;
             };
-            let (peers, on) = (peers.clone(), on.clone());
+            let (peers, folder, on) = (peers.clone(), folder.clone(), on.clone());
             // Without a thread for it the connection is closed.
             let _ = thread::Builder::new().spawn(move || {
-                take_clip(stream, &peers, &place.0.stop, &on);
+                take_clip(stream, &peers, &folder, &place.0.stop, &on);
                 drop(place);
             });
         }
@@ -203,6 +209,7 @@ pub fn listen(
 fn take_clip(
     stream: TcpStream,
     peers: &Peers,
+    folder: &Path,
     stop: &AtomicBool,
     on: &Mutex<impl Fn(Received)>,
 ) -> Option<()> {
@@ -218,17 +225,13 @@ fn take_clip(
         return None;
     }
     // The switches are read now, since they may have changed after the connection was opened.
-    let clip = incoming(
-        peers.switches(&from).receive,
-        peers.folder().as_deref(),
-        formats,
-    )?;
+    let clip = incoming(peers.switches(&from).receive, folder, formats)?;
     on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
     wire.release().ok()
 }
 
 /// What is kept of a clip from another machine, or nothing if it is refused.
-fn incoming(kinds: Kinds, folder: Option<&Path>, formats: Vec<Format>) -> Option<Capture> {
+fn incoming(kinds: Kinds, folder: &Path, formats: Vec<Format>) -> Option<Capture> {
     let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH);
     let mut clip = Capture {
         formats,
@@ -244,7 +247,7 @@ fn incoming(kinds: Kinds, folder: Option<&Path>, formats: Vec<Format>) -> Option
         return None;
     }
     clip.formats = if kind == Kind::Files {
-        vec![save_files(folder?, &clip.formats)?]
+        vec![save_files(folder, &clip.formats)?]
     } else {
         keep(kinds, clip.formats)
     };
@@ -253,6 +256,7 @@ fn incoming(kinds: Kinds, folder: Option<&Path>, formats: Vec<Format>) -> Option
 
 /// Saves all files or none, and gives the list of where they are now.
 fn save_files(folder: &Path, formats: &[Format]) -> Option<Format> {
+    private_folder(folder).ok()?;
     let mut saved: Vec<PathBuf> = Vec::new();
     for format in formats {
         let Some(name) = format.name.strip_prefix(FILE) else {
@@ -823,10 +827,15 @@ mod tests {
             self.peers.add(peer, here(port))
         }
 
+        fn folder(&self) -> PathBuf {
+            self.dir.path().join("från andra")
+        }
+
         fn listen(&self) -> (Listener, mpsc::Receiver<Received>) {
             let (tell, got) = mpsc::channel();
             let on = move |r| tell.send(r).unwrap();
-            (listen(0, self.peers.clone(), on).unwrap(), got)
+            let listener = listen(0, self.peers.clone(), self.folder(), on);
+            (listener.unwrap(), got)
         }
 
         fn send(&self, to: &PeerId, clip: Outgoing) -> Result<(), SendError> {
@@ -947,10 +956,10 @@ mod tests {
         let m = machine();
         let port = free_port();
         assert!(refuses(port));
-        let listener = listen(port, m.peers.clone(), |_| {}).unwrap();
+        let listener = listen(port, m.peers.clone(), m.folder(), |_| {}).unwrap();
         assert_eq!(listener.port(), port);
         let mut open = TcpStream::connect(here(port)).unwrap();
-        assert!(listen(port, m.peers.clone(), |_| {}).is_err());
+        assert!(listen(port, m.peers.clone(), m.folder(), |_| {}).is_err());
 
         let started = Instant::now();
         listener.stop();
@@ -961,7 +970,7 @@ mod tests {
             Ok(count) => assert_eq!(count, 0),
             Err(e) => assert_eq!(e.kind(), io::ErrorKind::ConnectionReset),
         }
-        drop(listen(port, m.peers.clone(), |_| {}).unwrap());
+        drop(listen(port, m.peers.clone(), m.folder(), |_| {}).unwrap());
         assert!(refuses(port));
     }
 
@@ -1283,18 +1292,14 @@ mod tests {
             ])
         };
 
-        let folder = laptop.dir.path().join("från andra");
-        laptop.peers.set_folder(Some(folder.clone()));
+        let folder = laptop.folder();
         assert_eq!(desk.send(&to, files()), Err(SendError::Refused));
-        receive_kinds(&laptop, &from, all());
-        laptop.peers.set_folder(None);
-        assert_eq!(desk.send(&to, files()), Err(SendError::Refused));
-        laptop.peers.set_folder(Some(folder.clone()));
-        assert_eq!(desk.send(&to, files()), Err(SendError::Refused));
-        assert!(!folder.exists());
         assert!(got.try_recv().is_err());
+        receive_kinds(&laptop, &from, all());
+        assert_eq!(desk.send(&to, text("hello")), Ok(()));
+        got.recv_timeout(LONG).unwrap();
+        assert!(!folder.exists());
 
-        fs::create_dir(&folder).unwrap();
         assert_eq!(desk.send(&to, files()), Ok(()));
         let formats = got.recv_timeout(LONG).unwrap().clip.formats;
         assert_eq!(formats.len(), 1);
@@ -1310,6 +1315,17 @@ mod tests {
         );
         assert_eq!(fs::read(&paths[0]).unwrap(), b"first");
         assert_eq!(fs::read(&paths[1]).unwrap(), b"other");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&folder).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        #[cfg(windows)]
+        for path in [&folder, &paths[0]] {
+            let (count, shown) = crate::peers::tests::entries(path);
+            assert_eq!(count, 1, "{shown}");
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1390,11 +1406,10 @@ mod tests {
 
         let (desk, _, laptop, from, listener, got) = pair_of();
         receive_kinds(&laptop, &from, all());
-        let folder = laptop.dir.path().join("received");
+        let folder = laptop.folder();
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("passwd"), "mine").unwrap();
         let before = names_in(laptop.dir.path());
-        laptop.peers.set_folder(Some(folder.clone()));
         let absolute = laptop.dir.path().join("absolute").display().to_string();
         let hostile = [
             "file:../up",
@@ -1417,7 +1432,6 @@ mod tests {
     fn paths_from_another_machine_are_refused() {
         let (desk, _, laptop, from, listener, got) = pair_of();
         receive_kinds(&laptop, &from, all());
-        laptop.peers.set_folder(Some(laptop.dir.path().into()));
         let share = format(FILE_LIST, b"file://evil.example/share/x");
         let plain = format("text/plain", b"hello");
         for formats in [vec![share.clone()], vec![share.clone(), plain.clone()]] {

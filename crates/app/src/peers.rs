@@ -4,7 +4,7 @@ use std::{
     fmt, fs,
     io::{self, Write},
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
@@ -199,7 +199,6 @@ struct Inner {
 #[derive(Default)]
 struct Known {
     machines: Vec<Machine>,
-    folder: Option<PathBuf>,
     never_send: Vec<String>,
 }
 
@@ -276,15 +275,6 @@ impl Peers {
         self.known().never_send = apps.to_vec();
     }
 
-    /// Where received files go. Without one they are refused.
-    pub fn folder(&self) -> Option<PathBuf> {
-        self.known().folder.clone()
-    }
-
-    pub fn set_folder(&self, folder: Option<PathBuf>) {
-        self.known().folder = folder;
-    }
-
     pub fn identity(&self) -> &Identity {
         &self.0.me
     }
@@ -306,10 +296,6 @@ impl Known {
             .parse()
             .map_err(|err: toml_edit::TomlError| err.message().to_string())?;
         let mut known = Known::default();
-        if let Some(folder) = doc.get("folder") {
-            let folder = folder.as_str().ok_or("`folder` must be a path")?;
-            known.folder = Some(folder.into());
-        }
         let Some(machines) = doc.get("machine") else {
             return Ok(known);
         };
@@ -336,9 +322,6 @@ impl Known {
             machines.push(table);
         }
         let mut doc = DocumentMut::new();
-        if let Some(folder) = &self.folder {
-            doc["folder"] = value(folder.to_string_lossy().as_ref());
-        }
         doc["machine"] = Item::ArrayOfTables(machines);
         doc.to_string()
     }
@@ -418,6 +401,24 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
+/// Makes a folder that only the user can open. One that is there already stays as it is.
+pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    let made =
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path);
+    #[cfg(windows)]
+    let made = fs::create_dir(path);
+    match made {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        made => made?,
+    }
+    #[cfg(windows)]
+    make_private(path).inspect_err(|_| {
+        let _ = fs::remove_dir(path);
+    })?;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn make_private(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -425,7 +426,8 @@ fn make_private(path: &Path) -> io::Result<()> {
 }
 
 /// Leaves the user as the only one on the access list, without what the folder would add. A
-/// portable copy often sits in a folder that everybody can read.
+/// portable copy often sits in a folder that everybody can read. What is made in a private
+/// folder gets the same list.
 #[cfg(windows)]
 fn make_private(path: &Path) -> io::Result<()> {
     use std::{iter, os::windows::ffi::OsStrExt};
@@ -439,6 +441,7 @@ fn make_private(path: &Path) -> io::Result<()> {
                     SetNamedSecurityInfoW, TRUSTEE_IS_NAME, TRUSTEE_IS_USER, TRUSTEE_W,
                 },
                 DACL_SECURITY_INFORMATION, NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION,
+                SUB_CONTAINERS_AND_OBJECTS_INHERIT,
             },
             Storage::FileSystem::FILE_ALL_ACCESS,
         },
@@ -448,7 +451,11 @@ fn make_private(path: &Path) -> io::Result<()> {
     let only_us = EXPLICIT_ACCESS_W {
         grfAccessPermissions: FILE_ALL_ACCESS.0,
         grfAccessMode: SET_ACCESS,
-        grfInheritance: NO_INHERITANCE,
+        grfInheritance: if path.is_dir() {
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT
+        } else {
+            NO_INHERITANCE
+        },
         Trustee: TRUSTEE_W {
             TrusteeForm: TRUSTEE_IS_NAME,
             TrusteeType: TRUSTEE_IS_USER,
@@ -483,7 +490,7 @@ fn make_private(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hoardling_core::Format;
 
@@ -547,12 +554,10 @@ mod tests {
             ..Switches::default()
         };
         peers.set_switches(&laptop, switches.clone());
-        peers.set_folder(Some(dir.path().join("in här")));
         peers.save(dir.path()).unwrap();
 
         let again = Peers::load(dir.path(), &[]).unwrap();
         assert_eq!(again.identity().public(), peers.identity().public());
-        assert_eq!(again.folder(), Some(dir.path().join("in här")));
         let list = again.list();
         assert_eq!(list.len(), 2);
         assert_eq!((list[0].id, list[1].id), (laptop, tower));
@@ -654,7 +659,6 @@ mod tests {
             assert!(why.contains(&format!("`{named}`")), "{why}");
             assert!(!why.contains("10.0.0.1"), "{why}");
         }
-        problem("folder = 3\n");
         problem("machine = 3\n");
     }
 
@@ -713,19 +717,26 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn icacls(path: &Path, more: &[&str]) -> String {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .args(more)
+            .output();
+        String::from_utf8_lossy(&out.unwrap().stdout).into_owned()
+    }
+
+    /// How many entries the access list has, and the list as text.
+    #[cfg(windows)]
+    pub(crate) fn entries(path: &Path) -> (usize, String) {
+        let shown = icacls(path, &[]);
+        // One line for each entry, then an empty one and a summary.
+        let count = shown.lines().take_while(|l| !l.trim().is_empty()).count();
+        (count, shown)
+    }
+
+    #[cfg(windows)]
     #[test]
     fn key_file_is_private() {
-        use std::process::Command;
-        let icacls = |path: &Path, more: &[&str]| {
-            let out = Command::new("icacls").arg(path).args(more).output();
-            String::from_utf8_lossy(&out.unwrap().stdout).into_owned()
-        };
-        // One line for each entry, then an empty one and a summary.
-        let entries = |path: &Path| {
-            let shown = icacls(path, &[]);
-            let count = shown.lines().take_while(|l| !l.trim().is_empty()).count();
-            (count, shown)
-        };
         let dir = tempfile::tempdir().unwrap();
         icacls(dir.path(), &["/grant", "*S-1-1-0:(OI)(CI)R"]);
         let path = dir.path().join(KEY_FILE);
