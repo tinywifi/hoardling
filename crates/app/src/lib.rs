@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod external;
+pub mod health;
 pub mod help;
 pub mod instance;
 pub mod keymap;

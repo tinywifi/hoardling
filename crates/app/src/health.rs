@@ -1,0 +1,360 @@
+//! What works and what does not: recording, the clipboard listener, the hotkeys
+//! and pasting, with one sentence and one thing to do for each problem.
+
+use crate::help;
+use hoardling_sys::{Blocked, HotkeyProblem, Pasted};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub sentence: String,
+    pub todo: &'static str,
+    /// The window offers to open the settings beside this one.
+    pub open_settings: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Status {
+    /// Paused because the person asked for it, which is not a problem.
+    pub paused: bool,
+    pub recording: Option<Problem>,
+    pub listener: Option<Problem>,
+    pub hotkeys: Vec<Problem>,
+    pub pasting: Option<Problem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recording {
+    On,
+    Paused,
+    /// The settings that could not be read. Empty when the whole file could not.
+    BrokenRule(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenerFault {
+    NotStarted,
+    /// A clipboard change arrived and another program kept the clipboard shut.
+    ClipboardBusy,
+}
+
+/// The `change` fields hold the system's clipboard change number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Recording(Recording),
+    ListenerFailed(ListenerFault),
+    /// The listener was started, at first or again.
+    ListenerStarted,
+    /// The listener reported a change and it has been dealt with, recorded or
+    /// not.
+    Copied {
+        change: i64,
+    },
+    /// A number that is no news: the one at startup, or right after Hoardling
+    /// wrote the clipboard itself.
+    Seen {
+        change: i64,
+    },
+    /// Every hotkey that could not be set in one round, by command id. Empty
+    /// when all of them work.
+    Hotkeys(Vec<(String, HotkeyProblem)>),
+    Pasted(Pasted),
+    Woke {
+        change: i64,
+    },
+    Shown {
+        change: i64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Nothing,
+    /// Start the listener again and read the clipboard once.
+    RestartListener,
+}
+
+#[derive(Debug, Default)]
+pub struct Health {
+    status: Status,
+    seen: Option<i64>,
+    /// The listener could not be started, so each look tries again.
+    stopped: bool,
+}
+
+impl Health {
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    pub fn handle(&mut self, event: Event) -> Action {
+        match event {
+            Event::Recording(state) => {
+                self.status.paused = state == Recording::Paused;
+                self.status.recording = match state {
+                    Recording::BrokenRule(rules) => Some(broken_rule(&rules)),
+                    Recording::On | Recording::Paused => None,
+                };
+            }
+            Event::ListenerFailed(fault) => {
+                self.stopped = fault == ListenerFault::NotStarted;
+                self.status.listener = Some(listener_problem(fault));
+            }
+            Event::ListenerStarted => {
+                // Only the failure to start is over: a missed copy stays said.
+                if std::mem::take(&mut self.stopped) {
+                    self.status.listener = None;
+                }
+            }
+            Event::Copied { change } => {
+                self.seen = Some(change);
+                self.stopped = false;
+                self.status.listener = None;
+            }
+            Event::Seen { change } => self.seen = Some(change),
+            Event::Hotkeys(failed) => {
+                self.status.hotkeys.clear();
+                for (command, why) in failed {
+                    let problem = hotkey_problem(&command, why);
+                    if !self.status.hotkeys.contains(&problem) {
+                        self.status.hotkeys.push(problem);
+                    }
+                }
+            }
+            Event::Pasted(Pasted::Sent) => self.status.pasting = None,
+            Event::Pasted(Pasted::OnlyCopied(why)) => {
+                self.status.pasting = Some(paste_problem(why));
+            }
+            Event::Woke { change } | Event::Shown { change } => return self.look(change),
+        }
+        Action::Nothing
+    }
+
+    fn look(&mut self, change: i64) -> Action {
+        let missed = self.seen.replace(change).is_some_and(|seen| seen != change);
+        if missed && !self.stopped {
+            self.status.listener = Some(problem(
+                "A copy was missed, so Hoardling started watching the clipboard again.",
+                "Copy it again if it is not in the list.",
+            ));
+        }
+        if missed || self.stopped {
+            Action::RestartListener
+        } else {
+            Action::Nothing
+        }
+    }
+}
+
+fn problem(sentence: impl Into<String>, todo: &'static str) -> Problem {
+    Problem {
+        sentence: sentence.into(),
+        todo,
+        open_settings: false,
+    }
+}
+
+/// Only names from our own help get into the sentence: an unknown key is
+/// something a person typed.
+fn broken_rule(rules: &[String]) -> Problem {
+    let names: Vec<String> = rules
+        .iter()
+        .map(|rule| {
+            let key = rule.rsplit('.').next().unwrap_or(rule);
+            help::entry(&key.replace('_', "-")).map_or_else(
+                || "a privacy rule".to_string(),
+                |entry| format!("\"{}\"", entry.label),
+            )
+        })
+        .collect();
+    let what = if names.is_empty() {
+        "the settings file".to_string()
+    } else {
+        names.join(" and ")
+    };
+    Problem {
+        open_settings: true,
+        ..problem(
+            format!("Recording is paused, because {what} could not be read."),
+            "Correct it in the settings, or choose to record anyway.",
+        )
+    }
+}
+
+fn listener_problem(fault: ListenerFault) -> Problem {
+    match fault {
+        ListenerFault::NotStarted => problem(
+            "Hoardling cannot watch the clipboard, so new copies are not saved.",
+            "Quit Hoardling and start it again.",
+        ),
+        ListenerFault::ClipboardBusy => problem(
+            "Another program kept the clipboard open, so a copy was not saved.",
+            "Copy it again.",
+        ),
+    }
+}
+
+fn hotkey_problem(command: &str, why: HotkeyProblem) -> Problem {
+    let name = help::entry(command).map_or_else(
+        || "A hotkey".to_string(),
+        |entry| format!("The hotkey for \"{}\"", entry.label),
+    );
+    let why = match why {
+        HotkeyProblem::Taken => "is already used by another program or hotkey",
+        HotkeyProblem::Reserved => "is reserved by the system",
+        HotkeyProblem::NotAKey => "uses keys that cannot be a hotkey",
+    };
+    Problem {
+        open_settings: true,
+        ..problem(
+            format!("{name} does not work: it {why}."),
+            "Choose other keys in the settings.",
+        )
+    }
+}
+
+fn paste_problem(why: Blocked) -> Problem {
+    match why {
+        Blocked::NeedsPermission => problem(
+            "Hoardling is not allowed to paste into other apps.",
+            "Allow Hoardling under Accessibility in the system settings.",
+        ),
+        Blocked::ElevatedTarget => problem(
+            "The app runs as administrator, so the clip was copied but not pasted.",
+            "Paste it with Ctrl+V.",
+        ),
+        Blocked::NoTarget => problem(
+            "There was no window to paste into, so the clip was only copied.",
+            "Click where it belongs and paste it there.",
+        ),
+        Blocked::NotInFront => problem(
+            "The window did not come to the front, so the clip was only copied.",
+            "Click that window and paste.",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(change: i64) -> Health {
+        let mut health = Health::default();
+        health.handle(Event::Seen { change });
+        health
+    }
+
+    #[test]
+    fn missed_change_restarts_the_listener() {
+        for look in [Event::Woke { change: 8 }, Event::Shown { change: 8 }] {
+            let mut health = seen(7);
+            assert_eq!(health.handle(look.clone()), Action::RestartListener);
+            assert!(health.status().listener.is_some());
+            // The same number is not news twice.
+            assert_eq!(health.handle(look), Action::Nothing);
+            health.handle(Event::Copied { change: 9 });
+            assert_eq!(health.status().listener, None);
+        }
+    }
+
+    #[test]
+    fn an_unchanged_or_own_or_first_number_is_not_missed() {
+        let mut health = Health::default();
+        assert_eq!(health.handle(Event::Shown { change: 3 }), Action::Nothing);
+        health.handle(Event::Seen { change: 4 });
+        assert_eq!(health.handle(Event::Shown { change: 4 }), Action::Nothing);
+        health.handle(Event::Copied { change: 5 });
+        assert_eq!(health.handle(Event::Woke { change: 5 }), Action::Nothing);
+        assert_eq!(*health.status(), Status::default());
+    }
+
+    #[test]
+    fn a_listener_that_did_not_start_is_tried_again() {
+        let mut health = seen(1);
+        health.handle(Event::ListenerFailed(ListenerFault::NotStarted));
+        let problem = health.status().listener.clone();
+        assert_eq!(
+            health.handle(Event::Shown { change: 2 }),
+            Action::RestartListener
+        );
+        // It keeps the sentence that says what is wrong.
+        assert_eq!(health.status().listener, problem);
+        health.handle(Event::ListenerStarted);
+        assert_eq!(health.status().listener, None);
+        assert_eq!(health.handle(Event::Shown { change: 2 }), Action::Nothing);
+
+        // Starting again does not unsay that a copy was missed.
+        health.handle(Event::Shown { change: 3 });
+        health.handle(Event::ListenerStarted);
+        assert!(health.status().listener.is_some());
+    }
+
+    #[test]
+    fn hotkeys_come_back_after_waking() {
+        let mut health = seen(1);
+        health.handle(Event::Hotkeys(vec![(
+            "status".into(),
+            HotkeyProblem::Taken,
+        )]));
+        assert_eq!(health.handle(Event::Woke { change: 1 }), Action::Nothing);
+        assert_eq!(health.status().hotkeys.len(), 1);
+        health.handle(Event::Hotkeys(Vec::new()));
+        assert!(health.status().hotkeys.is_empty());
+    }
+
+    #[test]
+    fn one_problem_is_shown_once() {
+        let mut health = Health::default();
+        let taken = ("status".to_string(), HotkeyProblem::Taken);
+        for _ in 0..2 {
+            health.handle(Event::Hotkeys(vec![taken.clone(), taken.clone()]));
+            health.handle(Event::Pasted(Pasted::OnlyCopied(Blocked::NoTarget)));
+        }
+        assert_eq!(health.status().hotkeys.len(), 1);
+        assert!(health.status().pasting.is_some());
+        health.handle(Event::Pasted(Pasted::Sent));
+        assert_eq!(health.status().pasting, None);
+    }
+
+    #[test]
+    fn a_pause_is_no_problem_and_a_broken_rule_is() {
+        let mut health = Health::default();
+        health.handle(Event::Recording(Recording::Paused));
+        assert!(health.status().paused && health.status().recording.is_none());
+
+        health.handle(Event::Recording(Recording::BrokenRule(vec![
+            "skip_apps".into(),
+            "skip_hunter2".into(),
+        ])));
+        let problem = health.status().recording.clone().unwrap();
+        assert!(!health.status().paused && problem.open_settings);
+        assert!(problem.sentence.contains("Apps to leave out"));
+        assert!(!problem.sentence.contains("hunter2"));
+
+        health.handle(Event::Recording(Recording::On));
+        assert_eq!(*health.status(), Status::default());
+    }
+
+    #[test]
+    fn status_says_what_to_do() {
+        let mut health = Health::default();
+        for why in [
+            Blocked::NeedsPermission,
+            Blocked::ElevatedTarget,
+            Blocked::NoTarget,
+            Blocked::NotInFront,
+        ] {
+            health.handle(Event::Pasted(Pasted::OnlyCopied(why)));
+            let problem = health.status().pasting.clone().unwrap();
+            assert!(problem.sentence.ends_with('.') && problem.todo.ends_with('.'));
+        }
+        health.handle(Event::Hotkeys(vec![(
+            "no such command".into(),
+            HotkeyProblem::Reserved,
+        )]));
+        assert!(
+            health.status().hotkeys[0]
+                .sentence
+                .starts_with("A hotkey does not work")
+        );
+    }
+}
