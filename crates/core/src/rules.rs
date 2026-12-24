@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use regex_automata::util::syntax;
 use serde::{Deserialize, Serialize};
-use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::bounded::{self, Clock, Exceeded, Replacer};
 use crate::markup::{self, Unreadable};
@@ -443,24 +443,38 @@ struct OnlyApps {
 
 struct Pattern {
     rule: String,
+    /// The rule as `regex` has it.
+    used: String,
     regex: bounded::Pattern,
+    /// It may be there to find letters that nobody sees.
+    finds_hidden: bool,
     app: Option<AppName>,
 }
 
 impl Pattern {
     fn new(pattern: &str, app: Option<AppName>) -> Result<Pattern, Reason> {
-        // `R` lets `^` and `$` see the line ends of Windows. The second try is
-        // for a reason that shows the pattern as it was written.
-        let composed: String = pattern.nfc().collect();
-        let regex = bounded::Pattern::new(&format!("(?R){composed}"))
-            .or_else(|_| bounded::Pattern::new(&composed))
-            .map_err(Reason::bad_pattern)?;
+        // `R` lets `^` and `$` see the line ends of Windows.
+        let compile = |pattern: String| {
+            let used = format!("(?R){pattern}");
+            bounded::Pattern::new(&used).map(|regex| (used, regex))
+        };
+        let as_seen = markup::as_seen(pattern);
+        let by_code = [r"\x", r"\u", r"\U", r"\p", r"\P", "[^", "[:^", "&&", "--"];
+        let finds_hidden = as_seen.is_some() || by_code.iter().any(|part| pattern.contains(part));
+        // Little is left of a pattern for hidden letters without them.
+        let as_seen = as_seen.and_then(|seen| compile(seen).ok());
+        let (used, regex) = match as_seen.filter(|(_, regex)| !fits_everything(regex)) {
+            Some(usable) => usable,
+            None => compile(pattern.to_string()).map_err(Reason::bad_pattern)?,
+        };
         if fits_nothing(pattern) {
             return Err(Reason::FitsNothing);
         }
         Ok(Pattern {
             rule: pattern.to_string(),
+            used,
             regex,
+            finds_hidden,
             app,
         })
     }
@@ -475,17 +489,13 @@ impl Pattern {
         self.is_for(s) || app.is_some_and(|a| a.cannot_tell(s) || a.find_front(s).is_some())
     }
 
-    fn find<'a>(
-        &self,
-        texts: &'a [Judged],
-        clock: &mut Clock,
-    ) -> Result<Option<&'a Judged<'a>>, Exceeded> {
+    fn fits(&self, texts: &[Judged], clock: &mut Clock) -> Result<bool, Exceeded> {
         for text in texts {
-            if self.regex.is_match(&text.text, clock)? {
-                return Ok(Some(text));
+            if (self.finds_hidden || !text.has_hidden) && self.regex.is_match(&text.text, clock)? {
+                return Ok(true);
             }
         }
-        Ok(None)
+        Ok(false)
     }
 
     fn explain(
@@ -496,12 +506,16 @@ impl Pattern {
         time: Duration,
     ) -> Option<Matched> {
         let mut clock = Clock::until(Instant::now() + time);
-        let part = match texts.as_ref().map(|texts| self.find(texts, &mut clock)) {
-            Ok(Ok(None)) => return None,
-            Ok(Ok(Some(found))) if found.as_copied => RulePart::Text(self.place(&found.text, time)),
-            Ok(Ok(Some(_))) => RulePart::Text(None),
-            Ok(Err(Exceeded)) => RulePart::Stopped,
+        let part = match texts {
             Err(Unreadable) => RulePart::Unreadable,
+            Ok(texts) => match self.fits(texts, &mut clock) {
+                Ok(false) => return None,
+                Ok(true) => {
+                    let copied = texts.iter().find(|text| text.as_copied);
+                    RulePart::Text(copied.and_then(|text| self.place(&text.text, time)))
+                }
+                Err(Exceeded) => RulePart::Stopped,
+            },
         };
         Some(Matched {
             rule: self.rule.clone(),
@@ -516,8 +530,7 @@ impl Pattern {
     fn place(&self, text: &str, time: Duration) -> Option<Range<usize>> {
         let mark = ('\u{e000}'..='\u{f8ff}').find(|&c| !text.contains(c))?;
         let mut clock = Clock::until(Instant::now() + time);
-        let pattern: String = "(?R)".chars().chain(self.rule.nfc()).collect();
-        let marks = Replacer::new(&pattern, &format!("{mark}$0{mark}"));
+        let marks = Replacer::new(&self.used, &format!("{mark}$0{mark}"));
         let marked = marks.ok()?.replace_all(text, usize::MAX, &mut clock).ok()?;
         let start = marked.find(mark)?;
         let len = marked[start + mark.len_utf8()..].find(mark)?;
@@ -535,9 +548,7 @@ impl Test {
     fn fits(&self, texts: &[Judged], s: &Source, clock: &mut Clock) -> bool {
         match self {
             Test::App(app) => app.find(s).is_some(),
-            Test::Pattern(pattern) => {
-                pattern.is_for(s) && matches!(pattern.find(texts, clock), Ok(Some(_)))
-            }
+            Test::Pattern(pattern) => pattern.is_for(s) && pattern.fits(texts, clock) == Ok(true),
         }
     }
 
@@ -760,14 +771,17 @@ fn find_phrases<'a>(
 }
 
 // Edge has a zero-width space in its window titles, some apps use spaces that do
-// not break, and macOS can give an accent as a letter of its own. Nobody can see
-// any of them to type it into a rule.
+// not break, and macOS can give an accent as a letter of its own.
 fn letters(text: &str) -> Vec<char> {
-    text.to_lowercase()
-        .nfc()
-        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}'))
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .collect()
+    let mut letters = Vec::with_capacity(text.len());
+    for c in text.to_lowercase().nfc() {
+        match c {
+            c if c.is_whitespace() => letters.push(' '),
+            c if markup::is_invisible(c) => {}
+            c => letters.push(c),
+        }
+    }
+    letters
 }
 
 /// Without the start that Windows gives to long paths, or to any path of a device.
@@ -963,29 +977,16 @@ struct Judged<'a> {
     text: Cow<'a, str>,
     /// It is the plain text as it stands in the copy.
     as_copied: bool,
+    /// It has letters that nobody sees. The next one is the same without them.
+    has_hidden: bool,
     /// There is more of it.
     cut: bool,
 }
 
-impl<'a> Judged<'a> {
-    fn new(text: Cow<'a, str>, cut: bool) -> Judged<'a> {
-        // An accent can be a letter of its own, which nobody can see.
-        let composed = (is_nfc_quick(text.chars()) != IsNormalized::Yes)
-            .then(|| text.nfc().collect::<String>())
-            .filter(|composed| *composed != text);
-        Judged {
-            as_copied: composed.is_none(),
-            text: composed.map_or(text, Cow::Owned),
-            cut,
-        }
-    }
-
-    fn taken_out((text, cut): (String, bool)) -> Judged<'a> {
-        Judged {
-            as_copied: false,
-            ..Judged::new(text.into(), cut)
-        }
-    }
+/// There is nothing to see, even if a picture or an old program left a sign.
+fn is_blank(text: &str) -> bool {
+    let is_blank = |c: char| c.is_whitespace() || c.is_control() || c == '\u{fffc}';
+    text.chars().all(is_blank)
 }
 
 fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Unreadable> {
@@ -997,14 +998,27 @@ fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Un
         let cut = data.len() > SCAN_LIMIT;
         (if cut { &data[..SCAN_LIMIT] } else { data }, cut)
     };
+    let taken_out = |text: String, cut| Judged {
+        text: text.into(),
+        as_copied: false,
+        has_hidden: false,
+        cut,
+    };
     let mut texts = Vec::new();
     if let Some(data) = plain {
         let (data, cut) = start(data);
         let data = data.strip_suffix(b"\n").unwrap_or(data);
         let data = data.strip_suffix(b"\r").unwrap_or(data);
-        let text = Judged::new(String::from_utf8_lossy(data), cut);
-        let is_blank = text.text.trim().is_empty();
-        texts.push(text);
+        let text = String::from_utf8_lossy(data);
+        let seen = markup::as_seen(&text);
+        let is_blank = is_blank(seen.as_deref().unwrap_or(&text));
+        texts.push(Judged {
+            text,
+            as_copied: true,
+            has_hidden: seen.is_some(),
+            cut,
+        });
+        texts.extend(seen.map(|seen| taken_out(seen, cut)));
         if !is_blank {
             return Ok(texts);
         }
@@ -1022,7 +1036,7 @@ fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Un
         others.push((clip::percent_decode(&files), cut));
     }
     let others = others.into_iter().filter(|(text, _)| !text.is_empty());
-    texts.extend(others.map(Judged::taken_out));
+    texts.extend(others.map(|(text, cut)| taken_out(markup::as_seen(&text).unwrap_or(text), cut)));
     Ok(texts)
 }
 
@@ -1109,9 +1123,9 @@ impl Rules {
         };
         for pattern in patterns {
             let rule = || pattern.rule.clone();
-            match pattern.find(&texts, &mut clock) {
-                Ok(None) => {}
-                Ok(Some(_)) => return Verdict::No { rule: rule() },
+            match pattern.fits(&texts, &mut clock) {
+                Ok(false) => {}
+                Ok(true) => return Verdict::No { rule: rule() },
                 Err(Exceeded) => return Verdict::Stopped { rule: rule() },
             }
         }
@@ -1903,6 +1917,53 @@ mod tests {
     }
 
     #[test]
+    fn plain_text_and_html_are_judged_alike() {
+        let kept_out = |pattern: &str, text: &str| {
+            let r = rules(RuleSpec {
+                skip_patterns: vec![pat(pattern, None)],
+                ..Default::default()
+            });
+            let html = copy(&[("text/html", text)]);
+            [clip(text, None), html].map(|c| is_kept_out(&r, &c))
+        };
+        for (pattern, text) in [
+            ("hunter2", "hun\u{200b}ter2"),
+            ("hunter2", "hun\u{ad}ter2"),
+            ("hunter2", "\u{2068}hun\u{2060}ter2\u{2069}"),
+            ("my key", "my\u{a0}key"),
+            ("mot de passe :", "mot de\u{a0}passe\u{202f}: x"),
+            ("mot de\u{a0}passe", "mot de passe"),
+            ("mot de\u{a0}passe", "mot de\u{a0}passe"),
+            ("hun\u{200b}ter2", "hunter2"),
+            ("Schlu\u{308}ssel", "Schlu\u{200b}\u{308}ssel"),
+        ] {
+            assert_eq!(kept_out(pattern, text), [true; 2], "{pattern:?} {text:?}");
+        }
+        // Some look for the hidden letters themselves.
+        for pattern in [
+            r"\x{200B}",
+            "[\u{200b}\u{feff}]",
+            "(\u{200b}|\u{feff})",
+            "[^ -~]",
+        ] {
+            assert!(kept_out(pattern, "a\u{200b}b")[0], "{pattern:?}");
+            assert!(!kept_out(pattern, "ab")[0], "{pattern:?}");
+        }
+
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("hun\u{ad}ter2", None)],
+            ..Default::default()
+        });
+        let part = |text: &str| {
+            let found = r.explain(&clip(text, None), &Source::default());
+            found.into_iter().next().map(|m| m.part)
+        };
+        let place = Some(RulePart::Text(Some(3..10)));
+        assert_eq!(part("a\u{a0}hunter2"), place);
+        assert_eq!(part("hun\u{200b}ter2"), Some(RulePart::Text(None)));
+    }
+
+    #[test]
     #[cfg(not(target_os = "macos"))]
     fn path_rule_needs_the_whole_path() {
         let skips = |rule: &str, path: &str| {
@@ -2058,6 +2119,7 @@ mod tests {
             "InPrivate - Microsoft Edge",
             "News - InPrivate - Microsoft\u{200b}\u{a0}Edge"
         ));
+        assert!(skips("a - b", "\u{2068}a\u{2069} -\u{2060} b"));
         assert!(!skips("private browsing", "Private notes"));
     }
 
@@ -2394,6 +2456,9 @@ mod tests {
             &[rtf],
             &[("text/plain", ""), html],
             &[("text/plain", " \r\n"), rtf],
+            &[("text/plain", "\u{fffc}"), html],
+            &[("text/plain", "\u{200b}\u{a0}\u{feff}\n"), html],
+            &[("text/plain", "\0"), html],
             &[("text/html", "<img>"), rtf],
             &[("image/png", ""), html],
         ] {
@@ -2587,6 +2652,7 @@ mod tests {
         let html = format!("<p>{}</p>", prose.replace(" on ", " <b>on</b>&nbsp;"));
         let rtf = format!(r"{{\rtf1 {}}}", prose.replace(" on ", r" {\b on}\'20"));
         let accents = "u\u{308}".repeat(SCAN_LIMIT / 3);
+        let hard_spaces = prose.replace(" on ", "\u{a0}on ");
         let copies = cases
             .into_iter()
             .map(|(name, patterns, text)| (name, patterns, clip(text, None)));
@@ -2594,6 +2660,7 @@ mod tests {
             ("all ten, html", copy(&[("text/html", &html)])),
             ("all ten, rtf", copy(&[("text/rtf", &rtf)])),
             ("all ten, accents", clip(&accents, None)),
+            ("all ten, hard spaces", clip(&hard_spaces, None)),
         ];
         let others = others.map(|(name, c)| (name, &every[..], c));
         for (name, patterns, c) in copies.chain(others) {

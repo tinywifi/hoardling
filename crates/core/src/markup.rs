@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
+
 use crate::bounded::{Clock, Exceeded};
 
 const MAX_DEPTH: usize = 1000;
@@ -18,13 +20,41 @@ impl From<Exceeded> for Unreadable {
     }
 }
 
+/// Nobody can see these to type them into a rule. Most only say where a word may
+/// be broken, or which way it is written.
+pub(crate) fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+/// A space that does not break, or of another width.
+fn is_odd_space(c: char) -> bool {
+    c.is_whitespace() && c > '\u{85}' && !matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 fn push(out: &mut String, c: char) {
-    match c {
-        '\u{a0}' => out.push(' '),
-        // They only say where a word may be broken, and would hide it.
-        '\u{ad}' | '\u{200b}' | '\u{2060}' | '\u{feff}' => {}
-        c => out.push(c),
+    if is_odd_space(c) {
+        out.push(' ');
+    } else if !is_invisible(c) {
+        out.push(c);
     }
+}
+
+/// The text as it looks to people, or `None` if it is that already. An accent can
+/// be a letter of its own, and nobody can see that either.
+pub(crate) fn as_seen(text: &str) -> Option<String> {
+    if text.is_ascii() {
+        return None;
+    }
+    let is_odd = |c| is_invisible(c) || is_odd_space(c);
+    if !text.contains(is_odd) && is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    text.chars().for_each(|c| push(&mut out, c));
+    let out: String = out.nfc().collect();
+    (out != text).then_some(out)
 }
 
 fn end_line(out: &mut String) {
