@@ -121,7 +121,9 @@ these functions away from the thread that draws the window.
 - Make a new code only when the user asks for one, never after a failed attempt, and
   never store one.
 - Keep the private key somewhere only the user can read, and wipe the copy that
-  `to_bytes` gives.
+  `to_bytes` gives. A stick with FAT or exFAT has no access lists, and Windows reports no
+  error when one is set there. Hoardling looks at the drive first and does not start sync on
+  such a stick.
 - Limit how many connections it handles at once, and let one that has not shown whose it
   is never keep a paired machine out.
 - Treat a received clip as untrusted. Nothing here is written to disk, and names of
@@ -138,17 +140,18 @@ contents as its data. A clip holds either files or the formats `text/plain`,
 `text/html`, `text/rtf` and `image/png`. Anything else is dropped. A list of paths is
 never sent, and a clip that has one without files is refused.
 
-Accepting files is off for a new machine, and sending them is on, since the user chooses
-each clip that is sent. When accepting is turned on:
+Accepting files is off for a new machine, and sending them is on. When accepting is turned on:
 
 - Files go into one folder, which only the user can open. It is made when the first file
-  arrives. It holds at most 2 GB, where each file counts as at least 4 KiB, and clips that
-  do not fit are refused.
+  arrives. If it is there already, it is made private again with the first file after a
+  start. It holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
+  not fit are refused.
 - The name loses its path, characters that Windows does not allow, and characters that
   turn the reading direction. A file that is there already is never replaced.
 - Each file is marked as coming from another computer, with a `Zone.Identifier` stream
   for zone 3 on Windows and with `com.apple.quarantine` on macOS. The system can then ask
-  before it runs a program. If the mark cannot be set, the file is refused.
+  before it runs a program. If the drive cannot store the mark, the files are refused, and
+  the user is told why.
 - Some kinds are never sent or accepted, on any system. Windows can load an icon that such
   a file names while it only shows the folder. If the icon is on a network share, the
   share gets the user's login. They are `desktop.ini`, `autorun.inf` and files that end in
