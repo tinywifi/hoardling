@@ -444,6 +444,10 @@ fn empty_history_says_so() {
     let texts = fixture.texts();
     assert!(texts.contains(&"No matches".into()));
     assert!(!texts.contains(&"Nothing copied yet".into()));
+
+    // It would contradict the notice about a search that cannot be read.
+    fixture.window.set_notice("That is not a pattern.".into());
+    assert!(!fixture.texts().contains(&"No matches".into()));
 }
 
 #[test]

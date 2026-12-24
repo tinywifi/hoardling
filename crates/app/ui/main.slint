@@ -329,8 +329,8 @@ export component MainWindow inherits Window {
 
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
-    // What stands in for the list while it is empty.
-    property <string> nothing: root.rows.length > 0 ? "" : root.query.is-empty ? @tr("Nothing copied yet") : @tr("No matches");
+    // What stands in for the list while it is empty. A notice may say that the search itself is wrong.
+    property <string> nothing: root.rows.length > 0 ? "" : root.query.is-empty ? @tr("Nothing copied yet") : root.notice.is-empty ? @tr("No matches") : "";
 
     title: "Hoardling";
     preferred-width: 720px;
