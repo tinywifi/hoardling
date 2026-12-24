@@ -496,12 +496,16 @@ fn send_all(steps: &[Step], send: impl Fn(&[Step]) -> usize) -> Result<(), Error
             down.insert(0, key);
         }
     }
-    let ups: Vec<Step> = down.into_iter().map(|key| (key, true)).collect();
-    let released = if ups.is_empty() { 0 } else { send(&ups) };
+    let cleanup = with_releases(&down, &[]);
+    let cleaned = if cleanup.is_empty() {
+        0
+    } else {
+        send(&cleanup)
+    };
     Err(Error::Os(format!(
-        "the system accepted {sent} of {} key events (cleanup released {released} of {} keys)",
+        "the system accepted {sent} of {} key events, and {cleaned} of {} to let go of the rest",
         steps.len(),
-        ups.len()
+        cleanup.len()
     )))
 }
 
@@ -839,7 +843,9 @@ mod tests {
         assert_eq!(ups_after(2), [[(VK_LSHIFT, true), (VK_LCONTROL, true)]]);
         assert_eq!(ups_after(4), [[(VK_LSHIFT, true), (VK_LCONTROL, true)]]);
         assert!(ups_after(6).is_empty());
-        assert_eq!(ups_after(7), [[(VK_LMENU, true)]]);
+        // Alt on its own would open the menu bar.
+        let filler = [(UNASSIGNED_KEY, false), (UNASSIGNED_KEY, true)];
+        assert_eq!(ups_after(7), [[filler[0], filler[1], (VK_LMENU, true)]]);
     }
 
     #[test]
