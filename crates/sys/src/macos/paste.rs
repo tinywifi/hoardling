@@ -15,6 +15,7 @@ use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFRetained, CFStrin
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -105,6 +106,50 @@ pub fn give_way() {
 /// may block for a fraction of a second. It never reads the layout.
 pub fn paste() -> Result<Pasted, Error> {
     paste_with(&[Keystroke::PASTE])
+}
+
+/// Brings the remembered app to the front and sends nothing: the first half of
+/// `paste`, with the same waiting.
+pub fn bring_forward() -> Result<(), Blocked> {
+    let target = *lock_target();
+    autoreleasepool(|_| reach(&System, target))
+}
+
+/// The remembered app's process, so that a later one of the same program, or one
+/// that got its id, is told apart. Windows of one process are not.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Target {
+    pid: Pid,
+    /// Seconds and microseconds. `None` once the process has ended.
+    started: Option<(u64, u64)>,
+}
+
+pub fn target() -> Option<Target> {
+    let pid = (*lock_target())?;
+    Some(Target {
+        pid,
+        started: process_start(pid),
+    })
+}
+
+fn process_start(pid: Pid) -> Option<(u64, u64)> {
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` has room for `size` bytes, and is read only when the call
+    // says that it has filled all of them.
+    unsafe {
+        let filled = libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        );
+        (filled == size).then(|| {
+            let info = info.assume_init();
+            (info.pbi_start_tvsec, info.pbi_start_tvusec)
+        })
+    }
 }
 
 /// `paste` for an app that takes other keys. They are sent in the order given.
@@ -819,6 +864,35 @@ mod tests {
     fn real_paste_with_nothing_remembered_types_nothing() {
         let result = paste_into(&System, None, &[Keystroke::PASTE]).unwrap();
         assert_ne!(result, Pasted::Sent);
+    }
+
+    #[test]
+    fn a_target_is_one_process() {
+        fn can_be_sent<T: Send + Clone + std::hash::Hash>() {}
+        can_be_sent::<Target>();
+
+        *lock_target() = None;
+        assert_eq!(target(), None);
+        assert!(matches!(
+            bring_forward(),
+            Err(Blocked::NoTarget | Blocked::NeedsPermission)
+        ));
+
+        *lock_target() = Some(own_pid());
+        let remembered = target().unwrap();
+        assert!(remembered.started.is_some());
+        assert_eq!(target().as_ref(), Some(&remembered));
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        *lock_target() = Some(child.id() as Pid);
+        assert_ne!(target().as_ref(), Some(&remembered));
+        assert!(target().unwrap().started > remembered.started);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(target().unwrap().started, None);
+        *lock_target() = None;
     }
 
     #[test]

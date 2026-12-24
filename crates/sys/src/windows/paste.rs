@@ -1,6 +1,7 @@
 use super::owner;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
 use crate::{Blocked, Error, Pasted};
+use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
@@ -67,6 +68,20 @@ pub fn paste() -> Result<Pasted, Error> {
     paste_with(&[Keystroke::PASTE])
 }
 
+/// Brings the remembered window to the front and sends nothing: the first half
+/// of `paste`, with the same waiting.
+pub fn bring_forward() -> Result<(), Blocked> {
+    let target = lock_target().clone().ok_or(Blocked::NoTarget)?;
+    // SAFETY: plain query.
+    reach(&target, unsafe { GetCurrentProcessId() })
+}
+
+/// The remembered window, to notice that another one has been remembered and to
+/// keep an answer for this one only.
+pub fn target() -> Option<Target> {
+    lock_target().clone()
+}
+
 /// `paste` for an app that takes other keys. They are sent in the order given.
 pub fn paste_with(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     let target = lock_target().clone();
@@ -102,36 +117,41 @@ pub fn target_app() -> Option<String> {
     (!name.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then_some(name)
 }
 
-/// Whether the remembered window belongs to a program with administrator
-/// rights. For an elevated Hoardling, which `paste` does not stop before such a
-/// window. Yes when that cannot be told, also with no window to ask about.
-pub fn target_is_administrator() -> bool {
-    let target = lock_target().clone();
-    let Some(target) = target else {
-        return true;
-    };
-    let level = process_integrity(target.pid);
-    // Asked after the level, so that it cannot be that of a later window.
-    Target::capture(target.handle()).as_ref() != Some(&target) || is_administrator(level)
-}
-
 // Elevated processes run at high integrity, services above it.
-fn is_administrator(level: Option<u32>) -> bool {
+fn counts_as_administrator(level: Option<u32>) -> bool {
     const HIGH: u32 = 0x3000;
     level.is_none_or(|level| level >= HIGH)
 }
 
 // A window handle can be reused by another window after the first closes, so
 // the owning thread, process and process start time are kept with it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Target {
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Target {
     hwnd: usize,
     pub(super) thread: u32,
     pid: u32,
     started: Option<u64>,
 }
 
+// The handle stays out of logs.
+impl fmt::Debug for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Target")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Target {
+    /// Whether the window belongs to a program with administrator rights. For an
+    /// elevated Hoardling, which `paste` does not stop before such a window. Yes
+    /// when that cannot be told, also once the window has closed.
+    pub fn is_administrator(&self) -> bool {
+        let level = process_integrity(self.pid);
+        // Asked after the level, so that it cannot be that of a later window.
+        Target::capture(self.handle()).as_ref() != Some(self) || counts_as_administrator(level)
+    }
+
     pub(super) fn capture(hwnd: HWND) -> Option<Target> {
         let mut pid = 0u32;
         // SAFETY: `pid` outlives the call.
@@ -948,25 +968,49 @@ mod tests {
 
     #[test]
     fn high_or_unknown_integrity_is_an_administrator() {
-        assert!(!is_administrator(Some(0x2000)));
-        assert!(!is_administrator(Some(0x2100)));
-        assert!(is_administrator(Some(0x3000)));
-        assert!(is_administrator(Some(0x4000)));
-        assert!(is_administrator(None));
+        assert!(!counts_as_administrator(Some(0x2000)));
+        assert!(!counts_as_administrator(Some(0x2100)));
+        assert!(counts_as_administrator(Some(0x3000)));
+        assert!(counts_as_administrator(Some(0x4000)));
+        assert!(counts_as_administrator(None));
     }
 
     // Our own window has our own rights, whatever the test was started with.
     #[test]
     fn the_target_has_the_rights_of_its_program() {
         let hwnd = open_probe_window();
-        *lock_target() = Target::capture(hwnd);
-        let open = target_is_administrator();
+        let target = Target::capture(hwnd).unwrap();
+        let open = target.is_administrator();
         close(hwnd);
-        let closed = target_is_administrator();
-        *lock_target() = None;
         assert_eq!(open, crate::windows::elevate::is_elevated());
-        assert!(closed);
-        assert!(target_is_administrator());
+        assert!(target.is_administrator());
+    }
+
+    #[test]
+    fn another_window_of_the_same_program_is_another_target() {
+        fn can_be_sent<T: Send + Clone + std::hash::Hash>() {}
+        can_be_sent::<Target>();
+
+        *lock_target() = None;
+        assert_eq!(target(), None);
+        assert_eq!(bring_forward(), Err(Blocked::NoTarget));
+
+        let (first, second) = (open_probe_window(), open_probe_window());
+        *lock_target() = Target::capture(first);
+        let remembered = target().unwrap();
+        assert_eq!(target().as_ref(), Some(&remembered));
+        *lock_target() = Target::capture(second);
+        assert_ne!(target().as_ref(), Some(&remembered));
+        // Our own window is not one to bring forward.
+        assert_eq!(bring_forward(), Err(Blocked::NoTarget));
+        let shown = format!("{remembered:?}");
+        assert_eq!(
+            shown,
+            format!("Target {{ pid: {}, .. }}", std::process::id())
+        );
+        close(first);
+        close(second);
+        *lock_target() = None;
     }
 
     #[test]
