@@ -90,7 +90,8 @@ fn is_formula(piece: &str) -> bool {
 }
 
 /// Writes the stored PNG into a folder per group and returns its path, or
-/// `None` if the clip has no image. Existing files are never replaced.
+/// `None` if the clip has no image. Existing files are never replaced. A group
+/// folder that is a link is refused, but `folder` itself may be one.
 pub fn save_image(
     folder: &Path,
     e: &Entry,
@@ -99,9 +100,21 @@ pub fn save_image(
     let Some(png) = data(e, "image/png") else {
         return Ok(None);
     };
+    fs::create_dir_all(folder)?;
     let mut dir = folder.to_path_buf();
-    dir.extend(e.group.iter().map(|level| safe_name(level)));
-    fs::create_dir_all(&dir)?;
+    for level in &e.group {
+        dir.push(safe_name(level));
+        match fs::symlink_metadata(&dir) {
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "the folder of a group is a link or a file",
+                ));
+            }
+            Err(_) => fs::create_dir(&dir)?,
+        }
+    }
 
     let time = time_with_seconds(e.used_at, utc_offset_minutes).replace(':', ".");
     let mut path = dir.join(format!("{time}.png"));
@@ -124,12 +137,14 @@ pub fn save_image(
     Ok(Some(path))
 }
 
-/// Turns any text into one file or folder name that Windows and macOS accept.
+/// Turns any text into one file or folder name that Windows and macOS accept
+/// and show.
 pub fn safe_name(text: &str) -> String {
     let name = text.replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
     // Windows drops dots and spaces at the end, which would change the name.
     let name = name[..name.floor_char_boundary(MAX_NAME_BYTES)].trim_end_matches(['.', ' ']);
-    if name.is_empty() || is_reserved(name) {
+    // macOS hides names that start with a dot.
+    if name.is_empty() || name.starts_with('.') || is_reserved(name) {
         format!("_{name}")
     } else {
         name.to_string()
@@ -456,6 +471,54 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
+    fn link_folder(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        // A junction, unlike a symbolic link, needs no special right.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([link, target])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[test]
+    fn linked_group_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, chosen) = (dir.path().join("real"), dir.path().join("chosen"));
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(real.join("Work")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        link_folder(&real, &chosen);
+        link_folder(&outside, &real.join("Link"));
+        link_folder(&outside, &real.join("Work").join("Link"));
+        fs::write(real.join("File"), "mine").unwrap();
+
+        for group in [
+            &["Link"][..],
+            &["Work", "Link"],
+            &["Link", "New"],
+            &["File"],
+        ] {
+            let error = save_image(&chosen, &image(b"x", group), 0).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotADirectory, "{group:?}");
+            assert!(!error.to_string().contains(group[0]));
+        }
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert_eq!(fs::read(real.join("File")).unwrap(), b"mine");
+
+        for group in [&[][..], &["Work"], &["Work", "New"]] {
+            let path = save_image(&chosen, &image(b"x", group), 0)
+                .unwrap()
+                .unwrap();
+            assert_eq!(fs::read(path).unwrap(), b"x");
+        }
+    }
+
     #[test]
     fn reserved_names_are_changed() {
         for (name, safe) in [
@@ -510,7 +573,9 @@ mod tests {
             ("Invoices 2026. . ", "Invoices 2026"),
             ("..", "_"),
             ("", "_"),
-            (".config", ".config"),
+            (".config", "_.config"),
+            ("...", "_"),
+            ("a.b", "a.b"),
             ("Überblick 日本 🙂", "Überblick 日本 🙂"),
         ] {
             assert_eq!(safe_name(name), safe);
