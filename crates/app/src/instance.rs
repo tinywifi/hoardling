@@ -13,7 +13,7 @@ const MAX_MESSAGE: usize = MAX_TEXT + 1024;
 
 const RETRY: Duration = Duration::from_millis(20);
 
-/// How long the server waits for a client to send or to take one message.
+/// How long one message may take to send or to arrive.
 const MESSAGE_LIMIT: Duration = Duration::from_secs(2);
 
 /// How long a client waits for its turn. A stuck client can take two message
@@ -146,6 +146,7 @@ impl Client {
         if version != [PROTOCOL] {
             return Err(io::Error::other("another version of Hoardling is running"));
         }
+        stream.until = Instant::now() + MESSAGE_LIMIT;
         write_message(&mut stream, command.name(), &argument)?;
 
         stream.until = Instant::now()
@@ -497,6 +498,26 @@ mod tests {
             .unwrap();
         client.send(&Command::Show).unwrap().unwrap();
         assert_eq!(told.try_iter().collect::<Vec<_>>(), [Command::Show]);
+    }
+
+    #[test]
+    fn a_late_turn_leaves_time_to_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = first(dir.path());
+        let client = running(dir.path());
+        thread::spawn(move || {
+            server.0.next(|stream| {
+                thread::sleep(TURN_LIMIT - Duration::from_millis(500));
+                stream.until = Instant::now() + TURN_LIMIT;
+                stream.write_all(&[PROTOCOL]).unwrap();
+                thread::sleep(Duration::from_secs(1));
+                read_message(stream).unwrap();
+                write_message(stream, "ok", "").unwrap();
+            })
+        });
+        // More than the system keeps for a reader that is not there yet.
+        let add = Command::Add("x".repeat(8 * 1024 * 1024));
+        assert!(client.send(&add).unwrap().is_ok());
     }
 
     #[test]
