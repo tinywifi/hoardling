@@ -6,7 +6,7 @@ use regex::RegexBuilder;
 use rhai::{AST, Dynamic, Engine, EvalAltResult, ParseError, Position, Scope};
 
 const MAX_OPERATIONS: u64 = 1_000_000;
-const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STRING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CALL_DEPTH: usize = 32;
 const MAX_ITEMS: usize = 10_000;
 const TIME_LIMIT: Duration = Duration::from_millis(250);
@@ -71,6 +71,16 @@ impl Script {
     }
 
     pub fn run(&self, clip: ScriptClip) -> Result<Outcome, ScriptError> {
+        let fields = [&clip.text, &clip.app, &clip.title, &clip.group];
+        if fields
+            .iter()
+            .any(|f| f.as_ref().is_some_and(|v| v.len() > MAX_STRING_BYTES))
+        {
+            return Err(ScriptError {
+                message: "clip is too large for scripts".to_owned(),
+                line: None,
+            });
+        }
         let _turn = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
         *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now() + TIME_LIMIT;
 
@@ -445,6 +455,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.message.contains("replacement is too long"), "{e}");
+    }
+
+    #[test]
+    fn oversized_clip_is_not_given_to_scripts() {
+        let e = run_text("clip.group = \"x\";", "a".repeat(4 * 1024 * 1024 + 1))
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(e.contains("too large for scripts"), "{e}");
+        assert!(run_text("clip.group = \"x\";", "a".repeat(4 * 1024 * 1024)).is_ok());
     }
 
     #[test]
