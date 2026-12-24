@@ -638,6 +638,7 @@ pub(crate) fn index_text(conn: &Connection, id: i64) -> Result<(), Error> {
     let mut text = title.unwrap_or_default();
     let mut room = INDEXED_TEXT_BYTES;
     let mut head = Vec::new();
+    let mut blob = None;
     for name in ["text/plain", "text/uri-list"] {
         let format: Option<i64> = conn
             .prepare_cached(
@@ -648,7 +649,7 @@ pub(crate) fn index_text(conn: &Connection, id: i64) -> Result<(), Error> {
         let Some(format) = format else {
             continue;
         };
-        read_head(conn, format, room, &mut head)?;
+        read_head(conn, &mut blob, format, room, &mut head)?;
         room -= head.len();
         if !text.is_empty() {
             text.push('\n');

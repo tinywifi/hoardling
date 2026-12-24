@@ -526,3 +526,12 @@ fn letters_match_in_every_case() {
         }
     }
 }
+
+#[test]
+fn an_empty_filter_does_not_panic() {
+    let mut store = store_with(&["one"]);
+    store.add(&clip("two", Some("app"), NOW)).unwrap();
+    let mut q = Query::parse("", NOW, 0).unwrap();
+    q.app = Some(String::new());
+    assert_eq!(store.search(&q, 10).unwrap().len(), 1);
+}

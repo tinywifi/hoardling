@@ -1,6 +1,7 @@
 use crate::Kind;
 use crate::store::{Error, ROW_COLUMNS, ROW_WIDTH, Row, Store, TITLE_COLUMN, row_from};
 use regex::{Regex, RegexBuilder};
+use rusqlite::blob::Blob;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::params_from_iter;
 use rusqlite::types::{Value, ValueRef};
@@ -177,6 +178,7 @@ impl Store {
             cut_short: false,
         };
         let mut head = Vec::new();
+        let mut blob = None;
         while found.rows.len() < limit as usize {
             let Some(r) = rows.next()? else { break };
             if started.elapsed() > self.search_budget {
@@ -188,7 +190,7 @@ impl Store {
                 let text = match r.get_ref(column)? {
                     ValueRef::Text(title) => title,
                     ValueRef::Integer(format_id) => {
-                        read_head(&self.conn, format_id, SCAN_TEXT_BYTES, &mut head)?;
+                        read_head(&self.conn, &mut blob, format_id, SCAN_TEXT_BYTES, &mut head)?;
                         &head
                     }
                     _ => continue,
@@ -214,14 +216,22 @@ impl Store {
 }
 
 // Incremental blob reads touch only the pages of the first bytes, however
-// large the clip is.
-pub(crate) fn read_head(
-    conn: &Connection,
+// large the clip is. Opening one compiles a statement, so the last one is used
+// again if there is one.
+pub(crate) fn read_head<'c>(
+    conn: &'c Connection,
+    last: &mut Option<Blob<'c>>,
     format_id: i64,
     most: usize,
     buf: &mut Vec<u8>,
 ) -> Result<(), Error> {
-    let mut blob = conn.blob_open(MAIN_DB, "formats", "data", format_id, true)?;
+    let blob = match last {
+        Some(blob) => {
+            blob.reopen(format_id)?;
+            blob
+        }
+        None => last.insert(conn.blob_open(MAIN_DB, "formats", "data", format_id, true)?),
+    };
     let n = blob.size().max(0) as usize;
     buf.resize(n.min(most), 0);
     blob.read_exact(buf)?;
@@ -279,7 +289,7 @@ impl Sql {
         ] {
             if let Some(part) = part {
                 let n = sql.bind(fold(part).into());
-                sql.conds.push(format!("instr(fold(c.{column}), ?{n}) > 0"));
+                sql.conds.push(format!("holds(c.{column}, ?{n})"));
             }
         }
         if q.kept {
@@ -333,7 +343,22 @@ pub(crate) fn add_functions(conn: &Connection) -> rusqlite::Result<()> {
             ValueRef::Text(t) => Some(fold(&String::from_utf8_lossy(t))),
             _ => None,
         })
+    })?;
+    conn.create_scalar_function("holds", 2, flags, |ctx| {
+        Ok(match (ctx.get_raw(0), ctx.get_raw(1)) {
+            (ValueRef::Text(t), ValueRef::Text(part)) => holds(t, part),
+            _ => false,
+        })
     })
+}
+
+// Ignores the case of the text. The part has been through `fold`.
+fn holds(text: &[u8], part: &[u8]) -> bool {
+    if text.is_ascii() {
+        let mut places = text.windows(part.len().max(1));
+        return part.is_empty() || places.any(|w| w.eq_ignore_ascii_case(part));
+    }
+    fold(&String::from_utf8_lossy(text)).contains(&*String::from_utf8_lossy(part))
 }
 
 // Upper case comes first, so that letters with two lower-case forms, like σ and
