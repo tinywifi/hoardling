@@ -7,6 +7,7 @@ pub mod fake;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod ocr;
+pub mod place;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shell;
 #[cfg(any(windows, test))]
