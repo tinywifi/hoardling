@@ -1,7 +1,9 @@
 use super::owner;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
+use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
@@ -50,22 +52,46 @@ const MODIFIERS: [VIRTUAL_KEY; 8] = [
 ];
 
 /// Call from the main thread, when the hotkey fires and before our window opens.
-pub fn remember_target() {
+/// Answers `false` when the window in front cannot be a target, such as the
+/// taskbar, the desktop or our own. The target from before is then kept.
+pub fn remember_target() -> bool {
     // SAFETY: plain queries with no pointers.
     let hwnd = unsafe { GetForegroundWindow() };
     // SAFETY: plain query.
     if !is_usable(hwnd, unsafe { GetCurrentProcessId() }) {
-        return;
+        return false;
     }
-    if let Some(target) = Target::capture(hwnd) {
-        *lock_target() = Some(target);
-    }
+    let Some(target) = Target::capture(hwnd) else {
+        return false;
+    };
+    *lock_target() = Some(target);
+    true
 }
 
 /// Blocks for up to 300 ms waiting for the target to come forward, so call it
 /// from the worker thread. It touches no thread-bound state and works from any thread.
 pub fn paste() -> Result<Pasted, Error> {
     paste_with(&[Keystroke::PASTE])
+}
+
+/// `paste_with` for a window that is in front already. It never brings one
+/// forward, and answers `NotInFront` when the person has gone to another.
+pub fn paste_if_in_front(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
+    let target = lock_target().clone();
+    let Some(target) = target else {
+        return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
+    };
+    // SAFETY: plain query.
+    let own_pid = unsafe { GetCurrentProcessId() };
+    send_after(&target, keystrokes, || in_front(&target, own_pid))
+}
+
+/// Waits up to `limit` until Shift, Ctrl, Alt and the Windows key are all up,
+/// and answers whether they are. Keys sent while one is held let go of it, and
+/// the next tap of a hotkey is then a plain letter.
+pub fn wait_for_modifiers_up(limit: Duration) -> bool {
+    let held = || MODIFIERS.into_iter().any(is_down);
+    wait_until_up(held, limit, &AtomicBool::new(false))
 }
 
 /// Brings the remembered window to the front and sends nothing: the first half
@@ -179,9 +205,18 @@ pub(super) fn lock_target() -> MutexGuard<'static, Option<Target>> {
 }
 
 fn paste_to(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
+    send_after(target, keystrokes, || reach(target, own_pid))
+}
+
+// The keys are worked out first, so that an unusable one moves no window.
+fn send_after(
+    target: &Target,
+    keystrokes: &[Keystroke],
+    ready: impl FnOnce() -> Result<(), Blocked>,
+) -> Result<Pasted, Error> {
     let layout = layout_of(target.thread);
     let steps = chord_steps(keystrokes, layout)?;
-    if let Err(blocked) = reach(target, own_pid) {
+    if let Err(blocked) = ready() {
         return Ok(Pasted::OnlyCopied(blocked));
     }
     type_steps(&steps, layout)?;
@@ -206,6 +241,23 @@ fn copy_from(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<
 
 // Makes sure keys sent now go to the remembered window and nowhere else.
 pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
+    may_be_typed_into(target, own_pid)?;
+    if !bring_to_front(target.handle()) {
+        return Err(Blocked::NotInFront);
+    }
+    Ok(())
+}
+
+fn in_front(target: &Target, own_pid: u32) -> Result<(), Blocked> {
+    may_be_typed_into(target, own_pid)?;
+    // SAFETY: plain query.
+    if unsafe { GetForegroundWindow() } != target.handle() {
+        return Err(Blocked::NotInFront);
+    }
+    Ok(())
+}
+
+fn may_be_typed_into(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     let hwnd = target.handle();
     // SAFETY: IsWindow accepts any handle value.
     let alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
@@ -214,9 +266,6 @@ pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     }
     if is_elevated_relative_to_us(hwnd) {
         return Err(Blocked::ElevatedTarget);
-    }
-    if !bring_to_front(hwnd) {
-        return Err(Blocked::NotInFront);
     }
     Ok(())
 }
@@ -768,6 +817,26 @@ mod tests {
         close(hwnd);
         assert_eq!(result.unwrap(), Pasted::Sent);
         assert_eq!(seen(), [press(VK_V, true, false, false)]);
+    }
+
+    #[test]
+    fn pastes_into_the_front_window_without_bringing_one_forward() {
+        let hwnd = open_probe_window();
+        let target = Target::capture(hwnd).expect("probe target");
+        reach(&target, 0).unwrap();
+        let sent = send_after(&target, &[Keystroke::PASTE], || in_front(&target, 0));
+        pump_until(|| !seen().is_empty(), Duration::from_secs(3));
+        assert!(wait_for_modifiers_up(Duration::from_secs(1)));
+        let other = open_probe_window();
+        reach(&Target::capture(other).expect("second probe"), 0).unwrap();
+        let behind = in_front(&target, 0);
+        // SAFETY: plain query.
+        let front = unsafe { GetForegroundWindow() };
+        close(other);
+        close(hwnd);
+        assert_eq!(sent.unwrap(), Pasted::Sent);
+        assert_eq!(behind, Err(Blocked::NotInFront));
+        assert_eq!(front, other);
     }
 
     #[test]

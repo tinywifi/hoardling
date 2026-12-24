@@ -1,5 +1,6 @@
 use super::clipboard;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
+use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
 use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
@@ -17,6 +18,7 @@ use objc2_core_graphics::{
 };
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -73,12 +75,15 @@ pub(super) trait Desktop {
 }
 
 /// Main thread only: it reads the keyboard layout, which the system insists
-/// on being done there.
-pub fn remember_target() {
+/// on being done there. Answers `false` when no app but our own is in front.
+/// The target from before is then kept.
+pub fn remember_target() -> bool {
     refresh_layout();
-    if let Some(pid) = System.frontmost().filter(|pid| *pid != own_pid()) {
-        *lock_target() = Some(pid);
-    }
+    let Some(pid) = System.frontmost().filter(|pid| *pid != own_pid()) else {
+        return false;
+    };
+    *lock_target() = Some(pid);
+    true
 }
 
 /// Main thread only. Call it when the user picks a clip, before `paste`.
@@ -106,6 +111,24 @@ pub fn give_way() {
 /// may block for a fraction of a second. It never reads the layout.
 pub fn paste() -> Result<Pasted, Error> {
     paste_with(&[Keystroke::PASTE])
+}
+
+/// `paste_with` for an app that is in front already. It never brings one
+/// forward, and answers `NotInFront` when the person has gone to another.
+pub fn paste_if_in_front(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
+    let target = *lock_target();
+    autoreleasepool(|_| send_after(&System, keystrokes, || in_front(&System, target)))
+}
+
+/// Waits up to `limit` until Shift, Control, Option and Command are all up, and
+/// answers whether they are.
+pub fn wait_for_modifiers_up(limit: Duration) -> bool {
+    let down = |code| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, code);
+    wait_until_up(
+        || MODIFIERS.into_iter().any(down),
+        limit,
+        &AtomicBool::new(false),
+    )
 }
 
 /// Brings the remembered app to the front and sends nothing: the first half of
@@ -190,8 +213,17 @@ fn paste_into(
     target: Option<Pid>,
     keystrokes: &[Keystroke],
 ) -> Result<Pasted, Error> {
+    send_after(desktop, keystrokes, || reach(desktop, target))
+}
+
+// The keys are worked out first, so that an unusable one moves no window.
+fn send_after(
+    desktop: &dyn Desktop,
+    keystrokes: &[Keystroke],
+    ready: impl FnOnce() -> Result<(), Blocked>,
+) -> Result<Pasted, Error> {
     let steps = chord_steps(keystrokes, lock_layout().as_ref())?;
-    if let Err(blocked) = reach(desktop, target) {
+    if let Err(blocked) = ready() {
         return Ok(Pasted::OnlyCopied(blocked));
     }
     desktop.type_steps(&steps)?;
@@ -222,12 +254,7 @@ fn copy_from(
 
 // Makes sure keys sent now go to the remembered app and nowhere else.
 pub(super) fn reach(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Blocked> {
-    if !desktop.trusted() {
-        return Err(Blocked::NeedsPermission);
-    }
-    let Some(pid) = target.filter(|pid| desktop.running(*pid)) else {
-        return Err(Blocked::NoTarget);
-    };
+    let pid = may_be_typed_into(desktop, target)?;
     if !wait_for_front(desktop, pid) {
         // Hiding our app usually did it already; ask directly only if it did not.
         if !desktop.activate(pid) || !wait_for_front(desktop, pid) {
@@ -236,6 +263,23 @@ pub(super) fn reach(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Bl
     }
     desktop.pause(SETTLE);
     Ok(())
+}
+
+fn in_front(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Blocked> {
+    let pid = may_be_typed_into(desktop, target)?;
+    if desktop.frontmost() != Some(pid) {
+        return Err(Blocked::NotInFront);
+    }
+    Ok(())
+}
+
+fn may_be_typed_into(desktop: &dyn Desktop, target: Option<Pid>) -> Result<Pid, Blocked> {
+    if !desktop.trusted() {
+        return Err(Blocked::NeedsPermission);
+    }
+    target
+        .filter(|pid| desktop.running(*pid))
+        .ok_or(Blocked::NoTarget)
 }
 
 fn wait_for_front(desktop: &dyn Desktop, pid: Pid) -> bool {
@@ -687,6 +731,25 @@ mod tests {
         fake.comes_by_itself_on_call = Some(4);
         assert_eq!(paste(&fake).unwrap(), Pasted::Sent);
         assert_eq!(fake.log(), ["type"]);
+    }
+
+    #[test]
+    fn keys_for_the_front_app_move_nothing() {
+        let send = |fake: &Fake, target| {
+            send_after(fake, &[Keystroke::PASTE], || in_front(fake, target)).unwrap()
+        };
+        let mut fake = Fake::new();
+        let behind = send(&fake, Some(TARGET_PID));
+        assert_eq!(behind, Pasted::OnlyCopied(Blocked::NotInFront));
+        assert!(fake.log().is_empty());
+        let nothing = send(&fake, None);
+        assert_eq!(nothing, Pasted::OnlyCopied(Blocked::NoTarget));
+        fake.front.set(Some(TARGET_PID));
+        assert_eq!(send(&fake, Some(TARGET_PID)), Pasted::Sent);
+        assert_eq!(fake.log(), ["type"]);
+        fake.trusted = false;
+        let untrusted = send(&fake, Some(TARGET_PID));
+        assert_eq!(untrusted, Pasted::OnlyCopied(Blocked::NeedsPermission));
     }
 
     #[test]
