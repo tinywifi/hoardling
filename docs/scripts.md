@@ -32,9 +32,9 @@ most 64 KiB; longer text is an error, not a partial match. A `replace` text may 
 1 KiB, and the result at most 4 MiB. Worst pattern found within these caps, on 64 KiB of
 `a`, release build: 3.3 ms for `matches` (`(a|aa|aaa|aaaa){1,100}b`). `replace` is slower because it
 needs capture groups, so a pattern may have at most 16 groups and the run is checked against
-the 250 ms limit between matches. Worst `replace` found over about 80 hostile patterns,
-including empty matches at every position and many groups: 61 ms for the whole call
-(`(((((((((((((((a{1,100})))))))))))))))*x*`), release build.
+the 250 ms limit between matches. Some patterns make `replace` search the rest of the text
+again after every match, for example `a*b|a` on a long run of `a`. On text near the size
+limit those end with the time limit error.
 
 The usual Rhai string, array, map and math functions are available. Not available:
 `eval`, modules and `import`, files, network, processes, timers. `print` and `debug` do nothing.

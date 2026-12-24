@@ -468,6 +468,17 @@ mod tests {
     }
 
     #[test]
+    fn replace_stops_between_matches_at_the_time_limit() {
+        // Every match makes the engine look for a "b" through all the rest.
+        let e = run_text(
+            "clip.text = replace(clip.text, \"a*b|a\", \"\");",
+            "a".repeat(REGEX_MAX_HAYSTACK),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("time limit"), "{e}");
+    }
+
+    #[test]
     fn long_text_is_refused_by_regex() {
         let e = run_text(
             "matches(clip.text, \"a\");",
