@@ -1,14 +1,19 @@
 const PREVIEW_CHARS: usize = 200;
+// Kind and preview only need the start of a clip; a 100 MB paste must not be
+// scanned in full just to pick an icon.
+const SCAN_BYTES: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ClipId(pub i64);
 
+/// The numbers are stored in hashes and rows, so they must never change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Kind {
-    Text,
-    Image,
-    Files,
-    Other,
+    Text = 0,
+    Image = 1,
+    Files = 2,
+    Other = 3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,16 +32,17 @@ pub struct Capture {
 
 impl Capture {
     pub fn kind(&self) -> Kind {
-        if self.format("text/uri-list").is_some() {
+        if self.has_uris() {
             return Kind::Files;
         }
-        if self.text().is_some_and(|t| !t.trim().is_empty()) {
+        let head = self.text_head();
+        if head.is_some_and(|t| !t.trim().is_empty()) {
             return Kind::Text;
         }
         if self.format("image/png").is_some() {
             return Kind::Image;
         }
-        if self.text().is_some() {
+        if head.is_some() {
             return Kind::Text;
         }
         Kind::Other
@@ -48,7 +54,7 @@ impl Capture {
 
     pub fn preview(&self) -> String {
         match self.kind() {
-            Kind::Text => one_line(self.text().unwrap_or_default()),
+            Kind::Text => one_line(self.text_head().unwrap_or_default()),
             Kind::Files => self.files_preview(),
             Kind::Image => self.image_preview(),
             Kind::Other => self.other_names().join(", "),
@@ -72,6 +78,28 @@ impl Capture {
             Kind::Other => self.hash_all(&mut h),
         }
         *h.finalize().as_bytes()
+    }
+
+    // Valid UTF-8 prefix of the text, or None if the prefix itself is invalid.
+    // A character cut off by the end of the prefix is dropped, not an error.
+    fn text_head(&self) -> Option<&str> {
+        let data = self.format("text/plain")?;
+        let head = &data[..data.len().min(SCAN_BYTES)];
+        match std::str::from_utf8(head) {
+            Ok(s) => Some(s),
+            Err(e) if e.error_len().is_none() && head.len() < data.len() => {
+                std::str::from_utf8(&head[..e.valid_up_to()]).ok()
+            }
+            Err(_) => None,
+        }
+    }
+
+    fn has_uris(&self) -> bool {
+        let Some(list) = self.format("text/uri-list") else {
+            return false;
+        };
+        let head = String::from_utf8_lossy(&list[..list.len().min(SCAN_BYTES)]);
+        uri_lines(&head).next().is_some()
     }
 
     fn format(&self, name: &str) -> Option<&[u8]> {
@@ -100,10 +128,7 @@ impl Capture {
     fn files_preview(&self) -> String {
         let list = self.format("text/uri-list").unwrap_or_default();
         let list = String::from_utf8_lossy(list);
-        let mut uris = list
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'));
+        let mut uris = uri_lines(&list);
         let Some(first) = uris.next() else {
             return String::new();
         };
@@ -120,6 +145,12 @@ impl Capture {
             None => "Image".to_string(),
         }
     }
+}
+
+fn uri_lines(list: &str) -> impl Iterator<Item = &str> {
+    list.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
 fn one_line(text: &str) -> String {
@@ -164,8 +195,11 @@ fn percent_decode(s: &str) -> String {
     while i < bytes.len() {
         let hex = bytes
             .get(i + 1..i + 3)
-            .and_then(|h| std::str::from_utf8(h).ok());
-        match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit));
+        let decoded = hex
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], decoded) {
             (b'%', Some(b)) => {
                 out.push(b);
                 i += 3;
@@ -304,5 +338,119 @@ mod tests {
         let a = capture(vec![fmt("win:A", b"1"), fmt("win:B", b"2")]);
         let b = capture(vec![fmt("win:B", b"2"), fmt("win:A", b"1")]);
         assert_eq!(a.hash(), b.hash());
+    }
+
+    #[test]
+    fn other_hash_keeps_field_boundaries() {
+        let a = capture(vec![fmt("win:a", b"bc")]);
+        let b = capture(vec![fmt("win:ab", b"c")]);
+        assert_ne!(a.hash(), b.hash());
+        let c = capture(vec![fmt("win:a", b"x"), fmt("win:b", b"y")]);
+        let d = capture(vec![fmt("win:a", b"xwin:b"), fmt("", b"y")]);
+        assert_ne!(c.hash(), d.hash());
+    }
+
+    #[test]
+    fn percent_ff_is_a_replacement_char() {
+        let c = capture(vec![fmt("text/uri-list", b"file:///tmp/a%FFb")]);
+        assert_eq!(c.preview(), "a\u{FFFD}b");
+    }
+
+    #[test]
+    fn signed_percent_escape_stays_literal() {
+        let c = capture(vec![fmt(
+            "text/uri-list",
+            b"file:///tmp/a%+fb\r\nfile:///tmp/c%zz",
+        )]);
+        assert_eq!(c.preview(), "a%+fb and 1 more");
+        let d = capture(vec![fmt("text/uri-list", b"file:///tmp/c%zz")]);
+        assert_eq!(d.preview(), "c%zz");
+    }
+
+    #[test]
+    fn empty_uri_list_is_not_files() {
+        let c = capture(vec![fmt("text/uri-list", b"\r\n# only a comment\r\n")]);
+        assert_eq!(c.kind(), Kind::Other);
+        let with_text = capture(vec![
+            fmt("text/uri-list", b"  \n"),
+            fmt("text/plain", b"hello"),
+        ]);
+        assert_eq!(with_text.kind(), Kind::Text);
+    }
+
+    #[test]
+    fn no_formats_is_other() {
+        let c = capture(Vec::new());
+        assert_eq!(c.kind(), Kind::Other);
+        assert_eq!(c.preview(), "");
+        assert_eq!(c.hash(), capture(Vec::new()).hash());
+    }
+
+    #[test]
+    fn short_or_mistagged_png_has_no_size() {
+        let mut short = png(7, 9);
+        short.truncate(23);
+        assert_eq!(capture(vec![fmt("image/png", &short)]).preview(), "Image");
+        let mut wrong = png(7, 9);
+        wrong[12..16].copy_from_slice(b"IDAT");
+        assert_eq!(capture(vec![fmt("image/png", &wrong)]).preview(), "Image");
+    }
+
+    #[test]
+    fn same_bytes_under_different_kinds_hash_apart() {
+        let bytes = b"file:///tmp/a";
+        let text = capture(vec![fmt("text/plain", bytes)]);
+        let image = capture(vec![fmt("image/png", bytes)]);
+        let files = capture(vec![fmt("text/uri-list", bytes)]);
+        let other = capture(vec![fmt("win:x", bytes)]);
+        let hashes = [text.hash(), image.hash(), files.hash(), other.hash()];
+        for i in 0..hashes.len() {
+            for j in i + 1..hashes.len() {
+                assert_ne!(hashes[i], hashes[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn kind_numbers_are_fixed() {
+        assert_eq!(Kind::Text as u8, 0);
+        assert_eq!(Kind::Image as u8, 1);
+        assert_eq!(Kind::Files as u8, 2);
+        assert_eq!(Kind::Other as u8, 3);
+    }
+
+    #[test]
+    fn text_scan_is_bounded() {
+        let mut data = b"hello".to_vec();
+        data.resize(SCAN_BYTES * 2, b'x');
+        data.push(0xFF);
+        let c = capture(vec![fmt("text/plain", &data)]);
+        assert_eq!(c.kind(), Kind::Text);
+        assert!(c.text().is_none());
+        assert!(c.preview().starts_with("helloxxx"));
+    }
+
+    #[test]
+    fn character_cut_by_the_prefix_is_fine() {
+        let mut data = vec![b'a'; SCAN_BYTES - 1];
+        data.extend("é".as_bytes());
+        data.extend(b"tail");
+        let c = capture(vec![fmt("text/plain", &data)]);
+        assert_eq!(c.kind(), Kind::Text);
+        assert_eq!(c.preview().chars().count(), PREVIEW_CHARS);
+    }
+
+    #[test]
+    fn invalid_text_inside_the_prefix_is_not_text() {
+        let c = capture(vec![fmt("text/plain", b"ab\xFFcd")]);
+        assert_eq!(c.kind(), Kind::Other);
+    }
+
+    #[test]
+    fn leading_whitespace_scan_is_bounded() {
+        let mut data = vec![b' '; SCAN_BYTES * 2];
+        data.extend(b"late");
+        let with_image = capture(vec![fmt("text/plain", &data), fmt("image/png", &png(1, 1))]);
+        assert_eq!(with_image.kind(), Kind::Image);
     }
 }
