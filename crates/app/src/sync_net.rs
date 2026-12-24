@@ -1,4 +1,6 @@
-use crate::peers::{Kinds, Outgoing, PeerId, Peers, WhyNot, allowed, may_go, private_folder};
+use crate::peers::{
+    Kinds, Outgoing, PeerId, Peers, Switches, WhyNot, allowed, may_go, private_folder,
+};
 use hoardling_core::{Capture, Format, Kind};
 use hoardling_sync::{Announced, Peer, SyncError, accept_pairing, offer_pairing};
 use std::{
@@ -131,7 +133,12 @@ pub fn send(
     in_background(work, Err(SendError::CutOff), done);
 }
 
-fn deliver(peers: &Peers, to: &PeerId, c: Outgoing, cancel: &AtomicBool) -> Result<(), SendError> {
+fn deliver(
+    peers: &Peers,
+    to: &PeerId,
+    mut c: Outgoing,
+    cancel: &AtomicBool,
+) -> Result<(), SendError> {
     let find = || {
         let machine = peers.find(to);
         machine.ok_or(SendError::NotAllowed(WhyNot::NotPaired))
@@ -139,8 +146,8 @@ fn deliver(peers: &Peers, to: &PeerId, c: Outgoing, cancel: &AtomicBool) -> Resu
     let cancelled = || cancel.load(Ordering::Relaxed);
     let machine = find()?;
     allowed(&machine.switches, &c).map_err(SendError::NotAllowed)?;
-    let (kind, mut clip) = (c.clip.kind(), c.clip);
-    let formats = std::mem::take(&mut clip.formats);
+    let kind = c.clip.kind();
+    let formats = std::mem::take(&mut c.clip.formats);
     let formats = outgoing(machine.switches.send, kind, formats, &cancelled);
     let formats = formats.map_err(|why| {
         if cancelled() {
@@ -152,9 +159,9 @@ fn deliver(peers: &Peers, to: &PeerId, c: Outgoing, cancel: &AtomicBool) -> Resu
 
     let stop = || cancelled() || peers.find(to).is_none();
     let sent = connect(machine.address, &stop).and_then(|mut wire| {
-        // Files were read and a connection was opened, so the rules may have changed.
         let machine = find()?;
-        may_go(&machine.switches, kind, &clip, c.wipe).map_err(SendError::NotAllowed)?;
+        let formats = still_allowed(&machine.switches, kind, &c, formats);
+        let formats = formats.map_err(SendError::NotAllowed)?;
         let sent = hoardling_sync::send(&mut wire, peers.identity(), &machine.peer(), &formats);
         sent.map_err(|e| wire.why(&e))
     });
@@ -162,6 +169,22 @@ fn deliver(peers: &Peers, to: &PeerId, c: Outgoing, cancel: &AtomicBool) -> Resu
         Err(SendError::Cancelled) if !cancelled() => Err(SendError::NotAllowed(WhyNot::NotPaired)),
         sent => sent,
     }
+}
+
+/// Files were read and a connection was opened, so the rules may have changed. `formats` have
+/// been taken out of `c`.
+fn still_allowed(
+    sw: &Switches,
+    kind: Kind,
+    c: &Outgoing,
+    formats: Vec<Format>,
+) -> Result<Vec<Format>, WhyNot> {
+    may_go(sw, kind, c)?;
+    Ok(if kind == Kind::Files {
+        formats
+    } else {
+        keep(sw.send, formats)
+    })
 }
 
 fn outgoing(
@@ -1266,6 +1289,7 @@ mod tests {
                 at: 0,
             },
             wipe: false,
+            by_hand: true,
         }
     }
 
@@ -1902,6 +1926,27 @@ mod tests {
         receive_kinds(&laptop, &from, all());
         send_kinds(&desk, &to, only_text);
         assert_eq!(sent(&both), both[..1]);
+    }
+
+    #[test]
+    fn what_is_turned_off_meanwhile_stays_here() {
+        let (desk, to, _laptop, ..) = pair_of();
+        let both = [format("text/plain", b"cells"), format("image/png", b"dots")];
+        let c = clip(&[]);
+        let now = |send| {
+            send_kinds(&desk, &to, send);
+            still_allowed(&desk.peers.switches(&to), Kind::Text, &c, both.to_vec())
+        };
+        assert_eq!(now(all()), Ok(both.to_vec()));
+        let mut kinds = all();
+        kinds.images = false;
+        assert_eq!(now(kinds), Ok(both[..1].to_vec()));
+        kinds.text = false;
+        assert_eq!(now(kinds), Err(WhyNot::Kind(Kind::Text)));
+
+        let file = vec![format("file:a", b"1")];
+        let sw = desk.peers.switches(&to);
+        assert_eq!(still_allowed(&sw, Kind::Files, &c, file.clone()), Ok(file));
     }
 
     #[test]

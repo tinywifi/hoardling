@@ -144,6 +144,8 @@ pub struct Outgoing {
     pub clip: Capture,
     /// The clip is marked to be wiped after one paste.
     pub wipe: bool,
+    /// The user chose to send this clip now. It is not on its way only because it was copied.
+    pub by_hand: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +154,8 @@ pub enum WhyNot {
     NotPaired,
     /// The switch for this kind of clip is off, or the clip is of a kind that is never sent.
     Kind(Kind),
-    /// The clip comes from an app whose clips are never sent.
+    /// The clip comes from an app whose clips are never sent. One from an unknown app may be from
+    /// such an app, so it only goes if the user sends it, or if there is no such app.
     App,
     /// The clip is marked to be wiped, so no copy of it may stay on another machine.
     Wipe,
@@ -167,24 +170,28 @@ pub enum WhyNot {
 
 /// Has to be asked before anything is opened for this clip.
 pub fn allowed(sw: &Switches, c: &Outgoing) -> Result<(), WhyNot> {
+    may_go(sw, c.clip.kind(), c)
+}
+
+/// The same for a clip whose formats have been taken out, so that it no longer shows its kind.
+pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<(), WhyNot> {
+    if c.wipe {
+        return Err(WhyNot::Wipe);
+    }
     let app = Capture {
         formats: Vec::new(),
         source_app: c.clip.source_app.clone(),
         at: c.clip.at,
     };
-    may_go(sw, c.clip.kind(), &app, c.wipe)
-}
-
-/// The same for a clip whose formats have been taken out of `app`.
-pub(crate) fn may_go(sw: &Switches, kind: Kind, app: &Capture, wipe: bool) -> Result<(), WhyNot> {
-    if wipe {
-        return Err(WhyNot::Wipe);
+    let unknown = app.source_app.as_deref().is_none_or(str::is_empty);
+    if unknown && !c.by_hand && !sw.never_send.is_empty() {
+        return Err(WhyNot::App);
     }
     let never = RuleSpec {
         skip_apps: sw.never_send.clone(),
         ..RuleSpec::default()
     };
-    if !Rules::compile(&never).is_ok_and(|rules| rules.allows(app)) {
+    if !Rules::compile(&never).is_ok_and(|rules| rules.allows(&app)) {
         return Err(WhyNot::App);
     }
     if !sw.send.holds(kind) {
@@ -217,8 +224,9 @@ struct Known {
 
 impl Peers {
     /// Makes the key of this machine on first use. A damaged file is an error and is left as it
-    /// is, since a fresh one would drop every pairing. So is a missing key once there are others. `never_send` is the list of apps from the
-    /// settings. It is asked for here so that it cannot be forgotten.
+    /// is, since a fresh one would drop every pairing. For the same reason a missing key is an
+    /// error if the list has machines in it. `never_send` is the list of apps from the settings.
+    /// It is asked for here so that it cannot be forgotten.
     pub fn load(dir: &Path, never_send: &[String]) -> io::Result<Peers> {
         fs::create_dir_all(dir)?;
         let text = match fs::read_to_string(dir.join(FILE)) {
@@ -563,6 +571,7 @@ pub(crate) mod tests {
                 at: 0,
             },
             wipe: false,
+            by_hand: false,
         }
     }
 
@@ -683,6 +692,29 @@ pub(crate) mod tests {
             peers.set_switches(&id, switches);
             assert_eq!(ask(&clip(format, "notes")), Err(WhyNot::Kind(kind)));
         }
+    }
+
+    #[test]
+    fn clip_of_an_unknown_app_goes_only_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        for app in [None, Some(String::new())] {
+            let ask = |by_hand| {
+                let mut c = clip("text/plain", "");
+                c.clip.source_app = app.clone();
+                c.by_hand = by_hand;
+                allowed(&peers.switches(&id), &c)
+            };
+            peers.set_never_send(&[]);
+            assert_eq!((ask(false), ask(true)), (Ok(()), Ok(())));
+            peers.set_never_send(&["keepass*".to_string()]);
+            assert_eq!((ask(false), ask(true)), (Err(WhyNot::App), Ok(())));
+        }
+        assert_eq!(
+            allowed(&peers.switches(&id), &clip("text/plain", "notes")),
+            Ok(())
+        );
     }
 
     // With a file that is half read, a save would drop the other half.
