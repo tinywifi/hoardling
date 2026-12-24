@@ -3,7 +3,7 @@ use crate::autostart::Entry;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const LABEL: &str = "app.hoardling";
+const LABEL: &str = "cc.tinywifi.hoardling";
 
 pub fn set(on: bool) -> Result<(), Error> {
     let dir = agents_dir()?;
@@ -140,7 +140,7 @@ mod tests {
         assert!(text.contains(args));
         assert!(text.contains("<key>RunAtLoad</key>\n\t<true/>"));
         assert!(!text.contains("KeepAlive"));
-        assert!(text.contains("<string>app.hoardling</string>"));
+        assert!(text.contains("<string>cc.tinywifi.hoardling</string>"));
     }
 
     #[test]
@@ -149,10 +149,10 @@ mod tests {
         let exe = Path::new("/tmp/Hoardling Test/hoardling");
 
         enable(&dir, exe).unwrap();
-        let path = dir.join("app.hoardling.plist");
+        let path = dir.join("cc.tinywifi.hoardling.plist");
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("/tmp/Hoardling Test/hoardling"));
-        assert!(!dir.join("app.hoardling.plist.partial").exists());
+        assert!(!dir.join("cc.tinywifi.hoardling.plist.partial").exists());
 
         // Turning it on twice replaces the file.
         enable(&dir, Path::new("/tmp/other")).unwrap();

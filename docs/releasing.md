@@ -168,7 +168,7 @@ see what a program loads by name while it runs.
 | --- | --- |
 | Bundle identifier | `cc.tinywifi.hoardling` |
 | Clips and settings | `~/Library/Application Support/Hoardling` |
-| Login entry, if turned on | `~/Library/LaunchAgents/app.hoardling.plist` |
+| Login entry, if turned on | `~/Library/LaunchAgents/cc.tinywifi.hoardling.plist` |
 
 The identifier must stay the same for good, because macOS files permissions under
 it. There is no uninstaller: quit Hoardling, move the app to the Bin, and delete
