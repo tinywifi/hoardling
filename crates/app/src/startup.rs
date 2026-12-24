@@ -28,14 +28,11 @@ pub struct LoginCheck {
     pub failed: Option<(&'static str, String)>,
 }
 
-/// The look at the login entry at each start. `set` is `Platform::set_autostart`.
-///
-/// A copy that was started again as administrator may belong to another account,
-/// so it leaves the entry alone.
+/// The look at the login entry at each start and after the switch was moved.
+/// `set` is `Platform::set_autostart`.
 pub fn check_login_entry(
     wanted: bool,
     found: Result<LoginEntry, Error>,
-    restarted: bool,
     set: impl FnOnce(bool) -> Result<(), Error>,
 ) -> LoginCheck {
     let check = |shows_on, note| LoginCheck {
@@ -43,19 +40,16 @@ pub fn check_login_entry(
         note,
         failed: None,
     };
-    if restarted {
-        return check(wanted, None);
-    }
     let note = match found {
         Ok(LoginEntry::Current) if wanted => return check(true, None),
         Ok(LoginEntry::Missing) if wanted => {
             Some("The entry for start at login was gone, so Hoardling made it again.")
         }
-        Ok(LoginEntry::Other) if wanted => {
+        Ok(LoginEntry::Other) => {
             return check(
                 false,
                 Some(
-                    "Another copy of Hoardling starts at login. Turn the switch on to start this one instead.",
+                    "The login entry starts another copy of Hoardling or starts it in another way. Turn the switch on to have it start this one.",
                 ),
             );
         }
@@ -81,7 +75,7 @@ pub fn check_login_entry(
         return check(wanted, note);
     };
     let text = if wanted {
-        "Start at login could not be set up. Turn the switch off and on again in the settings."
+        "Start at login could not be set up. Turn the switch on again in the settings."
     } else {
         "Hoardling still starts at login, because its entry could not be removed. Remove it in the settings for startup apps of your computer."
     };
@@ -90,12 +84,6 @@ pub fn check_login_entry(
         note: None,
         failed: Some((text, e.to_string())),
     }
-}
-
-/// Whether to call `set_autostart` when the person moves the switch. Turning it
-/// off removes only an entry that is known to start this copy.
-pub fn login_switch_writes(on: bool, found: &Result<LoginEntry, Error>) -> bool {
-    on || matches!(found, Ok(LoginEntry::Current))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,13 +95,16 @@ pub enum Volume {
 }
 
 impl Volume {
-    /// What `volume::is_remote` and `volume::is_removable` said.
-    pub fn of(remote: io::Result<bool>, removable: io::Result<bool>) -> Volume {
-        match (remote, removable) {
-            (Ok(true), _) => Volume::Network,
-            (Ok(false), Ok(true)) => Volume::Removable,
-            (Ok(false), Ok(false)) => Volume::Local,
-            _ => Volume::Unknown,
+    /// `remote` is what `volume::is_remote` said. `removable` asks
+    /// `volume::is_removable`, only after a "no" to the first: a share would
+    /// make it wait for the server again. Its answer only decides a note, so an
+    /// error there does not refuse the drive.
+    pub fn of(remote: io::Result<bool>, removable: impl FnOnce() -> io::Result<bool>) -> Volume {
+        match remote {
+            Ok(true) => Volume::Network,
+            Ok(false) if matches!(removable(), Ok(true)) => Volume::Removable,
+            Ok(false) => Volume::Local,
+            Err(_) => Volume::Unknown,
         }
     }
 }
@@ -155,10 +146,12 @@ pub fn history_place(volume: Volume) -> HistoryPlace {
 pub fn check_writable(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let probe = dir.join(format!("write-test-{}", std::process::id()));
+    // A leftover or a link goes first. `create_new` then never writes through a
+    // link that an elevated copy was given.
+    let _ = fs::remove_file(&probe);
     OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .open(&probe)?;
     // The folder took the file, which is what was asked.
     let _ = fs::remove_file(probe);
@@ -181,10 +174,11 @@ pub struct Problem {
     pub reason: String,
 }
 
-/// `settings` and `paused` are `settings::Loaded::problem` and `pause_recording`.
+/// `login` is `None` when the start failed before the login entry was looked
+/// at. `settings` and `paused` are `settings::Loaded::problem` and `pause_recording`.
 /// `data` is the error of `instance::claim` or of `check_writable`.
 pub fn start_problems(
-    login: &LoginCheck,
+    login: Option<&LoginCheck>,
     settings: Option<&str>,
     paused: bool,
     data: Option<&io::Error>,
@@ -206,7 +200,7 @@ pub fn start_problems(
         };
         add(ProblemKind::Settings, text, reason.to_string());
     }
-    if let Some((text, reason)) = &login.failed {
+    if let Some((text, reason)) = login.and_then(|login| login.failed.as_ref()) {
         add(ProblemKind::LoginEntry, text, reason.clone());
     }
     problems
@@ -274,6 +268,14 @@ pub fn restart_args(data: &Path, old: u32) -> Option<[String; 3]> {
 /// How long the old copy watches the new one before it leaves.
 pub const WATCH_NEW: Duration = Duration::from_secs(5);
 
+/// How long the new copy waits for the old one to leave.
+pub const WAIT_FOR_OLD: Duration = Duration::from_secs(60);
+
+pub const OLD_STAYS: &str = "The Hoardling that was running does not close, so the administrator copy did not start. Quit it and start Hoardling again.";
+
+/// For when the mode is turned off in an elevated copy.
+pub const ELEVATED_UNTIL_QUIT: &str = "Hoardling keeps its administrator rights until you quit it.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prompt {
     /// Accepted, and the new copy is still there after `WATCH_NEW`.
@@ -312,35 +314,31 @@ pub fn after_prompt(prompt: Prompt, turned_on: bool) -> AfterPrompt {
     }
 }
 
-/// What this copy may do, made once at the start. An elevated copy would lend
-/// its rights to whatever can write the data folder. The command channel is
-/// limited by `instance` itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rights {
-    /// Also the programs of scripts. When false, give an empty `Programs` list.
-    pub outside_programs: bool,
-    pub outside_editor: bool,
-    /// Keys from `app_keystrokes` for administrator windows. The built-in
-    /// suggestions count either way.
-    pub admin_window_keys: bool,
-    /// Scripts on a paste into an administrator window.
-    pub admin_paste_scripts: bool,
-    pub scheduled_backup: bool,
+/// Whether this copy counts as elevated, asked once at the start. A restarted
+/// copy does even if Windows would not say so. An elevated copy would lend its
+/// rights to whatever can write the data folder, so when this is true it:
+/// - starts no outside program, also none for a script and not "Open the folder"
+/// - opens no outside editor
+/// - takes no keys from `app_keystrokes`, to paste or to copy, in an
+///   administrator window (the built-in suggestions still count)
+/// - runs no script on a paste into an administrator window
+/// - runs no scheduled backup
+///
+/// The command channel is limited by `instance` itself.
+pub fn acts_elevated(windows_says: bool, restarted: bool) -> bool {
+    windows_says || restarted
 }
 
-impl Rights {
-    /// A restarted copy counts as elevated even if Windows would not say so.
-    pub fn new(elevated: bool, restarted: bool) -> Rights {
-        let free = !elevated && !restarted;
-        Rights {
-            outside_programs: free,
-            outside_editor: free,
-            admin_window_keys: free,
-            admin_paste_scripts: free,
-            scheduled_backup: free,
-        }
-    }
-}
+/// For the status screen of an elevated copy with scheduled backups on.
+pub const NO_SCHEDULED_BACKUP: &str = "Scheduled backups do not run while Hoardling runs as administrator. Make a backup by hand, or quit it and start it without administrator rights.";
+
+/// For the status screen of an elevated copy with paste scripts, and before such
+/// a paste into an administrator window.
+pub const NO_PASTE_SCRIPTS: &str = "Hoardling runs as administrator, so your scripts do not run on a paste into an administrator window. The clip goes there unchanged.";
+
+/// The window that was asked about is no longer the one to paste into.
+pub const TARGET_CHANGED: &str =
+    "Nothing was pasted, because another window was chosen meanwhile. Paste again.";
 
 pub const NO_PROGRAMS: &str = "Hoardling runs as administrator and does not start other programs. Quit it and start it without administrator rights to use them.";
 
@@ -483,14 +481,14 @@ pub struct WinVSwitch {
 /// account, and `registered` whether this copy holds Win+V as a hotkey.
 pub fn win_v_switch(wanted: bool, taken: Result<bool, Error>, registered: bool) -> WinVSwitch {
     let (on, note) = match taken {
+        // It works, whatever the list says or if it cannot be read.
+        _ if wanted && registered => (true, None),
         Err(e) => (
             false,
             Some(format!(
                 "Hoardling cannot read the Win+V setting: {e}. Start Hoardling again to retry."
             )),
         ),
-        // It works, whatever the list says by now.
-        Ok(_) if wanted && registered => (true, None),
         Ok(true) if wanted => (
             true,
             Some(
@@ -505,7 +503,7 @@ pub fn win_v_switch(wanted: bool, taken: Result<bool, Error>, registered: bool) 
         Ok(true) => (
             false,
             Some(
-                "Windows does not have Win+V back. Turn the switch on and off again to give it back."
+                "Windows does not have Win+V back. If no other copy of Hoardling is meant to use it, turn the switch on and off again."
                     .into(),
             ),
         ),
@@ -538,7 +536,7 @@ mod tests {
         works: bool,
     ) -> (LoginCheck, Option<bool>) {
         let mut set = None;
-        let checked = check_login_entry(wanted, found, false, |on| {
+        let checked = check_login_entry(wanted, found, |on| {
             set = Some(on);
             if works { Ok(()) } else { Err(os("no")) }
         });
@@ -556,7 +554,7 @@ mod tests {
             (true, SwitchedOff, None, false, true),
             (false, Current, Some(false), false, false),
             (false, Missing, None, false, false),
-            (false, Other, None, false, false),
+            (false, Other, None, false, true),
             (false, SwitchedOff, None, false, false),
         ] {
             let (checked, did) = check(wanted, Ok(found), true);
@@ -582,30 +580,15 @@ mod tests {
     fn a_failed_repair_says_what_is_true() {
         let add = check(true, Ok(LoginEntry::Missing), false).0;
         let remove = check(false, Ok(LoginEntry::Current), false).0;
-        assert!(!add.shows_on && add.failed.unwrap().0.contains("could not be set up"));
+        assert!(!add.shows_on && add.failed.unwrap().0.contains("Turn the switch on again"));
         assert!(remove.shows_on && remove.failed.unwrap().0.contains("still starts at login"));
-    }
-
-    #[test]
-    fn the_switch_removes_only_its_own_entry() {
-        assert!(login_switch_writes(true, &Ok(LoginEntry::Other)));
-        assert!(login_switch_writes(false, &Ok(LoginEntry::Current)));
-        assert!(!login_switch_writes(false, &Ok(LoginEntry::Other)));
-        assert!(!login_switch_writes(false, &Err(os("denied"))));
-    }
-
-    #[test]
-    fn a_restarted_copy_leaves_the_login_entry_alone() {
-        let found = Ok(LoginEntry::Missing);
-        let checked = check_login_entry(true, found, true, |_| panic!("changed"));
-        assert_eq!((checked.note, checked.failed), (None, None));
     }
 
     #[test]
     fn failed_start_is_shown_with_its_reason() {
         let login = check(true, Ok(LoginEntry::Missing), false).0;
         let data = io::Error::other("disk full");
-        let found = start_problems(&login, Some("bad line 3"), true, Some(&data));
+        let found = start_problems(Some(&login), Some("bad line 3"), true, Some(&data));
         let got: Vec<_> = found.iter().map(|p| (p.kind, p.reason.as_str())).collect();
         assert_eq!(
             got,
@@ -621,23 +604,39 @@ mod tests {
     #[test]
     fn a_good_start_has_no_problems() {
         let login = check(true, Ok(LoginEntry::Current), true).0;
-        assert_eq!(start_problems(&login, None, false, None), []);
+        assert_eq!(start_problems(Some(&login), None, false, None), []);
     }
 
     #[test]
     fn only_a_drive_that_is_known_to_be_here_is_opened() {
         let lost = || Err(io::ErrorKind::Other.into());
-        for (volume, open) in [
-            (Volume::of(Ok(false), Ok(false)), true),
-            (Volume::of(Ok(false), Ok(true)), true),
-            (Volume::of(Ok(true), Ok(false)), false),
-            (Volume::of(lost(), Ok(false)), false),
-            (Volume::of(Ok(false), lost()), false),
+        for (volume, want) in [
+            (Volume::of(Ok(false), || Ok(false)), Volume::Local),
+            (Volume::of(Ok(false), || Ok(true)), Volume::Removable),
+            (Volume::of(Ok(false), lost), Volume::Local),
+            (Volume::of(Ok(true), || panic!("asked")), Volume::Network),
+            (Volume::of(lost(), || panic!("asked")), Volume::Unknown),
         ] {
+            assert_eq!(volume, want);
             let place = history_place(volume);
+            let open = matches!(volume, Volume::Local | Volume::Removable);
             assert_eq!(place.open, open, "{volume:?}");
             assert_eq!(place.note.is_none(), volume == Volume::Local);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_way_is_not_emptied() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept");
+        fs::write(&kept, "kept").unwrap();
+        let probe = dir
+            .path()
+            .join(format!("write-test-{}", std::process::id()));
+        std::os::unix::fs::symlink(&kept, probe).unwrap();
+        check_writable(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(kept).unwrap(), "kept");
     }
 
     #[test]
@@ -692,17 +691,10 @@ mod tests {
     }
 
     #[test]
-    fn an_elevated_copy_lends_its_rights_to_nothing() {
-        let none = Rights {
-            outside_programs: false,
-            outside_editor: false,
-            admin_window_keys: false,
-            admin_paste_scripts: false,
-            scheduled_backup: false,
-        };
-        assert_eq!(Rights::new(true, false), none);
-        assert_eq!(Rights::new(false, true), none);
-        assert_ne!(Rights::new(false, false), none);
+    fn a_restarted_copy_counts_as_elevated() {
+        assert!(acts_elevated(false, true));
+        assert!(acts_elevated(true, false));
+        assert!(!acts_elevated(false, false));
     }
 
     #[test]
@@ -859,6 +851,7 @@ mod tests {
             let got = (got.on, got.note.is_some());
             assert_eq!(got, (on, noted), "{wanted} {taken} {registered}");
         }
+        assert!(win_v_switch(true, Err(os("denied")), true).on);
         let broken = win_v_switch(true, Err(os("denied")), false);
         assert!(!broken.on && broken.note.unwrap().contains("denied"));
         assert!(win_v_failed(&os("no room")).contains("no room"));
