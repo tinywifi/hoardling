@@ -128,8 +128,9 @@ impl Server {
         if joined.is_ok() {
             talk(stream);
             // Disconnecting throws away what the client has not read yet,
-            // so let it hang up first.
-            let _ = stream.read(&mut [0]);
+            // so let it hang up first. What is left of a message that was
+            // refused comes before that.
+            while matches!(stream.read(&mut [0; 1024]), Ok(1..)) {}
         }
         // SAFETY: the pipe is open for as long as `stream` is.
         let _ = unsafe { DisconnectNamedPipe(stream.handle()) };

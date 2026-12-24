@@ -515,6 +515,10 @@ mod tests {
             let text = String::from_utf8(text).unwrap();
             assert!(!text.contains("could not finish"), "{message:?}");
         }
+        let mut stream = greeted(&client);
+        stream.write_all(&[0xff; 100]).unwrap();
+        let (word, _) = read_message(&mut stream).unwrap();
+        assert_eq!(word, "error");
     }
 
     #[test]
