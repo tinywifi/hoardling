@@ -1,5 +1,5 @@
 use crate::Kind;
-use crate::store::{Error, ROW_COLUMNS, Row, Store, row_from};
+use crate::store::{Error, INDEXED_TEXT_BYTES, ROW_COLUMNS, Row, Store, row_from};
 use regex::{Regex, RegexBuilder};
 use regex_automata::{Input, meta, util::syntax};
 use rusqlite::MAIN_DB;
@@ -14,7 +14,7 @@ const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 // Every search reads this much of a clip, the same as the trigram index, so a
 // word is found or missed the same way whatever its length.
-const SCAN_TEXT_BYTES: usize = 256 * 1024;
+const SCAN_TEXT_BYTES: usize = INDEXED_TEXT_BYTES;
 // The longest character, so `$` and `\b` at the end of the searched part can
 // see what follows it.
 const CONTEXT_BYTES: usize = 4;
@@ -36,7 +36,8 @@ pub enum Match {
 #[derive(Debug, Clone)]
 pub struct Found {
     pub rows: Vec<Row>,
-    /// The time budget ran out before every clip was looked at.
+    /// A match may be missing: the time budget ran out, or a clip that did not
+    /// match has text past the 256 KiB that is searched.
     pub cut_short: bool,
 }
 
@@ -75,7 +76,8 @@ impl std::error::Error for QueryError {
 
 impl Query {
     /// `utc_offset_minutes` is the user's offset east of UTC; dates and `today`
-    /// start at the user's midnight.
+    /// start at the user's midnight. It is applied to every date, so one on the
+    /// other side of a clock change starts up to an hour off.
     pub fn parse(input: &str, now: i64, utc_offset_minutes: i32) -> Result<Query, QueryError> {
         let zone = Zone {
             now,
@@ -106,6 +108,9 @@ impl Query {
 }
 
 impl Store {
+    /// Newest first. Only the first 256 KiB of a clip's text is searched, and
+    /// patterns stop after the search budget; `search_report` tells when either
+    /// may have cost a match.
     pub fn search(&self, q: &Query, limit: u32) -> Result<Vec<Row>, Error> {
         Ok(self.search_report(q, limit)?.rows)
     }
@@ -114,7 +119,8 @@ impl Store {
         self.search_budget = budget;
     }
 
-    /// Like `search`, but says when the time budget cut a scan short.
+    /// Like `search`, with the same 256 KiB limit on the text of each clip, but
+    /// says when a match may be missing because of that limit or the budget.
     pub fn search_report(&self, q: &Query, limit: u32) -> Result<Found, Error> {
         let indexed = |rows| Found {
             rows,
@@ -132,7 +138,9 @@ impl Store {
             }
             Match::Plain(text) => {
                 sql.trigram(text);
-                Ok(indexed(self.run_indexed(sql, limit)?))
+                let rows = self.run_indexed(sql, limit)?;
+                let cut_short = self.long_text_missed(Sql::new(q), limit, &rows)?;
+                Ok(Found { rows, cut_short })
             }
             Match::Wildcard(pattern) => {
                 let re = scan_regex(&wildcard_pattern(pattern), true)?;
@@ -163,6 +171,32 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    // Whether the search passed over a clip with more text than the index holds.
+    fn long_text_missed(&self, mut sql: Sql, limit: u32, rows: &[Row]) -> Result<bool, Error> {
+        sql.conds.push(
+            "length(f.data) > 262144 AND f.name IN ('text/plain', 'text/uri-list')".to_string(),
+        );
+        let text = format!(
+            "SELECT c.seq FROM formats f INDEXED BY formats_long
+             CROSS JOIN clips c ON c.id = f.clip_id {}",
+            sql.where_clause()
+        );
+        // A full list stopped at its last row, so older clips do not count.
+        let oldest = match rows.last() {
+            Some(last) if rows.len() == limit as usize => last.seq,
+            _ => i64::MIN,
+        };
+        let mut stmt = self.conn.prepare_cached(&text)?;
+        let mut long = stmt.query(params_from_iter(sql.values))?;
+        while let Some(r) = long.next()? {
+            let seq: i64 = r.get(0)?;
+            if seq > oldest && rows.iter().all(|row| row.seq != seq) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn scan(&self, sql: Sql, limit: u32, re: &meta::Regex) -> Result<Found, Error> {
         let started = Instant::now();
         let mut stmt = self.conn.prepare_cached(&scan_sql(&sql))?;
@@ -179,6 +213,7 @@ impl Store {
                 break;
             }
             let mut hit = false;
+            let mut unsure = false;
             for column in [7, 8] {
                 let Some(format_id) = r.get::<_, Option<i64>>(column)? else {
                     continue;
@@ -191,12 +226,14 @@ impl Store {
                         hit = true;
                         break;
                     }
-                    Some(false) => {}
-                    None => found.cut_short = true,
+                    Some(false) => unsure |= head.len() > SCAN_TEXT_BYTES,
+                    None => unsure = true,
                 }
             }
             if hit {
                 found.rows.push(row_from(r)?);
+            } else {
+                found.cut_short |= unsure;
             }
         }
         Ok(found)

@@ -4,9 +4,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-// Longer text is indexed only up to this point; short queries and regexes still
-// see more.
-const INDEXED_TEXT_BYTES: usize = 256 * 1024;
+// How much of a clip's text can be found, by the index and by the scans in
+// search.rs alike. The formats_long index in the schema repeats the number.
+pub(crate) const INDEXED_TEXT_BYTES: usize = 256 * 1024;
 const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const WAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
 const SCRUB_KEY: &str = "scrub";
@@ -48,6 +48,8 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
         data BLOB NOT NULL
     );
     CREATE UNIQUE INDEX formats_clip ON formats(clip_id, name);
+    CREATE INDEX formats_long ON formats(clip_id)
+        WHERE length(data) > 262144 AND name IN ('text/plain', 'text/uri-list');
     CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
     CREATE VIRTUAL TABLE clip_text USING fts5(
         text, content='', contentless_delete=1, tokenize='trigram'
