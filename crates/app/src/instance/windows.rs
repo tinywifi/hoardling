@@ -24,9 +24,10 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerSessionId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, WaitForSingleObject,
 };
@@ -44,6 +45,7 @@ pub struct Server(pub Stream);
 pub struct Client {
     pub name: String,
     pub user: String,
+    pub session: u32,
 }
 
 pub struct Stream {
@@ -64,7 +66,14 @@ pub fn claim(dir: &Path) -> io::Result<Claim> {
             Ok(Claim::First(super::Server(Server(stream))))
         }
         Err(e) if is(&e, ERROR_ACCESS_DENIED) || is(&e, ERROR_PIPE_BUSY) => {
-            Ok(Claim::Running(super::Client(Client { name, user })))
+            let mut session = 0;
+            // SAFETY: writes to `session`, which outlives the call.
+            unsafe { ProcessIdToSessionId(std::process::id(), &mut session)? };
+            Ok(Claim::Running(super::Client(Client {
+                name,
+                user,
+                session,
+            })))
         }
         Err(e) => Err(e),
     }
@@ -150,6 +159,15 @@ impl Client {
             return Err(not_ours());
         }
         Ok(stream)
+    }
+
+    /// Whether the first instance is in another session of this user, such as
+    /// one over remote desktop.
+    pub fn is_elsewhere(&self, stream: &Stream) -> bool {
+        let mut session = self.session;
+        // SAFETY: writes to `session`, which outlives the call.
+        let _ = unsafe { GetNamedPipeServerSessionId(stream.handle(), &mut session) };
+        session != self.session
     }
 }
 
@@ -497,12 +515,9 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 
         // The same caller gets into a pipe that is open to everyone.
-        let name = format!("{}-open", client.0.name);
-        let _open = create(&name, &format!("O:{user}D:(A;;GA;;;WD)")).unwrap();
-        let open = Client(super::Client {
-            name,
-            user: user.clone(),
-        });
+        let mut open = running(dir.path());
+        open.0.name += "-open";
+        let _open = create(&open.0.name, &format!("O:{user}D:(A;;GA;;;WD)")).unwrap();
         as_program(NORMAL_LEVEL, Some(&user), || connect(&open)).unwrap();
     }
 
@@ -527,14 +542,12 @@ mod tests {
 
     #[test]
     fn a_pipe_of_a_sandboxed_program_is_not_trusted() {
-        let user = current_user().unwrap();
-        let name = format!(r"\\.\pipe\hoardling-test-{}", std::process::id());
-        let rights = format!("O:{user}D:(A;;GA;;;WD)");
-        let make = || create(&name, &rights);
-        let client = Client(super::Client {
-            name: name.clone(),
-            user,
-        });
+        let dir = tempfile::tempdir().unwrap();
+        let _server = first(dir.path());
+        let mut client = running(dir.path());
+        client.0.name += "-taken";
+        let rights = format!("O:{}D:(A;;GA;;;WD)", client.0.user);
+        let make = || create(&client.0.name, &rights);
 
         let taken = as_program(SANDBOXED_LEVEL, None, make).unwrap();
         let error = connect(&client).err().unwrap();
@@ -543,6 +556,19 @@ mod tests {
 
         let _ours = make().unwrap();
         connect(&client).unwrap();
+    }
+
+    #[test]
+    fn a_start_in_another_session_is_told_so() {
+        let dir = tempfile::tempdir().unwrap();
+        first(dir.path()).serve(echo).unwrap();
+        let mut client = running(dir.path());
+        // Saying that we are elsewhere makes our own session the other one.
+        client.0.session += 1;
+        let start = Command::Start { hidden: false };
+        let answer = client.send(&start).unwrap().unwrap_err();
+        assert!(answer.contains("another session"), "{answer}");
+        assert_eq!(client.send(&Command::Quit).unwrap(), Ok("quit".into()));
     }
 
     #[test]
@@ -558,12 +584,10 @@ mod tests {
         first(dir.path())
             .serve(|command| panic!("{command:?} got through"))
             .unwrap();
-        let name = running(dir.path()).0.name;
         // Expecting somebody else makes our own pipe the foreign one.
-        let user = "S-1-5-18".to_string();
-        let error = Client(super::Client { name, user })
-            .send(&Command::Show)
-            .unwrap_err();
+        let mut client = running(dir.path());
+        client.0.user = "S-1-5-18".into();
+        let error = client.send(&Command::Show).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 

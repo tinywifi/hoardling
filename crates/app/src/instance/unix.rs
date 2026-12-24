@@ -154,6 +154,11 @@ impl Client {
     pub fn connect(&self, until: Instant) -> io::Result<Stream> {
         Stream::new(UnixStream::connect(&self.path)?, self.user, until)
     }
+
+    /// A user has only one desktop here.
+    pub fn is_elsewhere(&self, _: &Stream) -> bool {
+        false
+    }
 }
 
 /// The first instance has its lock before it has its socket.
