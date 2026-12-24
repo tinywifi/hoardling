@@ -11,8 +11,9 @@ const MAX_CALL_DEPTH: usize = 32;
 const MAX_ITEMS: usize = 10_000;
 const TIME_LIMIT: Duration = Duration::from_millis(250);
 const REGEX_MAX_PATTERN: usize = 1_000;
-const REGEX_MAX_HAYSTACK: usize = 1024 * 1024;
-const REGEX_MAX_PROGRAM: usize = 1024 * 1024;
+const REGEX_MAX_HAYSTACK: usize = 64 * 1024;
+const REGEX_MAX_PROGRAM: usize = 64 * 1024;
+const REGEX_MAX_REPLACEMENT: usize = 1024;
 const SKIP_TOKEN: &str = "hoardling:skip";
 const TIMEOUT_TOKEN: &str = "hoardling:timeout";
 
@@ -107,10 +108,7 @@ fn build_engine(deadline: Arc<Mutex<Instant>>) -> Engine {
     engine.set_max_expr_depths(64, MAX_CALL_DEPTH);
     engine.on_print(|_| {});
     engine.on_debug(|_, _, _| {});
-    engine.on_progress(move |ops| {
-        if ops % 64 != 0 {
-            return None;
-        }
+    engine.on_progress(move |_ops| {
         let limit = *deadline.lock().unwrap_or_else(PoisonError::into_inner);
         (Instant::now() >= limit).then(|| Dynamic::from(TIMEOUT_TOKEN))
     });
@@ -191,8 +189,26 @@ fn regex_matches(text: &str, pattern: &str) -> Result<bool, Box<EvalAltResult>> 
 }
 
 fn regex_replace(text: &str, pattern: &str, with: &str) -> Result<String, Box<EvalAltResult>> {
+    if with.len() > REGEX_MAX_REPLACEMENT {
+        return Err(regex_error("replacement is too long"));
+    }
     let re = build_regex(text, pattern)?;
-    Ok(re.replace_all(text, with).into_owned())
+    let mut out = String::new();
+    let mut last = 0;
+    for caps in re.captures_iter(text) {
+        let Some(whole) = caps.get(0) else { continue };
+        out.push_str(&text[last..whole.start()]);
+        caps.expand(with, &mut out);
+        last = whole.end();
+        if out.len() > MAX_STRING_BYTES {
+            return Err(regex_error("result is too long"));
+        }
+    }
+    out.push_str(&text[last..]);
+    if out.len() > MAX_STRING_BYTES {
+        return Err(regex_error("result is too long"));
+    }
+    Ok(out)
 }
 
 fn parse_error(err: ParseError) -> ScriptError {
@@ -285,15 +301,12 @@ mod tests {
 
     #[test]
     fn slow_script_hits_the_time_limit() {
-        // Few operations, many of them expensive.
-        let e = failure(
-            "let s = \"a\"; for i in 0..19 { s += s; } loop { if matches(s, \"(a|b)*c\") { break; } }",
-            clip("a"),
-        );
-        assert!(
-            e.message.contains("time") || e.message.contains("limit"),
-            "{e}"
-        );
+        let e = run_text(
+            "loop { matches(clip.text, \"(a|aa|aaa|aaaa){1,10}b\"); }",
+            "a".repeat(REGEX_MAX_HAYSTACK),
+        )
+        .unwrap_err();
+        assert_eq!(e.message, "time limit of 250 ms exceeded");
     }
 
     #[test]
@@ -326,15 +339,21 @@ mod tests {
 
     #[test]
     fn no_file_access() {
-        for src in [
-            "import \"fs\" as fs;",
-            "eval(\"1 + 1\");",
-            "open(\"/etc/passwd\");",
-            "read_file(\"/etc/passwd\");",
-            "let f = Fn(\"x\"); f.call();",
-        ] {
-            let outcome = Script::compile(src).and_then(|s| s.run(clip("a")));
-            assert!(outcome.is_err(), "{src} was allowed");
+        let cases = [
+            ("import \"fs\" as fs;", "import"),
+            ("eval(\"1 + 1\");", "eval"),
+            ("open(\"/etc/passwd\");", "Function not found: open"),
+            (
+                "read_file(\"/etc/passwd\");",
+                "Function not found: read_file",
+            ),
+            ("let f = Fn(\"x\"); f.call();", "Function not found"),
+        ];
+        for (src, expect) in cases {
+            let e = Script::compile(src)
+                .and_then(|s| s.run(clip("a")))
+                .expect_err(src);
+            assert!(e.message.contains(expect), "{src}: {e}");
         }
     }
 
@@ -361,6 +380,71 @@ mod tests {
             clip("a"),
         );
         assert_eq!(e.line, Some(1));
+    }
+
+    fn run_text(script: &str, text: String) -> Result<Outcome, ScriptError> {
+        Script::compile(script).and_then(|s| s.run(clip(&text)))
+    }
+
+    #[test]
+    fn worst_regex_finishes_fast() {
+        let text = "a".repeat(REGEX_MAX_HAYSTACK);
+        for pattern in [
+            "(a|aa|aaa|aaaa){1,1000}b",
+            "((a{1,40}){1,40}){1,40}b",
+            "(\\\\w{1,200}){1,50}\\\\d",
+            "(?:a*)*b",
+        ] {
+            let script = format!("matches(clip.text, \"{pattern}\");");
+            let start = Instant::now();
+            let _ = run_text(&script, text.clone());
+            assert!(
+                start.elapsed() < Duration::from_millis(250),
+                "{pattern}: {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn long_text_is_refused_by_regex() {
+        let e = run_text(
+            "matches(clip.text, \"a\");",
+            "a".repeat(REGEX_MAX_HAYSTACK + 1),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("text is too long"), "{e}");
+        assert_eq!(e.line, Some(1));
+    }
+
+    #[test]
+    fn huge_pattern_program_is_refused() {
+        let e = run_text(
+            "matches(\"a\", \"(a|aa|aaa|aaaa){1,1000}b\");",
+            String::new(),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("bad pattern"), "{e}");
+    }
+
+    #[test]
+    fn replace_output_is_bounded() {
+        let e = run_text(
+            "let w = \"w\"; for i in 0..10 { w += w; } clip.text = replace(clip.text, \"\", w);",
+            "a".repeat(REGEX_MAX_HAYSTACK),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("result is too long"), "{e}");
+    }
+
+    #[test]
+    fn long_replacement_is_refused() {
+        let e = run_text(
+            "let w = \"w\"; for i in 0..11 { w += w; } clip.text = replace(clip.text, \"a\", w);",
+            "a".to_owned(),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("replacement is too long"), "{e}");
     }
 
     #[test]
