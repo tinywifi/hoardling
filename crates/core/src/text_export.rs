@@ -1,7 +1,11 @@
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 use crate::archive::Entry;
 use crate::transform::timestamp;
+
+const MAX_NAME_BYTES: usize = 120;
 
 pub enum TextFormat {
     /// The separator stands between clips, not after the last one.
@@ -76,6 +80,72 @@ fn write_cell(w: &mut impl Write, text: &str) -> io::Result<()> {
     write!(w, "\"{guard}{}\"", text.replace('"', "\"\""))
 }
 
+/// Writes the stored PNG into a folder per group and returns its path, or
+/// `None` if the clip has no image. Existing files are never replaced.
+pub fn save_image(
+    folder: &Path,
+    e: &Entry,
+    utc_offset_minutes: i32,
+) -> io::Result<Option<PathBuf>> {
+    let Some(png) = data(e, "image/png") else {
+        return Ok(None);
+    };
+    let mut dir = folder.to_path_buf();
+    dir.extend(e.group.iter().map(|level| safe_name(level)));
+    fs::create_dir_all(&dir)?;
+
+    let time = time_with_seconds(e.used_at, utc_offset_minutes).replace(':', ".");
+    let mut path = dir.join(format!("{time}.png"));
+    let mut number = 1;
+    let mut file = loop {
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                number += 1;
+                path.set_file_name(format!("{time} ({number}).png"));
+            }
+            opened => break opened?,
+        }
+    };
+    if let Err(e) = file.write_all(png) {
+        // Half an image would look like a finished export.
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(Some(path))
+}
+
+/// Turns any text into one file or folder name that Windows and macOS accept.
+pub fn safe_name(text: &str) -> String {
+    let name = text.replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
+    // Windows drops dots and spaces at the end, which would change the name.
+    let name = name[..name.floor_char_boundary(MAX_NAME_BYTES)].trim_end_matches(['.', ' ']);
+    if name.is_empty() || is_reserved(name) {
+        format!("_{name}")
+    } else {
+        name.to_string()
+    }
+}
+
+// Windows opens a device for these names, whatever the extension.
+fn is_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let stem = stem.trim_end().to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    port.is_some_and(|n| {
+        let mut n = n.chars();
+        matches!(n.next(), Some('0'..='9' | '¹' | '²' | '³')) && n.next().is_none()
+    })
+}
+
 fn data<'a>(e: &'a Entry, name: &str) -> Option<&'a [u8]> {
     let format = e.formats.iter().find(|f| f.name == name)?;
     Some(&format.data)
@@ -88,6 +158,9 @@ fn time_with_seconds(unix_ms: i64, offset_minutes: i32) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Component;
+
     use super::*;
     use crate::Format;
 
@@ -113,6 +186,12 @@ mod tests {
 
     fn text(text: &str) -> Entry {
         entry(&[("text/plain", text.as_bytes())])
+    }
+
+    fn image(data: &[u8], group: &[&str]) -> Entry {
+        let mut e = entry(&[("image/png", data)]);
+        e.group = group.iter().map(|g| g.to_string()).collect();
+        e
     }
 
     fn export(format: TextFormat, entries: &[Entry]) -> String {
@@ -234,5 +313,162 @@ mod tests {
             assert!(out.add(&text("a")).unwrap());
             assert!(out.w.len() > before);
         }
+    }
+
+    #[test]
+    fn image_names_do_not_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = dir.path().join("2026-12-25 15.30.05.png");
+        fs::write(&taken, "mine").unwrap();
+        let mut names = Vec::new();
+        for data in [b"one", b"two"] {
+            let path = save_image(dir.path(), &image(data, &[]), 60)
+                .unwrap()
+                .unwrap();
+            assert_eq!(fs::read(&path).unwrap(), data);
+            names.push(path.file_name().unwrap().to_str().unwrap().to_string());
+        }
+        assert_eq!(
+            names,
+            ["2026-12-25 15.30.05 (2).png", "2026-12-25 15.30.05 (3).png"]
+        );
+        assert_eq!(fs::read(&taken).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn image_goes_into_the_folder_of_its_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = save_image(dir.path(), &image(b"x", &["Work", "a/b"]), 0)
+            .unwrap()
+            .unwrap();
+        let expected = dir.path().join("Work").join("a_b");
+        assert_eq!(path, expected.join("2026-12-25 14.30.05.png"));
+    }
+
+    #[test]
+    fn group_name_cannot_leave_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("out");
+        for group in [
+            &[".."][..],
+            &["..", ".."],
+            &["../.."],
+            &["..\\.."],
+            &["/etc"],
+            &["C:\\Windows"],
+            &["C:"],
+            &["a", ".. ", ". ."],
+            &["."],
+            &[""],
+            &["\0"],
+        ] {
+            let path = save_image(&folder, &image(b"x", group), 0)
+                .unwrap()
+                .unwrap();
+            let inside = path.strip_prefix(&folder).unwrap();
+            assert_eq!(inside.components().count(), group.len() + 1, "{group:?}");
+            assert!(
+                inside
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_))),
+                "{group:?}"
+            );
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn reserved_names_are_changed() {
+        for (name, safe) in [
+            ("CON", "_CON"),
+            ("con.txt", "_con.txt"),
+            ("nul ", "_nul"),
+            ("Aux .tar.gz", "_Aux .tar.gz"),
+            ("COM1", "_COM1"),
+            ("lpt².log", "_lpt².log"),
+            ("CONOUT$", "_CONOUT$"),
+            ("Console", "Console"),
+            ("COM10", "COM10"),
+            ("a.con", "a.con"),
+        ] {
+            assert_eq!(safe_name(name), safe);
+        }
+    }
+
+    #[test]
+    fn the_system_keeps_safe_names_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names: Vec<String> = [
+            "con",
+            "nul.txt",
+            "Aux .tar.gz",
+            "COM¹",
+            "CONIN$",
+            "a:b",
+            "end. .",
+            "..",
+            "日本 🙂",
+        ]
+        .map(safe_name)
+        .to_vec();
+        for name in &names {
+            fs::write(dir.path().join(name), name).unwrap();
+        }
+        let mut found: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        found.sort();
+        assert_eq!(found, names);
+    }
+
+    #[test]
+    fn unsafe_characters_are_replaced() {
+        for (name, safe) in [
+            ("a/b\\c:d*e?f\"g<h>i|j", "a_b_c_d_e_f_g_h_i_j"),
+            ("tab\tline\nend\u{7f}", "tab_line_end_"),
+            ("Invoices 2026. . ", "Invoices 2026"),
+            ("..", "_"),
+            ("", "_"),
+            (".config", ".config"),
+            ("Überblick 日本 🙂", "Überblick 日本 🙂"),
+        ] {
+            assert_eq!(safe_name(name), safe);
+        }
+    }
+
+    #[test]
+    fn long_names_are_cut_between_characters() {
+        let name = safe_name(&"日".repeat(1000));
+        assert!(name.len() <= 120 && name.chars().all(|c| c == '日'));
+        assert_eq!(
+            safe_name(&format!("{}. .{}", "a".repeat(117), "b".repeat(9))),
+            "a".repeat(117)
+        );
+    }
+
+    #[test]
+    fn image_bytes_are_the_stored_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let data: Vec<u8> = b"\x89PNG\r\n\x1a\n"
+            .iter()
+            .copied()
+            .chain(0..=255)
+            .chain(*b"\r\n\n\0")
+            .collect();
+        let path = save_image(dir.path(), &image(&data, &[]), 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(path).unwrap(), data);
+    }
+
+    #[test]
+    fn clip_without_an_image_makes_no_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = text("a");
+        e.group = vec!["Work".to_string()];
+        assert!(save_image(dir.path(), &e, 0).unwrap().is_none());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

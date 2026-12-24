@@ -635,6 +635,7 @@ dependencies = [
  "rhai",
  "serde",
  "similar",
+ "tempfile",
  "unicode-normalization",
  "unicode-segmentation",
 ]
