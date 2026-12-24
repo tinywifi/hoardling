@@ -158,8 +158,15 @@ pub enum Reason {
     BadPattern(String),
     /// There is no text that the pattern fits.
     FitsNothing,
+    /// It fits an empty piece of any text, such as `secret|`, so that no text at
+    /// all would be saved.
+    FitsEverything,
     /// A path that lacks its beginning, such as `Apps\notes.exe`.
     NotAFullPath,
+    /// The short form of a name, such as `PROGRA~1`. Programs are known by the long one.
+    ShortPath,
+    /// More than the program, such as `notes.exe --hidden`.
+    HasArguments,
     /// macOS gives the identifier of an app and not its path.
     NoPathsOnMac,
     /// Only `http` and `https` addresses are ever known.
@@ -211,7 +218,10 @@ impl fmt::Display for Reason {
             Reason::NamesNoApp => "it names no app",
             Reason::BadPattern(reason) => reason,
             Reason::FitsNothing => "no text fits the pattern",
+            Reason::FitsEverything => "every text fits the pattern",
             Reason::NotAFullPath => "the path has to be a full one",
+            Reason::ShortPath => "short names such as PROGRA~1 are not known, only long ones",
+            Reason::HasArguments => "only a program can be named, and nothing that follows it",
             Reason::NoPathsOnMac => "apps have a name or an identifier here, but no path",
             Reason::NotAWebAddress => "only http and https addresses are known",
             Reason::UnknownFormat => "there is no format with this name",
@@ -549,6 +559,16 @@ fn fits_nothing(pattern: &str) -> bool {
     syntax::parse(pattern).is_ok_and(|p| p.properties().minimum_len().is_none())
 }
 
+/// The pattern fits an empty piece, and it does so in the midst of other text.
+/// `^\s*$` is not one of these, because it is there to leave out blank copies.
+fn fits_everything(pattern: &bounded::Pattern) -> bool {
+    let every_letter: String = (' '..='~').chain('\u{e000}'..'\u{e400}').collect();
+    let text = [&*every_letter; 3].join("\n");
+    let mut clock = Clock::until(Instant::now() + TIME_LIMIT);
+    let mut fits = |text| pattern.is_match(text, &mut clock) == Ok(true);
+    fits("") && fits(&text)
+}
+
 struct AppName {
     rule: String,
     /// The ways to write it, of which one has to fit.
@@ -567,13 +587,13 @@ impl AppName {
         if name.is_empty() {
             return Err(Reason::NamesNoApp);
         }
+        if let Some(reason) = why_no_app_fits(name) {
+            return Err(reason);
+        }
         let is_path = name.contains(['\\', '/']);
         let mut base = letters(name);
         let mut endings = vec!["", ".exe"];
         if is_path {
-            if let Some(reason) = why_no_path_fits(&plain_path(name)) {
-                return Err(reason);
-            }
             base = path_letters(name);
             if base.ends_with(&['\\']) {
                 base.pop();
@@ -668,21 +688,37 @@ fn is_helper_of_front(s: &Source) -> bool {
     path_letters(owner).starts_with(&home)
 }
 
-fn why_no_path_fits(rule: &str) -> Option<Reason> {
-    let is_slash = |c| c == '\\' || c == '/';
+fn why_no_app_fits(name: &str) -> Option<Reason> {
+    let on_mac = cfg!(target_os = "macos");
+    let is_path = name.contains(['\\', '/']);
+    if on_mac && is_path {
+        return Some(Reason::NoPathsOnMac);
+    }
+    if name.to_ascii_lowercase().contains(".exe ") || !on_mac && name.contains('"') {
+        return Some(Reason::HasArguments);
+    }
+    if on_mac {
+        return None;
+    }
+    let mut after_tildes = name.split('~').skip(1);
+    if after_tildes.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) {
+        return Some(Reason::ShortPath);
+    }
+    let path = plain_path(name);
+    let is_slash = |c| c == '\\';
     let start_fits = |start: &[fn(char) -> bool]| {
-        let known = rule.chars().take_while(|&c| c != '*');
+        let known = path.chars().take_while(|&c| c != '*');
         known.zip(start).all(|(c, fits)| c == '?' || fits(c))
     };
-    if cfg!(target_os = "macos") {
-        Some(Reason::NoPathsOnMac)
-    } else if !start_fits(&[|c| c.is_ascii_alphabetic(), |c| c == ':', is_slash])
-        && !start_fits(&[is_slash, is_slash])
-    {
-        Some(Reason::NotAFullPath)
+    let is_full = start_fits(&[|c| c.is_ascii_alphabetic(), |c| c == ':', is_slash])
+        || start_fits(&[is_slash, is_slash]);
+    // The names of files have no colon, but `C:` does.
+    let is_cut = if is_path {
+        !is_full
     } else {
-        None
-    }
+        name.contains(':')
+    };
+    is_cut.then_some(Reason::NotAFullPath)
 }
 
 /// Words that may stand anywhere in a title or an address.
@@ -729,10 +765,11 @@ fn letters(text: &str) -> Vec<char> {
         .collect()
 }
 
-/// Without the start that Windows gives to long paths.
+/// Without the start that Windows gives to long paths, or to any path of a device.
 fn plain_path(path: &str) -> String {
     let path = path.replace('/', "\\");
-    let Some(long) = path.strip_prefix(r"\\?\") else {
+    let starts = [r"\\?\", r"\\.\"];
+    let Some(long) = starts.iter().find_map(|start| path.strip_prefix(start)) else {
         return path;
     };
     match long.split_at_checked(4) {
@@ -815,13 +852,20 @@ fn page_phrase(text: &str) -> Result<Option<Phrase>, Reason> {
             return Err(Reason::NotAWebAddress);
         }
     }
+    if letters(text.trim()).starts_with(&letters("about:")) {
+        return Err(Reason::NotAWebAddress);
+    }
     Ok(Phrase::new(text))
 }
 
 fn skip_pattern(spec: &PatternSpec) -> Result<Option<Pattern>, Reason> {
     let app = spec.app.as_deref().map_or(Ok(None), AppName::new)?;
     if !spec.pattern.trim().is_empty() {
-        return Pattern::new(&spec.pattern, app).map(Some);
+        let pattern = Pattern::new(&spec.pattern, app)?;
+        if fits_everything(&pattern.regex) {
+            return Err(Reason::FitsEverything);
+        }
+        return Ok(Some(pattern));
     }
     match app {
         Some(_) => Err(Reason::Unfinished),
@@ -1702,7 +1746,7 @@ mod tests {
             at: 0,
         };
         let r = rules(RuleSpec {
-            skip_patterns: vec![pat(".*", None)],
+            skip_patterns: vec![pat(".", None)],
             ..Default::default()
         });
         assert!(saved(&r, &image));
@@ -2083,6 +2127,7 @@ mod tests {
                 "chrome-extension://*",
                 "*-extension://*",
                 "view-source:http://a",
+                " About:blank",
                 "https://bank.example/*",
                 "*://bank.example",
                 "http*://bank.example",
@@ -2101,12 +2146,70 @@ mod tests {
                 problem(RuleList::SkipPages, 0, Reason::NotAWebAddress),
                 problem(RuleList::SkipPages, 1, Reason::NotAWebAddress),
                 problem(RuleList::SkipPages, 2, Reason::NotAWebAddress),
+                problem(RuleList::SkipPages, 3, Reason::NotAWebAddress),
                 problem(RuleList::SkipPatterns, 0, Reason::FitsNothing),
                 problem(RuleList::SkipPatterns, 1, Reason::NotAFullPath),
                 problem(RuleList::FileRules, 0, Reason::NotAFullPath),
             ]
         );
         assert!(!saved(&r, &clip("x", Some("keepass.exe"))));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn app_that_no_program_can_be_says_so() {
+        for (rule, reason) in [
+            (r"C:\PROGRA~1\KeePass", Some(Reason::ShortPath)),
+            ("KEEPAS~1.EXE", Some(Reason::ShortPath)),
+            (r"C:\Program Files\Bitwarden_1.0~x\*", None),
+            (r"C:\Apps\app-4.1.0\a.exe", None),
+            ("C:", Some(Reason::NotAFullPath)),
+            ("C:keepass.exe", Some(Reason::NotAFullPath)),
+            (r"\\.\C:\Apps\a.exe", None),
+            (r"\\.\pipe\a", Some(Reason::NotAFullPath)),
+            (r"C:\Apps\a.exe --hidden", Some(Reason::HasArguments)),
+            ("\"C:\\Apps\\a\" \"C:\\b.kdbx\"", Some(Reason::HasArguments)),
+            ("keepass.EXE /x", Some(Reason::HasArguments)),
+        ] {
+            let (_, problems) = compile(RuleSpec {
+                skip_apps: strs(&[rule]),
+                ..Default::default()
+            });
+            let expected = reason.map(|reason| problem(RuleList::SkipApps, 0, reason));
+            assert_eq!(problems, Vec::from_iter(expected), "{rule}");
+        }
+        let r = rules(RuleSpec {
+            skip_apps: strs(&[r"\\.\C:\Apps\a.exe"]),
+            ..Default::default()
+        });
+        assert_ne!(
+            r.before_reading(&from("a.exe", r"C:\Apps\a.exe")),
+            Wanted::All
+        );
+    }
+
+    #[test]
+    fn pattern_that_fits_every_text_says_so() {
+        for (pattern, fits_all) in [
+            ("hunter2|", true),
+            (".*", true),
+            ("x?", true),
+            (r"(?s)^.*$", true),
+            (r"^\s*$", false),
+            ("(?m)^$", false),
+            ("^.{0,20}$", false),
+            (r"^\d*$", false),
+            (".+", false),
+        ] {
+            let (_, problems) = compile(RuleSpec {
+                skip_patterns: vec![pat(pattern, None)],
+                file_rules: vec![file(None, Some(pattern), &["All"])],
+                ..Default::default()
+            });
+            let expected =
+                fits_all.then(|| problem(RuleList::SkipPatterns, 0, Reason::FitsEverything));
+            assert_eq!(problems, Vec::from_iter(expected), "{pattern}");
+        }
     }
 
     #[test]
