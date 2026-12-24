@@ -117,6 +117,7 @@ pub struct Opened {
 pub struct Store {
     pub(crate) conn: Connection,
     max_clip_bytes: u64,
+    pub(crate) search_budget: std::time::Duration,
 }
 
 pub(crate) const ROW_COLUMNS: &str =
@@ -362,6 +363,7 @@ impl Store {
         Ok(Store {
             conn,
             max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
+            search_budget: crate::search::DEFAULT_SEARCH_BUDGET,
         })
     }
 }

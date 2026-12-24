@@ -10,7 +10,7 @@ license = "MIT"
 
 [workspace.dependencies]
 hoardling-core = { path = "crates/core", default-features = false }
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "blob"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
 tempfile = "3"
 blake3 = { version = "1", features = ["pure"] }

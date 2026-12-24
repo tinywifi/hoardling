@@ -10,6 +10,6 @@ pub use clip::{Capture, ClipId, Format, Kind};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 #[cfg(feature = "store")]
-pub use search::{Match, Query, QueryError};
+pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
 pub use store::{Added, Error, Opened, Row, Store};
