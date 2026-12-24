@@ -17,9 +17,10 @@ fn real_https_request() {
     #[cfg(windows)]
     assert!(!before.has("winhttp.dll"), "loaded before the first use");
 
+    // Without a connection there is nothing to keep the library in memory.
     assert!(fetch("https://", 100).is_err());
     #[cfg(windows)]
-    windows::Snapshot::take().print_since(&before, "after a bad address");
+    assert!(!windows::Snapshot::take().has("winhttp.dll"), "not let go");
 
     let page = fetch(PAGE, 1024 * 1024).unwrap();
     assert!(String::from_utf8_lossy(&page).contains("User-agent"));
@@ -35,11 +36,6 @@ fn real_https_request() {
     }
     #[cfg(windows)]
     windows::Snapshot::take().print_since(&before, "after 12 requests");
-    #[cfg(windows)]
-    for wait in [5, 25, 30, 70] {
-        std::thread::sleep(std::time::Duration::from_secs(wait));
-        windows::Snapshot::take().print_since(&before, &format!("{wait} s later"));
-    }
 
     // Any error will do, since these sites may be down. The real one is printed.
     for url in [

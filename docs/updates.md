@@ -89,7 +89,7 @@ The next one works.
 | Size and SHA-256 from the signed manifest | A download that was changed, cut short or swapped |
 | The download has a temporary name until both match, and is deleted if they do not | Opening a file that failed, or losing the good one it would have replaced |
 | `file` is a plain name | Writing outside the chosen folder |
-| https only, also after a redirect | Others on the network seeing or changing the traffic |
+| https only, also after a redirect | Others on the network reading or changing the traffic |
 | Limits on size and time while reading | A server that sends without end, or hardly at all |
 
 ## What is not
@@ -111,5 +111,11 @@ The next one works.
 They go through WinHTTP on Windows and NSURLSession on macOS, so system proxy
 settings and trusted certificates apply. A proxy that asks for a login is not
 supported on Windows, because answering could send the user's Windows login.
-`winhttp.dll` is loaded for each request and let go of afterwards. On macOS the
-code is part of Foundation, which the app has loaded anyway.
+On macOS the code is part of Foundation, which the app has loaded anyway.
+
+On Windows, `winhttp.dll` is loaded for each request and let go of afterwards.
+The system does not give everything back. In a test program on GitHub's Windows
+Server 2025 runner, `winhttp.dll` was still in memory a minute after the last of
+twelve requests and gone after 130 seconds. Twenty other system libraries for
+encryption and networking stayed, and private memory was 2,448 KiB, up from 964
+KiB before the first request.
