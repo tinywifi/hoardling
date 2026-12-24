@@ -170,6 +170,15 @@ fn file(name: &str, path: String) -> Result<PathBuf, String> {
     }
 }
 
+fn export_clip(words: &[String]) -> Result<Command, String> {
+    let (id, path) = match words {
+        [option, id, path] | [path, option, id] if option == "--id" => (id, path),
+        _ => return Err("export --id needs the id of a clip and a file".into()),
+    };
+    let path = full_path("export", path)?;
+    Command::from_parts("export-id", format!("{id} {path}"))
+}
+
 impl fmt::Debug for Command {
     // Clips and searches are private, so only their length is shown.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -265,15 +274,6 @@ fn parse_with(
         _ => return Err(format!("there are too many words after {name}")),
     };
     Command::from_parts(name, argument)
-}
-
-fn export_clip(words: &[String]) -> Result<Command, String> {
-    let (id, path) = match words {
-        [option, id, path] | [path, option, id] if option == "--id" => (id, path),
-        _ => return Err("export --id needs the id of a clip and a file".into()),
-    };
-    let path = full_path("export", path)?;
-    Command::from_parts("export-id", format!("{id} {path}"))
 }
 
 fn read_text(input: &mut impl Read) -> Result<String, String> {
