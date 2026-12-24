@@ -1,3 +1,4 @@
+pub mod backup_plan;
 pub mod cli;
 pub mod external;
 pub mod health;
