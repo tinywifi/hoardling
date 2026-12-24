@@ -34,15 +34,19 @@ ACCEPTED = {
     "Unlicense",
     "Zlib",
 }
+# Accepted for one package and no other. Its licence asks that people are told
+# where to get the source, which the notices do.
+EXCEPTIONS = {"smartstring": "MPL-2.0+"}
 LICENCE_FILE = re.compile(r"((un)?licen[sc]e|copying|copyright|notice)[^.]*(\.0)?(\.(md|txt|mit|apache))?$", re.I)
 
 
-def accepted(expression):
+def accepted(expression, package=None):
+    allowed = ACCEPTED | {EXCEPTIONS.get(package)}
     # What is left after the substitution is only True, False, and, or, brackets.
     words = {"AND": "and", "OR": "or"}
     logic = re.sub(
         r"[^\s()]+( WITH [^\s()]+)?",
-        lambda m: words.get(m[0]) or str(m[0] in ACCEPTED),
+        lambda m: words.get(m[0]) or str(m[0] in allowed),
         expression.replace("/", " OR "),
     )
     return eval(logic)
@@ -95,6 +99,7 @@ def standard_text(package):
 def main(output):
     assert LICENCE_FILE.match("license-apache-2.0") and not LICENCE_FILE.match("license.rs")
     assert accepted("(MIT/Apache-2.0) AND Unicode-3.0") and not accepted("MIT AND GPL-3.0-only")
+    assert accepted("MPL-2.0+", "smartstring") and not accepted("MPL-2.0+", "other")
     packages = {}
     for target in TARGETS:
         packages.update(linked_packages(target))
@@ -102,9 +107,11 @@ def main(output):
     std = (ROOT / "packaging/licences/rust-std.txt").read_text("utf-8").strip()
     users = {std: ["Rust standard library (MIT OR Apache-2.0) https://github.com/rust-lang/rust"]}
     for package in sorted(packages.values(), key=lambda p: (p["name"], p["version"])):
-        if not accepted(package["license"] or "none"):
+        if not accepted(package["license"] or "none", package["name"]):
             sys.exit(f"{package['name']}: licence {package['license']} is not on the list")
         line = f"{package['name']} {package['version']} ({package['license']}) {package['repository'] or ''}"
+        if package["name"] in EXCEPTIONS:
+            line = f"{line.rstrip()}\nSource code of this version: https://crates.io/api/v1/crates/{package['name']}/{package['version']}/download"
         for text in list(shipped_texts(package)) or [standard_text(package)]:
             users.setdefault(text, []).append(line.rstrip())
     parts = [
