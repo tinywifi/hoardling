@@ -68,6 +68,8 @@ pub struct Hotkeys {
     off: bool,
     /// What the last `fill` could not use.
     rejected: Vec<Problem>,
+    /// Keys that the system still holds for us although neither side can release them now.
+    stuck: Vec<String>,
 }
 
 type Printed = dyn Fn(&str) -> Option<char>;
@@ -142,7 +144,7 @@ impl Hotkeys {
                 .any(|(target, keys)| *target != entry.target && *keys == entry.keys);
             if moves {
                 if !self.off {
-                    problems.extend(release(system, &self.names, entry));
+                    problems.extend(release(system, &self.names, &mut self.stuck, entry));
                 }
                 entry.keys.clear();
             }
@@ -157,6 +159,10 @@ impl Hotkeys {
             if let Err(sentence) = self.change(system, &target, &keys) {
                 if !has_old {
                     let id = self.id(&target);
+                    // The shell would bring the replaced keys back with `register_again`.
+                    if self.entry(&target).is_some_and(|e| e.keys != keys) {
+                        let _ = system.clear_hotkey(id);
+                    }
                     self.store(id, target.clone(), keys, Some(sentence.clone()));
                 }
                 problems.push(Problem { target, sentence });
@@ -203,7 +209,7 @@ impl Hotkeys {
         if self.off {
             return None;
         }
-        release(system, &self.names, &entry)
+        release(system, &self.names, &mut self.stuck, &entry)
     }
 
     /// `on_list` says whether the app now in front is one of `hotkeys-off-in`. Returns the hotkeys
@@ -216,9 +222,16 @@ impl Hotkeys {
         let mut problems = Vec::new();
         for entry in &mut self.entries {
             if on_list {
-                problems.extend(release(system, &self.names, entry));
+                problems.extend(release(system, &self.names, &mut self.stuck, entry));
             } else {
-                let taken = take(system, &self.names, entry.id, None, &entry.keys);
+                let taken = take(
+                    system,
+                    &self.names,
+                    &mut self.stuck,
+                    entry.id,
+                    None,
+                    &entry.keys,
+                );
                 entry.problem = taken.err().map(|(sentence, _)| sentence);
                 problems.extend(entry.problem());
             }
@@ -270,9 +283,16 @@ impl Hotkeys {
             let old = self
                 .entry(target)
                 .filter(|e| e.problem.is_none() && !e.keys.is_empty());
-            if let Err((sentence, lost)) =
-                take(system, &self.names, id, old.map(|e| e.keys.as_str()), keys)
-            {
+            let old = old.map(|e| e.keys.clone());
+            let taken = take(
+                system,
+                &self.names,
+                &mut self.stuck,
+                id,
+                old.as_deref(),
+                keys,
+            );
+            if let Err((sentence, lost)) = taken {
                 if lost && let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                     entry.problem = Some(sentence.clone());
                 }
@@ -310,11 +330,15 @@ impl Entry {
 fn take(
     system: &dyn System,
     names: &Names,
+    stuck: &mut Vec<String>,
     id: u32,
     old: Option<&str>,
     new: &str,
 ) -> Result<(), (String, bool)> {
-    system.set_hotkey(id, new).map_err(|error| {
+    let result = system.set_hotkey(id, new).map_err(|error| {
+        if stuck.iter().any(|keys| keys == new) {
+            return (still_held(&names.of(new)), true);
+        }
         // The shell gives the same keys up before it asks for them again.
         if old == Some(new) {
             return (sentence(&names.of(new), &error), true);
@@ -324,7 +348,10 @@ fn take(
             match old {
                 Some(old) if system.set_hotkey(id, old).is_err() => {
                     // The system kept the old keys and no longer tells us about them.
-                    let _ = system.clear_hotkey(id);
+                    stuck.push(old.to_string());
+                    if system.clear_hotkey(id).is_err() {
+                        stuck.push(new.to_string());
+                    }
                     let lost = format!(
                         "The system could not set {}, and {} stopped working. Restart Hoardling and try again.",
                         names.of(new),
@@ -334,16 +361,33 @@ fn take(
                 }
                 Some(_) => {}
                 None => {
-                    let _ = system.clear_hotkey(id);
+                    if system.clear_hotkey(id).is_err() {
+                        stuck.push(new.to_string());
+                    }
                 }
             }
         }
         (sentence(&names.of(new), &error), false)
-    })
+    });
+    if result.is_ok() {
+        stuck.retain(|keys| keys != new);
+    }
+    result
 }
 
-fn release(system: &dyn System, names: &Names, entry: &Entry) -> Option<Problem> {
-    system.clear_hotkey(entry.id).err().map(|_| Problem {
+fn still_held(keys: &str) -> String {
+    format!("{keys} stopped working. Restart Hoardling to get it back.")
+}
+
+fn release(
+    system: &dyn System,
+    names: &Names,
+    stuck: &mut Vec<String>,
+    entry: &Entry,
+) -> Option<Problem> {
+    system.clear_hotkey(entry.id).err()?;
+    stuck.push(entry.keys.clone());
+    Some(Problem {
         target: entry.target.clone(),
         sentence: format!(
             "{} could not be released. Restart Hoardling to free the key.",
@@ -765,6 +809,30 @@ mod tests {
         let lost = table.problems();
         assert_eq!(lost.len(), 1);
         assert_eq!(lost[0].sentence, refusal.sentence);
+        // Asking again is refused, and the reason is still that we have it ourselves.
+        let all = list(&[(Target::Window, "Ctrl+F5")]);
+        for _ in 0..2 {
+            let found = table.fill(&system, &all);
+            assert!(found[0].sentence.contains("Restart"), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_could_not_be_released_asks_for_a_restart() {
+        let (system, mut table) = (Fake::default(), Hotkeys::default());
+        table.set(&system, Target::Window, "Ctrl+F5").unwrap();
+        system.stuck.set(true);
+        assert_eq!(table.app_in_front(&system, true).len(), 1);
+        let back = table.app_in_front(&system, false);
+        assert!(back[0].sentence.contains("Restart"), "{back:?}");
+        // Once the system gives it, it is like any other key again.
+        system.system.borrow_mut().clear();
+        let all = list(&[(Target::Window, "Ctrl+F5")]);
+        assert_eq!(table.fill(&system, &all), []);
+        system.system.borrow_mut().clear();
+        system.refuse("Ctrl+F5", HotkeyProblem::Taken);
+        let taken = table.set(&system, Target::Window, "Ctrl+F5").unwrap_err();
+        assert!(!taken.sentence.contains("Restart"), "{}", taken.sentence);
     }
 
     #[test]
@@ -781,6 +849,23 @@ mod tests {
         assert_eq!(table.fill(&system, &all), []);
         assert_eq!(table.problems(), []);
         assert_eq!(system.holds(), ["Ctrl+F5"]);
+    }
+
+    #[test]
+    fn a_replaced_key_that_was_waiting_does_not_come_back() {
+        let (system, mut table) = (Fake::default(), Hotkeys::default());
+        table.set(&system, Target::Window, "Ctrl+F5").unwrap();
+        let id = system.id_of("Ctrl+F5");
+        system.system.borrow_mut().clear();
+        system.refuse("Ctrl+F5", HotkeyProblem::Taken);
+        for (_, error) in system.register_again() {
+            table.refused(id, &error);
+        }
+        system.refuse("Ctrl+F6", HotkeyProblem::Taken);
+        table.fill(&system, &list(&[(Target::Window, "Ctrl+F6")]));
+        system.others.borrow_mut().remove("Ctrl+F5");
+        system.register_again();
+        assert!(system.holds().is_empty(), "{:?}", system.holds());
     }
 
     #[test]
