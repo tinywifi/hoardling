@@ -19,6 +19,7 @@ pub mod paste_run;
 pub mod peers;
 pub mod programs;
 pub mod reader;
+pub mod rules_view;
 pub mod scripts;
 pub mod settings;
 pub mod settings_file;
