@@ -2,8 +2,9 @@ use crate::peers::{Kinds, Outgoing, PeerId, Peers, WhyNot, allowed, private_fold
 use hoardling_core::{Capture, Format, Kind};
 use hoardling_sync::{Announced, Peer, SyncError, accept_pairing, offer_pairing};
 use std::{
+    collections::HashMap,
     ffi::OsStr,
-    fmt::Write as _,
+    fmt::{self, Write as _},
     fs,
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
@@ -30,6 +31,9 @@ const MAX_STRANGERS_EACH: usize = 2;
 const MAX_THREADS: usize = 32;
 /// A clip is held in memory as a whole on both sides.
 const MAX_BYTES: u64 = 64 << 20;
+/// Everything in the folder for received files, in which the smallest file counts as one block.
+const MAX_FOLDER: u64 = 2 << 30;
+const BLOCK: u64 = 4096;
 const MAX_SAME_NAME: u32 = 999;
 const MAX_FILE_NAME: usize = 200;
 
@@ -81,7 +85,26 @@ pub enum PairError {
 // Has no `Debug`, because it holds a clip.
 pub struct Received {
     pub from: PeerId,
-    pub clip: Capture,
+    /// Files that the machine may send can still be refused. The user should hear why, since the
+    /// machine that sent them learns only that they were.
+    pub clip: Result<Capture, Refusal>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    FileKind,
+    FolderFull,
+    NotSaved,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Refusal::FileKind => "one of the files is of a kind that can act without being opened",
+            Refusal::FolderFull => "the folder for received files may hold 2 GB and is full",
+            Refusal::NotSaved => "the files could not be saved",
+        })
+    }
 }
 
 /// Sends one clip on a thread of its own, where `done` is called too. Only if the system has no
@@ -156,7 +179,11 @@ fn read_files(formats: &[Format]) -> Result<Vec<Format>, WhyNot> {
             return Err(WhyNot::Unreadable);
         }
         let name = path.file_name().and_then(OsStr::to_str);
-        let name = format!("{FILE}{}", name.ok_or(WhyNot::Unreadable)?);
+        let name = name.ok_or(WhyNot::Unreadable)?;
+        if acts_when_seen(name) {
+            return Err(WhyNot::FileKind);
+        }
+        let name = format!("{FILE}{name}");
         let data = read_file(&path, left + 1).map_err(|_| WhyNot::Unreadable)?;
         left = left
             .checked_sub(data.len() as u64)
@@ -258,9 +285,10 @@ fn take_clip(
             return None;
         }
         // The switches may have changed after the connection was opened.
-        let clip = incoming(receives(&from), folder, formats)?;
+        let clip = incoming(receives(&from), folder, formats, &stopped)?;
+        let kept = clip.is_ok();
         on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
-        Some(())
+        kept.then_some(())
     })?;
     wire.release().ok()
 }
@@ -287,78 +315,181 @@ fn kind_of(format: &str) -> Option<Kind> {
     known.map(|(_, kind)| kind)
 }
 
-/// What is kept of a clip from another machine, or nothing if it is refused.
-fn incoming(kinds: Kinds, folder: &Path, formats: Vec<Format>) -> Option<Capture> {
-    let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH);
+/// What is kept of a clip from another machine. Nothing if its kind is turned off, or if we are
+/// told to stop.
+fn incoming(
+    kinds: Kinds,
+    folder: &Path,
+    formats: Vec<Format>,
+    stopped: &dyn Fn() -> bool,
+) -> Option<Result<Capture, Refusal>> {
     let mut clip = Capture {
         formats,
         source_app: None,
-        at: since_1970.map_or(0, |t| t.as_millis() as i64),
+        at: since_1970().as_millis() as i64,
     };
-    let kind = if clip.formats.iter().any(|f| f.name.starts_with(FILE)) {
-        Kind::Files
-    } else {
-        clip.kind()
-    };
-    if !kinds.holds(kind) {
+    let files = clip.formats.iter().any(|f| f.name.starts_with(FILE));
+    let kind = if files { Kind::Files } else { clip.kind() };
+    // A list of paths without files would name places on this machine, or on a network share.
+    if !kinds.holds(kind) || (kind == Kind::Files) != files {
         return None;
     }
-    clip.formats = if kind == Kind::Files {
-        vec![save_files(folder, &clip.formats)?]
+    clip.formats = if files {
+        match save_files(folder, &clip.formats, stopped) {
+            Ok(list) => vec![list],
+            Err(_) if stopped() => return None,
+            Err(why) => return Some(Err(why)),
+        }
     } else {
         keep(kinds, clip.formats)
     };
-    Some(clip)
+    Some(Ok(clip))
+}
+
+fn since_1970() -> Duration {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap_or_default()
 }
 
 /// Saves all files or none, and gives the list of where they are now.
-fn save_files(folder: &Path, formats: &[Format]) -> Option<Format> {
-    private_folder(folder).ok()?;
+fn save_files(
+    folder: &Path,
+    formats: &[Format],
+    stopped: &dyn Fn() -> bool,
+) -> Result<Format, Refusal> {
+    let files: Vec<(&str, &[u8])> = formats
+        .iter()
+        .filter_map(|f| Some((f.name.strip_prefix(FILE)?, &f.data[..])))
+        .collect();
+    if files.iter().any(|(name, _)| acts_when_seen(name)) {
+        return Err(Refusal::FileKind);
+    }
+    private_folder(folder).map_err(|_| Refusal::NotSaved)?;
+    let held = held_by(folder).map_err(|_| Refusal::NotSaved)?;
+    let more: u64 = files.iter().map(|(_, data)| space(data.len() as u64)).sum();
+    if held.saturating_add(more) > MAX_FOLDER {
+        return Err(Refusal::FolderFull);
+    }
     let mut saved: Vec<PathBuf> = Vec::new();
-    for format in formats {
-        let Some(name) = format.name.strip_prefix(FILE) else {
-            continue;
-        };
-        match save_file(folder, &safe_name(name), &format.data) {
+    // The next number to try for each name, or many files of one name would take very long.
+    let mut numbers: HashMap<String, u32> = HashMap::new();
+    for (name, data) in files {
+        let name = safe_name(name);
+        let number = numbers.entry(name.to_lowercase()).or_insert(1);
+        match save_file(folder, &name, data, number, stopped) {
             Ok(path) => saved.push(path),
             Err(_) => {
                 for path in saved {
                     let _ = fs::remove_file(path);
                 }
-                return None;
+                return Err(Refusal::NotSaved);
             }
         }
     }
     let uris: Vec<String> = saved.iter().map(|path| to_uri(path)).collect();
-    (!uris.is_empty()).then(|| Format {
+    Ok(Format {
         name: FILE_LIST.to_string(),
         data: uris.join("\r\n").into_bytes(),
     })
 }
 
+/// The space that is taken by the files directly in a folder.
+fn held_by(folder: &Path) -> io::Result<u64> {
+    let entries = fs::read_dir(folder)?.flatten();
+    Ok(entries
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|about| about.is_file())
+        .fold(0, |sum, about| sum.saturating_add(space(about.len()))))
+}
+
+/// Empty files take space too, and without a limit there could be millions.
+fn space(size: u64) -> u64 {
+    size.max(BLOCK)
+}
+
 /// Never writes over a file that is there already.
-fn save_file(folder: &Path, name: &str, data: &[u8]) -> io::Result<PathBuf> {
+fn save_file(
+    folder: &Path,
+    name: &str,
+    data: &[u8],
+    number: &mut u32,
+    stopped: &dyn Fn() -> bool,
+) -> io::Result<PathBuf> {
     let (stem, ending) = split_ending(name);
-    for n in 1..=MAX_SAME_NAME {
-        let path = folder.join(match n {
+    while *number <= MAX_SAME_NAME && !stopped() {
+        let path = folder.join(match *number {
             1 => name.to_string(),
-            _ => format!("{stem} ({n}){ending}"),
+            n => format!("{stem} ({n}){ending}"),
         });
+        *number += 1;
         let mut options = fs::OpenOptions::new();
         match options.write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                let written = file.write_all(data);
-                drop(file);
-                if written.is_err() {
+            Ok(file) => {
+                let filled = fill(file, &path, data, stopped);
+                if filled.is_err() {
                     let _ = fs::remove_file(&path);
                 }
-                return written.map(|()| path);
+                return filled.map(|()| path);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     }
     Err(io::ErrorKind::AlreadyExists.into())
+}
+
+fn fill(
+    mut file: fs::File,
+    path: &Path,
+    data: &[u8],
+    stopped: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    mark(&file, path)?;
+    for part in data.chunks(1 << 20) {
+        if stopped() {
+            return Err(io::Error::other("stopped"));
+        }
+        file.write_all(part)?;
+    }
+    Ok(())
+}
+
+/// Marks a file as coming from another computer, so that the system asks before it runs it. Zone
+/// 3 is the internet.
+#[cfg(windows)]
+fn mark(_: &fs::File, path: &Path) -> io::Result<()> {
+    let mut zone = path.as_os_str().to_owned();
+    zone.push(":Zone.Identifier");
+    fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
+/// Marks a file as coming from another computer, so that the system asks before it runs it. The
+/// flags are the ones that a browser sets on a download.
+#[cfg(target_os = "macos")]
+fn mark(file: &fs::File, _: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let value = format!("0083;{:x};Hoardling;", since_1970().as_secs());
+    // SAFETY: the file is open, the name ends with a zero, and the value is only read for as
+    // many bytes as it has.
+    let set = unsafe {
+        libc::fsetxattr(
+            file.as_raw_fd(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn mark(_: &fs::File, _: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Makes a name from another machine into one that stays in the folder and means an ordinary
@@ -374,7 +505,9 @@ fn safe_name(name: &str) -> String {
     // hidden files are run by a shell.
     let (stem, ending) = split_ending(cleaned.trim_matches(['.', ' ']));
     let mut stem = stem.to_string();
-    while stem.len() + ending.len() > MAX_FILE_NAME {
+    while stem.len() + ending.len() > MAX_FILE_NAME
+        || ending.is_empty() && stem.ends_with(['.', ' '])
+    {
         stem.pop();
     }
     if stem.is_empty() {
@@ -384,6 +517,39 @@ fn safe_name(name: &str) -> String {
         stem.insert(0, '_');
     }
     stem + ending
+}
+
+/// Whether Windows may follow what is in the file to a network share while its folder is only
+/// looked at, which gives the user's login away, or whether the file stands for another place.
+/// Such files are refused on every system, since the next one they go to can be Windows. The name
+/// is taken as Windows would, without a stream and without dots and spaces at the end.
+fn acts_when_seen(name: &str) -> bool {
+    const ENDINGS: [&str; 15] = [
+        ".appref-ms",
+        ".deskthemepack",
+        ".library-ms",
+        ".lnk",
+        ".pif",
+        ".scf",
+        ".search-ms",
+        ".searchconnector-ms",
+        ".settingcontent-ms",
+        ".shb",
+        ".theme",
+        ".themepack",
+        ".url",
+        ".website",
+        ".xnk",
+    ];
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let file = last.split(':').next().unwrap_or_default();
+    [file, &safe_name(name)].iter().any(|name| {
+        // Both ways, because a few letters are the same in only one of them.
+        let name = name.to_uppercase().to_lowercase();
+        let name = name.trim_end_matches(['.', ' ']);
+        ["autorun.inf", "desktop.ini"].contains(&name)
+            || ENDINGS.iter().any(|ending| name.ends_with(ending))
+    })
 }
 
 fn split_ending(name: &str) -> (&str, &str) {
@@ -1041,6 +1207,11 @@ mod tests {
         }
     }
 
+    fn clip_of_files(paths: &[&Path]) -> Outgoing {
+        let uris: Vec<String> = paths.iter().map(|path| to_uri(path)).collect();
+        clip(&[format(FILE_LIST, uris.join("\r\n").as_bytes())])
+    }
+
     fn text(text: &str) -> Outgoing {
         clip(&[format("text/plain", text.as_bytes())])
     }
@@ -1134,10 +1305,11 @@ mod tests {
         assert_eq!(desk.send(&to, sent), Ok(()));
         let received = got.recv_timeout(LONG).unwrap();
         assert_eq!(received.from, from);
-        assert_eq!(received.clip.source_app, None);
-        assert!(received.clip.at > 1_700_000_000_000);
+        let clip = received.clip.unwrap();
+        assert_eq!(clip.source_app, None);
+        assert!(clip.at > 1_700_000_000_000);
         assert_eq!(
-            received.clip.formats,
+            clip.formats,
             [
                 format("text/plain", "hej 日本".as_bytes()),
                 format("text/html", b"<b>hej</b>"),
@@ -1599,7 +1771,7 @@ mod tests {
         };
         let sent = |formats: &[Format]| {
             assert_eq!(desk.send(&to, clip(formats)), Ok(()));
-            got.recv_timeout(LONG).unwrap().clip.formats
+            got.recv_timeout(LONG).unwrap().clip.unwrap().formats
         };
         assert_eq!(sent(&both), both);
         receive_kinds(&laptop, &from, only_text);
@@ -1635,7 +1807,7 @@ mod tests {
         assert!(!folder.exists());
 
         assert_eq!(desk.send(&to, files()), Ok(()));
-        let formats = got.recv_timeout(LONG).unwrap().clip.formats;
+        let formats = got.recv_timeout(LONG).unwrap().clip.unwrap().formats;
         assert_eq!(formats.len(), 1);
         assert_eq!(formats[0].name, FILE_LIST);
         let list = String::from_utf8(formats[0].data.clone()).unwrap();
@@ -1685,10 +1857,7 @@ mod tests {
     #[test]
     fn folders_and_huge_files_stay_here() {
         let (desk, to, _laptop, _, _listener, _got) = pair_of();
-        let send = |path: &Path| {
-            let list = format(FILE_LIST, to_uri(path).as_bytes());
-            desk.send(&to, clip(&[list]))
-        };
+        let send = |path: &Path| desk.send(&to, clip_of_files(&[path]));
         let why = |why| Err(SendError::NotAllowed(why));
         assert_eq!(send(desk.dir.path()), why(WhyNot::Unreadable));
         let huge = desk.dir.path().join("huge");
@@ -1737,6 +1906,8 @@ mod tests {
             assert!(safe_name(&long).len() <= MAX_FILE_NAME);
         }
         assert!(safe_name(&("日".repeat(300) + ".txt")).ends_with("日.txt"));
+        let cut_at_a_dot = format!("{}. .{}", "x".repeat(198), "y".repeat(40));
+        assert_eq!(safe_name(&cut_at_a_dot), "x".repeat(198));
 
         let (desk, _, laptop, from, listener, got) = pair_of();
         receive_kinds(&laptop, &from, all());
@@ -1754,7 +1925,7 @@ mod tests {
         ]
         .map(|name| format(name, b"theirs"));
         desk.send_raw(&laptop, listener.port(), &hostile).unwrap();
-        let formats = got.recv_timeout(LONG).unwrap().clip.formats;
+        let formats = got.recv_timeout(LONG).unwrap().clip.unwrap().formats;
         assert_eq!(formats[0].data.split(|&b| b == b'\n').count(), 5);
         assert_eq!(names_in(laptop.dir.path()), before);
         let expect = ["absolute", "down", "file", "passwd", "passwd (2)", "up"];
@@ -1777,7 +1948,10 @@ mod tests {
         let shell = format("Shell IDList Array", b"\\\\evil.example\\share");
         let formats = [plain.clone(), shell, plain.clone()];
         desk.send_raw(&laptop, listener.port(), &formats).unwrap();
-        assert_eq!(got.recv_timeout(LONG).unwrap().clip.formats, [plain]);
+        assert_eq!(
+            got.recv_timeout(LONG).unwrap().clip.unwrap().formats,
+            [plain]
+        );
     }
 
     #[test]
@@ -1792,8 +1966,156 @@ mod tests {
             fs::write(name, "").unwrap();
         }
         let files = [format("file:new", b"1"), format("file:taken", b"2")];
-        assert!(save_files(dir.path(), &files).is_none());
+        let saved = save_files(dir.path(), &files, &|| false);
+        assert_eq!(saved, Err(Refusal::NotSaved));
         assert_eq!(names_in(dir.path()).len(), MAX_SAME_NAME as usize);
+    }
+
+    #[test]
+    fn stop_ends_saving_and_leaves_nothing() {
+        let large = vec![b'x'; 5 << 20];
+        for files in [
+            vec![format("file:a", b""); 9],
+            vec![format("file:a", &large), format("file:b", &large)],
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let asked = AtomicUsize::new(0);
+            let stopped = || asked.fetch_add(1, Ordering::Relaxed) >= 5;
+            assert!(save_files(dir.path(), &files, &stopped).is_err());
+            assert!(names_in(dir.path()).is_empty());
+            assert!(asked.into_inner() < 8);
+        }
+    }
+
+    #[test]
+    fn many_files_of_one_name_are_numbered() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a (3).txt"), "mine").unwrap();
+        let mut files = vec![format("file:a.txt", b""); 3];
+        files.push(format("file:A.TXT", b""));
+        save_files(dir.path(), &files, &|| false).unwrap();
+        let expect = ["A (5).TXT", "a (2).txt", "a (3).txt", "a (4).txt", "a.txt"];
+        assert_eq!(names_in(dir.path()), expect);
+        assert_eq!(fs::read(dir.path().join("a (3).txt")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn folder_for_files_has_a_limit() {
+        let (desk, _, laptop, from, listener, got) = pair_of();
+        receive_kinds(&laptop, &from, all());
+        let folder = laptop.folder();
+        fs::create_dir(&folder).unwrap();
+        let old = fs::File::create(folder.join("old")).unwrap();
+        old.set_len(MAX_FOLDER - 3 * BLOCK).unwrap();
+        drop(old);
+        let send = |files: &[Format]| desk.send_raw(&laptop, listener.port(), files);
+        let (small, large) = (format("file:small", b"x"), format("file:large", &[1; 9000]));
+        send(&[small.clone(), small.clone()]).unwrap();
+        assert!(got.recv_timeout(LONG).unwrap().clip.is_ok());
+
+        let before = names_in(&folder);
+        for files in [vec![large], vec![small.clone(), small.clone()]] {
+            assert!(matches!(send(&files), Err(SyncError::Closed)));
+            let refused = got.recv_timeout(LONG).unwrap().clip.err().unwrap();
+            assert_eq!(refused, Refusal::FolderFull);
+            assert!(refused.to_string().contains("2 GB"));
+            assert_eq!(names_in(&folder), before);
+        }
+        send(std::slice::from_ref(&small)).unwrap();
+        assert!(matches!(send(&[small]), Err(SyncError::Closed)));
+    }
+
+    #[test]
+    fn files_that_act_when_seen_are_refused() {
+        for (name, refused) in [
+            ("evil.lnk", true),
+            ("evil.LNK", true),
+            ("evil.url", true),
+            ("evil.scf", true),
+            ("evil.pif", true),
+            ("evil.library-ms", true),
+            ("evil.searchConnector-ms", true),
+            ("evil.search-ms", true),
+            ("evil.theme", true),
+            ("evil.themepack", true),
+            ("evil.deskthemepack", true),
+            ("evil.website", true),
+            ("evil.appref-ms", true),
+            ("evil.settingcontent-ms", true),
+            ("evil.shb", true),
+            ("evil.xnk", true),
+            ("desktop.ini", true),
+            ("Autorun.inf", true),
+            ("evil.lnk. . ", true),
+            ("evil.lnk:", true),
+            ("evil.lnk::$DATA", true),
+            ("desktop.ini:x:$DATA", true),
+            ("desktop.ini .:x", true),
+            (" desktop.ini", true),
+            ("..\\evil.lnk", true),
+            ("C:evil.lnk", true),
+            ("evil.l\u{200e}nk", true),
+            ("evil.ln\u{212a}", true),
+            (&format!("{}.lnk{}", "x".repeat(196), "y".repeat(40)), true),
+            (&format!("{}.lnk.{}", "x".repeat(195), "y".repeat(40)), true),
+            ("evil.lnk.txt", false),
+            ("my desktop.ini", false),
+            ("autorun.inf.txt", false),
+            ("lnk", false),
+            ("notes.txt:evil.lnk:x", false),
+            ("rapport.pdf", false),
+        ] {
+            assert_eq!(acts_when_seen(name), refused, "{name:?}");
+        }
+
+        let (desk, to, laptop, from, listener, got) = pair_of();
+        receive_kinds(&laptop, &from, all());
+        let files = [
+            format("file:good.txt", b"1"),
+            format("file:Evil.Lnk ", b"2"),
+        ];
+        let sent = desk.send_raw(&laptop, listener.port(), &files);
+        assert!(matches!(sent, Err(SyncError::Closed)), "{sent:?}");
+        let clip = got.recv_timeout(LONG).unwrap().clip;
+        assert_eq!(clip.err(), Some(Refusal::FileKind));
+        assert!(!laptop.folder().exists());
+
+        let link = desk.dir.path().join("Evil.Lnk");
+        fs::write(&link, "").unwrap();
+        let sent = desk.send(&to, clip_of_files(&[&link]));
+        assert_eq!(sent, Err(SendError::NotAllowed(WhyNot::FileKind)));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn received_files_are_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("in här");
+        let files = [format("file:setup å.exe", b"MZ"), format("file:empty", b"")];
+        save_files(&folder, &files, &|| false).unwrap();
+        assert_eq!(fs::read(folder.join("setup å.exe")).unwrap(), b"MZ");
+        for name in names_in(&folder) {
+            let path = folder.join(name);
+            #[cfg(windows)]
+            {
+                let mut zone = path.into_os_string();
+                zone.push(":Zone.Identifier");
+                let zone = fs::read_to_string(zone).unwrap();
+                assert_eq!(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let read = ["-p", "com.apple.quarantine"];
+                let out = std::process::Command::new("xattr")
+                    .args(read)
+                    .arg(&path)
+                    .output()
+                    .unwrap();
+                let mark = String::from_utf8(out.stdout).unwrap();
+                assert!(mark.starts_with("0083;"), "{mark:?} {:?}", out.stderr);
+                assert!(mark.contains(";Hoardling;"), "{mark:?}");
+            }
+        }
     }
 
     #[test]

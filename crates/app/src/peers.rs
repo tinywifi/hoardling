@@ -159,6 +159,8 @@ pub enum WhyNot {
     /// The address is not on a local network.
     PublicAddress,
     TooLarge,
+    /// One of the files is of a kind that no machine accepts.
+    FileKind,
     /// A copied file is gone, cannot be opened or is a folder.
     Unreadable,
 }
