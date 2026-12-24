@@ -1,16 +1,26 @@
 use crate::Kind;
 use crate::store::{Error, ROW_COLUMNS, Row, Store, row_from};
 use regex::{Regex, RegexBuilder};
+use rusqlite::MAIN_DB;
 use rusqlite::params_from_iter;
-use rusqlite::types::{Value, ValueRef};
-use std::borrow::Cow;
+use rusqlite::types::Value;
 use std::fmt;
+use std::io::Read;
+use std::time::{Duration, Instant};
 
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
-// Regex and wildcard scans stop reading a clip here to keep the time bounded.
-const SCAN_TEXT_BYTES: usize = 1024 * 1024;
-const REGEX_SIZE_LIMIT: usize = 1 << 20;
+// Every search reads this much of a clip, the same as the trigram index, so a
+// word is found or missed the same way whatever its length.
+const SCAN_TEXT_BYTES: usize = 256 * 1024;
+// A single regex call cannot be interrupted, so it only ever sees one window.
+// Windows overlap so a match on the edge is still found; one longer than the
+// overlap is not.
+const WINDOW_BYTES: usize = 64 * 1024;
+const WINDOW_OVERLAP: usize = 4 * 1024;
+const REGEX_SIZE_LIMIT: usize = 256 * 1024;
+const REGEX_CACHE_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const DEFAULT_SEARCH_BUDGET: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone)]
 pub enum Match {
@@ -18,6 +28,13 @@ pub enum Match {
     Plain(String),
     Wildcard(String),
     Regex(Regex),
+}
+
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub rows: Vec<Row>,
+    /// The time budget ran out before every clip was looked at.
+    pub cut_short: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -54,7 +71,13 @@ impl std::error::Error for QueryError {
 }
 
 impl Query {
-    pub fn parse(input: &str, now: i64) -> Result<Query, QueryError> {
+    /// `utc_offset_minutes` is the user's offset east of UTC; dates and `today`
+    /// start at the user's midnight.
+    pub fn parse(input: &str, now: i64, utc_offset_minutes: i32) -> Result<Query, QueryError> {
+        let zone = Zone {
+            now,
+            offset_ms: i64::from(utc_offset_minutes) * 60_000,
+        };
         let mut q = Query {
             matching: Match::All,
             kind: None,
@@ -66,7 +89,7 @@ impl Query {
         let mut prev_end = 0;
         for (start, end) in token_spans(input) {
             let token = &input[start..end];
-            if !apply_filter(&mut q, token, now)? {
+            if !apply_filter(&mut q, token, zone)? {
                 if !rest.is_empty() {
                     rest.push_str(&input[prev_end..start]);
                 }
@@ -81,19 +104,32 @@ impl Query {
 
 impl Store {
     pub fn search(&self, q: &Query, limit: u32) -> Result<Vec<Row>, Error> {
+        Ok(self.search_report(q, limit)?.rows)
+    }
+
+    pub fn set_search_budget(&mut self, budget: Duration) {
+        self.search_budget = budget;
+    }
+
+    /// Like `search`, but says when the time budget cut a scan short.
+    pub fn search_report(&self, q: &Query, limit: u32) -> Result<Found, Error> {
+        let indexed = |rows| Found {
+            rows,
+            cut_short: false,
+        };
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(indexed(Vec::new()));
         }
         let mut sql = Sql::new(q);
         match &q.matching {
-            Match::All => self.run_indexed(sql, limit),
+            Match::All => Ok(indexed(self.run_indexed(sql, limit)?)),
             Match::Plain(text) if text.chars().count() < 3 => {
-                sql.short_text(text);
-                self.run_indexed(sql, limit)
+                let re = literal_regex(text)?;
+                self.scan(sql, limit, &re)
             }
             Match::Plain(text) => {
                 sql.trigram(text);
-                self.run_indexed(sql, limit)
+                Ok(indexed(self.run_indexed(sql, limit)?))
             }
             Match::Wildcard(pattern) => {
                 let re = wildcard_regex(pattern)?;
@@ -101,6 +137,14 @@ impl Store {
             }
             Match::Regex(re) => self.scan(sql, limit, re),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn explain_scan(&self, q: &Query) -> Result<Vec<String>, Error> {
+        let text = format!("EXPLAIN QUERY PLAN {}", scan_sql(&Sql::new(q)));
+        let mut stmt = self.conn.prepare(&text)?;
+        let rows = stmt.query_map(params_from_iter(Sql::new(q).values), |r| r.get(3))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     fn run_indexed(&self, sql: Sql, limit: u32) -> Result<Vec<Row>, Error> {
@@ -113,33 +157,85 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn scan(&self, sql: Sql, limit: u32, re: &Regex) -> Result<Vec<Row>, Error> {
-        let text = format!(
-            "SELECT {ROW_COLUMNS}, p.data, u.data FROM clips c
-             LEFT JOIN formats p ON p.clip_id = c.id AND p.name = 'text/plain'
-             LEFT JOIN formats u ON u.clip_id = c.id AND u.name = 'text/uri-list'
-             {} ORDER BY c.seq DESC",
-            sql.where_clause()
-        );
-        let mut stmt = self.conn.prepare_cached(&text)?;
+    fn scan(&self, sql: Sql, limit: u32, re: &Regex) -> Result<Found, Error> {
+        let started = Instant::now();
+        let mut stmt = self.conn.prepare_cached(&scan_sql(&sql))?;
         let mut rows = stmt.query(params_from_iter(sql.values))?;
-        let mut found = Vec::new();
-        while found.len() < limit as usize {
+        let mut found = Found {
+            rows: Vec::new(),
+            cut_short: false,
+        };
+        let mut head = Vec::new();
+        while found.rows.len() < limit as usize {
             let Some(r) = rows.next()? else { break };
-            let hit = [7, 8].into_iter().any(|i| match r.get_ref(i) {
-                Ok(ValueRef::Blob(b)) => re.is_match(&lossy(b)),
-                _ => false,
-            });
+            if started.elapsed() > self.search_budget {
+                found.cut_short = true;
+                break;
+            }
+            let mut hit = false;
+            for column in [7, 8] {
+                let Some(format_id) = r.get::<_, Option<i64>>(column)? else {
+                    continue;
+                };
+                self.read_head(format_id, &mut head)?;
+                match window_match(re, &head, started, self.search_budget) {
+                    Some(true) => {
+                        hit = true;
+                        break;
+                    }
+                    Some(false) => {}
+                    None => {
+                        found.cut_short = true;
+                        return Ok(found);
+                    }
+                }
+            }
             if hit {
-                found.push(row_from(r)?);
+                found.rows.push(row_from(r)?);
             }
         }
         Ok(found)
     }
+
+    // Incremental blob reads touch only the pages of the first bytes, however
+    // large the clip is.
+    fn read_head(&self, format_id: i64, buf: &mut Vec<u8>) -> Result<(), Error> {
+        let mut blob = self
+            .conn
+            .blob_open(MAIN_DB, "formats", "data", format_id, true)?;
+        let n = blob.size().max(0) as usize;
+        buf.resize(n.min(SCAN_TEXT_BYTES), 0);
+        blob.read_exact(buf)?;
+        Ok(())
+    }
 }
 
-fn lossy(bytes: &[u8]) -> Cow<'_, str> {
-    String::from_utf8_lossy(&bytes[..bytes.len().min(SCAN_TEXT_BYTES)])
+fn scan_sql(sql: &Sql) -> String {
+    format!(
+        "SELECT {ROW_COLUMNS}, p.id, u.id FROM clips c
+         LEFT JOIN formats p ON p.clip_id = c.id AND p.name = 'text/plain'
+         LEFT JOIN formats u ON u.clip_id = c.id AND u.name = 'text/uri-list'
+         {} ORDER BY c.seq DESC",
+        sql.where_clause()
+    )
+}
+
+// None means the budget ran out part way through the clip.
+fn window_match(re: &Regex, text: &[u8], started: Instant, budget: Duration) -> Option<bool> {
+    let mut start = 0;
+    loop {
+        let end = (start + WINDOW_BYTES).min(text.len());
+        if re.is_match(&String::from_utf8_lossy(&text[start..end])) {
+            return Some(true);
+        }
+        if end == text.len() {
+            return Some(false);
+        }
+        if started.elapsed() > budget {
+            return None;
+        }
+        start = end - WINDOW_OVERLAP;
+    }
 }
 
 struct Sql {
@@ -186,18 +282,6 @@ impl Sql {
         ));
     }
 
-    // LIKE only folds ASCII case, so the upper and lower forms are both tried.
-    fn short_text(&mut self, text: &str) {
-        let lower = self.bind(format!("%{}%", like_escape(&text.to_lowercase())).into());
-        let upper = self.bind(format!("%{}%", like_escape(&text.to_uppercase())).into());
-        self.conds.push(format!(
-            "EXISTS (SELECT 1 FROM formats f WHERE f.clip_id = c.id
-               AND f.name IN ('text/plain', 'text/uri-list')
-               AND (CAST(f.data AS TEXT) LIKE ?{lower} ESCAPE '\\'
-                 OR CAST(f.data AS TEXT) LIKE ?{upper} ESCAPE '\\'))"
-        ));
-    }
-
     fn where_clause(&self) -> String {
         if self.conds.is_empty() {
             String::new()
@@ -238,7 +322,7 @@ fn token_spans(input: &str) -> Vec<(usize, usize)> {
 }
 
 // Returns false when the token is not a filter, so it is searched as text.
-fn apply_filter(q: &mut Query, token: &str, now: i64) -> Result<bool, QueryError> {
+fn apply_filter(q: &mut Query, token: &str, zone: Zone) -> Result<bool, QueryError> {
     let Some((name, value)) = token.split_once(':') else {
         return Ok(false);
     };
@@ -252,8 +336,8 @@ fn apply_filter(q: &mut Query, token: &str, now: i64) -> Result<bool, QueryError
     match name.to_ascii_lowercase().as_str() {
         "kind" => q.kind = Some(parse_kind(value).ok_or_else(bad)?),
         "app" => q.app = Some(value.to_string()),
-        "since" => q.after = Some(parse_time(value, now, false).ok_or_else(bad)?),
-        "until" => q.before = Some(parse_time(value, now, true).ok_or_else(bad)?),
+        "since" => q.after = Some(parse_time(value, zone, false).ok_or_else(bad)?),
+        "until" => q.before = Some(parse_time(value, zone, true).ok_or_else(bad)?),
         _ => return Ok(false),
     }
     Ok(true)
@@ -269,18 +353,34 @@ fn parse_kind(v: &str) -> Option<Kind> {
     }
 }
 
-// A span like 3d counts back from now. A date is read as UTC; `until` includes
-// the whole day, so it means the start of the next one.
-fn parse_time(v: &str, now: i64, end_of_day: bool) -> Option<i64> {
-    if let Some(ms) = parse_span(v) {
-        return Some(now.saturating_sub(ms));
+#[derive(Clone, Copy)]
+struct Zone {
+    now: i64,
+    offset_ms: i64,
+}
+
+impl Zone {
+    fn day_start(self, day: i64) -> i64 {
+        day * DAY_MS - self.offset_ms
     }
-    let day_start = parse_date(v)?;
-    Some(if end_of_day {
-        day_start + DAY_MS
-    } else {
-        day_start
-    })
+
+    fn today(self) -> i64 {
+        (self.now + self.offset_ms).div_euclid(DAY_MS)
+    }
+}
+
+// A span like 3d counts back from now. A date or `today` is read in the user's
+// zone; `until` includes the whole day, so it means the start of the next one.
+fn parse_time(v: &str, zone: Zone, end_of_day: bool) -> Option<i64> {
+    if let Some(ms) = parse_span(v) {
+        return Some(zone.now.saturating_sub(ms));
+    }
+    let day = match v.to_ascii_lowercase().as_str() {
+        "today" => zone.today(),
+        "yesterday" => zone.today() - 1,
+        _ => parse_date(v)?,
+    };
+    Some(zone.day_start(day + i64::from(end_of_day)))
 }
 
 fn parse_span(v: &str) -> Option<i64> {
@@ -294,15 +394,20 @@ fn parse_span(v: &str) -> Option<i64> {
     n.checked_mul(unit).filter(|ms| *ms >= 0)
 }
 
+// Days since 1970-01-01.
 fn parse_date(v: &str) -> Option<i64> {
     let mut parts = v.split('-');
     let y: i64 = parts.next()?.parse().ok()?;
     let m: i64 = parts.next()?.parse().ok()?;
     let d: i64 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+    let year_ok = (1..=9999).contains(&y);
+    if parts.next().is_some() || !year_ok || !(1..=12).contains(&m) {
         return None;
     }
-    Some(days_from_civil(y, m, d) * DAY_MS)
+    if d < 1 || d > days_in_month(y, m) {
+        return None;
+    }
+    Some(days_from_civil(y, m, d))
 }
 
 fn days_in_month(y: i64, m: i64) -> i64 {
@@ -333,6 +438,7 @@ fn parse_match(rest: &str) -> Result<Match, QueryError> {
         let re = RegexBuilder::new(&rest[1..rest.len() - 1])
             .case_insensitive(true)
             .size_limit(REGEX_SIZE_LIMIT)
+            .dfa_size_limit(REGEX_CACHE_LIMIT)
             .build()
             .map_err(QueryError::Regex)?;
         return Ok(Match::Regex(re));
@@ -387,6 +493,14 @@ fn wildcard_regex(pattern: &str) -> Result<Regex, QueryError> {
         .case_insensitive(true)
         .dot_matches_new_line(true)
         .size_limit(REGEX_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_CACHE_LIMIT)
+        .build()
+        .map_err(QueryError::Regex)
+}
+
+fn literal_regex(text: &str) -> Result<Regex, QueryError> {
+    RegexBuilder::new(&regex::escape(text))
+        .case_insensitive(true)
         .build()
         .map_err(QueryError::Regex)
 }

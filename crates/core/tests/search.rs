@@ -23,7 +23,7 @@ fn store_with(texts: &[&str]) -> Store {
 }
 
 fn find(store: &Store, input: &str) -> Vec<String> {
-    let q = Query::parse(input, NOW).unwrap();
+    let q = Query::parse(input, NOW, 0).unwrap();
     let rows = store.search(&q, 100).unwrap();
     rows.into_iter().map(|r| r.preview).collect()
 }
@@ -50,7 +50,7 @@ fn finds_text_past_the_preview() {
 fn results_are_newest_first_and_limited() {
     let store = store_with(&["item 1", "item 2", "item 3"]);
     assert_eq!(find(&store, "item"), ["item 3", "item 2", "item 1"]);
-    let q = Query::parse("item", NOW).unwrap();
+    let q = Query::parse("item", NOW, 0).unwrap();
     assert_eq!(store.search(&q, 2).unwrap().len(), 2);
     assert!(store.search(&q, 0).unwrap().is_empty());
 }
@@ -79,7 +79,7 @@ fn wildcard_matches() {
 #[test]
 fn bad_regex_is_reported() {
     assert!(matches!(
-        Query::parse("/(/", NOW),
+        Query::parse("/(/", NOW, 0),
         Err(QueryError::Regex(_))
     ));
 }
@@ -166,18 +166,18 @@ fn filters_combine() {
 
 #[test]
 fn filters_parse_to_fields() {
-    let q = Query::parse("kind:image app:x since:2d until:2026-12-01 hi", NOW).unwrap();
+    let q = Query::parse("kind:image app:x since:2d until:2026-12-01 hi", NOW, 0).unwrap();
     assert_eq!(q.kind, Some(Kind::Image));
     assert_eq!(q.app.as_deref(), Some("x"));
     assert_eq!(q.after, Some(NOW - 2 * DAY));
     assert_eq!(q.before, Some(1_796_169_600_000));
     assert!(matches!(q.matching, Match::Plain(ref s) if s == "hi"));
     assert!(matches!(
-        Query::parse("kind:nope", NOW),
+        Query::parse("kind:nope", NOW, 0),
         Err(QueryError::Filter { .. })
     ));
     assert!(matches!(
-        Query::parse("since:2026-02-30", NOW),
+        Query::parse("since:2026-02-30", NOW, 0),
         Err(QueryError::Filter { .. })
     ));
 }
@@ -273,7 +273,7 @@ fn search_speed() {
     }
 
     let median = |input: &str| {
-        let q = Query::parse(input, NOW).unwrap();
+        let q = Query::parse(input, NOW, 0).unwrap();
         let mut runs: Vec<u128> = (0..20)
             .map(|_| {
                 let t = Instant::now();
@@ -289,4 +289,129 @@ fn search_speed() {
     println!("wildcard {:>8} us", median("w1a2*f"));
     println!("regex    {:>8} us", median("/w1a2\\w/"));
     println!("miss     {:>8} us", median("zzzzzz"));
+}
+
+#[test]
+fn dates_start_at_the_users_midnight() {
+    let q = Query::parse("since:2026-12-25 until:2026-12-25", NOW, 420).unwrap();
+    assert_eq!(q.after, Some(1_798_131_600_000));
+    assert_eq!(q.before, Some(1_798_218_000_000));
+    let q = Query::parse("since:today", NOW, 420).unwrap();
+    assert_eq!(q.after, Some(1_799_946_000_000));
+    let q = Query::parse("since:today", NOW, -600).unwrap();
+    assert_eq!(q.after, Some(1_799_920_800_000));
+    let q = Query::parse("since:yesterday until:yesterday", NOW, 420).unwrap();
+    assert_eq!(q.after, Some(1_799_946_000_000 - DAY));
+    assert_eq!(q.before, Some(1_799_946_000_000));
+}
+
+#[test]
+fn absurd_years_are_query_errors() {
+    for input in [
+        "since:99999999999-01-01",
+        "until:10000-01-01",
+        "since:0-01-01",
+        "since:9223372036854775807-12-31",
+        "until:9999999999999999999-1-1",
+    ] {
+        assert!(
+            matches!(Query::parse(input, NOW, 0), Err(QueryError::Filter { .. })),
+            "{input}"
+        );
+    }
+    assert!(Query::parse("until:9999-12-31", NOW, 0).is_ok());
+}
+
+#[test]
+fn short_and_long_queries_see_the_same_text() {
+    let past = format!("{} zqk", "x".repeat(300_000));
+    let near = format!("{} wvj", "x".repeat(1000));
+    let store = store_with(&[&past, &near]);
+    for q in ["zqk", "zq", "k", "/zqk/", "z*k"] {
+        assert!(find(&store, q).is_empty(), "{q} reached past the prefix");
+    }
+    for q in ["wvj", "wv", "j", "/wvj/", "w*j"] {
+        assert_eq!(find(&store, q).len(), 1, "{q}");
+    }
+}
+
+fn hostile_store(clips: usize) -> Store {
+    let mut store = Store::in_memory().unwrap();
+    for i in 0..clips {
+        let body = format!("{}{i}", "a".repeat(200_000));
+        store.add(&clip(&body, None, NOW + i as i64)).unwrap();
+    }
+    store
+}
+
+#[test]
+fn hostile_patterns_are_bounded() {
+    use std::time::Instant;
+    let mut store = hostile_store(40);
+    store.set_search_budget(std::time::Duration::from_millis(100));
+    for pattern in [
+        "/(a|aa|aaa|aaaa){1,1000}b/",
+        "/(a|aa|aaa|aaaa){1,40}b/",
+        "/(\\w+\\s*)+$b/",
+    ] {
+        let started = Instant::now();
+        match Query::parse(pattern, NOW, 0) {
+            Err(QueryError::Regex(_)) => {}
+            Err(e) => panic!("{e}"),
+            Ok(q) => {
+                let found = store.search_report(&q, 10).unwrap();
+                assert!(found.rows.is_empty());
+            }
+        }
+        let took = started.elapsed();
+        assert!(took.as_millis() < 1500, "{pattern} took {took:?}");
+    }
+}
+
+#[test]
+fn a_spent_budget_returns_what_was_found_and_says_so() {
+    let mut store = store_with(&["abc 1", "abc 2", "abc 3"]);
+    let q = Query::parse("/abc/", NOW, 0).unwrap();
+    let all = store.search_report(&q, 10).unwrap();
+    assert_eq!(all.rows.len(), 3);
+    assert!(!all.cut_short);
+
+    store.set_search_budget(std::time::Duration::ZERO);
+    let cut = store.search_report(&q, 10).unwrap();
+    assert!(cut.cut_short);
+    assert!(cut.rows.len() < 3);
+    // Indexed searches never scan, so they are never cut.
+    let plain = Query::parse("abc", NOW, 0).unwrap();
+    assert!(!store.search_report(&plain, 10).unwrap().cut_short);
+}
+
+#[test]
+fn scans_walk_the_seq_index_without_a_sorter() {
+    let store = store_with(&["a"]);
+    for input in ["/a/", "a*b", "ab", "kind:text since:1d app:x /a/"] {
+        let q = Query::parse(input, NOW, 0).unwrap();
+        let plan = store.explain_scan(&q).unwrap().join("\n");
+        assert!(!plan.contains("TEMP B-TREE"), "{input}\n{plan}");
+        assert!(plan.contains("clips_seq"), "{input}\n{plan}");
+    }
+}
+
+#[test]
+#[ignore]
+fn hostile_timing() {
+    let store = hostile_store(40);
+    for pattern in [
+        "/(a|aa|aaa|aaaa){1,40}b/",
+        "/(a|aa|aaa|aaaa){1,200}b/",
+        "/(\\w+\\s*)+$b/",
+        "/\\w+\\d+b/",
+    ] {
+        let Ok(q) = Query::parse(pattern, NOW, 0) else {
+            println!("{pattern}: refused at parse");
+            continue;
+        };
+        let t = std::time::Instant::now();
+        let found = store.search_report(&q, 10).unwrap();
+        println!("{pattern}: {:?} cut_short={}", t.elapsed(), found.cut_short);
+    }
 }
