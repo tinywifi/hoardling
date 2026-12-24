@@ -7,8 +7,9 @@ use windows::Win32::Foundation::{
     ERROR_CANCELLED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
-    TOKEN_QUERY, TokenElevation, TokenElevationType, TokenElevationTypeLimited,
+    EqualSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
+    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenElevationType, TokenElevationTypeLimited,
+    TokenUser,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -47,9 +48,18 @@ impl Started {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Starter {
+    Ended,
+    StillRunning,
+    /// It runs under another account, or cannot be asked about. The new copy
+    /// should end at once, since it would not take over from that one.
+    NotOurs,
+}
+
 /// Waits up to `limit` for the copy that started this one to end, by its process
-/// id. `false` while it is still running.
-pub fn wait_for_starter(id: u32, limit: Duration) -> Result<bool, Error> {
+/// id. Another account's process is not waited for.
+pub fn wait_for_starter(id: u32, limit: Duration) -> Starter {
     // SAFETY: the pseudo handle needs no closing.
     let ours = created(unsafe { GetCurrentProcess() });
     wait_for_older(id, ours, limit)
@@ -57,18 +67,66 @@ pub fn wait_for_starter(id: u32, limit: Duration) -> Result<bool, Error> {
 
 // Windows hands the id of an ended process to a new one, which is younger than
 // the process that was started by the old one.
-fn wait_for_older(id: u32, than: Option<u64>, limit: Duration) -> Result<bool, Error> {
+fn wait_for_older(id: u32, than: Option<u64>, limit: Duration) -> Starter {
     let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
     // SAFETY: the handle is new and owned by nothing else.
     let process = match unsafe { OpenProcess(access, false, id) } {
         Ok(process) => unsafe { OwnedHandle::from_raw_handle(process.0) },
         // There is no process with this id.
-        Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(true),
-        Err(e) => return Err(cannot_wait(e)),
+        Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Starter::Ended,
+        Err(_) => return Starter::NotOurs,
     };
-    match (created(HANDLE(process.as_raw_handle())), than) {
-        (Some(its), Some(than)) if its > than => Ok(true),
-        _ => wait(&process, limit),
+    let handle = HANDLE(process.as_raw_handle());
+    let reused = matches!((created(handle), than), (Some(its), Some(than)) if its > than);
+    let ended = |limit| wait(&process, limit).ok();
+    if reused || ended(Duration::ZERO) == Some(true) {
+        return Starter::Ended;
+    }
+    // SAFETY: the pseudo handle needs no closing.
+    let ours = of_same_account(handle, unsafe { GetCurrentProcess() });
+    // It may have ended while it was asked.
+    match ended(if ours { limit } else { Duration::ZERO }) {
+        Some(true) => Starter::Ended,
+        Some(false) if ours => Starter::StillRunning,
+        _ => Starter::NotOurs,
+    }
+}
+
+// No when either cannot be asked.
+fn of_same_account(one: HANDLE, other: HANDLE) -> bool {
+    let (Some(one), Some(other)) = (account(one), account(other)) else {
+        return false;
+    };
+    // SAFETY: each buffer begins with the `TOKEN_USER` that Windows wrote, and
+    // holds the SID it points to.
+    unsafe {
+        let one = &*one.as_ptr().cast::<TOKEN_USER>();
+        let other = &*other.as_ptr().cast::<TOKEN_USER>();
+        EqualSid(one.User.Sid, other.User.Sid).is_ok()
+    }
+}
+
+fn account(process: HANDLE) -> Option<Vec<u64>> {
+    let token = token_of(process)?;
+    let token = HANDLE(token.as_raw_handle());
+    let mut size = 0;
+    // SAFETY: the first call only says the size. The second one writes into a
+    // buffer of that size, aligned for `TOKEN_USER`.
+    unsafe {
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let data = Some(buffer.as_mut_ptr().cast());
+        GetTokenInformation(token, TokenUser, data, size, &mut size).ok()?;
+        Some(buffer)
+    }
+}
+
+fn token_of(process: HANDLE) -> Option<OwnedHandle> {
+    let mut token = HANDLE::default();
+    // SAFETY: the new handle is owned by nothing else.
+    unsafe {
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        Some(OwnedHandle::from_raw_handle(token.0))
     }
 }
 
@@ -116,12 +174,10 @@ fn elevated_or_unknown(answer: Option<TOKEN_ELEVATION>) -> bool {
 fn of_our_token<T: Default>(class: TOKEN_INFORMATION_CLASS) -> Option<T> {
     let mut value = T::default();
     let mut size = size_of::<T>() as u32;
-    // SAFETY: the out values outlive the calls, `size` is that of `value`, and
-    // the token handle is closed when it is dropped.
+    // SAFETY: the pseudo handle needs no closing.
+    let token = token_of(unsafe { GetCurrentProcess() })?;
+    // SAFETY: the out values outlive the call, and `size` is that of `value`.
     unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
-        let token = OwnedHandle::from_raw_handle(token.0);
         GetTokenInformation(
             HANDLE(token.as_raw_handle()),
             class,
@@ -281,17 +337,34 @@ mod tests {
             .unwrap();
         let id = child.id();
         let short = Duration::from_millis(100);
-        assert!(!wait_for_older(id, None, short).unwrap());
-        assert!(!wait_for_older(id, Some(u64::MAX), short).unwrap());
+        assert_eq!(wait_for_older(id, None, short), Starter::StillRunning);
+        assert_eq!(
+            wait_for_older(id, Some(u64::MAX), short),
+            Starter::StillRunning
+        );
         // Younger than us, so it cannot be what started us: the id was reused.
-        assert!(wait_for_starter(id, Duration::from_secs(60)).unwrap());
-        assert!(!wait_for_older(id, None, Duration::ZERO).unwrap());
+        let minute = Duration::from_secs(60);
+        assert_eq!(wait_for_starter(id, minute), Starter::Ended);
+        assert_eq!(
+            wait_for_older(id, None, Duration::ZERO),
+            Starter::StillRunning
+        );
 
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(wait_for_older(id, None, Duration::from_secs(30)).unwrap());
+        let limit = Duration::from_secs(30);
+        assert_eq!(wait_for_older(id, None, limit), Starter::Ended);
         // Ids are multiples of four, so no process has this one.
-        assert!(wait_for_starter(u32::MAX - 2, short).unwrap());
+        assert_eq!(wait_for_starter(u32::MAX - 2, short), Starter::Ended);
+    }
+
+    // Process 4 is the system itself, older than any other and not of our account.
+    #[test]
+    fn a_process_of_another_account_is_not_waited_for() {
+        let from = Instant::now();
+        let answer = wait_for_starter(4, Duration::from_secs(60));
+        assert_eq!(answer, Starter::NotOurs);
+        assert!(from.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
