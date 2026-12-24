@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod external;
 pub mod keymap;
 pub mod programs;
