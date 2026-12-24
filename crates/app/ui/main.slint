@@ -1,0 +1,534 @@
+import { Theme } from "theme.slint";
+
+export struct ClipRow {
+    // "14" and "m". Separate so that digits line up whatever the unit.
+    age: string,
+    age-unit: string,
+    line: string,
+    pinned: bool,
+    thumbnail: image,
+}
+
+export enum PreviewKind { nothing, prose, code, colour, image, files }
+
+export struct PreviewFile {
+    name: string,
+    folder: string,
+}
+
+export struct PreviewData {
+    kind: PreviewKind,
+    source: string,
+    detail: string,
+    text: string,
+    colour: color,
+    image: image,
+    files: [PreviewFile],
+}
+
+component Label inherits Text {
+    color: Theme.text;
+    font-size: Theme.body;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component QuietLabel inherits Label {
+    color: Theme.quiet;
+    font-size: Theme.small;
+}
+
+component ScrollMark inherits Rectangle {
+    in property <length> view;
+    in property <length> content;
+    in property <length> offset;
+    property <length> hidden: root.content - root.view;
+
+    if root.hidden > 0: Rectangle {
+        x: parent.width - self.width;
+        y: -root.offset / root.hidden * (parent.height - self.height);
+        width: 3px;
+        height: max(Theme.row, root.height * (root.view / root.content));
+        border-radius: self.width / 2;
+        background: Theme.mark;
+    }
+}
+
+// The compiler builds only the visible rows of a component that has this name and these members.
+component ListView inherits Flickable {
+    out property <length> visible-width: self.width;
+    out property <length> visible-height: self.height;
+    mouse-drag-pan-enabled: false;
+
+    public function ensure-row-visible(row: int, behavior: ScrollBehavior) { }
+
+    @children
+}
+
+component Clip inherits Rectangle {
+    in property <ClipRow> data;
+    in property <bool> selected;
+    callback picked();
+    callback chosen();
+
+    property <color> ink: root.selected ? Theme.on-accent : Theme.text;
+    property <color> age-ink: root.selected ? Theme.on-accent : Theme.quiet;
+
+    height: Theme.row;
+
+    Rectangle {
+        x: Theme.gap;
+        width: parent.width - 2 * Theme.gap;
+        height: parent.height - 2px;
+        border-radius: Theme.radius;
+        background: root.selected ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+    }
+
+    // Screen readers get one name for the whole row, so its parts stay out of the tree.
+    age := QuietLabel {
+        accessible-role: none;
+        x: 0;
+        width: root.data.age-unit.is-empty ? 46px : 36px;
+        horizontal-alignment: right;
+        text: root.data.age;
+        color: root.age-ink;
+    }
+
+    QuietLabel {
+        accessible-role: none;
+        x: 37px;
+        text: root.data.age-unit;
+        color: root.age-ink;
+    }
+
+    HorizontalLayout {
+        x: Theme.edge;
+        width: parent.width - Theme.edge - 2 * Theme.gap;
+        spacing: Theme.gap;
+
+        if root.data.thumbnail.width > 0: VerticalLayout {
+            alignment: center;
+            Image {
+                accessible-role: none;
+                source: root.data.thumbnail;
+                height: 20px;
+                width: min(48px, 20px * self.source.width / self.source.height);
+                image-fit: cover;
+            }
+        }
+
+        line := Label {
+            accessible-role: none;
+            text: root.data.line;
+            color: root.ink;
+            horizontal-stretch: 1;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.picked(); }
+        double-clicked => { root.chosen(); }
+    }
+}
+
+component Preview inherits Rectangle {
+    in property <PreviewData> data;
+
+    property <length> measure: root.width - 12px;
+
+    changed data => { scroll.content-y = 0; }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: root.measure;
+        height: Theme.row;
+        spacing: Theme.gap;
+        QuietLabel {
+            text: root.data.source;
+            horizontal-stretch: 1;
+        }
+
+        QuietLabel { text: root.data.detail; }
+    }
+
+    body := Rectangle {
+        // The first line sits level with the second row of the list.
+        y: Theme.row + 4px;
+        height: parent.height - self.y;
+
+        scroll := Flickable {
+            mouse-drag-pan-enabled: false;
+            content-height: (prose.visible ? prose.preferred-height : code.visible ? code.preferred-height : 0px) + Theme.gap;
+
+            prose := Text {
+                x: 0;
+                y: 0;
+                width: root.measure;
+                visible: root.data.kind == PreviewKind.prose;
+                text: self.visible ? root.data.text : "";
+                color: Theme.text;
+                font-size: Theme.body;
+                line-height-factor: 1.2;
+                wrap: word-wrap;
+            }
+
+            code := Text {
+                x: 0;
+                y: 0;
+                width: root.measure;
+                visible: root.data.kind == PreviewKind.code;
+                text: self.visible ? root.data.text : "";
+                color: Theme.text;
+                font-family: Theme.code-font;
+                font-size: Theme.code;
+                line-height-factor: 1.3;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.data.kind == PreviewKind.colour: VerticalLayout {
+            x: 0;
+            width: root.measure;
+            alignment: start;
+            Rectangle {
+                height: 4 * Theme.row;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.line;
+                background: root.data.colour;
+            }
+
+            Rectangle { height: Theme.gap; }
+
+            Label {
+                height: Theme.row;
+                text: root.data.text;
+            }
+        }
+
+        if root.data.kind == PreviewKind.image: Image {
+            property <float> fit: min(1, root.measure / (self.source.width * 1px), (body.height - 2 * Theme.gap) / (self.source.height * 1px));
+            x: 0;
+            y: 0;
+            source: root.data.image;
+            width: self.source.width * 1px * self.fit;
+            height: self.source.height * 1px * self.fit;
+            accessible-role: image;
+            accessible-label: "Copied image";
+        }
+
+        if root.data.kind == PreviewKind.files: Rectangle {
+            files := ListView {
+                for file[index] in root.data.files: VerticalLayout {
+                    property <bool> new-folder: index == 0 || root.data.files[index - 1].folder != file.folder;
+                    width: root.measure;
+                    padding-top: index > 0 && self.new-folder ? Theme.gap : 0;
+                    padding-bottom: index == root.data.files.length - 1 ? Theme.gap : 0;
+
+                    if new-folder && !file.folder.is-empty: QuietLabel {
+                        height: 20px;
+                        text: file.folder;
+                    }
+
+                    Label {
+                        height: 20px;
+                        text: file.name;
+                    }
+                }
+            }
+
+            ScrollMark {
+                y: 0;
+                height: parent.height - Theme.gap;
+                view: files.height;
+                content: files.content-height;
+                offset: files.content-y;
+            }
+        }
+
+        ScrollMark {
+            y: 0;
+            height: parent.height - Theme.gap;
+            view: scroll.height;
+            content: scroll.content-height;
+            offset: scroll.content-y;
+        }
+    }
+}
+
+component KeyHelp inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> action;
+    spacing: 5px;
+
+    QuietLabel {
+        text: root.key;
+        color: Theme.text;
+    }
+
+    QuietLabel { text: root.action; }
+}
+
+export component MainWindow inherits Window {
+    in property <[ClipRow]> rows;
+    in-out property <int> selected;
+    in-out property <string> query;
+    in property <PreviewData> preview;
+    in property <string> notice;
+
+    callback search(query: string);
+    callback chosen(index: int, plain: bool);
+    callback removed(index: int);
+    callback moved(index: int);
+    callback dismissed();
+
+    property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
+    property <bool> on-mac: Platform.os == OperatingSystemType.macos;
+
+    title: "Hoardling";
+    preferred-width: 720px;
+    preferred-height: 440px;
+    min-width: 480px;
+    min-height: 260px;
+    no-frame: true;
+    resize-border-width: 5px;
+    background: Theme.surface;
+    default-font-size: Theme.body;
+    forward-focus: input;
+
+    changed rows => { clips.ensure-row-visible(root.selected, ScrollBehavior.instant); }
+    changed selected => {
+        clips.ensure-row-visible(root.selected, ScrollBehavior.instant);
+        root.moved(root.selected);
+    }
+
+    function move(by: int) {
+        if root.rows.length > 0 {
+            root.selected = (root.selected + by).clamp(0, root.rows.length - 1);
+        }
+    }
+
+    function text-follows-cursor() -> bool {
+        let cursor = input.cursor-position-byte-offset;
+        input.select-all();
+        let end = input.cursor-position-byte-offset;
+        input.set-selection-offsets(cursor, cursor);
+        return cursor < end;
+    }
+
+    function handle(event: KeyEvent) -> EventResult {
+        if event.text == Key.UpArrow {
+            root.move(-1);
+            return accept;
+        }
+        if event.text == Key.DownArrow {
+            root.move(1);
+            return accept;
+        }
+        if event.text == Key.Return {
+            if root.has-selection && !event.repeat {
+                root.chosen(root.selected, event.modifiers.shift);
+            }
+            return accept;
+        }
+        if event.text == Key.Escape {
+            if event.repeat {
+                return accept;
+            }
+            if root.query.is-empty {
+                root.dismissed();
+            } else {
+                root.query = "";
+                root.search("");
+            }
+            return accept;
+        }
+        if event.text == Key.Delete && !input.has-selection && !root.text-follows-cursor() {
+            if root.has-selection && !event.repeat {
+                root.removed(root.selected);
+            }
+            return accept;
+        }
+        return reject;
+    }
+
+    VerticalLayout {
+        Rectangle {
+            height: 48px;
+
+            WindowMoveArea { }
+
+            hint := QuietLabel {
+                x: Theme.edge;
+                text: "Search";
+                font-size: 15px;
+                visible: root.query.is-empty && input.preedit-text.is-empty;
+                accessible-role: none;
+            }
+
+            input := TextInput {
+                // Keeps the cursor off the first letter of the hint.
+                x: hint.visible ? Theme.edge - 4px : Theme.edge;
+                width: parent.width - 2 * Theme.edge;
+                text <=> root.query;
+                color: Theme.text;
+                font-size: 15px;
+                text-cursor-width: 2px;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.on-accent;
+                vertical-alignment: center;
+                accessible-label: "Search clips";
+                edited => { root.search(self.text); }
+                key-pressed(event) => { return root.handle(event); }
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.dismissed();
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            Rectangle {
+                preferred-width: 0;
+                horizontal-stretch: 2;
+
+                clips := ListView {
+                    accessible-role: list;
+                    accessible-label: "Clips";
+                    accessible-item-count: root.rows.length;
+
+                    for clip[index] in root.rows: VerticalLayout {
+                        property <bool> opens-kept: clip.pinned && (index == 0 || !root.rows[index - 1].pinned);
+                        property <bool> closes-kept: !clip.pinned && index > 0 && root.rows[index - 1].pinned;
+                        width: clips.width;
+                        // Inside the list, so that rows scroll out under the lines above and below it.
+                        padding-top: index == 0 ? Theme.gap : 0;
+                        padding-bottom: index == root.rows.length - 1 ? Theme.gap : 0;
+
+                        if opens-kept: Rectangle {
+                            height: Theme.row;
+                            QuietLabel {
+                                x: Theme.edge;
+                                text: "kept";
+                            }
+                        }
+
+                        if closes-kept: Rectangle {
+                            height: 2 * Theme.gap;
+                            Rectangle {
+                                x: Theme.edge;
+                                width: parent.width - Theme.edge - 2 * Theme.gap;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                        }
+
+                        Clip {
+                            data: clip;
+                            selected: index == root.selected;
+                            picked => { root.selected = index; }
+                            chosen => { root.chosen(index, false); }
+
+                            accessible-role: list-item;
+                            accessible-label: clip.line + ", " + clip.age + clip.age-unit;
+                            accessible-item-index: index;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: self.selected;
+                            accessible-action-default => { root.chosen(index, false); }
+                        }
+                    }
+                }
+
+                if root.rows.length == 0: Label {
+                    x: Theme.edge;
+                    y: Theme.gap;
+                    height: Theme.row;
+                    text: root.query.is-empty ? "Nothing copied yet" : "No matches";
+                    color: Theme.quiet;
+                }
+
+                ScrollMark {
+                    height: parent.height - 2 * Theme.gap;
+                    view: clips.height;
+                    content: clips.content-height;
+                    offset: clips.content-y;
+                }
+            }
+
+            Rectangle {
+                preferred-width: 0;
+                horizontal-stretch: 3;
+                Preview {
+                    x: 3 * Theme.gap;
+                    y: Theme.gap;
+                    width: parent.width - self.x - 4px;
+                    height: parent.height - self.y;
+                    data: root.preview;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        Rectangle {
+            min-height: 32px;
+
+            WindowMoveArea { }
+
+            HorizontalLayout {
+                padding-left: Theme.edge;
+                padding-right: 2 * Theme.gap;
+
+                if !root.notice.is-empty: Label {
+                    text: root.notice;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+
+                if root.notice.is-empty: HorizontalLayout {
+                    alignment: start;
+                    spacing: 2 * Theme.gap;
+
+                    if root.has-selection: KeyHelp {
+                        key: root.on-mac ? "Return" : "Enter";
+                        action: "paste";
+                    }
+
+                    if root.has-selection && root.preview.kind != PreviewKind.image: KeyHelp {
+                        key: root.on-mac ? "Shift+Return" : "Shift+Enter";
+                        action: "paste plain";
+                    }
+
+                    if root.has-selection: KeyHelp {
+                        key: root.on-mac ? "Fn+Delete" : "Delete";
+                        action: "remove";
+                    }
+
+                    KeyHelp {
+                        key: "Esc";
+                        action: root.query.is-empty ? "close" : "clear search";
+                    }
+                }
+            }
+        }
+    }
+
+    // With no frame, this is all that separates the window from a white page behind it.
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.mark;
+    }
+}

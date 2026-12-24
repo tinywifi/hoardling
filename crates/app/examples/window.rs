@@ -1,0 +1,282 @@
+//! Shows the window with made-up clips.
+//!
+//! cargo run --example window -- --clips 1000 --select 5 --query "" --notice ""
+
+use std::rc::Rc;
+
+use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind};
+use slint::{
+    Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel,
+};
+
+#[derive(Clone)]
+struct Clip {
+    row: ClipRow,
+    preview: PreviewData,
+}
+
+fn main() -> Result<(), slint::PlatformError> {
+    let mut count = 1000;
+    let mut selected = None;
+    let mut query = String::new();
+    let mut notice = String::new();
+    let mut args = std::env::args().skip(1);
+    while let (Some(name), Some(value)) = (args.next(), args.next()) {
+        match name.as_str() {
+            "--clips" => count = value.parse().expect("--clips takes a number"),
+            "--select" => selected = value.parse().ok(),
+            "--query" => query = value,
+            "--notice" => notice = value,
+            _ => panic!("unknown option {name}"),
+        }
+    }
+
+    let clips = sample_clips(count);
+    let first_recent = clips.iter().position(|clip| !clip.row.pinned);
+    let shown = Rc::new(VecModel::from(find(&clips, &query)));
+
+    let window = MainWindow::new()?;
+    window.set_rows(ModelRc::new(MapModel::new(shown.clone(), |clip: Clip| {
+        clip.row
+    })));
+    window.set_selected(selected.or(first_recent).unwrap_or(0) as i32);
+    window.set_query(query.into());
+    window.set_notice(notice.into());
+    show_preview(&window, &shown);
+
+    let weak = window.as_weak();
+    let model = shown.clone();
+    window.on_search(move |query| {
+        let window = weak.unwrap();
+        model.set_vec(find(&clips, &query));
+        window.set_selected(0);
+        show_preview(&window, &model);
+    });
+
+    let weak = window.as_weak();
+    let model = shown.clone();
+    window.on_removed(move |index| {
+        let window = weak.unwrap();
+        model.remove(index as usize);
+        window.set_selected(index.min(model.row_count() as i32 - 1).max(0));
+        show_preview(&window, &model);
+    });
+
+    let weak = window.as_weak();
+    window.on_moved(move |_| show_preview(&weak.unwrap(), &shown));
+
+    let weak = window.as_weak();
+    window.on_chosen(move |index, plain| {
+        println!("paste {index}{}", if plain { " as plain text" } else { "" });
+        let _ = weak.unwrap().hide();
+    });
+
+    let weak = window.as_weak();
+    window.on_dismissed(move || {
+        let _ = weak.unwrap().hide();
+    });
+
+    window.run()
+}
+
+fn find(clips: &[Clip], query: &str) -> Vec<Clip> {
+    let query = query.to_lowercase();
+    let matches = |clip: &&Clip| clip.row.line.to_lowercase().contains(&query);
+    clips.iter().filter(matches).cloned().collect()
+}
+
+fn show_preview(window: &MainWindow, shown: &VecModel<Clip>) {
+    let clip = shown.row_data(window.get_selected() as usize);
+    window.set_preview(clip.map(|clip| clip.preview).unwrap_or_default());
+}
+
+fn sample_clips(count: usize) -> Vec<Clip> {
+    let picture = picture();
+    let table: String = (1..=120)
+        .map(|n| {
+            format!(
+                "{:02}.{:02}.2026;{}.{:02}\n",
+                1 + n % 28,
+                1 + n / 28,
+                40 + n * 37 % 900,
+                n * 53 % 100
+            )
+        })
+        .collect();
+    let recent = [
+        text(
+            "Thunderbird",
+            "Could we move Thursday's call to 3 pm? The room is booked until half past two, and I'd like ten minutes to set up the projector before everyone comes in.\n\nIf that doesn't suit you, Friday before eleven works as well.",
+        ),
+        code(
+            "Visual Studio Code",
+            "fn retry<T, E>(mut attempts: u32, run: impl Fn() -> Result<T, E>) -> Result<T, E> {\n    loop {\n        match run() {\n            Ok(value) => return Ok(value),\n            Err(error) if attempts <= 1 => return Err(error),\n            Err(_) => attempts -= 1,\n        }\n    }\n}",
+        ),
+        colour("Figma", "#2F6F62", Color::from_rgb_u8(0x2f, 0x6f, 0x62)),
+        image("Snipping Tool", &picture),
+        files(
+            "File Explorer",
+            &[
+                ("lease-2027-signed.pdf", "D:\\Flat\\Contracts"),
+                ("inventory.xlsx", "D:\\Flat\\Contracts"),
+                ("meter readings.txt", "D:\\Flat\\Contracts"),
+                ("hallway.jpg", "D:\\Flat\\Photos before moving in"),
+                ("kitchen window.jpg", "D:\\Flat\\Photos before moving in"),
+            ],
+        ),
+        text(
+            "Firefox",
+            "https://www.bahn.de/buchung/fahrplan/suche#sts=true&so=Leipzig%20Hbf&zo=Praha%20hl.n.&kl=2&r=13:16:KLASSENLOS:1&soid=A%3D1%40O%3DLeipzig%20Hbf%40X%3D12382049%40Y%3D51345479%40U%3D80%40L%3D8010205",
+        ),
+        text("Firefox", "東京都渋谷区神宮前1丁目14番30号"),
+        code(
+            "Windows Terminal",
+            "ffmpeg -i talk.mkv -vf \"scale=1280:-2\" -c:v libx264 -crf 23 -preset slow -c:a aac -b:a 128k talk.mp4",
+        ),
+        text(
+            "Notepad",
+            "2 onions, 400 g chickpeas, coconut milk, spinach, cumin, rice",
+        ),
+        text(
+            "Slack",
+            "The numbers in the March sheet are net, the ones in April are gross.",
+        ),
+        text("Calculator", "1184.50"),
+        code(
+            "DBeaver",
+            "select customer_id, count(*) as orders, sum(total) as spent\nfrom orders\nwhere placed_at >= date '2026-10-01'\ngroup by customer_id\nhaving count(*) > 3\norder by spent desc;",
+        ),
+        code("LibreOffice Calc", &table),
+    ];
+    let kept = [
+        text(
+            "Notepad",
+            "Best regards,\nMira Holub\nTechnical editing and translation",
+        ),
+        text("Firefox", "DE02 1203 0000 0000 2020 51"),
+        code(
+            "Windows Terminal",
+            "git log --oneline --graph --decorate --all",
+        ),
+    ];
+
+    let kept_count = (count / 3).min(kept.len());
+    let kept = kept
+        .into_iter()
+        .take(kept_count)
+        .zip([("5", "d"), ("3", "w"), ("8", "w")]);
+    let mut clips = Vec::with_capacity(count);
+    for (mut clip, (age, unit)) in kept {
+        clip.row.pinned = true;
+        clip.row.age = age.into();
+        clip.row.age_unit = unit.into();
+        clips.push(clip);
+    }
+
+    for (n, mut clip) in recent
+        .into_iter()
+        .cycle()
+        .take(count - kept_count)
+        .enumerate()
+    {
+        let minutes = n * (n + 5) / 2;
+        let (age, unit) = match minutes {
+            0 => ("now".into(), ""),
+            1..60 => (minutes.to_string(), "m"),
+            60..1440 => ((minutes / 60).to_string(), "h"),
+            _ => ((minutes / 1440).to_string(), "d"),
+        };
+        clip.row.age = age.into();
+        clip.row.age_unit = unit.into();
+        clips.push(clip);
+    }
+    clips
+}
+
+fn clip(kind: PreviewKind, source: &str, line: &str, detail: String) -> Clip {
+    Clip {
+        row: ClipRow {
+            line: line.trim().into(),
+            ..Default::default()
+        },
+        preview: PreviewData {
+            kind,
+            source: source.into(),
+            detail: detail.into(),
+            ..Default::default()
+        },
+    }
+}
+
+fn text(source: &str, text: &str) -> Clip {
+    let line = text.lines().next().unwrap_or_default();
+    let detail = format!("{} characters", text.chars().count());
+    let mut clip = clip(PreviewKind::Prose, source, line, detail);
+    clip.preview.text = text.into();
+    clip
+}
+
+fn code(source: &str, text: &str) -> Clip {
+    let line = text.lines().next().unwrap_or_default();
+    let detail = match text.lines().count() {
+        1 => "1 line".into(),
+        lines => format!("{lines} lines"),
+    };
+    let mut clip = clip(PreviewKind::Code, source, line, detail);
+    clip.preview.text = text.into();
+    clip
+}
+
+fn colour(source: &str, text: &str, colour: Color) -> Clip {
+    let mut clip = clip(PreviewKind::Colour, source, text, String::new());
+    clip.preview.text = text.into();
+    clip.preview.colour = colour;
+    clip
+}
+
+fn image(source: &str, image: &Image) -> Clip {
+    let size = image.size();
+    let detail = format!("{} \u{d7} {}", size.width, size.height);
+    let mut clip = clip(PreviewKind::Image, source, "Image", detail);
+    clip.row.thumbnail = image.clone();
+    clip.preview.image = image.clone();
+    clip
+}
+
+fn files(source: &str, files: &[(&str, &str)]) -> Clip {
+    let line = match files {
+        [(only, _)] => only.to_string(),
+        [(first, _), rest @ ..] => format!("{first} and {} more", rest.len()),
+        [] => String::new(),
+    };
+    let detail = format!("{} files", files.len());
+    let mut clip = clip(PreviewKind::Files, source, &line, detail);
+    let files = files.iter().map(|(name, folder)| PreviewFile {
+        name: (*name).into(),
+        folder: (*folder).into(),
+    });
+    clip.preview.files = ModelRc::new(files.collect::<VecModel<_>>());
+    clip
+}
+
+/// Hills at dusk.
+fn picture() -> Image {
+    let (width, height) = (960, 600);
+    let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+    for (index, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let x = (index as u32 % width) as f32 / width as f32;
+        let y = (index as u32 / width) as f32 / height as f32;
+        let hill = |level: f32, swing: f32, turns: f32| y > level + swing * (x * turns).sin();
+        let (r, g, b) = if hill(0.82, 0.05, 5.0) {
+            (38.0, 48.0, 58.0)
+        } else if hill(0.68, 0.06, 8.0) {
+            (74.0, 84.0, 98.0)
+        } else if hill(0.56, 0.04, 13.0) {
+            (124.0, 122.0, 134.0)
+        } else {
+            (150.0 + 90.0 * y, 160.0 + 40.0 * y, 188.0 - 30.0 * y)
+        };
+        *pixel = Rgb8Pixel::new(r as u8, g as u8, b as u8);
+    }
+    Image::from_rgb8(pixels)
+}

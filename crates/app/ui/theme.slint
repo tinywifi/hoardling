@@ -1,0 +1,26 @@
+export global Theme {
+    out property <color> surface: #f6f5f2;
+    out property <color> text: #1f1e1c;
+    out property <color> quiet: #6b6862;
+    out property <color> line: #e0dcd4;
+    out property <color> mark: #b5b1a8;
+    out property <color> hover: #eceae4;
+    // White on this is 4.6:1, enough for body text. #c2571a just misses 4.5:1.
+    out property <color> accent: #c0561a;
+    out property <color> on-accent: #ffffff;
+
+    out property <length> body: 13px;
+    out property <length> small: 11px;
+    out property <length> row: 28px;
+    out property <length> gap: 8px;
+    out property <length> radius: 6px;
+
+    // Search text, clips and footer all start here. Ages hang to the left.
+    out property <length> edge: 56px;
+
+    // Consolas is narrower and shorter than the others at the same size.
+    out property <length> code: Platform.os == OperatingSystemType.windows ? 13px : 12px;
+    out property <string> code-font: Platform.os == OperatingSystemType.windows ? "Consolas"
+        : Platform.os == OperatingSystemType.macos ? "Menlo"
+        : "DejaVu Sans Mono";
+}
