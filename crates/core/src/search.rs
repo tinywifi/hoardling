@@ -1,5 +1,5 @@
 use crate::Kind;
-use crate::store::{Error, ROW_COLUMNS, ROW_WIDTH, Row, Store, row_from};
+use crate::store::{Error, ROW_COLUMNS, ROW_WIDTH, Row, Store, TITLE_COLUMN, row_from};
 use regex::{Regex, RegexBuilder};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::params_from_iter;
@@ -177,12 +177,16 @@ impl Store {
                 break;
             }
             let mut hit = false;
-            for column in [ROW_WIDTH, ROW_WIDTH + 1] {
-                let Some(format_id) = r.get::<_, Option<i64>>(column)? else {
-                    continue;
+            for column in [TITLE_COLUMN, ROW_WIDTH, ROW_WIDTH + 1] {
+                let text = match r.get_ref(column)? {
+                    ValueRef::Text(title) => title,
+                    ValueRef::Integer(format_id) => {
+                        read_head(&self.conn, format_id, SCAN_TEXT_BYTES, &mut head)?;
+                        &head
+                    }
+                    _ => continue,
                 };
-                self.read_head(format_id, &mut head)?;
-                match window_match(re, &head, started, self.search_budget) {
+                match window_match(re, text, started, self.search_budget) {
                     Some(true) => {
                         hit = true;
                         break;
@@ -200,18 +204,21 @@ impl Store {
         }
         Ok(found)
     }
+}
 
-    // Incremental blob reads touch only the pages of the first bytes, however
-    // large the clip is.
-    fn read_head(&self, format_id: i64, buf: &mut Vec<u8>) -> Result<(), Error> {
-        let mut blob = self
-            .conn
-            .blob_open(MAIN_DB, "formats", "data", format_id, true)?;
-        let n = blob.size().max(0) as usize;
-        buf.resize(n.min(SCAN_TEXT_BYTES), 0);
-        blob.read_exact(buf)?;
-        Ok(())
-    }
+// Incremental blob reads touch only the pages of the first bytes, however
+// large the clip is.
+pub(crate) fn read_head(
+    conn: &Connection,
+    format_id: i64,
+    most: usize,
+    buf: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let mut blob = conn.blob_open(MAIN_DB, "formats", "data", format_id, true)?;
+    let n = blob.size().max(0) as usize;
+    buf.resize(n.min(most), 0);
+    blob.read_exact(buf)?;
+    Ok(())
 }
 
 fn scan_sql(sql: &Sql) -> String {

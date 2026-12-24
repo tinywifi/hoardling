@@ -1,3 +1,4 @@
+use crate::search::read_head;
 use crate::{Capture, ClipId, Format, GroupId, Kind, Pin, QueryError};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
@@ -32,7 +33,8 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         keep INTEGER NOT NULL DEFAULT 0,
         group_id INTEGER REFERENCES clip_groups(id),
         pin INTEGER,
-        pin_order INTEGER
+        pin_order INTEGER,
+        title TEXT
     );
     CREATE UNIQUE INDEX clips_hash ON clips(hash);
     CREATE UNIQUE INDEX clips_seq ON clips(seq);
@@ -124,6 +126,7 @@ pub struct Row {
     pub keep: bool,
     pub group: Option<GroupId>,
     pub pin: Option<Pin>,
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,9 +147,9 @@ pub struct Store {
     pub(crate) search_budget: std::time::Duration,
 }
 
-pub(crate) const ROW_COLUMNS: &str =
-    "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin";
-pub(crate) const ROW_WIDTH: usize = 10;
+pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title";
+pub(crate) const ROW_WIDTH: usize = 11;
+pub(crate) const TITLE_COLUMN: usize = 10;
 
 pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -160,6 +163,7 @@ pub(crate) fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         keep: r.get(7)?,
         group: r.get::<_, Option<i64>>(8)?.map(GroupId),
         pin: r.get::<_, Option<i64>>(9)?.map(Pin::from_number),
+        title: r.get(TITLE_COLUMN)?,
     })
 }
 
@@ -248,7 +252,7 @@ impl Store {
         // A moved clip keeps its text unless it is a file list: those hash only
         // the uri list, so the plain text beside it can differ between copies.
         if !moved || kind == Kind::Files as u8 {
-            index_text(&tx, id, c)?;
+            index_text(&tx, id)?;
         }
         tx.commit()?;
 
@@ -421,27 +425,46 @@ pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<u
         unindex.execute([id.0])?;
     }
     if removed > 0 {
-        conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 1)",
-            [SCRUB_KEY],
-        )?;
+        ask_for_scrub(conn)?;
     }
     Ok(removed)
 }
 
-fn index_text(conn: &Connection, id: i64, c: &Capture) -> rusqlite::Result<()> {
+// Text that was replaced or removed is still in the index and the log until
+// `compact` has run.
+pub(crate) fn ask_for_scrub(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 1)",
+        [SCRUB_KEY],
+    )?;
+    Ok(())
+}
+
+// Reads the clip back from the tables, so that the index always holds what is
+// stored. The title comes first and leaves the text its full length.
+pub(crate) fn index_text(conn: &Connection, id: i64) -> Result<(), Error> {
     conn.prepare_cached("DELETE FROM clip_text WHERE rowid = ?1")?
         .execute([id])?;
-    let mut text = String::new();
+    let title: Option<String> = conn
+        .prepare_cached("SELECT title FROM clips WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))?;
+    let mut text = title.unwrap_or_default();
+    let mut room = INDEXED_TEXT_BYTES;
+    let mut head = Vec::new();
     for name in ["text/plain", "text/uri-list"] {
-        let Some(f) = c.formats.iter().find(|f| f.name == name) else {
+        let format: Option<i64> = conn
+            .prepare_cached("SELECT id FROM formats WHERE clip_id = ?1 AND name = ?2")?
+            .query_row(params![id, name], |r| r.get(0))
+            .optional()?;
+        let Some(format) = format else {
             continue;
         };
+        read_head(conn, format, room, &mut head)?;
+        room -= head.len();
         if !text.is_empty() {
             text.push('\n');
         }
-        let room = INDEXED_TEXT_BYTES.saturating_sub(text.len());
-        text.push_str(&String::from_utf8_lossy(&f.data[..f.data.len().min(room)]));
+        text.push_str(&String::from_utf8_lossy(&head));
     }
     if text.trim().is_empty() {
         return Ok(());

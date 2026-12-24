@@ -1,6 +1,8 @@
 use hoardling_core::{
     Added, Capture, ClipId, Error, Expiry, Format, GroupId, Pin, Query, Row, Store,
 };
+use std::fs;
+use std::path::Path;
 
 const DAY: i64 = 86_400_000;
 const NOW: i64 = 1_800_000_000_000;
@@ -370,4 +372,117 @@ fn pinned_clips_never_expire() {
     store.set_pin(&[c], Some(Pin::Bottom)).unwrap();
     assert_eq!(expire_all(&mut store), 1);
     assert_eq!(list(&store), ["c", "a"]);
+}
+
+#[test]
+fn titles_are_shown_and_searched() {
+    let mut store = Store::in_memory().unwrap();
+    let image = Capture {
+        formats: vec![Format {
+            name: "image/png".into(),
+            data: b"not really a png".to_vec(),
+        }],
+        source_app: None,
+        at: NOW,
+    };
+    let Added::New(picture) = store.add(&image).unwrap() else {
+        panic!("not new")
+    };
+    let note = add(&mut store, "some words");
+    store.set_title(picture, Some(" Wiring plan ")).unwrap();
+    store.set_title(note, Some("Größe")).unwrap();
+    assert_eq!(row(&store, picture).title.as_deref(), Some("Wiring plan"));
+
+    for query in [
+        "wiring",
+        "wi",
+        "/^wiring plan$/",
+        "wir*plan",
+        "kind:image plan",
+    ] {
+        assert_eq!(find(&store, query), ["Image"], "{query}");
+    }
+    assert_eq!(find(&store, "GRÖß"), ["some words"]);
+    assert_eq!(find(&store, "words"), ["some words"]);
+    // The title and the text are two things, not one line.
+    assert!(find(&store, "größe some").is_empty());
+
+    store.set_title(picture, Some("Other")).unwrap();
+    assert!(find(&store, "wiring").is_empty());
+    assert_eq!(find(&store, "other"), ["Image"]);
+    store.set_title(picture, Some("  ")).unwrap();
+    assert_eq!(row(&store, picture).title, None);
+    assert!(find(&store, "other").is_empty());
+    assert!(matches!(
+        store.set_title(ClipId(999), Some("x")),
+        Err(Error::Missing)
+    ));
+}
+
+#[test]
+fn a_title_stays_when_the_clip_is_copied_again() {
+    let mut store = Store::in_memory().unwrap();
+    let files = |plain: &str| Capture {
+        formats: vec![
+            Format {
+                name: "text/uri-list".into(),
+                data: b"file:///home/me/budget.xlsx\r\n".to_vec(),
+            },
+            Format {
+                name: "text/plain".into(),
+                data: plain.as_bytes().to_vec(),
+            },
+        ],
+        source_app: None,
+        at: NOW,
+    };
+    let Added::New(id) = store.add(&files("first")).unwrap() else {
+        panic!("not new")
+    };
+    store.set_title(id, Some("Yearly numbers")).unwrap();
+    assert_eq!(store.add(&files("second")).unwrap(), Added::Moved(id));
+    assert_eq!(row(&store, id).title.as_deref(), Some("Yearly numbers"));
+    for query in ["yearly", "second", "budget"] {
+        assert_eq!(find(&store, query), ["budget.xlsx"], "{query}");
+    }
+    assert!(find(&store, "first").is_empty());
+}
+
+#[test]
+fn a_title_takes_no_room_from_the_text() {
+    let mut store = Store::in_memory().unwrap();
+    let end = 256 * 1024;
+    let id = add(&mut store, &format!("{} last", "x".repeat(end - 5)));
+    store.set_title(id, Some(&"title ".repeat(50))).unwrap();
+    for query in ["last", "la", "/last/"] {
+        assert_eq!(find(&store, query).len(), 1, "{query}");
+    }
+}
+
+fn file_holds(path: &Path, needle: &str) -> bool {
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let mut bytes = fs::read(path).unwrap();
+    bytes.extend(fs::read(wal).unwrap_or_default());
+    bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+fn clean_up(store: &mut Store) {
+    while store.compact(1000).unwrap() > 0 {}
+}
+
+#[test]
+fn a_replaced_title_is_not_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let id = add(&mut store, "some words");
+    store.set_title(id, Some("qjzxkwvq")).unwrap();
+    assert!(file_holds(&path, "qjzxkwvq"));
+    store.set_title(id, Some("fine")).unwrap();
+    clean_up(&mut store);
+    for part in ["qjzxkwvq", "qjz", "kwv"] {
+        assert!(!file_holds(&path, part), "{part} is still in the file");
+    }
+    assert_eq!(find(&store, "fine"), ["some words"]);
 }

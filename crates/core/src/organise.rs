@@ -1,6 +1,9 @@
 use crate::ClipId;
 use crate::search::fold;
-use crate::store::{Error, FREE_PAGES_PER_DELETE, ROW_COLUMNS, Row, Store, delete_in, row_from};
+use crate::store::{
+    Error, FREE_PAGES_PER_DELETE, ROW_COLUMNS, Row, Store, ask_for_scrub, delete_in, index_text,
+    row_from,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -220,6 +223,25 @@ impl Store {
             for (place, id) in order.iter().enumerate() {
                 stmt.execute(params![id, place as i64])?;
             }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A title is found by every search, beside the text of the clip.
+    pub fn set_title(&mut self, id: ClipId, title: Option<&str>) -> Result<(), Error> {
+        let title = title.map(str::trim).filter(|t| !t.is_empty());
+        let tx = self.begin()?;
+        let old: Option<String> = tx
+            .prepare_cached("SELECT title FROM clips WHERE id = ?1")?
+            .query_row([id.0], |r| r.get(0))
+            .optional()?
+            .ok_or(Error::Missing)?;
+        tx.prepare_cached("UPDATE clips SET title = ?2 WHERE id = ?1")?
+            .execute(params![id.0, title])?;
+        index_text(&tx, id.0)?;
+        if old.is_some() {
+            ask_for_scrub(&tx)?;
         }
         tx.commit()?;
         Ok(())
