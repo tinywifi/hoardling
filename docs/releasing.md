@@ -1,0 +1,137 @@
+# Releasing Hoardling
+
+`.github/workflows/release.yml` builds these files and checks them on real
+machines. It publishes nothing.
+
+| File | What it is |
+| --- | --- |
+| `Hoardling-<version>-x64-setup.exe` | Windows installer for one user, no administrator needed |
+| `Hoardling-<version>-x64-portable.zip` | Windows program that keeps its data in its own folder |
+| `Hoardling-<version>-macos.dmg` | macOS 11 or later, Apple silicon and Intel |
+| `SHA256SUMS` | SHA-256 of each file above |
+
+## Making a release
+
+1. Set `version` in the workspace `Cargo.toml`, build once so `Cargo.lock`
+   follows, and commit.
+2. Tag that commit `v<version>` and push the tag. The workflow stops if the tag
+   and `Cargo.toml` disagree. It can also be started by hand from the Actions
+   page, without a tag, to try a build.
+3. Download the artifact called `Hoardling-<version>`. It holds all the files.
+4. Install it on a real desktop of each system and try the hotkey, the tray icon
+   and pasting. The workflow cannot test those.
+5. Publish the files by hand, with `SHA256SUMS`.
+
+If an antivirus program flags a build, report it to the maker as a false
+positive. Microsoft takes reports at
+<https://www.microsoft.com/wdsi/filesubmission>.
+
+## Signing
+
+A build without certificates still works, and the log says "Not signed". Windows
+SmartScreen and macOS Gatekeeper then warn people who download it. Signing starts
+as soon as these repository secrets exist:
+
+| Secret | Contents |
+| --- | --- |
+| `WINDOWS_CERTIFICATE` | PFX file with the certificate and its key, in base64 |
+| `WINDOWS_CERTIFICATE_PASSWORD` | Password of that file |
+| `MACOS_CERTIFICATE` | `.p12` file with a Developer ID Application certificate, in base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | Password of that file |
+| `MACOS_NOTARY_KEY` | App Store Connect API key, the text of the `.p8` file |
+| `MACOS_NOTARY_KEY_ID` | Id of that key |
+| `MACOS_NOTARY_ISSUER` | Issuer id shown next to it |
+
+Certificate authorities now keep new Windows signing keys on a hardware token or
+in their own cloud service, so there may be no PFX file to upload. In that case
+replace the `signtool` options in `packaging/windows/package.ps1` with the ones
+the service gives. The program, the installer and the uninstaller all go through
+them.
+
+Without a Developer ID certificate the macOS app is signed ad hoc. macOS ties the
+Accessibility permission to the signature, so people have to grant it again after
+every unsigned update.
+
+## Windows
+
+| What | Where |
+| --- | --- |
+| Program | `%LOCALAPPDATA%\Programs\Hoardling`, or the folder picked in Setup |
+| Clips and settings | `%APPDATA%\Hoardling` |
+| Clips and settings of a portable copy | `data`, beside `hoardling.exe` |
+| Start menu entry | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Hoardling.lnk` |
+| Login entry, if turned on | `Hoardling` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| Uninstall entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall` |
+
+Installing over an older version replaces the program and leaves the data folder
+alone. The portable copy is any folder with a file called `portable` in it.
+Extracting a newer zip over it keeps `data`.
+
+If Hoardling is running, Setup and the uninstaller ask first and then close it
+with `hoardling quit`. They never end it by force on their own.
+
+Silent use:
+
+```
+Hoardling-<version>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES
+Hoardling-<version>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /FORCECLOSEAPPLICATIONS
+"%LOCALAPPDATA%\Programs\Hoardling\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES
+```
+
+The first fails with an exit code other than 0 if Hoardling does not close. The
+second ends it by force in that case, and is meant for silent updates. The third
+always keeps clips and settings. Only the box in the uninstaller's window, which
+starts empty, deletes them.
+
+ARM64 needs one more row in the `windows` matrix, `{ arch: arm64, runner: <an
+ARM64 runner> }`. The scripts take `arm64` already, but no ARM64 build has been
+made or tested yet. In December 2026 GitHub's `windows-11-arm` machines had Rust
+1.92, which is too old for Hoardling, so that row needs `rustup update stable`.
+
+## macOS
+
+| What | Where |
+| --- | --- |
+| Bundle identifier | `io.github.tinywifi.hoardling` |
+| Clips and settings | `~/Library/Application Support/Hoardling` |
+| Login entry, if turned on | `~/Library/LaunchAgents/app.hoardling.plist` |
+
+The identifier must stay the same for good, because macOS files permissions under
+it. There is no uninstaller: quit Hoardling, move the app to the Bin, and delete
+the two paths above if they should go too.
+
+## Building the files locally
+
+On Windows, with Rust, the Windows SDK, Inno Setup 6.6 or later and PowerShell
+7.4 or later:
+
+```
+python packaging\notices.py THIRD-PARTY-NOTICES.txt
+packaging\windows\build.ps1 -Version 0.1.0
+packaging\windows\package.ps1 -Version 0.1.0 -Notices THIRD-PARTY-NOTICES.txt
+```
+
+On macOS, with Rust for both targets and the Xcode command line tools:
+
+```
+python3 packaging/notices.py THIRD-PARTY-NOTICES.txt
+packaging/macos/build.sh
+packaging/macos/package.sh 0.1.0 THIRD-PARTY-NOTICES.txt
+```
+
+The files end up in `target/dist`. `packaging/windows/test.ps1` installs and
+removes Hoardling for real, so it refuses to start where Hoardling is in use.
+
+## Licences
+
+`packaging/notices.py` collects the licence texts of everything linked into the
+program. It fails if a dependency is under a licence that is not on its list.
+Slint's royalty-free licence also asks for a visible credit in the app or on the
+download page.
+
+## Icon
+
+The drawings are the SVG files in `packaging/icon`. The main one sits on a 16
+pixel grid. 20 and 24 pixels have their own drawings, because the main one blurs
+there, and so has 16 pixels on macOS. After a change, run
+`uv run packaging/icon/render.py` and commit what it writes.
