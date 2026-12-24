@@ -16,6 +16,7 @@ pub enum SplitError {
     TooManyParts { limit: usize },
     PatternTooLong { limit: usize },
     BadPattern { reason: String },
+    OnlyEmptyMatches,
     TooComplex,
     TooSlow,
 }
@@ -28,6 +29,10 @@ impl fmt::Display for SplitError {
                 write!(f, "the pattern is longer than {limit} bytes")
             }
             Self::BadPattern { reason } => write!(f, "the pattern cannot be used: {reason}"),
+            Self::OnlyEmptyMatches => write!(
+                f,
+                "the pattern matches no characters, so there is nothing to cut out"
+            ),
             Self::TooComplex => write!(f, "the pattern is too complex for a text of this size"),
             Self::TooSlow => write!(f, "splitting took too long and was stopped"),
         }
@@ -60,16 +65,39 @@ pub fn split_pattern<'t>(text: &'t str, pattern: &str) -> Result<Vec<&'t str>, S
                 reason: other.to_string(),
             },
         })?;
+    // A `\n` in the pattern also means the line break of Windows, so the search runs on a
+    // text without the `\r`, unless the pattern asks for it.
+    let unix = (text.contains("\r\n") && !pattern.contains(r"\r") && !pattern.contains('\r'))
+        .then(|| text.replace("\r\n", "\n"));
+    let (mut found_at, mut original_at) = (0, 0);
+    // Offsets have to come in rising order.
+    let mut original = |found: usize| {
+        if unix.is_none() {
+            return found;
+        }
+        while found_at < found {
+            let is_break = text.as_bytes()[original_at..].starts_with(b"\r\n");
+            original_at += if is_break { 2 } else { 1 };
+            found_at += 1;
+        }
+        original_at
+    };
     let mut parts = Vec::new();
     let mut part_start = 0;
-    for cut in regex.find_iter(text) {
+    let mut empty_match = false;
+    for cut in regex.find_iter(unix.as_deref().unwrap_or(text)) {
         if start.elapsed() > TIME_LIMIT {
             return Err(SplitError::TooSlow);
         }
-        if !cut.is_empty() {
-            add_part(&mut parts, &text[part_start..cut.start()])?;
-            part_start = cut.end();
+        if cut.is_empty() {
+            empty_match = true;
+            continue;
         }
+        add_part(&mut parts, &text[part_start..original(cut.start())])?;
+        part_start = original(cut.end());
+    }
+    if empty_match && part_start == 0 {
+        return Err(SplitError::OnlyEmptyMatches);
     }
     add_part(&mut parts, &text[part_start..])?;
     Ok(parts)
@@ -122,11 +150,35 @@ mod tests {
     #[test]
     fn an_empty_match_does_not_cut() {
         let text = format!("e\u{301}x{FAMILY}, שלום");
-        assert_eq!(split_pattern(&text, "").unwrap(), [text.as_str()]);
         assert_eq!(
             split_pattern(&text, r",?\s*").unwrap(),
             [format!("e\u{301}x{FAMILY}").as_str(), "שלום"]
         );
+    }
+
+    #[test]
+    fn a_pattern_without_any_text_to_cut_is_an_error() {
+        for pattern in ["", r"\b", "(?m)^", "x*"] {
+            assert_eq!(
+                split_pattern("one two", pattern).unwrap_err(),
+                SplitError::OnlyEmptyMatches,
+                "{pattern:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_break_in_a_pattern_also_means_a_windows_one() {
+        let text = "é\r\nb;\r\n\r\nc\r\r\nd\r\n";
+        for (pattern, parts) in [
+            (r"\n\n", &["é\r\nb;", "c\r\r\nd\r\n"][..]),
+            (r"\n", &["é", "b;", "c\r", "d"]),
+            (r"\r\n", &["é", "b;", "c\r", "d"]),
+            (r"(?m);$", &["é\r\nb", "\r\n\r\nc\r\r\nd\r\n"]),
+            ("x", &[text]),
+        ] {
+            assert_eq!(split_pattern(text, pattern).unwrap(), parts, "{pattern}");
+        }
     }
 
     #[test]
