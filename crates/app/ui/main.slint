@@ -147,12 +147,15 @@ component Preview inherits Rectangle {
         width: root.measure;
         height: Theme.row;
         spacing: Theme.gap;
-        QuietLabel {
+        if !root.data.source.is-empty: QuietLabel {
             text: root.data.source;
             horizontal-stretch: 1;
         }
 
-        QuietLabel { text: root.data.detail; }
+        if !root.data.detail.is-empty: QuietLabel {
+            text: root.data.detail;
+            horizontal-alignment: right;
+        }
     }
 
     body := Rectangle {

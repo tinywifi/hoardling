@@ -439,6 +439,7 @@ fn every_control_has_an_accessible_name() {
         PreviewKind::Files,
     ];
 
+    assert_named(&fixture);
     for kind in previews {
         fixture.window.set_preview(PreviewData {
             kind,
@@ -462,16 +463,18 @@ fn every_control_has_an_accessible_name() {
         }
         assert_eq!(fixture.built_rows().len(), 3);
 
-        for element in ElementQuery::from_root(&fixture.window).find_all() {
-            let role = element.accessible_role().unwrap_or(AccessibleRole::None);
-            if role == AccessibleRole::None {
-                continue;
-            }
-            let name = element.accessible_label().unwrap_or_default();
-            assert!(
-                !name.trim().is_empty(),
-                "{role:?} without a name in {kind:?}"
-            );
-        }
+        assert_named(&fixture);
+    }
+}
+
+fn assert_named(fixture: &Fixture) {
+    for element in ElementQuery::from_root(&fixture.window).find_all() {
+        let role = element.accessible_role().unwrap_or(AccessibleRole::None);
+        let name = element.accessible_label().unwrap_or_default();
+        assert!(
+            role == AccessibleRole::None || !name.trim().is_empty(),
+            "{role:?} {:?} without a name",
+            element.id()
+        );
     }
 }
