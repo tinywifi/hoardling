@@ -2,6 +2,7 @@ pub mod autostart;
 pub mod clipboard;
 pub mod elevate;
 pub(crate) mod http;
+pub mod notice;
 pub mod ocr;
 pub mod origin;
 mod owner;

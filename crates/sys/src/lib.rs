@@ -11,6 +11,7 @@ pub mod http;
 pub mod keystroke;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod notice;
 pub mod ocr;
 pub mod origin;
 pub mod place;

@@ -1,0 +1,141 @@
+use crate::Error;
+use crate::notice::{SHOWN_FOR, layout};
+use crate::shell::contained;
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
+    NSAccessibilityPostNotificationWithUserInfo, NSApplication, NSBackingStoreType, NSBeep,
+    NSLineBreakMode, NSPanel, NSScreen, NSStatusWindowLevel, NSTextField,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
+};
+use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString, NSTimer};
+use std::cell::RefCell;
+use std::ptr::NonNull;
+
+thread_local! {
+    static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+}
+
+struct Shown {
+    panel: Retained<NSPanel>,
+    timer: Retained<NSTimer>,
+}
+
+/// Replaces a notice that is still on the screen. Main thread only.
+pub fn show(text: &str) -> Result<(), Error> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Err(Error::Os(
+            "a notice can only be shown from the main thread".into(),
+        ));
+    };
+    hide();
+    let text = NSString::from_str(text);
+    let panel = make_panel(&text, mtm);
+    // Shows it without making our app the active one.
+    panel.orderFrontRegardless();
+    announce(&text, mtm);
+
+    let over = RcBlock::new(|_: NonNull<NSTimer>| contained(hide));
+    // SAFETY: the block runs on this thread's run loop and holds nothing.
+    let timer = unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(SHOWN_FOR.as_secs_f64(), false, &over)
+    };
+    SHOWN.replace(Some(Shown { panel, timer }));
+    Ok(())
+}
+
+/// The alert sound from the user's settings.
+pub fn sound() {
+    NSBeep();
+}
+
+fn hide() {
+    if let Some(shown) = SHOWN.take() {
+        shown.timer.invalidate();
+        shown.panel.close();
+    }
+}
+
+fn make_panel(text: &NSString, mtm: MainThreadMarker) -> Retained<NSPanel> {
+    let label = NSTextField::labelWithString(text, mtm);
+    label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    label.sizeToFit();
+    let natural = label.frame().size;
+    let line = NSSize::new(
+        natural.width.min(f64::from(layout::WIDEST_TEXT)),
+        natural.height,
+    );
+    let (beside, above) = (
+        f64::from(layout::BESIDE_TEXT),
+        f64::from(layout::ABOVE_TEXT),
+    );
+    label.setFrame(NSRect::new(NSPoint::new(beside, above), line));
+
+    let size = NSSize::new(line.width + 2.0 * beside, line.height + 2.0 * above);
+    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+        NSPanel::alloc(mtm),
+        NSRect::new(corner(size, mtm), size),
+        NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+        NSBackingStoreType::Buffered,
+        false,
+    );
+    // SAFETY: we hold a reference of our own, so closing must not take one.
+    unsafe { panel.setReleasedWhenClosed(false) };
+    panel.setLevel(NSStatusWindowLevel);
+    panel.setIgnoresMouseEvents(true);
+    // Our app is hidden or in the background nearly always.
+    panel.setHidesOnDeactivate(false);
+    panel.setCanHide(false);
+    panel.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::IgnoresCycle,
+    );
+    if let Some(content) = panel.contentView() {
+        content.addSubview(&label);
+    }
+    panel
+}
+
+/// Below the menu bar on the right, on the screen that has the keyboard.
+fn corner(size: NSSize, mtm: MainThreadMarker) -> NSPoint {
+    let Some(screen) = NSScreen::mainScreen(mtm) else {
+        return NSPoint::ZERO;
+    };
+    let area = screen.visibleFrame();
+    let gap = f64::from(layout::FROM_EDGE);
+    NSPoint::new(
+        area.origin.x + area.size.width - size.width - gap,
+        area.origin.y + area.size.height - size.height - gap,
+    )
+}
+
+fn announce(text: &NSString, mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    let text: &AnyObject = text.as_ref();
+    // SAFETY: the constants are always there, and this key takes a string.
+    unsafe {
+        NSAccessibilityPostNotificationWithUserInfo(
+            app.as_ref(),
+            NSAccessibilityAnnouncementRequestedNotification,
+            Some(&NSDictionary::from_slices(
+                &[NSAccessibilityAnnouncementKey],
+                &[text],
+            )),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notice_from_another_thread_is_an_error() {
+        // Tests never run on the main thread.
+        assert!(matches!(show("1 clip saved"), Err(Error::Os(_))));
+    }
+}
