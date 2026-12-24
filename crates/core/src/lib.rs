@@ -1,6 +1,8 @@
 pub mod archive;
 mod clip;
 pub mod compare;
+#[cfg(feature = "store")]
+mod expire;
 pub mod qr;
 mod rules;
 #[cfg(feature = "scripts")]
@@ -11,6 +13,8 @@ pub mod text_export;
 pub mod transform;
 
 pub use clip::{Capture, ClipId, Format, Kind};
+#[cfg(feature = "store")]
+pub use expire::Expiry;
 pub use rules::{PatternSpec, RuleError, RuleSpec, Rules};
 #[cfg(feature = "store")]
 pub use store::{Added, Error, Opened, Row, Store};

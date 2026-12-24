@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
-const FREE_PAGES_PER_DELETE: u32 = 256;
+pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
 
 // One entry per schema version. Nothing has shipped yet, so version 1 is
 // still edited in place; once it ships, changes go in a new entry.
@@ -18,7 +18,8 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
         source_app TEXT,
         created_at INTEGER NOT NULL,
         used_at INTEGER NOT NULL,
-        size INTEGER NOT NULL
+        size INTEGER NOT NULL,
+        keep INTEGER NOT NULL DEFAULT 0
     );
     CREATE UNIQUE INDEX clips_hash ON clips(hash);
     CREATE UNIQUE INDEX clips_seq ON clips(seq);
@@ -96,7 +97,7 @@ pub struct Opened {
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
     max_clip_bytes: u64,
 }
 
@@ -245,13 +246,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut removed = 0;
-        {
-            let mut stmt = tx.prepare_cached("DELETE FROM clips WHERE id = ?1")?;
-            for id in ids {
-                removed += stmt.execute([id.0])?;
-            }
-        }
+        let removed = delete_in(&tx, ids)?;
         tx.commit()?;
         if removed > 0 {
             self.compact(FREE_PAGES_PER_DELETE)?;
@@ -308,6 +303,15 @@ fn migrate(conn: &Connection) -> Result<(), Error> {
         tx.commit()?;
     }
     Ok(())
+}
+
+pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<usize> {
+    let mut stmt = conn.prepare_cached("DELETE FROM clips WHERE id = ?1")?;
+    let mut removed = 0;
+    for id in ids {
+        removed += stmt.execute([id.0])?;
+    }
+    Ok(removed)
 }
 
 fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {
