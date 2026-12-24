@@ -95,9 +95,14 @@ impl Health {
                     Recording::On | Recording::Paused => None,
                 };
             }
+            // Only a start ends `stopped`: a late read says nothing about the listener.
             Event::ListenerFailed(fault) => {
-                self.stopped = fault == ListenerFault::NotStarted;
-                self.status.listener = Some(listener_problem(fault));
+                if fault == ListenerFault::NotStarted {
+                    self.stopped = true;
+                    self.status.listener = Some(listener_problem(fault));
+                } else if !self.stopped {
+                    self.status.listener = Some(listener_problem(fault));
+                }
             }
             Event::ListenerStarted => {
                 // Only the failure to start is over: a missed copy stays said.
@@ -107,8 +112,9 @@ impl Health {
             }
             Event::Copied { change } => {
                 self.seen = Some(change);
-                self.stopped = false;
-                self.status.listener = None;
+                if !self.stopped {
+                    self.status.listener = None;
+                }
             }
             Event::Seen { change } => self.seen = Some(change),
             Event::Hotkeys(failed) => {
@@ -273,19 +279,48 @@ mod tests {
         health.handle(Event::ListenerFailed(ListenerFault::NotStarted));
         let problem = health.status().listener.clone();
         assert_eq!(
-            health.handle(Event::Shown { change: 2 }),
+            health.handle(Event::Shown { change: 1 }),
             Action::RestartListener
         );
         // It keeps the sentence that says what is wrong.
         assert_eq!(health.status().listener, problem);
         health.handle(Event::ListenerStarted);
         assert_eq!(health.status().listener, None);
-        assert_eq!(health.handle(Event::Shown { change: 2 }), Action::Nothing);
+        assert_eq!(health.handle(Event::Shown { change: 1 }), Action::Nothing);
 
         // Starting again does not unsay that a copy was missed.
         health.handle(Event::Shown { change: 3 });
         health.handle(Event::ListenerStarted);
         assert!(health.status().listener.is_some());
+    }
+
+    #[test]
+    fn a_busy_clipboard_is_said_until_a_copy_gets_through() {
+        let mut health = seen(1);
+        health.handle(Event::ListenerFailed(ListenerFault::ClipboardBusy));
+        let problem = health.status().listener.clone().unwrap();
+        assert!(problem.sentence.contains("kept the clipboard open"));
+        assert_eq!(health.handle(Event::Shown { change: 1 }), Action::Nothing);
+        health.handle(Event::Copied { change: 2 });
+        assert_eq!(health.status().listener, None);
+    }
+
+    #[test]
+    fn a_late_read_does_not_end_the_retries() {
+        for late in [
+            Event::ListenerFailed(ListenerFault::ClipboardBusy),
+            Event::Copied { change: 1 },
+        ] {
+            let mut health = seen(1);
+            health.handle(Event::ListenerFailed(ListenerFault::NotStarted));
+            let problem = health.status().listener.clone();
+            health.handle(late);
+            assert_eq!(health.status().listener, problem);
+            assert_eq!(
+                health.handle(Event::Shown { change: 1 }),
+                Action::RestartListener
+            );
+        }
     }
 
     #[test]
