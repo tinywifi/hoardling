@@ -61,9 +61,11 @@ only what you trust.
 - A program has 5 seconds and may write 4 MiB. Past either limit it is ended, and `run` is an
   error; a cut-off output is never returned.
 - An exit code other than 0 is an error that shows the code.
-- `run` waits until the program and everything it started have closed the output. When it returns,
-  whatever is still running of them is ended. A process on macOS that moves to another process group
-  or session gets away from this.
+- `run` waits until the program and everything it started have closed the output. On Windows a
+  process that was started in the background usually keeps the output open until it ends, even if
+  its own output goes elsewhere, so there `run` waits for it too. When `run` returns, whatever is
+  still running of them is ended. A process on macOS that moves to another process group or session
+  gets away from this.
 
 Time spent waiting for programs does not count against the 250 ms below. It has a limit of its own:
 once a script has waited 5 seconds in total, the next `run` is an error. The script and its programs

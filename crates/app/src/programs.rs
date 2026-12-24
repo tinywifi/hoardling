@@ -415,8 +415,11 @@ mod tests {
         let marker = dir.path().join("marker");
         let family = program("family", &[marker.to_str().unwrap(), "2"]);
         output(Programs::new(&[family]).run("family", ""));
+        // On Windows the child inherits the output even when its own goes
+        // elsewhere, so there `run` waits for it and the marker is written.
+        let before = marker.exists();
         thread::sleep(Duration::from_secs(4));
-        assert!(!marker.exists(), "the child of the program lived on");
+        assert_eq!(marker.exists(), before, "the child of the program lived on");
     }
 
     #[test]
