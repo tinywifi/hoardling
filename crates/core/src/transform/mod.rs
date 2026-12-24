@@ -191,6 +191,39 @@ fn position_of(text: &str, offset: usize) -> (usize, usize) {
     (line, column)
 }
 
+/// The tool at `step`, counted from 0, could not be used on what the steps before it made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainError {
+    pub step: usize,
+    pub tool: Transform,
+    pub error: TransformError,
+}
+
+impl fmt::Display for ChainError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "step {} ({}): {}",
+            self.step + 1,
+            self.tool.id(),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for ChainError {}
+
+/// Runs each tool on the result of the one before it.
+pub fn chain(input: &str, tools: &[Transform]) -> Result<String, ChainError> {
+    let mut text = input.to_string();
+    for (step, &tool) in tools.iter().enumerate() {
+        text = tool
+            .apply(&text)
+            .map_err(|error| ChainError { step, tool, error })?;
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +237,36 @@ mod tests {
     fn slashes_flip() {
         assert_eq!(run(Transform::ForwardSlashes, "C:\\a\\b/c"), "C:/a/b/c");
         assert_eq!(run(Transform::BackSlashes, "a/b\\c"), "a\\b\\c");
+    }
+
+    #[test]
+    fn a_chain_runs_its_tools_in_order() {
+        use Transform::*;
+        assert_eq!(
+            chain(" b\na \nb", &[TrimLines, UniqueLines, SortLines]).unwrap(),
+            "a\nb"
+        );
+        assert_eq!(chain("é", &[UrlEncode, Lower]).unwrap(), "%c3%a9");
+        assert_eq!(chain("é", &[Lower, UrlEncode]).unwrap(), "%C3%A9");
+        assert_eq!(chain("as it was", &[]).unwrap(), "as it was");
+    }
+
+    #[test]
+    fn a_chain_names_the_tool_that_failed() {
+        use Transform::*;
+        let error = chain("eyJhIjo=", &[Trim, Base64Decode, PrettyJson, Upper]).unwrap_err();
+        assert_eq!(
+            error,
+            ChainError {
+                step: 2,
+                tool: PrettyJson,
+                error: TransformError::InvalidJson { line: 1, column: 6 },
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "step 3 (pretty-json): not valid JSON (line 1, column 6)"
+        );
     }
 
     #[test]
