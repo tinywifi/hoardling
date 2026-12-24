@@ -21,7 +21,11 @@ pub enum Job {
         limit: u32,
         ticket: u64,
     },
-    Preview(ClipId),
+    Preview {
+        id: ClipId,
+        /// What an image can fill, in pixels.
+        room: (u32, u32),
+    },
     Paste {
         id: ClipId,
         plain: bool,
@@ -144,8 +148,8 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Rows { ticket, rows });
                 Ok(())
             }
-            Job::Preview(id) => {
-                let preview = Preview::of(self.store.formats(id)?);
+            Job::Preview { id, room } => {
+                let preview = Preview::of(self.store.formats(id)?, room);
                 (self.reply)(Reply::Preview(id, preview));
                 Ok(())
             }
@@ -218,7 +222,7 @@ fn next(queue: &Receiver<Job>, patience: Option<Duration>) -> Result<Job, RecvTi
 
 fn is_outdated(job: &Job, later: &VecDeque<Job>) -> bool {
     let is_list = |job: &Job| matches!(job, Job::List { .. });
-    let is_preview = |job: &Job| matches!(job, Job::Preview(_));
+    let is_preview = |job: &Job| matches!(job, Job::Preview { .. });
     is_list(job) && later.iter().any(is_list) || is_preview(job) && later.iter().any(is_preview)
 }
 

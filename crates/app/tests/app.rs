@@ -114,6 +114,13 @@ impl App {
         settle();
     }
 
+    fn hold(&self, key: Key) {
+        let text = key.into();
+        self.window()
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text });
+    }
+
     fn type_text(&self, text: &str) {
         for letter in text.chars() {
             self.press(letter);
@@ -251,11 +258,7 @@ fn paste_hides_first() {
 #[test]
 fn plain_paste_keeps_only_text() {
     let app = App::open_with(&["one"]);
-    let shift = SharedString::from(Key::Shift);
-    let window = app.window();
-    window
-        .window()
-        .dispatch_event(WindowEvent::KeyPressed { text: shift });
+    app.hold(Key::Shift);
     app.press(Key::Return);
     app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
     assert_eq!(app.fake.written(), [format("text/plain", "one")]);
@@ -385,6 +388,83 @@ fn enter_waits_for_the_search() {
     assert!(app.view.is_open());
     app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
     assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
+fn enter_right_after_the_hotkey_pastes_the_newest_clip() {
+    let app = App::open_with(&["one"]);
+    app.view.on_event(HOTKEY);
+    app.view.on_event(HOTKEY);
+    assert_eq!(app.lines(), [""; 0]);
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+}
+
+#[test]
+fn a_click_during_a_search_is_for_the_clip_that_was_clicked() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.type_text("apple");
+    app.window().invoke_chosen(0, false);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "pear"));
+}
+
+#[test]
+fn keys_come_from_the_settings() {
+    let mut settings = Settings::default();
+    settings.keys.bind("delete", Some("Ctrl+D")).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.copy("one");
+    app.view.open();
+    app.until("the rows", |app| app.lines() == ["one"]);
+    let hints: Vec<_> = app.window().get_keys().iter().collect();
+    assert!(
+        hints
+            .iter()
+            .any(|h| h.key == "Ctrl+D" && h.action == "remove")
+    );
+
+    app.press(Key::Delete);
+    assert_eq!(app.lines(), ["one"]);
+    app.hold(Key::Control);
+    app.press('d');
+    assert_eq!(app.lines(), [""; 0]);
+}
+
+#[test]
+fn images_are_made_for_the_room_they_have() {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 2000, 1000);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[9; 2_000_000]).unwrap();
+    writer.finish().unwrap();
+
+    let app = App::new();
+    app.view.open();
+    app.fake.copy(Capture {
+        formats: vec![Format {
+            name: "image/png".into(),
+            data: png,
+        }],
+        source_app: None,
+        at: 0,
+    });
+    app.view.on_event(Event::ClipboardChanged);
+    let fits = |app: &App| {
+        let window = app.window();
+        let image = window.get_preview().image.size();
+        image.width > 0 && image.width == window.get_preview_width() as u32
+    };
+    app.until("the image", fits);
+    let before = app.window().get_preview().image.size();
+    app.window()
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    settle();
+    app.until("a larger one", fits);
+    assert!(app.window().get_preview().image.size().width > before.width);
 }
 
 #[test]

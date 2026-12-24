@@ -1,16 +1,18 @@
 use crate::cli::Command;
 use crate::clipboard::{self, Done, Requests};
+use crate::direction::is_rtl;
+use crate::footer;
 use crate::instance::Answer;
 use crate::preview::{Content, Preview};
 use crate::settings::{self, Loaded};
 use crate::worker::{self, Job, Reply, now_ms};
-use crate::{ClipRow, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind};
+use crate::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
 use hoardling_core::{ClipId, Row, Store};
 use hoardling_sys::{Blocked, Event, Pasted, Platform, utc_offset_minutes};
-use slint::language::ColorScheme;
+use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
-    Timer, VecModel,
+    SharedString, Timer, VecModel,
 };
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -94,20 +96,14 @@ pub struct View {
     ticket: Cell<u64>,
     /// Whether the next rows keep the selection, or start at the top as after typing.
     follow: Cell<bool>,
-    waiting: Cell<Option<Key>>,
+    /// A command for the clip on top of the search that is under way, not for one that happens to
+    /// be there still.
+    waiting: RefCell<Option<SharedString>>,
     /// What to say when the window opens.
     notice: RefCell<String>,
     paused: Cell<bool>,
     pasting: Cell<bool>,
     permission: Cell<Permission>,
-}
-
-/// A key pressed while a search is under way. It is for the clip on top of the answer, not for one
-/// that happens to be there still.
-#[derive(Clone, Copy)]
-enum Key {
-    Paste { plain: bool },
-    Delete,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -146,7 +142,7 @@ impl View {
             previewed: Cell::default(),
             ticket: Cell::default(),
             follow: Cell::default(),
-            waiting: Cell::default(),
+            waiting: RefCell::default(),
             notice: RefCell::default(),
             paused: Cell::default(),
             pasting: Cell::default(),
@@ -255,8 +251,8 @@ impl View {
     fn build(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
         let window = MainWindow::new()?;
         window
-            .global::<Palette>()
-            .set_color_scheme(match self.loaded.borrow().settings.theme {
+            .global::<Theme>()
+            .set_wanted(match self.loaded.borrow().settings.theme {
                 settings::Theme::System => ColorScheme::Unknown,
                 settings::Theme::Light => ColorScheme::Light,
                 settings::Theme::Dark => ColorScheme::Dark,
@@ -270,10 +266,17 @@ impl View {
                 f(&view);
             }
         };
+        let keyed = Rc::downgrade(self);
+        window.on_key(move |text, held| {
+            let view = keyed.upgrade();
+            view.is_some_and(|view| view.on_key(&text, &held))
+        });
         let view = with.clone();
         window.on_search(move |_| view(&|view| view.on_search()));
         let view = with.clone();
-        window.on_moved(move |_| view(&|view| view.preview()));
+        window.on_moved(move |_, _| view(&|view| view.preview()));
+        let view = with.clone();
+        window.on_preview_resized(move || view(&|view| view.on_resized()));
         let view = with.clone();
         window.on_chosen(move |index, plain| view(&|view| view.on_chosen(index, plain)));
         let view = with.clone();
@@ -383,12 +386,38 @@ impl View {
         self.show();
     }
 
+    fn on_key(&self, text: &str, held: &KeyboardModifiers) -> bool {
+        let command = {
+            let loaded = self.loaded.borrow();
+            loaded.settings.keys.pressed(text, held).map(str::to_string)
+        };
+        command.is_some_and(|id| self.run(&id))
+    }
+
+    /// Does what a command id stands for. `false` when it means nothing here.
+    pub fn run(&self, id: &str) -> bool {
+        let Some(window) = self.window() else {
+            return false;
+        };
+        let searching = !self.follow.get();
+        if searching && ["paste", "paste-plain", "delete"].contains(&id) {
+            self.waiting.replace(Some(id.into()));
+            return true;
+        }
+        window.invoke_run(id.into())
+    }
+
+    fn show_keys(&self, window: &MainWindow) {
+        window.set_keys(footer::hints(window, &self.loaded.borrow().settings.keys));
+    }
+
     fn on_search(&self) {
         self.follow.set(false);
         self.waiting.take();
         self.refresh();
         if let Some(window) = self.window() {
             window.set_notice("".into());
+            self.show_keys(&window);
         }
     }
 
@@ -429,15 +458,11 @@ impl View {
         window.set_loading(false);
         window.set_selected(index as i32);
         window.set_rows(ModelRc::from(model));
-        match self.waiting.take() {
-            Some(Key::Paste { plain }) => self.on_chosen(index as i32, plain),
-            Some(Key::Delete) => self.on_removed(index as i32),
-            None => self.preview(),
+        self.show_keys(&window);
+        self.preview();
+        if let Some(id) = self.waiting.take() {
+            window.invoke_run(id);
         }
-    }
-
-    fn is_searching(&self) -> bool {
-        !self.follow.get()
     }
 
     fn preview(&self) {
@@ -447,8 +472,26 @@ impl View {
             return;
         }
         match id {
-            Some(id) => self.send(Job::Preview(id)),
+            Some(id) => self.look_up(&window, id),
             None => window.set_preview(PreviewData::default()),
+        }
+    }
+
+    fn look_up(&self, window: &MainWindow, id: ClipId) {
+        let room = (window.get_preview_width(), window.get_preview_height());
+        self.send(Job::Preview {
+            id,
+            room: (room.0 as u32, room.1 as u32),
+        });
+    }
+
+    // An image is only as large as it was shown. Text finds its own way into the new size.
+    fn on_resized(&self) {
+        if let Some(window) = self.window()
+            && let Some(id) = self.previewed.get()
+            && window.get_preview().kind == PreviewKind::Image
+        {
+            self.look_up(&window, id);
         }
     }
 
@@ -465,13 +508,10 @@ impl View {
             preview,
             self.loaded.borrow().settings.fixed_width,
         ));
+        self.show_keys(&window);
     }
 
     fn on_chosen(&self, index: i32, plain: bool) {
-        if self.is_searching() {
-            self.waiting.set(Some(Key::Paste { plain }));
-            return;
-        }
         let Some(id) = self.id_at(index as usize) else {
             return;
         };
@@ -482,10 +522,6 @@ impl View {
 
     // The row goes at once, so that the next Delete is for the clip that took its place.
     fn on_removed(&self, index: i32) {
-        if self.is_searching() {
-            self.waiting.set(Some(Key::Delete));
-            return;
-        }
         let at = index as usize;
         let (Some(window), Some(id)) = (self.window(), self.id_at(at)) else {
             return;
@@ -500,6 +536,7 @@ impl View {
         self.ticket.set(self.ticket.get() + 1);
         window.set_selected(at.min(left.saturating_sub(1)) as i32);
         window.set_notice("".into());
+        self.show_keys(&window);
         self.send(Job::Delete(vec![id]));
         self.preview();
     }
@@ -590,6 +627,7 @@ fn preview_data(row: &Row, preview: Preview, fixed_width: bool) -> PreviewData {
             } else {
                 PreviewKind::Prose
             };
+            data.rtl = is_rtl(&text);
             data.text = text.into();
         }
         Content::Colour(text, [r, g, b]) => {

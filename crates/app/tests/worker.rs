@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(20);
+const ROOM: (u32, u32) = (800, 400);
 
 struct Worker {
     jobs: Sender<Job>,
@@ -102,7 +103,8 @@ fn stale_searches_are_dropped() {
     ));
     for ticket in 2..=5 {
         jobs.send(list("a", ticket)).unwrap();
-        jobs.send(Job::Preview(ClipId(ticket as i64))).unwrap();
+        let id = ClipId(ticket as i64);
+        jobs.send(Job::Preview { id, room: ROOM }).unwrap();
     }
     jobs.send(Job::Stop).unwrap();
     drop(go);
@@ -236,7 +238,7 @@ fn previews_are_made_from_the_stored_clip() {
     let worker = Worker::new(&Settings::default());
     worker.store(&[("text/plain", b"one\ntwo")]);
     let id = worker.list("")[0].id;
-    worker.send(Job::Preview(id));
+    worker.send(Job::Preview { id, room: ROOM });
     match worker.next() {
         Reply::Preview(of, preview) => {
             assert_eq!(of, id);

@@ -184,7 +184,7 @@ fn pressed_chord(text: &str, held: &KeyboardModifiers) -> Option<String> {
         (cmd, "Cmd+"),
     ];
     let mods = mods.iter().filter(|(on, _)| *on).map(|(_, name)| *name);
-    Some(mods.collect::<String>() + &key)
+    Some(mods.collect::<String>() + key.as_str())
 }
 
 /// A chord with the names that are printed on the keyboard.
