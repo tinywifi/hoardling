@@ -510,3 +510,19 @@ fn since_accepts_a_time() {
         );
     }
 }
+
+#[test]
+fn letters_match_in_every_case() {
+    let store = store_with(&["Входящие", "ΟΔΥΣΣΕΑΣ", "İstanbul", "ISPARTA", "ılık çay"]);
+    for (word, queries) in [
+        ("Входящие", ["ВХОДЯЩИЕ", "вх", "вход*ИЕ", "/ВХОД/"]),
+        ("ΟΔΥΣΣΕΑΣ", ["οδυσσεας", "ας", "οδ*ας", "/εας/"]),
+        ("İstanbul", ["istanbul", "ıSTANBUL", "ist*UL", "İSTANBUL"]),
+        ("ISPARTA", ["ısparta", "isparta", "İSP*ta", "ıSPA"]),
+        ("ılık çay", ["ILIK", "ilik", "İL", "ıl*ÇAY"]),
+    ] {
+        for query in queries {
+            assert_eq!(find(&store, query), [word], "{query}");
+        }
+    }
+}

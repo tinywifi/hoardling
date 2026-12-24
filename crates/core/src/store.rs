@@ -1,4 +1,4 @@
-use crate::search::read_head;
+use crate::search::{one_i, read_head};
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
@@ -659,7 +659,7 @@ pub(crate) fn index_text(conn: &Connection, id: i64) -> Result<(), Error> {
         return Ok(());
     }
     conn.prepare_cached("INSERT INTO clip_text (rowid, text) VALUES (?1, ?2)")?
-        .execute(params![id, text])?;
+        .execute(params![id, one_i(&text)])?;
     Ok(())
 }
 

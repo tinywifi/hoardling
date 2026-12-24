@@ -312,7 +312,7 @@ impl Sql {
     }
 
     fn trigram(&mut self, text: &str) {
-        let phrase = format!("\"{}\"", text.replace('"', "\"\""));
+        let phrase = format!("\"{}\"", one_i(text).replace('"', "\"\""));
         let n = self.bind(phrase.into());
         self.conds.push(format!(
             "c.id IN (SELECT rowid FROM clip_text WHERE clip_text MATCH ?{n})"
@@ -347,6 +347,16 @@ pub(crate) fn fold(s: &str) -> String {
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+// Neither the index nor a regex takes the Turkish letters for a form of i.
+pub(crate) fn one_i(text: &str) -> String {
+    text.replace(['İ', 'ı'], "i")
+}
+
+// The same for a regex. No escape sequence in it may hold an i.
+fn any_i(pattern: &str) -> String {
+    pattern.replace(['i', 'I', 'İ', 'ı'], "[iİı]")
 }
 
 fn token_spans(input: &str) -> Vec<(usize, usize)> {
@@ -560,7 +570,7 @@ fn wildcard_regex(pattern: &str) -> Result<Regex, QueryError> {
             c => re.push_str(&regex::escape(&c.to_string())),
         }
     }
-    RegexBuilder::new(&re)
+    RegexBuilder::new(&any_i(&re))
         .case_insensitive(true)
         .dot_matches_new_line(true)
         .size_limit(REGEX_SIZE_LIMIT)
@@ -570,7 +580,7 @@ fn wildcard_regex(pattern: &str) -> Result<Regex, QueryError> {
 }
 
 fn literal_regex(text: &str) -> Result<Regex, QueryError> {
-    RegexBuilder::new(&regex::escape(text))
+    RegexBuilder::new(&any_i(&regex::escape(text)))
         .case_insensitive(true)
         .build()
         .map_err(QueryError::Regex)
