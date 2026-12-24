@@ -26,4 +26,4 @@ jobs:
         if: runner.os == 'Linux'
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Clipboard and focus are shared by the whole desktop session.
-      - run: cargo test --workspace -- --test-threads=1
+      - run: cargo test --workspace --no-fail-fast -- --test-threads=1
