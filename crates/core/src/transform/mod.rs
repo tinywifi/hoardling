@@ -230,6 +230,7 @@ pub fn chain(input: &str, tools: &[Transform]) -> Result<String, ChainError> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use std::time::{Duration, Instant};
 
     pub(super) fn run(t: Transform, input: &str) -> String {
         t.apply(input).expect("transform should succeed")
@@ -269,6 +270,44 @@ mod tests {
             error.to_string(),
             "step 3 (pretty-json): not valid JSON (line 1, column 6)"
         );
+    }
+
+    // A release build takes 16 MiB, and --nocapture shows the slowest text for each tool.
+    #[test]
+    fn large_inputs_finish_quickly() {
+        let size = if cfg!(debug_assertions) {
+            1 << 17
+        } else {
+            1 << 24
+        };
+        let fill = |unit: &str| unit.repeat(size / unit.len());
+        let numbered: String = (0..size / 16)
+            .map(|i| format!("Line {:010}\n", i * 7_919 % 1_000_003))
+            .collect();
+        let texts = [
+            ("lines", numbered),
+            ("breaks", fill("\n")),
+            ("spaces", fill(" ")),
+            ("letters", fill("a")),
+            ("marks", fill("\u{301}\u{316}")),
+            ("words", fill("Crème Brûlée שלום Привет 👩\u{200d}👧 ")),
+            ("json", format!("[{}0]", fill("{\"k\": [1.0, \"é\"]},"))),
+            ("codes", fill("%D7%A9")),
+            ("paths", fill("\"file:///C:/a%20b/c\"\r\n")),
+        ];
+        for &tool in Transform::ALL {
+            let (time, name) = texts
+                .iter()
+                .map(|(name, text)| {
+                    let start = Instant::now();
+                    let _ = tool.apply(text);
+                    (start.elapsed(), name)
+                })
+                .max()
+                .expect("there are texts");
+            println!("{:<16} {time:>8.2?} on {name}", tool.id());
+            assert!(time < Duration::from_secs(20), "{} on {name}", tool.id());
+        }
     }
 
     #[test]

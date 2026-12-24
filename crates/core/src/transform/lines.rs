@@ -256,6 +256,16 @@ mod tests {
     }
 
     #[test]
+    fn every_script_survives_the_line_tools() {
+        let text = "e\u{301} שָׁלוֹם  привет\n👨\u{200d}👩\u{200d}👧  हिन्दी";
+        assert_eq!(
+            run(Transform::CollapseSpaces, text),
+            "e\u{301} שָׁלוֹם привет\n👨\u{200d}👩\u{200d}👧 हिन्दी"
+        );
+        assert_eq!(run(Transform::JoinWrapped, text), text.replace('\n', " "));
+    }
+
+    #[test]
     fn wrapped_lines_join_and_paragraphs_stay() {
         assert_eq!(
             run(
