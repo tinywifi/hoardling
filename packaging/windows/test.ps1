@@ -163,6 +163,11 @@ function MakeClips([string] $folder) {
 
 function Hashes { (Get-ChildItem -Recurse -File $data | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }) -join "`n" }
 
+function MenuTarget {
+    $folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $menu))
+    $folder.ParseName((Split-Path -Leaf $menu)).GetLink.Path
+}
+
 function LoginEntry { (Get-ItemProperty $run).Hoardling }
 
 function CheckRemoved {
@@ -179,7 +184,7 @@ Check 'it installed for this user only' ([bool](Select-String 'Administrative in
 Check 'the program is there' (Test-Path $exe)
 Check 'the licences are there' ((Test-Path "$app\LICENSE.txt") -and (Test-Path "$app\THIRD-PARTY-NOTICES.txt"))
 Check 'it is not a portable copy' (-not (Test-Path "$app\portable"))
-Check 'the Start menu entry opens it' ((New-Object -ComObject WScript.Shell).CreateShortcut($menu).TargetPath -eq $exe)
+Check 'the Start menu entry opens it' ((MenuTarget) -eq $exe)
 $entry = @(Get-ChildItem "HKCU:\$entries" | Where-Object { $_.GetValue('DisplayName') -like 'Hoardling*' })
 Check 'there is one uninstall entry' ($entry.Count -eq 1)
 Check 'it names the version' ($entry[0].GetValue('DisplayVersion') -eq $Version)
@@ -291,6 +296,19 @@ Check 'setup refuses' ((Install "/DIR=`"$portable`"") -ne 0)
 Check 'nothing was added' (((Get-ChildItem $portable).Name -join ' ') -eq 'portable')
 CheckRemoved
 
+'== a folder with spaces and other letters'
+$app = "$work\Zoë Müller's 東京\Hoardling"
+$exe = "$app\hoardling.exe"
+Check 'setup succeeds' ((Install "/DIR=`"$app`"") -eq 0)
+Check 'the Start menu entry opens it' ((MenuTarget) -eq $exe)
+Set-ItemProperty $run Hoardling "`"$exe`" --hidden"
+$process = StartStandIn
+Check 'an update finds it again' ((Install) -eq 0)
+Check 'the running copy quit' $process.HasExited
+Check 'the program was replaced' ((Get-FileHash $exe).Hash -eq $packaged)
+Check 'the uninstaller succeeds' ((Uninstall) -eq 0)
+CheckRemoved
+Check 'the login entry is gone' (-not (LoginEntry))
 Remove-Item -Recurse $data
 
 '== the portable zip'
