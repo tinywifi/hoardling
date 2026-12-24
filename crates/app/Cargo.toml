@@ -47,6 +47,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+global-hotkey.workspace = true
 minisign.workspace = true
 tempfile.workspace = true
 
