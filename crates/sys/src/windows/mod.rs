@@ -1,6 +1,7 @@
 pub mod autostart;
 pub mod clipboard;
 pub mod elevate;
+pub(crate) mod http;
 pub mod ocr;
 pub mod paste;
 pub mod place;

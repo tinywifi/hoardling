@@ -16,6 +16,9 @@ path = "src/main.rs"
 [dependencies]
 hoardling-core = { workspace = true, features = ["scripts"] }
 hoardling-sys.workspace = true
+minisign-verify.workspace = true
+semver.workspace = true
+sha2.workspace = true
 toml_edit.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -30,6 +33,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+minisign.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

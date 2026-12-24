@@ -4,6 +4,8 @@ use std::fmt;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub mod fake;
 
+#[cfg(any(windows, target_os = "macos"))]
+pub mod http;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod ocr;
