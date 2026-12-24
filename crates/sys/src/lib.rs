@@ -21,6 +21,7 @@ mod strips;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub mod type_text;
 pub mod volume;
+pub mod wake;
 #[cfg(windows)]
 pub mod windows;
 

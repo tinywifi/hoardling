@@ -7,3 +7,4 @@ pub mod paste;
 pub mod place;
 pub mod type_text;
 pub(crate) mod volume;
+pub mod wake;
