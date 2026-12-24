@@ -1,4 +1,4 @@
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -13,6 +13,10 @@ pub enum TextFormat {
     Lines { separator: String },
     /// Made safe for spreadsheets, so it is not always the exact text: an
     /// apostrophe is put before anything a spreadsheet could run as a formula.
+    ///
+    /// One offset holds for the whole file. Clips from the other side of a clock
+    /// change show a time that is an hour off, but the offset beside it keeps
+    /// the moment exact.
     Csv { utc_offset_minutes: i32 },
 }
 
@@ -92,6 +96,10 @@ fn is_formula(piece: &str) -> bool {
 /// Writes the stored PNG into a folder per group and returns its path, or
 /// `None` if the clip has no image. Existing files are never replaced. A group
 /// folder that is a link is refused, but `folder` itself may be one.
+///
+/// Deeply nested groups can exceed the path length of the system. That is an
+/// error for this clip only, so count it and go on with the next one. The name
+/// is an hour off if the offset is not the one of the day of the copy.
 pub fn save_image(
     folder: &Path,
     e: &Entry,
@@ -119,7 +127,7 @@ pub fn save_image(
     let time = time_with_seconds(e.used_at, utc_offset_minutes).replace(':', ".");
     let mut path = dir.join(format!("{time}.png"));
     let mut number = 1;
-    let mut file = loop {
+    let file = loop {
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 number += 1;
@@ -128,13 +136,23 @@ pub fn save_image(
             opened => break opened?,
         }
     };
-    if let Err(e) = file.write_all(png) {
+    fill(file, &path, png)?;
+    Ok(Some(path))
+}
+
+fn fill(mut file: File, path: &Path, png: &[u8]) -> io::Result<()> {
+    // A network share may report a failed write only when the file is synced.
+    let written = file.write_all(png).and_then(|()| match file.sync_all() {
+        // macOS says this for drives that cannot sync, though the write worked.
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(()),
+        synced => synced,
+    });
+    if written.is_err() {
         // Half an image would look like a finished export.
         drop(file);
-        let _ = fs::remove_file(&path);
-        return Err(e);
+        let _ = fs::remove_file(path);
     }
-    Ok(Some(path))
+    written
 }
 
 /// Turns any text into one file or folder name that Windows and macOS accept
@@ -605,6 +623,20 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(fs::read(path).unwrap(), data);
+    }
+
+    // The first device refuses to be written, the second only to be synced.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unfinished_image_is_reported_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        for device in ["/dev/full", "/dev/null"] {
+            fs::write(&path, "half").unwrap();
+            let file = OpenOptions::new().write(true).open(device).unwrap();
+            assert!(fill(file, &path, b"png").is_err(), "{device}");
+            assert!(!path.exists());
+        }
     }
 
     #[test]
