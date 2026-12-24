@@ -566,9 +566,10 @@ pub(crate) mod tests {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
         // The handlers and the OS hotkeys are process wide, so one shell at a time.
+        // The wake tests are in it because a new taskbar is announced to all windows.
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-        fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+        pub(crate) fn exclusive() -> std::sync::MutexGuard<'static, ()> {
             ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
         }
 

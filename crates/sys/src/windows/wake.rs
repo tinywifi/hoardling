@@ -164,7 +164,7 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::tests::live::pump_until;
+    use crate::shell::tests::live::{exclusive, pump_until};
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -193,6 +193,7 @@ mod tests {
 
     #[test]
     fn waking_is_reported_once() {
+        let _lock = exclusive();
         let (watch, count) = counting();
         power_event(&watch, PBT_APMSUSPEND);
         power_event(&watch, PBT_APMRESUMEAUTOMATIC);
@@ -205,6 +206,7 @@ mod tests {
 
     #[test]
     fn a_new_taskbar_is_reported() {
+        let _lock = exclusive();
         let (_watch, count) = counting();
         unsafe {
             PostMessageW(
@@ -221,6 +223,7 @@ mod tests {
 
     #[test]
     fn a_dropped_watch_is_silent() {
+        let _lock = exclusive();
         let (watch, count) = counting();
         let window = watch._window.0;
         power_event(&watch, PBT_APMRESUMEAUTOMATIC);
@@ -232,6 +235,7 @@ mod tests {
 
     #[test]
     fn the_callback_may_drop_the_watch() {
+        let _lock = exclusive();
         let slot: Rc<RefCell<Option<Watch>>> = Rc::default();
         let count = Rc::new(Cell::new(0));
         let (inner, counter) = (slot.clone(), count.clone());
