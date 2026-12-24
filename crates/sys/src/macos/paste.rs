@@ -1,7 +1,10 @@
 use crate::{Blocked, Error, Pasted};
+use objc2::MainThreadMarker;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{msg_send, sel};
-use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSWorkspace,
+};
 use objc2_application_services::{
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
 };
@@ -19,7 +22,8 @@ type Pid = i32;
 static TARGET: Mutex<Option<Pid>> = Mutex::new(None);
 
 const POLL: Duration = Duration::from_millis(10);
-const POLLS: u32 = 30;
+// Two waits of this length, so about 300 ms in the worst case.
+const POLLS: u32 = 15;
 const SETTLE: Duration = Duration::from_millis(20);
 
 // Virtual key code of V on a US keyboard, used until a layout has been read.
@@ -29,12 +33,15 @@ static V_KEY: AtomicU16 = AtomicU16::new(ANSI_V);
 trait Desktop {
     fn trusted(&self) -> bool;
     fn frontmost(&self) -> Option<Pid>;
-    /// False when the app is gone or refuses to be activated.
+    fn running(&self, pid: Pid) -> bool;
+    /// False when the system did not take the request.
     fn activate(&self, pid: Pid) -> bool;
     fn send_paste(&self) -> Result<(), Error>;
     fn pause(&self, time: Duration);
 }
 
+/// Main thread only: it reads the keyboard layout, which the system insists
+/// on being done there.
 pub fn remember_target() {
     refresh_v_key();
     if let Some(pid) = System.frontmost().filter(|pid| *pid != own_pid()) {
@@ -42,8 +49,28 @@ pub fn remember_target() {
     }
 }
 
+/// Main thread only. Call it when the user picks a clip, before `paste`.
+/// Hiding our app hands the front back, and on macOS 14 and later we also
+/// yield activation to the remembered app, which newer systems require
+/// before they let another app be brought forward.
+pub fn give_way() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let target = *lock_target();
+    let running = target.and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
+    if let Some(running) = running
+        && app.respondsToSelector(sel!(yieldActivationToApplication:))
+    {
+        app.yieldActivationToApplication(&running);
+    }
+    app.hide(None);
+}
+
+/// For a worker thread, since it waits for the other app to come forward and
+/// may block for a fraction of a second. It never reads the layout.
 pub fn paste() -> Result<Pasted, Error> {
-    refresh_v_key();
     let target = *lock_target();
     paste_with(&System, target)
 }
@@ -62,29 +89,26 @@ fn paste_with(desktop: &dyn Desktop, target: Option<Pid>) -> Result<Pasted, Erro
     if !desktop.trusted() {
         return Ok(Pasted::OnlyCopied(Blocked::NeedsPermission));
     }
-    let Some(pid) = target else {
+    let Some(pid) = target.filter(|pid| desktop.running(*pid)) else {
         return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
     };
-    if !bring_to_front(desktop, pid) {
-        return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
+    if !wait_for_front(desktop, pid) {
+        // Hiding our app usually did it already; ask directly only if it did not.
+        if !desktop.activate(pid) || !wait_for_front(desktop, pid) {
+            return Ok(Pasted::OnlyCopied(Blocked::NotInFront));
+        }
     }
     desktop.pause(SETTLE);
     desktop.send_paste()?;
     Ok(Pasted::Sent)
 }
 
-fn bring_to_front(desktop: &dyn Desktop, pid: Pid) -> bool {
-    if desktop.frontmost() == Some(pid) {
-        return true;
-    }
-    if !desktop.activate(pid) {
-        return false;
-    }
+fn wait_for_front(desktop: &dyn Desktop, pid: Pid) -> bool {
     for _ in 0..POLLS {
-        desktop.pause(POLL);
         if desktop.frontmost() == Some(pid) {
             return true;
         }
+        desktop.pause(POLL);
     }
     false
 }
@@ -109,13 +133,15 @@ impl Desktop for System {
         Some(app.processIdentifier())
     }
 
+    fn running(&self, pid: Pid) -> bool {
+        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .is_some_and(|app| !app.isTerminated())
+    }
+
     fn activate(&self, pid: Pid) -> bool {
         let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
             return false;
         };
-        if app.isTerminated() {
-            return false;
-        }
         // `activate` arrived in macOS 14, where the options of the old call stopped working.
         if app.respondsToSelector(sel!(activate)) {
             let _: () = unsafe { msg_send![&*app, activate] };
@@ -159,9 +185,13 @@ fn refresh_v_key() {
     if unsafe { pthread_main_np() } == 0 {
         return;
     }
-    if let Some(code) = read_v_key() {
-        V_KEY.store(code, Ordering::Relaxed);
-    }
+    store_v_key(read_v_key());
+}
+
+// A failed lookup drops back to the US key rather than keeping the code of a
+// layout the user may have switched away from.
+fn store_v_key(found: Option<u16>) {
+    V_KEY.store(found.unwrap_or(ANSI_V), Ordering::Relaxed);
 }
 
 fn read_v_key() -> Option<u16> {
@@ -234,13 +264,16 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
+    const TARGET_PID: Pid = 42;
+
     struct Fake {
         trusted: bool,
-        gone: bool,
-        // Number of frontmost() calls after activation before the target shows up.
-        front_after: Option<u32>,
+        running: bool,
+        // Target shows up in front on this call of frontmost(), if ever.
+        comes_by_itself_on_call: Option<u32>,
+        activation_works: bool,
         front: Cell<Option<Pid>>,
-        calls_since_activate: Cell<Option<u32>>,
+        calls: Cell<u32>,
         log: RefCell<Vec<&'static str>>,
         slept: Cell<Duration>,
     }
@@ -249,10 +282,11 @@ mod tests {
         fn new() -> Fake {
             Fake {
                 trusted: true,
-                gone: false,
-                front_after: Some(3),
+                running: true,
+                comes_by_itself_on_call: None,
+                activation_works: true,
                 front: Cell::new(Some(1)),
-                calls_since_activate: Cell::new(None),
+                calls: Cell::new(0),
                 log: RefCell::new(Vec::new()),
                 slept: Cell::new(Duration::ZERO),
             }
@@ -263,27 +297,29 @@ mod tests {
         }
     }
 
-    const TARGET_PID: Pid = 42;
-
     impl Desktop for Fake {
         fn trusted(&self) -> bool {
             self.trusted
         }
 
         fn frontmost(&self) -> Option<Pid> {
-            if let Some(n) = self.calls_since_activate.get() {
-                self.calls_since_activate.set(Some(n + 1));
-                if self.front_after.is_some_and(|after| n + 1 >= after) {
-                    self.front.set(Some(TARGET_PID));
-                }
+            self.calls.set(self.calls.get() + 1);
+            if self.comes_by_itself_on_call == Some(self.calls.get()) {
+                self.front.set(Some(TARGET_PID));
             }
             self.front.get()
         }
 
+        fn running(&self, _pid: Pid) -> bool {
+            self.running
+        }
+
         fn activate(&self, _pid: Pid) -> bool {
             self.log.borrow_mut().push("activate");
-            self.calls_since_activate.set(Some(0));
-            !self.gone
+            if self.activation_works {
+                self.front.set(Some(TARGET_PID));
+            }
+            self.activation_works
         }
 
         fn send_paste(&self) -> Result<(), Error> {
@@ -297,15 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn pastes_once_the_target_is_in_front() {
-        let fake = Fake::new();
-        let result = paste_with(&fake, Some(TARGET_PID)).unwrap();
-        assert_eq!(result, Pasted::Sent);
-        assert_eq!(fake.log(), ["activate", "paste"]);
-    }
-
-    #[test]
-    fn already_in_front_is_not_activated_again() {
+    fn already_in_front_is_pasted_without_activating() {
         let fake = Fake::new();
         fake.front.set(Some(TARGET_PID));
         assert_eq!(paste_with(&fake, Some(TARGET_PID)).unwrap(), Pasted::Sent);
@@ -313,22 +341,38 @@ mod tests {
     }
 
     #[test]
-    fn target_that_never_comes_forward_gets_no_keystroke() {
+    fn target_that_comes_forward_after_give_way_is_not_activated() {
         let mut fake = Fake::new();
-        fake.front_after = None;
+        fake.comes_by_itself_on_call = Some(4);
+        assert_eq!(paste_with(&fake, Some(TARGET_PID)).unwrap(), Pasted::Sent);
+        assert_eq!(fake.log(), ["paste"]);
+    }
+
+    #[test]
+    fn activates_only_when_waiting_did_not_work() {
+        let fake = Fake::new();
+        assert_eq!(paste_with(&fake, Some(TARGET_PID)).unwrap(), Pasted::Sent);
+        assert_eq!(fake.log(), ["activate", "paste"]);
+    }
+
+    #[test]
+    fn refusal_gives_not_in_front_and_no_keystroke() {
+        let mut fake = Fake::new();
+        fake.activation_works = false;
         let result = paste_with(&fake, Some(TARGET_PID)).unwrap();
-        assert_eq!(result, Pasted::OnlyCopied(Blocked::NoTarget));
+        assert_eq!(result, Pasted::OnlyCopied(Blocked::NotInFront));
         assert_eq!(fake.log(), ["activate"]);
         assert!(fake.slept.get() <= Duration::from_millis(350));
     }
 
     #[test]
-    fn closed_target_gives_no_target() {
+    fn closed_target_gives_no_target_without_waiting() {
         let mut fake = Fake::new();
-        fake.gone = true;
+        fake.running = false;
         let result = paste_with(&fake, Some(TARGET_PID)).unwrap();
         assert_eq!(result, Pasted::OnlyCopied(Blocked::NoTarget));
-        assert_eq!(fake.log(), ["activate"]);
+        assert!(fake.log().is_empty());
+        assert_eq!(fake.slept.get(), Duration::ZERO);
     }
 
     #[test]
@@ -360,10 +404,11 @@ mod tests {
     }
 
     #[test]
-    fn refreshing_keeps_a_key_from_the_main_block() {
-        // Runs the real layout lookup when the test happens to be on the main thread.
-        refresh_v_key();
-        assert!(V_KEY.load(Ordering::Relaxed) < 0x32);
+    fn a_failed_lookup_resets_to_the_us_key() {
+        store_v_key(Some(47));
+        assert_eq!(V_KEY.load(Ordering::Relaxed), 47);
+        store_v_key(None);
+        assert_eq!(V_KEY.load(Ordering::Relaxed), ANSI_V);
     }
 
     #[test]

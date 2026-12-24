@@ -17,7 +17,7 @@ libc = { workspace = true }
 objc2 = { workspace = true }
 block2 = { workspace = true }
 objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSObject", "NSEnumerator", "block2"] }
-objc2-app-kit = { workspace = true, features = ["NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "libc", "objc2-core-graphics"] }
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "libc", "objc2-core-graphics"] }
 objc2-application-services = { workspace = true, features = ["HIServices", "AXUIElement"] }
 objc2-core-foundation = { workspace = true, features = ["CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { workspace = true, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }
