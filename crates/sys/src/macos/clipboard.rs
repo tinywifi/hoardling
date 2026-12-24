@@ -489,7 +489,7 @@ fn format_name(ty: &str) -> Option<String> {
 }
 
 fn is_marker(ty: &str) -> bool {
-    ty == OWN_TYPE || ty.starts_with("org.nspasteboard.")
+    [OWN_TYPE, REMOTE_TYPE].contains(&ty) || ty.starts_with("org.nspasteboard.")
 }
 
 /// Types the system adds on its own from another one, or keeps for old software.

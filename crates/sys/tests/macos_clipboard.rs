@@ -109,8 +109,8 @@ fn text_round_trip() {
         // What we write ourselves is not read back.
         clipboard::write(&capture.formats).expect("write");
         let ty = NSString::from_str("public.utf8-plain-text");
-        let written = NSPasteboard::generalPasteboard().stringForType(&ty);
-        assert_eq!(written.map(|text| text.to_string()).as_deref(), Some(text));
+        let written = NSPasteboard::generalPasteboard().dataForType(&ty);
+        assert_eq!(written.expect("text").to_vec(), text.as_bytes());
     }
 }
 
@@ -246,6 +246,7 @@ fn a_copy_from_another_device_has_no_app_of_this_one() {
     let copied = read().expect("read").expect("a capture");
     assert_eq!(copied.source.program, None);
     assert_eq!(copied.source.front, App::default());
+    assert_eq!(names(&copied.capture), ["text/plain"]);
     assert!(copied.others.is_empty());
 }
 
