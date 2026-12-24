@@ -19,6 +19,8 @@ A name that appears several times is asked for once, and every place gets the sa
 If there are several cursor placeholders, the first one counts. What is filled in is pasted
 as it is, even if it looks like a placeholder itself.
 
+A filled template can be at most 16 MiB. If it would be larger, nothing is pasted.
+
 ## Date formats
 
 `{=date}`, `{=time}` and `{=datetime}` take a format after a colon, for example

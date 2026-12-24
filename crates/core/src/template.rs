@@ -1,11 +1,16 @@
 //! Placeholders that are filled in when a clip is pasted. docs/templates.md says how
 //! they are written.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::transform::timestamp;
+
+/// In bytes. More than this is a template gone wrong rather than something to paste.
+pub const MAX_FILLED: usize = 16 * 1024 * 1024;
 
 /// Placeholders and the text between them.
 #[derive(Debug)]
@@ -42,6 +47,22 @@ pub struct Filled {
     /// sees them, which is what one press of the left arrow key skips.
     pub back: usize,
 }
+
+/// The filled template would be larger than `MAX_FILLED`, so there is nothing to paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooLarge;
+
+impl fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the filled template is larger than {} MiB",
+            MAX_FILLED / (1024 * 1024)
+        )
+    }
+}
+
+impl std::error::Error for TooLarge {}
 
 pub fn parse(text: &str) -> Template<'_> {
     let mut asks = Vec::new();
@@ -109,29 +130,34 @@ fn placeholder<'a>(body: &'a str, written: &'a str) -> Option<Part<'a>> {
 }
 
 impl Template<'_> {
-    pub fn fill(&self, values: &Values) -> Filled {
+    pub fn fill(&self, values: &Values) -> Result<Filled, TooLarge> {
         let answers: HashMap<_, _> = self.asks.iter().zip(values.answers).collect();
         let mut text = String::new();
         let mut cursor = None;
         for part in &self.parts {
-            match part {
-                Part::Text(between) => text.push_str(between),
-                Part::Time { format } => push_time(format, values, &mut text),
-                Part::Clipboard => text.push_str(values.clipboard),
+            let piece: Cow<str> = match part {
+                Part::Text(between) => (*between).into(),
+                Part::Time { format } => format_time(format, values).into(),
+                Part::Clipboard => values.clipboard.into(),
                 Part::Ask { name, written } => {
-                    text.push_str(answers.get(name).map_or(written, |answer| answer));
+                    answers.get(name).map_or(*written, |a| a.as_str()).into()
                 }
                 Part::Cursor => {
                     cursor.get_or_insert(text.len());
+                    continue;
                 }
+            };
+            if piece.len() > MAX_FILLED - text.len() {
+                return Err(TooLarge);
             }
+            text.push_str(&piece);
         }
         let back = cursor.map_or(0, |at| text[at..].graphemes(true).count());
-        Filled { text, back }
+        Ok(Filled { text, back })
     }
 }
 
-fn push_time(format: &str, values: &Values, out: &mut String) {
+fn format_time(format: &str, values: &Values) -> String {
     // "YYYY-MM-DD HH:mm", and the year can be longer or negative.
     let stamp = timestamp(values.now, values.offset_minutes);
     let (date, clock) = stamp.split_once(' ').unwrap_or_default();
@@ -148,6 +174,7 @@ fn push_time(format: &str, values: &Values, out: &mut String) {
         ("mm", minute),
         ("ss", &second),
     ];
+    let mut out = String::new();
     let mut rest = format;
     while let Some(c) = rest.chars().next() {
         let found = units.iter().find(|(unit, _)| rest.starts_with(unit));
@@ -155,6 +182,7 @@ fn push_time(format: &str, values: &Values, out: &mut String) {
         out.push_str(found.map_or(&rest[..length], |(_, value)| value));
         rest = &rest[length..];
     }
+    out
 }
 
 #[cfg(test)]
@@ -170,7 +198,7 @@ mod tests {
     };
 
     fn fill(text: &str) -> Filled {
-        parse(text).fill(&NOW)
+        parse(text).fill(&NOW).unwrap()
     }
 
     fn filled(text: &str) -> String {
@@ -189,6 +217,7 @@ mod tests {
         };
         let text = parse("{=datetime:YYYY-MM-DD HH:mm:ss YY}")
             .fill(&early)
+            .unwrap()
             .text;
         assert_eq!(text, "1969-12-31 22:59:59 69");
     }
@@ -216,7 +245,7 @@ mod tests {
             ..NOW
         };
         assert_eq!(
-            template.fill(&values).text,
+            template.fill(&values).unwrap().text,
             "Ann Monday Ann {=ask:Not this}"
         );
         let values = Values {
@@ -224,7 +253,7 @@ mod tests {
             ..NOW
         };
         assert_eq!(
-            template.fill(&values).text,
+            template.fill(&values).unwrap().text,
             "Ann {=ask:From day} Ann {=ask:Not this}"
         );
     }
@@ -237,7 +266,9 @@ mod tests {
             answers: &answers,
             ..NOW
         };
-        let done = parse("{=clipboard}{=ask:a}date} {=ask:b}").fill(&values);
+        let done = parse("{=clipboard}{=ask:a}date} {=ask:b}")
+            .fill(&values)
+            .unwrap();
         let expected = "{=date}{=cursor}{=date} {=cursor}{=date}{==date}";
         assert_eq!(
             done,
@@ -316,6 +347,19 @@ mod tests {
             back: 2,
         };
         assert_eq!(fill("a{=cursor}b{=cursor}c"), expected);
+    }
+
+    #[test]
+    fn a_filled_template_has_a_largest_size() {
+        let clipboard = "c".repeat(MAX_FILLED / 2);
+        let values = Values {
+            clipboard: &clipboard,
+            ..NOW
+        };
+        let size = |text: &str| parse(text).fill(&values).map(|f| f.text.len());
+        assert_eq!(size("{=clipboard}{=cursor}{=clipboard}"), Ok(MAX_FILLED));
+        assert_eq!(size("{=clipboard}{=clipboard}."), Err(TooLarge));
+        assert_eq!(size(&"{=clipboard}".repeat(100)), Err(TooLarge));
     }
 
     #[test]
