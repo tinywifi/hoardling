@@ -73,6 +73,9 @@ pub struct Source {
     /// The program or the title was taken from the window in front, because the
     /// owner of the clipboard could not tell it.
     pub guessed: bool,
+    /// It was copied on another device of the person, which only macOS tells. The
+    /// app in front has nothing to do with it then.
+    pub remote: bool,
 }
 
 /// Everywhere but in patterns, `*` and `?` stand for any letters and case does not matter.
@@ -82,14 +85,18 @@ pub struct RuleSpec {
     /// Names of apps, or full paths if they contain a slash. A folder stands for
     /// every app in it. On macOS an app also goes by its bundle identifier. The
     /// app in front counts as well as the one that owns the clipboard. If neither
-    /// is known, every entry counts as a match.
+    /// is known, every entry counts as a match. Copies from another device are not left out.
     pub skip_apps: Vec<String>,
     /// The app in front counts only if the owner is unknown or a helper of it.
+    /// Copies from another device are left out.
     pub only_apps: Vec<String>,
     /// Found anywhere in the title.
     pub skip_windows: Vec<String>,
     /// Found anywhere in the address, as it is copied or as browsers show it.
     pub skip_pages: Vec<String>,
+    /// These look at the plain text. HTML and RTF that come with it are saved
+    /// without being judged, even if they say something else. They are judged, like
+    /// the names of copied files, only if the plain text is missing or blank.
     pub skip_patterns: Vec<PatternSpec>,
     /// The first one for an app is used.
     pub app_formats: Vec<AppFormats>,
@@ -100,9 +107,11 @@ pub struct RuleSpec {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternSpec {
     /// A regular expression. The line break at the end of a copy is not looked
-    /// at, so that `$` fits in front of it.
+    /// at, so that `$` fits in front of it. Letters that nobody sees, such as soft
+    /// hyphens, count only for patterns that name them.
     pub pattern: String,
-    /// The pattern is also tried when nobody can tell which app it was.
+    /// The pattern is also tried when nobody can tell which app it was, and on
+    /// copies from another device.
     #[serde(default)]
     pub app: Option<String>,
 }
@@ -369,6 +378,7 @@ show_counts! {
         window_title: s.window_title,
         page_address: s.page_address,
         guessed: s.guessed,
+        remote: s.remote,
     }
     RuleSpec |s| {
         skip_apps: s.skip_apps.len(),
@@ -490,8 +500,10 @@ impl Pattern {
 
     /// For patterns that keep something out, which have to be tried in doubt.
     fn may_be_for(&self, s: &Source) -> bool {
-        let app = self.app.as_ref();
-        self.is_for(s) || app.is_some_and(|a| a.cannot_tell(s) || a.find_front(s).is_some())
+        let may_be = |a: &AppName| {
+            s.remote || a.cannot_tell(&s.program, &s.path) || a.find_front(s).is_some()
+        };
+        self.is_for(s) || self.app.as_ref().is_some_and(may_be)
     }
 
     fn fits(&self, texts: &[Judged], clock: &mut Clock) -> Result<bool, Exceeded> {
@@ -641,11 +653,12 @@ impl AppName {
         found.map(|_| RulePart::Front)
     }
 
-    fn cannot_tell(&self, s: &Source) -> bool {
+    /// What is known of an app is not what the rule goes by.
+    fn cannot_tell(&self, program: &Option<String>, path: &Option<String>) -> bool {
         if self.is_path {
-            s.path.is_none()
+            path.is_none()
         } else {
-            s.program.is_none()
+            program.is_none()
         }
     }
 
@@ -1197,10 +1210,11 @@ impl Rules {
     fn left_out_by(&self, s: &Source) -> impl Iterator<Item = Matched> {
         // Any app could be the one to leave out if nobody can tell which it was.
         let nowhere = owner_is_unknown(s) && s.front == App::default();
-        let in_doubt = nowhere.then_some(RulePart::Unreadable);
-        let apps = self.skip_apps.iter().filter_map(move |a| {
+        let apps = self.skip_apps.iter().filter(|_| !s.remote);
+        let apps = apps.filter_map(move |a| {
             let part = a.find(s).or_else(|| a.find_front(s));
-            Some((a.rule.clone(), part.or(in_doubt.clone())?))
+            let part = part.or(nowhere.then_some(RulePart::Unreadable))?;
+            Some((a.rule.clone(), part))
         });
         apps.chain(self.missing_from_only_apps(s))
             .chain(find_phrases(
@@ -1227,7 +1241,7 @@ impl Rules {
         let only = self.only_apps.as_ref()?;
         let front_counts = owner_is_unknown(s) || is_helper_of_front(s);
         let fits = |a: &AppName| a.find(s).is_some() || front_counts && a.find_front(s).is_some();
-        let listed = only.apps.iter().any(fits);
+        let listed = !s.remote && only.apps.iter().any(fits);
         (!listed).then(|| (only.rule.clone(), RulePart::OtherApp))
     }
 }
@@ -1448,6 +1462,40 @@ mod tests {
             });
             assert_eq!(r.before_reading(&nowhere), Wanted::All);
             assert_eq!(r.allows(&c, &nowhere), Verdict::Yes);
+        }
+    }
+
+    #[test]
+    fn copy_from_another_device_has_no_app() {
+        let skip = rules(RuleSpec {
+            skip_apps: strs(&["keepass"]),
+            skip_patterns: vec![pat("hunter2", Some("chrome"))],
+            ..Default::default()
+        });
+        let only = rules(RuleSpec {
+            only_apps: strs(&["keepass"]),
+            ..Default::default()
+        });
+        let keepass = || app("KeePass.exe", r"C:\KeePass.exe");
+        let remote = |owner: App, front| Source {
+            program: owner.program,
+            path: owner.path,
+            front,
+            remote: true,
+            ..Default::default()
+        };
+        for s in [
+            remote(App::default(), App::default()),
+            remote(App::default(), keepass()),
+            remote(keepass(), App::default()),
+        ] {
+            assert_eq!(skip.before_reading(&s), Wanted::All, "{s:?}");
+            assert_eq!(skip.allows(&clip("x", None), &s), Verdict::Yes, "{s:?}");
+            let rule = "hunter2".to_string();
+            let verdict = skip.allows(&clip("hunter2", None), &s);
+            assert_eq!(verdict, Verdict::No { rule }, "{s:?}");
+            let rule = "keepass".to_string();
+            assert_eq!(only.before_reading(&s), Wanted::Nothing { rule }, "{s:?}");
         }
     }
 
