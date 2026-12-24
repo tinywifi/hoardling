@@ -7,7 +7,7 @@ use crate::preview::{Content, Preview};
 use crate::settings::{self, Loaded};
 use crate::worker::{self, Job, Reply, now_ms};
 use crate::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
-use hoardling_core::{ClipId, Row, Store};
+use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::{Blocked, Event, Pasted, Platform, utc_offset_minutes};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
@@ -493,11 +493,11 @@ impl View {
 
     // An image is only as large as it was shown. Text finds its own way into the new size.
     fn on_resized(&self) {
-        if let Some(window) = self.window()
-            && let Some(id) = self.previewed.get()
-            && window.get_preview().kind == PreviewKind::Image
-        {
-            self.look_up(&window, id);
+        let Some(window) = self.window() else { return };
+        let rows = self.rows.borrow();
+        let row = rows.iter().find(|row| Some(row.id) == self.previewed.get());
+        if let Some(row) = row.filter(|row| row.kind == Kind::Image) {
+            self.look_up(&window, row.id);
         }
     }
 

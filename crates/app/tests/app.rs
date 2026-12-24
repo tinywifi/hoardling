@@ -118,6 +118,12 @@ impl App {
         settle();
     }
 
+    fn resize(&self, width: u32, height: u32) {
+        let size = slint::PhysicalSize::new(width, height);
+        self.window().window().set_size(size);
+        settle();
+    }
+
     fn hold(&self, key: Key) {
         let text = key.into();
         self.window()
@@ -463,6 +469,7 @@ fn images_are_made_for_the_room_they_have() {
 
     let app = App::new();
     app.view.open();
+    app.until("no rows", |app| !app.window().get_loading());
     app.fake.copy(Capture {
         formats: vec![Format {
             name: "image/png".into(),
@@ -472,6 +479,9 @@ fn images_are_made_for_the_room_they_have() {
         at: 0,
     });
     app.view.on_event(Event::ClipboardChanged);
+    app.until("the row", |app| app.lines().len() == 1);
+    // The first image is on its way, and made for the room there was until now.
+    app.resize(1000, 600);
     let fits = |app: &App| {
         let window = app.window();
         let image = window.get_preview().image.size();
@@ -479,10 +489,7 @@ fn images_are_made_for_the_room_they_have() {
     };
     app.until("the image", fits);
     let before = app.window().get_preview().image.size();
-    app.window()
-        .window()
-        .set_size(slint::PhysicalSize::new(1400, 900));
-    settle();
+    app.resize(1400, 900);
     app.until("a larger one", fits);
     assert!(app.window().get_preview().image.size().width > before.width);
 }
