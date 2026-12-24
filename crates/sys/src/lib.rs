@@ -55,7 +55,8 @@ pub enum Blocked {
 pub enum Error {
     /// Another program kept the clipboard open.
     Busy,
-    /// The keys as the user wrote them, and why they cannot be used.
+    /// The keys as the user wrote them, and why they cannot be used. Only the
+    /// problem may go into a log, not the keys.
     Hotkey(String, HotkeyProblem),
     Os(String),
 }

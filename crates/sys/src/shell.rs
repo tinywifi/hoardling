@@ -235,7 +235,7 @@ impl Shell {
             }
             global_hotkey::Error::AlreadyRegistered(_) => refused(HotkeyProblem::Taken),
             global_hotkey::Error::FailedToRegister(_) => refused(HotkeyProblem::NotAKey),
-            other => Error::Os(format!("cannot register {keys}: {other}")),
+            other => Error::Os(format!("cannot register the hotkey: {other}")),
         })
     }
 
@@ -249,7 +249,7 @@ impl Shell {
             if cfg!(windows) && error.raw_os_error() == Some(ERROR_HOTKEY_NOT_REGISTERED) {
                 return Ok(());
             }
-            Err(Error::Os(format!("{} is still held: {error}", key.text)))
+            Err(Error::Os(format!("the old hotkey is still held: {error}")))
         })
     }
 }
