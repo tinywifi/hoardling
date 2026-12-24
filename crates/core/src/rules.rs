@@ -16,14 +16,39 @@ const TEXTS: [&str; 4] = ["text/plain", "text/html", "text/rtf", "text/uri-list"
 /// For all patterns together, however long the text is.
 const TIME_LIMIT: Duration = Duration::from_millis(100);
 
-/// Where a copy came from. Titles and addresses are private, so `Debug` hides them.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Source {
+/// An app, by what the system tells about it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct App {
+    /// The file name on Windows, the name that people see on macOS.
     pub program: Option<String>,
     /// The full path on Windows, the bundle identifier on macOS.
     pub path: Option<String>,
-    pub window_title: Option<String>,
-    pub page_address: Option<String>,
+}
+
+/// A title or an address, as far as it is known.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum Seen {
+    /// There is none, or nobody asked for it.
+    #[default]
+    Missing,
+    Text(String),
+    /// It could not be read in time. Rules for it count as a match.
+    Unreadable,
+    /// The system wants a permission first. Rules for it do nothing, and
+    /// `Rules::not_working` tells so.
+    NotAllowed,
+}
+
+/// Where a copy came from. Titles and addresses are private, so `Debug` hides them.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Source {
+    /// The program that owns the clipboard, with the same names as in `App`.
+    pub program: Option<String>,
+    pub path: Option<String>,
+    /// The app that was in front at the time of the copy.
+    pub front: App,
+    pub window_title: Seen,
+    pub page_address: Seen,
     /// The program or the title was taken from the window in front, because the
     /// owner of the clipboard could not tell it.
     pub guessed: bool,
@@ -31,7 +56,7 @@ pub struct Source {
 
 impl fmt::Debug for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let hidden = |text: &Option<String>| text.as_ref().map(|_| "hidden");
+        let hidden = |text: &Seen| matches!(text, Seen::Text(_)).then_some("hidden");
         f.debug_struct("Source")
             .field("program", &self.program)
             .field("path", &self.path)
@@ -47,8 +72,10 @@ impl fmt::Debug for Source {
 #[serde(default)]
 pub struct RuleSpec {
     /// Names of apps, or full paths if they contain a slash. A folder stands for
-    /// every app in it. On macOS an app also goes by its bundle identifier.
+    /// every app in it. On macOS an app also goes by its bundle identifier. The
+    /// app in front counts as well as the one that owns the clipboard.
     pub skip_apps: Vec<String>,
+    /// The app in front counts only if the owner is unknown or a helper of it.
     pub only_apps: Vec<String>,
     /// Found anywhere in the title.
     pub skip_windows: Vec<String>,
@@ -66,6 +93,7 @@ pub struct PatternSpec {
     /// A regular expression. The line break at the end of a copy is not looked
     /// at, so that `$` fits in front of it.
     pub pattern: String,
+    /// The pattern is also tried when nobody can tell which app it was.
     #[serde(default)]
     pub app: Option<String>,
 }
@@ -251,6 +279,8 @@ pub enum RuleEffect {
 pub enum RulePart {
     Program,
     Path,
+    /// The app in front, and not the one that owns the clipboard.
+    Front,
     /// The app is not one of those in `only_apps`.
     OtherApp,
     Title,
@@ -258,7 +288,8 @@ pub enum RulePart {
     /// Bytes of the plain text, or of what is left of it after replacing invalid
     /// UTF-8. `None` if there is a match, but not a place in the plain text to show.
     Text(Option<Range<usize>>),
-    /// The text could not be taken out of the copy. That counts as a match.
+    /// The title, the address or the text of the copy could not be read. That
+    /// counts as a match.
     Unreadable,
     /// The pattern took too long. It leaves a copy out all the same, but files nothing.
     Stopped,
@@ -315,6 +346,12 @@ impl Pattern {
         self.app.as_ref().is_none_or(|app| app.find(s).is_some())
     }
 
+    /// For patterns that keep something out, which have to be tried in doubt.
+    fn may_be_for(&self, s: &Source) -> bool {
+        let app = self.app.as_ref();
+        self.is_for(s) || app.is_some_and(|a| a.cannot_tell(s) || a.find_front(s).is_some())
+    }
+
     fn find<'a>(
         &self,
         texts: &'a [Judged],
@@ -335,9 +372,6 @@ impl Pattern {
         effect: RuleEffect,
         time: Duration,
     ) -> Option<Matched> {
-        if !self.is_for(s) {
-            return None;
-        }
         let mut clock = Clock::until(Instant::now() + time);
         let part = match texts.as_ref().map(|texts| self.find(texts, &mut clock)) {
             Ok(Ok(None)) => return None,
@@ -392,6 +426,7 @@ impl Test {
     ) -> Option<Matched> {
         match self {
             Test::App(app) => app.matched(s, RuleEffect::File),
+            Test::Pattern(pattern) if !pattern.is_for(s) => None,
             Test::Pattern(pattern) => pattern.explain(texts, s, RuleEffect::File, time),
         }
     }
@@ -448,8 +483,21 @@ impl AppName {
     }
 
     fn find(&self, s: &Source) -> Option<RulePart> {
-        let program = s.program.as_deref().map(str::trim);
-        let path = s.path.as_deref().map(str::trim);
+        self.find_in(&s.program, &s.path)
+    }
+
+    fn find_front(&self, s: &Source) -> Option<RulePart> {
+        let found = self.find_in(&s.front.program, &s.front.path);
+        found.map(|_| RulePart::Front)
+    }
+
+    fn cannot_tell(&self, s: &Source) -> bool {
+        s.path.is_none() && (self.is_path || s.program.is_none())
+    }
+
+    fn find_in(&self, program: &Option<String>, path: &Option<String>) -> Option<RulePart> {
+        let program = program.as_deref().map(str::trim);
+        let path = path.as_deref().map(str::trim);
         if self.is_path {
             return self.matches(&path_letters(path?)).then_some(RulePart::Path);
         }
@@ -477,6 +525,25 @@ impl AppName {
     fn matches(&self, name: &[char]) -> bool {
         self.globs.iter().any(|glob| glob_match(glob, name))
     }
+}
+
+/// Some apps leave the copying to a small program of their own. It lies next to
+/// the app or below, or has an identifier that begins with that of the app. Only
+/// under `Program Files` does a folder belong to one app alone.
+fn is_helper_of_front(s: &Source) -> bool {
+    let (Some(owner), Some(front)) = (&s.path, &s.front.path) else {
+        return false;
+    };
+    let mut home = path_letters(front);
+    if let Some(end) = home.iter().rposition(|&c| c == '\\') {
+        home.truncate(end + 1);
+        if !glob_match(&letters(r"?:\program files*\?*\"), &home) {
+            return false;
+        }
+    } else {
+        home.push('.');
+    }
+    path_letters(owner).starts_with(&home)
 }
 
 fn why_no_path_fits(rule: &str) -> Option<Reason> {
@@ -513,15 +580,20 @@ impl Phrase {
     }
 }
 
-fn find_phrases(
-    phrases: &[Phrase],
-    text: Option<&str>,
+fn find_phrases<'a>(
+    phrases: &'a [Phrase],
+    seen: &Seen,
     part: RulePart,
-) -> impl Iterator<Item = (String, RulePart)> {
-    let text = text.map(letters);
+) -> impl Iterator<Item = (String, RulePart)> + use<'a> {
+    let (text, part) = match seen {
+        Seen::Text(text) => (Some(letters(text)), Some(part)),
+        Seen::Unreadable => (None, Some(RulePart::Unreadable)),
+        Seen::Missing | Seen::NotAllowed => (None, None),
+    };
     phrases.iter().filter_map(move |phrase| {
-        let found = glob_match(&phrase.glob, text.as_ref()?);
-        found.then(|| (phrase.rule.clone(), part.clone()))
+        let part = part.clone()?;
+        let found = text.as_ref().is_none_or(|t| glob_match(&phrase.glob, t));
+        found.then(|| (phrase.rule.clone(), part))
     })
 }
 
@@ -781,6 +853,26 @@ impl Rules {
         !self.skip_pages.is_empty()
     }
 
+    /// Rules that go by `Source::front`. Without one there is no need to watch
+    /// which app is in front.
+    pub fn needs_front(&self) -> bool {
+        let mut patterns = self.patterns.iter();
+        !self.skip_apps.is_empty() || self.only_apps.is_some() || patterns.any(|p| p.app.is_some())
+    }
+
+    /// Lists whose rules do nothing for this copy, because the system wants a
+    /// permission first. Copies are saved all the same, so the app has to say it.
+    pub fn not_working(&self, s: &Source) -> Vec<RuleList> {
+        let mut lists = Vec::new();
+        if self.needs_title() && s.window_title == Seen::NotAllowed {
+            lists.push(RuleList::SkipWindows);
+        }
+        if self.needs_address() && s.page_address == Seen::NotAllowed {
+            lists.push(RuleList::SkipPages);
+        }
+        lists
+    }
+
     /// Decides by the source alone, so that nothing is read in vain. A title or
     /// an address that is not known yet is judged by `allows`.
     pub fn before_reading(&self, s: &Source) -> Wanted {
@@ -791,7 +883,7 @@ impl Rules {
                     .formats_for(s)
                     .map_or(Wanted::All, |(_, wanted)| wanted.clone());
                 if let Wanted::Chosen { judge, .. } = &mut wanted {
-                    *judge = self.patterns.iter().any(|p| p.is_for(s));
+                    *judge = self.patterns.iter().any(|p| p.may_be_for(s));
                 }
                 wanted
             }
@@ -803,7 +895,7 @@ impl Rules {
         if let Some(found) = self.left_out_by(s).next() {
             return Verdict::No { rule: found.rule };
         }
-        let patterns: Vec<_> = self.patterns.iter().filter(|p| p.is_for(s)).collect();
+        let patterns: Vec<_> = self.patterns.iter().filter(|p| p.may_be_for(s)).collect();
         let Some(first) = patterns.first() else {
             return Verdict::Yes;
         };
@@ -840,7 +932,7 @@ impl Rules {
         let texts = texts_of(c, &mut Clock::until(Instant::now() + self.time));
         let effect = RuleEffect::LeaveOut;
         let mut found: Vec<Matched> = self.left_out_by(s).collect();
-        let patterns = self.patterns.iter();
+        let patterns = self.patterns.iter().filter(|p| p.may_be_for(s));
         found.extend(patterns.filter_map(|p| p.explain(&texts, s, effect, self.time)));
         found.extend(self.formats_for(s).map(|(rule, _)| rule));
         for (test, _) in &self.file_rules {
@@ -862,13 +954,19 @@ impl Rules {
     }
 
     fn left_out_by(&self, s: &Source) -> impl Iterator<Item = Matched> {
-        let title = s.window_title.as_deref();
-        let address = s.page_address.as_deref();
         let apps = self.skip_apps.iter();
-        apps.filter_map(|a| Some((a.rule.clone(), a.find(s)?)))
+        apps.filter_map(|a| Some((a.rule.clone(), a.find(s).or_else(|| a.find_front(s))?)))
             .chain(self.missing_from_only_apps(s))
-            .chain(find_phrases(&self.skip_windows, title, RulePart::Title))
-            .chain(find_phrases(&self.skip_pages, address, RulePart::Address))
+            .chain(find_phrases(
+                &self.skip_windows,
+                &s.window_title,
+                RulePart::Title,
+            ))
+            .chain(find_phrases(
+                &self.skip_pages,
+                &s.page_address,
+                RulePart::Address,
+            ))
             .map(|(rule, part)| Matched {
                 rule,
                 effect: RuleEffect::LeaveOut,
@@ -879,7 +977,10 @@ impl Rules {
 
     fn missing_from_only_apps(&self, s: &Source) -> Option<(String, RulePart)> {
         let only = self.only_apps.as_ref()?;
-        let listed = only.apps.iter().any(|a| a.find(s).is_some());
+        let nobody = s.program.is_none() && s.path.is_none();
+        let front_counts = nobody || is_helper_of_front(s);
+        let fits = |a: &AppName| a.find(s).is_some() || front_counts && a.find_front(s).is_some();
+        let listed = only.apps.iter().any(fits);
         (!listed).then(|| (only.rule.clone(), RulePart::OtherApp))
     }
 }
@@ -905,6 +1006,13 @@ mod tests {
             program: Some(program.into()),
             path: Some(path.into()),
             ..Default::default()
+        }
+    }
+
+    fn app(program: &str, path: &str) -> App {
+        App {
+            program: Some(program.into()),
+            path: Some(path.into()),
         }
     }
 
@@ -1077,8 +1185,179 @@ mod tests {
         });
         assert!(!saved(&r, &clip("sk-abc123", Some("Chrome.exe"))));
         assert!(saved(&r, &clip("sk-abc123", Some("firefox.exe"))));
-        assert!(saved(&r, &clip("sk-abc123", None)));
         assert!(saved(&r, &clip("hello", Some("chrome.exe"))));
+    }
+
+    #[test]
+    fn pattern_for_an_app_is_tried_when_the_app_is_unknown() {
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("hunter2", Some("chrome"))],
+            file_rules: vec![file(Some("chrome"), Some("x"), &["Work"])],
+            app_formats: vec![formats("*", &["image"], &[])],
+            ..Default::default()
+        });
+        let unknown = Source::default();
+        let secret = clip("hunter2", None);
+        assert!(!saved(&r, &secret));
+        assert_eq!(r.explain(&secret, &unknown).len(), 1);
+        assert!(saved(&r, &clip("x", None)));
+        // A wrong group is worse than none.
+        assert_eq!(r.group_for(&clip("x", None), &unknown), None);
+
+        let in_front = Source {
+            front: app("chrome.exe", r"C:\chrome.exe"),
+            ..from("clip.exe", r"C:\clip.exe")
+        };
+        let rule = "hunter2".to_string();
+        assert_eq!(r.allows(&secret, &in_front), Verdict::No { rule });
+        assert!(r.before_reading(&in_front).reads(&["text/plain"]) == ["text/plain"]);
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn pattern_for_a_path_is_tried_when_the_path_is_unknown() {
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("hunter2", Some(r"C:\Apps\chrome.exe"))],
+            ..Default::default()
+        });
+        let secret = clip("hunter2", None);
+        assert!(!saved(&r, &clip("hunter2", Some("chrome.exe"))));
+        let other = from("chrome.exe", r"D:\chrome.exe");
+        assert_eq!(r.allows(&secret, &other), Verdict::Yes);
+    }
+
+    #[test]
+    fn app_in_front_counts_for_skip_rules() {
+        let r = rules(RuleSpec {
+            skip_apps: strs(&["keepass", "org.keepassxc.*"]),
+            app_formats: vec![formats("notes", &["text"], &[])],
+            ..Default::default()
+        });
+        assert!(r.needs_front());
+        let copied = |owner: App, front: App| {
+            let s = Source {
+                program: owner.program,
+                path: owner.path,
+                front,
+                ..Default::default()
+            };
+            let found = r.explain(&clip("x", None), &s);
+            let part = found.into_iter().next().map(|m| m.part);
+            (r.before_reading(&s) != Wanted::All, part)
+        };
+        let helper = || app("helper.exe", r"C:\helper.exe");
+        let keepass = || app("KeePass.exe", r"C:\KeePass.exe");
+        let left_out = |part| (true, Some(part));
+        assert_eq!(copied(helper(), keepass()), left_out(RulePart::Front));
+        assert_eq!(copied(App::default(), keepass()), left_out(RulePart::Front));
+        assert_eq!(copied(keepass(), helper()), left_out(RulePart::Program));
+        let mac = app("KeePassXC", "org.keepassxc.keepassxc");
+        assert_eq!(copied(helper(), mac), left_out(RulePart::Front));
+        assert_eq!(copied(helper(), helper()), (false, None));
+        // Formats go by the owner, who makes them.
+        let notes = app("notes.exe", r"C:\notes.exe");
+        assert_eq!(copied(helper(), notes), (false, None));
+
+        assert!(!rules(RuleSpec::default()).needs_front());
+        let by_pattern = RuleSpec {
+            skip_patterns: vec![pat("a", Some("b"))],
+            ..Default::default()
+        };
+        assert!(rules(by_pattern).needs_front());
+    }
+
+    #[test]
+    fn allow_list_goes_by_the_front_only_for_unknown_owners_and_helpers() {
+        let r = rules(RuleSpec {
+            only_apps: strs(&["code", "Google Chrome"]),
+            ..Default::default()
+        });
+        assert!(r.needs_front());
+        let saved = |owner: App, front: App| {
+            let s = Source {
+                program: owner.program,
+                path: owner.path,
+                front,
+                ..Default::default()
+            };
+            r.before_reading(&s) == Wanted::All
+        };
+        let code = || app("Code.exe", r"C:\Program Files\Code\Code.exe");
+        let other = |path: &str| app("x.exe", path);
+        assert!(saved(code(), other(r"C:\x.exe")));
+        assert!(saved(App::default(), code()));
+        assert!(saved(other(r"c:\program files\code\bin\x.exe"), code()));
+        assert!(!saved(other(r"C:\Program Files\Codex\x.exe"), code()));
+        assert!(!saved(other(r"C:\x.exe"), code()));
+        assert!(!saved(App::default(), App::default()));
+        assert!(!saved(App::default(), other(r"C:\x.exe")));
+        // Programs that have nothing to do with each other share these folders.
+        for folder in [
+            r"C:\",
+            r"C:\Windows\",
+            r"C:\Program Files (x86)\",
+            r"D:\Tools\",
+        ] {
+            let code = app("Code.exe", &format!("{folder}Code.exe"));
+            assert!(!saved(other(&format!("{folder}x.exe")), code), "{folder}");
+        }
+
+        let chrome = || app("Google Chrome", "com.google.Chrome");
+        assert!(saved(app("Helper", "com.google.Chrome.helper"), chrome()));
+        assert!(!saved(app("Canary", "com.google.ChromeCanary"), chrome()));
+        let nameless = App {
+            path: None,
+            ..other("")
+        };
+        assert!(!saved(nameless, chrome()));
+    }
+
+    #[test]
+    fn title_or_address_that_could_not_be_read_counts_as_a_match() {
+        let r = rules(RuleSpec {
+            skip_windows: strs(&["private"]),
+            skip_pages: strs(&["bank.example"]),
+            ..Default::default()
+        });
+        let title = |window_title| Source {
+            window_title,
+            ..Default::default()
+        };
+        let address = |page_address| Source {
+            page_address,
+            ..Default::default()
+        };
+        for (s, rule) in [
+            (title(Seen::Unreadable), "private"),
+            (address(Seen::Unreadable), "bank.example"),
+        ] {
+            let rule = rule.to_string();
+            assert_eq!(r.before_reading(&s), Wanted::Nothing { rule: rule.clone() });
+            assert_eq!(r.allows(&clip("x", None), &s), Verdict::No { rule });
+            let found = r.explain(&clip("x", None), &s);
+            assert_eq!(found[0].part, RulePart::Unreadable);
+            assert_eq!(rules(RuleSpec::default()).before_reading(&s), Wanted::All);
+        }
+        for s in [title(Seen::Missing), address(Seen::Missing)] {
+            assert_eq!(r.before_reading(&s), Wanted::All);
+            assert_eq!(r.not_working(&s), []);
+        }
+    }
+
+    #[test]
+    fn missing_permission_is_reported() {
+        let r = rules(RuleSpec {
+            skip_windows: strs(&["private"]),
+            ..Default::default()
+        });
+        let s = Source {
+            window_title: Seen::NotAllowed,
+            page_address: Seen::NotAllowed,
+            ..Default::default()
+        };
+        assert_eq!(r.before_reading(&s), Wanted::All);
+        assert_eq!(r.not_working(&s), [RuleList::SkipWindows]);
+        assert_eq!(rules(RuleSpec::default()).not_working(&s), []);
     }
 
     #[test]
@@ -1447,7 +1726,7 @@ mod tests {
                 ..Default::default()
             });
             let s = Source {
-                window_title: Some(title.into()),
+                window_title: Seen::Text(title.into()),
                 ..Default::default()
             };
             r.before_reading(&s) != Wanted::All && r.allows(&clip("x", None), &s) != Verdict::Yes
@@ -1470,7 +1749,7 @@ mod tests {
         let mut s = Source::default();
         assert_eq!(r.before_reading(&s), Wanted::All);
         assert_eq!(r.allows(&clip("bank.example/", None), &s), Verdict::Yes);
-        s.page_address = Some("https://www.Bank.example/account?id=1".into());
+        s.page_address = Seen::Text("https://www.Bank.example/account?id=1".into());
         let rule = "bank.example/*".to_string();
         assert_eq!(r.before_reading(&s), Wanted::Nothing { rule: rule.clone() });
         assert_eq!(r.allows(&clip("x", None), &s), Verdict::No { rule });
@@ -1488,8 +1767,8 @@ mod tests {
             file_rules: vec![file(None, Some("abc"), &["Keys"])],
         });
         let mut s = Source {
-            window_title: Some("Inbox".into()),
-            page_address: Some("https://mail.example/".into()),
+            window_title: Seen::Text("Inbox".into()),
+            page_address: Seen::Text("https://mail.example/".into()),
             guessed: true,
             ..from("chrome.exe", r"C:\chrome.exe")
         };
@@ -1889,8 +2168,8 @@ mod tests {
     #[test]
     fn title_and_address_stay_out_of_debug_output() {
         let s = Source {
-            window_title: Some("payroll".into()),
-            page_address: Some("https://bank.example".into()),
+            window_title: Seen::Text("payroll".into()),
+            page_address: Seen::Text("https://bank.example".into()),
             ..from("a.exe", r"C:\a.exe")
         };
         let shown = format!("{s:?}");
