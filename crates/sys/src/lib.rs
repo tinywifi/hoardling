@@ -54,15 +54,35 @@ pub enum Blocked {
 pub enum Error {
     /// Another program kept the clipboard open.
     Busy,
-    Hotkey(String),
+    /// The keys as the user wrote them, and why they cannot be used.
+    Hotkey(String, HotkeyProblem),
     Os(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyProblem {
+    /// Another program has it, or another hotkey of our own.
+    Taken,
+    /// The system keeps it for itself. On Windows this can also be another
+    /// program that holds a shortcut with the Windows key.
+    Reserved,
+    /// Not a key we know, or one without Ctrl, Alt or the system key.
+    NotAKey,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Busy => write!(f, "another program is using the clipboard"),
-            Error::Hotkey(keys) => write!(f, "cannot use {keys} as a hotkey"),
+            Error::Hotkey(keys, HotkeyProblem::Taken) => {
+                write!(f, "{keys} is already used by another program or hotkey")
+            }
+            Error::Hotkey(keys, HotkeyProblem::Reserved) => {
+                write!(f, "{keys} is reserved by the system")
+            }
+            Error::Hotkey(keys, HotkeyProblem::NotAKey) => {
+                write!(f, "{keys} cannot be used as a hotkey")
+            }
             Error::Os(message) => write!(f, "{message}"),
         }
     }

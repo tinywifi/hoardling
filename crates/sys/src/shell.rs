@@ -1,8 +1,8 @@
-use crate::{Error, Event};
-use global_hotkey::hotkey::{HotKey, Modifiers};
+use crate::{Error, Event, HotkeyProblem};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::str::FromStr;
@@ -12,6 +12,7 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, Predefin
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const ICON_SIZE: u32 = 32;
+const ERROR_HOTKEY_NOT_REGISTERED: i32 = 1419;
 
 // Both crates take a global `Send + Sync` handler, but the OS calls it from the
 // message loop of the thread that created the manager. The callback is `Rc`,
@@ -25,10 +26,18 @@ static CLAIMED: AtomicBool = AtomicBool::new(false);
 
 struct Router {
     on_event: Rc<dyn Fn(Event)>,
-    hotkeys: Rc<RefCell<HashMap<u32, HotKey>>>,
+    hotkeys: Rc<RefCell<BTreeMap<u32, Key>>>,
     open: MenuId,
     pause: MenuId,
     quit: MenuId,
+}
+
+struct Key {
+    hotkey: HotKey,
+    /// As the user wrote it.
+    text: String,
+    /// False once `register_again` could not get it back.
+    held: bool,
 }
 
 struct Claim;
@@ -50,7 +59,7 @@ impl Drop for Claim {
 
 pub struct Shell {
     manager: GlobalHotKeyManager,
-    hotkeys: Rc<RefCell<HashMap<u32, HotKey>>>,
+    hotkeys: Rc<RefCell<BTreeMap<u32, Key>>>,
     tray: TrayIcon,
     pause_item: CheckMenuItem,
     _claim: Claim,
@@ -71,7 +80,7 @@ impl Shell {
         MenuEvent::set_event_handler(Some(Arc::new(on_menu)));
         TrayIconEvent::set_event_handler(Some(on_tray));
         let manager = GlobalHotKeyManager::new().map_err(|e| Error::Os(e.to_string()))?;
-        let hotkeys = Rc::new(RefCell::new(HashMap::new()));
+        let hotkeys = Rc::new(RefCell::new(BTreeMap::new()));
 
         let open = MenuItem::new("Open", true, None);
         let pause_item = CheckMenuItem::new("Pause recording", true, false, None);
@@ -105,45 +114,96 @@ impl Shell {
         }
     }
 
+    /// Replaces the hotkey with that id, if there is one. When the new keys are
+    /// refused, the old ones go on working. `Error::Os` can also mean that the
+    /// new keys work but the system did not let go of the old ones.
     pub fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
         let hotkey = parse_hotkey(keys)?;
         {
             let hotkeys = self.hotkeys.borrow();
-            if hotkeys
-                .get(&id)
-                .is_some_and(|held| held.id() == hotkey.id())
-            {
+            let same = |key: &Key| key.hotkey.id() == hotkey.id();
+            if hotkeys.get(&id).is_some_and(|key| key.held && same(key)) {
                 return Ok(());
             }
-            if hotkeys.values().any(|held| held.id() == hotkey.id()) {
-                return Err(Error::Hotkey(keys.to_string()));
+            if hotkeys.iter().any(|(other, key)| *other != id && same(key)) {
+                return Err(Error::Hotkey(keys.to_string(), HotkeyProblem::Taken));
             }
         }
-        self.manager
-            .register(hotkey)
-            .map_err(|_| Error::Hotkey(keys.to_string()))?;
-        let old = self.hotkeys.borrow_mut().insert(id, hotkey);
-        if let Some(old) = old {
-            let _ = self.manager.unregister(old);
-        }
-        Ok(())
+        self.register(hotkey, keys)?;
+        let key = Key {
+            hotkey,
+            text: keys.to_string(),
+            held: true,
+        };
+        let old = self.hotkeys.borrow_mut().insert(id, key);
+        old.map_or(Ok(()), |old| self.release(old))
     }
 
-    pub fn clear_hotkey(&self, id: u32) {
+    pub fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
         let old = self.hotkeys.borrow_mut().remove(&id);
-        if let Some(old) = old {
-            let _ = self.manager.unregister(old);
+        old.map_or(Ok(()), |old| self.release(old))
+    }
+
+    /// For the moments after which the system may have dropped our hotkeys,
+    /// which [`crate::wake`] tells about. Returns the ones it did not give back.
+    /// They keep their id and are tried again the next time.
+    pub fn register_again(&self) -> Vec<(u32, Error)> {
+        let keys: Vec<(u32, HotKey, String)> = self
+            .hotkeys
+            .borrow()
+            .iter()
+            .map(|(id, key)| (*id, key.hotkey, key.text.clone()))
+            .collect();
+        let mut refused = Vec::new();
+        for (id, hotkey, text) in keys {
+            // Fails when the system has dropped it, which is why we are here.
+            let _ = self.manager.unregister(hotkey);
+            let result = self.register(hotkey, &text);
+            if let Some(key) = self.hotkeys.borrow_mut().get_mut(&id) {
+                key.held = result.is_ok();
+            }
+            if let Err(error) = result {
+                refused.push((id, error));
+            }
         }
+        refused
+    }
+
+    fn register(&self, hotkey: HotKey, keys: &str) -> Result<(), Error> {
+        let refused = |problem| Error::Hotkey(keys.to_string(), problem);
+        // macOS takes these without a word and then never delivers them.
+        if cfg!(target_os = "macos") && is_reserved(&hotkey) {
+            return Err(refused(HotkeyProblem::Reserved));
+        }
+        self.manager.register(hotkey).map_err(|error| match error {
+            global_hotkey::Error::AlreadyRegistered(_) if is_reserved(&hotkey) => {
+                refused(HotkeyProblem::Reserved)
+            }
+            global_hotkey::Error::AlreadyRegistered(_) => refused(HotkeyProblem::Taken),
+            global_hotkey::Error::FailedToRegister(_) => refused(HotkeyProblem::NotAKey),
+            other => Error::Os(format!("cannot register {keys}: {other}")),
+        })
+    }
+
+    fn release(&self, key: Key) -> Result<(), Error> {
+        if !key.held {
+            return Ok(());
+        }
+        self.manager.unregister(key.hotkey).or_else(|_| {
+            // Nothing is left to release if the system had dropped it already.
+            let error = std::io::Error::last_os_error();
+            if cfg!(windows) && error.raw_os_error() == Some(ERROR_HOTKEY_NOT_REGISTERED) {
+                return Ok(());
+            }
+            Err(Error::Os(format!("{} is still held: {error}", key.text)))
+        })
     }
 }
 
 impl Drop for Shell {
     fn drop(&mut self) {
-        let held: Vec<HotKey> = self.hotkeys.borrow_mut().drain().map(|(_, k)| k).collect();
-        for hotkey in held {
-            let _ = self.manager.unregister(hotkey);
-        }
-        // The callback goes with it, once nothing is borrowed any more.
+        // The manager gives the hotkeys back when it goes, after this. The
+        // callback goes here, once nothing is borrowed any more.
         drop(ROUTER.take());
     }
 }
@@ -154,7 +214,9 @@ fn on_hotkey(event: GlobalHotKeyEvent) {
     }
     dispatch(|router| {
         let hotkeys = router.hotkeys.borrow();
-        let (id, _) = hotkeys.iter().find(|(_, key)| key.id() == event.id())?;
+        let (id, _) = hotkeys
+            .iter()
+            .find(|(_, key)| key.hotkey.id() == event.id())?;
         Some(Event::Hotkey(*id))
     });
 }
@@ -268,7 +330,7 @@ pub(crate) fn contained(callback: impl FnOnce()) {
 }
 
 fn parse_hotkey(keys: &str) -> Result<HotKey, Error> {
-    let bad = || Error::Hotkey(keys.to_string());
+    let bad = || Error::Hotkey(keys.to_string(), HotkeyProblem::NotAKey);
     let text = keys
         .split('+')
         .map(|part| {
@@ -282,16 +344,50 @@ fn parse_hotkey(keys: &str) -> Result<HotKey, Error> {
         .join("+");
     let hotkey = HotKey::from_str(&text).map_err(|_| bad())?;
     let system = Modifiers::CONTROL | Modifiers::ALT | Modifiers::META;
-    if !hotkey.mods.intersects(system) {
+    if !hotkey.mods.intersects(system) || needs_event_tap(hotkey.key) {
         return Err(bad());
     }
     Ok(hotkey)
 }
 
+// On macOS the hotkey crate would listen to every key press for these.
+fn needs_event_tap(key: Code) -> bool {
+    cfg!(target_os = "macos")
+        && matches!(
+            key,
+            Code::MediaPlayPause
+                | Code::MediaTrackNext
+                | Code::MediaTrackPrevious
+                | Code::MediaFastForward
+                | Code::MediaRewind
+        )
+}
+
+/// Whether it is Windows itself that refused these keys. It holds them the way
+/// any program would and does not say who does, so this goes by what a fresh
+/// Windows holds: the ones below, and most of those with the Windows key.
+#[cfg(windows)]
+fn is_reserved(hotkey: &HotKey) -> bool {
+    let (ctrl, alt, shift) = (Modifiers::CONTROL, Modifiers::ALT, Modifiers::SHIFT);
+    let held = [
+        (alt, Code::Tab),
+        (alt | shift, Code::Tab),
+        (ctrl | alt, Code::Tab),
+        (ctrl, Code::Escape),
+        (ctrl | shift, Code::Escape),
+        (ctrl | alt, Code::Delete),
+        (alt, Code::F4),
+    ];
+    hotkey.mods.contains(Modifiers::META)
+        || held.iter().any(|(mods, key)| hotkey.matches(mods, key))
+}
+
+#[cfg(target_os = "macos")]
+use crate::macos::system_keys::is_reserved;
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use global_hotkey::hotkey::Code;
 
     #[test]
     fn hotkey_text_parses() {
@@ -337,7 +433,10 @@ pub(crate) mod tests {
             "Alt+Banana",
         ] {
             match parse_hotkey(text) {
-                Err(Error::Hotkey(shown)) => assert_eq!(shown, text),
+                Err(Error::Hotkey(shown, problem)) => {
+                    assert_eq!(shown, text);
+                    assert_eq!(problem, HotkeyProblem::NotAKey);
+                }
                 other => panic!("{text:?} gave {other:?}"),
             }
         }
@@ -405,7 +504,7 @@ pub(crate) mod tests {
             other.unregister(f9).unwrap();
 
             assert!(shell.set_hotkey(2, "Ctrl+Alt+Shift+F10").is_err());
-            shell.clear_hotkey(1);
+            shell.clear_hotkey(1).unwrap();
             shell.set_hotkey(2, "Ctrl+Alt+Shift+F10").unwrap();
         }
 
@@ -454,17 +553,41 @@ pub(crate) mod tests {
             assert!(matches!(Shell::new(silent()), Err(Error::Os(_))));
         }
 
+        fn problem(result: Result<(), Error>) -> HotkeyProblem {
+            match result {
+                Err(Error::Hotkey(_, problem)) => problem,
+                other => panic!("{other:?}"),
+            }
+        }
+
         #[test]
-        fn a_key_owned_elsewhere_is_an_error() {
+        fn taken_hotkey_has_its_reason() {
             let _lock = exclusive();
             let shell = Shell::new(silent()).unwrap();
             let other = GlobalHotKeyManager::new().unwrap();
-            other
-                .register(parse_hotkey("Ctrl+Alt+Shift+F11").unwrap())
-                .unwrap();
-            match shell.set_hotkey(1, "Ctrl+Alt+Shift+F11") {
-                Err(Error::Hotkey(keys)) => assert_eq!(keys, "Ctrl+Alt+Shift+F11"),
+            let f11 = parse_hotkey("Ctrl+Alt+Shift+F11").unwrap();
+            other.register(f11).unwrap();
+            match shell.set_hotkey(1, "ctrl+Alt+Shift+F11") {
+                Err(Error::Hotkey(keys, HotkeyProblem::Taken)) => {
+                    assert_eq!(keys, "ctrl+Alt+Shift+F11");
+                }
                 other => panic!("{other:?}"),
+            }
+            other.unregister(f11).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F11").unwrap();
+            assert_eq!(
+                problem(shell.set_hotkey(2, "Ctrl+Alt+Shift+F11")),
+                HotkeyProblem::Taken
+            );
+        }
+
+        #[test]
+        fn reserved_hotkey_has_its_reason() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            for keys in ["Ctrl+Alt+Delete", "Ctrl+Shift+Escape", "Alt+Tab", "Win+L"] {
+                let problem = problem(shell.set_hotkey(1, keys));
+                assert_eq!(problem, HotkeyProblem::Reserved, "{keys}");
             }
         }
 
@@ -507,6 +630,112 @@ pub(crate) mod tests {
             shell.set_hotkey(7, "Ctrl+Alt+Shift+F12").unwrap();
             press(VK_F12, &seen);
             assert_eq!(*seen.borrow(), vec![Event::Hotkey(7)]);
+        }
+
+        // What sleep or an update may do: the key is gone and we were not asked.
+        fn lose(keys: &str) {
+            let id = parse_hotkey(keys).unwrap().id() as i32;
+            unsafe {
+                let class = windows_sys::w!("global_hotkey_app");
+                let window = FindWindowW(class, std::ptr::null());
+                assert_ne!(UnregisterHotKey(window, id), 0, "{keys} was not held");
+            }
+        }
+
+        #[test]
+        fn hotkeys_are_registered_again() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F8").unwrap();
+            shell.set_hotkey(2, "Ctrl+Alt+Shift+F9").unwrap();
+            lose("Ctrl+Alt+Shift+F9");
+            assert!(shell.register_again().is_empty());
+            press(VK_F9, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(2)]);
+            seen.borrow_mut().clear();
+            press(VK_F8, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(1)]);
+        }
+
+        #[test]
+        fn one_failed_hotkey_does_not_stop_the_others() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            for (id, keys) in [
+                (1, "Ctrl+Alt+Shift+F8"),
+                (2, "Ctrl+Alt+Shift+F9"),
+                (3, "Ctrl+Alt+Shift+F10"),
+            ] {
+                shell.set_hotkey(id, keys).unwrap();
+                lose(keys);
+            }
+            let f9 = parse_hotkey("Ctrl+Alt+Shift+F9").unwrap();
+            let other = GlobalHotKeyManager::new().unwrap();
+            other.register(f9).unwrap();
+            match shell.register_again().as_slice() {
+                [(2, Error::Hotkey(keys, HotkeyProblem::Taken))] => {
+                    assert_eq!(keys, "Ctrl+Alt+Shift+F9");
+                }
+                refused => panic!("{refused:?}"),
+            }
+            for (key, id) in [(VK_F8, 1), (VK_F10, 3)] {
+                seen.borrow_mut().clear();
+                press(key, &seen);
+                assert_eq!(*seen.borrow(), vec![Event::Hotkey(id)]);
+            }
+
+            other.unregister(f9).unwrap();
+            assert!(shell.register_again().is_empty());
+            seen.borrow_mut().clear();
+            press(VK_F9, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(2)]);
+        }
+
+        #[test]
+        fn a_refused_hotkey_can_be_bound_anew() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            lose("Ctrl+Alt+Shift+F9");
+            let f9 = parse_hotkey("Ctrl+Alt+Shift+F9").unwrap();
+            let other = GlobalHotKeyManager::new().unwrap();
+            other.register(f9).unwrap();
+            assert_eq!(shell.register_again().len(), 1);
+
+            let again = shell.set_hotkey(1, "Ctrl+Alt+Shift+F9");
+            assert_eq!(problem(again), HotkeyProblem::Taken);
+            other.unregister(f9).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F10").unwrap();
+            press(VK_F10, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(1)]);
+            other.register(f9).unwrap();
+        }
+
+        #[test]
+        fn a_lost_hotkey_can_be_replaced_and_cleared() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            lose("Ctrl+Alt+Shift+F9");
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F10").unwrap();
+            lose("Ctrl+Alt+Shift+F10");
+            shell.clear_hotkey(1).unwrap();
+            shell.clear_hotkey(1).unwrap();
+        }
+
+        #[test]
+        fn a_dropped_shell_gives_its_hotkeys_back() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            drop(shell);
+            let other = GlobalHotKeyManager::new().unwrap();
+            let f9 = parse_hotkey("Ctrl+Alt+Shift+F9").unwrap();
+            other.register(f9).unwrap();
         }
 
         #[test]
