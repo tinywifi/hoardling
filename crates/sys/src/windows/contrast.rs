@@ -184,6 +184,10 @@ mod tests {
 
     #[test]
     fn high_contrast_is_followed() {
+        // It would stay on if the test were killed, which nobody wants on their own computer.
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
         let _lock = exclusive();
         assert!(!high_contrast(), "the machine is already in high contrast");
         assert_eq!(read().colours, None);
