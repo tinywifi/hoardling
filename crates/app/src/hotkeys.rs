@@ -8,7 +8,7 @@ use hoardling_sys::{Error, HotkeyProblem};
 pub const BOTH_SIDES: &str = if cfg!(target_os = "macos") {
     "A hotkey works with the left and the right Control, Option, Shift and Command key alike."
 } else {
-    "A hotkey works with the left and the right Ctrl, Alt, Shift and Windows key alike."
+    "A hotkey works with the left and the right Ctrl, Alt, Shift and Windows key alike, except AltGr."
 };
 
 /// What a hotkey does. Copy buffers are commands, as in `buffer-copy:2`.
@@ -61,6 +61,7 @@ struct Entry {
 /// Every global hotkey of Hoardling. Use it on the thread that owns the shell.
 #[derive(Default)]
 pub struct Hotkeys {
+    names: Names,
     entries: Vec<Entry>,
     last_id: u32,
     /// An app is in front that gets the keys itself.
@@ -69,11 +70,30 @@ pub struct Hotkeys {
     rejected: Vec<Problem>,
 }
 
+type Printed = dyn Fn(&str) -> Option<char>;
+
+#[derive(Default)]
+struct Names(Option<Box<Printed>>);
+
+impl Names {
+    fn of(&self, keys: &str) -> String {
+        name(keys, |key| self.0.as_ref().and_then(|printed| printed(key)))
+    }
+}
+
 // The ids below this are left to hotkeys that are not in the table.
 const FIRST_ID: u32 = 100;
 const WINDOW_ID: u32 = 1;
 
 impl Hotkeys {
+    /// `printed` is asked as in [`name`], so that sentences call a key what is printed on it.
+    pub fn new(printed: impl Fn(&str) -> Option<char> + 'static) -> Hotkeys {
+        Hotkeys {
+            names: Names(Some(Box::new(printed))),
+            ..Hotkeys::default()
+        }
+    }
+
     /// Makes the table match `wanted`, which comes from [`wanted`]. An earlier entry wins a key.
     /// Call it again after any change, and after waking to try the refused keys once more.
     pub fn fill(&mut self, system: &dyn System, wanted: &[(Target, String)]) -> Vec<Problem> {
@@ -89,7 +109,7 @@ impl Hotkeys {
                 match global_hotkey(text) {
                     Err(why) => format!("{why}."),
                     Ok(hotkey) => match plan.iter().find(|(_, keys)| *keys == hotkey.chord) {
-                        Some((holder, _)) => used(&hotkey.chord, holder),
+                        Some((holder, _)) => used(&self.names.of(&hotkey.chord), holder),
                         None => {
                             plan.push((target.clone(), hotkey.chord));
                             continue;
@@ -122,7 +142,7 @@ impl Hotkeys {
                 .any(|(target, keys)| *target != entry.target && *keys == entry.keys);
             if moves {
                 if !self.off {
-                    problems.extend(release(system, entry));
+                    problems.extend(release(system, &self.names, entry));
                 }
                 entry.keys.clear();
             }
@@ -165,7 +185,7 @@ impl Hotkeys {
             .find(|entry| entry.keys == hotkey.chord && entry.target != target);
         if let Some(holder) = holder {
             return Err(Refusal {
-                sentence: used(&hotkey.chord, &holder.target),
+                sentence: used(&self.names.of(&hotkey.chord), &holder.target),
                 holder: Some(holder.target.clone()),
             });
         }
@@ -183,7 +203,7 @@ impl Hotkeys {
         if self.off {
             return None;
         }
-        release(system, &entry)
+        release(system, &self.names, &entry)
     }
 
     /// `on_list` says whether the app now in front is one of `hotkeys-off-in`. Returns the hotkeys
@@ -196,9 +216,9 @@ impl Hotkeys {
         let mut problems = Vec::new();
         for entry in &mut self.entries {
             if on_list {
-                problems.extend(release(system, entry));
+                problems.extend(release(system, &self.names, entry));
             } else {
-                let taken = take(system, entry.id, None, &entry.keys);
+                let taken = take(system, &self.names, entry.id, None, &entry.keys);
                 entry.problem = taken.err().map(|(sentence, _)| sentence);
                 problems.extend(entry.problem());
             }
@@ -209,7 +229,7 @@ impl Hotkeys {
     /// For each hotkey that `Shell::register_again` did not get back.
     pub fn refused(&mut self, id: u32, error: &Error) -> Option<Problem> {
         let entry = self.entries.iter_mut().find(|e| e.id == id)?;
-        entry.problem = Some(sentence(&entry.keys, error));
+        entry.problem = Some(sentence(&self.names.of(&entry.keys), error));
         entry.problem()
     }
 
@@ -250,7 +270,9 @@ impl Hotkeys {
             let old = self
                 .entry(target)
                 .filter(|e| e.problem.is_none() && !e.keys.is_empty());
-            if let Err((sentence, lost)) = take(system, id, old.map(|e| e.keys.as_str()), keys) {
+            if let Err((sentence, lost)) =
+                take(system, &self.names, id, old.map(|e| e.keys.as_str()), keys)
+            {
                 if lost && let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                     entry.problem = Some(sentence.clone());
                 }
@@ -285,11 +307,17 @@ impl Entry {
 }
 
 /// The sentence for a refusal, and whether the old keys stopped working with it.
-fn take(system: &dyn System, id: u32, old: Option<&str>, new: &str) -> Result<(), (String, bool)> {
+fn take(
+    system: &dyn System,
+    names: &Names,
+    id: u32,
+    old: Option<&str>,
+    new: &str,
+) -> Result<(), (String, bool)> {
     system.set_hotkey(id, new).map_err(|error| {
         // The shell gives the same keys up before it asks for them again.
         if old == Some(new) {
-            return (sentence(new, &error), true);
+            return (sentence(&names.of(new), &error), true);
         }
         // After this error the new keys can be in place all the same, so go back for certain.
         if matches!(error, Error::Os(_)) {
@@ -299,8 +327,8 @@ fn take(system: &dyn System, id: u32, old: Option<&str>, new: &str) -> Result<()
                     let _ = system.clear_hotkey(id);
                     let lost = format!(
                         "The system could not set {}, and {} stopped working. Restart Hoardling and try again.",
-                        name(new),
-                        name(old)
+                        names.of(new),
+                        names.of(old)
                     );
                     return (lost, true);
                 }
@@ -310,23 +338,22 @@ fn take(system: &dyn System, id: u32, old: Option<&str>, new: &str) -> Result<()
                 }
             }
         }
-        (sentence(new, &error), false)
+        (sentence(&names.of(new), &error), false)
     })
 }
 
-fn release(system: &dyn System, entry: &Entry) -> Option<Problem> {
+fn release(system: &dyn System, names: &Names, entry: &Entry) -> Option<Problem> {
     system.clear_hotkey(entry.id).err().map(|_| Problem {
         target: entry.target.clone(),
         sentence: format!(
             "{} could not be released. Restart Hoardling to free the key.",
-            name(&entry.keys)
+            names.of(&entry.keys)
         ),
     })
 }
 
 // The text of an `Error` can hold what the system said, so none of it is passed on.
 fn sentence(keys: &str, error: &Error) -> String {
-    let keys = name(keys);
     match error {
         Error::Hotkey(_, HotkeyProblem::Taken) => {
             format!("{keys} is already used by another program. Choose another key.")
@@ -344,7 +371,10 @@ fn sentence(keys: &str, error: &Error) -> String {
 }
 
 fn used(keys: &str, holder: &Target) -> String {
-    format!("{} is already used for {}.", name(keys), describe(holder))
+    format!(
+        "{keys} is already used for {}. Choose another key, or remove that one first.",
+        describe(holder)
+    )
 }
 
 fn describe(target: &Target) -> String {
@@ -392,7 +422,8 @@ pub struct Press<'a> {
     pub code: &'a str,
     /// The virtual key code. Only Windows has one.
     pub virtual_key: Option<u16>,
-    /// What the key writes on this layout without any modifier, or nothing.
+    /// What the key writes on this layout without any modifier, for a dead key the sign it
+    /// carries, or nothing.
     pub typed: &'a str,
     pub ctrl: bool,
     pub alt: bool,
@@ -424,6 +455,10 @@ fn chord_of(press: Press) -> Result<Recorded, String> {
     if press.code.starts_with("Media") || press.code.starts_with("AudioVolume") {
         return Err("Media and volume keys cannot be used as a hotkey. Press another key.".into());
     }
+    // global-hotkey registers this as the main Enter key, which would then fire too.
+    if press.code == "NumpadEnter" && press.virtual_key.is_some() {
+        return Err("Windows cannot tell Number pad Enter from Enter. Press another key.".into());
+    }
     let key = key_name(press.code, press.virtual_key)
         .ok_or("This key cannot be used as a hotkey. Press another key.")?;
     let held = [
@@ -435,23 +470,12 @@ fn chord_of(press: Press) -> Result<Recorded, String> {
     let mut chord: String = held.iter().filter(|(on, _)| *on).map(|(_, m)| *m).collect();
     chord.push_str(&key);
     let hotkey = global_hotkey(&chord).map_err(|why| format!("{why}."))?;
-    let mut name = name(&hotkey.chord);
-    // What is printed on the key can differ from the name it is stored by.
     let mut typed = press.typed.chars();
-    if let (Some(c), None) = (typed.next(), typed.next())
-        && key.len() == 1
-        && !key.starts_with(|k: char| k.is_ascii_digit())
-        && !c.is_control()
-        && !c.is_whitespace()
-    {
-        let mut upper = c.to_uppercase();
-        let shown = match (upper.next(), upper.next()) {
-            (Some(upper), None) => upper,
-            _ => c,
-        };
-        name.pop();
-        name.push(shown);
-    }
+    let typed = match (typed.next(), typed.next()) {
+        (Some(c), None) => Some(c),
+        _ => None,
+    };
+    let name = name(&hotkey.chord, |_| typed);
     Ok(Recorded {
         chord: hotkey.chord,
         name,
@@ -510,8 +534,9 @@ fn key_name(code: &str, virtual_key: Option<u16>) -> Option<String> {
     Some(name)
 }
 
-/// What a person reads for keys as the settings hold them.
-pub fn name(chord: &str) -> String {
+/// What a person reads for keys as the settings hold them. `printed` is asked for the sign on a
+/// letter or punctuation key, by the name it is stored by, such as `Y` or `;`.
+pub fn name(chord: &str, printed: impl Fn(&str) -> Option<char>) -> String {
     let mac = cfg!(target_os = "macos");
     let parts = chord.split('+').map(|part| match part {
         "Ctrl" if mac => "Control".to_string(),
@@ -533,7 +558,24 @@ pub fn name(chord: &str) -> String {
             None => other.to_string(),
         },
     });
-    parts.collect::<Vec<_>>().join("+")
+    let mut name = parts.collect::<Vec<_>>().join("+");
+    let key = chord.rsplit('+').next().unwrap_or("");
+    // A digit key is known by its digit, also where it writes a sign without Shift.
+    if key.len() == 1
+        && !key.starts_with(|k: char| k.is_ascii_digit())
+        && let Some(c) = printed(key)
+        && !c.is_control()
+        && !c.is_whitespace()
+    {
+        let mut upper = c.to_uppercase();
+        let shown = match (upper.next(), upper.next()) {
+            (Some(upper), None) => upper,
+            _ => c,
+        };
+        name.pop();
+        name.push(shown);
+    }
+    name
 }
 
 #[cfg(test)]
@@ -769,6 +811,7 @@ mod tests {
             let other = Target::Clip(ClipId(99));
             let refusal = table.set(&system, other, &keys).unwrap_err();
             assert!(refusal.sentence.contains(words), "{}", refusal.sentence);
+            assert!(refusal.sentence.contains("Choose another key"));
             assert_eq!(refusal.holder, Some(target.clone()));
             table.set(&system, target, &keys).unwrap();
         }
@@ -975,6 +1018,46 @@ mod tests {
         let warned = altgr.warning.is_some_and(|w| w.contains("AltGr"));
         assert_eq!(warned, !cfg!(target_os = "macos"));
         assert!(BOTH_SIDES.contains("left") && BOTH_SIDES.contains("right"));
+        assert_eq!(BOTH_SIDES.contains("AltGr"), !cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn a_stored_key_reads_as_it_is_printed() {
+        // German on macOS: the key in the US place of Y says Z.
+        let german = |key: &str| (key == "Y").then_some('z');
+        assert!(name("Ctrl+Y", german).ends_with("+Z"));
+        assert!(name("Ctrl+Y", |_| None).ends_with("+Y"));
+        assert!(name("Ctrl+1", |_| Some('&')).ends_with("+1"));
+        assert!(name("Ctrl+F5", |_| Some('x')).ends_with("+F5"));
+
+        let (system, mut table) = (Fake::default(), Hotkeys::new(german));
+        table.set(&system, Target::Window, "Ctrl+Y").unwrap();
+        let used = table.set(&system, command("pause"), "Ctrl+Y").unwrap_err();
+        assert!(used.sentence.contains("+Z "), "{}", used.sentence);
+        system.refuse("Ctrl+Shift+Y", HotkeyProblem::Taken);
+        let taken = table
+            .set(&system, Target::Window, "Ctrl+Shift+Y")
+            .unwrap_err();
+        assert!(taken.sentence.contains("+Z "), "{}", taken.sentence);
+    }
+
+    #[test]
+    fn a_dead_key_shows_its_sign() {
+        let dead = recorded(Press {
+            typed: "´",
+            ..press("Equal")
+        });
+        assert!(dead.name.ends_with("+´"), "{}", dead.name);
+    }
+
+    #[test]
+    fn windows_cannot_tell_the_two_enter_keys_apart() {
+        let pad = Press {
+            virtual_key: Some(0x0d),
+            ..press("NumpadEnter")
+        };
+        assert!(record(pad).unwrap().is_err());
+        assert_eq!(recorded(press("NumpadEnter")).chord, "Ctrl+Numenter");
     }
 
     #[test]
