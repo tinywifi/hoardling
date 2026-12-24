@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use regex_automata::util::syntax;
 use serde::{Deserialize, Serialize};
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
 use crate::bounded::{self, Clock, Exceeded, Replacer};
 use crate::markup::{self, Unreadable};
@@ -406,8 +407,9 @@ impl Pattern {
     fn new(pattern: &str, app: Option<AppName>) -> Result<Pattern, Reason> {
         // `R` lets `^` and `$` see the line ends of Windows. The second try is
         // for a reason that shows the pattern as it was written.
-        let regex = bounded::Pattern::new(&format!("(?R){pattern}"))
-            .or_else(|_| bounded::Pattern::new(pattern))
+        let composed: String = pattern.nfc().collect();
+        let regex = bounded::Pattern::new(&format!("(?R){composed}"))
+            .or_else(|_| bounded::Pattern::new(&composed))
             .map_err(|reason| {
                 // The lines before it repeat the pattern, which can be a password.
                 let last = reason.rsplit("error: ").next();
@@ -474,7 +476,8 @@ impl Pattern {
     fn place(&self, text: &str, time: Duration) -> Option<Range<usize>> {
         let mark = ('\u{e000}'..='\u{f8ff}').find(|&c| !text.contains(c))?;
         let mut clock = Clock::until(Instant::now() + time);
-        let marks = Replacer::new(&format!("(?R){}", self.rule), &format!("{mark}$0{mark}"));
+        let pattern: String = "(?R)".chars().chain(self.rule.nfc()).collect();
+        let marks = Replacer::new(&pattern, &format!("{mark}$0{mark}"));
         let marked = marks.ok()?.replace_all(text, usize::MAX, &mut clock).ok()?;
         let start = marked.find(mark)?;
         let len = marked[start + mark.len_utf8()..].find(mark)?;
@@ -675,11 +678,12 @@ fn find_phrases<'a>(
     })
 }
 
-// Edge has a zero-width space in its window titles, and some apps use spaces
-// that do not break. Nobody can see either of them to type it into a rule.
+// Edge has a zero-width space in its window titles, some apps use spaces that do
+// not break, and macOS can give an accent as a letter of its own. Nobody can see
+// any of them to type it into a rule.
 fn letters(text: &str) -> Vec<char> {
     text.to_lowercase()
-        .chars()
+        .nfc()
         .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}'))
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect()
@@ -870,9 +874,13 @@ struct Judged<'a> {
 
 impl<'a> Judged<'a> {
     fn new(text: Cow<'a, str>, cut: bool) -> Judged<'a> {
+        // An accent can be a letter of its own, which nobody can see.
+        let composed = (is_nfc_quick(text.chars()) != IsNormalized::Yes)
+            .then(|| text.nfc().collect::<String>())
+            .filter(|composed| *composed != text);
         Judged {
-            text,
-            as_copied: true,
+            as_copied: composed.is_none(),
+            text: composed.map_or(text, Cow::Owned),
             cut,
         }
     }
@@ -1724,6 +1732,36 @@ mod tests {
     }
 
     #[test]
+    fn accents_match_however_they_are_written() {
+        let (one, two) = ("Schl\u{fc}ssel", "Schlu\u{308}ssel");
+        for (rule, text) in [(one, two), (two, one)] {
+            let r = rules(RuleSpec {
+                skip_apps: strs(&[rule]),
+                ..Default::default()
+            });
+            assert!(!saved(&r, &clip("x", Some(text))));
+            let r = rules(RuleSpec {
+                skip_windows: strs(&[rule]),
+                skip_patterns: vec![pat(rule, None)],
+                ..Default::default()
+            });
+            let title = Source {
+                window_title: Seen::Text(text.into()),
+                ..Default::default()
+            };
+            assert_ne!(r.before_reading(&title), Wanted::All);
+            let c = clip(&format!("ein {text}"), None);
+            assert!(is_kept_out(&r, &c));
+            let html = format!("<p>{text}");
+            assert!(is_kept_out(&r, &copy(&[("text/html", &html)])));
+            // Places are those of the copy, which has the accent in one letter.
+            let place = (text == one).then_some(4..4 + one.len());
+            let found = r.explain(&c, &Source::default());
+            assert_eq!(found[0].part, RulePart::Text(place));
+        }
+    }
+
+    #[test]
     #[cfg(not(target_os = "macos"))]
     fn path_rule_needs_the_whole_path() {
         let skips = |rule: &str, path: &str| {
@@ -2271,12 +2309,14 @@ mod tests {
         cases.push(("hostile", &[HOSTILE], &long_run));
         let html = format!("<p>{}</p>", prose.replace(" on ", " <b>on</b>&nbsp;"));
         let rtf = format!(r"{{\rtf1 {}}}", prose.replace(" on ", r" {\b on}\'20"));
+        let accents = "u\u{308}".repeat(SCAN_LIMIT / 3);
         let copies = cases
             .into_iter()
             .map(|(name, patterns, text)| (name, patterns, clip(text, None)));
         let others = [
             ("all ten, html", copy(&[("text/html", &html)])),
             ("all ten, rtf", copy(&[("text/rtf", &rtf)])),
+            ("all ten, accents", clip(&accents, None)),
         ];
         let others = others.map(|(name, c)| (name, &every[..], c));
         for (name, patterns, c) in copies.chain(others) {
