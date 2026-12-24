@@ -507,6 +507,28 @@ mod tests {
         }
     }
 
+    // A real signature in minisign's old format, from minisign-verify's own tests.
+    #[test]
+    fn legacy_signature_is_refused() {
+        let key = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        let signature = "untrusted comment: signature from minisign secret key\n\
+            RWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\n\
+            trusted comment: timestamp:1555779966\tfile:test\n\
+            QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==";
+        let valid = PublicKey::from_base64(key).unwrap().verify(
+            b"test",
+            &Signature::decode(signature).unwrap(),
+            true,
+        );
+        assert!(valid.is_ok());
+
+        let mut site = Site::default();
+        site.put(MANIFEST, b"test");
+        site.put(&format!("{MANIFEST}.minisig"), signature.as_bytes());
+        let result = check(&site, key, "1.0.0");
+        assert!(matches!(result, Err(UpdateError::BadSignature)));
+    }
+
     #[test]
     fn other_key_is_refused() {
         let site = Site::signed(&manifest("1.10.0"), &new_pair());
