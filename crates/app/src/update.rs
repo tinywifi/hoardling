@@ -118,10 +118,21 @@ pub fn build_key() -> Option<&'static str> {
 pub struct Update {
     pub version: String,
     pub date: String,
-    pub file: String,
-    pub size: u64,
+    // Checked when the manifest is read, and trusted by `download` after that.
+    file: String,
+    size: u64,
     sha256: String,
     url: String,
+}
+
+impl Update {
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
 }
 
 /// What the server calls the latest release. An old signed manifest can be
@@ -415,8 +426,8 @@ mod tests {
         let update = update();
         assert_eq!(update.version, "1.10.0");
         assert_eq!(update.date, "2026-12-25");
-        assert_eq!(update.file, NAME);
-        assert_eq!(update.size, FILE.len() as u64);
+        assert_eq!(update.file(), NAME);
+        assert_eq!(update.size(), FILE.len() as u64);
     }
 
     #[test]
