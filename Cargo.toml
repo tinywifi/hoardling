@@ -9,7 +9,7 @@ rust-version = "1.95"
 license = "MIT"
 
 [workspace.dependencies]
-blake3 = "1"
+blake3 = { version = "1", features = ["pure"] }
 
 [profile.release]
 opt-level = "s"
