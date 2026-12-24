@@ -8,8 +8,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_WINDOW, COLOR_WINDOWFRAME, COLOR_WINDOWTEXT, CreateFontIndirectW,
     CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE,
     DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC, GetMonitorInfoW,
-    GetSysColor, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
-    PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    GetSysColor, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromWindow, PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -20,9 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_SYSTEM_ALERT,
     GetClientRect, GetForegroundWindow, GetWindowTextW, HWND_TOPMOST, LWA_ALPHA, MB_OK,
     NONCLIENTMETRICSW, OBJID_ALERT, RegisterClassW, SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowPos, WM_NCDESTROY, WM_PAINT,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
+    SetWindowTextW, WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -33,17 +33,53 @@ thread_local! {
     static SHOWN: Cell<Option<HWND>> = const { Cell::new(None) };
 }
 
-/// Replaces a notice that is still on the screen. Call it on the main thread,
-/// whose message loop takes the notice away again.
+/// A notice that is still on the screen gets the new text and two more seconds,
+/// and a screen reader is not alerted again. Call it on the main thread, whose
+/// message loop takes the notice away again.
 pub fn show(text: &str) -> Result<(), Error> {
-    hide();
     let failed = |e| Error::Os(format!("cannot show a notice: {e}"));
     let area = work_area();
     let title = HSTRING::from(text);
+    let shown = SHOWN.get();
+    let window = match shown {
+        Some(window) => window,
+        None => create(&title, area).map_err(failed)?,
+    };
+    // SAFETY: the window is ours and the string outlives the call.
+    let filled = unsafe {
+        SetWindowTextW(window, &title).and_then(|()| {
+            place(window, area)?;
+            let _ = InvalidateRect(Some(window), None, false);
+            // The same number again starts the two seconds anew.
+            if SetTimer(Some(window), 1, SHOWN_FOR.as_millis() as u32, None) == 0 {
+                return Err(windows::core::Error::from_thread());
+            }
+            Ok(())
+        })
+    };
+    if let Err(error) = filled {
+        hide();
+        return Err(failed(error));
+    }
+    if shown.is_none() {
+        // SAFETY: the window is ours.
+        unsafe {
+            NotifyWinEvent(
+                EVENT_SYSTEM_ALERT,
+                window,
+                OBJID_ALERT.0,
+                CHILDID_SELF as i32,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn create(title: &HSTRING, area: RECT) -> windows::core::Result<HWND> {
     // SAFETY: the strings outlive the calls, and `hide` or the timer destroys
     // the window.
-    unsafe {
-        let instance = HINSTANCE(GetModuleHandleW(None).map_err(failed)?.0);
+    let window = unsafe {
+        let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         // Fails from the second time on, when the class is already there.
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(window_proc),
@@ -53,10 +89,10 @@ pub fn show(text: &str) -> Result<(), Error> {
         });
         // The title is the text, so that a screen reader can read it. Layered
         // and transparent together let clicks through to what is below.
-        let window = CreateWindowExW(
+        CreateWindowExW(
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             CLASS,
-            &title,
+            title,
             WS_POPUP,
             area.left,
             area.top,
@@ -66,28 +102,10 @@ pub fn show(text: &str) -> Result<(), Error> {
             None,
             Some(instance),
             None,
-        )
-        .map_err(failed)?;
-        SHOWN.set(Some(window));
-
-        let shown = place(window, area).and_then(|()| {
-            if SetTimer(Some(window), 1, SHOWN_FOR.as_millis() as u32, None) == 0 {
-                return Err(windows::core::Error::from_thread());
-            }
-            Ok(())
-        });
-        if let Err(error) = shown {
-            hide();
-            return Err(failed(error));
-        }
-        NotifyWinEvent(
-            EVENT_SYSTEM_ALERT,
-            window,
-            OBJID_ALERT.0,
-            CHILDID_SELF as i32,
-        );
-    }
-    Ok(())
+        )?
+    };
+    SHOWN.set(Some(window));
+    Ok(window)
 }
 
 /// The user's default system sound, which the system plays by itself.
@@ -124,6 +142,9 @@ fn work_area() -> RECT {
 unsafe fn place(window: HWND, area: RECT) -> windows::core::Result<()> {
     // SAFETY: the window is ours, and all pointers outlive the calls.
     unsafe {
+        // Onto that monitor first, so that the sizes are those for its scaling.
+        let only_move = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        SetWindowPos(window, None, area.left, area.top, 0, 0, only_move)?;
         let scaled = |length: i32| length * GetDpiForWindow(window) as i32 / 96;
         let mut text = title(window);
         let mut size = RECT::default();
@@ -350,15 +371,18 @@ mod tests {
     }
 
     #[test]
-    fn a_second_notice_replaces_the_first() {
+    fn a_second_notice_changes_the_text_of_the_first() {
         show("1 clip saved").unwrap();
         let first = SHOWN.get().unwrap();
+        pump_until(Duration::from_millis(1500), || false);
         show("2 clips saved").unwrap();
-        let second = SHOWN.get().unwrap();
-        assert!(!exists(first));
-        assert_eq!(String::from_utf16_lossy(&title(second)), "2 clips saved");
+        assert_eq!(SHOWN.get(), Some(first));
+        assert_eq!(String::from_utf16_lossy(&title(first)), "2 clips saved");
+        // Past the end of the first one's two seconds.
+        pump_until(Duration::from_millis(1000), || false);
+        assert!(exists(first));
         hide();
-        assert!(!exists(second));
+        assert!(!exists(first));
     }
 
     #[test]

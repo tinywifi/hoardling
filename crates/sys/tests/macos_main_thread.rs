@@ -106,8 +106,18 @@ mod macos {
         };
         run(app, Duration::from_millis(200));
         let before = shown();
+        let number = || {
+            let windows = app.windows();
+            let mut on_top = windows
+                .iter()
+                .filter(|window| window.isVisible() && window.level() == NSStatusWindowLevel);
+            on_top.next().map(|window| window.windowNumber())
+        };
         notice::show("1 clip saved").unwrap();
+        run(app, Duration::from_millis(100));
+        let first = number();
         notice::show(&"wide ".repeat(200)).unwrap();
+        assert_eq!(number(), first, "the second notice has a window of its own");
         run(app, Duration::from_millis(300));
         assert_eq!(shown(), before + 1);
         assert!(!app.isActive());

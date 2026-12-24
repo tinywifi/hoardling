@@ -21,29 +21,45 @@ thread_local! {
 
 struct Shown {
     panel: Retained<NSPanel>,
+    label: Retained<NSTextField>,
     timer: Retained<NSTimer>,
 }
 
-/// Replaces a notice that is still on the screen. Main thread only.
+/// A notice that is still on the screen gets the new text and two more seconds,
+/// and it is not announced again. Main thread only.
 pub fn show(text: &str) -> Result<(), Error> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err(Error::Os(
             "a notice can only be shown from the main thread".into(),
         ));
     };
-    hide();
     let text = NSString::from_str(text);
-    let panel = make_panel(&text, mtm);
-    // Shows it without making our app the active one.
-    panel.orderFrontRegardless();
-    announce(&text, mtm);
+    let (panel, label) = match SHOWN.take() {
+        Some(shown) => {
+            shown.timer.invalidate();
+            fill(&shown.panel, &shown.label, &text, mtm);
+            (shown.panel, shown.label)
+        }
+        None => {
+            let (panel, label) = make_panel(mtm);
+            fill(&panel, &label, &text, mtm);
+            // Shows it without making our app the active one.
+            panel.orderFrontRegardless();
+            announce(&text, mtm);
+            (panel, label)
+        }
+    };
 
     let over = RcBlock::new(|_: NonNull<NSTimer>| contained(hide));
     // SAFETY: the block runs on this thread's run loop and holds nothing.
     let timer = unsafe {
         NSTimer::scheduledTimerWithTimeInterval_repeats_block(SHOWN_FOR.as_secs_f64(), false, &over)
     };
-    SHOWN.replace(Some(Shown { panel, timer }));
+    SHOWN.replace(Some(Shown {
+        panel,
+        label,
+        timer,
+    }));
     Ok(())
 }
 
@@ -59,9 +75,9 @@ fn hide() {
     }
 }
 
-fn make_panel(text: &NSString, mtm: MainThreadMarker) -> Retained<NSPanel> {
-    let label = NSTextField::labelWithString(text, mtm);
-    label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+/// Gives the panel its text, and the size and place that go with it.
+fn fill(panel: &NSPanel, label: &NSTextField, text: &NSString, mtm: MainThreadMarker) {
+    label.setStringValue(text);
     label.sizeToFit();
     let natural = label.frame().size;
     let line = NSSize::new(
@@ -73,11 +89,16 @@ fn make_panel(text: &NSString, mtm: MainThreadMarker) -> Retained<NSPanel> {
         f64::from(layout::ABOVE_TEXT),
     );
     label.setFrame(NSRect::new(NSPoint::new(beside, above), line));
-
     let size = NSSize::new(line.width + 2.0 * beside, line.height + 2.0 * above);
+    panel.setFrame_display(NSRect::new(corner(size, mtm), size), true);
+}
+
+fn make_panel(mtm: MainThreadMarker) -> (Retained<NSPanel>, Retained<NSTextField>) {
+    let label = NSTextField::labelWithString(&NSString::new(), mtm);
+    label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         NSPanel::alloc(mtm),
-        NSRect::new(corner(size, mtm), size),
+        NSRect::ZERO,
         NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
         NSBackingStoreType::Buffered,
         false,
@@ -97,7 +118,7 @@ fn make_panel(text: &NSString, mtm: MainThreadMarker) -> Retained<NSPanel> {
     if let Some(content) = panel.contentView() {
         content.addSubview(&label);
     }
-    panel
+    (panel, label)
 }
 
 /// Below the menu bar on the right, on the screen that has the keyboard.
