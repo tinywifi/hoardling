@@ -69,7 +69,7 @@ impl Keymap {
                 "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
             ));
         }
-        if ["Enter", "Numenter"].contains(&chord.as_str()) && !suits_enter(id) {
+        if ["Enter", "Numenter"].contains(&split_chord(&chord).1) && !suits_enter(id) {
             return Err(format!("{chord} only pastes, copies or opens"));
         }
         if chord.is_empty() && default_chord(id).is_none() {
@@ -375,7 +375,13 @@ mod tests {
     fn enter_only_pastes_copies_or_opens() {
         let mut map = Keymap::default();
         for id in ["delete", "clear-history", "wipe-after-paste", "newer"] {
-            for enter in ["Enter", "return", "NumEnter"] {
+            for enter in [
+                "Enter",
+                "return",
+                "NumEnter",
+                "Ctrl+Enter",
+                "Shift+NumEnter",
+            ] {
                 assert!(map.bind(id, Some(enter)).is_err(), "{id} on {enter}");
             }
         }
@@ -383,7 +389,6 @@ mod tests {
         for id in ["paste-plain", "copy-only", "open-group:Work"] {
             map.bind(id, Some("Enter")).unwrap();
         }
-        map.bind("delete", Some("Ctrl+Enter")).unwrap();
     }
 
     #[test]
