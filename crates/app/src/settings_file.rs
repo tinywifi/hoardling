@@ -1,5 +1,5 @@
 use crate::help::{self, Control, Entry};
-use crate::keymap::global_hotkey;
+use crate::keymap::{global_hotkey, normalize};
 use crate::settings::Settings;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -11,6 +11,53 @@ const MAX_BYTES: u64 = 1 << 20;
 const MAX_ENTRIES: usize = 1000;
 const SHOWN_ENTRIES: usize = 20;
 const SHOWN_CHARS: usize = 60;
+
+// Every setting stands in exactly one of these five lists. One that stands in none is neither
+// exported nor imported.
+const TAKEN: [&str; 42] = [
+    "paste_separator",
+    "type_delay",
+    "plain_by_default",
+    "paste_moves_up",
+    "paste_delay",
+    "text_chain",
+    "timestamp_format",
+    "fixed_width",
+    "skip_apps",
+    "only_apps",
+    "skip_windows",
+    "skip_pages",
+    "skip_patterns",
+    "app_formats",
+    "file_rules",
+    "clean_links",
+    "clean_empty_lines",
+    "clean_line_ends",
+    "max_clip_mb",
+    "kept_first",
+    "hide_text",
+    "clear_clipboard_after",
+    "hotkey",
+    "hotkey_again",
+    "open_at",
+    "open_on",
+    "stay_open",
+    "on_top",
+    "enter_does",
+    "click_does",
+    "double_click_does",
+    "row_height",
+    "preview_width",
+    "theme",
+    "language",
+    "keys",
+    "hotkeys_off_in",
+    "never_send_apps",
+    "tray_icon",
+    "ocr",
+    "notice_on_copy",
+    "sound_on_copy",
+];
 
 // Paths, and groups of this history. They are not exported either.
 const OF_THIS_COMPUTER: [&str; 5] = [
@@ -42,6 +89,15 @@ const ACTS: [&str; 13] = [
 const HISTORY: [&str; 2] = ["clear_on_quit", "encrypted_database"];
 
 const LIMITS: [&str; 4] = ["max_clips", "max_age_days", "max_history_mb", "kind_limits"];
+
+// Commands that delete. A file may not move their keys.
+const DELETES: [&str; 5] = [
+    "delete",
+    "clear-history",
+    "forget-deleted",
+    "delete-group",
+    "wipe-after-paste",
+];
 
 pub struct Change {
     pub id: &'static str,
@@ -76,10 +132,17 @@ fn settings_of(settings: &Settings) -> impl Iterator<Item = (&'static Entry, Str
         .filter_map(|e| Some((e, e.id.replace('-', "_"), settings.get(e.id)?)))
 }
 
+// Whether somebody has decided what a file may do with this setting.
+fn classified(key: &str) -> bool {
+    [&TAKEN[..], &LIMITS, &ACTS, &HISTORY, &OF_THIS_COMPUTER]
+        .iter()
+        .any(|list| list.contains(&key))
+}
+
 pub fn export(settings: &Settings, path: &Path) -> Result<(), String> {
     let mut doc = DocumentMut::new();
     for (_, key, value) in settings_of(settings) {
-        if !OF_THIS_COMPUTER.contains(&key.as_str()) {
+        if classified(&key) && !OF_THIS_COMPUTER.contains(&key.as_str()) {
             doc.insert(&key, Item::Value(value));
         }
     }
@@ -159,7 +222,7 @@ pub fn read(path: &Path, current: &Settings) -> Result<Plan, String> {
             continue;
         };
         if key == "keys" {
-            keep_known_keys(&mut value, current, &mut plan.unknown);
+            keep_known_keys(&mut value, current, &mut plan);
         }
         let mut changed = current.clone();
         let fits = !too_long(&value) && changed.set(entry.id, value).is_ok();
@@ -212,6 +275,9 @@ fn refusal(key: &str, old: &Value, new: Option<&Value>) -> Option<&'static str> 
     }
     if HISTORY.contains(&key) {
         return Some("It can delete or lock your history. Change it here if you want it.");
+    }
+    if !classified(key) {
+        return Some("This version does not let a file change it. Change it here if you want it.");
     }
     let new = new?;
     let text = new.as_str().unwrap_or("");
@@ -281,27 +347,46 @@ fn too_long(value: &Value) -> bool {
     }
 }
 
-// Takes out the commands this version does not know, and keeps those that this computer has.
-fn keep_known_keys(value: &mut Value, current: &Settings, unknown: &mut Vec<String>) {
-    let Some(table) = value.as_inline_table_mut() else {
+// Takes out the commands this version does not know and those that delete. This computer keeps
+// its own keys for both.
+fn keep_known_keys(value: &mut Value, current: &Settings, plan: &mut Plan) {
+    let Some(table) = value.as_inline_table() else {
         return;
     };
-    let command = |key: &str| key.split(':').next().unwrap_or("").replace('_', "-");
-    let ours = |key: &str| help::entry(&command(key)).is_some_and(|e| e.control == Control::None);
-    let newer: Vec<String> = table
-        .iter()
-        .map(|(key, _)| key.to_string())
-        .filter(|key| !ours(key))
-        .collect();
-    for key in newer {
-        table.remove(&key);
-        unknown.push(format!("keys.{key}"));
+    let split = |key: &str| {
+        let (name, which) = key.split_at(key.find(':').unwrap_or(key.len()));
+        (name.replace('_', "-"), which.to_string())
+    };
+    let command = |name: &str| help::entry(name).filter(|e| e.control == Control::None);
+    let mut taken = InlineTable::new();
+    for (key, chord) in table {
+        let (name, which) = split(key);
+        let Some(entry) = command(&name) else {
+            plan.unknown.push(format!("keys.{key}"));
+            continue;
+        };
+        if !DELETES.contains(&entry.id) {
+            taken.insert(key, chord.clone());
+            continue;
+        }
+        let asked = chord
+            .as_str()
+            .map(|c| normalize(c).unwrap_or(c.to_string()));
+        if asked.as_deref() != Some(current.keys.chord(&(name + which.as_str()))) {
+            plan.left_out.push(LeftOut {
+                label: entry.label,
+                why: "A file must not move the keys that delete clips. Your own key stays.",
+            });
+        }
     }
-    for id in current.keys.unknown() {
-        let (name, which) = id.split_at(id.find(':').unwrap_or(id.len()));
-        let key = name.replace('-', "_") + which;
-        table.insert(key, current.keys.chord(id).into());
+    let here = current.get("keys");
+    for (key, chord) in here.iter().filter_map(Value::as_inline_table).flatten() {
+        let (name, _) = split(key);
+        if command(&name).is_none_or(|e| DELETES.contains(&e.id)) {
+            taken.insert(key, chord.clone());
+        }
     }
+    *value = Value::InlineTable(taken);
 }
 
 // A value for people. Of a table only what differs from `other` is told, and of a long list what
@@ -449,7 +534,7 @@ mod tests {
         from.max_clips = None;
         from.ocr = true;
         from.skip_apps = vec!["KeePass".into()];
-        from.keys.bind("delete", Some("Ctrl+D")).unwrap();
+        from.keys.bind("copy-only", Some("Ctrl+D")).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.toml");
         fs::write(&path, "old").unwrap();
@@ -607,12 +692,12 @@ mod tests {
     fn unknown_entries_are_kept_out_and_named() {
         let now = Settings::default();
         let plan = plan_of(
-            "\"bad\\u202ename\" = 1\n[keys]\ndelete = 'Ctrl+D'\nfold_clip = 'Ctrl+J'\n[newer]\nx = 1\n",
+            "\"bad\\u202ename\" = 1\n[keys]\ncopy_only = 'Ctrl+D'\nfold_clip = 'Ctrl+J'\n[newer]\nx = 1\n",
             &now,
         );
         assert_eq!(plan.unknown, ["bad\u{fffd}name", "newer", "keys.fold_clip"]);
         assert_eq!(ids(&plan), ["keys"]);
-        assert_eq!(plan.changes[0].new, "delete: \"Ctrl+D\"");
+        assert_eq!(plan.changes[0].new, "copy_only: \"Ctrl+D\"");
         let many: String = (0..100)
             .map(|n| format!("k{n}{} = 1\n", "x".repeat(200)))
             .collect();
@@ -625,9 +710,9 @@ mod tests {
     fn keys_of_a_newer_version_here_stay() {
         let mut now = Settings::default();
         now.keys.bind("fold-clip", Some("Ctrl+J")).unwrap();
-        set(&mut now, "[keys]\ndelete = 'Ctrl+D'\n");
+        set(&mut now, "[keys]\ncopy_only = 'Ctrl+D'\n");
         assert_eq!(now.keys.chord("fold-clip"), "Ctrl+J");
-        assert_eq!(now.keys.chord("delete"), "Ctrl+D");
+        assert_eq!(now.keys.chord("copy-only"), "Ctrl+D");
     }
 
     #[test]
@@ -667,5 +752,48 @@ mod tests {
         assert!(refusal(large.as_bytes()).contains("larger than 1 MB"));
         let dir = tempfile::tempdir().unwrap();
         assert!(read(dir.path(), &Settings::default()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_does_not_move_keys_that_delete() {
+        let mut now = Settings::default();
+        now.keys.bind("delete-group", Some("Ctrl+G")).unwrap();
+        let body = "[keys]\nclear_history = 'Down'\nforget_deleted = 'Up'\ndelete = 'F2'\n\
+            delete_group = ''\n\"wipe_after_paste:x\" = 'F3'\ncopy_only = 'F4'\n";
+        let plan = plan_of(body, &now);
+        assert_eq!(plan.left_out.len(), 5);
+        let labels: Vec<_> = plan.left_out.iter().map(|l| l.label).collect();
+        assert!(labels.contains(&"Clear history"), "{labels:?}");
+        apply(&plan, &mut now);
+        assert_eq!(now.keys.chord("copy-only"), "F4");
+        assert_eq!(now.keys.chord("delete"), "Delete");
+        assert_eq!(now.keys.chord("delete-group"), "Ctrl+G");
+        for id in ["clear-history", "forget-deleted", "wipe-after-paste:x"] {
+            assert_eq!(now.keys.chord(id), "", "{id}");
+        }
+        assert!(
+            plan_of("[keys]\ndelete = 'del'\n", &Settings::default())
+                .left_out
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn every_setting_is_in_exactly_one_list() {
+        let lists = [&TAKEN[..], &LIMITS, &ACTS, &HISTORY, &OF_THIS_COMPUTER];
+        let mut count = 0;
+        for (_, key, _) in settings_of(&Settings::default()) {
+            let found = lists.iter().filter(|list| list.contains(&key.as_str()));
+            assert_eq!(
+                found.count(),
+                1,
+                "{key}: decide what a settings file may do with it"
+            );
+            count += 1;
+        }
+        assert_eq!(lists.iter().map(|list| list.len()).sum::<usize>(), count);
+        let value = Value::from("x");
+        assert!(super::refusal("not_decided", &value, Some(&value)).is_some());
     }
 }
