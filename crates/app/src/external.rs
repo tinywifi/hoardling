@@ -436,8 +436,10 @@ fn read_file(path: &Path, max_bytes: u64) -> io::Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     let mut bytes = Vec::with_capacity(len as usize);
-    file.take(max_bytes).read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
+    // It may have grown since, and a part must not pass for the whole.
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max_bytes).then_some(bytes))
 }
 
 /// The record lies beside the session's folder and tells the next start which
@@ -463,19 +465,27 @@ fn remove_stray_record(folder: &Path) {
 
 fn remove_session(folder: &Path, known: &[Digest], max_bytes: u64) -> Vec<PathBuf> {
     let mut kept = Vec::new();
-    remove_known(folder, known, max_bytes, &mut kept);
+    remove_known(folder, true, known, max_bytes, &mut kept);
     remove_stray_record(folder);
     kept
 }
 
 /// Editors put backups beside the file, and people save under a new name there. The
 /// content tells them apart: what the app already has may go.
-fn remove_known(folder: &Path, known: &[Digest], max_bytes: u64, kept: &mut Vec<PathBuf>) {
+fn remove_known(
+    folder: &Path,
+    is_session: bool,
+    known: &[Digest],
+    max_bytes: u64,
+    kept: &mut Vec<PathBuf>,
+) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
         match entry.file_type() {
-            Ok(kind) if kind.is_dir() => remove_known(&path, known, max_bytes, kept),
-            Ok(kind) if kind.is_file() && has_changes(&path, known, max_bytes) => kept.push(path),
+            Ok(kind) if kind.is_dir() => remove_known(&path, false, known, max_bytes, kept),
+            Ok(kind) if kind.is_file() && has_changes(&path, is_session, known, max_bytes) => {
+                kept.push(path);
+            }
             Err(_) => kept.push(path),
             Ok(_) => {
                 let _ = fs::remove_file(&path);
@@ -485,9 +495,10 @@ fn remove_known(folder: &Path, known: &[Digest], max_bytes: u64, kept: &mut Vec<
     let _ = fs::remove_dir(folder);
 }
 
-fn has_changes(path: &Path, known: &[Digest], max_bytes: u64) -> bool {
+fn has_changes(path: &Path, in_session: bool, known: &[Digest], max_bytes: u64) -> bool {
     let name = path.file_name().unwrap_or_default();
-    let is_clip = name == TEXT_FILE || name == IMAGE_FILE;
+    // The person may have used the same name in a folder of their own.
+    let is_clip = in_session && (name == TEXT_FILE || name == IMAGE_FILE);
     // Finder leaves a .DS_Store in every folder it shows.
     if name == ".DS_Store" || is_clip && known.last() == Some(&DISCARDED) {
         return false;
@@ -1218,6 +1229,17 @@ mod tests {
         desk.save("secret");
         assert_eq!(desk.session.discard(), [other.as_path()]);
         assert!(other.exists() && !file.exists());
+    }
+
+    #[test]
+    fn discarding_keeps_the_same_name_in_a_folder_of_the_person() {
+        let desk = Desk::text("one");
+        let own = desk.session.folder.join("mine");
+        fs::create_dir(&own).unwrap();
+        let other = own.join(TEXT_FILE);
+        fs::write(&other, "milk").unwrap();
+        assert_eq!(desk.session.discard(), [other.as_path()]);
+        assert!(other.exists());
     }
 
     #[test]
