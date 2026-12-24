@@ -63,7 +63,7 @@ fn remove(name: PCWSTR) -> Result<(), Error> {
     }
 }
 
-struct OpenKey(HKEY);
+pub(super) struct OpenKey(pub(super) HKEY);
 
 impl Drop for OpenKey {
     fn drop(&mut self) {
