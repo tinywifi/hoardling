@@ -1,6 +1,8 @@
 pub mod archive;
 mod clip;
 pub mod compare;
+#[cfg(feature = "ditto")]
+pub mod ditto;
 #[cfg(feature = "store")]
 mod expire;
 pub mod qr;
