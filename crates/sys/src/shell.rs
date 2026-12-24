@@ -366,10 +366,17 @@ fn parse_hotkey(keys: &str) -> Result<HotKey, Error> {
         .join("+");
     let hotkey = HotKey::from_str(&text).map_err(|_| bad())?;
     let system = Modifiers::CONTROL | Modifiers::ALT | Modifiers::META;
-    if !hotkey.mods.intersects(system) || needs_event_tap(hotkey.key) {
+    let allowed = hotkey.mods.intersects(system) || is_function_key(hotkey.key);
+    if !allowed || needs_event_tap(hotkey.key) {
         return Err(bad());
     }
     Ok(hotkey)
+}
+
+fn is_function_key(key: Code) -> bool {
+    let name = key.to_string();
+    name.strip_prefix('F')
+        .is_some_and(|number| number.parse().is_ok_and(|n: u8| (1..=24).contains(&n)))
 }
 
 // On macOS the hotkey crate would listen to every key press for these.
@@ -387,7 +394,8 @@ fn needs_event_tap(key: Code) -> bool {
 
 /// Whether it is Windows itself that refused these keys. It holds them the way
 /// any program would and does not say who does, so this goes by what a fresh
-/// Windows holds: the ones below, and most of those with the Windows key.
+/// Windows holds: the ones below, and most of those with the Windows key. F12
+/// is there because Microsoft documents that it belongs to debuggers.
 #[cfg(windows)]
 fn is_reserved(hotkey: &HotKey) -> bool {
     let (ctrl, alt, shift) = (Modifiers::CONTROL, Modifiers::ALT, Modifiers::SHIFT);
@@ -399,6 +407,7 @@ fn is_reserved(hotkey: &HotKey) -> bool {
         (ctrl | shift, Code::Escape),
         (ctrl | alt, Code::Delete),
         (alt, Code::F4),
+        (Modifiers::empty(), Code::F12),
     ];
     hotkey.mods.contains(Modifiers::META)
         || held.iter().any(|(mods, key)| hotkey.matches(mods, key))
@@ -421,6 +430,16 @@ pub(crate) mod tests {
         assert_eq!(parse_hotkey("Cmd+Shift+V").unwrap().id(), system);
         assert_eq!(parse_hotkey("Super+Shift+V").unwrap().id(), system);
         assert_ne!(system, want.id());
+    }
+
+    #[test]
+    fn a_function_key_needs_no_modifier() {
+        let f9 = HotKey::new(None, Code::F9);
+        assert_eq!(parse_hotkey("f9").unwrap().id(), f9.id());
+        assert!(parse_hotkey("Shift+F24").is_ok());
+        for text in ["F", "F0", "F25", "Space", "Shift+Enter"] {
+            assert!(parse_hotkey(text).is_err(), "{text}");
+        }
     }
 
     fn alpha_total(paused: bool) -> u32 {

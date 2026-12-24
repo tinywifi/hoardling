@@ -67,7 +67,8 @@ pub enum HotkeyProblem {
     /// The system keeps it for itself. On Windows this can also be another
     /// program that holds a shortcut with the Windows key.
     Reserved,
-    /// Not a key we know, or one without Ctrl, Alt or the system key.
+    /// Not a key we know, or one that needs Ctrl, Alt or the system key with
+    /// it. Only the F keys do not.
     NotAKey,
 }
 
