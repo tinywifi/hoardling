@@ -37,7 +37,8 @@ pub enum ListenerFault {
     ClipboardBusy,
 }
 
-/// The `change` fields hold the system's clipboard change number.
+/// The `change` fields hold the system's clipboard change number, 0 when it
+/// could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Recording(Recording),
@@ -111,12 +112,12 @@ impl Health {
                 }
             }
             Event::Copied { change } => {
-                self.seen = Some(change);
+                self.seen = known(change);
                 if !self.stopped {
                     self.status.listener = None;
                 }
             }
-            Event::Seen { change } => self.seen = Some(change),
+            Event::Seen { change } => self.seen = known(change),
             Event::Hotkeys(failed) => {
                 self.status.hotkeys.clear();
                 for (command, why) in failed {
@@ -136,7 +137,8 @@ impl Health {
     }
 
     fn look(&mut self, change: i64) -> Action {
-        let missed = self.seen.replace(change).is_some_and(|seen| seen != change);
+        let missed =
+            known(change).is_some_and(|now| self.seen.replace(now).is_some_and(|seen| seen != now));
         if missed && !self.stopped {
             self.status.listener = Some(problem(
                 "A copy was missed, so Hoardling started watching the clipboard again.",
@@ -149,6 +151,10 @@ impl Health {
             Action::Nothing
         }
     }
+}
+
+fn known(change: i64) -> Option<i64> {
+    (change != 0).then_some(change)
 }
 
 fn problem(sentence: impl Into<String>, todo: &'static str) -> Problem {
@@ -271,6 +277,17 @@ mod tests {
         health.handle(Event::Copied { change: 5 });
         assert_eq!(health.handle(Event::Woke { change: 5 }), Action::Nothing);
         assert_eq!(*health.status(), Status::default());
+    }
+
+    #[test]
+    fn an_unknown_number_is_never_a_missed_copy() {
+        let mut health = seen(7);
+        assert_eq!(health.handle(Event::Shown { change: 0 }), Action::Nothing);
+        assert_eq!(health.handle(Event::Shown { change: 7 }), Action::Nothing);
+        for unknown in [Event::Seen { change: 0 }, Event::Copied { change: 0 }] {
+            health.handle(unknown);
+            assert_eq!(health.handle(Event::Woke { change: 9 }), Action::Nothing);
+        }
     }
 
     #[test]

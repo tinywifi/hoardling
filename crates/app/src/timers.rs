@@ -122,7 +122,9 @@ impl Timers {
             if !item.settle(now).is_zero() {
                 return true;
             }
-            if item.what != Due::ClearClipboard || item.change == change {
+            // 0 is a number that could not be read, so it matches nothing.
+            let same = change != 0 && item.change == change;
+            if item.what != Due::ClearClipboard || same {
                 due.push(item.what);
             }
             false
@@ -175,6 +177,13 @@ mod tests {
         timers.drop_clearing();
         assert_eq!(timers.take(at(30), 5), []);
         assert_eq!(timers.next(at(30)), Some(secs(90)));
+    }
+
+    #[test]
+    fn an_unknown_number_clears_nothing() {
+        let mut timers = Timers::default();
+        timers.clear_clipboard(0, secs(30), at(0));
+        assert_eq!(timers.take(at(30), 0), []);
     }
 
     #[test]
