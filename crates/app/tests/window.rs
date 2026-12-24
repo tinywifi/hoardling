@@ -230,6 +230,14 @@ fn holding_delete_removes_one_clip() {
 }
 
 #[test]
+fn tab_stays_in_the_search() {
+    let fixture = Fixture::new(clips(3));
+    fixture.press(Key::Tab);
+    fixture.type_text("a");
+    assert_eq!(fixture.calls(), [Call::Search("a".into())]);
+}
+
+#[test]
 fn losing_focus_dismisses() {
     let fixture = Fixture::new(clips(3));
     fixture.send(WindowEvent::WindowActiveChanged(false));
