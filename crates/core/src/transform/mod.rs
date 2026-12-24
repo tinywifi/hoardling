@@ -1,6 +1,7 @@
 mod case;
 mod json;
 mod lines;
+mod split;
 mod stamp;
 
 use std::fmt;
@@ -10,6 +11,7 @@ use json::reformat_json;
 use lines::{
     collapse_spaces, join_lines, join_non_empty, join_wrapped, per_line, sort_lines, unique_lines,
 };
+pub use split::{SplitError, split_lines, split_pattern};
 pub use stamp::{guid, timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
