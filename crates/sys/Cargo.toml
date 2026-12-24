@@ -19,5 +19,18 @@ block2 = { workspace = true }
 objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSObject", "NSEnumerator", "block2"] }
 objc2-app-kit = { workspace = true, features = ["NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "objc2-core-graphics"] }
 
+[target.'cfg(windows)'.dependencies]
+png = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
