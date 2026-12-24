@@ -206,6 +206,9 @@ the kind of machine. A feature that has not been measured says "not measured yet
   position need the same permission.
 - On Windows a normal process cannot paste into an elevated window. An opt-in
   elevated mode covers that.
+- An elevated Hoardling takes only show, hide and quit from the command line, so
+  that a normal program cannot drive it. With User Account Control turned off,
+  Windows elevates every program, and the other commands never work there.
 - Page addresses are known only when the browser puts them on the clipboard. Some
   apps do not report their caret, and then the window opens at the pointer.
 - A hotkey works with the left and the right modifier key alike. Binding one side
