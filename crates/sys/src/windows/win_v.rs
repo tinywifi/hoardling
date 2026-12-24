@@ -36,8 +36,8 @@ pub enum Taken {
     AfterSignIn,
 }
 
-/// Asks Explorer to leave the V key alone. That covers every shortcut it has
-/// for V with the Windows key, not only Win+V. Call it before registering
+/// Asks Explorer to leave the V key alone. That should cover every shortcut it
+/// has for V with the Windows key, not only Win+V. Call it before registering
 /// Win+V: while we hold the shortcut ourselves it does not look free.
 pub fn take() -> Result<Taken, Error> {
     let now = read(DISABLED_KEYS)?;
@@ -72,6 +72,11 @@ pub fn give_back() -> Result<(), Error> {
     let Some(remembered) = read(REMEMBERED)? else {
         return Ok(());
     };
+    if !remembered.is_packed() {
+        return Err(Error::Os(
+            "what Hoardling remembered about Win+V is damaged, so it was left alone".into(),
+        ));
+    }
     let before = unpack(&remembered);
     let now = read(DISABLED_KEYS)?;
     if now == Some(with_v(before.as_ref())) {
@@ -120,6 +125,10 @@ impl Value {
 
     fn is_list(&self) -> bool {
         self.kind == REG_SZ || self.kind == REG_EXPAND_SZ
+    }
+
+    fn is_packed(&self) -> bool {
+        self.kind == REG_BINARY && (self.data.is_empty() || self.data.len() >= 4)
     }
 
     fn keys(&self) -> Vec<u16> {
@@ -294,8 +303,11 @@ mod tests {
 
     impl Drop for Restore {
         fn drop(&mut self) {
-            let _ = write(DISABLED_KEYS, self.list.as_ref());
-            let _ = write(REMEMBERED, self.remembered.as_ref());
+            for (place, value) in [(DISABLED_KEYS, &self.list), (REMEMBERED, &self.remembered)] {
+                if let Err(e) = write(place, value.as_ref()) {
+                    eprintln!("the registry was not put back to {value:?}: {e}");
+                }
+            }
         }
     }
 
@@ -423,6 +435,31 @@ mod tests {
         give_back().unwrap();
         assert_eq!(list(), None);
         assert_eq!(read(REMEMBERED).unwrap(), None);
+    }
+
+    #[test]
+    fn a_crash_after_giving_back_can_be_repeated() {
+        let _restore = start_with(Some(&text("N")));
+        write(REMEMBERED, Some(&pack(Some(&text("N"))))).unwrap();
+        give_back().unwrap();
+        assert_eq!(list(), Some(text("N")));
+        assert_eq!(read(REMEMBERED).unwrap(), None);
+    }
+
+    #[test]
+    fn a_damaged_memory_changes_nothing() {
+        for damaged in [
+            text("V"),
+            Value {
+                kind: REG_BINARY,
+                data: vec![1, 0],
+            },
+        ] {
+            let _restore = start_with(Some(&text("NV")));
+            write(REMEMBERED, Some(&damaged)).unwrap();
+            assert!(give_back().is_err());
+            assert_eq!(list(), Some(text("NV")));
+        }
     }
 
     #[test]
