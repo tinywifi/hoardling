@@ -593,7 +593,11 @@ impl AppName {
     }
 
     fn cannot_tell(&self, s: &Source) -> bool {
-        s.path.is_none() && (self.is_path || s.program.is_none())
+        if self.is_path {
+            s.path.is_none()
+        } else {
+            s.program.is_none()
+        }
     }
 
     fn find_in(&self, program: &Option<String>, path: &Option<String>) -> Option<RulePart> {
@@ -1334,6 +1338,17 @@ mod tests {
         assert!(saved(&r, &clip("x", None)));
         // A wrong group is worse than none.
         assert_eq!(r.group_for(&clip("x", None), &unknown), None);
+
+        // The name does not have to be a part of the identifier.
+        let by_name = rules(RuleSpec {
+            skip_patterns: vec![pat("hunter2", Some("Visual Studio Code"))],
+            ..Default::default()
+        });
+        let only_identifier = Source {
+            path: Some("com.microsoft.VSCode".into()),
+            ..Default::default()
+        };
+        assert_ne!(by_name.allows(&secret, &only_identifier), Verdict::Yes);
 
         let in_front = Source {
             front: app("chrome.exe", r"C:\chrome.exe"),
