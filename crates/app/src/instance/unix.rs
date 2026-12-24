@@ -1,0 +1,234 @@
+use super::*;
+use std::fs::{DirBuilder, File, Permissions, TryLockError};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+
+const SOCKET: &str = "socket";
+
+// The limit on macOS, with the closing zero. Linux allows four more.
+const MAX_SOCKET_PATH: usize = 104;
+
+pub struct Server {
+    listener: UnixListener,
+    path: PathBuf,
+    // Held for as long as this is the first instance. The system lets go
+    // of it even after a crash.
+    _lock: File,
+}
+
+pub struct Client {
+    path: PathBuf,
+}
+
+pub struct Stream {
+    socket: UnixStream,
+    pub until: Instant,
+}
+
+pub fn claim(dir: &Path) -> io::Result<Claim> {
+    let folder = private_folder(dir)?;
+    let path = folder.join(SOCKET);
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(folder.join("lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Ok(Claim::Running(super::Client(Client { path })));
+        }
+        Err(TryLockError::Error(e)) => return Err(e),
+    }
+    // Somebody may have deleted the lock file of a running instance, so
+    // the socket only goes once nobody answers there.
+    match UnixStream::connect(&path) {
+        Ok(_) => return Ok(Claim::Running(super::Client(Client { path }))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(&path)?,
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+    Ok(Claim::First(super::Server(Server {
+        listener,
+        path,
+        _lock: lock,
+    })))
+}
+
+/// The folder for the socket and the lock, which only we can enter. It is
+/// inside the data folder unless that makes the path of the socket too
+/// long. Then it is in /tmp, under a name that every start arrives at.
+pub fn private_folder(dir: &Path) -> io::Result<PathBuf> {
+    // SAFETY: always succeeds and touches no memory.
+    let user = unsafe { libc::geteuid() };
+    let mut folder = dir.join("run");
+    if folder.join(SOCKET).as_os_str().len() >= MAX_SOCKET_PATH {
+        let name = blake3::hash(dir.as_os_str().as_encoded_bytes()).to_hex();
+        folder = PathBuf::from(format!("/tmp/hoardling-{user}-{}", &name[..32]));
+    }
+    match DirBuilder::new().mode(0o700).create(&folder) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let found = fs::symlink_metadata(&folder)?;
+    if !found.is_dir() || found.uid() != user {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not a folder of this user", folder.display()),
+        ));
+    }
+    fs::set_permissions(&folder, Permissions::from_mode(0o700))?;
+    Ok(folder)
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+impl Server {
+    pub fn next(&mut self, talk: impl FnOnce(&mut Stream)) -> io::Result<()> {
+        let (socket, _) = self.listener.accept()?;
+        talk(&mut Stream::new(socket, Instant::now())?);
+        Ok(())
+    }
+}
+
+impl Client {
+    pub fn connect(&self, until: Instant) -> io::Result<Stream> {
+        Stream::new(UnixStream::connect(&self.path)?, until)
+    }
+}
+
+/// The first instance has its lock before it has its socket.
+pub fn not_ready(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
+impl Stream {
+    // Waits with poll, because macOS refuses to set a time limit on a
+    // socket whose other side has already closed.
+    fn new(socket: UnixStream, until: Instant) -> io::Result<Stream> {
+        socket.set_nonblocking(true)?;
+        Ok(Stream { socket, until })
+    }
+
+    fn when_ready(
+        &mut self,
+        event: libc::c_short,
+        mut attempt: impl FnMut(&mut UnixStream) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        loop {
+            let left = time_left(self.until)?;
+            match attempt(&mut self.socket) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                done => return done,
+            }
+            let mut poll = libc::pollfd {
+                fd: self.socket.as_raw_fd(),
+                events: event,
+                revents: 0,
+            };
+            // SAFETY: points to one entry, and the socket stays open.
+            if unsafe { libc::poll(&mut poll, 1, left as libc::c_int) } < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.when_ready(libc::POLLIN, |socket| socket.read(buf))
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.when_ready(libc::POLLOUT, |socket| socket.write(buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{echo, first, running};
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::net::UnixListener;
+
+    fn mode(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn other_users_cannot_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = fs::Permissions::from_mode(0o777);
+        fs::set_permissions(dir.path(), open.clone()).unwrap();
+        fs::create_dir(dir.path().join("run")).unwrap();
+        fs::set_permissions(dir.path().join("run"), open).unwrap();
+        let _server = first(dir.path());
+        assert_eq!(mode(&dir.path().join("run")), 0o700);
+        assert_eq!(mode(&dir.path().join("run/socket")), 0o600);
+        assert_eq!(mode(&dir.path().join("run/lock")), 0o600);
+    }
+
+    #[test]
+    fn a_folder_that_leads_elsewhere_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        symlink(elsewhere.path(), dir.path().join("run")).unwrap();
+        let error = claim(dir.path()).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn stale_socket_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("run")).unwrap();
+        // Dropping a listener leaves its file, as a crash does.
+        drop(UnixListener::bind(dir.path().join("run/socket")).unwrap());
+        first(dir.path()).listen(echo).unwrap();
+        let answer = running(dir.path()).send(&Command::Show).unwrap();
+        assert_eq!(answer, Ok("show".into()));
+    }
+
+    #[test]
+    fn a_socket_that_answers_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        first(dir.path()).listen(echo).unwrap();
+        fs::remove_file(dir.path().join("run/lock")).unwrap();
+        let answer = running(dir.path()).send(&Command::Show).unwrap();
+        assert_eq!(answer, Ok("show".into()));
+    }
+
+    #[test]
+    fn a_long_folder_name_works() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("long name ".repeat(12));
+        first(&dir).listen(echo).unwrap();
+        let folder = private_folder(&dir.canonicalize().unwrap()).unwrap();
+        let answer = running(&dir).send(&Command::Show);
+        let mode = mode(&folder);
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(answer.unwrap(), Ok("show".into()));
+        assert_eq!(mode, 0o700);
+        assert!(!folder.starts_with(parent.path()));
+    }
+}
