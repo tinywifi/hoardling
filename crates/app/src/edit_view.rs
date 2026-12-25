@@ -1,6 +1,7 @@
 use std::ops::Range;
 
-use hoardling_core::compare::{Change, Line, compare};
+use hoardling_core::compare::{Change, Line, compare, counts};
+use hoardling_core::qr::qr;
 use regex::{Regex, RegexBuilder};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
@@ -329,6 +330,89 @@ pub fn folded_sentence(count: usize) -> String {
     format!("{} lines are the same", grouped(count))
 }
 
+/// The empty border around the code, in squares, as ISO/IEC 18004 asks.
+const QUIET: usize = 4;
+
+/// Black squares on white, whatever the theme, so that a phone can read it.
+pub struct Picture {
+    pub side: u32,
+    /// RGBA, row by row.
+    pub pixels: Vec<u8>,
+}
+
+pub fn qr_picture(text: &str, room: u32) -> Result<Picture, String> {
+    if text.is_empty() {
+        return Err("There is no text to show as a QR code.".into());
+    }
+    let code = qr(text).map_err(|_| {
+        format!(
+            "This text is too long for a QR code. It has {}, and up to 2,953 always fit.",
+            counted(text.len(), "byte", "bytes")
+        )
+    })?;
+    let modules = code.size + 2 * QUIET;
+    let scale = (room as usize / modules).max(1);
+    let side = modules * scale;
+    let mut pixels = vec![255; side * side * 4];
+    for (i, _) in code.dark.iter().enumerate().filter(|(_, dark)| **dark) {
+        let x = (i % code.size + QUIET) * scale;
+        let y = (i / code.size + QUIET) * scale;
+        for row in y..y + scale {
+            let from = (row * side + x) * 4;
+            for pixel in pixels[from..from + scale * 4].as_chunks_mut::<4>().0 {
+                pixel[..3].fill(0);
+            }
+        }
+    }
+    Ok(Picture {
+        side: side as u32,
+        pixels,
+    })
+}
+
+/// A letter of a script that puts no spaces between words: Chinese, Japanese, Thai,
+/// Lao, Burmese or Khmer. `counts` takes each Chinese character for a word there.
+fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+        | '\u{3040}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}'
+        | '\u{20000}'..='\u{3ffff}')
+}
+
+pub fn counts_line(text: &str) -> String {
+    let counts = counts(text);
+    let mut parts = vec![counted(counts.chars, "character", "characters")];
+    if !text.chars().any(unspaced) {
+        parts.push(counted(counts.words, "word", "words"));
+    }
+    parts.push(counted(counts.lines, "line", "lines"));
+    parts.push(counted(counts.bytes, "byte", "bytes"));
+    parts.join(", ")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Save {
+    Nothing,
+    Text,
+    LosesFormatting,
+}
+
+impl Save {
+    pub fn warning(self) -> Option<&'static str> {
+        (self == Save::LosesFormatting)
+            .then_some("Saving keeps only the plain text, so this clip loses its formatting.")
+    }
+}
+
+pub fn save(original: &str, edited: &str, formatted: bool) -> Save {
+    match (original == edited, formatted) {
+        (true, _) => Save::Nothing,
+        (false, false) => Save::Text,
+        (false, true) => Save::LosesFormatting,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,6 +602,67 @@ mod tests {
         assert_eq!(
             said(None, Some("a")),
             "Only text can be compared, and one of the two clips has none."
+        );
+    }
+
+    #[test]
+    fn the_code_is_black_on_white_in_whole_squares_with_a_quiet_edge() {
+        let modules = hoardling_core::qr::qr("hi").unwrap().size + 2 * QUIET;
+        let picture = qr_picture("hi", 300).unwrap();
+        let scale = 300 / modules;
+        assert_eq!(picture.side as usize, modules * scale);
+        assert_eq!(picture.pixels.len(), (modules * scale).pow(2) * 4);
+        let at = |x: usize, y: usize| {
+            let i = (y * picture.side as usize + x) * 4;
+            picture.pixels[i..i + 4].to_vec()
+        };
+        let edge = QUIET * scale;
+        assert_eq!(at(edge - 1, edge - 1), [255; 4]);
+        assert_eq!(at(edge, edge), [0, 0, 0, 255]);
+        assert_eq!(qr_picture("hi", 1).unwrap().side as usize, modules);
+    }
+
+    #[test]
+    fn a_text_too_long_for_a_code_is_told_how_long_it_may_be() {
+        assert!(qr_picture(&"a".repeat(2953), 100).is_ok());
+        assert_eq!(
+            qr_picture(&"a".repeat(2954), 100).err().unwrap(),
+            "This text is too long for a QR code. It has 2,954 bytes, and up to 2,953 always fit."
+        );
+        assert_eq!(
+            qr_picture("", 100).err().unwrap(),
+            "There is no text to show as a QR code."
+        );
+    }
+
+    #[test]
+    fn counts_read_as_one_line() {
+        let text = format!("{}ü", "word\n".repeat(1200));
+        assert_eq!(
+            counts_line(&text),
+            "6,001 characters, 1,201 words, 1,201 lines, 6,002 bytes"
+        );
+        assert_eq!(counts_line("a"), "1 character, 1 word, 1 line, 1 byte");
+        assert_eq!(counts_line(""), "0 characters, 0 words, 0 lines, 0 bytes");
+    }
+
+    #[test]
+    fn words_are_left_out_where_spaces_do_not_part_them() {
+        assert_eq!(counts_line("中文很好"), "4 characters, 1 line, 12 bytes");
+        assert_eq!(counts_line("ひら"), "2 characters, 1 line, 6 bytes");
+        assert_eq!(counts_line("ไทย"), "3 characters, 1 line, 9 bytes");
+        assert!(counts_line("한국어 글").contains("2 words"));
+    }
+
+    #[test]
+    fn saving_is_offered_for_a_change_and_warns_about_formatting() {
+        assert_eq!(save("a", "a", true), Save::Nothing);
+        assert_eq!(save("a", "b", false), Save::Text);
+        assert_eq!(save("a", "b", true), Save::LosesFormatting);
+        assert_eq!(Save::Text.warning(), None);
+        assert_eq!(
+            Save::LosesFormatting.warning(),
+            Some("Saving keeps only the plain text, so this clip loses its formatting.")
         );
     }
 }
