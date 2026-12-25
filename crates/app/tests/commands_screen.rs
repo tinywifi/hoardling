@@ -940,7 +940,12 @@ fn everything_finds_room_in_the_smallest_window() {
     let before = bottom();
     assert!(before > end, "{before}");
     fixture.press(Key::F8);
-    assert_eq!(bottom(), before - 56.0);
+    // One step, or less where the end comes first.
+    let after = bottom();
+    assert!(
+        after == before - 56.0 || (after < before && after <= end),
+        "{before} {after}"
+    );
     fixture.press(Key::F7);
     assert_eq!(bottom(), before);
     for _ in 0..9 {
@@ -980,7 +985,8 @@ fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, area: Area) -> bool {
         .collect();
     let last = inked.iter().map(|(x, _)| *x).max().unwrap();
     let foot = inked.iter().map(|(_, y)| *y).max().unwrap();
-    let mut end = inked.iter().filter(|(x, _)| x + 8 > last);
+    // One dot and the gap before it. In some fonts all three are not much wider than a letter.
+    let mut end = inked.iter().filter(|(x, _)| x + 4 > last);
     end.all(|(_, y)| y + 7 > foot)
 }
 

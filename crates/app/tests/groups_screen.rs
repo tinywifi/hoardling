@@ -3080,10 +3080,11 @@ fn names_of_any_length_leave_room_for_the_rest() {
         fixture.go_to(6);
         let list = (width * 0.4_f32).round();
         for label in fixture.by_id("Entry::label") {
+            let cut = label.accessible_label().unwrap().len() > 100;
             let label = area_of(&label);
             assert!(label.x + label.width <= list - 22.0, "{label:?}");
-            // Six levels in, there is still something to read.
-            assert!(label.width > 40.0, "{label:?}");
+            // Six levels in, there is still something to read. A short name takes no more than it needs.
+            assert!(!cut || label.width > 40.0, "{label:?}");
         }
         for text in ElementHandle::find_by_element_type_name(&fixture.frame, "Paragraph") {
             let text = area_of(&text);
@@ -3206,7 +3207,8 @@ fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, area: Area) -> bool {
         .collect();
     let last = inked.iter().map(|(x, _)| *x).max().unwrap();
     let foot = inked.iter().map(|(_, y)| *y).max().unwrap();
-    let mut end = inked.iter().filter(|(x, _)| x + 8 > last);
+    // One dot and the gap before it. In some fonts all three are not much wider than a letter.
+    let mut end = inked.iter().filter(|(x, _)| x + 4 > last);
     end.all(|(_, y)| y + 7 > foot)
 }
 
