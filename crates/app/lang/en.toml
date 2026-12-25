@@ -64,7 +64,7 @@ admin-scripts = "Hoardling runs as administrator, so your scripts do not run on 
 admin-keys = "Hoardling is running as administrator, so it does not use these keys in windows of other administrator programs."
 scripts-off = "Does nothing while \"Scripts\" is off."
 programs-off = "Does nothing while \"Let scripts start programs\" is off."
-sync-off = "Does nothing while \"Sync with your other machines\" is off."
+sync-off = "Does nothing while \"Sync with your other computers\" is off."
 nothing-cleans = "Does nothing while \"Remove trackers on copy\", \"Remove empty lines on copy\" and \"Trim line ends on copy\" are off and \"Replace text on copy\" is empty."
 own-screen = "{setting} is changed on its own screen."
 no-parts = "{setting} has no parts."
@@ -79,3 +79,172 @@ hotkey-needed-mac = "{key} is needed in other apps; hold Control, Option or Comm
 hotkey-copies = "Other apps use this key to copy, cut or paste, and will no longer get it."
 hotkey-altgr = "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
 hotkey-shortcut = "Other programs lose this shortcut while Hoardling runs."
+
+[say.transfer.ask]
+ditto = "The clips, groups and dates are copied into your history. The Ditto database is only read. Importing it twice adds nothing, and nothing changes if you cancel."
+history = "The clips of this history are added to yours. Clips you already have are merged. Nothing changes if you cancel."
+export = "The clips in this file are added to your history. Clips you already have are merged. Nothing changes if you cancel."
+
+[say.transfer]
+offer-ditto = "Hoardling found the clips of Ditto on this computer. Import them? You can also do this later with \"Import from Ditto\"."
+other-computers = "Also bring in lists of files on other computers"
+other-computers-warning = "Opening or pasting one connects to that computer, which can then try to misuse your sign-in. Turn this on only if you know where the file comes from."
+stopping = "Stopping. Your history will stay as it was."
+cancelled = "The import was cancelled. Your history is as it was."
+again = "To bring in the lists of files on other computers, import the same file again with that choice turned on."
+
+[say.transfer.why]
+too-large = "too large: {count}"
+nothing = "nothing stored: {count}"
+empty = "empty: {count}"
+name = "parts with an unusable name: {count}"
+too-many = "parts left out because there were too many: {count}"
+formatted = "damaged formatted text: {count}"
+picture = "damaged picture: {count}"
+files = "damaged list of files: {count}"
+other-computer = "lists files on another computer: {count}"
+unknown = "other reasons: {count}"
+
+[say.transfer.fail]
+missing = "The file or folder was not found. Check that it is there and that its drive is connected, then try again."
+full = "The disk is full. Make room or choose another place, then try again."
+locked = "Another program is using the file. Close that program and try again."
+not-allowed = "Hoardling is not allowed to read or write there. Choose another place or change the permissions."
+not-ours = "Hoardling cannot import this file. Choose a Ditto database, an export or a Hoardling history."
+settings-file = "This is a settings file. Use \"Import settings\" to take it over."
+too-new = "This file is from a newer version of Hoardling. Update Hoardling and try again."
+damaged = "The file is damaged, so nothing was changed. Use another copy or an older backup."
+encrypted = "This file looks encrypted, so it cannot be read. Export the clips on the computer where it was made and import that file."
+ditto-encrypted = "This Ditto database is encrypted. Turn off its encryption in Ditto, then import it again."
+ditto-version = "This Ditto database is from a version that Hoardling does not know. Update Ditto and Hoardling, then try again."
+unexpected = "It did not work. Try again, or choose another file or folder."
+
+[say.transfer.export]
+hoard = "The file does not keep pins, hotkeys, expiry times or \"Wipe after one paste\"."
+text = "Only text clips go into the file. Copied images go into a folder, with the time in their names."
+unencrypted = "The export is not encrypted. Anyone who can open it can read your clips."
+
+[say.transfer.export.form]
+hoard = "Hoardling export, to import again"
+text = "Plain text"
+csv = "CSV for spreadsheets"
+
+[say.transfer.restore]
+newest = "This is the newest backup that opens."
+newest-with-clips = "This is the newest backup that holds clips."
+before-loss = "This backup holds far more clips than the newest one, so it is probably from before clips were lost."
+no-backups = "No backups were found. Choose another folder or file."
+none-opens = "None of these backups can be opened. Choose another folder or file."
+unreadable = "cannot be opened"
+question = "Restore the backup made {age}, with {clips}?"
+present = "Your history now has {clips}. Anything copied after the backup was made is not in it."
+kept = "This replaces your history. The old one is kept beside it."
+
+[say.transfer.age]
+now = "less than a minute ago"
+future = "at a time in the future"
+
+[say.transfer.found]
+one = "{count} clip was found."
+other = "{count} clips were found."
+
+[say.transfer.read]
+one = "{count} clip read"
+other = "{count} clips read"
+
+[say.transfer.read-of]
+one = "{done} of {count} clip read"
+other = "{done} of {count} clips read"
+
+[say.transfer.added]
+one = "Added {count} clip."
+other = "Added {count} clips."
+
+[say.transfer.merged]
+one = "Merged {count} clip with one you already had."
+other = "Merged {count} clips with ones you already had."
+
+[say.transfer.skipped]
+one = "Skipped {count} clip or part of a clip: {reasons}."
+other = "Skipped {count} clips or parts of clips: {reasons}."
+
+[say.transfer.export.count]
+one = "{count} clip will be exported."
+other = "{count} clips will be exported."
+
+[say.transfer.export.selected]
+one = "The selected clip ({count} clip)"
+other = "The selected clips ({count} clips)"
+
+[say.transfer.export.all]
+one = "The whole history ({count} clip)"
+other = "The whole history ({count} clips)"
+
+[say.transfer.export.done]
+one = "Exported {count} clip."
+other = "Exported {count} clips."
+
+[say.transfer.export.left-out]
+one = "{count} clip could not be written in this form and was left out."
+other = "{count} clips could not be written in this form and were left out."
+
+[say.transfer.age.minutes]
+one = "{count} minute ago"
+other = "{count} minutes ago"
+
+[say.transfer.age.hours]
+one = "{count} hour ago"
+other = "{count} hours ago"
+
+[say.transfer.age.days]
+one = "{count} day ago"
+other = "{count} days ago"
+
+[say.rules]
+not-used = "The rule is not used."
+whole-list = "No entry of this list can be used, so nothing is saved. Correct one or empty the list."
+formats-pause = "Recording is paused until you correct or remove this rule."
+bad-pattern = "This pattern cannot be read ({why}). Correct it."
+names-no-app = "This names no app. Type the name of a program."
+fits-nothing = "No text can fit this pattern, so it never matches. Change it."
+fits-everything = "Every text fits this pattern, so nothing would be saved. Make it narrower."
+not-a-full-path = "Give the whole path, or only the name of the program."
+short-path = "Short names such as PROGRA~1 never match. Give the long name. If it has a tilde, write ? for the ~."
+has-arguments = "This never matches. Name only the program, with nothing after it."
+too-much-memory = "All patterns together need too much memory. Remove some, or lower counts such as {1000}. This one and all after it are not used."
+no-paths-on-mac = "macOS tells no paths, so this never matches. Give the name or identifier of the app."
+not-a-web-address = "Only http and https addresses without a user name are known, so this never matches. Change or remove it."
+unknown-format = "There is no format with this name. Use text, html, rtf, image or files."
+unfinished = "A part of this rule is missing. Fill it in or remove the rule."
+chooses-formats = "This rule chooses which formats are kept."
+files-into = "This rule puts the copy into the group {group}."
+files-unread = "The text cannot be read, so this rule files nothing."
+files-slow = "Checking took too long, so this rule files nothing. Simplify the patterns or copy less."
+guessed = "The app or title was guessed."
+left-app = "The app is in this list, so the copy is left out."
+left-front = "The app in front is in this list, so the copy is left out."
+left-other-app = "The app is not known to be in this list, so the copy is left out."
+left-title = "The window title matches, so the copy is left out."
+left-address = "The web address matches, so the copy is left out."
+left-text = "The text matches, so the copy is left out."
+left-text-unshown = "The text matches, so the copy is left out. The place cannot be shown."
+left-unreadable = "This could not be found out about the copy, so the rule counts and leaves it out."
+left-slow = "Checking took too long, so the copy is left out. Simplify the patterns or copy less."
+clean-changes = "This clean-up rule changes the text."
+clean-stopped = "This clean-up rule takes too long or makes the text too long, so the text is not cleaned. Make it simpler."
+unread-settings = "Recording is paused, because the settings could not be read whole. Correct the settings file, or choose to go on."
+paused = "Recording is paused, because a rule cannot be used. Correct or remove that rule."
+not-saved-rule = "This copy would not be saved, because a rule leaves it out."
+not-saved-slow = "This copy would not be saved, because checking took too long. Simplify patterns or copy less."
+not-saved-unreadable = "This copy would not be saved, because its text cannot be checked. Copy it as plain text."
+not-saved-long = "This text would not be saved, because it is too long to check. Copy less at once."
+not-saved-empty = "This copy would not be saved, because no format is left. Change the formats kept."
+saved-partly = "This copy would be saved. Only its first 256 KiB were checked, so look at the rest."
+saved = "This copy would be saved."
+note-not-utf8 = "The text is not valid UTF-8, so it is not cleaned up."
+note-unjudged = "HTML and RTF that come with plain text are saved without being checked by your text patterns."
+note-titles-not-allowed = "Window rules do nothing until you allow Hoardling to read window titles."
+note-no-title = "The window title is not known, so window rules were not tried."
+note-addresses-not-allowed = "Web page rules do nothing until you allow Hoardling to read addresses."
+note-no-address = "The web address is not known, so web page rules were not tried."
+note-app-only = "The path of the app and the app in front are not known, so rules for them could not be tried as they ran. A copy from another device that names no app passes the apps to leave out."

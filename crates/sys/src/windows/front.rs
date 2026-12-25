@@ -2,21 +2,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use hoardling_core::App;
-use windows::Win32::Foundation::{CloseHandle, HWND};
-use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId,
-    WINEVENT_OUTOFCONTEXT,
+    EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, WINEVENT_OUTOFCONTEXT,
 };
-use windows::core::{PCWSTR, PWSTR, w};
 
+use super::owner::{executable, file_name, process_of};
 use crate::Error;
 use crate::front::OnChange;
-
-const MAX_PATH_UNITS: usize = 1 << 15;
 
 // The system calls a plain function on the thread that set the hook, and that
 // function finds its callback here.
@@ -95,41 +89,9 @@ fn report(on_change: &OnChange, window: HWND) {
 }
 
 fn app_of(window: HWND) -> Option<App> {
-    // A null parent would make the search below go through the whole desktop.
-    if window.is_invalid() {
-        return None;
-    }
-    let mut pid = 0u32;
-    let mut path = vec![0u16; MAX_PATH_UNITS];
-    let mut len = path.len() as u32;
-    // SAFETY: stale windows are allowed, the buffers outlive the calls, and the
-    // process handle is closed again.
-    unsafe {
-        // Store apps sit in a frame that belongs to another process.
-        let app = FindWindowExW(
-            Some(window),
-            None,
-            w!("Windows.UI.Core.CoreWindow"),
-            PCWSTR::null(),
-        );
-        GetWindowThreadProcessId(app.unwrap_or(window), Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let queried = QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(path.as_mut_ptr()),
-            &mut len,
-        );
-        let _ = CloseHandle(process);
-        queried.ok()?;
-    }
-    let path = String::from_utf16_lossy(path.get(..len as usize)?);
-    let program = path.rsplit('\\').next().map(String::from);
+    let path = executable(process_of(window)?)?;
     Some(App {
-        program,
+        program: file_name(&path),
         path: Some(path),
     })
 }
@@ -144,6 +106,7 @@ mod tests {
         CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
         SetForegroundWindow, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
+    use windows::core::w;
 
     struct Window(HWND);
 

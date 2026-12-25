@@ -9,6 +9,8 @@ use regex_automata::util::primitives::{NonMaxUsize, PatternID, StateID};
 use regex_automata::util::syntax;
 
 const PATTERN_SIZE_LIMIT: usize = 1 << 20;
+// Reading a pattern takes far more memory than its text, before its size is known.
+const PATTERN_LENGTH_LIMIT: usize = 16 * 1024;
 // It is read once for every match, and the clock can't be checked while it is. The
 // time grows with the square of the length when it has many `${` without a `}`.
 const REPLACEMENT_SIZE_LIMIT: usize = 4 * 1024;
@@ -63,20 +65,50 @@ impl Pattern {
     /// The error is a reason to show to the person who wrote the pattern. Callers must
     /// show it: a rule that is left out in silence protects nothing.
     pub fn new(pattern: &str) -> Result<Pattern, String> {
-        Pattern::build(pattern, WhichCaptures::Implicit)
+        Pattern::alone(pattern, WhichCaptures::Implicit)
     }
 
-    fn build(pattern: &str, groups: WhichCaptures) -> Result<Pattern, String> {
+    /// Takes the memory for the pattern from `room`, which others can share. `None` says
+    /// that too little is left. Those that come after get nothing either, so that it does
+    /// not depend on their size which of them work.
+    pub(crate) fn within(room: &mut usize, pattern: &str) -> Result<Pattern, Option<String>> {
+        Pattern::build(pattern, WhichCaptures::Implicit, room)
+    }
+
+    fn alone(pattern: &str, groups: WhichCaptures) -> Result<Pattern, String> {
+        let mut room = PATTERN_SIZE_LIMIT;
+        Pattern::build(pattern, groups, &mut room).map_err(Option::unwrap_or_default)
+    }
+
+    fn build(
+        pattern: &str,
+        groups: WhichCaptures,
+        room: &mut usize,
+    ) -> Result<Pattern, Option<String>> {
+        if *room == 0 {
+            return Err(None);
+        }
+        if pattern.len() > PATTERN_LENGTH_LIMIT {
+            return Err(Some("it is longer than 16 KiB".to_owned()));
+        }
+        let limit = PATTERN_SIZE_LIMIT.min(*room);
         let config = NFA::config()
-            .nfa_size_limit(Some(PATTERN_SIZE_LIMIT))
+            .nfa_size_limit(Some(limit))
             .which_captures(groups);
-        let parsed = syntax::parse(pattern).map_err(|e| e.to_string())?;
-        let nfa = NFA::compiler()
-            .configure(config)
-            .build_from_hir(&parsed)
-            .map_err(|e| e.to_string())?;
+        let parsed = syntax::parse(pattern).map_err(|e| Some(e.to_string()))?;
+        let nfa = NFA::compiler().configure(config).build_from_hir(&parsed);
+        // One that is too large was built up to the limit, which takes its time.
+        let used = match &nfa {
+            Ok(nfa) => nfa.memory_usage(),
+            Err(e) => e.size_limit().unwrap_or(0),
+        };
+        *room = room.saturating_sub(used);
+        let nfa = nfa.map_err(|e| {
+            let is_its_own_fault = e.size_limit().is_none_or(|size| size == PATTERN_SIZE_LIMIT);
+            is_its_own_fault.then(|| e.to_string())
+        })?;
         if nfa.states().len() * nfa.group_info().slot_len() > SLOT_LIMIT {
-            return Err("it is too large for its number of groups".to_owned());
+            return Err(Some("it is too large for its number of groups".to_owned()));
         }
         let first = first_bytes(&nfa);
         Ok(Pattern { nfa, first })
@@ -140,7 +172,7 @@ impl Replacer {
             WhichCaptures::Implicit
         };
         Ok(Replacer {
-            pattern: Pattern::build(pattern, groups)?,
+            pattern: Pattern::alone(pattern, groups)?,
             with: with.to_owned(),
         })
     }
@@ -402,6 +434,10 @@ mod tests {
         assert!(Replacer::new(&groups, "x").is_ok());
         assert!(Replacer::new(&groups, "$1").is_err());
         assert!(Replacer::new("a", &"${".repeat(2049)).is_err());
+        // Each `\w` takes several kilobytes before its size is known.
+        let long = r"\w".repeat(1 << 13);
+        assert!(!Pattern::new(&long).unwrap_err().contains("longer"));
+        assert!(Pattern::new(&(long + "a")).unwrap_err().contains("longer"));
         assert!(Replacer::new(r"([\w.+-]+)@([\w-]+)\.([\w.-]+)", "$1").is_ok());
     }
 

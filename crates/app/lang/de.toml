@@ -301,7 +301,7 @@ label = "Tasten zum Kopieren und Einfügen je App"
 text = "Verwendet in den aufgeführten Apps andere Tasten, zum Beispiel Umschalt+Einfg in einem Terminal. Einige Terminals bekommen die richtigen Tasten, auch ohne aufgeführt zu sein."
 [help.buffer-copy]
 label = "In Puffer 1, 2 oder 3 kopieren"
-text = "Legt die Auswahl in einen von drei Puffern und lässt die Zwischenablage des Systems, wie sie war. Sie bleibt dort, auch nach einem Neustart oder dem Leeren des Verlaufs, bis Sie diesen Puffer erneut benutzen."
+text = "Legt die Auswahl in einen von drei Puffern, wo sie auch nach einem Neustart oder dem Leeren des Verlaufs bleibt, bis Sie diesen Puffer erneut benutzen. Die Zwischenablage des Systems behält ihren Inhalt, auf einem Mac können Ihre anderen Geräte ihn aber nicht mehr einfügen."
 [help.buffer-paste]
 label = "Aus Puffer 1, 2 oder 3 einfügen"
 text = "Fügt ein, was in diesem Puffer liegt. Danach liegt es auch in der Zwischenablage des Systems."
@@ -640,10 +640,10 @@ label = "Einstellungen importieren"
 text = "Übernimmt Einstellungen aus einer Datei und zeigt vorher, was sich ändert. Skripte, die Synchronisierung und alles, was Programme ausführt oder diesen Computer für andere öffnet, werden dabei nicht eingeschaltet."
 [help.sync]
 label = "Mit Ihren anderen Computern synchronisieren"
-text = "Sie können damit Clips an gekoppelte Computer senden, über das lokale Netzwerk und verschlüsselt. Solange die Synchronisierung eingeschaltet ist, wartet dieser Computer auf Verbindungen."
+text = "Sie können damit Clips an gekoppelte Computer senden, über das lokale Netzwerk und verschlüsselt. Solange die Synchronisierung eingeschaltet ist, wartet dieser Computer auf Verbindungen, und andere im Netzwerk können den offenen Port sehen."
 [help.pair]
 label = "Computer koppeln"
-text = "Zeigt die Adresse dieses Computers und einen achtstelligen Code, die auf dem anderen Computer einzugeben sind. Jeder Code erlaubt nur einen Versuch."
+text = "Zeigt Adresse, Port und einen achtstelligen Code dieses Computers oder nimmt die entgegen, die ein anderer zeigt. Jeder Code erlaubt nur einen Versuch."
 [help.unpair]
 label = "Diesen Computer vergessen"
 text = "Sendet nichts mehr an ihn und weist ab, was er sendet."
@@ -661,7 +661,7 @@ label = "Jede Kopie senden"
 text = "Sendet neue Clips an den gewählten Computer, sobald Sie sie kopieren, außer denen aus Apps, die nie gesendet werden. Ist der Computer nicht erreichbar, wird ein Clip nicht nachträglich gesendet."
 [help.never-send-apps]
 label = "Apps, die nie gesendet werden"
-text = "Die Synchronisierung sendet Clips, die aus diesen Apps kopiert wurden, nie an einen anderen Computer."
+text = "Die Synchronisierung sendet Clips, die aus diesen Apps kopiert wurden, nie an einen anderen Computer. Lässt sich die App eines Clips nicht erkennen, etwa bei einem Ordner in der Liste, geht er nicht von selbst, und beim Senden von Hand werden Sie zuerst gewarnt."
 [help.autostart]
 label = "Beim Anmelden starten"
 text = "Startet Hoardling beim Anmelden im Hintergrund. Es geht kein Fenster auf."
@@ -723,3 +723,172 @@ text = "Schreibt eine Kopie des Verlaufs."
 text = "Gibt den Speicherplatz gelöschter Clips an den Datenträger zurück."
 [help.cli-quit]
 text = "Beendet Hoardling."
+
+[say.transfer.ask]
+ditto = "Die Clips, Gruppen und Zeitangaben werden in Ihren Verlauf kopiert. Die Datenbank von Ditto wird nur gelesen. Ein zweiter Import fügt nichts hinzu, und wenn Sie abbrechen, ändert sich nichts."
+history = "Die Clips dieses Verlaufs kommen zu Ihrem hinzu. Clips, die Sie schon haben, werden zusammengeführt. Wenn Sie abbrechen, ändert sich nichts."
+export = "Die Clips aus dieser Datei kommen zu Ihrem Verlauf hinzu. Clips, die Sie schon haben, werden zusammengeführt. Wenn Sie abbrechen, ändert sich nichts."
+
+[say.transfer]
+offer-ditto = "Hoardling hat die Clips von Ditto auf diesem Computer gefunden. Möchten Sie sie importieren? Sie können das auch später mit „Aus Ditto importieren“ tun."
+other-computers = "Auch Dateilisten von anderen Computern übernehmen"
+other-computers-warning = "Wenn Sie eine öffnen oder einfügen, verbindet sich Ihr Computer mit dem anderen, und dieser kann versuchen, Ihre Anmeldung zu missbrauchen. Schalten Sie dies nur ein, wenn Sie wissen, woher die Datei stammt."
+stopping = "Wird angehalten. Ihr Verlauf bleibt, wie er war."
+cancelled = "Der Import wurde abgebrochen. Ihr Verlauf ist wie vorher."
+again = "Um die Dateilisten von anderen Computern zu übernehmen, importieren Sie dieselbe Datei noch einmal und schalten Sie diese Auswahl ein."
+
+[say.transfer.why]
+too-large = "zu groß: {count}"
+nothing = "ohne Inhalt: {count}"
+empty = "leer: {count}"
+name = "Teile mit unbrauchbarem Namen: {count}"
+too-many = "wegen zu großer Anzahl ausgelassene Teile: {count}"
+formatted = "beschädigter formatierter Text: {count}"
+picture = "beschädigtes Bild: {count}"
+files = "beschädigte Dateiliste: {count}"
+other-computer = "Dateien auf einem anderen Computer: {count}"
+unknown = "andere Gründe: {count}"
+
+[say.transfer.fail]
+missing = "Die Datei oder der Ordner wurde nicht gefunden. Prüfen Sie, ob sie vorhanden sind und das Laufwerk angeschlossen ist, und versuchen Sie es erneut."
+full = "Der Datenträger ist voll. Schaffen Sie Platz oder wählen Sie einen anderen Ort, und versuchen Sie es erneut."
+locked = "Ein anderes Programm verwendet die Datei. Schließen Sie es und versuchen Sie es erneut."
+not-allowed = "Hoardling darf dort nicht lesen oder schreiben. Wählen Sie einen anderen Ort oder ändern Sie die Berechtigungen."
+not-ours = "Diese Datei kann Hoardling nicht importieren. Wählen Sie eine Datenbank von Ditto, einen Export oder einen Verlauf von Hoardling."
+settings-file = "Dies ist eine Einstellungsdatei. Übernehmen Sie sie mit „Einstellungen importieren“."
+too-new = "Diese Datei stammt von einer neueren Version von Hoardling. Aktualisieren Sie Hoardling und versuchen Sie es erneut."
+damaged = "Die Datei ist beschädigt, deshalb wurde nichts geändert. Verwenden Sie eine andere Kopie oder eine ältere Sicherung."
+encrypted = "Diese Datei scheint verschlüsselt zu sein und kann nicht gelesen werden. Exportieren Sie die Clips auf dem Computer, auf dem sie entstanden ist, und importieren Sie den Export."
+ditto-encrypted = "Diese Datenbank von Ditto ist verschlüsselt. Schalten Sie die Verschlüsselung in Ditto aus und importieren Sie sie erneut."
+ditto-version = "Diese Datenbank stammt von einer Version von Ditto, die Hoardling nicht kennt. Aktualisieren Sie Ditto und Hoardling und versuchen Sie es erneut."
+unexpected = "Das hat nicht geklappt. Versuchen Sie es erneut oder wählen Sie eine andere Datei oder einen anderen Ordner."
+
+[say.transfer.export]
+hoard = "Anheften, Tastenkürzel, Ablaufzeiten und „Nach einmaligem Einfügen löschen“ werden nicht mitgespeichert."
+text = "Nur Textclips kommen in die Datei. Kopierte Bilder kommen in einen Ordner, mit der Uhrzeit im Namen."
+unencrypted = "Der Export ist nicht verschlüsselt. Wer ihn öffnen kann, kann Ihre Clips lesen."
+
+[say.transfer.export.form]
+hoard = "Export von Hoardling zum erneuten Import"
+text = "Reiner Text"
+csv = "CSV für Tabellen"
+
+[say.transfer.restore]
+newest = "Dies ist die neueste Sicherung, die sich öffnen lässt."
+newest-with-clips = "Dies ist die neueste Sicherung, die Clips enthält."
+before-loss = "Diese Sicherung enthält weit mehr Clips als die neueste. Sie stammt wohl aus der Zeit, bevor Clips verloren gingen."
+no-backups = "Es wurden keine Sicherungen gefunden. Wählen Sie einen anderen Ordner oder eine andere Datei."
+none-opens = "Keine dieser Sicherungen lässt sich öffnen. Wählen Sie einen anderen Ordner oder eine andere Datei."
+unreadable = "lässt sich nicht öffnen"
+question = "Die Sicherung ({age}) mit {clips} wiederherstellen?"
+present = "Ihr Verlauf enthält jetzt {clips}. Was nach der Sicherung kopiert wurde, ist nicht in ihr enthalten."
+kept = "Dies ersetzt Ihren Verlauf. Der alte wird daneben aufbewahrt."
+
+[say.transfer.age]
+now = "vor weniger als einer Minute"
+future = "mit einem Zeitpunkt in der Zukunft"
+
+[say.transfer.found]
+one = "{count} Clip gefunden."
+other = "{count} Clips gefunden."
+
+[say.transfer.read]
+one = "{count} Clip gelesen"
+other = "{count} Clips gelesen"
+
+[say.transfer.read-of]
+one = "{done} von {count} Clip gelesen"
+other = "{done} von {count} Clips gelesen"
+
+[say.transfer.added]
+one = "{count} Clip hinzugefügt."
+other = "{count} Clips hinzugefügt."
+
+[say.transfer.merged]
+one = "{count} Clip mit einem vorhandenen zusammengeführt."
+other = "{count} Clips mit vorhandenen zusammengeführt."
+
+[say.transfer.skipped]
+one = "{count} Clip oder Teil eines Clips übersprungen: {reasons}."
+other = "{count} Clips oder Teile von Clips übersprungen: {reasons}."
+
+[say.transfer.export.count]
+one = "{count} Clip wird exportiert."
+other = "{count} Clips werden exportiert."
+
+[say.transfer.export.selected]
+one = "Der ausgewählte Clip ({count} Clip)"
+other = "Die ausgewählten Clips ({count} Clips)"
+
+[say.transfer.export.all]
+one = "Der ganze Verlauf ({count} Clip)"
+other = "Der ganze Verlauf ({count} Clips)"
+
+[say.transfer.export.done]
+one = "{count} Clip exportiert."
+other = "{count} Clips exportiert."
+
+[say.transfer.export.left-out]
+one = "{count} Clip ließ sich in dieser Form nicht schreiben und fehlt."
+other = "{count} Clips ließen sich in dieser Form nicht schreiben und fehlen."
+
+[say.transfer.age.minutes]
+one = "vor {count} Minute"
+other = "vor {count} Minuten"
+
+[say.transfer.age.hours]
+one = "vor {count} Stunde"
+other = "vor {count} Stunden"
+
+[say.transfer.age.days]
+one = "vor {count} Tag"
+other = "vor {count} Tagen"
+
+[say.rules]
+not-used = "Die Regel wird nicht verwendet."
+whole-list = "Kein Eintrag dieser Liste ist verwendbar, daher wird nichts gespeichert. Korrigieren Sie einen oder leeren Sie die Liste."
+formats-pause = "Die Aufzeichnung ist angehalten, bis Sie diese Regel korrigieren oder entfernen."
+bad-pattern = "Dieses Muster kann nicht gelesen werden ({why}). Korrigieren Sie es."
+names-no-app = "Das nennt keine App. Geben Sie den Namen eines Programms ein."
+fits-nothing = "Kein Text kann zu diesem Muster passen, daher trifft es nie zu. Ändern Sie es."
+fits-everything = "Jeder Text passt zu diesem Muster, daher würde nichts gespeichert. Fassen Sie es enger."
+not-a-full-path = "Geben Sie den ganzen Pfad an oder nur den Namen des Programms."
+short-path = "Kurznamen wie PROGRA~1 treffen nie zu. Geben Sie den langen Namen an. Enthält er eine Tilde, schreiben Sie ? statt ~."
+has-arguments = "Das trifft nie zu. Nennen Sie nur das Programm, ohne etwas dahinter."
+too-much-memory = "Alle Muster zusammen brauchen zu viel Arbeitsspeicher. Entfernen Sie einige oder verkleinern Sie Anzahlen wie {1000}. Dieses und alle danach werden nicht verwendet."
+no-paths-on-mac = "macOS nennt keine Pfade, daher trifft das nie zu. Geben Sie den Namen oder die Kennung der App an."
+not-a-web-address = "Bekannt sind nur http- und https-Adressen ohne Benutzernamen, daher trifft das nie zu. Ändern oder entfernen Sie den Eintrag."
+unknown-format = "Ein Format mit diesem Namen gibt es nicht. Verwenden Sie text, html, rtf, image oder files."
+unfinished = "Ein Teil dieser Regel fehlt. Ergänzen Sie ihn oder entfernen Sie die Regel."
+chooses-formats = "Diese Regel legt fest, welche Formate gespeichert werden."
+files-into = "Diese Regel legt die Kopie in die Gruppe {group}."
+files-unread = "Der Text kann nicht gelesen werden, daher sortiert diese Regel nichts ein."
+files-slow = "Die Prüfung dauerte zu lange, daher sortiert diese Regel nichts ein. Vereinfachen Sie die Muster oder kopieren Sie weniger."
+guessed = "Die App oder der Titel wurde geschätzt."
+left-app = "Die App steht in dieser Liste, daher wird die Kopie nicht gespeichert."
+left-front = "Die App im Vordergrund steht in dieser Liste, daher wird die Kopie nicht gespeichert."
+left-other-app = "Es ist nicht bekannt, dass die App in dieser Liste steht, daher wird die Kopie nicht gespeichert."
+left-title = "Der Fenstertitel passt, daher wird die Kopie nicht gespeichert."
+left-address = "Die Webadresse passt, daher wird die Kopie nicht gespeichert."
+left-text = "Der Text passt, daher wird die Kopie nicht gespeichert."
+left-text-unshown = "Der Text passt, daher wird die Kopie nicht gespeichert. Die Stelle kann nicht angezeigt werden."
+left-unreadable = "Das ließ sich über die Kopie nicht feststellen, daher gilt die Regel und die Kopie wird nicht gespeichert."
+left-slow = "Die Prüfung dauerte zu lange, daher wird die Kopie nicht gespeichert. Vereinfachen Sie die Muster oder kopieren Sie weniger."
+clean-changes = "Diese Bereinigungsregel ändert den Text."
+clean-stopped = "Diese Bereinigungsregel dauert zu lange oder macht den Text zu lang, daher wird der Text nicht bereinigt. Vereinfachen Sie die Regel."
+unread-settings = "Die Aufzeichnung ist angehalten, weil die Einstellungen nicht vollständig gelesen werden konnten. Korrigieren Sie die Einstellungsdatei oder wählen Sie, dass es weitergehen soll."
+paused = "Die Aufzeichnung ist angehalten, weil eine Regel nicht verwendet werden kann. Korrigieren oder entfernen Sie diese Regel."
+not-saved-rule = "Diese Kopie würde nicht gespeichert, weil eine Regel sie ausschließt."
+not-saved-slow = "Diese Kopie würde nicht gespeichert, weil die Prüfung zu lange dauerte. Vereinfachen Sie die Muster oder kopieren Sie weniger."
+not-saved-unreadable = "Diese Kopie würde nicht gespeichert, weil ihr Text nicht geprüft werden kann. Kopieren Sie ihn als reinen Text."
+not-saved-long = "Dieser Text würde nicht gespeichert, weil er zu lang für die Prüfung ist. Kopieren Sie weniger auf einmal."
+not-saved-empty = "Diese Kopie würde nicht gespeichert, weil kein Format übrig bleibt. Ändern Sie die gespeicherten Formate."
+saved-partly = "Diese Kopie würde gespeichert. Geprüft wurden nur die ersten 256 KiB, sehen Sie sich daher den Rest an."
+saved = "Diese Kopie würde gespeichert."
+note-not-utf8 = "Der Text ist kein gültiges UTF-8, daher wird er nicht bereinigt."
+note-unjudged = "HTML und RTF, die mit reinem Text kommen, werden gespeichert, ohne von Ihren Textmustern geprüft zu werden."
+note-titles-not-allowed = "Fensterregeln bewirken nichts, bis Sie Hoardling erlauben, Fenstertitel zu lesen."
+note-no-title = "Der Fenstertitel ist nicht bekannt, daher wurden die Fensterregeln nicht geprüft."
+note-addresses-not-allowed = "Regeln für Webseiten bewirken nichts, bis Sie Hoardling erlauben, Adressen zu lesen."
+note-no-address = "Die Webadresse ist nicht bekannt, daher wurden die Regeln für Webseiten nicht geprüft."
+note-app-only = "Der Pfad der App und die App im Vordergrund sind nicht bekannt, daher ließen sich Regeln dafür nicht so prüfen, wie sie liefen. Eine Kopie von einem anderen Gerät, die keine App nennt, wird von den ausgeschlossenen Apps nicht erfasst."
