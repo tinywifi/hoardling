@@ -152,6 +152,9 @@ pub(crate) const MIGRATIONS: &[&str] = &[
 ];
 
 const PLAIN_START: &[u8] = b"SQLite format 3\0";
+// The milliseconds since 1970 have so many digits since the year 2001. In a name an
+// earlier time gets zeros in front.
+const TIME_DIGITS: usize = 13;
 // The files of one history, in the order in which they are renamed.
 pub(crate) const ENDINGS: [&str; 5] = ["", "-wal", "-shm", ".key", "-journal"];
 
@@ -1720,9 +1723,13 @@ fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
 pub(crate) fn aside_name(kept: &Path) -> Option<(&str, &str, u128)> {
     let (rest, ms) = kept.file_name()?.to_str()?.rsplit_once('-')?;
     let (history, why) = rest.rsplit_once('.')?;
-    let known = !history.is_empty()
-        && matches!(why, "damaged" | "kept" | before_update::WHY)
-        && ms.bytes().all(|b| b.is_ascii_digit());
+    let known = match why {
+        "damaged" | "kept" => true,
+        // A person can have named a file of their own `before-update-20261226`.
+        before_update::WHY => ms.len() == TIME_DIGITS,
+        _ => false,
+    };
+    let known = known && !history.is_empty() && ms.bytes().all(|b| b.is_ascii_digit());
     Some((history, why, ms.parse().ok().filter(|_| known)?))
 }
 
@@ -1801,7 +1808,7 @@ fn belongs_to(last: &Aside, path: &Path, ending: &str) -> bool {
 pub(crate) fn free_name(path: &Path, why: &str) -> PathBuf {
     let mut ms = now_ms();
     loop {
-        let name = with_ending(path, &format!(".{why}-{ms}"));
+        let name = with_ending(path, &format!(".{why}-{ms:0TIME_DIGITS$}"));
         if ENDINGS.iter().all(|e| !with_ending(&name, e).exists()) {
             return name;
         }

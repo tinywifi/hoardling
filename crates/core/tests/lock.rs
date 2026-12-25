@@ -680,7 +680,10 @@ fn errors_hold_no_key_and_no_password() {
 fn a_readable_copy_from_before_an_update_goes_too() {
     let dir = tempfile::tempdir().unwrap();
     let db = plain(dir.path());
-    let copy = |made: &str| dir.path().join(format!("h.db.before-update-{made}"));
+    let copy = |made: &str| {
+        dir.path()
+            .join(format!("h.db.before-update-000000000000{made}"))
+    };
     let place_readable = || {
         let other = tempfile::tempdir().unwrap();
         fs::copy(plain(other.path()), copy("1")).unwrap();
@@ -702,7 +705,7 @@ fn a_readable_copy_from_before_an_update_goes_too() {
 fn a_readable_copy_stays_beside_a_history_that_was_set_aside_later() {
     let dir = tempfile::tempdir().unwrap();
     let db = plain(dir.path());
-    let copy = dir.path().join("h.db.before-update-1");
+    let copy = dir.path().join("h.db.before-update-0000000000001");
     fs::copy(&db, &copy).unwrap();
     fs::copy(&db, dir.path().join("h.db.damaged-2")).unwrap();
     encrypt(&db, PASSWORD).unwrap();
@@ -713,9 +716,9 @@ fn a_readable_copy_stays_beside_a_history_that_was_set_aside_later() {
 fn a_readable_copy_stays_while_clips_are_copied_back_from_it() {
     let dir = tempfile::tempdir().unwrap();
     let db = plain(dir.path());
-    let copy = dir.path().join("h.db.before-update-1");
+    let copy = dir.path().join("h.db.before-update-0000000000001");
     fs::copy(&db, &copy).unwrap();
-    let note = "INSERT INTO meta VALUES ('recovered', 'h.db.before-update-1')";
+    let note = "INSERT INTO meta VALUES ('recovered', 'h.db.before-update-0000000000001')";
     open(&db, None).execute_batch(note).unwrap();
     encrypt(&db, PASSWORD).unwrap();
     assert_eq!(plain_copy(&db), Some(copy));
@@ -725,17 +728,22 @@ fn a_readable_copy_stays_while_clips_are_copied_back_from_it() {
 fn encrypting_deletes_what_a_crash_has_left_of_a_copy_but_none_that_it_cannot_read() {
     let dir = tempfile::tempdir().unwrap();
     let db = plain(dir.path());
-    let copy = |made: &str| dir.path().join(format!("h.db.before-update-{made}"));
-    for left in ["new", "new-wal", "1-wal"] {
-        fs::write(copy(left), "SQLite format 3\0 and clips").unwrap();
+    let copy = |made: &str| {
+        dir.path()
+            .join(format!("h.db.before-update-000000000000{made}"))
+    };
+    let unfinished =
+        ["new", "new-wal"].map(|end| dir.path().join(format!("h.db.before-update-{end}")));
+    for left in unfinished.into_iter().chain([copy("1-wal")]) {
+        fs::write(left, "SQLite format 3\0 and clips").unwrap();
     }
     fs::create_dir(copy("2")).unwrap();
     fs::write(copy("2-wal"), "may be encrypted").unwrap();
     encrypt(&db, PASSWORD).unwrap();
     let left = [
         "h.db",
-        "h.db.before-update-2",
-        "h.db.before-update-2-wal",
+        "h.db.before-update-0000000000002",
+        "h.db.before-update-0000000000002-wal",
         "h.db.key",
     ];
     assert_eq!(files(dir.path()), left);
@@ -746,7 +754,7 @@ fn encrypting_deletes_what_a_crash_has_left_of_a_copy_but_none_that_it_cannot_re
 fn a_history_with_a_damaged_beginning_keeps_its_copy() {
     let dir = tempfile::tempdir().unwrap();
     let db = plain(dir.path());
-    let copy = dir.path().join("h.db.before-update-1");
+    let copy = dir.path().join("h.db.before-update-0000000000001");
     fs::copy(&db, &copy).unwrap();
     let mut bytes = fs::read(&db).unwrap();
     bytes[0] ^= 1;
@@ -770,19 +778,21 @@ fn a_new_password_counts_for_the_copies_too() {
     let dir = tempfile::tempdir().unwrap();
     let (db, key) = encrypted(dir.path());
     set_login_blob(&db, Some(b"from the login")).unwrap();
-    let copy = dir.path().join("h.db.before-update-1");
+    let copy = dir.path().join("h.db.before-update-0000000000001");
     let key_of = |db: &Path| dir.path().join(format!("{}.key", db.display()));
     fs::copy(&db, &copy).unwrap();
     fs::copy(key_of(&db), key_of(&copy)).unwrap();
     let other = tempfile::tempdir().unwrap();
-    let of_another = dir.path().join("h.db.before-update-2");
+    let of_another = dir.path().join("h.db.before-update-0000000000002");
     encrypted(other.path());
     fs::copy(other.path().join("h.db"), &of_another).unwrap();
     fs::copy(other.path().join("h.db.key"), key_of(&of_another)).unwrap();
 
     // Refused as a whole if one of them cannot be read or written.
     for in_the_way in ["1.key-new", "3.key"] {
-        let in_the_way = dir.path().join(format!("h.db.before-update-{in_the_way}"));
+        let in_the_way = dir
+            .path()
+            .join(format!("h.db.before-update-000000000000{in_the_way}"));
         fs::create_dir(&in_the_way).unwrap();
         assert!(change_password(&db, &key, "a new one").is_err());
         assert!(set_login_blob(&db, None).is_err());

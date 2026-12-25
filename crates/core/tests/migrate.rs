@@ -216,7 +216,7 @@ fn missing_file_is_reported_as_new() {
 fn a_copy_goes_after_7_days_or_with_the_next_one() {
     let (dir, path) = old_history();
     let place = |of: &str, made: u128| {
-        let name = format!("{of}.before-update-{made}");
+        let name = format!("{of}.before-update-{made:013}");
         fs::write(dir.path().join(&name), "a copy").unwrap();
         fs::write(dir.path().join(format!("{name}.key")), "its key").unwrap();
         name
@@ -243,13 +243,28 @@ fn a_copy_goes_after_7_days_or_with_the_next_one() {
 }
 
 #[test]
+fn a_file_with_a_date_that_a_person_has_named_stays() {
+    let (dir, path) = old_history();
+    let own = dir.path().join("clips.db.before-update-20261226");
+    fs::copy(&path, &own).unwrap();
+    let mut store = Store::open(&path).unwrap().store;
+    store.forget_deleted().unwrap();
+    let refused = Store::delete_set_aside(&own);
+    assert!(matches!(refused, Err(Error::NotSetAside)));
+    assert_eq!(rows(&own).len(), 3);
+}
+
+#[test]
 fn a_copy_goes_when_the_history_is_cleared_for_good() {
     let (dir, path) = old_history();
     let opened = Store::open(&path).unwrap();
     let (mut store, copy) = (opened.store, opened.saved_before_update.unwrap());
     // How old they are does not count.
-    let of_another = dir.path().join("other.db.before-update-5");
-    for copy in [dir.path().join("clips.db.before-update-5"), of_another] {
+    let of_another = dir.path().join("other.db.before-update-0000000000005");
+    for copy in [
+        dir.path().join("clips.db.before-update-0000000000005"),
+        of_another,
+    ] {
         fs::write(copy, "a copy").unwrap();
     }
     let clips = store.clearable().unwrap() as usize;
@@ -262,7 +277,7 @@ fn a_copy_goes_when_the_history_is_cleared_for_good() {
 
     assert_eq!(store.clear_for_good().unwrap(), clips);
     assert!(!copy.exists());
-    assert_eq!(names(&path), ["other.db.before-update-5"]);
+    assert_eq!(names(&path), ["other.db.before-update-0000000000005"]);
     assert_eq!(store.undo_delete().unwrap(), None);
     while store.purge_deleted(now() as i64).unwrap() {}
     assert_eq!(store.deleted_waiting().unwrap(), 0);
@@ -272,7 +287,7 @@ fn a_copy_goes_when_the_history_is_cleared_for_good() {
 fn a_copy_that_cannot_be_deleted_is_reported_and_stops_no_clear() {
     let (dir, path) = old_history();
     let mut store = Store::open(&path).unwrap().store;
-    let stuck = dir.path().join("clips.db.before-update-5");
+    let stuck = dir.path().join("clips.db.before-update-0000000000005");
     fs::create_dir(&stuck).unwrap();
     assert!(matches!(store.clear_for_good(), Err(Error::Io(_))));
     assert_eq!(store.clearable().unwrap(), 0);
@@ -319,7 +334,7 @@ fn a_copy_stays_while_a_history_that_was_set_aside_later_lies_beside_it() {
     // It was set aside before the copy was made, so the copy has nothing of it.
     let earlier = dir.path().join("clips.db.damaged-1000");
     fs::write(&earlier, "damaged").unwrap();
-    fs::write(dir.path().join("clips.db.before-update-2000"), "").unwrap();
+    fs::write(dir.path().join("clips.db.before-update-0000000002000"), "").unwrap();
     drop(Store::open(&path).unwrap());
     assert_eq!(names(&path), ["clips.db.damaged-1000"]);
 }
@@ -333,7 +348,7 @@ fn a_copy_does_not_hide_a_damaged_history() {
     let damaged = dir.path().join("clips.db.damaged-1000");
     for (name, content) in [
         ("damaged-1000", "damaged"),
-        ("before-update-2000", "a copy"),
+        ("before-update-0000000002000", "a copy"),
     ] {
         fs::write(dir.path().join(format!("clips.db.{name}")), content).unwrap();
     }
