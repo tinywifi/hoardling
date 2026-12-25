@@ -1403,6 +1403,76 @@ export component Button inherits Part {
     }
 }
 
+// Says something about the whole page, at its top. If it names a setting, a click or Enter opens that.
+export component Notice inherits Part {
+    in property <string> text;
+    // What stands at the end if there is something to open, for example "Change".
+    in property <string> word;
+    // The whole bar opens it, with or without a word.
+    in property <bool> opens: !root.word.is-empty;
+    // It appeared just now, so a screen reader says it at once.
+    in property <bool> fresh;
+    callback opened();
+
+    property <bool> has-keys;
+
+    help: { label: root.text };
+    names-itself: true;
+    focused: root.opens && root.has-keys;
+
+    Highlight {
+        focused: root.focused;
+        background: Theme.hover;
+    }
+
+    HorizontalLayout {
+        padding: Theme.gap;
+        spacing: 2 * Theme.gap;
+
+        Sentence {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.text;
+        }
+
+        if root.opens: QuietLabel {
+            accessible-role: none;
+            text: root.word.is-empty ? "\u{203a}" : root.word;
+            color: root.pointed ? Theme.text : Theme.quiet;
+        }
+    }
+
+    if !root.opens: Rectangle {
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.text;
+        accessible-live-region: root.fresh ? polite : off;
+    }
+
+    if root.opens: Press {
+        went-down => { scope.focus(); }
+        acts => { root.opened(); }
+
+        scope := FocusScope {
+            focus-on-click: false;
+            key-pressed(event) => {
+                if !Keys.press(event) {
+                    return reject;
+                }
+                if !event.repeat {
+                    root.opened();
+                }
+                return accept;
+            }
+            changed has-focus => { root.has-keys = self.has-focus; }
+
+            accessible-role: button;
+            accessible-label: root.word.is-empty ? root.text : root.text + " " + root.word;
+            accessible-live-region: root.fresh ? polite : off;
+            accessible-action-default => { root.opened(); }
+        }
+    }
+}
+
 // Leads to a screen of its own, and says in a few words what is set there.
 export component Link inherits Part {
     // For example "3 rules".

@@ -22,7 +22,7 @@ slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Describe, Described, Descriptions, Help } from "../ui/describe.slint";
     import { Fade, ScrollMark } from "../ui/list.slint";
-    import { Button, Choice, EntryList, Keys, Link, Number, Switch, Table, TextLine } from "../ui/parts.slint";
+    import { Button, Choice, EntryList, Keys, Link, Notice, Number, Switch, Table, TextLine } from "../ui/parts.slint";
 
     export { Describe, Help, Keys, Theme }
 
@@ -309,6 +309,7 @@ slint::slint! {
     // The small parts of pages and rows.
     export component Samples inherits Window {
         in property <bool> locked;
+        in property <bool> fresh;
         callback did(what: string);
 
         preferred-width: 480px;
@@ -338,6 +339,24 @@ slint::slint! {
                         locked: root.locked;
                         chosen => { root.did("restore"); }
                     }
+                }
+
+                Notice {
+                    text: "Something about the page.";
+                    fresh: root.fresh;
+                }
+
+                Notice {
+                    text: "No script runs while \"Run scripts on copy\" is off, and that is what most people want. It can be changed at any time.";
+                    word: "Change";
+                    fresh: root.fresh;
+                    opened => { root.did("word"); }
+                }
+
+                Notice {
+                    text: "Sync is off.";
+                    opens: true;
+                    opened => { root.did("bar"); }
                 }
             }
         }
@@ -3449,7 +3468,9 @@ impl Drawn {
     }
 
     fn part(&self, label: &str) -> ElementHandle {
-        let mut found = ElementHandle::find_by_accessible_label(&self.samples, label);
+        // Not the text on it.
+        let mut found = ElementHandle::find_by_accessible_label(&self.samples, label)
+            .filter(|part| part.accessible_role() != Some(AccessibleRole::None));
         found.next().unwrap_or_else(|| panic!("no {label}"))
     }
 
@@ -3467,10 +3488,15 @@ impl Drawn {
                 &self.samples,
                 WindowEvent::PointerPressed { position, button },
             ),
-            Some(false) => send(
-                &self.samples,
-                WindowEvent::PointerReleased { position, button },
-            ),
+            Some(false) => {
+                send(
+                    &self.samples,
+                    WindowEvent::PointerReleased { position, button },
+                );
+                // The clock is the real one here.
+                std::thread::sleep(Duration::from_millis(5));
+                slint::platform::update_timers_and_animations();
+            }
             None => (),
         }
     }
@@ -3548,6 +3574,55 @@ fn the_filled_button_can_be_read_in_every_state() {
         drawn.pointer(&button, Some(false));
         assert_eq!(drawn.calls.take(), [""; 0]);
     }
+}
+
+#[test]
+fn a_notice_opens_what_it_names() {
+    let drawn = Drawn::new(ColorScheme::Light);
+    let polite = Some(AccessibleLiveness::Polite);
+    // One that opens nothing is a text, and Tab goes past it.
+    let plain = drawn.part("Something about the page.");
+    assert_eq!(plain.accessible_role(), Some(AccessibleRole::Text));
+    assert_ne!(plain.accessible_live_region(), polite);
+    drawn.pointer(&plain, Some(true));
+    drawn.pointer(&plain, Some(false));
+    drawn.press(Key::Tab);
+    drawn.press(Key::Tab);
+    assert_eq!(drawn.calls.take(), [""; 0]);
+
+    let ring = rgb(drawn.samples.global::<Theme>().get_accent());
+    for (start, call) in [("No script runs", "word"), ("Sync is off.", "bar")] {
+        let opener = ElementQuery::from_root(&drawn.samples)
+            .match_accessible_role(AccessibleRole::Button)
+            .find_all();
+        let mut opener = opener.into_iter().filter(|part| {
+            let label = part.accessible_label();
+            label.is_some_and(|label| label.starts_with(start))
+        });
+        let opener = opener.next().unwrap();
+        // A screen reader hears the word with the text, and all of it only once.
+        let label = opener.accessible_label().unwrap();
+        assert_eq!(label.ends_with(" Change"), call == "word");
+        let said = ElementHandle::find_by_accessible_label(&drawn.samples, &label);
+        let said = said.filter(|part| part.accessible_role() != Some(AccessibleRole::None));
+        assert_eq!(said.count(), 1);
+
+        assert_ne!(drawn.colour(&opener, 0.0, 20.0), ring);
+        drawn.press(Key::Tab);
+        assert_eq!(drawn.colour(&opener, 0.0, 20.0), ring);
+        assert!(box_in(&drawn.samples).is_none());
+        drawn.press(Key::Return);
+        drawn.press(" ");
+        drawn.pointer(&opener, Some(true));
+        drawn.pointer(&opener, Some(false));
+        opener.invoke_accessible_default_action();
+        assert_eq!(drawn.calls.take(), [call; 4]);
+    }
+
+    // Only what appears just now is said without being asked for.
+    drawn.samples.set_fresh(true);
+    wait(1);
+    assert_eq!(plain.accessible_live_region(), polite);
 }
 
 struct Screen(Rc<MinimalSoftwareWindow>);
