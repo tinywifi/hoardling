@@ -59,9 +59,13 @@ impl Problem {
                 say(&[("what", &names(lang, &ids))])
             }
             Problem::Hotkey(fault) => {
-                let hotkey = match help::entry(&fault.command) {
-                    Some(entry) => lang.say("status.hotkey-for", &[("name", lang.label(entry))]),
-                    None => lang.say("status.hotkey-keys", &[("keys", &fault.keys.0)]),
+                let hotkey = match (fault.command.as_str(), help::entry(&fault.command)) {
+                    ("hotkey", _) => lang.say("status.hotkey-window", &[]),
+                    ("win-v", _) => "Win+V".into(),
+                    (_, Some(entry)) => {
+                        lang.say("status.hotkey-for", &[("name", lang.label(entry))])
+                    }
+                    (_, None) => lang.say("status.hotkey-keys", &[("keys", &fault.keys.0)]),
                 };
                 say(&[("hotkey", &hotkey)])
             }
@@ -635,6 +639,30 @@ mod tests {
     }
 
     #[test]
+    fn a_hotkey_is_named_by_what_it_is_for() {
+        let sentence = |command, code| {
+            let fault = hotkey(command, "Ctrl+1", WhyNoHotkey::Reserved);
+            Problem::Hotkey(fault).sentence(&Lang::new(code, &[]))
+        };
+        for (command, name) in [
+            ("hotkey", "The hotkey for the window"),
+            ("win-v", "Win+V"),
+            ("scripts", "The hotkey for “Scripts”"),
+            ("of a script", "The hotkey Ctrl+1"),
+        ] {
+            assert_eq!(
+                sentence(command, "en"),
+                format!("{name} does not work: the system keeps it for itself.")
+            );
+        }
+        let german = sentence("hotkey", "de");
+        assert!(
+            german.starts_with("Das Tastenkürzel für das Fenster funktioniert nicht,"),
+            "{german}"
+        );
+    }
+
+    #[test]
     fn one_problem_is_shown_once() {
         let mut health = Health::default();
         let taken = hotkey("status", "Ctrl+1", WhyNoHotkey::Taken);
@@ -960,7 +988,7 @@ mod tests {
         assert_eq!(problem.reason(), "Access is denied. (os error 5)");
         assert!(!format!("{problem:?}").contains("Win+V"));
         let (sentence, todo) = english(&problem);
-        assert!(sentence.starts_with("The hotkey for “Open with Win+V” does not work"));
+        assert!(sentence.starts_with("Win+V does not work"));
         assert!(!todo.contains("other keys"), "{todo}");
         let taken = hoardling_sys::Error::Hotkey("Ctrl+1".into(), HotkeyProblem::Taken);
         assert_eq!(WhyNoHotkey::from(taken), WhyNoHotkey::Taken);
