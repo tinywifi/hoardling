@@ -1167,6 +1167,10 @@ fn a_rebuild_leaves_out_clips_that_cannot_be_read() {
     }
 }
 
+// One entry of the search index. Three plain letters would not do: the index is
+// full of small numbers, and in one of 15 runs three of them looked like "qjz".
+const INDEXED: &str = "жあ龘";
+
 // A new clip is saved, deleted text leaves the disk, and nothing is written for
 // ever. Returns the state of the index at the end.
 fn assert_store_goes_on(path: &Path, what: &str) -> Option<i64> {
@@ -1179,9 +1183,9 @@ fn assert_store_goes_on(path: &Path, what: &str) -> Option<i64> {
     assert!(matches!(deleted, Ok(2)), "{what}: {deleted:?}");
     compact_all(store);
     let disk = disk_bytes(path);
-    for secret in [&b"qjzxkwvq"[..], b"wzzyxqjv", b"qjz"] {
-        let shown = String::from_utf8_lossy(secret).into_owned();
-        assert!(!contains(&disk, secret), "{what}: {shown} is on disk");
+    for secret in ["qjzxkwvq", "wzzyxqjv", INDEXED] {
+        let gone = !contains(&disk, secret.as_bytes());
+        assert!(gone, "{what}: {secret} is on disk");
     }
     assert_eq!(store.compact(200).unwrap(), CleanUp::Done);
     assert!(disk == disk_bytes(path), "{what}: still writing");
@@ -1193,13 +1197,17 @@ fn assert_store_goes_on(path: &Path, what: &str) -> Option<i64> {
 // Clips 1 and 2 are the ones that `assert_store_goes_on` deletes.
 fn store_with_secrets(path: &Path) {
     let mut store = Store::open(path).unwrap().store;
-    store.add(&text("qjzxkwvq secret", 0)).unwrap();
+    let secret = format!("qjzxkwvq {INDEXED} secret");
+    store.add(&text(&secret, 0)).unwrap();
     let mut big = text("", 0);
     big.formats[0].name = "win:Big".into();
     big.formats[0].data = b"wzzyxqjv".repeat(250_000);
     store.add(&big).unwrap();
     drop(store);
     drop(filled_store(path, 400));
+    // As the index writes it: one byte as in the entry before it, and 8 new ones.
+    let entry = format!("\u{1}\u{8}{INDEXED}");
+    assert!(contains(&disk_bytes(path), entry.as_bytes()));
 }
 
 #[test]
