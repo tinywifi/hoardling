@@ -871,8 +871,8 @@ pub(crate) mod tests {
         fs::remove_file(dir.join(KEY_FILE)).unwrap();
     }
 
-    // The drive that the program runs from can keep files private, and for a relative path
-    // Windows would answer for that one if it was asked by name.
+    // The drive that Windows starts from can keep files private, so no path may be taken for one
+    // that is there.
     #[cfg(windows)]
     #[test]
     #[ignore = "needs a drive with exFAT, and its path in HOARDLING_EXFAT"]

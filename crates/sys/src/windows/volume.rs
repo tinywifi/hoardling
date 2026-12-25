@@ -35,8 +35,8 @@ pub(crate) fn on_network(path: &Path) -> io::Result<bool> {
     Ok(device.Characteristics & FILE_REMOTE_DEVICE != 0)
 }
 
-/// A question by name is of no use here: for a relative path the system answers for
-/// the drive that it started from.
+/// Asks the open folder and not `GetVolumePathNameW`. By its documentation that one
+/// takes a relative path to be on the boot drive, and it does not mention links.
 pub(crate) fn keeps_owners(path: &Path) -> io::Result<bool> {
     let folder = open(path)?;
     let mut flags = 0;
