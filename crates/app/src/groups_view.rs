@@ -15,6 +15,9 @@ pub const DELETE_CLIPS_BY_DEFAULT: bool = false;
 
 const BETWEEN: &str = " \u{203a} ";
 
+/// A title has no room for more letters of a path.
+const MAX_SHOWN: usize = 60;
+
 /// The sentences in English and German, under the keys they get in the `[say]` table of
 /// `lang/en.toml` and `lang/de.toml`.
 pub const TEXTS: &[(&str, &str, &str)] = &[
@@ -568,18 +571,19 @@ impl Groups {
         self.find(path).map(Some).ok_or_else(|| {
             let names = path.iter().map(|n| one_line(n));
             let line: Vec<String> = names.filter(|n| !n.is_empty()).collect();
-            Say::new("group-active-missing").with("group", self::path(&line))
+            Say::new("group-active-missing").with("group", short_path(&line))
         })
     }
 
     /// What the footer says as long as a group for new clips is set.
     pub fn footer(&self, collects: Option<GroupId>) -> Option<Say> {
         let node = self.node(collects?)?;
-        Some(Say::new("group-footer").with("group", path(&node.line)))
+        Some(Say::new("group-footer").with("group", short_path(&node.line)))
     }
 
-    fn label(&self, id: GroupId) -> String {
-        self.node(id).map_or_else(String::new, |n| path(&n.line))
+    fn short_path(&self, id: GroupId) -> String {
+        self.node(id)
+            .map_or_else(String::new, |n| short_path(&n.line))
     }
 
     pub fn title(&self, pick: &Pick) -> Say {
@@ -588,7 +592,9 @@ impl Groups {
             Pick::NewParent => Say::new("group-title-new-parent"),
             Pick::Rename => Say::new("group-title-rename"),
             Pick::MoveWhich => Say::new("group-title-move"),
-            Pick::MoveInto(id) => Say::new("group-title-move-into").with("group", self.label(*id)),
+            Pick::MoveInto(id) => {
+                Say::new("group-title-move-into").with("group", self.short_path(*id))
+            }
             Pick::Delete => Say::new("group-title-delete"),
             Pick::MoveClips(ids) => Say::new("group-title-move-clips").counted(ids.len() as u64),
             Pick::Active => Say::new("group-title-active"),
@@ -598,7 +604,9 @@ impl Groups {
     pub fn name_title(&self, then: &Named) -> Say {
         match then {
             Named::New(_) => Say::new("group-title-name"),
-            Named::Rename(id) => Say::new("group-title-new-name").with("group", self.label(*id)),
+            Named::Rename(id) => {
+                Say::new("group-title-new-name").with("group", self.short_path(*id))
+            }
         }
     }
 
@@ -769,7 +777,7 @@ impl Groups {
                         .iter()
                         .any(|n| self.may_move(*id, Some(n.group.id)));
                 if !somewhere {
-                    return Err(Say::new("group-nowhere").with("group", self.label(*id)));
+                    return Err(Say::new("group-nowhere").with("group", self.short_path(*id)));
                 }
                 return Ok(Step::Pick(Pick::MoveInto(*id)));
             }
@@ -810,7 +818,7 @@ impl Groups {
                 with_clips: true,
             });
         }
-        let mut question = vec![Say::new("group-delete-ask").with("group", path(&node.line))];
+        let mut question = vec![Say::new("group-delete-ask").with("group", short_path(&node.line))];
         let inside = self.inside(node);
         if inside > 0 {
             question.push(Say::new("group-delete-inside").counted(inside));
@@ -854,7 +862,7 @@ impl Groups {
         } else {
             Say::new("group-deleted")
         };
-        Some(say.with("group", path(&node.line)))
+        Some(say.with("group", short_path(&node.line)))
     }
 
     fn checked(
@@ -994,6 +1002,37 @@ fn isolated(name: &str) -> String {
 fn path(line: &[String]) -> String {
     let names: Vec<String> = line.iter().map(|name| isolated(name)).collect();
     names.join(BETWEEN)
+}
+
+// For a sentence: the group itself, and of those around it the nearest ones.
+fn short_path(line: &[String]) -> String {
+    let Some((name, around)) = line.split_last() else {
+        return String::new();
+    };
+    let mut shown = short_name(name);
+    let mut letters = name.chars().count();
+    for name in around.iter().rev() {
+        letters += BETWEEN.chars().count() + name.chars().count();
+        if letters > MAX_SHOWN {
+            return format!("\u{2026}{BETWEEN}{shown}");
+        }
+        shown = format!("{}{BETWEEN}{shown}", isolated(name));
+    }
+    shown
+}
+
+// Two names often differ only at the end, so the middle goes.
+// shortcut: counts characters, so the cut can go through an emoji that is made of several; cut
+// between graphemes once this package has `unicode-segmentation`.
+fn short_name(name: &str) -> String {
+    let letters: Vec<char> = name.chars().collect();
+    if letters.len() <= MAX_SHOWN {
+        return isolated(name);
+    }
+    let half = MAX_SHOWN / 2;
+    let start: String = letters[..half].iter().collect();
+    let end: String = letters[letters.len() - half..].iter().collect();
+    isolated(&format!("{}\u{2026}{}", start.trim_end(), end.trim_start()))
 }
 
 // Letters are compared as the search of the store does it, which does not export this.
@@ -1468,6 +1507,62 @@ mod tests {
             )
         );
         assert_eq!(refused(refusal), "group-nowhere");
+    }
+
+    #[test]
+    fn a_long_path_is_cut_in_front_of_the_group_itself() {
+        let mut f = Fixture::new();
+        let path = "Flat in the old town/Damage in the bathroom/Letters from the insurance/Answers";
+        let answers = f.group(path);
+        let letters = f.groups().node(answers).unwrap().group.parent.unwrap();
+        f.clip(Some(answers));
+        let groups = f.groups();
+        let said = [
+            groups.title(&Pick::MoveInto(answers)),
+            groups.name_title(&Named::Rename(answers)),
+            asked(&groups, answers).remove(0),
+            groups.footer(Some(answers)).unwrap(),
+            groups.deleted(&delete(answers, true)).unwrap(),
+            groups
+                .at_start(&{
+                    let mut path = groups.path(answers);
+                    path[3].push('!');
+                    path
+                })
+                .unwrap_err(),
+        ];
+        let kept = format!("… › {} › ", kept_apart("Letters from the insurance"));
+        for say in &said[..5] {
+            let shown = &say.values[0].1;
+            assert_eq!(*shown, format!("{kept}{}", kept_apart("Answers")));
+        }
+        let missing = &said[5].values[0].1;
+        assert_eq!(*missing, format!("{kept}{}", kept_apart("Answers!")));
+
+        // Whole as long as there is room.
+        let title = groups.title(&Pick::MoveInto(letters));
+        let path = &title.values[0].1;
+        assert!(path.starts_with("… › "), "{path}");
+        let damage = groups.node(letters).unwrap().group.parent.unwrap();
+        assert_eq!(
+            visible(&groups.title(&Pick::MoveInto(damage)).english()),
+            "Move “Flat in the old town › Damage in the bathroom” into"
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_too_long_for_a_title_is_cut_in_the_middle() {
+        let mut f = Fixture::new();
+        // The store takes names of any length, and two often differ only at the end.
+        let long = format!("{} 2027", "Photos and letters ".repeat(8));
+        let id = f.group(&format!("Work/{long}"));
+        let groups = f.groups();
+        let title = groups.name_title(&Named::Rename(id)).values.remove(0).1;
+        let name = kept_apart("Photos and letters Photos and…etters Photos and letters 2027");
+        assert_eq!(title, format!("… › {name}"));
+        // The row has all of it.
+        let choices = groups.choices(&Pick::Rename, "", &Chosen::default());
+        assert_eq!(choices[1].label, Label::Group(one_line(&long)));
     }
 
     #[test]
