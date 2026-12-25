@@ -139,6 +139,9 @@ pub trait Platform {
     /// shows which it is.
     fn set_paused(&self, on: bool) -> Result<(), Error>;
     fn set_autostart(&self, on: bool) -> Result<(), Error>;
+    /// Gives memory back that the program has let go of. Comes after the window is gone, and does
+    /// nothing outside Windows.
+    fn release_memory(&self);
 }
 
 /// Reading, writing, clearing and pasting can block for seconds while another program is slow, so

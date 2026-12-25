@@ -6,6 +6,7 @@ pub mod front;
 pub(crate) mod http;
 pub(crate) mod keep;
 pub mod language;
+pub(crate) mod memory;
 pub mod notice;
 pub mod ocr;
 mod origin;

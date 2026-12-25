@@ -204,6 +204,10 @@ impl Platform for Fake {
             "stay out of login"
         })
     }
+
+    fn release_memory(&self) {
+        self.note("release_memory");
+    }
 }
 
 impl Clipboard for Fake {

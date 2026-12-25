@@ -1,5 +1,5 @@
 use super::paste::{self, Target};
-use super::{autostart, clipboard, win_v};
+use super::{autostart, clipboard, memory, win_v};
 use crate::keystroke::Keystroke;
 use crate::shell::Shell;
 use crate::{Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
@@ -82,6 +82,10 @@ impl Platform for Windows {
 
     fn set_autostart(&self, on: bool) -> Result<(), Error> {
         autostart::set(on)
+    }
+
+    fn release_memory(&self) {
+        memory::release();
     }
 }
 

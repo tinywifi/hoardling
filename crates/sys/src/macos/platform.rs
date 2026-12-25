@@ -97,6 +97,8 @@ impl Platform for Mac {
     fn set_autostart(&self, on: bool) -> Result<(), Error> {
         autostart::set(on)
     }
+
+    fn release_memory(&self) {}
 }
 
 struct System;

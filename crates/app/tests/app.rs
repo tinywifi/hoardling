@@ -10,7 +10,7 @@ use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
 use slint::language::KeyboardModifiers;
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, Model, SharedString};
+use slint::{ComponentHandle, Model, PhysicalSize, SharedString};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::Path;
@@ -475,16 +475,68 @@ fn a_busy_clipboard_is_tried_again() {
 }
 
 #[test]
-fn hiding_frees_the_rows() {
+fn closing_frees_the_rows_and_later_the_window() {
     let app = App::open_with(&["one", "two"]);
-    let window = app.window().as_weak();
-    // An answer that is still on its way must not bring anything back.
+    app.until("the preview", |app| {
+        !app.window().get_preview().text.is_empty()
+    });
+    let window = app.window();
+    // What is still on its way must not bring anything back.
     app.copy("three");
     app.view.close();
-    settle();
-    assert!(window.upgrade().is_none());
+    app.wait();
+    assert_eq!(window.get_rows().row_count(), 0);
+    assert_eq!(window.get_preview().text, "");
+    assert!(app.fake.reads() == 3 && app.view.window().is_none());
+
+    let weak = window.as_weak();
+    drop(window);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(50));
+    app.wait();
+    assert!(weak.upgrade().is_some());
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(10));
+    app.wait();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(app.calls("give_way"), ["release_memory"]);
     app.view.on_event(HOTKEY);
     app.until("the rows", |app| app.lines() == ["three", "two", "one"]);
+}
+
+#[test]
+fn a_window_that_opens_again_is_like_a_new_one() {
+    let app = App::open_with(&["one", "two", "three"]);
+    app.until("the keys", |app| app.window().get_keys().row_count() > 0);
+    let first = app.window().as_weak();
+    app.resize(800, 500);
+    app.type_text("t");
+    app.until("the matches", |app| app.lines() == ["three", "two"]);
+    app.press(Key::DownArrow);
+    app.view.tell("Something.");
+    app.view.close();
+    // Not yet the time for it to go, and closing it again starts that time anew.
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(50));
+    app.view.open();
+    let window = app.window();
+    assert!(first.upgrade().unwrap().window().is_visible());
+    assert_eq!(window.get_query(), "");
+    assert_eq!(window.get_notice(), "");
+    assert_eq!(window.get_selected(), 0);
+    assert_eq!(window.get_rows().row_count(), 0);
+    assert_eq!(window.get_keys().row_count(), 0);
+    assert_eq!(window.get_preview().text, "");
+    assert!(window.get_loading());
+    assert_eq!(window.window().size(), PhysicalSize::new(800, 500));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(50));
+    app.until("all the rows", |app| app.lines() == ["three", "two", "one"]);
+    assert!(app.view.is_open());
+    // The search field has the keyboard.
+    app.type_text("one");
+    app.until("the match", |app| app.lines() == ["one"]);
+    assert_eq!(app.window().get_query(), "one");
+    app.view.close();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(50));
+    app.wait();
+    assert!(first.upgrade().is_some());
 }
 
 #[test]

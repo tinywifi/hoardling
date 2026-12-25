@@ -20,7 +20,7 @@ use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::Key;
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
-    SharedString, Timer, VecModel,
+    SharedString, Timer, TimerMode, VecModel,
 };
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -57,6 +57,9 @@ const QUIT_WAIT: Duration = Duration::from_secs(5);
 /// Windows ends a program that keeps the end of the session waiting for 5 seconds, and `finish`
 /// waits up to twice as long as this.
 const FINISH_WAIT: Duration = Duration::from_secs(2);
+
+/// Until then a window that was closed opens again at once. After it the memory counts for more.
+const PUT_AWAY: Duration = Duration::from_secs(60);
 
 /// Something to do on the UI thread, in turn with everything else there.
 pub type Call = Box<dyn FnOnce(&Rc<View>) + Send>;
@@ -126,7 +129,7 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
     platform: Box<dyn Platform>,
-    post: Box<dyn Fn(Call)>,
+    post: Rc<dyn Fn(Call)>,
     loaded: RefCell<Loaded>,
     lang: Arc<Lang>,
     jobs: Sender<Job>,
@@ -134,8 +137,9 @@ pub struct View {
     /// Gets something once the history is closed.
     ended: Receiver<()>,
     watches: RefCell<Option<(session_end::Watch, wake::Watch)>>,
-    /// Only there while it is open.
+    /// It stays for a while after it was closed.
     window: RefCell<Option<MainWindow>>,
+    put_away: Timer,
     size: Cell<Option<PhysicalSize>>,
     /// The clips in the window, without their text.
     rows: RefCell<Vec<Row>>,
@@ -203,7 +207,7 @@ impl View {
         let clipboard = clipboard::spawn(platform.clipboard(), recording, jobs.clone(), done)?;
         let view = Rc::new(View {
             platform,
-            post: Box::new(later),
+            post: Rc::new(later),
             loaded: RefCell::new(loaded),
             lang,
             jobs,
@@ -211,6 +215,7 @@ impl View {
             ended,
             watches: RefCell::default(),
             window: RefCell::default(),
+            put_away: Timer::default(),
             size: Cell::default(),
             rows: RefCell::default(),
             model: RefCell::default(),
@@ -376,11 +381,14 @@ impl View {
     }
 
     pub fn is_open(&self) -> bool {
-        self.window.borrow().is_some()
+        self.window().is_some()
     }
 
+    /// The window, if it is open.
     pub fn window(&self) -> Option<MainWindow> {
-        self.window.borrow().as_ref().map(MainWindow::clone_strong)
+        let window = self.window.borrow();
+        let open = window.as_ref().filter(|w| w.window().is_visible());
+        open.map(MainWindow::clone_strong)
     }
 
     pub fn open(self: &Rc<Self>) {
@@ -397,13 +405,18 @@ impl View {
             // The search runs while the window is being built.
             self.search.set(Search::UnderWay);
             self.list("");
-            // Without a window there is nothing to say it in.
-            let Ok(window) = self.build() else { return };
-            window.set_loading(true);
-            window.set_notice(self.notice.take().into());
-            self.window.replace(Some(window));
+            if self.window.borrow().is_none() {
+                // Without a window there is nothing to say it in.
+                let Ok(window) = self.build() else { return };
+                self.window.replace(Some(window));
+            }
         }
-        if let Some(window) = self.window() {
+        let window = self.window.borrow().as_ref().map(MainWindow::clone_strong);
+        if let Some(window) = window {
+            if !window.window().is_visible() {
+                window.set_loading(true);
+                window.set_notice(self.notice.take().into());
+            }
             let _ = window.show();
             self.platform.come_forward();
         }
@@ -451,13 +464,25 @@ impl View {
         Ok(window)
     }
 
-    /// Everything the window showed goes with it.
+    /// Lets go of everything the window showed. If it opens again soon, nobody can tell it from a new
+    /// one.
     pub fn close(&self) {
-        let Some(window) = self.window.take() else {
+        let Some(window) = self.window() else {
             return;
         };
         self.size.set(Some(window.window().size()));
         let _ = window.hide();
+        // Also makes the list follow the selection again, if the person has scrolled it.
+        window.invoke_run("first".into());
+        window.set_rows(ModelRc::default());
+        window.set_preview(PreviewData::default());
+        window.set_keys(ModelRc::default());
+        window.set_query("".into());
+        let post = self.post.clone();
+        self.put_away
+            .start(TimerMode::SingleShot, PUT_AWAY, move || {
+                post(Box::new(|view| view.put_window_away()));
+            });
         self.ticket.set(self.ticket.get() + 1);
         self.rows.take();
         self.model.take();
@@ -468,8 +493,12 @@ impl View {
             self.permission.set(Permission::Asked);
             self.platform.ask_to_paste();
         }
-        // It may be the window that is calling, so it has to outlive this event.
-        Timer::single_shot(Duration::ZERO, move || drop(window));
+    }
+
+    fn put_window_away(&self) {
+        if !self.is_open() && self.window.take().is_some() {
+            self.platform.release_memory();
+        }
     }
 
     pub fn pause(&self, on: bool) {
