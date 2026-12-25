@@ -754,6 +754,20 @@ impl Fixture {
         wait(1);
     }
 
+    /// With the key that a window's commands are held with: Command on a Mac.
+    fn record_command(&self, code: &str, shift: bool) {
+        let mac = cfg!(target_os = "macos");
+        let chord = Press {
+            code,
+            ctrl: !mac,
+            meta: mac,
+            shift,
+            ..Press::default()
+        };
+        press(&self.frame, &mut self.app.borrow_mut(), chord, false);
+        wait(1);
+    }
+
     /// Lets go of the key that is held, and waits.
     fn release(&self) {
         let code = self.app.borrow().held.as_ref().map(|held| held.0.clone());
@@ -800,6 +814,15 @@ impl Fixture {
     }
 }
 
+/// What a person reads differs on a Mac.
+fn on(other: &'static str, mac: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
 fn wait(millis: u64) {
     mock_elapsed_time(Duration::from_millis(millis));
 }
@@ -819,11 +842,17 @@ fn the_keyboard_records_removes_and_goes_back() {
     fixture.press(Key::Delete);
     assert_eq!(fixture.list().get_recording(), "global/command/pause");
     assert_eq!(fixture.marked().id, "global/command/pause");
-    assert_eq!(fixture.key("global/command/pause"), "Ctrl+Alt+P");
+    assert_eq!(
+        fixture.key("global/command/pause"),
+        on("Ctrl+Alt+P", "Control+Option+P")
+    );
 
     fixture.press(Key::Escape);
     assert_eq!(fixture.list().get_recording(), "");
-    assert_eq!(fixture.key("global/command/pause"), "Ctrl+Alt+P");
+    assert_eq!(
+        fixture.key("global/command/pause"),
+        on("Ctrl+Alt+P", "Control+Option+P")
+    );
 
     fixture.press(Key::Delete);
     assert_eq!(fixture.key("global/command/pause"), "");
@@ -939,7 +968,7 @@ fn keys_of_the_window_take_escape_with_a_modifier_and_name_the_holder() {
     fixture.release();
     // Enter pastes, so no other command can have it.
     assert!(fixture.list().get_message().contains("Enter only pastes"));
-    fixture.record("K", true, false, false);
+    fixture.record_command("K", false);
     fixture.release();
     assert!(fixture.list().get_message().contains("already used"));
     fixture.record("Escape", false, false, true);
@@ -1132,7 +1161,10 @@ fn keys_are_recorded_in_whatever_order_they_are_let_go() {
     fixture.record("ShiftLeft", true, false, false);
     fixture.up("ShiftLeft");
     fixture.up("KeyK");
-    assert_eq!(fixture.key("global/command/skip-next"), "Ctrl+Shift+K");
+    assert_eq!(
+        fixture.key("global/command/skip-next"),
+        on("Ctrl+Shift+K", "Control+Shift+K")
+    );
 }
 
 #[test]
@@ -1332,7 +1364,10 @@ fn a_screen_reader_gets_names_states_and_descriptions() {
     let rows = fixture.rows_in_view();
     assert_eq!(
         rows[0].accessible_label().unwrap(),
-        "Open the window, In every app, Alt+Shift+V"
+        on(
+            "Open the window, In every app, Alt+Shift+V",
+            "Open the window, In every app, Option+Shift+V"
+        )
     );
     assert_eq!(rows[0].accessible_item_selected(), Some(true));
     assert_eq!(rows[1].accessible_item_selected(), Some(false));
@@ -1420,7 +1455,8 @@ fn click_at(fixture: &Fixture, position: LogicalPosition) {
 #[test]
 fn a_refused_move_shows_on_the_row_that_is_left_without_its_key() {
     let fixture = Fixture::new();
-    let keys = fixture.key("global/window");
+    // The system is asked for the chord as the settings hold it, on every system.
+    let keys = Settings::default().hotkey;
     // The system hands the key to nobody once the window has given it up.
     fixture
         .app
@@ -1498,7 +1534,7 @@ fn a_key_that_the_search_field_edits_with_is_taken_with_a_warning() {
     let fixture = Fixture::new();
     fixture.go_to("window/delete");
     fixture.press(Key::Return);
-    fixture.record("KeyV", true, false, false);
+    fixture.record_command("KeyV", false);
     assert!(fixture.list().get_message().contains("search field"));
     fixture.release();
     assert!(note(&fixture, "window/delete").contains("search field"));
