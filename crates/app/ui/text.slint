@@ -384,9 +384,13 @@ export component TextScreen inherits Rectangle {
     property <bool> usable: TextTools.empty.is-empty && TextTools.ready && TextTools.failure.is-empty && (root.tool || (TextTools.steps > 0 && !root.astray));
     // The one that the app was told last.
     property <string> told;
-    // Something else stands under the pointer or the keys than a moment ago. The next click or Enter
-    // may still be meant for how it was before.
+    // Something else stands under the pointer or the keys than a moment ago. The next click or key may
+    // still be meant for how it was before.
     property <bool> settling;
+    // Whoever has typed or gone through the list since then has seen it, so Enter works again. Clicks
+    // still wait, and so do the keys that take something away.
+    property <bool> gone-on;
+    property <bool> keys-wait: root.settling && !root.gone-on;
     // With fewer lines the text as it was copied has no room beside a line of steps.
     property <bool> roomy: right.height > 300px;
     property <bool> alone: TextTools.line.is-empty;
@@ -407,20 +411,20 @@ export component TextScreen inherits Rectangle {
         let last = TextTools.tools.length - 1;
         if Keys.alone(event) {
             if event.text == Key.UpArrow {
-                root.pick(max(TextTools.current - 1, -1));
+                root.go-to(max(TextTools.current - 1, -1));
             } else if event.text == Key.DownArrow {
-                root.pick(min(TextTools.current + 1, last));
+                root.go-to(min(TextTools.current + 1, last));
             } else if event.text == Key.PageUp {
-                root.pick(max(TextTools.current - page, min(0, last)));
+                root.go-to(max(TextTools.current - page, min(0, last)));
             } else if event.text == Key.PageDown {
-                root.pick(min(TextTools.current + page, last));
+                root.go-to(min(TextTools.current + page, last));
             } else if event.text == Key.Home && root.typed.is-empty {
-                root.pick(min(0, last));
+                root.go-to(min(0, last));
             } else if event.text == Key.End && root.typed.is-empty {
-                root.pick(last);
+                root.go-to(last);
             } else if event.text == Key.Return {
                 if !event.repeat {
-                    root.use();
+                    root.use(root.keys-wait);
                 }
             } else if event.text == Key.Backspace && root.typed.is-empty && TextTools.steps > 0 {
                 if !event.repeat {
@@ -438,18 +442,23 @@ export component TextScreen inherits Rectangle {
         if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
             if event.text == Key.Return {
                 if !event.repeat {
-                    root.add-step();
+                    root.add-step(root.keys-wait);
                 }
                 return true;
             }
             if event.text == "s" {
                 if !event.repeat {
-                    root.save();
+                    root.save(root.keys-wait);
                 }
                 return true;
             }
         }
         return false;
+    }
+
+    function go-to(index: int) {
+        root.gone-on = true;
+        root.pick(index);
     }
 
     function pick(index: int) {
@@ -475,25 +484,26 @@ export component TextScreen inherits Rectangle {
     // button still has to hear of a second click, to give the focus back.
     function change() {
         root.settling = true;
+        root.gone-on = false;
         moment.restart();
     }
 
-    function use() {
-        if root.usable && !root.settling {
+    function use(waits: bool) {
+        if root.usable && !waits {
             root.change();
             TextTools.pasted();
         }
     }
 
-    function save() {
-        if root.usable && !root.settling {
+    function save(waits: bool) {
+        if root.usable && !waits {
             root.change();
             TextTools.saved();
         }
     }
 
-    function add-step() {
-        if root.usable && root.tool && !root.settling {
+    function add-step(waits: bool) {
+        if root.usable && root.tool && !waits {
             TextTools.step-added();
             root.next();
         }
@@ -527,7 +537,7 @@ export component TextScreen inherits Rectangle {
         if root.typed.is-empty {
             root.change();
         } else {
-            root.settling = false;
+            root.gone-on = true;
         }
     }
 
@@ -579,7 +589,7 @@ export component TextScreen inherits Rectangle {
                         root.pick(index);
                         root.finished();
                     }
-                    used => { root.use(); }
+                    used => { root.use(root.settling); }
 
                     accessible-role: list-item;
                     accessible-label: tool.help.label;
@@ -760,7 +770,7 @@ export component TextScreen inherits Rectangle {
                     help: TextTools.add;
                     locked: !root.usable || !root.tool;
                     chosen => {
-                        root.add-step();
+                        root.add-step(root.settling);
                         root.finished();
                     }
                 }
@@ -772,7 +782,7 @@ export component TextScreen inherits Rectangle {
                     help: TextTools.save;
                     locked: !root.usable;
                     chosen => {
-                        root.save();
+                        root.save(root.settling);
                         root.finished();
                     }
                 }
@@ -783,7 +793,7 @@ export component TextScreen inherits Rectangle {
                     primary: true;
                     locked: !root.usable;
                     chosen => {
-                        root.use();
+                        root.use(root.settling);
                         root.finished();
                     }
                 }

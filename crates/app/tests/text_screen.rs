@@ -1231,11 +1231,12 @@ fn a_second_click_or_enter_confirms_nothing_new() {
     fixture.press(Key::DownArrow);
     fixture.hit_with_control(Key::Return);
     assert_eq!(steps(), 2);
-    // Where the button was that adds a step.
-    fixture.hit(Key::DownArrow);
     fixture.hit_with_control(Key::Return);
     fixture.hit(Key::Return);
     fixture.hit_with_control("s");
+    // An arrow key lets Enter work again, but no click and no key that takes something away. The
+    // first button stands where the one was that adds a step.
+    fixture.hit(Key::DownArrow);
     fixture.hit(Key::Delete);
     fixture.click_times(&button("Paste"), 2);
     fixture.click_times(&button("Take back"), 2);
@@ -1259,6 +1260,15 @@ fn a_second_click_or_enter_confirms_nothing_new() {
     fixture.write("sort");
     fixture.hit(Key::Return);
     assert_eq!(fixture.pasted().len(), 2);
+    // The letters set only the keys free.
+    fixture.write(" l");
+    assert_eq!(fixture.picked(), "Sort lines");
+    fixture.click_times(&button("Paste"), 1);
+    fixture.click_times(&button("Add step"), 1);
+    fixture.click_times(&button("New clip"), 1);
+    assert_eq!((fixture.pasted().len(), steps()), (2, 1));
+    assert_eq!(fixture.bench.borrow().saved.len(), 1);
+    fixture.times(2, Key::Backspace);
     // One Backspace too many takes no step.
     fixture.times(3, Key::Backspace);
     fixture.hit(Key::Backspace);
@@ -1271,10 +1281,40 @@ fn a_second_click_or_enter_confirms_nothing_new() {
     fixture.press(Key::DownArrow);
     fixture.frame.invoke_open();
     fixture.hit(Key::DownArrow);
-    fixture.hit(Key::Return);
+    fixture.click_times(&button("Paste"), 2);
     assert_eq!(fixture.pasted().len(), 2);
-    fixture.press(Key::Return);
+    fixture.hit(Key::Return);
+    fixture.hit(Key::Return);
     assert_eq!(fixture.pasted().len(), 3);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.pasted().len(), 4);
+}
+
+#[test]
+fn the_keys_of_the_list_and_enter_work_at_every_speed() {
+    let tidy = own("Tidy", &["trim", "upper"]);
+    let fixture = Fixture::with(Some(LIST), vec![tidy]);
+    for pause in [0, 60, 150, 240] {
+        for key in [Key::DownArrow, Key::PageDown, Key::Home] {
+            let go = || {
+                wait(pause);
+                fixture.hit(key);
+                wait(pause);
+                fixture.hit(Key::Return);
+                let pasted = std::mem::take(&mut fixture.bench.borrow_mut().pasted);
+                assert_eq!(pasted.len(), 1, "{:?} after {pause} ms", fixture.picked());
+            };
+            // Right after the screen appeared, and after a step.
+            fixture.frame.invoke_open();
+            go();
+            fixture.with_control(Key::Return);
+            go();
+            fixture.frame.invoke_open();
+            while fixture.screen().get_steps() > 0 {
+                fixture.press(Key::Backspace);
+            }
+        }
+    }
 }
 
 /// What a screen reader is told by itself, apart from sentences that can be seen.
