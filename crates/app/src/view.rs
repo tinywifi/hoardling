@@ -851,6 +851,10 @@ impl View {
     /// Asks something: which one, yes or no, or for one line of text. `rows` makes the answers for what
     /// was typed, and `then` gets the id of the one that was chosen and the text. An error is told, and
     /// the question stays. See `screens::commands` for `answer` and `fitting`.
+    ///
+    /// A screen that asks is left like for any other screen, and it is a new page that comes back, at its
+    /// top. So `then` cannot reach the page that asked. It takes along what it needs and sends its work as
+    /// a `Job::With`, and the new page hears of the change through `follow`.
     pub fn choose(
         self: &Rc<Self>,
         hint: &str,
