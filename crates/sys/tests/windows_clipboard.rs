@@ -27,6 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+#[path = "windows_clipboard/keep.rs"]
+mod keep;
+
 const CF_TEXT: u32 = 1;
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;

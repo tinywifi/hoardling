@@ -3,6 +3,7 @@ pub mod clipboard;
 pub mod contrast;
 pub mod front;
 pub(crate) mod http;
+pub(crate) mod keep;
 pub mod language;
 pub mod notice;
 pub mod ocr;

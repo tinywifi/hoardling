@@ -18,6 +18,9 @@ use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[path = "macos_clipboard/keep.rs"]
+mod keep;
+
 static SERIAL: Mutex<()> = Mutex::new(());
 
 const PNG_2X2: [u8; 73] = [
