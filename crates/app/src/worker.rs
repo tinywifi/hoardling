@@ -134,7 +134,7 @@ impl Default for Pace {
 }
 
 fn spawn_with(
-    mut store: Store,
+    store: Store,
     settings: &Settings,
     pace: Pace,
     reply: impl Fn(Reply) + Send + 'static,
@@ -145,6 +145,7 @@ fn spawn_with(
         reply,
         tidy: new_tidy(&pace, settings),
         told_of_damage: false,
+        undo_ended: None,
         expired_until: i64::MIN,
         unsaved: VecDeque::new(),
         not_kept: 0,
@@ -156,9 +157,6 @@ fn spawn_with(
     thread::Builder::new()
         .name("history".into())
         .spawn(move || {
-            // What earlier runs deleted is not brought back. If this fails, the purge that comes next
-            // leaves the newest of it, and another one follows.
-            let _ = store.end_undo();
             worker.go_on_with(store);
             worker.run(&queue);
         })?;
@@ -184,6 +182,8 @@ struct Worker<F> {
     reply: F,
     tidy: Tidy,
     told_of_damage: bool,
+    /// What the history before had given up for good. `None` for the first one of a run.
+    undo_ended: Option<i64>,
     /// The time of the last expiry by the clock.
     expired_until: i64,
     /// The copies that are not in the history yet.
@@ -272,6 +272,12 @@ impl<F: Fn(Reply)> Worker<F> {
 
     fn go_on_with(&mut self, mut store: Store) {
         store.set_max_clip_bytes(max_clip_bytes(&self.settings));
+        match self.undo_ended {
+            Some(ended) => store.end_undo_until(ended),
+            // What earlier runs deleted is not brought back. If this fails, the purge that comes next
+            // leaves the newest of it, and another one follows.
+            None => drop(store.end_undo()),
+        }
         self.store = Some(store);
         self.told_of_damage = false;
         // What stopped the clean-up of the one before does not have to stop this one.
@@ -283,6 +289,7 @@ impl<F: Fn(Reply)> Worker<F> {
             return Err(not_done());
         }
         let store = self.store.take();
+        self.undo_ended = store.as_ref().map(Store::undo_ended).or(self.undo_ended);
         let keeps_copies = store.is_some() || !self.unsaved.is_empty();
         let thread = thread::Builder::new().name("history-work".into());
         let done = thread.spawn(move || {
@@ -1034,6 +1041,46 @@ mod tests {
         reader.execute_batch(read).unwrap();
         let _jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
         until_empty(&path);
+    }
+
+    /// What the work gives once the worker has done it.
+    fn with<T: Send + 'static>(
+        jobs: &Sender<Job>,
+        work: impl FnOnce(&mut Store) -> T + Send + 'static,
+    ) -> T {
+        let (tell, told) = mpsc::channel();
+        let work = move |store: &mut Store| -> Call {
+            let _ = tell.send(work(store));
+            Box::new(|_| {})
+        };
+        jobs.send(Job::With(Box::new(work))).unwrap();
+        told.recv_timeout(Duration::from_secs(20))
+            .expect("the work was done")
+    }
+
+    #[test]
+    fn what_was_given_up_for_good_does_not_come_back_with_a_reopening() {
+        let (_dir, path, store) = store_with(&["secret"]);
+        let (reply, next) = receiving();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let other = with(&jobs, move |store| {
+            store.delete(&[ClipId(1)]).unwrap();
+            store.end_undo().unwrap();
+            // The purge has to wait for another program.
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            other
+        });
+        jobs.send(Job::Reopen(Box::new(move || {
+            drop(other);
+            (Some(Store::open(&path).unwrap().store), Box::new(|_| {}))
+        })))
+        .unwrap();
+        for _ in 0..2 {
+            while !matches!(next(), Reply::Then(_)) {}
+        }
+        let back = with(&jobs, |store| store.undo_delete().unwrap());
+        assert_eq!(back, None);
     }
 
     #[test]

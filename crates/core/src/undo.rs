@@ -96,6 +96,15 @@ impl Store {
         Ok(())
     }
 
+    /// How far `end_undo` has gone, for `end_undo_until` on the next `Store` for this history.
+    pub fn undo_ended(&self) -> i64 {
+        self.undo_ended
+    }
+
+    pub fn end_undo_until(&mut self, ended: i64) {
+        self.undo_ended = self.undo_ended.max(ended);
+    }
+
     /// Removes for good some of what can no longer be undone, oldest first, and
     /// returns whether there may be more; call it again until there is not. That
     /// is every delete more than `UNDO_MS` away from `now`. One in the future
