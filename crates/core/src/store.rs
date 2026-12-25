@@ -68,6 +68,8 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
     INSERT INTO clip_text (clip_text, rank) VALUES ('automerge', 0);"];
 
 const PLAIN_START: &[u8] = b"SQLite format 3\0";
+// The files of one history, in the order in which they are renamed.
+const ENDINGS: [&str; 5] = ["", "-wal", "-shm", ".key", "-journal"];
 
 #[derive(Debug)]
 pub enum Error {
@@ -184,7 +186,9 @@ fn kind_from(n: i64) -> Kind {
 impl Store {
     /// Opens the history at `path`, or starts one if the file is missing or empty.
     ///
-    /// A damaged history is set aside and a new one is started. A file that does
+    /// A damaged history is set aside and a new one is started. If the file is
+    /// missing or empty and a log or a key file is still there, those are renamed
+    /// to `<name>.left-<ms>` with their ending and never used. A file that does
     /// not start like a plain SQLite file is not touched, and neither is anything
     /// beside it: that is [`Error::NotPlain`], and [`Store::set_aside`] is there
     /// for a person who wants to start with an empty history.
@@ -197,6 +201,7 @@ impl Store {
         if !is_plain(path)? {
             return Err(Error::NotPlain);
         }
+        keep_leftovers(path)?;
         match Self::open_file(path) {
             Ok(store) => Ok(Opened {
                 store,
@@ -776,20 +781,47 @@ fn is_plain(path: &Path) -> std::io::Result<bool> {
 }
 
 fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
-    let ms = SystemTime::now()
+    let kept = free_name(path, why);
+    move_history(path, &kept, &ENDINGS)?;
+    Ok(kept)
+}
+
+// What belongs to a history has to stay when the history itself is missing or
+// empty, for example after a crash in the middle of `move_history`. SQLite would
+// delete the log, and the key would be taken for one of the new history.
+fn keep_leftovers(path: &Path) -> std::io::Result<()> {
+    if ENDINGS[1..].iter().all(|e| !with_ending(path, e).exists()) {
+        return Ok(());
+    }
+    let left = match std::fs::metadata(path) {
+        Ok(file) if file.len() > 0 => return Ok(()),
+        // Another process may be creating the history. It has a journal then.
+        Ok(_) => &ENDINGS[1..4],
+        Err(e) if e.kind() == ErrorKind::NotFound => &ENDINGS[1..],
+        Err(e) => return Err(e),
+    };
+    move_history(path, &free_name(path, "left"), left)
+}
+
+fn free_name(path: &Path, why: &str) -> PathBuf {
+    let mut ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let kept = with_ending(path, &format!(".{why}-{ms}"));
-    move_history(path, &kept)?;
-    Ok(kept)
+    loop {
+        let name = with_ending(path, &format!(".{why}-{ms}"));
+        if ENDINGS.iter().all(|e| !with_ending(&name, e).exists()) {
+            return name;
+        }
+        ms += 1;
+    }
 }
 
 // The files beside the history go with it. The new database would throw away or
 // replay a log that belongs to the old one, and without its key file an encrypted
 // history is lost.
-fn move_history(from: &Path, to: &Path) -> std::io::Result<()> {
+fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<()> {
     let mut moved = Vec::new();
-    for ending in ["", "-wal", "-shm", "-journal", ".key"] {
+    for ending in endings {
         let (old, new) = (with_ending(from, ending), with_ending(to, ending));
         match std::fs::rename(&old, &new) {
             Ok(()) => moved.push((old, new)),
@@ -827,7 +859,7 @@ mod tests {
         // The key file is the last to go, and its new name is taken by a folder.
         std::fs::create_dir(with_ending(&to, ".key")).unwrap();
 
-        assert!(move_history(&from, &to).is_err());
+        assert!(move_history(&from, &to, &ENDINGS).is_err());
         for ending in ["", "-wal", ".key"] {
             let there = std::fs::read_to_string(with_ending(&from, ending));
             assert_eq!(there.unwrap(), ending);

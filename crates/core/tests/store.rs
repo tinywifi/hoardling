@@ -317,6 +317,85 @@ fn opening_twice_keeps_the_lock_on_the_file() {
     assert_eq!(locks(), 1, "after opening it again");
 }
 
+// The files of a history with a clip that is only in its log.
+fn files_of_a_history() -> [(&'static str, Vec<u8>); 4] {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&text("in the log", 1)).unwrap();
+    let files = files_in(dir.path());
+    [
+        ("", files["clips.db"].clone()),
+        ("-wal", files["clips.db-wal"].clone()),
+        (".key", b"wrapped key".to_vec()),
+        ("-journal", b"journal".to_vec()),
+    ]
+}
+
+#[test]
+fn a_crash_while_a_history_is_set_aside_loses_nothing() {
+    let files = files_of_a_history();
+    // The files are renamed in this order, and back again if one fails.
+    for moved in 1..files.len() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (ending, bytes)) in files.iter().enumerate() {
+            let name = if i < moved {
+                "clips.db.kept-1"
+            } else {
+                "clips.db"
+            };
+            fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
+        }
+        let mut opened = Store::open(&dir.path().join("clips.db")).unwrap();
+        assert!(opened.recovered_from.is_none());
+        assert!(opened.store.recent(10, None).unwrap().is_empty());
+        opened.store.add(&text("fresh", 1)).unwrap();
+        drop(opened);
+
+        let after = files_in(dir.path());
+        for (ending, bytes) in &files {
+            let kept = after
+                .iter()
+                .any(|(name, b)| name != &format!("clips.db{ending}") && b == bytes);
+            assert!(
+                kept,
+                "{moved} moved: {ending:?} is gone, {:?}",
+                after.keys()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_history_emptied_by_something_else_leaves_its_log_and_key() {
+    let [_, log, key, _] = files_of_a_history();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("clips.db"), b"").unwrap();
+    for (ending, bytes) in [&log, &key] {
+        fs::write(dir.path().join(format!("clips.db{ending}")), bytes).unwrap();
+    }
+    drop(Store::open(&dir.path().join("clips.db")).unwrap());
+    let after = files_in(dir.path());
+    for (ending, bytes) in [log, key] {
+        let kept = after
+            .iter()
+            .find(|(name, _)| name.contains(".left-") && name.ends_with(ending));
+        assert!(kept.is_some_and(|k| *k.1 == bytes), "{:?}", after.keys());
+    }
+}
+
+#[test]
+fn setting_aside_never_replaces_an_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    // Many of these fall into the same millisecond.
+    for i in 0..200 {
+        fs::write(&path, format!("history {i}")).unwrap();
+        Store::set_aside(&path).unwrap();
+    }
+    assert_eq!(files_in(dir.path()).len(), 200);
+}
+
 #[test]
 fn locked_is_an_error_not_a_reset() {
     let dir = tempfile::tempdir().unwrap();
