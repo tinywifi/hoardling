@@ -13,6 +13,8 @@ mod expire;
 mod incoming;
 #[cfg(feature = "store")]
 mod layout;
+#[cfg(feature = "sqlite")]
+mod limit;
 #[cfg(feature = "store")]
 pub mod lock;
 #[cfg(feature = "store")]

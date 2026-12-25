@@ -135,6 +135,9 @@ pub enum Failure {
     Damaged,
     /// `hoardling_core::holds_only_ours` says no.
     Altered,
+    /// Checking the file was given up: `DittoError::TooSlow`, or the SQLite error code
+    /// `OperationInterrupted` from `holds_only_ours`.
+    TooSlow,
     Encrypted,
     DittoEncrypted,
     DittoUnknownVersion,
@@ -181,6 +184,7 @@ impl Failure {
             Failure::TooNew => "too-new",
             Failure::Damaged => "damaged",
             Failure::Altered => "altered",
+            Failure::TooSlow => "too-slow",
             Failure::Encrypted => "encrypted",
             Failure::DittoEncrypted => "ditto-encrypted",
             Failure::DittoUnknownVersion => "ditto-version",
@@ -1023,6 +1027,7 @@ mod tests {
             TooNew,
             Damaged,
             Altered,
+            TooSlow,
             Encrypted,
             DittoEncrypted,
             DittoUnknownVersion,

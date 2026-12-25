@@ -919,6 +919,7 @@ settings-file = "Dies ist eine Einstellungsdatei. Übernehmen Sie sie mit „Ein
 too-new = "Diese Datei stammt von einer neueren Version von Hoardling. Aktualisieren Sie Hoardling und versuchen Sie es erneut."
 damaged = "Die Datei ist beschädigt, deshalb wurde nichts geändert. Verwenden Sie eine andere Kopie oder eine ältere Sicherung."
 altered = "Die Datei enthält etwas, das nicht von Hoardling stammt, deshalb wurde nichts geändert. Verwenden Sie eine andere Kopie oder eine ältere Sicherung."
+too-slow = "Die Prüfung der Datei hat zu lange gedauert, deshalb wurde nichts geändert. Verwenden Sie eine andere Kopie oder eine ältere Sicherung."
 encrypted = "Diese Datei scheint verschlüsselt zu sein und kann nicht gelesen werden. Exportieren Sie die Clips auf dem Computer, auf dem sie entstanden ist, und importieren Sie den Export."
 ditto-encrypted = "Diese Datenbank von Ditto ist verschlüsselt. Schalten Sie die Verschlüsselung in Ditto aus und importieren Sie die Datenbank erneut."
 ditto-version = "Diese Datenbank stammt von einer Version von Ditto, die Hoardling nicht kennt. Aktualisieren Sie Ditto und Hoardling und versuchen Sie es erneut."
