@@ -302,14 +302,14 @@ component FoundLabel inherits Rectangle {
         text: label.text;
         font-size: label.font-size;
         cut: label.preferred-width > label.width;
-        ink: Theme.marked;
+        ink: Theme.found;
     }
 
     label := Label {
         width: 100%;
         height: 100%;
         text: root.text;
-        color: root.quiet ? Theme.quiet : Theme.text;
+        color: root.quiet && root.matches.length == 0 ? Theme.quiet : Theme.text;
         font-size: root.quiet ? Theme.small : Theme.body;
     }
 }
@@ -465,7 +465,7 @@ component Clip inherits Rectangle {
         font-family: line.font-family;
         font-size: line.font-size;
         cut: line.preferred-width > line.width;
-        ink: root.selected ? Theme.found-on-accent : root.data.marked ? Theme.surface : Theme.marked;
+        ink: root.selected ? Theme.found-on-accent : root.data.marked ? Theme.found-on-marked : Theme.found;
     }
 
     content := HorizontalLayout {
@@ -667,7 +667,7 @@ component Preview inherits Rectangle {
                     line-height-factor: text.line-height-factor;
                     wrap: text.wrap;
                     horizontal-alignment: text.horizontal-alignment;
-                    ink: Theme.marked;
+                    ink: Theme.found;
                     view-top: -root.content-y;
                     view-height: scroll.height;
                     first(y) => {

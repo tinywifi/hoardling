@@ -1,15 +1,16 @@
 // The testing backend lets go of everything by itself, so this draws with the real renderer.
 
 use hoardling::cues::{spans, wrap_code};
-use hoardling::{ClipRow, MainWindow, PreviewData, PreviewKind, Theme};
+use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
+use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{
     Platform, WindowAdapter, WindowEvent, duration_until_next_timer_update,
     update_timers_and_animations,
 };
 use slint::{
-    ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
-    SharedPixelBuffer, VecModel,
+    Color, ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, PlatformError,
+    Rgb8Pixel, SharedPixelBuffer, VecModel,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::rc::Rc;
@@ -54,6 +55,10 @@ impl Screen {
         });
         pixels
     }
+}
+
+fn pixel(colour: Color) -> Rgb8Pixel {
+    Rgb8Pixel::new(colour.red(), colour.green(), colour.blue())
 }
 
 /// Writing to the pixels copies them if somebody else still holds them.
@@ -101,8 +106,7 @@ fn the_gear_is_sharp_at_every_scale() {
     let _alone = ALONE.lock();
     let (screen, window) = open();
     window.show().unwrap();
-    let ink = window.global::<Theme>().get_quiet();
-    let ink = Rgb8Pixel::new(ink.red(), ink.green(), ink.blue());
+    let ink = pixel(window.global::<Theme>().get_quiet());
     for scale_factor in [1.0, 1.25, 1.5, 2.0] {
         let changed = WindowEvent::ScaleFactorChanged { scale_factor };
         window.window().dispatch_event(changed);
@@ -208,11 +212,69 @@ fn a_hidden_window_lets_go_of_what_it_showed() {
 }
 
 #[test]
+fn a_match_shows_in_every_row() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    window.show().unwrap();
+    let row = |kind, marked| ClipRow {
+        line: "select customer_id".into(),
+        matches: spans("select", &[0..1, 2..4]),
+        kind,
+        marked,
+        ..Default::default()
+    };
+    let (prose, code) = (PreviewKind::Prose, PreviewKind::Code);
+    let rows = [(prose, false), (code, false), (prose, true), (code, true)];
+    let mut rows: Vec<_> = rows.map(|(kind, marked)| row(kind, marked)).into();
+    rows.push(row(code, false));
+    window.set_rows(ModelRc::new(VecModel::from(rows)));
+    window.set_selected(4);
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let theme = window.global::<Theme>();
+        theme.set_wanted(scheme);
+        let (plain, marked) = (theme.get_found(), theme.get_found_on_marked());
+        let expected = [plain, plain, marked, marked, theme.get_found_on_accent()];
+        let pixels = screen.draw();
+        for (row, colour) in expected.into_iter().enumerate() {
+            let top = 57 + row * 28;
+            let band = &pixels[top * 720..(top + 28) * 720];
+            let count = band.iter().filter(|p| **p == pixel(colour)).count();
+            assert!(count > 40, "{count} pixels in row {row}, {scheme:?}");
+        }
+    }
+}
+
+// Quiet text has less than 4.5 to 1 on a mark.
+#[test]
+fn a_folder_with_a_match_is_not_quiet() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    window.show().unwrap();
+    let darkest = |matches: &[std::ops::Range<usize>]| {
+        let file = PreviewFile {
+            folder: "/home/hill/lilli".into(),
+            folder_matches: spans("/home/hill/lilli", matches),
+            ..Default::default()
+        };
+        window.set_preview(PreviewData {
+            kind: PreviewKind::Files,
+            files: ModelRc::new(VecModel::from(vec![file])),
+            ..Default::default()
+        });
+        let pixels = screen.draw();
+        let preview = pixels.iter().enumerate();
+        let preview = preview.filter(|(at, _)| at % 720 > 300 && (88..110).contains(&(at / 720)));
+        preview.map(|(_, pixel)| pixel.r).min().unwrap()
+    };
+    let (quiet, text) = (darkest(&[]), darkest(&[6..10, 11..16]));
+    assert!(quiet > 90 && text < 60, "{quiet}, then {text}");
+}
+
+#[test]
 fn marks_cost_nothing_once_they_are_gone() {
     let _alone = ALONE.lock();
     let (screen, window) = open();
-    let marked = window.global::<Theme>().get_marked();
-    let marked = Rgb8Pixel::new(marked.red(), marked.green(), marked.blue());
+    let ink = pixel(window.global::<Theme>().get_found());
 
     let text = "le eleven letters\n".repeat(500);
     let found: Vec<_> = text.match_indices("le").map(|(at, _)| at..at + 2).collect();
@@ -237,7 +299,7 @@ fn marks_cost_nothing_once_they_are_gone() {
         let pixels = screen.draw();
         // They are there in the first picture, and without the clock of a cursor.
         let preview = pixels.iter().enumerate().filter(|(at, _)| at % 720 > 300);
-        let inked = preview.filter(|(_, pixel)| **pixel == marked).count();
+        let inked = preview.filter(|(_, pixel)| **pixel == ink).count();
         assert_eq!(duration_until_next_timer_update(), None);
 
         window.hide().unwrap();

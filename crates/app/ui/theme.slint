@@ -12,6 +12,10 @@ export global Theme {
     out property <color> mark: dark ? #6b6962 : #8f8b82;
     out property <color> hover: dark ? #262624 : #eceae4;
     out property <color> marked: dark ? #543b29 : #ecd8cb;
+    // Behind what a search found, always with `text` on it. In a row that is marked it has to stand out
+    // from `marked`.
+    out property <color> found: dark ? #543b29 : #ebb088;
+    out property <color> found-on-marked: dark ? #825a3b : #dd9a6c;
     // Behind text that a field does not accept.
     out property <color> refused: dark ? #6b2a30 : #f4c3c3;
     // White on the light one is 5.8:1. Small text looks washed out on it below 5.5:1, and thin strokes

@@ -1808,6 +1808,8 @@ fn text_is_readable_in_both_themes() {
             (theme.get_quiet(), theme.get_surface()),
             (theme.get_quiet(), theme.get_hover()),
             (theme.get_text(), theme.get_marked()),
+            (theme.get_text(), theme.get_found()),
+            (theme.get_text(), theme.get_found_on_marked()),
             (theme.get_on_accent(), theme.get_accent()),
             (theme.get_on_accent(), theme.get_found_on_accent()),
             (theme.get_text(), theme.get_refused()),
@@ -1820,6 +1822,9 @@ fn text_is_readable_in_both_themes() {
         // The marks are no text, but one has to find them. The line under a field is an accent.
         assert!(contrast(theme.get_mark(), theme.get_surface()) >= 3.0);
         assert!(contrast(theme.get_accent(), theme.get_refused()) >= 3.0);
+        // At 1.26 the eye passed over a match.
+        assert!(contrast(theme.get_found(), theme.get_surface()) >= 1.6);
+        assert!(contrast(theme.get_found_on_marked(), theme.get_marked()) >= 1.6);
     }
 }
 
