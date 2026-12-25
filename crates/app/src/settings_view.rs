@@ -1933,8 +1933,9 @@ mod tests {
             ("max-clip-mb", New::Number(1)),
             ("sync", New::Switch(true)),
         ] {
-            let never = || panic!("{id} counted for nothing");
-            assert!(matches!(ask(&set, id, new, &never), Changed::Taken(_)));
+            let mut questions = Vec::new();
+            let taken = by_hand(&set, &mut questions, id, new);
+            assert!(taken.is_some() && questions.is_empty(), "{id}");
         }
         let none = Settings {
             max_clips: None,
@@ -2195,7 +2196,7 @@ mod tests {
     fn an_entry_that_would_stop_recording_is_not_taken() {
         let dir = tempfile::tempdir().unwrap();
         let mut loaded = Settings::load(dir.path());
-        loaded.settings.skip_apps = vec!["tools/old.exe".to_string(), "ok.exe".to_string()];
+        loaded.settings.skip_apps = vec!["old.exe -x".to_string(), "ok.exe".to_string()];
         let mut why = |new: New| {
             let changed = changed_to(&loaded.settings, "skip-apps", new.clone()).unwrap();
             let before = std::mem::replace(&mut loaded.settings, changed);
@@ -2209,19 +2210,20 @@ mod tests {
             was: was.to_string(),
             text: text.to_string(),
         };
-        let whole = "Give the whole path, or only the name of the program.";
+        // On every system.
+        let never = "This never matches. Name only the program, with nothing after it.";
         for new in [
-            New::Added("tools/a.exe".to_string()),
-            edited(1, "ok.exe", "tools/a.exe"),
+            New::Added("a.exe -x".to_string()),
+            edited(1, "ok.exe", "a.exe -x"),
         ] {
-            assert_eq!(why(new).as_deref(), Some(whole));
+            assert_eq!(why(new).as_deref(), Some(never));
         }
         // The old one is wrong as well, but that is no reason to refuse others.
         for new in [
             New::Added("a.exe".to_string()),
             New::Added(" ".to_string()),
             edited(1, "ok.exe", "a.exe"),
-            edited(0, "tools/old.exe", "old.exe"),
+            edited(0, "old.exe -x", "old.exe"),
         ] {
             assert_eq!(why(new), None);
         }

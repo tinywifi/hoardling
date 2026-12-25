@@ -835,6 +835,7 @@ impl Fixture {
         self.keeper.borrow().show(&self.frame);
         wait(1);
     }
+
     /// Goes to a control of the section with Tab.
     fn tab_to(&self, id: &str, part: &str) {
         for _ in 0..40 {
@@ -2000,6 +2001,7 @@ fn a_number_that_comes_later_is_read_before_it_is_answered() {
     fixture.come_back("max-clips");
     assert_eq!(fixture.settings().max_clips, Some(3));
 }
+
 #[test]
 fn leaving_keeps_the_old_limit() {
     i_slint_backend_testing::init_no_event_loop();
@@ -2076,7 +2078,7 @@ fn leaving_hands_over_what_is_finished() {
     assert!(after.timestamp_format.contains('x'));
     // These cannot be taken. The entry would stop all recording, and nobody would see it.
     let usual = stored::Settings::default();
-    assert!(typed("privacy", "skip-apps", true, "tools/a.exe") == usual);
+    assert!(typed("privacy", "skip-apps", true, "a.exe -x") == usual);
     assert!(typed("look", "row-height", false, "99") == usual);
 }
 
@@ -2100,10 +2102,10 @@ fn an_entry_that_would_stop_recording_is_refused() {
     fixture.go_to("privacy");
     fixture.tab_to("skip-apps", "");
     fixture.press(Key::Return);
-    fixture.type_text("tools/a.exe");
+    fixture.type_text("a.exe -x");
     fixture.press(Key::Return);
     assert!(fixture.settings().skip_apps.is_empty());
-    let why = "Give the whole path, or only the name of the program.";
+    let why = "This never matches. Name only the program, with nothing after it.";
     fixture.part(AccessibleRole::Text, why);
     assert_eq!(fixture.frame.global::<Settings>().get_notice().text, "");
 }
@@ -2111,7 +2113,7 @@ fn an_entry_that_would_stop_recording_is_refused() {
 #[test]
 fn paused_recording_is_said_above_the_rows() {
     let fixture = Fixture::with(stored::Settings {
-        skip_apps: vec!["ok.exe".into(), "tools/a.exe".into()],
+        skip_apps: vec!["ok.exe".into(), "a.exe -x".into()],
         ..stored::Settings::default()
     });
     fixture.resize(480.0, 260.0);
@@ -2130,7 +2132,7 @@ fn paused_recording_is_said_above_the_rows() {
     assert_eq!(fixture.focus().0, "skip-apps");
     // The entry and the sentence together are higher than the small page.
     fixture.resize(720.0, 440.0);
-    let why = "tools/a.exe: Give the whole path, or only the name of the program. Recording is paused until you correct it.";
+    let why = "a.exe -x: This never matches. Name only the program, with nothing after it. Recording is paused until you correct it.";
     let said = fixture.part(AccessibleRole::Text, why);
     let polite = Some(slint::language::AccessibleLiveness::Polite);
     assert_eq!(said.accessible_live_region(), polite);
@@ -2355,6 +2357,18 @@ fn rows_that_a_sentence_moves_wait_before_they_are_clicked() {
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["open rules for file-rules"]);
 }
+
+#[test]
+fn zero_stands_for_no_limit_and_keeps_no_page() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
+    fixture.type_text("0");
+    fixture.click_on(AccessibleRole::ListItem, "Privacy");
+    assert_eq!(fixture.keeper.borrow().section, "privacy");
+    assert_eq!(fixture.settings().max_clips, None);
+}
+
 #[test]
 fn a_search_keeps_its_rows_and_the_focus() {
     let fixture = Fixture::new();
