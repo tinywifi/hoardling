@@ -1796,6 +1796,21 @@ fn a_deleted_clip_stays_protected_when_its_group_goes() {
 }
 
 #[test]
+fn an_undone_clip_that_has_lost_its_hotkey_is_kept_instead() {
+    let (mut store, [a, b]) = store_with(["a", "b"]);
+    store
+        .set_hotkey(HotkeyTarget::Clip(a), Some("Ctrl+1"))
+        .unwrap();
+    store.delete(&[a]).unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Clip(b), Some("Ctrl+1"))
+        .unwrap();
+    store.undo_delete().unwrap();
+    assert_eq!(expire_all(&mut store), 0);
+    assert_eq!(list(&store), ["b", "a"]);
+}
+
+#[test]
 fn a_group_is_searched_by_its_id() {
     let (mut store, [a, b, _]) = store_with(["word a", "word b", "word c"]);
     let one = store.add_group(None, "same").unwrap();

@@ -522,9 +522,13 @@ pub(crate) fn hotkey_owner(
     conn: &Connection,
     keys: &str,
 ) -> rusqlite::Result<Option<HotkeyTarget>> {
-    for table in ["clips", "clip_groups"] {
+    // After an undo the clip has to be as safe from the limits as it was.
+    for change in [
+        "clips SET hotkey = NULL, keep = 1",
+        "clip_groups SET hotkey = NULL",
+    ] {
         conn.prepare_cached(&format!(
-            "UPDATE {table} SET hotkey = NULL WHERE hotkey = ?1 AND deleted_at IS NOT NULL"
+            "UPDATE {change} WHERE hotkey = ?1 AND deleted_at IS NOT NULL"
         ))?
         .execute([keys])?;
     }
