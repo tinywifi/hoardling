@@ -15,8 +15,7 @@ const MAX_INPUT: usize = 64 << 10;
 pub(crate) enum Front {
     /// With the title of its window.
     Other(App, Seen),
-    /// Hoardling itself, which marks what it writes. So it did not make the copy,
-    /// and that much is known.
+    /// Hoardling itself. That says nothing about who made the copy.
     Own(App),
     Unknown,
 }
@@ -32,13 +31,14 @@ pub(crate) fn settle(owner: Option<(App, Seen)>, front: Front, title_wanted: boo
         }
         (Some((app, title)), _) => (app, title, false),
         (None, Front::Other(app, title)) => (app.clone(), title.clone(), true),
-        (None, Front::Own(_)) => (App::default(), Seen::Missing, false),
-        (None, Front::Unknown) if title_wanted => (App::default(), Seen::Unreadable, false),
-        (None, Front::Unknown) => (App::default(), Seen::Missing, false),
+        (None, _) if title_wanted => (App::default(), Seen::Unreadable, false),
+        (None, _) => (App::default(), Seen::Missing, false),
     };
     let front = match front {
-        Front::Other(app, _) | Front::Own(app) => app,
-        Front::Unknown => App::default(),
+        Front::Other(front, _) => front,
+        // The rules take a copy that has no app at all for one that nobody knows.
+        Front::Own(ours) if app != App::default() => ours,
+        Front::Own(_) | Front::Unknown => App::default(),
     };
     Source {
         program: app.program,
@@ -214,10 +214,14 @@ mod tests {
     }
 
     #[test]
-    fn our_own_window_in_front_is_an_answer_but_no_guess() {
+    fn our_own_window_in_front_does_not_tell_who_made_the_copy() {
         let ours = || Front::Own(app("hoardling.exe"));
-        let source = source_of(App::default(), app("hoardling.exe"), Seen::Missing);
-        assert!(settle(None, ours(), true) == source);
+        let unknown = |title| source_of(App::default(), App::default(), title);
+        assert!(settle(None, ours(), true) == unknown(Seen::Unreadable));
+        assert!(settle(None, ours(), false) == unknown(Seen::Missing));
+        let nameless = (App::default(), text("Vault"));
+        assert!(settle(Some(nameless), ours(), true) == unknown(text("Vault")));
+
         let helper = (app("dictation.exe"), Seen::Missing);
         let source = source_of(app("dictation.exe"), app("hoardling.exe"), Seen::Missing);
         assert!(settle(Some(helper), ours(), true) == source);

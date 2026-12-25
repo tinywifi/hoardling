@@ -401,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn hoardling_in_front_is_known_but_never_the_source() {
+    fn hoardling_in_front_does_not_tell_who_made_the_copy() {
         let own = describe(&NSRunningApplication::currentApplication());
         let look = |earlier| Look {
             front: Some(own.clone()),
@@ -409,8 +409,8 @@ mod tests {
         };
         let source = only(look(&[]).sources(None, true));
         assert_eq!((source.program, source.path), (None, None));
-        assert_eq!(source.front, own.app);
-        assert_eq!(source.window_title, Seen::Missing);
+        assert_eq!(source.front, App::default());
+        assert_eq!(source.window_title, Seen::Unreadable);
         assert!(!source.guessed);
 
         let source = only(look(&["Mail"]).sources(None, false));

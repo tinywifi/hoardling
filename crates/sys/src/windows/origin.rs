@@ -568,8 +568,8 @@ mod tests {
         assert!(source.guessed);
 
         assert_eq!((ours.program, ours.path), (None, None));
-        assert_eq!(ours.front.program, Some(own_name()));
-        assert_eq!(ours.window_title, Seen::Missing);
+        assert_eq!(ours.front, App::default());
+        assert_eq!(ours.window_title, Seen::Unreadable);
         assert!(!ours.guessed);
 
         // A handle that is no longer a window.
