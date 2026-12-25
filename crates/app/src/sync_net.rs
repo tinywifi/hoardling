@@ -936,10 +936,15 @@ fn in_background<T: Send + 'static, F: FnOnce(T) + Send + 'static>(
     }
 }
 
-/// Private, link-local and loopback addresses.
+/// Private, link-local and loopback addresses, and the shared range 100.64.0.0/10. Tailscale and
+/// others use that one for a network between the computers of one person.
 pub(crate) fn is_local(ip: IpAddr) -> bool {
     match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+        IpAddr::V4(ip) => {
+            let [first, second, ..] = ip.octets();
+            let shared = first == 100 && second & 0xc0 == 64;
+            ip.is_private() || ip.is_link_local() || ip.is_loopback() || shared
+        }
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback(),
     }
 }
@@ -1761,7 +1766,10 @@ mod tests {
             ("192.168.255.1", true),
             ("169.254.7.7", true),
             ("127.0.0.1", true),
-            ("100.64.0.1", false),
+            ("100.63.255.255", false),
+            ("100.64.0.1", true),
+            ("100.127.255.255", true),
+            ("100.128.0.0", false),
             ("8.8.8.8", false),
             ("0.0.0.0", false),
             ("255.255.255.255", false),
