@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 fn copy_and_quit(fake: &Fake, history: &Path) -> Duration {
     let loaded = Settings::load(Path::new("no such folder"));
     let store = Store::open(history).unwrap().store;
-    let view = View::new(store, loaded, Box::new(fake.clone()), view::post).unwrap();
+    let platform = Box::new(fake.clone());
+    let view = View::new(Path::new(""), store, loaded, platform, view::post).unwrap();
     view.install();
     let capture = Capture {
         formats: vec![Format {

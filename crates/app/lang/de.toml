@@ -1016,7 +1016,7 @@ partly = "Eine Kopie wurde gespeichert, obwohl Ihre Muster nur die ersten 256 Ki
 not-cleaned = "Eine Kopie wurde unverändert gespeichert, weil {place} zu lange gedauert hat."
 setting = "„{setting}“"
 entry = "„{setting}“, Eintrag {row}"
-rule-pauses = "Es wird nichts aufgezeichnet, und zwar wegen {place}. {why} Starten Sie Hoardling danach neu."
+rule-pauses = "Es wird nichts aufgezeichnet, und zwar wegen {place}. {why} Wenn Sie das in der Datei settings.toml tun, starten Sie Hoardling danach neu."
 
 [say.rules]
 not-used = "Die Regel wird nicht verwendet."

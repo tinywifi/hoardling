@@ -74,6 +74,16 @@ impl Tidy {
         }
     }
 
+    /// They count after a while without a job, as after a copy. So a number that the person mistyped
+    /// and corrects right away removes nothing.
+    pub fn limits_changed(&mut self, has_age_limit: bool, now: Instant) {
+        self.has_age_limit = has_age_limit;
+        if self.chore == Chore::Expire {
+            self.began = None;
+        }
+        self.apply_limits(now + self.idle);
+    }
+
     /// The history is in use, so what has not begun can wait.
     pub fn disturbed(&mut self, now: Instant) {
         if self.began.is_none() {
@@ -208,6 +218,26 @@ mod tests {
         assert_eq!(next(&tidy, start), Some((Chore::Compact, later)));
         tidy.step_done(true, start + later);
         assert_eq!(next(&tidy, start), Some((Chore::Compact, later + PAUSE)));
+    }
+
+    #[test]
+    fn changed_limits_wait_for_a_quiet_moment() {
+        let (mut tidy, start) = tidy(false);
+        tidy.step_done(false, start);
+        tidy.step_done(false, start);
+        // In the middle of the clean-up by the old ones.
+        tidy.apply_limits(start);
+        tidy.step_done(true, start);
+        tidy.limits_changed(true, start);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, IDLE)));
+        tidy.step_done(false, start + IDLE);
+        tidy.step_done(false, start + HOUR);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, 2 * HOUR)));
+
+        // What was deleted leaves the file first.
+        tidy.clips_deleted(start + HOUR);
+        tidy.limits_changed(false, start + HOUR);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, HOUR)));
     }
 
     #[test]

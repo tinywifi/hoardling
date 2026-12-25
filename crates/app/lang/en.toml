@@ -372,7 +372,7 @@ partly = "A copy was saved although your patterns could only check the first 256
 not-cleaned = "A copy was saved as it was, because {place} took too long."
 setting = "\"{setting}\""
 entry = "\"{setting}\", entry {row}"
-rule-pauses = "Nothing is recorded because of {place}. {why} Then start Hoardling again."
+rule-pauses = "Nothing is recorded because of {place}. {why} If you do that in the file settings.toml, start Hoardling again."
 
 [say.rules]
 not-used = "The rule is not used."

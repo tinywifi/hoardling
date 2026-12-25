@@ -7,8 +7,8 @@ use crate::instance::{Answer, wait_for_the_end};
 use crate::lang::Lang;
 use crate::preview::{Content, Preview};
 use crate::recording::Recording;
-use crate::settings::{self, Loaded};
-use crate::startup::{LoginEntry, check_login_entry};
+use crate::settings::{self, Loaded, Settings};
+use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
 use crate::worker::{self, Job, Reply, now_ms};
 use crate::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
 use hoardling_core::{ClipId, Kind, Row, Store};
@@ -23,11 +23,13 @@ use slint::{
     SharedString, Timer, TimerMode, VecModel,
 };
 use std::cell::{Cell, RefCell};
-use std::io;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
+use std::{io, mem};
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -125,13 +127,22 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
     Some(window)
 }
 
+/// What the thread of the command line has to know of the view.
+pub struct Gate {
+    /// Whether the command line may do more than open the window.
+    pub control_on: AtomicBool,
+}
+
 /// Connects the window, the worker and the system. It belongs to the UI thread, and nothing in
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
     platform: Box<dyn Platform>,
     post: Rc<dyn Fn(Call)>,
+    /// Where the settings are saved.
+    dir: PathBuf,
     loaded: RefCell<Loaded>,
-    lang: Arc<Lang>,
+    lang: RefCell<Arc<Lang>>,
+    gate: Arc<Gate>,
     jobs: Sender<Job>,
     clipboard: Requests,
     /// Gets something once the history is closed.
@@ -160,6 +171,9 @@ pub struct View {
     /// What the person knows about them.
     told_of_keys: RefCell<Vec<String>>,
     paused: Cell<bool>,
+    /// What was said about the rule that cannot be used, if nothing but that rule keeps the recording
+    /// from going on.
+    broken_rule: RefCell<Option<String>>,
     /// The end of the pause is on its way.
     resuming: Cell<bool>,
     permission: Cell<Permission>,
@@ -185,14 +199,16 @@ enum Permission {
 }
 
 impl View {
-    /// `post` gets the answers of the other threads to the UI thread.
+    /// `dir` is where `loaded` comes from. `post` gets the answers of the other threads to the UI
+    /// thread.
     pub fn new(
+        dir: &Path,
         store: Store,
         loaded: Loaded,
         platform: Box<dyn Platform>,
         post: impl Fn(Call) + Clone + Send + 'static,
     ) -> io::Result<Rc<View>> {
-        let lang = Arc::new(Lang::new(&loaded.settings.language, &ui_languages()));
+        let lang = language(&loaded.settings);
         let recording = Arc::new(Recording::new(&loaded, lang.clone()));
         let problem = recording.problem();
         let (answer, later) = (post.clone(), post.clone());
@@ -208,8 +224,12 @@ impl View {
         let view = Rc::new(View {
             platform,
             post: Rc::new(later),
+            dir: dir.to_path_buf(),
+            gate: Arc::new(Gate {
+                control_on: AtomicBool::new(loaded.settings.command_line),
+            }),
             loaded: RefCell::new(loaded),
-            lang,
+            lang: RefCell::new(lang),
             jobs,
             clipboard,
             ended,
@@ -228,6 +248,7 @@ impl View {
             missing_keys: RefCell::default(),
             told_of_keys: RefCell::default(),
             paused: Cell::default(),
+            broken_rule: RefCell::default(),
             resuming: Cell::default(),
             permission: Cell::new(Permission::NotNeeded),
         });
@@ -260,6 +281,9 @@ impl View {
         if loaded.pause_recording || rule_problem.is_some() {
             self.pause(true);
         }
+        if !loaded.pause_recording {
+            self.broken_rule.replace(rule_problem);
+        }
         let mut keys = vec![WINDOW_KEY];
         if loaded.settings.win_v {
             keys.push(WIN_V);
@@ -267,6 +291,86 @@ impl View {
         drop(loaded);
         self.missing_keys.replace(keys);
         self.set_missing_keys();
+    }
+
+    /// The way in for every change that the person makes to the settings. It is saved, and
+    /// everything that has read them at the start goes by the new ones from now on.
+    pub fn change_settings(self: &Rc<Self>, settings: Settings) {
+        let (old, saved) = {
+            let mut loaded = self.loaded.borrow_mut();
+            let old = mem::replace(&mut loaded.settings, settings.clone());
+            (old, loaded.save(&self.dir))
+        };
+        if let Err(e) = saved {
+            self.tell(&sentence(&format!(
+                "The settings could not be saved, so the change is gone after the next start: {e}"
+            )));
+        }
+        if settings.language != old.language {
+            self.lang.replace(language(&settings));
+        }
+        self.gate
+            .control_on
+            .store(settings.command_line, Ordering::SeqCst);
+        self.follow_rules();
+        self.follow_keys(&old, &settings);
+        if settings.autostart != old.autostart {
+            // The person has decided, so it does not matter what is there.
+            self.on_login_entry(Ok(if settings.autostart {
+                LoginEntry::Missing
+            } else {
+                LoginEntry::Current
+            }));
+        }
+        if let Some(window) = &*self.window.borrow() {
+            set_theme(window, settings.theme);
+        }
+        if let Some(window) = self.window() {
+            self.show_keys(&window);
+            self.previewed.take();
+            self.preview();
+        }
+        self.send(Job::Settings(Box::new(settings)));
+    }
+
+    /// A rule that was mended ends the pause that it caused, and no other one.
+    fn follow_rules(&self) {
+        let recording = Recording::new(&self.loaded.borrow(), self.lang.borrow().clone());
+        let problem = recording.problem();
+        self.clipboard.set_recording(Arc::new(recording));
+        let old = self.broken_rule.take();
+        if let Some(old) = &old {
+            self.take_back(old);
+        }
+        match problem {
+            Some(problem) if old.is_some() || !self.paused.get() => {
+                self.stop_recording();
+                self.tell(&problem);
+                self.broken_rule.replace(Some(problem));
+            }
+            None if old.is_some() => self.pause(false),
+            _ => {}
+        }
+    }
+
+    fn follow_keys(&self, old: &Settings, new: &Settings) {
+        let mut missing = self.missing_keys.take();
+        missing.retain(|id| *id != WIN_V || new.win_v);
+        if new.hotkey != old.hotkey && !missing.contains(&WINDOW_KEY) {
+            missing.push(WINDOW_KEY);
+        }
+        if new.win_v && !old.win_v {
+            missing.push(WIN_V);
+        }
+        self.missing_keys.replace(missing);
+        if old.win_v && !new.win_v {
+            let cleared = self.platform.clear_hotkey(WIN_V);
+            match self.platform.give_back_win_v().and(cleared) {
+                Ok(()) => self.tell(WIN_V_GIVEN_BACK),
+                Err(e) => self.tell(&win_v_failed(&e)),
+            }
+        }
+        self.look_after_keys();
     }
 
     /// Gives the sentences about those that are still missing.
@@ -380,6 +484,10 @@ impl View {
         self.paused.get()
     }
 
+    pub fn gate(&self) -> Arc<Gate> {
+        self.gate.clone()
+    }
+
     pub fn is_open(&self) -> bool {
         self.window().is_some()
     }
@@ -424,13 +532,7 @@ impl View {
 
     fn build(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
         let window = MainWindow::new()?;
-        window
-            .global::<Theme>()
-            .set_wanted(match self.loaded.borrow().settings.theme {
-                settings::Theme::System => ColorScheme::Unknown,
-                settings::Theme::Light => ColorScheme::Light,
-                settings::Theme::Dark => ColorScheme::Dark,
-            });
+        set_theme(&window, self.loaded.borrow().settings.theme);
         if let Some(size) = self.size.get() {
             window.window().set_size(size);
         }
@@ -501,6 +603,7 @@ impl View {
         }
     }
 
+    /// What the person wants.
     pub fn pause(&self, on: bool) {
         self.resuming.set(!on);
         if !on {
@@ -508,6 +611,11 @@ impl View {
             // come behind this, since the listener is gone.
             return (self.post)(Box::new(|view| view.end_pause()));
         }
+        self.broken_rule.take();
+        self.stop_recording();
+    }
+
+    fn stop_recording(&self) {
         if self.paused.replace(true) {
             return;
         }
@@ -530,12 +638,15 @@ impl View {
     fn record_again(&self) -> Result<(), String> {
         let mut loaded = self.loaded.borrow_mut();
         // The person has decided to go on with the settings as they are.
-        let was_unread = std::mem::replace(&mut loaded.pause_recording, false);
-        let recording = Recording::new(&loaded, self.lang.clone());
+        let was_unread = mem::replace(&mut loaded.pause_recording, false);
+        let recording = Recording::new(&loaded, self.lang.borrow().clone());
         // Taken after the start it could be that of a copy whose event is on its way.
         let number = self.platform.clipboard().number();
         let started = match recording.problem() {
-            Some(problem) => Err(problem),
+            Some(problem) => {
+                self.broken_rule.replace(Some(problem.clone()));
+                Err(problem)
+            }
             None => self
                 .platform
                 .set_paused(false)
@@ -587,6 +698,19 @@ impl View {
                 notice.push_str(text);
             }
         }
+    }
+
+    /// For something that was told and is not so any more.
+    fn take_back(&self, text: &str) {
+        let without = |said: &str| {
+            let left = said.replace(text, "");
+            left.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        if let Some(window) = self.window() {
+            window.set_notice(without(&window.get_notice()).into());
+        }
+        let left = without(&self.notice.borrow());
+        self.notice.replace(left);
     }
 
     fn on_reply(self: &Rc<Self>, reply: Reply) {
@@ -836,6 +960,18 @@ impl View {
     }
 }
 
+fn language(settings: &Settings) -> Arc<Lang> {
+    Arc::new(Lang::new(&settings.language, &ui_languages()))
+}
+
+fn set_theme(window: &MainWindow, theme: settings::Theme) {
+    window.global::<Theme>().set_wanted(match theme {
+        settings::Theme::System => ColorScheme::Unknown,
+        settings::Theme::Light => ColorScheme::Light,
+        settings::Theme::Dark => ColorScheme::Dark,
+    });
+}
+
 fn selected(window: &MainWindow) -> usize {
     usize::try_from(window.get_selected()).unwrap_or(0)
 }
@@ -873,7 +1009,7 @@ fn only_copied(why: Blocked) -> &'static str {
 // Moves the text out of the row, so that it is there only once.
 fn clip_row(row: &mut Row, now: i64) -> ClipRow {
     let (age, unit) = age(now - row.used_at);
-    let line = std::mem::take(&mut row.preview);
+    let line = mem::take(&mut row.preview);
     ClipRow {
         age: age.into(),
         age_unit: unit.into(),
@@ -987,14 +1123,14 @@ mod tests {
     use super::*;
     use crate::settings::Settings;
     use hoardling_sys::fake::Fake;
-    use std::path::Path;
 
     #[test]
     fn a_late_paste_that_fails_leaves_the_window_closed() {
         i_slint_backend_testing::init_no_event_loop();
         let loaded = Settings::load(Path::new("no such folder"));
         let store = Store::in_memory().unwrap();
-        let view = View::new(store, loaded, Box::new(Fake::default()), |_| {}).unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
         let answers: [fn(&Rc<View>, Instant); 3] = [
             |view, at| view.on_clipboard(Done::NotPasted(Error::Busy, at)),
             |view, at| {
@@ -1018,7 +1154,8 @@ mod tests {
         i_slint_backend_testing::init_no_event_loop();
         let loaded = Settings::load(Path::new("no such folder"));
         let store = Store::in_memory().unwrap();
-        let view = View::new(store, loaded, Box::new(Fake::default()), |_| {}).unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
         view.open();
         let waits = || {
             view.run("paste");

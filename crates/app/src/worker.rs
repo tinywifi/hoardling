@@ -44,6 +44,8 @@ pub enum Job {
     Delete(Vec<ClipId>),
     /// Applies the limits now instead of at the next idle moment.
     Expire,
+    /// The person has changed them.
+    Settings(Box<Settings>),
     /// Whatever was sent before this is still done.
     Stop,
 }
@@ -98,12 +100,7 @@ fn spawn_with(
         unsaved: VecDeque::new(),
         try_at: None,
         keep_trying,
-        max_clip_mb: settings.max_clip_mb,
-        paste_moves_up: settings.paste_moves_up,
-        limits: Expiry {
-            max_clips: settings.max_clips,
-            max_age_days: settings.max_age_days,
-        },
+        settings: settings.clone(),
     };
     let (jobs, queue) = mpsc::channel();
     thread::Builder::new()
@@ -120,9 +117,7 @@ struct Worker<F> {
     unsaved: VecDeque<Unsaved>,
     try_at: Option<Instant>,
     keep_trying: Duration,
-    max_clip_mb: u32,
-    paste_moves_up: bool,
-    limits: Expiry,
+    settings: Settings,
 }
 
 struct Unsaved {
@@ -212,6 +207,14 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Changed);
                 deleted.map(drop)
             }
+            Job::Settings(settings) => {
+                self.store
+                    .set_max_clip_bytes(u64::from(settings.max_clip_mb) << 20);
+                self.tidy
+                    .limits_changed(settings.max_age_days.is_some(), Instant::now());
+                self.settings = *settings;
+                Ok(())
+            }
             // `run` has dealt with these.
             Job::Preview { .. } | Job::Expire | Job::Stop => Ok(()),
         }
@@ -271,7 +274,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 Ok(Added::TooLarge) => Reply::Problem(format!(
                     "The last copy was larger than {} MB, so it was not saved.",
-                    self.max_clip_mb
+                    self.settings.max_clip_mb
                 )),
                 Err(e) => Reply::Problem(format!("The last copy was not saved: {e}")),
             });
@@ -311,7 +314,7 @@ impl<F: Fn(Reply)> Worker<F> {
             formats.retain(is_text);
         }
         (self.reply)(Reply::Ready(formats, aim));
-        if self.paste_moves_up {
+        if self.settings.paste_moves_up {
             self.store.touch(id, now_ms())?;
             (self.reply)(Reply::Changed);
         }
@@ -322,7 +325,11 @@ impl<F: Fn(Reply)> Worker<F> {
     fn tidy_up(&mut self) {
         let step = match self.tidy.chore() {
             Chore::Expire => {
-                let expired = self.store.expire(&self.limits, now_ms());
+                let limits = Expiry {
+                    max_clips: self.settings.max_clips,
+                    max_age_days: self.settings.max_age_days,
+                };
+                let expired = self.store.expire(&limits, now_ms());
                 if expired.as_ref().is_ok_and(|removed| *removed > 0) {
                     (self.reply)(Reply::Changed);
                 }
@@ -460,6 +467,45 @@ mod tests {
             let reply = replies.recv_timeout(Duration::from_secs(20));
             assert!(matches!(reply, Ok(Reply::Changed)));
         }
+    }
+
+    #[test]
+    fn changed_limits_are_applied_without_another_copy() {
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let store = Store::in_memory().unwrap();
+        let idle = Duration::from_millis(300);
+        let jobs = spawn_with(store, &Settings::default(), idle, KEEP_TRYING, reply).unwrap();
+        for text in ["one", "two"] {
+            jobs.send(copy(text)).unwrap();
+        }
+        let next = || replies.recv_timeout(Duration::from_secs(20));
+        for _ in 0..2 {
+            assert!(matches!(next(), Ok(Reply::Changed)));
+        }
+        let limit = |max_clips| {
+            jobs.send(Job::Settings(Box::new(Settings {
+                max_clips,
+                ..Settings::default()
+            })))
+            .unwrap();
+        };
+        // Mistyped, and corrected at once.
+        limit(Some(0));
+        limit(Some(1));
+        assert!(matches!(next(), Ok(Reply::Changed)));
+        jobs.send(Job::List {
+            input: String::new(),
+            limit: 10,
+            ticket: 1,
+        })
+        .unwrap();
+        let Ok(Reply::Rows { rows, .. }) = next() else {
+            panic!("no list");
+        };
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]

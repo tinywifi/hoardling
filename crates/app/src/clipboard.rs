@@ -100,6 +100,11 @@ impl Requests {
         }
     }
 
+    /// For the reads that begin from now on.
+    pub fn set_recording(&self, recording: Arc<Recording>) {
+        *lock(&self.shared.recording) = recording;
+    }
+
     /// Comes when the window opens. A paste that is still on its way would take the keyboard from
     /// it, so it is only told of.
     pub fn opened(&self) {

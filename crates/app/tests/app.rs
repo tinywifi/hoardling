@@ -1,22 +1,24 @@
 //! The app without a system: the real window, worker and store, on a clipboard in memory.
 
-use hoardling::MainWindow;
 use hoardling::cli::Command;
-use hoardling::settings::{Loaded, PatternRule, Settings};
+use hoardling::settings::{Loaded, PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view::{self, Call, View};
+use hoardling::{MainWindow, PreviewKind};
 use hoardling_core::{Capture, Format, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
-use slint::language::KeyboardModifiers;
+use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, PhysicalSize, SharedString};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, UNIX_EPOCH};
+use tempfile::TempDir;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 const HOTKEY: Event = Event::Hotkey(1);
@@ -25,6 +27,8 @@ struct App {
     view: Rc<View>,
     fake: Fake,
     calls: Receiver<Call>,
+    /// Where the settings are saved.
+    dir: TempDir,
 }
 
 impl App {
@@ -48,8 +52,15 @@ impl App {
         let post = move |call| {
             let _ = send.send(call);
         };
-        let view = View::new(store, loaded, Box::new(fake.clone()), post).unwrap();
-        App { view, fake, calls }
+        let dir = tempfile::tempdir().unwrap();
+        let platform = Box::new(fake.clone());
+        let view = View::new(dir.path(), store, loaded, platform, post).unwrap();
+        App {
+            view,
+            fake,
+            calls,
+            dir,
+        }
     }
 
     /// Handles what the other threads send until `done` holds.
@@ -989,6 +1000,175 @@ fn a_rule_that_cannot_be_used_pauses_recording() {
     app.copy("secret");
     app.wait();
     assert!(app.lines().is_empty());
+}
+
+const BROKEN_RULE: &str = "Nothing is recorded because of";
+
+fn broken_rule() -> Settings {
+    Settings {
+        skip_patterns: vec![PatternRule {
+            pattern: "(".into(),
+            app: None,
+        }],
+        ..Settings::default()
+    }
+}
+
+#[test]
+fn changed_settings_count_at_once() {
+    let app = App::open_with(&["one"]);
+    app.until("its preview", |app| {
+        app.window().get_preview().text == "one"
+    });
+    let gate = app.view.gate();
+    assert_eq!(app.window().get_preview().kind, PreviewKind::Prose);
+    assert!(!gate.control_on.load(Ordering::SeqCst));
+    let mut settings = Settings {
+        skip_apps: vec!["Vault".into()],
+        hotkey: "Ctrl+Alt+H".into(),
+        max_clip_mb: 1,
+        fixed_width: true,
+        command_line: true,
+        theme: Theme::Dark,
+        ..Settings::default()
+    };
+    settings.keys.bind("delete", Some("F8")).unwrap();
+    app.view.change_settings(settings.clone());
+
+    assert!(gate.control_on.load(Ordering::SeqCst));
+    assert_eq!(app.fake.hotkeys()[&1], "Ctrl+Alt+H");
+    let wanted = app.window().global::<hoardling::Theme>().get_wanted();
+    assert_eq!(wanted, ColorScheme::Dark);
+    let hints: Vec<_> = app.window().get_keys().iter().collect();
+    assert!(hints.iter().any(|h| h.key == "F8"));
+    app.until("the preview in the other font", |app| {
+        app.window().get_preview().kind == PreviewKind::Code
+    });
+    let secret = capture("secret");
+    app.fake.copy(secret, vec![source("Vault")]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.until("it is left out", |app| {
+        app.window().get_notice().contains("Vault")
+    });
+    app.copy(&"x".repeat((1 << 20) + 1));
+    app.until("it is too large", |app| {
+        app.window().get_notice().contains("larger than 1 MB")
+    });
+    assert_eq!(app.lines(), ["one"]);
+    let saved = Settings::load(app.dir.path());
+    assert!(saved.settings == settings);
+
+    app.view.change_settings(Settings::default());
+    assert!(!gate.control_on.load(Ordering::SeqCst));
+    let saved = Settings::load(app.dir.path());
+    assert!(saved.settings == Settings::default());
+}
+
+#[test]
+fn a_mended_rule_ends_its_own_pause() {
+    let app = App::with(Store::in_memory().unwrap(), broken_rule());
+    app.view.on_event(HOTKEY);
+    app.view.change_settings(broken_rule());
+    let notice = app.window().get_notice();
+    assert!(
+        app.view.is_paused() && notice.contains(BROKEN_RULE),
+        "{notice}"
+    );
+
+    app.view.change_settings(Settings::default());
+    app.until("the end of the pause", |app| !app.view.is_paused());
+    assert_eq!(app.window().get_notice(), "");
+    app.copy("one");
+    app.until("the copy", |app| app.lines() == ["one"]);
+
+    app.view.change_settings(broken_rule());
+    assert!(app.view.is_paused());
+    assert!(app.window().get_notice().contains(BROKEN_RULE));
+    app.copy("two");
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
+}
+
+#[test]
+fn a_mended_rule_ends_no_other_pause() {
+    // The person has paused, before the rule broke or after it.
+    let app = App::new();
+    let is_still_paused = |app: &App| {
+        app.view.change_settings(Settings::default());
+        app.wait();
+        app.view.is_paused()
+    };
+    app.view.pause(true);
+    app.view.change_settings(broken_rule());
+    assert!(is_still_paused(&app));
+    app.resume();
+    app.view.change_settings(broken_rule());
+    app.view.pause(true);
+    assert!(is_still_paused(&app));
+
+    // They want it to go on, and only the rule is in the way.
+    app.view.change_settings(broken_rule());
+    app.view.pause(false);
+    app.wait();
+    assert!(app.view.is_paused());
+    assert!(!is_still_paused(&app));
+}
+
+#[test]
+fn a_mended_rule_does_not_stand_in_for_settings_that_were_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("settings.toml"), "skip_apps = [1]").unwrap();
+    let mut loaded = Settings::load(dir.path());
+    loaded.settings = broken_rule();
+    let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
+    app.view.change_settings(Settings::default());
+    app.wait();
+    assert!(app.view.is_paused());
+}
+
+#[test]
+fn settings_that_cannot_be_saved_count_until_the_end() {
+    let app = App::new();
+    fs::create_dir(app.dir.path().join("settings.toml")).unwrap();
+    app.view.change_settings(Settings {
+        command_line: true,
+        ..Settings::default()
+    });
+    assert!(app.view.gate().control_on.load(Ordering::SeqCst));
+    app.view.open();
+    let notice = app.window().get_notice();
+    assert!(notice.contains("could not be saved"), "{notice}");
+}
+
+#[test]
+fn win_v_is_taken_and_given_back_with_its_switch() {
+    let app = App::new();
+    app.view.change_settings(Settings {
+        win_v: true,
+        ..Settings::default()
+    });
+    assert_eq!(app.fake.hotkeys()[&2], "Win+V");
+    app.view.change_settings(Settings::default());
+    assert_eq!(app.fake.hotkeys().into_keys().collect::<Vec<_>>(), [1]);
+    assert_eq!(app.calls("clear_hotkey"), ["give_back_win_v"]);
+    app.view.open();
+    assert!(app.window().get_notice().contains("after you sign out"));
+}
+
+#[test]
+fn the_login_entry_follows_its_switch() {
+    let app = App::new();
+    app.view.change_settings(Settings {
+        autostart: true,
+        ..Settings::default()
+    });
+    app.view.change_settings(Settings::default());
+    let calls = app.fake.calls();
+    let set = calls.into_iter().filter(|call| call.contains("login"));
+    assert_eq!(
+        set.collect::<Vec<_>>(),
+        ["start at login", "stay out of login"]
+    );
 }
 
 #[test]

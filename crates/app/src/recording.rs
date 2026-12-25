@@ -261,7 +261,7 @@ mod tests {
         let start = "Nothing is recorded because of \"Text to leave out\", entry 1. This pattern";
         assert!(problem.starts_with(start), "{problem}");
         assert!(
-            problem.ends_with("Then start Hoardling again."),
+            problem.ends_with("settings.toml, start Hoardling again."),
             "{problem}"
         );
     }

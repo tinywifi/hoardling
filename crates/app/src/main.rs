@@ -7,7 +7,7 @@ use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
 use hoardling::settings::{self, Settings};
 use hoardling::startup::{self, first_or_sent, open_history};
-use hoardling::view::{self, View};
+use hoardling::view::{self, Gate, View};
 use hoardling_core::{Error, Opened};
 use hoardling_sys::autostart;
 use std::env;
@@ -15,6 +15,8 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -107,10 +109,10 @@ fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) ->
 }
 
 /// Lets commands in, last of all, so that every one of them finds the view.
-fn follow(started: Result<bool, String>, server: Server) {
+fn follow(started: Result<Arc<Gate>, String>, server: Server) {
     let listening = match started {
-        Ok(control_on) => server.listen(
-            move || control_on,
+        Ok(gate) => server.listen(
+            move || gate.control_on.load(Ordering::SeqCst),
             |command| view::obey(command, view::post),
         ),
         Err(why) => {
@@ -138,22 +140,21 @@ fn end_or_explain(command: &Command, why: &str) -> Answer {
     Err(why.into())
 }
 
-/// Says whether the command line may do more than open the window.
+/// Gives what decides about the command line.
 fn start(
     dir: &Path,
     hidden: bool,
     opened: Result<Opened, Error>,
     notice: Option<&str>,
-) -> Result<bool, String> {
+) -> Result<Arc<Gate>, String> {
     let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
     let loaded = Settings::load(dir);
     let paused = loaded.pause_recording;
-    let control_on = loaded.settings.command_line;
     let platform = hoardling_sys::start(|event| {
         view::post(Box::new(move |view| view.on_event(event)));
     })
     .map_err(|e| format!("Hoardling cannot follow the clipboard: {e}"))?;
-    let view = View::new(opened.store, loaded, platform, view::post)
+    let view = View::new(dir, opened.store, loaded, platform, view::post)
         .map_err(|e| format!("Hoardling cannot start: {e}"))?;
     if let Some(notice) = notice {
         view.tell(notice);
@@ -180,7 +181,7 @@ fn start(
     if !hidden || view.is_paused() {
         view.open();
     }
-    Ok(control_on)
+    Ok(view.gate())
 }
 
 #[cfg(windows)]
