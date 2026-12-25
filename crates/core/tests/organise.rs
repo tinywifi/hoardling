@@ -765,14 +765,20 @@ fn copying_a_deleted_clip_again_brings_it_back() {
 
 #[test]
 fn a_clip_copied_again_does_not_return_to_a_removed_group() {
-    let (mut store, [a]) = store_with(["a"]);
-    let group = store.add_group(None, "one").unwrap();
-    store.set_group(&[a], Some(group)).unwrap();
-    store.remove_group(group, true).unwrap();
-    store.add(&text("a")).unwrap();
-    assert_eq!(row(&store, a).group, None);
-    purge(&mut store);
-    assert_eq!(list(&store), ["a"]);
+    for arrives in [false, true] {
+        let (mut store, [a]) = store_with(["a"]);
+        let group = store.add_group(None, "one").unwrap();
+        store.set_group(&[a], Some(group)).unwrap();
+        store.remove_group(group, true).unwrap();
+        if arrives {
+            store.add_received(&received("a"), "desk").unwrap();
+        } else {
+            store.add(&text("a")).unwrap();
+        }
+        assert_eq!(row(&store, a).group, None);
+        purge(&mut store);
+        assert_eq!(list(&store), ["a"]);
+    }
 }
 
 #[test]
@@ -1044,6 +1050,80 @@ fn details_tell_where_a_clip_came_from() {
     store.delete(&[id]).unwrap();
     assert_eq!(store.details(id).unwrap(), None);
     assert_eq!(store.details(ClipId(999)).unwrap(), None);
+}
+
+fn received(s: &str) -> Capture {
+    Capture {
+        source_app: None,
+        ..text(s)
+    }
+}
+
+#[test]
+fn a_received_clip_tells_who_sent_it_until_it_is_copied_here() {
+    let mut store = Store::in_memory().unwrap();
+    let sender = |store: &Store, id| store.details(id).unwrap().unwrap().received_from;
+    let Added::New(id) = store.add_received(&received("one a"), "desk").unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(sender(&store, id).as_deref(), Some("desk"));
+    assert_eq!(row(&store, id).source_app, None);
+    assert_eq!(find(&store, "one"), ["one a"]);
+    let again = store.add_received(&received("one a"), "laptop").unwrap();
+    assert_eq!(again, Added::Moved(id));
+    assert_eq!(sender(&store, id).as_deref(), Some("desk"));
+
+    assert_eq!(store.add(&text("one a")).unwrap(), Added::Moved(id));
+    assert_eq!(sender(&store, id), None);
+    assert_eq!(row(&store, id).source_app.as_deref(), Some("notes"));
+
+    let Added::New(id) = store.add_received(&received("two"), "desk").unwrap() else {
+        panic!("not new")
+    };
+    let cleaned = store.add_cleaned(&text("two?spy=1"), "two").unwrap();
+    assert_eq!(cleaned, Added::Moved(id));
+    assert_eq!(sender(&store, id), None);
+}
+
+#[test]
+fn a_clip_that_arrives_again_only_moves_to_the_top() {
+    let mut store = Store::in_memory().unwrap();
+    let Added::New(id) = store.add_cleaned(&rich_link(), "see x").unwrap() else {
+        panic!("not new")
+    };
+    store.set_title(id, Some("titled")).unwrap();
+    store.set_keep(&[id], true).unwrap();
+    add(&mut store, "b");
+    let before = row(&store, id);
+    let rest = |store: &Store| {
+        let original = store.original(id).unwrap();
+        (
+            store.details(id).unwrap(),
+            store.formats(id).unwrap(),
+            original,
+        )
+    };
+    let rest_before = rest(&store);
+    let mut arrived = received("see x");
+    arrived.formats.push(format("text/html", "<b>see x</b>"));
+    for (at, deleted) in [(NOW + 5, false), (NOW + 6, true)] {
+        if deleted {
+            store.delete(&[id]).unwrap();
+        }
+        arrived.at = at;
+        let added = store.add_received(&arrived, "desk").unwrap();
+        assert_eq!(added, Added::Moved(id));
+        assert_eq!(list(&store), ["see x", "b"]);
+        let after = row(&store, id);
+        let expected = Row {
+            seq: after.seq,
+            used_at: at,
+            ..before.clone()
+        };
+        assert_eq!(after, expected);
+        assert_eq!(rest(&store), rest_before);
+        assert_eq!(store.undo_delete().unwrap(), None);
+    }
 }
 
 const NO_LIMITS: Expiry = Expiry {
@@ -1407,7 +1487,7 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
     for _ in 0..1500 {
         let rows = store.recent(1000, None).unwrap();
         let some = (!rows.is_empty()).then(|| rows[pick(rows.len())].id);
-        match (pick(12), some) {
+        match (pick(13), some) {
             (0..=3, _) | (_, None) => {
                 let mut copied = from_page(&mark(pick(300)), &mark(pick(20)), &mark(pick(9)));
                 copied.formats.push(format("text/html", &mark(pick(900))));
@@ -1427,6 +1507,10 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
                 };
                 assert_eq!(store.add(&moved).unwrap(), Added::Moved(id));
             }
+            (9, Some(_)) => {
+                let new = received(&mark(pick(300)));
+                store.add_received(&new, &mark(0)).unwrap();
+            }
             (_, Some(id)) => {
                 store.delete(&[id]).unwrap();
             }
@@ -1437,8 +1521,12 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
 
     let mut stored = BTreeSet::new();
     for row in store.recent(1000, None).unwrap() {
-        let origin = store.details(row.id).unwrap().unwrap().origin;
-        let texts = [row.title, origin.window_title, origin.page_address];
+        let details = store.details(row.id).unwrap().unwrap();
+        let Origin {
+            window_title,
+            page_address,
+        } = details.origin;
+        let texts = [row.title, window_title, page_address, details.received_from];
         for text in texts.into_iter().flatten() {
             stored.extend(marks_in(text.as_bytes()));
         }

@@ -113,6 +113,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE clips ADD COLUMN title TEXT;
     ALTER TABLE clips ADD COLUMN window_title TEXT;
     ALTER TABLE clips ADD COLUMN page_address TEXT;
+    ALTER TABLE clips ADD COLUMN received_from TEXT;
     DROP INDEX clips_seq;
     CREATE UNIQUE INDEX clips_seq ON clips(seq) WHERE deleted_at IS NULL;
     CREATE INDEX clips_kept ON clips(seq)
@@ -247,6 +248,9 @@ pub struct Details {
     pub template: bool,
     /// The text was cleaned, and `restore_original` can undo that.
     pub has_original: bool,
+    /// Which computer sent the clip, as given to `add_received`. None if it was
+    /// copied on this one.
+    pub received_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,9 +377,18 @@ impl Store {
     }
 
     /// A clip that is already stored moves to the top, and one that was deleted
-    /// comes back. Both count as `Moved`.
+    /// comes back. Both count as `Moved`. What is known about its origin is
+    /// replaced by that of the new copy.
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
-        self.put(c, &[])
+        self.put(c, &[], None)
+    }
+
+    /// Stores a clip that another computer sent, with the name or key of that one
+    /// in `from`. One that is already stored only moves to the top, or comes back
+    /// if it was deleted. Everything else about it stays, above all the app it was
+    /// copied from, because a rule may forbid to send what that app copies.
+    pub fn add_received(&mut self, c: &Capture, from: &str) -> Result<Added, Error> {
+        self.put(c, &[], Some(from))
     }
 
     /// Stores the cleaned text as the content of the clip and keeps the formats
@@ -396,17 +409,20 @@ impl Store {
             at: copied.at,
             origin: copied.origin.clone(),
         };
-        self.put(&shown, &copied.formats)
+        self.put(&shown, &copied.formats, None)
     }
 
-    fn put(&mut self, c: &Capture, original: &[Format]) -> Result<Added, Error> {
-        let size = total_size(&c.formats) + total_size(original);
-        if size > self.max_clip_bytes {
+    fn put(
+        &mut self,
+        c: &Capture,
+        original: &[Format],
+        from: Option<&str>,
+    ) -> Result<Added, Error> {
+        if total_size(&c.formats) + total_size(original) > self.max_clip_bytes {
             return Ok(Added::TooLarge);
         }
         let (hash, kind, preview) = (c.hash(), c.kind(), c.preview());
-        let added =
-            self.write(|tx| Ok(add_in(tx, c, original, &hash, kind, &preview, size as i64)?))?;
+        let added = self.write(|tx| Ok(add_in(tx, c, original, from, &hash, kind, &preview)?))?;
         self.merge_a_little();
         Ok(added)
     }
@@ -492,7 +508,8 @@ impl Store {
             .conn
             .prepare_cached(
                 "SELECT created_at, window_title, page_address, expires_at, wipe_after_paste, template,
-                    EXISTS (SELECT 1 FROM formats WHERE clip_id = clips.id AND original = 1)
+                    EXISTS (SELECT 1 FROM formats WHERE clip_id = clips.id AND original = 1),
+                    received_from
                  FROM clips WHERE id = ?1 AND deleted_at IS NULL",
             )?
             .query_row([id.0], |r| {
@@ -506,6 +523,7 @@ impl Store {
                     wipe_after_paste: r.get(4)?,
                     template: r.get(5)?,
                     has_original: r.get(6)?,
+                    received_from: r.get(7)?,
                 })
             })
             .optional()?)
@@ -1084,29 +1102,37 @@ pub(crate) fn format_set(
         .collect()
 }
 
+// Puts a clip that is there already on top, as number ?2 at the time ?3.
+const MOVE_UP: &str = "UPDATE clips SET seq = ?2, used_at = ?3, deleted_at = NULL,
+    group_id = (SELECT g.id FROM clip_groups g WHERE g.id = group_id AND g.deleted_at IS NULL)";
+
 fn add_in(
     conn: &Connection,
     c: &Capture,
     original: &[Format],
+    from: Option<&str>,
     hash: &[u8],
     kind: Kind,
     preview: &str,
-    size: i64,
 ) -> rusqlite::Result<Added> {
+    let size = (total_size(&c.formats) + total_size(original)) as i64;
     let existing: Option<i64> = conn
         .prepare_cached("SELECT id FROM clips WHERE hash = ?1")?
         .query_row([hash], |r| r.get(0))
         .optional()?;
     let seq = next_seq(conn)?;
     let (id, moved, indexed) = match existing {
+        Some(id) if from.is_some() => {
+            conn.prepare_cached(&format!("{MOVE_UP} WHERE id = ?1"))?
+                .execute(params![id, seq, c.at])?;
+            return Ok(Added::Moved(ClipId(id)));
+        }
         Some(id) => {
-            conn.prepare_cached(
-                "UPDATE clips SET seq = ?2, used_at = ?3, preview = ?4, source_app = ?5, size = ?6,
-                    window_title = ?7, page_address = ?8, deleted_at = NULL,
-                    group_id = (SELECT g.id FROM clip_groups g
-                                WHERE g.id = group_id AND g.deleted_at IS NULL)
-                 WHERE id = ?1",
-            )?
+            conn.prepare_cached(&format!(
+                "{MOVE_UP}, preview = ?4, source_app = ?5, size = ?6, window_title = ?7,
+                    page_address = ?8, received_from = NULL
+                 WHERE id = ?1"
+            ))?
             .execute(params![
                 id,
                 seq,
@@ -1132,8 +1158,8 @@ fn add_in(
         None => {
             conn.prepare_cached(
                 "INSERT INTO clips (seq, hash, kind, preview, source_app, created_at, used_at, size,
-                    window_title, page_address)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9)",
+                    window_title, page_address, received_from)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10)",
             )?
             .execute(params![
                 seq,
@@ -1144,7 +1170,8 @@ fn add_in(
                 c.at,
                 size,
                 c.origin.window_title,
-                c.origin.page_address
+                c.origin.page_address,
+                from
             ])?;
             (conn.last_insert_rowid(), false, false)
         }
