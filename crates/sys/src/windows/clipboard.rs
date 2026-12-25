@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hoardling_core::windows_formats::{MAX_DIB_BYTES, NoPng};
 use hoardling_core::{Format, Seen, Source, Wanted, is_blank_text};
 use windows::Win32::Foundation::{
     ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND,
@@ -227,23 +228,45 @@ pub(super) fn find(
         let arrived = mem::take(&mut *lock(&arrived));
         source.page_address = arrived.address;
         let mut too_large = arrived.too_large;
-        let formats = arrived.formats.into_iter();
-        let formats = formats.filter_map(|raw| {
-            if [CF_DIBV5, CF_DIB].contains(&raw.id)
-                && let Some(bytes) = convert::oversized_dib(&raw.data)
-            {
-                too_large.push(TooLarge {
-                    format: raw.name,
-                    bytes: usize::try_from(bytes).ok(),
-                });
-                return None;
+        let mut formats = Vec::new();
+        let mut left = with.max_bytes;
+        for raw in arrived.formats {
+            let too_large_for = |bytes| TooLarge {
+                format: raw.name.clone(),
+                bytes,
+            };
+            if !is_bitmap(raw.id) {
+                let size = raw.data.len();
+                // What was read after a bitmap can be too much together with its PNG.
+                if size > left {
+                    too_large.push(too_large_for(Some(size)));
+                    continue;
+                }
+                left -= size;
+                formats.extend(convert_one(raw, ids));
+                continue;
             }
-            let has_older_form = raw.id == CF_DIBV5;
-            let older = || has_older_form.then(|| older_bitmap(ids, sequence, with.max_bytes))?;
-            convert_one(raw, ids).or_else(older)
-        });
+            let png = match convert::dib_to_png(&raw.data, left) {
+                Err(NoPng::Broken) if raw.id == CF_DIBV5 => older_bitmap(sequence, left),
+                made => made,
+            };
+            match png {
+                Ok(data) => {
+                    left -= data.len();
+                    formats.push(Format {
+                        name: raw.name,
+                        data,
+                    });
+                }
+                Err(NoPng::TooLarge(bytes)) => {
+                    let bytes = bytes.and_then(|bytes| usize::try_from(bytes).ok());
+                    too_large.push(too_large_for(bytes));
+                }
+                Err(NoPng::Broken) => {}
+            }
+        }
         let taken = Taken {
-            formats: formats.collect(),
+            formats,
             reads: arrived.reads,
             wants: vec![wanted],
             too_large,
@@ -503,7 +526,11 @@ fn take(
         }
         match found {
             Ok((id, data)) if is_wanted => {
-                left -= data.len();
+                // Of a bitmap the PNG counts. That is made later, when nobody waits for
+                // the clipboard any more.
+                if !is_bitmap(id) {
+                    left -= data.len();
+                }
                 arrived.formats.push(RawFormat { id, name, data });
             }
             Err(NoData::TooLarge(bytes)) if is_wanted => {
@@ -515,8 +542,17 @@ fn take(
     }
 }
 
-fn first_usable(ways: &[u32], limit: usize, ids: &Ids) -> Result<(u32, Vec<u8>), NoData> {
+fn is_bitmap(id: u32) -> bool {
+    [CF_DIBV5, CF_DIB].contains(&id)
+}
+
+fn first_usable(ways: &[u32], left: usize, ids: &Ids) -> Result<(u32, Vec<u8>), NoData> {
     for id in ways {
+        let limit = if is_bitmap(*id) && left > 0 {
+            MAX_DIB_BYTES
+        } else {
+            left
+        };
         match copy_format(*id, limit) {
             Ok(data) if [ids.png, ids.png_mime].contains(id) && !convert::is_png(&data) => {}
             Ok(data) => return Ok((*id, data)),
@@ -540,15 +576,10 @@ fn address_of_page(ids: &Ids) -> Seen {
 }
 
 /// The picture for programs that know no newer form, for when that one is broken.
-fn older_bitmap(ids: &'static Ids, sequence: u32, limit: usize) -> Option<Format> {
-    let copy = move |_: &AtomicBool| copy_format(CF_DIB, limit).ok();
-    let copied = with_copy(sequence, copy, || None).ok()?;
-    let raw = RawFormat {
-        id: CF_DIB,
-        name: "image/png".into(),
-        data: copied??,
-    };
-    convert_one(raw, ids)
+fn older_bitmap(sequence: u32, limit: usize) -> Result<Vec<u8>, NoPng> {
+    let copy = |_: &AtomicBool| copy_format(CF_DIB, MAX_DIB_BYTES).ok();
+    let copied = with_copy(sequence, copy, || None).ok().flatten().flatten();
+    convert::dib_to_png(&copied.ok_or(NoPng::Broken)?, limit)
 }
 
 /// Needs the clipboard to be open.
@@ -682,8 +713,6 @@ fn convert_one(raw: RawFormat, ids: &Ids) -> Option<Format> {
     } else if id == ids.rtf {
         data.truncate(convert::trim_nul(&data).len());
         data
-    } else if id == CF_DIBV5 || id == CF_DIB {
-        convert::dib_to_png(&data)?
     } else if id == ids.png || id == ids.png_mime {
         data.truncate(convert::trim_png(&data).len());
         data
@@ -1044,8 +1073,8 @@ unsafe extern "system" fn window_proc(
 // Pure data conversion, kept free of Win32 calls so it can be tested anywhere.
 mod convert {
     pub use hoardling_core::windows_formats::{
-        MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, oversized_dib, trim_nul,
-        trim_png, utf16_text,
+        MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, trim_nul, trim_png,
+        utf16_text,
     };
 
     const HTML_PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";
@@ -1201,6 +1230,7 @@ mod convert {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use hoardling_core::windows_formats::NoPng;
 
         fn png_of(w: u32, h: u32, color: png::ColorType, data: &[u8]) -> Vec<u8> {
             let mut out = Vec::new();
@@ -1231,7 +1261,7 @@ mod convert {
             ];
             let dib = png_to_dibv5(&png_of(2, 2, png::ColorType::Rgba, &rgba)).unwrap();
             assert_eq!(u32_at(&dib, 0), Some(124));
-            let back = dib_to_png(&dib).unwrap();
+            let back = dib_to_png(&dib, 1000).unwrap();
             let (info, pixels) = decode(&back);
             assert_eq!(info.color_type, png::ColorType::Rgba);
             assert_eq!(pixels, rgba);
@@ -1241,7 +1271,7 @@ mod convert {
         fn opaque_dib_becomes_rgb_png() {
             let rgb = [1, 2, 3, 4, 5, 6];
             let dib = png_to_dibv5(&png_of(2, 1, png::ColorType::Rgb, &rgb)).unwrap();
-            let (info, pixels) = decode(&dib_to_png(&dib).unwrap());
+            let (info, pixels) = decode(&dib_to_png(&dib, 1000).unwrap());
             assert_eq!(info.color_type, png::ColorType::Rgb);
             assert_eq!(pixels, rgb);
         }
@@ -1262,7 +1292,7 @@ mod convert {
         fn plain_24_bit_dib_is_opaque_and_padded() {
             // One pixel per row, rows padded to four bytes, bottom row first.
             let dib = bgr_dib(1, 2, 24, &[3, 2, 1, 0, 6, 5, 4, 0]);
-            let (_, pixels) = decode(&dib_to_png(&dib).unwrap());
+            let (_, pixels) = decode(&dib_to_png(&dib, 1000).unwrap());
             assert_eq!(pixels, [4, 5, 6, 1, 2, 3]);
         }
 
@@ -1274,7 +1304,7 @@ mod convert {
                 d.extend_from_slice(&mask.to_le_bytes());
             }
             d.extend_from_slice(&[30, 20, 10, 0]);
-            let (info, pixels) = decode(&dib_to_png(&d).unwrap());
+            let (info, pixels) = decode(&dib_to_png(&d, 1000).unwrap());
             assert_eq!(info.color_type, png::ColorType::Rgb);
             assert_eq!(pixels, [10, 20, 30]);
         }
@@ -1285,19 +1315,23 @@ mod convert {
             d[32..36].copy_from_slice(&2u32.to_le_bytes());
             d.extend_from_slice(&[0, 0, 255, 0, 255, 0, 0, 0]);
             d.extend_from_slice(&[1, 0, 0, 0]);
-            let (_, pixels) = decode(&dib_to_png(&d).unwrap());
+            let (_, pixels) = decode(&dib_to_png(&d, 1000).unwrap());
             assert_eq!(pixels, [0, 0, 255, 255, 0, 0]);
         }
 
         #[test]
         fn short_or_lying_dibs_are_rejected() {
-            assert!(dib_to_png(&[]).is_none());
-            assert!(dib_to_png(&bgr_dib(1000, 1000, 32, &[0; 16])).is_none());
-            assert!(dib_to_png(&bgr_dib(i32::MAX, i32::MIN, 32, &[0; 16])).is_none());
-            assert!(dib_to_png(&bgr_dib(0, 1, 24, &[0; 8])).is_none());
+            let broken = Err(NoPng::Broken);
+            assert_eq!(dib_to_png(&[], 1000), broken);
+            assert_eq!(dib_to_png(&bgr_dib(1000, 1000, 32, &[0; 16]), 1000), broken);
+            assert_eq!(
+                dib_to_png(&bgr_dib(i32::MAX, i32::MIN, 32, &[0; 16]), 1000),
+                broken
+            );
+            assert_eq!(dib_to_png(&bgr_dib(0, 1, 24, &[0; 8]), 1000), broken);
             let mut huge_palette = bgr_dib(1, 1, 8, &[0; 8]);
             huge_palette[32..36].copy_from_slice(&u32::MAX.to_le_bytes());
-            assert!(dib_to_png(&huge_palette).is_none());
+            assert_eq!(dib_to_png(&huge_palette, 1000), broken);
         }
 
         #[test]
@@ -1361,5 +1395,29 @@ mod convert {
             let uris = hdrop_to_uris(&d, &|b| String::from_utf8_lossy(b).into_owned()).unwrap();
             assert_eq!(uris, "file:///C:/a.txt");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_that_stops_in_the_middle_leaves_nothing_behind() {
+        let items: Items = vec![
+            (CF_UNICODETEXT, vec![b'a', 0, 0, 0]),
+            (CF_HDROP, vec![0; 24]),
+        ];
+        let left_after = |is_cancelled: &dyn Fn() -> bool| {
+            let written = put_items(ids().unwrap(), &items, || true, is_cancelled);
+            // SAFETY: a plain query.
+            (written.is_ok(), unsafe { CountClipboardFormats() })
+        };
+        // Both, our mark, and the other forms of the text that the system adds.
+        assert!(matches!(left_after(&|| false), (true, 3..)));
+        let asked = std::cell::Cell::new(0);
+        let after_the_text = || asked.replace(asked.get() + 1) == 1;
+        assert_eq!(left_after(&after_the_text), (false, 0));
+        assert_eq!(asked.get(), 2);
     }
 }

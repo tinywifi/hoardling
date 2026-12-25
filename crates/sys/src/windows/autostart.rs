@@ -1,6 +1,7 @@
 use super::volume::names_a_share;
 use crate::Error;
 use crate::autostart::{Entry, is_gone};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_UNSUPPORTED_TYPE, WIN32_ERROR,
@@ -159,7 +160,7 @@ fn set_value(name: &str, on: bool) -> Result<(), Error> {
 }
 
 fn add(name: PCWSTR) -> Result<(), Error> {
-    let data = wide(&launch_command()?);
+    let data = launch_command(&own_executable()?);
     let bytes: Vec<u8> = data.iter().flat_map(|unit| unit.to_le_bytes()).collect();
     let mut key = HKEY::default();
     // SAFETY: all pointers outlive the calls and `key` is closed by the guard.
@@ -217,8 +218,12 @@ fn own_executable() -> Result<PathBuf, Error> {
     std::env::current_exe().map_err(|e| Error::Os(format!("cannot find our own executable: {e}")))
 }
 
-fn launch_command() -> Result<String, Error> {
-    Ok(format!("\"{}\" --hidden", own_executable()?.display()))
+// With a zero at the end. A path need not be valid Unicode, and has to stay as it is.
+fn launch_command(exe: &Path) -> Vec<u16> {
+    let exe = exe.as_os_str().encode_wide();
+    let quote = || "\"".encode_utf16();
+    let command = quote().chain(exe).chain(quote());
+    command.chain(wide(" --hidden")).collect()
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -431,6 +436,17 @@ mod tests {
             let len = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
             Some(String::from_utf16_lossy(&buf[..len]))
         }
+    }
+
+    #[test]
+    fn a_path_that_is_not_unicode_is_written_as_it_is() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let path: Vec<u16> = r"C:\a b\".encode_utf16().chain([0xD800, 0x62]).collect();
+        let command = launch_command(Path::new(&OsString::from_wide(&path)));
+        let expected = [&[0x22][..], &path, &[0x22], &wide(" --hidden")].concat();
+        assert_eq!(command, expected);
     }
 
     #[test]

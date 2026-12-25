@@ -1,6 +1,7 @@
 use super::volume;
 use crate::Error;
 use crate::autostart::{Entry, is_gone};
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -82,7 +83,13 @@ fn may_exist(program: &Path) -> bool {
 }
 
 fn agents_dir() -> Result<PathBuf, Error> {
-    let home = std::env::var_os("HOME").ok_or_else(|| Error::Os("HOME is not set".into()))?;
+    agents_dir_in(std::env::var_os("HOME"))
+}
+
+fn agents_dir_in(home: Option<OsString>) -> Result<PathBuf, Error> {
+    // Any other, also an empty one, would lead to a folder below the current one.
+    let home = home.filter(|home| Path::new(home).is_absolute());
+    let home = home.ok_or_else(|| Error::Os("HOME is not set to a full path".into()))?;
     Ok(Path::new(&home).join("Library/LaunchAgents"))
 }
 
@@ -213,6 +220,15 @@ mod tests {
             program(text.as_bytes()).unwrap(),
             Path::new("/Apps/A&B <x> \"q\" 'r'/hoardling")
         );
+    }
+
+    #[test]
+    fn without_a_home_there_is_no_folder() {
+        assert!(agents_dir_in(None).is_err());
+        assert!(agents_dir_in(Some("".into())).is_err());
+        assert!(agents_dir_in(Some("Users/a".into())).is_err());
+        let dir = agents_dir_in(Some("/Users/a".into())).unwrap();
+        assert_eq!(dir, Path::new("/Users/a/Library/LaunchAgents"));
     }
 
     #[test]

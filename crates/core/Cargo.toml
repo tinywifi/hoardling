@@ -41,5 +41,9 @@ zeroize = { workspace = true, optional = true }
 tempfile.workspace = true
 
 [[test]]
+name = "bitmap"
+required-features = ["windows-formats"]
+
+[[test]]
 name = "ditto"
 required-features = ["ditto"]

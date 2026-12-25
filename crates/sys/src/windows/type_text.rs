@@ -85,6 +85,11 @@ fn type_into(
     stop: &AtomicBool,
 ) -> Result<Typed, Error> {
     in_front(target, own_pid).map_err(refused)?;
+    // All of the text is for this one window, so a dialog in front of it will not do.
+    // SAFETY: plain query.
+    if unsafe { GetForegroundWindow() } != target.handle() {
+        return Err(refused(Blocked::NotInFront));
+    }
     // Forgets an Escape pressed before now.
     escape_pressed();
     // Without a focused control there is nothing to hold the rest of the text to.
@@ -332,8 +337,8 @@ mod tests {
     use std::time::Instant;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        ActivateKeyboardLayout, GetKeyboardLayout, KLF_NOTELLSHELL, LoadKeyboardLayoutW, SetFocus,
-        VK_2, VK_LWIN, VK_OEM_5, VK_Q, VK_RSHIFT,
+        ActivateKeyboardLayout, EnableWindow, GetKeyboardLayout, KLF_NOTELLSHELL,
+        LoadKeyboardLayoutW, SetFocus, VK_2, VK_LWIN, VK_OEM_5, VK_Q, VK_RSHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE,
@@ -517,6 +522,21 @@ mod tests {
             // SAFETY: the names are static.
             assert_eq!(edit.text(), in_edit(MIXED), "{}", unsafe { name.display() });
         }
+    }
+
+    #[test]
+    fn a_dialog_in_front_of_the_window_is_not_typed_into() {
+        let edit = Edit::open();
+        let target = Target::capture(edit.0).expect("edit target");
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let dialog = Edit(Edit::window(w!("EDIT"), style, Some(edit.0), 200));
+        dialog.bring_forward();
+        // SAFETY: we own the window.
+        let _ = unsafe { EnableWindow(edit.0, false) };
+        let stop = AtomicBool::new(false);
+        assert!(type_into(&target, 0, "abc", Duration::ZERO, &stop).is_err());
+        pump();
+        assert_eq!([edit.text(), dialog.text()], ["", ""]);
     }
 
     #[test]

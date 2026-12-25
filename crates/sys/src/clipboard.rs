@@ -39,9 +39,9 @@ pub struct Fields {
     /// if one of its other texts cannot be read, since they could not judge it.
     pub judged: bool,
     /// The largest size of one format and of all of them together, as the other
-    /// program delivers them: on Windows a text has two bytes for every letter there
-    /// and a picture is not packed. On macOS a TIFF counts as the PNG that is made of
-    /// it. What is over it is named in `Copied::too_large`.
+    /// program delivers them: on Windows a text has two bytes for every letter there. A
+    /// bitmap or a TIFF counts as the PNG that is made of it. What is over it is named
+    /// in `Copied::too_large`.
     pub max_bytes: usize,
 }
 
@@ -62,8 +62,9 @@ impl Default for Fields {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLarge {
     pub format: String,
-    /// `None` if there was no room left, so that nobody has asked for it. For a picture
-    /// with too many pixels it is the unpacked size.
+    /// `None` if there was no room left, so that nobody has asked for it, or if a bitmap
+    /// was given up on the way to a PNG. For a picture with too many pixels it is the
+    /// unpacked size.
     pub bytes: Option<usize>,
 }
 
