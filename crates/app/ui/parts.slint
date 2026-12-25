@@ -90,7 +90,6 @@ component Part inherits Described {
 
 // Stands before a short word such as "failed" and never alone.
 export component Dot inherits Rectangle {
-    in property <color> ink: Theme.wrong;
     // On a marked row the ink needs a ground of its own.
     in property <bool> marked;
 
@@ -106,7 +105,7 @@ export component Dot inherits Rectangle {
             width: 6px;
             height: 6px;
             border-radius: self.height / 2;
-            background: root.ink;
+            background: Theme.wrong;
         }
     }
 }
@@ -1163,8 +1162,6 @@ export component EntryList inherits Part {
     // The scroll mark has it to itself.
     property <length> rail: root.scrolls ? Theme.rail : 0;
     property <length> wide: root.width - 2 * Theme.gap - root.rail;
-    // The wheel goes on to the page.
-    property <bool> passing;
 
     names-itself: true;
     head: heading.height;
@@ -1181,12 +1178,6 @@ export component EntryList inherits Part {
 
     changed count => {
         root.current = root.writing && root.adds ? -1 : max(min(root.current, root.entries.length - 1), root.first);
-    }
-    changed passing => {
-        if root.passing {
-            root.passing = false;
-            rows.content-height = root.all;
-        }
     }
 
     function offer(text: string) -> bool {
@@ -1216,12 +1207,12 @@ export component EntryList inherits Part {
     }
 
     // Slint would keep the wheel at the end of the list. Only a Flickable with nothing to scroll leaves
-    // it to the one around it, so for this one turn there is nothing.
+    // it to the one around it, so for this one turn there is nothing. After that the list measures itself
+    // again.
     function turn(by: length) -> EventResult {
         let shift = (rows.content-y + by).clamp(-root.hidden, 0);
         if shift == rows.content-y {
             rows.content-height = 0;
-            root.passing = true;
             return reject;
         }
         rows.content-y = shift;
