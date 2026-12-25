@@ -161,6 +161,8 @@ pub struct Section {
 #[derive(Clone, PartialEq)]
 pub struct Group {
     pub label: String,
+    /// A sentence that holds for several items and is said once, above them.
+    pub note: Option<String>,
     pub items: Vec<Item>,
 }
 
@@ -170,6 +172,9 @@ pub struct Item {
     pub entry: &'static help::Entry,
     pub label: String,
     pub text: String,
+    /// The text without what the note of the group says. A screen reader gets the whole text,
+    /// because a person can come to an item without passing the note.
+    pub shown: String,
     /// The last sentence of the description, about cost.
     pub cost: Option<String>,
     pub widget: Widget,
@@ -289,13 +294,17 @@ fn arranged(layout: Layout, settings: &Settings, state: State, lang: &Lang) -> V
     let made = |entry| item_of(settings, state, entry, lang);
     let mut sections: Vec<Section> = Vec::new();
     for &(id, groups) in layout {
-        let groups = groups.iter().map(|&(label, ids)| Group {
-            label: lang.say(&format!("settings.group.{label}"), &[]),
-            items: ids
-                .iter()
-                .filter_map(|id| help::entry(id))
-                .map(made)
-                .collect(),
+        let groups = groups.iter().map(|&(label, ids)| {
+            let entries = ids.iter().filter_map(|id| help::entry(id));
+            let mut group = Group {
+                label: lang.say(&format!("settings.group.{label}"), &[]),
+                note: None,
+                items: entries.map(made).collect(),
+            };
+            if label == "limits" {
+                say_once(&mut group, lang.say("note.spared", &[]));
+            }
+            group
         });
         sections.push(Section {
             id,
@@ -314,10 +323,26 @@ fn arranged(layout: Layout, settings: &Settings, state: State, lang: &Lang) -> V
     {
         last.groups.push(Group {
             label: lang.say("settings.group.more", &[]),
+            note: None,
             items: left,
         });
     }
     sections
+}
+
+/// Takes a sentence off the end of the texts and puts it above them. A text that does not end with
+/// it, for example in another translation, stays whole.
+fn say_once(group: &mut Group, sentence: String) {
+    for item in &mut group.items {
+        if let Some(rest) = item.text.strip_suffix(sentence.as_str()) {
+            item.shown = rest.trim_end().to_string();
+        }
+    }
+    group.note = Some(sentence).filter(|_| needs_note(group));
+}
+
+fn needs_note(group: &Group) -> bool {
+    group.items.iter().any(|item| item.shown != item.text)
 }
 
 fn item_of(settings: &Settings, state: State, entry: &'static help::Entry, lang: &Lang) -> Item {
@@ -325,9 +350,9 @@ fn item_of(settings: &Settings, state: State, entry: &'static help::Entry, lang:
         entry,
         label: lang.label(entry).to_string(),
         text: lang.text(entry).to_string(),
+        shown: lang.text(entry).to_string(),
         cost: match entry.cost {
-            Cost::None => None,
-            Cost::NotMeasured => Some(lang.say("note.not-measured", &[])),
+            Cost::None | Cost::NotMeasured => None,
             Cost::Measured(text) => Some(text.to_string()),
         },
         widget: widget(settings, state, entry, lang),
@@ -756,6 +781,9 @@ pub fn search(sections: &[Section], typed: &str) -> Vec<Section> {
                 above = fits;
                 fits
             });
+            if !needs_note(group) {
+                group.note = None;
+            }
         }
         section.groups.retain(|group| !group.items.is_empty());
     }
@@ -1304,19 +1332,67 @@ mod tests {
     }
 
     #[test]
-    fn cost_without_a_number_says_so() {
-        let list = all(&Settings::default());
-        let cost = |list: &[Section], id| item(list, id).unwrap().cost.clone();
-        assert_eq!(
-            cost(&list, "ocr").as_deref(),
-            Some("Cost: not measured yet.")
-        );
-        assert_eq!(cost(&list, "paste-delay"), None);
-        let list = sections(&Settings::default(), State::default(), &german());
-        assert_eq!(
-            cost(&list, "ocr").as_deref(),
-            Some("Aufwand: noch nicht gemessen.")
-        );
+    fn only_a_measured_cost_is_said() {
+        let of = |cost| {
+            let entry = help::Entry {
+                cost,
+                ..*help::entry("ocr").unwrap()
+            };
+            let entry = Box::leak(Box::new(entry));
+            item_of(&Settings::default(), State::default(), entry, &german()).cost
+        };
+        assert_eq!(of(Cost::None), None);
+        assert_eq!(of(Cost::NotMeasured), None);
+        let measured = "Memory: 3 MB.";
+        assert_eq!(of(Cost::Measured(measured)).as_deref(), Some(measured));
+    }
+
+    #[test]
+    fn what_all_limits_spare_is_said_once_above_them() {
+        let five = [
+            "max-age-days",
+            "kind-limits",
+            "max-clips",
+            "max-history-mb",
+            "clear-on-quit",
+        ];
+        for lang in [Lang::new("en", &[]), german()] {
+            let list = sections(&Settings::default(), State::default(), &lang);
+            let spared = lang.say("note.spared", &[]);
+            let groups = || list.iter().flat_map(|s| &s.groups);
+            let notes: Vec<_> = groups().filter_map(|g| g.note.as_ref()).collect();
+            assert_eq!(notes, [&spared]);
+            assert_eq!(list[0].groups[0].note.as_ref(), Some(&spared));
+            for item in groups().flat_map(|g| &g.items) {
+                if five.contains(&item.entry.id) {
+                    assert_eq!(format!("{} {spared}", item.shown), item.text);
+                } else {
+                    assert_eq!(item.shown, item.text);
+                }
+            }
+
+            // It stays as long as one of the five is there, and is found by its words too.
+            for id in five {
+                let found = search(&list, id);
+                assert_eq!(found[0].groups[0].note.as_ref(), Some(&spared), "{id}");
+            }
+            let found = search(&list, "max-clip-mb");
+            assert!(found[0].groups[0].note.is_none());
+            let found = search(&list, &spared);
+            assert!(five.iter().all(|id| item(&found, id).is_some()));
+        }
+    }
+
+    #[test]
+    fn a_text_that_ends_otherwise_stays_whole() {
+        let mut group = all(&Settings::default())[0].groups[0].clone();
+        for item in &mut group.items {
+            item.shown = item.text.clone();
+        }
+        let before = group.items.clone();
+        say_once(&mut group, "Something else.".to_string());
+        assert!(group.note.is_none());
+        assert!(group.items == before);
     }
 
     fn another(item: &Item) -> Option<New> {

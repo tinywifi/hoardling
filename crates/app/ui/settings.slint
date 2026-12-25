@@ -21,6 +21,8 @@ export struct SettingLine {
     // The name of one part of a setting that has several, or empty.
     part: string,
     help: Help,
+    // The description as a screen reader says it. The one in `help` leaves out what the note says.
+    whole: string,
     held: string,
     locked: bool,
     on: bool,
@@ -49,6 +51,8 @@ export struct SettingLine {
 export struct SettingRow {
     // The quiet label above the first row of a group, otherwise empty.
     heading: string,
+    // Holds for several rows of the group and stands once beneath the heading.
+    note: string,
     line: SettingLine,
     // Stand set in beneath it. Their descriptions are empty, or that of the row would show again.
     parts: [SettingLine],
@@ -108,6 +112,11 @@ export global Settings {
     // Where the wanted one is in the window.
     in-out property <SettingPlace> arrived;
 
+    pure public function spoken(line: SettingLine) -> string {
+        let help = { label: line.help.label, description: line.whole, cost: line.help.cost };
+        return Describe.text(help) + (line.held.is-empty ? "" : " " + line.held);
+    }
+
     public function enter(what: SettingInFocus) {
         self.focused = what;
     }
@@ -155,6 +164,7 @@ component Control inherits VerticalLayout {
         locked: root.line.locked;
         on: root.line.on;
         edited(on) => { Settings.switched(root.id, on); }
+        accessible-description: Settings.spoken(root.line);
         init => { root.built(); }
         changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
@@ -173,6 +183,7 @@ component Control inherits VerticalLayout {
         unit: root.line.unit;
         limits: root.line.limits;
         edited(value) => { Settings.numbered(root.id, root.part, value); }
+        accessible-description: Settings.spoken(root.line);
         init => { root.built(); }
         changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
@@ -187,6 +198,7 @@ component Control inherits VerticalLayout {
         options: root.line.options;
         chosen: root.line.chosen;
         edited(index) => { Settings.chosen(root.id, root.part, root.line.names[index]); }
+        accessible-description: Settings.spoken(root.line);
         init => { root.built(); }
         changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
@@ -202,6 +214,7 @@ component Control inherits VerticalLayout {
         hint: root.line.hint;
         refusal: Settings.refusal;
         edited(text) => { return Settings.written(root.id, root.part, text); }
+        accessible-description: Settings.spoken(root.line);
         init => { root.built(); }
         changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
@@ -221,6 +234,7 @@ component Control inherits VerticalLayout {
         added(text) => { return Settings.added(root.id, text); }
         edited(index, was, text) => { return Settings.rewritten(root.id, index, was, text); }
         removed(index, was) => { Settings.removed(root.id, index, was); }
+        accessible-description: Settings.spoken(root.line);
         init => { root.built(); }
         changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => {
@@ -244,6 +258,7 @@ component Control inherits VerticalLayout {
         locked: root.line.locked;
         state: root.line.text;
         opened => { Settings.opened(root.id, root.line.screen); }
+        accessible-description: Settings.spoken(root.line);
         init => { root.built(); }
         changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
@@ -261,6 +276,7 @@ component Control inherits VerticalLayout {
             held: root.line.held;
             locked: root.line.locked;
             chosen => { Settings.run(root.id); }
+            accessible-description: Settings.spoken(root.line);
             init => { root.built(); }
             changed calls => { if self.calls > 0 { self.focus(); } }
             changed focused => { root.tell(self.focused); }
@@ -313,9 +329,20 @@ component Row inherits VerticalLayout {
         }
     }
 
+    if !root.setting.note.is-empty: VerticalLayout {
+        padding: Theme.gap;
+        padding-top: 0;
+
+        QuietLabel {
+            text: root.setting.note;
+            wrap: word-wrap;
+        }
+    }
+
     if root.is-table && !root.setting.joined: Table {
         help: root.setting.line.help;
         held: root.setting.line.held;
+        accessible-description: Settings.spoken(root.setting.line);
 
         for part[index] in root.setting.parts: Control {
             line: part;
@@ -327,7 +354,7 @@ component Row inherits VerticalLayout {
         padding-left: 2 * Theme.gap;
         accessible-role: groupbox;
         accessible-label: root.setting.line.help.label;
-        accessible-description: Describe.text(root.setting.line.help);
+        accessible-description: Settings.spoken(root.setting.line);
 
         for part[index] in root.setting.parts: Control {
             line: part;

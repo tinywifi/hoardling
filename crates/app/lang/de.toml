@@ -81,7 +81,6 @@ folder = "Ordner"
 keep = "Anzahl Sicherungen"
 
 [say.note]
-not-measured = "Aufwand: noch nicht gemessen."
 spared = "Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 windows-only = "Nur unter Windows."
 admin-command-line = "Hoardling läuft als Administrator und nimmt deshalb von der Befehlszeile nur show, hide und quit an."

@@ -257,18 +257,20 @@ fn field_line(id: &str, field: &Field) -> SettingLine {
     }
 }
 
-fn row(heading: &str, item: &Item) -> SettingRow {
+fn row(heading: &str, note: &str, item: &Item) -> SettingRow {
     let id = item.entry.id;
     let parts: Vec<SettingLine> = item.fields.iter().map(|f| field_line(id, f)).collect();
     SettingRow {
         heading: heading.into(),
+        note: note.into(),
         line: SettingLine {
             id: id.into(),
             help: Help {
                 label: item.label.as_str().into(),
-                description: item.text.as_str().into(),
+                description: item.shown.as_str().into(),
                 cost: item.cost.as_deref().unwrap_or_default().into(),
             },
+            whole: item.text.as_str().into(),
             held: item.held.as_deref().unwrap_or_default().into(),
             locked: item.locked,
             ..widget_line(&item.widget)
@@ -287,9 +289,11 @@ fn rows(shown: &[Section], searching: bool, lang: &Lang) -> Vec<SettingRow> {
                 true => place(section, group, lang),
                 false => group.label.clone(),
             };
+            let mut note = group.note.clone().unwrap_or_default();
             for item in &group.items {
-                rows.push(row(&heading, item));
+                rows.push(row(&heading, &note, item));
                 heading.clear();
+                note.clear();
             }
         }
     }
@@ -991,6 +995,10 @@ fn typing_narrows_the_settings_and_says_where_they_belong() {
     assert_eq!(fixture.settings().kind_limits.image, Some(30));
     assert_eq!(fixture.focus().1, "image");
 
+    // The keys belong to the search field again.
+    fixture.click(200.0, 24.0);
+    assert_eq!(fixture.kind(), SettingKind::Nothing);
+
     fixture.search("qqqq");
     let nothing = "No setting matches. Try another word.";
     fixture.part(AccessibleRole::Text, nothing);
@@ -1069,6 +1077,23 @@ fn a_number_that_is_refused_says_why_in_view() {
     let why = area(&fixture.part(AccessibleRole::Text, why));
     assert!(page.holds(why), "{why:?} in {page:?}");
     assert_eq!(fixture.focus().0, "row-height");
+
+    // A sentence of several lines asks for more room than there is beneath the control.
+    let german = Fixture::on_this_platform(stored::Settings::default(), "de");
+    german.resize(480.0, 260.0);
+    german.go_to("history");
+    for part in ["image", "files", "other"] {
+        german.tab_to("kind-limits", part);
+        german.type_text("99999999");
+        german.press(Key::Return);
+        let texts = by_role(&german.frame, AccessibleRole::Text);
+        let why = texts
+            .iter()
+            .find(|e| e.accessible_label().unwrap().contains("ganze Zahl"));
+        let why = area(why.unwrap());
+        assert!(german.page().holds(why), "{part} {why:?}");
+        german.press(Key::Escape);
+    }
 }
 
 #[test]
@@ -1107,14 +1132,17 @@ fn a_click_does_not_move_the_page() {
     fixture.go_to("pasting");
     let bottom = fixture.page().y + fixture.page().height;
     let top = || area(&fixture.by_id("SettingsScreen::rows")[0]).y;
-    // One whose description is cut off by the lower edge.
+    // One whose label is cut off by the lower edge.
     let cut = || {
         let switches = by_role(&fixture.frame, AccessibleRole::Switch);
         let mut switches = switches.iter().map(area);
-        switches.find(|s| s.y + 20.0 < bottom && s.y + s.height > bottom + 10.0)
+        switches.find(|s| s.y + 18.0 < bottom && s.y + 23.0 > bottom)
     };
-    while cut().is_none() {
-        fixture.scroll(-10.0);
+    for _ in 0..200 {
+        if cut().is_some() {
+            break;
+        }
+        fixture.scroll(-3.0);
     }
     let last = cut().unwrap();
     let start = top();
@@ -1239,8 +1267,7 @@ fn a_screen_reader_gets_role_state_and_description_once() {
     assert_eq!(quit.accessible_checked(), Some(true));
     let kinds = fixture.part(AccessibleRole::Groupbox, "Limits by kind");
     let text = help::entry("kind-limits").unwrap().text;
-    let said = format!("{text} Cost: not measured yet.");
-    assert_eq!(kinds.accessible_description().unwrap(), said);
+    assert_eq!(kinds.accessible_description().unwrap(), text);
     fixture.part(AccessibleRole::Button, "Group for new clips, none");
     fixture.part(AccessibleRole::Text, "14.2 MB");
     let compact = fixture.part(AccessibleRole::Button, "Compact the history file");
@@ -1272,6 +1299,35 @@ fn a_screen_reader_gets_role_state_and_description_once() {
     }
 }
 
+#[test]
+fn what_the_limits_spare_is_said_once() {
+    let fixture = Fixture::new();
+    fixture.resize(720.0, 3000.0);
+    let spared = "Kept, pinned and grouped clips and clips with a hotkey stay.";
+    // Shown as a text of its own, at the end of a shown text, and at the end of what is read out.
+    let said = || {
+        let all = ElementQuery::from_root(&fixture.frame).find_all();
+        let labels: Vec<_> = all.iter().filter_map(|e| e.accessible_label()).collect();
+        let own = labels.iter().filter(|text| *text == spared).count();
+        let ends = labels.iter().filter(|text| text.ends_with(spared)).count();
+        let read = all.iter().filter_map(|e| e.accessible_description());
+        (
+            own,
+            ends,
+            read.filter(|text| text.ends_with(spared)).count(),
+        )
+    };
+    assert_eq!(said(), (1, 1, 5));
+    fixture.search("max-clips");
+    assert_eq!(fixture.shown_ids(), ["max-clips"]);
+    assert_eq!(said(), (1, 1, 1));
+    fixture.search("limits by kind");
+    assert_eq!(said(), (1, 1, 1));
+    fixture.search("max-clip-mb");
+    assert_eq!(fixture.shown_ids(), ["max-clip-mb"]);
+    assert_eq!(said(), (0, 0, 0));
+}
+
 fn twice(text: &mut SharedString) {
     let words = text.split(' ').map(|word| word.repeat(2));
     *text = words.collect::<Vec<_>>().join(" ").into();
@@ -1282,6 +1338,7 @@ fn long_words_find_room_in_a_small_window() {
     let fixture = Fixture::new();
     fixture.keeper.borrow_mut().stretch = Some(|row| {
         twice(&mut row.heading);
+        twice(&mut row.note);
         twice(&mut row.line.help.label);
         twice(&mut row.line.help.description);
         twice(&mut row.line.held);
