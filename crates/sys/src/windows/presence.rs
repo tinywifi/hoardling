@@ -1,0 +1,296 @@
+//! Windows Hello keeps a key that signs only after it saw the person. The same challenge always
+//! gets the same signature, because that is made with RSA PKCS #1 v1.5, and the key of the history
+//! is encrypted with it. If Windows ever signs differently, the key does not come back, and that
+//! shows when `unguard` is asked for the first time.
+use crate::presence::{Kind, PresenceError, join, open, random, seal, split};
+use std::ffi::c_void;
+use std::num::NonZeroIsize;
+use std::ptr::null_mut;
+use std::slice::from_raw_parts_mut;
+use std::time::Duration;
+use windows::Foundation::{AsyncStatus, IAsyncOperation};
+use windows::Security::Credentials::{
+    KeyCredential, KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialOperationResult,
+    KeyCredentialRetrievalResult, KeyCredentialStatus,
+};
+use windows::Storage::Streams::{DataWriter, IBuffer};
+use windows::UI::WindowId;
+use windows::Win32::Foundation::{FreeLibrary, HWND};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::Win32::System::WinRT::IBufferByteAccess;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
+use windows::core::{
+    Error, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Result as WinResult, RuntimeType,
+    factory, interface_decl, s, w,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+const MARK: &[u8; 4] = b"whl1";
+
+// The question belongs to a window since Windows 11 24H2 (build 26100). The windows crate does not
+// have these two yet. They are in windows.security.credentials.h of that SDK, and the first three
+// functions are those of IInspectable. The last ones are called RequestCreateForWindowAsync and
+// RequestSignForWindowAsync there.
+interface_decl! {
+    unsafe trait ICreateWithWindow(ICreateWithWindow_Vtbl, ICreateWithWindow_Impl): IUnknown
+        = 0x30b1b9c9_61ef_43e8_88ac_cc433b38d1a6
+    {
+        unsafe fn iids(&self, count: *mut u32, list: *mut *mut c_void) -> HRESULT;
+        unsafe fn class_name(&self, name: *mut *mut c_void) -> HRESULT;
+        unsafe fn trust_level(&self, level: *mut i32) -> HRESULT;
+        unsafe fn request_create(
+            &self,
+            window: WindowId,
+            name: *mut c_void,
+            option: KeyCredentialCreationOption,
+            operation: *mut *mut c_void,
+        ) -> HRESULT;
+    }
+}
+
+interface_decl! {
+    unsafe trait ISignWithWindow(ISignWithWindow_Vtbl, ISignWithWindow_Impl): IUnknown
+        = 0x050deb3b_b19c_4635_9df6_5650d66c62b1
+    {
+        unsafe fn iids(&self, count: *mut u32, list: *mut *mut c_void) -> HRESULT;
+        unsafe fn class_name(&self, name: *mut *mut c_void) -> HRESULT;
+        unsafe fn trust_level(&self, level: *mut i32) -> HRESULT;
+        unsafe fn request_sign(
+            &self,
+            window: WindowId,
+            data: *mut c_void,
+            operation: *mut *mut c_void,
+        ) -> HRESULT;
+    }
+}
+
+impl From<Error> for PresenceError {
+    fn from(error: Error) -> Self {
+        PresenceError::Other(format!("{} ({:#x})", error.message(), error.code().0))
+    }
+}
+
+pub(crate) fn available() -> Option<Kind> {
+    KeyCredentialManager::IsSupportedAsync()
+        .and_then(|supported| supported.join())
+        .unwrap_or(false)
+        .then_some(Kind::WindowsHello)
+}
+
+pub(crate) fn guard(
+    key: &[u8],
+    name: &str,
+    _reason: &str,
+    window: Option<NonZeroIsize>,
+) -> Result<Vec<u8>, PresenceError> {
+    // Every program of this login shares the names.
+    let name = format!("Hoardling history {name}");
+    let mut challenge = [0; 32];
+    random(&mut challenge)?;
+    let window = window.and_then(window_id);
+    let credential = credential(wait(create(&HSTRING::from(&name), window)?)?)?;
+    let sealed = sign(&credential, &challenge, window).and_then(|secret| seal(&secret, key));
+    if sealed.is_err() {
+        let _ = delete(&name);
+    }
+    Ok(join(MARK, &[name.as_bytes(), &challenge, &sealed?]))
+}
+
+pub(crate) fn unguard(
+    blob: &[u8],
+    _reason: &str,
+    window: Option<NonZeroIsize>,
+) -> Result<Zeroizing<Vec<u8>>, PresenceError> {
+    let [name, challenge, sealed] = split(MARK, blob)?;
+    let name = HSTRING::from(&*String::from_utf8_lossy(name));
+    let credential = credential(KeyCredentialManager::OpenAsync(&name)?.join()?)?;
+    let secret = sign(&credential, challenge, window.and_then(window_id))?;
+    open(&secret, sealed).ok_or_else(|| PresenceError::Gone("the signature does not fit".into()))
+}
+
+pub(crate) fn forget(blob: &[u8]) -> Result<(), PresenceError> {
+    let [name, _, _] = split(MARK, blob)?;
+    delete(&String::from_utf8_lossy(name))
+}
+
+fn delete(name: &str) -> Result<(), PresenceError> {
+    let name = HSTRING::from(name);
+    let found = KeyCredentialManager::OpenAsync(&name)?.join()?;
+    if found.Status()? != KeyCredentialStatus::NotFound {
+        KeyCredentialManager::DeleteAsync(&name)?.join()?;
+    }
+    Ok(())
+}
+
+fn create(
+    name: &HSTRING,
+    window: Option<WindowId>,
+) -> WinResult<IAsyncOperation<KeyCredentialRetrievalResult>> {
+    let option = KeyCredentialCreationOption::FailIfExists;
+    let with_window = factory::<KeyCredentialManager, ICreateWithWindow>().ok();
+    if let Some((window, manager)) = window.zip(with_window) {
+        let mut operation = null_mut();
+        // SAFETY: the signature is that of the header, where the name is an HSTRING that is only
+        // read, and the operation is ours.
+        unsafe {
+            let name = std::mem::transmute_copy(name);
+            let started = manager.request_create(window, name, option, &mut operation);
+            if started.is_ok() {
+                return Ok(IAsyncOperation::from_raw(operation));
+            }
+        }
+    }
+    KeyCredentialManager::RequestCreateAsync(name, option)
+}
+
+fn start_to_sign(
+    credential: &KeyCredential,
+    data: &IBuffer,
+    window: Option<WindowId>,
+) -> WinResult<IAsyncOperation<KeyCredentialOperationResult>> {
+    if let Some((window, with_window)) = window.zip(credential.cast::<ISignWithWindow>().ok()) {
+        let mut operation = null_mut();
+        // SAFETY: as in `create`, with a buffer that is only read.
+        unsafe {
+            let started = with_window.request_sign(window, data.as_raw(), &mut operation);
+            if started.is_ok() {
+                return Ok(IAsyncOperation::from_raw(operation));
+            }
+        }
+    }
+    credential.RequestSignAsync(data)
+}
+
+// The signature is a secret here: whoever has it can open the history.
+fn sign(
+    credential: &KeyCredential,
+    challenge: &[u8],
+    window: Option<WindowId>,
+) -> Result<Zeroizing<Vec<u8>>, PresenceError> {
+    let writer = DataWriter::new()?;
+    writer.WriteBytes(challenge)?;
+    let data = writer.DetachBuffer()?;
+    let answer = wait(start_to_sign(credential, &data, window)?)?;
+    check(answer.Status()?)?;
+    let signature = answer.Result()?;
+    // SAFETY: the buffer has the length that it says, and nobody else uses it.
+    unsafe {
+        let start = signature.cast::<IBufferByteAccess>()?.Buffer()?;
+        let bytes = from_raw_parts_mut(start, signature.Length()? as usize);
+        let copy = Zeroizing::new(bytes.to_vec());
+        bytes.zeroize();
+        Ok(copy)
+    }
+}
+
+fn credential(answer: KeyCredentialRetrievalResult) -> Result<KeyCredential, PresenceError> {
+    check(answer.Status()?)?;
+    Ok(answer.Credential()?)
+}
+
+fn check(status: KeyCredentialStatus) -> Result<(), PresenceError> {
+    Err(match status {
+        KeyCredentialStatus::Success => return Ok(()),
+        KeyCredentialStatus::UserCanceled | KeyCredentialStatus::UserPrefersPassword => {
+            PresenceError::Cancelled
+        }
+        KeyCredentialStatus::SecurityDeviceLocked => {
+            PresenceError::NotNow("Windows Hello is locked after too many tries".into())
+        }
+        KeyCredentialStatus::NotFound => {
+            PresenceError::Gone("Windows Hello does not have the key".into())
+        }
+        other => PresenceError::Other(format!("Windows Hello answered with status {}", other.0)),
+    })
+}
+
+// Without a window of its own the question often opens behind the program that asks. The name of
+// its class is not documented. If it is another one, the question only stays where it is.
+fn wait<T: RuntimeType + 'static>(operation: IAsyncOperation<T>) -> WinResult<T> {
+    let class = w!("Credential Dialog Xaml Host");
+    for _ in 0..100 {
+        // SAFETY: looks for a window and moves it to the front, which does nothing if it is gone.
+        let in_front = unsafe {
+            FindWindowW(class, PCWSTR::null()).is_ok_and(|q| SetForegroundWindow(q).as_bool())
+        };
+        if in_front || operation.Status()? != AsyncStatus::Started {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    operation.join()
+}
+
+// Older systems do not have the function, and there the question belongs to no window.
+fn window_id(window: NonZeroIsize) -> Option<WindowId> {
+    type Convert = unsafe extern "system" fn(HWND, *mut WindowId) -> HRESULT;
+    // SAFETY: the type is that of GetWindowIdFromWindow in windows.ui.interop.h. It fails for a
+    // window that is gone.
+    unsafe {
+        let library = LoadLibraryExW(
+            w!("ext-ms-win-windowing-external-l1-1-0.dll"),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+        .ok()?;
+        let id = GetProcAddress(library, s!("GetWindowIdFromWindow")).and_then(|function| {
+            let convert: Convert = std::mem::transmute(function);
+            let mut id = WindowId::default();
+            let done = convert(HWND(window.get() as *mut _), &mut id);
+            done.is_ok().then_some(id)
+        });
+        let _ = FreeLibrary(library);
+        id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+    #[test]
+    fn a_blob_that_is_no_use_asks_nobody() {
+        let mac = join(b"tid1", &[&[1; 300], &[2; 113], &[3; 32]]);
+        for blob in [&mac[..], b"whl1", b""] {
+            let answer = unguard(blob, "", None);
+            assert!(matches!(answer, Err(PresenceError::Gone(_))), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn answers_say_what_can_be_done() {
+        use PresenceError::*;
+        assert_eq!(check(KeyCredentialStatus::Success), Ok(()));
+        assert_eq!(check(KeyCredentialStatus::UserCanceled), Err(Cancelled));
+        let sorted = |status| check(status).unwrap_err();
+        assert!(matches!(
+            sorted(KeyCredentialStatus::SecurityDeviceLocked),
+            NotNow(_)
+        ));
+        assert!(matches!(sorted(KeyCredentialStatus::NotFound), Gone(_)));
+        assert!(matches!(
+            sorted(KeyCredentialStatus::UnknownError),
+            Other(_)
+        ));
+    }
+
+    #[test]
+    fn what_this_windows_has_is_told_without_a_question() {
+        println!("available: {:?}", available());
+        // SAFETY: a plain query.
+        let desktop = NonZeroIsize::new(unsafe { GetDesktopWindow() }.0 as isize).unwrap();
+        println!("the id of a window: {:?}", window_id(desktop));
+        let manager = factory::<KeyCredentialManager, ICreateWithWindow>();
+        println!(
+            "a question can belong to a window: {:?}",
+            manager.map(|_| ())
+        );
+        // The name of a key that nobody made.
+        let blob = join(MARK, &[b"Hoardling test, no key", &[1; 32], &[2; 72]]);
+        println!("a key that is not there: {:?}", unguard(&blob, "", None));
+        println!("deleting it: {:?}", forget(&blob));
+    }
+}
