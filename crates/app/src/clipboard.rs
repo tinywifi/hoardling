@@ -22,6 +22,9 @@ const LONG: Duration = Duration::from_secs(1);
 // After this long the person has gone on to something else.
 const LATEST: Duration = Duration::from_secs(2);
 
+// macOS is asked for a new copy every 0.25 s and may be 0.1 s late with that.
+const EVENT_WAIT: Duration = Duration::from_millis(400);
+
 /// The app that a clip was chosen for, and when.
 pub struct Aim {
     pub target: Option<Target>,
@@ -273,17 +276,36 @@ impl<F: Fn(Done)> Turn<F> {
     /// Saves a copy whose event has not come yet, before it is gone.
     fn read_what_nobody_has(&mut self, main_waits: bool) {
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
-        let is_new = |number| {
-            number != 0 && number != self.looked_at && number != *lock(&self.shared.handled)
-        };
-        // A copy made right after the pause waits for its event, and is lost if a paste is faster.
-        if self.shared.quiet_since_pause.load(Ordering::SeqCst) {
+        if !pauses.is_multiple_of(2) {
             return;
         }
-        if pauses.is_multiple_of(2) && is_new(self.clipboard.number()) {
+        let number = self.clipboard.number();
+        if number == 0 || number == self.looked_at || number == *lock(&self.shared.handled) {
+            return;
+        }
+        if self.is_new_copy(main_waits) {
             self.settle();
             self.read(pauses, main_waits);
+        } else {
+            self.looked_at = number;
         }
+    }
+
+    /// The number may also rise when a program delivers what it has promised. Only a copy has an
+    /// event, and that can still be on its way.
+    fn is_new_copy(&self, main_waits: bool) -> bool {
+        // The event comes through the main thread.
+        if main_waits {
+            return !self.shared.quiet_since_pause.load(Ordering::SeqCst);
+        }
+        let start = Instant::now();
+        while !self.shared.read_waits.load(Ordering::SeqCst) {
+            if start.elapsed() > EVENT_WAIT {
+                return false;
+            }
+            thread::sleep(PAUSE);
+        }
+        true
     }
 
     fn paste(&mut self, formats: &[Format], aim: &Aim) -> Result<Done, Error> {
@@ -408,6 +430,15 @@ mod tests {
             self.next()
         }
 
+        /// The event for the copy comes that much later than the paste is asked for.
+        fn paste_before_the_event(&self, late: Duration) -> Done {
+            let aim = self.requests.aim(Platform::target(&self.fake));
+            self.requests.paste(clip("ours").to_vec(), aim);
+            thread::sleep(late);
+            self.requests.read();
+            self.next()
+        }
+
         fn next(&self) -> Done {
             let done = self.done.recv_timeout(Duration::from_secs(20));
             done.expect("an answer")
@@ -466,7 +497,8 @@ mod tests {
         assert!(tries.any(|_| {
             copy(&desk.fake, "two", "Mail");
             let start = Instant::now();
-            assert!(matches!(desk.paste_from(0), Done::Pasted(..)));
+            let done = desk.paste_before_the_event(Duration::ZERO);
+            assert!(matches!(done, Done::Pasted(..)));
             assert_eq!(desk.saved().as_deref(), Some("two"));
             start.elapsed() < SETTLE
         }));
@@ -501,7 +533,8 @@ mod tests {
         assert_eq!(desk.saved(), None);
         copy(&desk.fake, "three", "Mail");
         let start = Instant::now();
-        assert!(matches!(desk.paste_from(0), Done::Pasted(..)));
+        let done = desk.paste_before_the_event(Duration::ZERO);
+        assert!(matches!(done, Done::Pasted(..)));
         assert!(start.elapsed() >= SETTLE);
         assert_eq!(desk.saved().as_deref(), Some("three"));
     }
@@ -536,9 +569,12 @@ mod tests {
     fn a_copy_without_its_event_is_saved_before_a_paste_takes_its_place() {
         let desk = desk();
         copy(&desk.fake, "one", "Mail");
-        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        let done = desk.paste_before_the_event(EVENT_WAIT / 4);
+        assert!(matches!(done, Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.saved().as_deref(), Some("one"));
         assert_eq!(desk.fake.written(), clip("ours"));
+        // The read that the event asked for is done by then.
+        assert!(matches!(desk.paste_from(3), Done::TooLate));
         // What we wrote ourselves, what has been looked at and what comes during a pause.
         let reads = desk.fake.reads();
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
@@ -568,10 +604,51 @@ mod tests {
         assert_eq!(desk.saved(), None);
 
         copy(&desk.fake, "one", "Mail");
-        assert_eq!(desk.read().as_deref(), Some("one"));
-        copy(&desk.fake, "two", "Mail");
+        let done = desk.paste_before_the_event(EVENT_WAIT / 4);
+        assert!(matches!(done, Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved().as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn a_copy_from_a_pause_stays_out_at_the_end_of_the_session() {
+        let desk = desk();
+        desk.requests.pause();
+        copy(&desk.fake, "secret", "Mail");
+        let number = desk.fake.number();
+        desk.requests.resume(number, recording());
+        desk.fake.set_clipboard_number(number + 1);
+        desk.requests.stop(true);
+        assert!(matches!(desk.jobs.recv(), Ok(Job::Stop)));
+    }
+
+    #[test]
+    fn a_copy_that_is_done_with_stays_out_when_its_number_rises() {
+        let desk = desk();
+        copy(&desk.fake, "secret", "Vault");
+        assert_eq!(desk.read(), None);
+        assert!(matches!(desk.next(), Done::LeftOut(_)));
+        // Its program delivers it, and the title that the rule was about is another one by now.
+        copy(&desk.fake, "secret", "Mail");
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
-        assert_eq!(desk.saved().as_deref(), Some("two"));
+        assert_eq!(desk.saved(), None);
+
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        // By now the person can have deleted it from the history.
+        desk.fake.set_clipboard_number(desk.fake.number() + 1);
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved(), None);
+
+        copy(&desk.fake, "two", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("two"));
+        desk.fake.set_clipboard_number(desk.fake.number() + 1);
+        // This paste gets too late while it waits for an event. The end does not wait for one.
+        let mut aim = desk.requests.aim(Platform::target(&desk.fake));
+        aim.at -= LATEST - EVENT_WAIT / 2;
+        desk.requests.paste(clip("ours").to_vec(), aim);
+        assert!(matches!(desk.next(), Done::TooLate));
+        desk.requests.stop(true);
+        assert!(matches!(desk.jobs.recv(), Ok(Job::Stop)));
     }
 
     #[test]
@@ -580,6 +657,10 @@ mod tests {
             let desk = desk();
             copy(&desk.fake, "one", "Mail");
             desk.requests.stop(main_waits);
+            if !main_waits {
+                thread::sleep(EVENT_WAIT / 4);
+                desk.requests.read();
+            }
             assert_eq!(desk.saved().as_deref(), Some("one"));
             assert!(matches!(desk.jobs.recv(), Ok(Job::Stop)));
             assert_eq!(desk.fake.calls().contains(&"read_last"), main_waits);
@@ -610,6 +691,7 @@ mod tests {
         let held = desk.fake.hold_reads();
         let aim = desk.requests.aim(Platform::target(&desk.fake));
         desk.requests.paste(clip("ours").to_vec(), aim);
+        desk.requests.read();
         while desk.fake.reads() == 0 {
             thread::yield_now();
         }

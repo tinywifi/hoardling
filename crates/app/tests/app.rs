@@ -1719,16 +1719,37 @@ fn the_preview_shows_when_the_clip_was_copied_again() {
 
 #[test]
 fn quitting_keeps_the_last_copy() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("hoardling.db");
-    let store = Store::open(&path).unwrap().store;
-    let app = App::with(store, Settings::default());
-    app.copy("last");
-    app.view.on_event(Event::TrayQuit);
-    // Both threads have ended when nobody can send any more.
-    while let Ok(call) = app.calls.recv_timeout(PATIENCE) {
-        call(&app.view);
+    let quit = |late, after_a_pause| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hoardling.db");
+        let store = Store::open(&path).unwrap().store;
+        let app = App::with(store, Settings::default());
+        app.copy("first");
+        app.until("the read", |app| app.fake.reads() == 1);
+        app.wait();
+        if after_a_pause {
+            for command in [Command::Pause, Command::Resume] {
+                assert_eq!(app.answer(command), Ok(Vec::new()));
+            }
+        }
+        app.fake.copy(capture("last"), vec![source("Mail")]);
+        let post = app.post.clone();
+        thread::spawn(move || {
+            thread::sleep(late);
+            let _ = post.send(Box::new(|view| view.on_event(Event::ClipboardChanged)));
+        });
+        app.view.on_event(Event::TrayQuit);
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        app.until("the last copy", |_| {
+            let last = "SELECT count(*) FROM clips WHERE preview = 'last'";
+            reader.query_row(last, [], |row| row.get(0)) == Ok(1)
+        });
+    };
+    // On a Mac the event can come that late. A thread has one app at most.
+    let late = Duration::from_millis(250);
+    for (late, after_a_pause) in [(Duration::ZERO, false), (late, false), (late, true)] {
+        thread::spawn(move || quit(late, after_a_pause))
+            .join()
+            .unwrap();
     }
-    let store = Store::open(&path).unwrap().store;
-    assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
 }
