@@ -11,6 +11,7 @@ pub mod features;
 pub mod footer;
 pub mod health;
 pub mod help;
+pub mod history_view;
 pub mod hotkeys;
 pub mod images;
 pub mod instance;
