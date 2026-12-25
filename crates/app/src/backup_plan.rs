@@ -126,7 +126,8 @@ impl BackupPlan {
     /// `write` writes the whole history into an empty file that only the user can open, and must
     /// not put another file in its place. SQLite's `VACUUM INTO` takes such a file. `check` gives the
     /// number of clips of a path that opens as a history of ours, and must not change it or create
-    /// anything.
+    /// anything. It asks `hoardling_core::holds_only_ours` before anything else, because a file from
+    /// outside can hold a condition that `PRAGMA quick_check` would work on for hours.
     ///
     /// A file in the folder that `is_foreign` is not touched, not counted and not checked.
     pub fn run(

@@ -274,6 +274,7 @@ not-ours = "Hoardling cannot import this file. Choose a Ditto database, an expor
 settings-file = "This is a settings file. Use \"Import settings\" to take it over."
 too-new = "This file is from a newer version of Hoardling. Update Hoardling and try again."
 damaged = "The file is damaged, so nothing was changed. Use another copy or an older backup."
+altered = "The file holds something that does not come from Hoardling, so nothing was changed. Use another copy or an older backup."
 encrypted = "This file looks encrypted, so it cannot be read. Export the clips on the computer where it was made and import that file."
 ditto-encrypted = "This Ditto database is encrypted. Turn off its encryption in Ditto, then import it again."
 ditto-version = "This Ditto database is from a version that Hoardling does not know. Update Ditto and Hoardling, then try again."

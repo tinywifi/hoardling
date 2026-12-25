@@ -12,6 +12,8 @@ pub mod ditto;
 mod expire;
 mod incoming;
 #[cfg(feature = "store")]
+mod layout;
+#[cfg(feature = "store")]
 pub mod lock;
 mod markup;
 pub mod qr;
@@ -32,6 +34,8 @@ pub use clip::{Capture, ClipId, Format, Kind, is_png, png_size};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};
+#[cfg(feature = "store")]
+pub use layout::holds_only_ours;
 pub use rules::{
     App, AppFormats, AppList, FileRule, Matched, PatternSpec, Problem, Reason, RuleEffect,
     RuleList, RulePart, RuleSpec, Rules, Seen, Source, Verdict, Wanted, is_blank_text,

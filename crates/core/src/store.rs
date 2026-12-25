@@ -27,7 +27,7 @@ const FIRST_TOMBSTONE_ROWID: i64 = 1 << 53;
 
 // One entry per schema version. Nothing has shipped yet, so version 1 is
 // still edited in place; once it ships, changes go in a new entry.
-const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
+pub(crate) const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         seq INTEGER NOT NULL,
         hash BLOB NOT NULL,
