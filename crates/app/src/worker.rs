@@ -64,6 +64,9 @@ pub enum Job {
     /// Work that one part of the app brings along. What it gives back is called on the UI thread. It
     /// holds up every other job, copies too.
     With(Box<dyn FnOnce(&mut Store) -> Call + Send>),
+    /// Work that only looks, for a page that wants to know something. Unlike `With` it does not count as a
+    /// change: a page that asks again after each `Changed` would never come to rest.
+    Read(Box<dyn FnOnce(&Store) -> Call + Send>),
     /// Closes the history, does the work on a thread of its own and goes on with the history that
     /// comes out of it. Copies wait for that one.
     Reopen(Reopening),
@@ -386,6 +389,11 @@ impl<F: Fn(Reply)> Worker<F> {
                 // It does not say what it did.
                 self.look_for_deleted();
                 self.tidy.apply_limits(Instant::now() + self.pace.idle);
+                (self.reply)(Reply::Then(call));
+                Ok(())
+            }
+            Job::Read(work) => {
+                let call = work(self.store.as_ref().ok_or_else(not_done)?);
                 (self.reply)(Reply::Then(call));
                 Ok(())
             }
@@ -1114,6 +1122,27 @@ mod tests {
         });
         thread::sleep(2 * TRY_AGAIN);
         assert_eq!(with(&jobs, |store| store.clips().unwrap()), 0);
+    }
+
+    #[test]
+    fn work_that_only_reads_is_told_as_no_change() {
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let pace = after(Duration::from_millis(100));
+        let store = Store::in_memory().unwrap();
+        let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
+        let next = || replies.recv_timeout(Duration::from_secs(1));
+        // From the clean-up at the start.
+        assert!(matches!(next(), Ok(Reply::Changed)));
+        jobs.send(Job::Read(Box::new(|store| {
+            store.clips().unwrap();
+            Box::new(|_| {})
+        })))
+        .unwrap();
+        assert!(matches!(next(), Ok(Reply::Then(_))));
+        assert!(next().is_err());
     }
 
     #[test]

@@ -1094,19 +1094,19 @@ impl View {
         }
     }
 
-    /// Work on the history for what only this page wants to know. The answer is dropped if that page
-    /// was left, also when the same screen is open again. A change of the history sends `Job::With`
-    /// itself, because its failure has to be told in any case.
+    /// Looks something up in the history that only this page wants to know. The answer is dropped if that
+    /// page was left, also when the same screen is open again. A change of the history goes through `send`
+    /// as a `Job::With`, because its failure has to be told in any case.
     pub fn ask<P: Page, T: Send + 'static>(
         &self,
         page: &P,
-        work: impl FnOnce(&mut Store) -> T + Send + 'static,
+        work: impl FnOnce(&Store) -> T + Send + 'static,
         then: impl FnOnce(&Rc<View>, &P, T) + Send + 'static,
     ) {
         let Some(serial) = self.serial(page) else {
             return;
         };
-        self.send(Job::With(Box::new(move |store| {
+        self.send(Job::Read(Box::new(move |store| {
             let found = work(store);
             Box::new(move |view| {
                 if let Some(page) = view.still_open::<P>(serial) {
