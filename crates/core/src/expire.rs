@@ -43,7 +43,8 @@ impl Store {
     ///
     /// Nothing asks the person here. Before limits that are stricter than the last
     /// ones come here, show what [`Store::over_limits`] answers for them, and go on
-    /// with the old ones until the person has agreed.
+    /// with the old ones until the person has agreed. Do the same after an import:
+    /// its clips keep the times that they had, and can be too old at once.
     ///
     /// The write lock is held for short transactions only. As with `compact`, pause
     /// 5 ms between calls, and take true as well to mean that another connection
@@ -119,27 +120,34 @@ impl Store {
 
     fn remove_over_limits(&mut self, limits: &Limits, now: i64) -> Result<bool, Error> {
         let version = self.data_version()?;
-        let mut over = match self.picked.take() {
+        let picked = match self.picked.take() {
             Some(picked)
                 if picked.limits == *limits
                     && picked.version == version
                     && picked.changes == self.conn.total_changes() =>
             {
-                picked.over
+                picked
             }
             // This can take a while in a long history, so it runs before the lock.
-            _ => self.over(limits, now)?,
+            _ => Picked {
+                limits: limits.clone(),
+                version,
+                changes: self.conn.total_changes(),
+                over: self.over(limits, now)?,
+            },
         };
+        self.remove_picked(picked)
+    }
+
+    fn remove_picked(&mut self, mut picked: Picked) -> Result<bool, Error> {
+        let over = &mut picked.over;
         let oldest: Vec<Doomed> = over.iter().rev().take(CLIPS_PER_STEP).copied().collect();
-        let (past, _) = self.remove(&oldest, &still_over())?;
+        let (past, _) = self.remove(&oldest, &still_over(picked.version))?;
         over.truncate(over.len() - past);
-        let more = !over.is_empty();
-        self.picked = more.then(|| Picked {
-            limits: limits.clone(),
-            version,
-            changes: self.conn.total_changes(),
-            over,
-        });
+        // After a change elsewhere nothing was removed, and the next step looks again.
+        let more = !over.is_empty() || self.data_version()? != picked.version;
+        picked.changes = self.conn.total_changes();
+        self.picked = more.then_some(picked);
         Ok(more)
     }
 
@@ -219,9 +227,13 @@ pub(crate) struct Picked {
     over: Vec<Doomed>,
 }
 
-// The condition for `remove`, with the `seq` that the clip had.
-fn still_over() -> String {
-    format!("seq = ?2 AND {UNPROTECTED}")
+// The condition for `remove`, with the `seq` that the clip had. Once another
+// connection has changed something, the limit may be kept without this clip.
+fn still_over(version: i64) -> String {
+    format!(
+        "seq = ?2 AND {UNPROTECTED}
+         AND (SELECT data_version FROM pragma_data_version) = {version}"
+    )
 }
 
 fn remove_unchanged(conn: &Connection, (id, value): Doomed, still: &str) -> rusqlite::Result<()> {
@@ -247,6 +259,11 @@ mod tests {
 
     fn store_with(clips: i64) -> Store {
         let mut store = Store::in_memory().unwrap();
+        fill(&mut store, clips);
+        store
+    }
+
+    fn fill(store: &mut Store, clips: i64) {
         for i in 1..=clips {
             let formats = vec![Format {
                 name: "text/plain".into(),
@@ -260,7 +277,6 @@ mod tests {
             };
             store.add(&clip).unwrap();
         }
-        store
     }
 
     // The clips to remove for a limit of one clip, the oldest first.
@@ -293,8 +309,36 @@ mod tests {
         };
         store.conn.update_hook(Some(slow_the_second_time)).unwrap();
         let doomed = all_but_one(&store);
-        let _ = store.remove(&doomed, &still_over());
+        let version = store.data_version().unwrap();
+        let _ = store.remove(&doomed, &still_over(version));
         assert!(store.index_is_whole().unwrap());
+    }
+
+    #[test]
+    fn a_limit_that_is_kept_by_the_time_of_the_lock_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        fill(&mut store, 300);
+        let limits = Limits {
+            max_clips: Some(100),
+            ..Limits::default()
+        };
+        let picked = Picked {
+            limits: limits.clone(),
+            version: store.data_version().unwrap(),
+            changes: store.conn.total_changes(),
+            over: store.over(&limits, 0).unwrap(),
+        };
+        assert_eq!(picked.over.len(), 200);
+        // Another process is faster, and now 100 clips are left that count.
+        let newest: Vec<ClipId> = (101..=300).map(ClipId).collect();
+        let mut other = Store::open(&path).unwrap().store;
+        other.set_keep(&newest, true).unwrap();
+
+        assert!(store.remove_picked(picked).unwrap());
+        while store.expire(&limits, 0).unwrap() {}
+        assert_eq!(store.recent(1000, None).unwrap().len(), 300);
     }
 
     #[test]
@@ -302,12 +346,12 @@ mod tests {
         let mut store = store_with(5);
         let doomed = all_but_one(&store);
         assert_eq!(doomed.len(), 4);
-        // Another connection can do this before the lock is taken.
         store.set_keep(&[ClipId(2)], true).unwrap();
         store.touch(ClipId(3), 6).unwrap();
         store.set_pin(&[ClipId(4)], Some(Pin::Top)).unwrap();
 
-        assert_eq!(store.remove(&doomed, &still_over()).unwrap(), (4, true));
+        let still = still_over(store.data_version().unwrap());
+        assert_eq!(store.remove(&doomed, &still).unwrap(), (4, true));
         let left: Vec<i64> = store
             .recent(10, None)
             .unwrap()
