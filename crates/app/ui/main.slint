@@ -311,6 +311,7 @@ component FoundLabel inherits Rectangle {
         text: root.text;
         color: root.quiet && root.matches.length == 0 ? Theme.quiet : Theme.text;
         font-size: root.quiet ? Theme.small : Theme.body;
+        changed text => { }
     }
 }
 
@@ -594,6 +595,8 @@ component Preview inherits Rectangle {
     // Its top, for as long as the preview has one.
     property <length> first-match;
 
+    // Slint works a value out when somebody asks for it, and nobody asks a hidden window. Everything
+    // that takes a text or an image from `data` has a `changed`, or it would hold on to the last one.
     changed data => {
         if root.data.kind != PreviewKind.files {
             root.start-at(root.data.matches.length > 0 ? root.first-match : 0px);
@@ -622,11 +625,13 @@ component Preview inherits Rectangle {
         if !root.data.source.is-empty: QuietLabel {
             text: root.data.source;
             horizontal-stretch: 1;
+            changed text => { }
         }
 
         if !root.data.detail.is-empty: QuietLabel {
             text: root.data.detail;
             horizontal-alignment: right;
+            changed text => { }
         }
     }
 
@@ -639,6 +644,7 @@ component Preview inherits Rectangle {
         if root.is-text: Rectangle {
             property <bool> code: root.data.kind == PreviewKind.code;
             property <WrappedCode> broken: code ? root.wrap-code(root.data.text, root.data.matches, floor(root.measure * 100 / digits.preferred-width)) : { };
+            changed broken => { }
 
             // A hundred of them, because Slint rounds the width.
             digits := Text {
@@ -747,7 +753,6 @@ component Preview inherits Rectangle {
                 height: self.source.height * 1phx * self.fit;
                 accessible-role: image;
                 accessible-label: @tr("Copied image");
-                // Nobody asks a hidden window for this, so it would hold on to the last image.
                 changed source => { }
             }
         }
@@ -774,6 +779,8 @@ component Preview inherits Rectangle {
 
                 function start() {
                     root.content-y = 0;
+                    // A hidden list lets go of its rows when it is asked for one.
+                    self.ensure-row-visible(0, ScrollBehavior.instant);
                     self.seeks = (root.data.first-file + 3) * 20px > self.height;
                     if self.seeks {
                         self.ensure-row-visible(root.data.files.length - 1, ScrollBehavior.instant);
@@ -1022,6 +1029,8 @@ export component MainWindow inherits Window {
             root.typing = false;
         }
     }
+    // Like the texts of the preview, in a hidden window.
+    changed news => { }
     changed built => { root.placed = root.built; }
     changed selected => { root.show-selection(); }
     changed preview-width => { root.preview-resized(); }
@@ -1172,6 +1181,7 @@ export component MainWindow inherits Window {
 
     function drop-status() {
         root.typing = false;
+        root.kept-news = "";
         root.status = "";
     }
 

@@ -2,6 +2,7 @@
 
 use hoardling::cues::{spans, wrap_code};
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
+use i_slint_backend_testing::ElementQuery;
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{
@@ -10,9 +11,11 @@ use slint::platform::{
 };
 use slint::{
     Color, ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, PlatformError,
-    Rgb8Pixel, SharedPixelBuffer, VecModel,
+    Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,18 +23,61 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct Counting;
 
 static IN_USE: AtomicUsize = AtomicUsize::new(0);
+/// Where every block of memory starts and how long it is, once a test has asked for it.
+static BLOCKS: Mutex<Option<BTreeMap<usize, usize>>> = Mutex::new(None);
 
-// SAFETY: every call goes to the system's allocator as it is.
+thread_local! {
+    // The list of blocks takes memory too, which is not to be in it.
+    static LISTING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn with_blocks(change: impl FnOnce(&mut Option<BTreeMap<usize, usize>>)) {
+    if !LISTING.replace(true) {
+        change(&mut BLOCKS.lock().unwrap());
+        LISTING.set(false);
+    }
+}
+
+// SAFETY: every call goes to the system's allocator with the same layout.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         IN_USE.fetch_add(layout.size(), Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
+        // Without zeros, what a block held before could still be read in it.
+        let memory = unsafe { System.alloc_zeroed(layout) };
+        with_blocks(|blocks| {
+            if let Some(blocks) = blocks {
+                blocks.insert(memory as usize, layout.size());
+            }
+        });
+        memory
     }
 
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
         IN_USE.fetch_sub(layout.size(), Ordering::Relaxed);
+        with_blocks(|blocks| {
+            if let Some(blocks) = blocks {
+                blocks.remove(&(memory as usize));
+            }
+        });
         unsafe { System.dealloc(memory, layout) }
     }
+}
+
+/// What follows "zq-" anywhere in the memory in use.
+fn words_in_memory() -> BTreeSet<String> {
+    let mut found = Vec::new();
+    with_blocks(|blocks| {
+        for (start, size) in blocks.iter().flatten() {
+            // SAFETY: nobody can free the block as long as the list is locked, and all of it was
+            // written to, at least with zeros.
+            let bytes = unsafe { std::slice::from_raw_parts(*start as *const u8, *size) };
+            for (at, _) in bytes.windows(3).enumerate().filter(|(_, w)| *w == b"zq-") {
+                let word = bytes[at + 3..].iter().take_while(|b| b.is_ascii_graphic());
+                found.push(word.map(|b| char::from(*b)).collect::<String>());
+            }
+        }
+    });
+    found.into_iter().collect()
 }
 
 #[global_allocator]
@@ -209,6 +255,81 @@ fn a_hidden_window_lets_go_of_what_it_showed() {
     let (shown, after) = show(&"one line\n".repeat(2000));
     assert!(shown > before + 1_000_000, "{before} bytes, then {shown}");
     assert!(after < before + 50_000, "{before} bytes, then {after}");
+}
+
+#[test]
+fn a_hidden_window_keeps_no_word_of_a_clip() {
+    let _alone = ALONE.lock();
+    with_blocks(|blocks| *blocks = Some(BTreeMap::new()));
+    let (screen, window) = open();
+    use PreviewKind::{Code, Colour, Files, Image, Prose};
+    let mut held = Vec::new();
+    for kind in [Prose, Code, Colour, Image, Files] {
+        for found in [&[][..], &[0..1, 1..3]] {
+            let matches = || spans("zq-", found);
+            let row = |n: usize| ClipRow {
+                age: "zq-age".into(),
+                spoken_age: "zq-spoken-age".into(),
+                line: format!("zq-line-{n}").into(),
+                matches: matches(),
+                kind,
+                more: "zq-more".into(),
+                ..Default::default()
+            };
+            let file = |n: usize| PreviewFile {
+                name: format!("zq-name-{n}").into(),
+                name_matches: matches(),
+                folder: format!("zq-folder-{n}").into(),
+                folder_matches: matches(),
+            };
+            window.set_rows(ModelRc::new((0..40).map(row).collect::<VecModel<_>>()));
+            window.set_preview(PreviewData {
+                kind,
+                source: "zq-source".into(),
+                detail: "zq-detail".into(),
+                text: "zq-text and more of it\n".repeat(200).into(),
+                matches: matches(),
+                files: ModelRc::new((0..60).map(file).collect::<VecModel<_>>()),
+                ..Default::default()
+            });
+            window.show().unwrap();
+            let event = WindowEvent::WindowActiveChanged(true);
+            window.window().dispatch_event(event);
+            screen.draw();
+            for text in ["a", "b"] {
+                let text = SharedString::from(text);
+                let event = WindowEvent::KeyPressed { text: text.clone() };
+                window.window().dispatch_event(event);
+                let event = WindowEvent::KeyReleased { text };
+                window.window().dispatch_event(event);
+                screen.draw();
+            }
+            // As a screen reader does.
+            for element in ElementQuery::from_root(&window).find_all() {
+                element.accessible_label();
+                element.accessible_description();
+            }
+            let shown = words_in_memory();
+            for word in ["line-0", "source", "text", "name-0"] {
+                assert!(shown.contains(word), "{word} in {kind:?}");
+            }
+
+            let event = WindowEvent::WindowActiveChanged(false);
+            window.window().dispatch_event(event);
+            window.hide().unwrap();
+            window.set_rows(ModelRc::default());
+            window.set_preview(PreviewData::default());
+            window.set_query("".into());
+            update_timers_and_animations();
+            drop(shown);
+            let kept = words_in_memory();
+            if !kept.is_empty() {
+                held.push(format!("{kind:?}, {} matches: {kept:?}", found.len()));
+            }
+        }
+    }
+    with_blocks(|blocks| *blocks = None);
+    assert!(held.is_empty(), "{held:#?}");
 }
 
 #[test]
