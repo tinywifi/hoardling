@@ -40,7 +40,7 @@ $programs = @(
             Database = '%APPDATA%\SparkClip\history.db', '%LOCALAPPDATA%\SparkClip\history.db', '{app}\history.db'
             Table = 'clips', 'history', 'items', 'entries', 'clipboard_items', 'clipboard_history'
             Arguments = '--minimized'
-            Hotkey = 0x12, 0x56 # Alt+V
+            Hotkey = 0x5B, 0x56 # Win+V
         }
     }
 )
