@@ -62,7 +62,7 @@ impl Keymap {
     pub fn bind(&mut self, id: &str, chord: Option<&str>) -> Result<(), String> {
         let chord = match chord {
             Some(text) => normalize(text).ok_or_else(|| {
-                format!("\"{text}\" is not a key combination; write it like Ctrl+Shift+V")
+                format!("“{text}” is not a key combination; write it like Ctrl+Shift+V")
             })?,
             None => String::new(),
         };
