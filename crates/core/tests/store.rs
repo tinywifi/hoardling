@@ -694,6 +694,7 @@ fn clean_up_leaves_room_for_adds_and_deletes_between_steps() {
         other.add(&text(&word, 2000 + steps)).unwrap();
         assert_eq!(hits(&store, &word), 1);
         assert_eq!(hits(&store, "filler").min(1), 1);
+        assert_eq!(index_state(&path), None, "a whole index was taken apart");
         if steps == 5 {
             other.delete(&[second]).unwrap();
         }
@@ -763,6 +764,7 @@ fn an_add_during_the_clean_up_does_not_do_its_work() {
         other.add(&text(&long, i as i64)).unwrap();
         let pages = fs::metadata(&wal).unwrap().len() / 4096;
         assert!(pages < 100, "add {i} wrote {pages} pages");
+        assert_eq!(index_state(&path), None, "a whole index was taken apart");
         i += 1;
         assert!(i < 6000, "the clean-up never ends");
     }

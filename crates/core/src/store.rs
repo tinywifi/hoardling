@@ -45,6 +45,8 @@ const LOCK_POLLS: i32 = 1000;
 // Index pages one step of `compact` writes. A step can go over, because FTS5
 // only stops between two trigrams.
 const MERGE_PAGES: i32 = 8;
+// FTS5's own default. With less, every clip is written again more often.
+const FEWEST_TO_MERGE: i32 = 4;
 const EMPTIED_PER_STEP: u32 = 64;
 // FTS5 counts only the pages that a merge writes and not those it reads, so
 // with hardly any clips left in it one merge could go through the whole index.
@@ -500,7 +502,7 @@ impl Store {
         match state.unwrap_or(INDEX_FILLED) {
             INDEX_GIVEN_UP => return Ok(false),
             state @ (INDEX_DAMAGED | INDEX_DAMAGED_AGAIN) => self.empty_index(state)?,
-            INDEX_FILLED if !self.index_has_deleted_text()? => return Ok(false),
+            INDEX_FILLED if !self.index_has_deleted_text()? => return self.end_rewrite(),
             // Only once in a clean-up, or it might never end.
             INDEX_FILLED if state.is_none() && self.hardly_any_clip_is_left(pending)? => {
                 set_meta(&self.conn, REINDEX_KEY, INDEX_DAMAGED)?;
@@ -698,10 +700,25 @@ impl Store {
             return tx.commit();
         }
         set_meta(&tx, REWRITTEN_KEY, pending)?;
+        // FTS5 goes on with a merge only if it has at least this many segments,
+        // and says that there is nothing to merge otherwise.
+        set_fewest_to_merge(&tx, 2)?;
         add_passing_segment(&tx)?;
         tx.commit()?;
         self.merge(-MERGE_PAGES)?;
         Ok(())
+    }
+
+    // Returns whether there was a rewrite to end.
+    fn end_rewrite(&self) -> rusqlite::Result<bool> {
+        if meta(&self.conn, REWRITTEN_KEY)?.is_none() {
+            return Ok(false);
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        set_fewest_to_merge(&tx, FEWEST_TO_MERGE)?;
+        tx.execute("DELETE FROM meta WHERE key = ?1", [REWRITTEN_KEY])?;
+        tx.commit()?;
+        Ok(true)
     }
 
     // Returns whether there was anything to merge.
@@ -943,6 +960,14 @@ pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<u
 fn add_passing_segment(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("INSERT INTO clip_text (rowid, text) VALUES (-1, 'aaa')", [])?;
     conn.execute("DELETE FROM clip_text WHERE rowid = -1", [])?;
+    Ok(())
+}
+
+fn set_fewest_to_merge(conn: &Connection, segments: i32) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO clip_text (clip_text, rank) VALUES ('usermerge', ?1)",
+        [segments],
+    )?;
     Ok(())
 }
 
@@ -1234,7 +1259,7 @@ mod tests {
         let path = dir.path().join("clips.db");
         for allowed in [0, 1] {
             let mut store = Store::open(&path).unwrap().store;
-            count_delete(&store.conn).unwrap();
+            count_deleted(&store.conn, 1).unwrap();
             let mut seen = 0;
             let fail_later = move |ctx: AuthContext<'_>| match ctx.action {
                 AuthAction::Pragma {
