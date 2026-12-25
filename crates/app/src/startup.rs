@@ -286,8 +286,11 @@ pub struct Problem {
 }
 
 /// `login` is `None` when the start failed before the login entry was looked
-/// at. `settings` and `paused` are `settings::Loaded::problem` and `pause_recording`.
+/// at. `settings` and `paused` are `settings::Loaded::cause` and `pause_recording`.
 /// `data` is the error of `instance::claim` or of `check_writable`.
+///
+/// Each of them can be over while the app runs. So keep what it is made from and call this again
+/// for the status screen.
 pub fn start_problems(
     login: Option<&LoginCheck>,
     settings: Option<&str>,

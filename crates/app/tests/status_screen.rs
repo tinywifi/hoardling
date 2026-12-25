@@ -7,14 +7,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
+use hoardling::backup_plan::Trouble;
 use hoardling::health::{
-    self, Event, Health, HotkeyFault, ListenerFault, NotSaved, OpenFolder, Recording, Unlogged,
-    Way, WhyNoHotkey,
+    self, Event, Health, HotkeyFault, ListenerFault, NotSaved, OpenFolder, Recording,
+    SettingsFault, Unlogged, WhyNoHotkey,
 };
 use hoardling::lang::Lang;
 use hoardling::settings::Every;
 use hoardling::startup::{self, Checked, Elevation, LoginEntry, ProblemKind, Prompt};
-use hoardling::status_view::{self, Act, Fact, Known, LeftBehind, Point, Step, Words, steps};
+use hoardling::status_view::{self, Act, Fact, Known, Point, Step, Words, steps};
+use hoardling::sync_view;
 use hoardling_sys::{Blocked, Pasted};
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
@@ -190,7 +192,7 @@ fn fill(frame: &Frame, lang: &Lang, known: &Known, rows: &Rows) {
     update(&rows.facts, facts.collect(), |fact| &fact.id);
     data.set_report(page.report.into());
     data.set_log_help(button(page.log));
-    data.set_log_place(page.log_place.into());
+    data.set_place(page.place.into());
     data.set_copy_help(button(Some(page.copy)));
 }
 
@@ -208,10 +210,11 @@ fn well() -> Known {
         login: Some(Ok(LoginEntry::Current)),
         folder: None,
         readable_copy: None,
-        left: LeftBehind::default(),
-        backup_replaced: None,
+        old_settings: Some(None),
+        old_history: None,
+        damaged: false,
         backup_failed: None,
-        backup_foreign: None,
+        foreign_backups: false,
         backups: Every::Day,
         last_backup: Some(Some(now - Duration::from_secs(3 * 3600 + 60))),
         elevated: false,
@@ -221,6 +224,8 @@ fn well() -> Known {
         portable: false,
         history: Some((1204, 50_540_000)),
         sync: false,
+        never_send_is_cut: false,
+        sync_faults: Vec::new(),
         looks_for_updates: true,
         newer: None,
         checked: Some(Checked::UpToDate),
@@ -302,6 +307,16 @@ fn denied(kind: ProblemKind) -> startup::Problem {
     }
 }
 
+fn with_damaged_settings(events: Vec<Event>) -> Known {
+    Known {
+        start: vec![startup::Problem {
+            reason: "key with no value, expected `=`".into(),
+            ..denied(ProblemKind::Settings)
+        }],
+        ..with(events)
+    }
+}
+
 /// Every fault, as many at once as there can be.
 fn everything() -> Known {
     let refused = WhyNoHotkey::Other(Unlogged("Access is denied.".into()));
@@ -313,37 +328,34 @@ fn everything() -> Known {
         ]
         .map(denied)
         .into(),
+        login: Some(Ok(LoginEntry::Missing)),
         folder: Some(OpenFolder::WasOpen),
         readable_copy: Some("hoardling.db.old".into()),
-        left: LeftBehind {
-            settings: Some("settings.toml.bad".into()),
-            history: Some("hoardling.db.damaged-17".into()),
-        },
-        backup_replaced: Some("Another account may have a copy.".into()),
-        backup_failed: Some("The backup folder was not found. Connect its drive.".into()),
-        backup_foreign: Some("Files of others are in the backup folder.".into()),
+        old_settings: Some(Some("settings.toml.bad".into())),
+        old_history: Some("hoardling.db.damaged-17".into()),
+        damaged: true,
+        backup_failed: Some(Trouble::Missing),
+        foreign_backups: true,
         elevation: Some(Elevation::NotAtLogin),
         prompt: Some(Prompt::Ended),
         removable: true,
         sync: true,
+        sync_faults: vec![sync_view::Fault {
+            id: "a1b2 unreached".into(),
+            sentence: "The laptop was not reached. It gave no answer.".into(),
+        }],
         checked: Some(Checked::Older),
         ..with(vec![
             Event::NotSaved(NotSaved::Full),
             Event::Recording(Recording::Without(vec!["skip_apps".into()])),
             Event::RulesNotAllowed(vec!["skip-windows"]),
             Event::ListenerFailed(ListenerFault::NotStarted),
-            Event::SettingsNotSaved(Unlogged("The disk is full.".into())),
+            Event::SettingsNotSaved(SettingsFault::Other(Unlogged("The disk is full.".into()))),
             Event::MayUseApps(false),
             Event::Hotkeys(vec![
                 hotkey("hotkey", WhyNoHotkey::Taken),
                 hotkey("win-v", refused),
             ]),
-            Event::Synced {
-                peer: "laptop".into(),
-                way: Way::ToThere,
-                failed: true,
-                said: Some("The laptop was not reached.".into()),
-            },
             Event::SyncListens(false),
         ])
     }
@@ -609,6 +621,27 @@ fn a_second_click_works_nothing_that_has_just_moved_there() {
     assert_eq!(fixture.calls(), ["other settings"]);
 }
 
+/// The one beside it moves then, and nothing else on the page has to.
+#[test]
+fn the_button_for_the_log_comes_and_goes_with_a_pause() {
+    let fixture = Fixture::new(well);
+    let data = fixture.frame.global::<Condition>();
+    let log = data.get_log_help();
+    for shown in [Help::default(), log] {
+        let copy = || fixture.button("Copy the facts");
+        let before = copy().absolute_position();
+        data.set_log_help(shown);
+        fixture.settle();
+        assert_ne!(copy().absolute_position().x, before.x);
+        fixture.click(&copy());
+        assert_eq!(fixture.calls(), Vec::<String>::new());
+        wait(TOO_SOON);
+        fixture.click(&copy());
+        assert_eq!(fixture.calls(), ["copy facts"]);
+        wait(TOO_SOON);
+    }
+}
+
 /// The page scrolls to a button that takes the focus, and the button takes it with the click.
 #[test]
 fn a_button_that_is_only_half_in_sight_works_with_one_click() {
@@ -827,12 +860,9 @@ fn an_administrator_copy_offers_no_other_program() {
             "Copy the facts"
         ]
     );
-    let log = well().data.join("log.txt");
-    assert!(
-        fixture.reads(&format!("The log is here: {}", log.display())),
-        "{:?}",
-        fixture.labels(AccessibleRole::Text)
-    );
+    let place = format!("The data folder is here: {}", well().data.display());
+    let texts = fixture.labels(AccessibleRole::Text);
+    assert!(texts.contains(&place), "{texts:?}");
 }
 
 /// What each fault says and what to do about it, read from the page and not from the model.
@@ -1072,14 +1102,46 @@ fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
     pixels
 }
 
-fn save(screen: &MinimalSoftwareWindow, path: PathBuf) {
+fn draw_at_rest(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
     // Without the testing backend, timers go by the real clock and run when a picture is drawn.
     for _ in 0..3 {
         std::thread::sleep(Duration::from_millis(5));
         draw(screen);
     }
+    draw(screen)
+}
+
+/// No screen reader says it, so it is looked for in a picture.
+#[test]
+fn only_the_button_that_repairs_the_first_fault_is_filled() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let fixture = Fixture::on_this_platform("en", four_faults);
+    let width = 720;
+    screen.set_size(PhysicalSize::new(width, 900));
+    let theme = fixture.frame.global::<Theme>();
+    theme.set_wanted(ColorScheme::Light);
+    let picture = draw_at_rest(&screen);
+    let accent = theme.get_accent();
+    let accent = Rgb8Pixel::new(accent.red(), accent.green(), accent.blue());
+    for label in [
+        "Open the data folder",
+        "Record anyway",
+        "Choose other keys",
+        "Open the setting",
+        "Copy the facts",
+    ] {
+        // Left of the label.
+        let at = fixture.button(label).absolute_position();
+        let (x, y) = (at.x as u32 + 5, at.y as u32 + 14);
+        let is_filled = picture[(y * width + x) as usize] == accent;
+        assert_eq!(is_filled, label == "Open the data folder", "{label}");
+    }
+}
+
+fn save(screen: &MinimalSoftwareWindow, path: PathBuf) {
     let size = screen.size();
-    let pixels = draw(screen);
+    let pixels = draw_at_rest(screen);
     let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
     let file = std::fs::File::create(path).unwrap();
     let mut picture = png::Encoder::new(file, size.width, size.height);
@@ -1137,10 +1199,16 @@ fn pictures() {
         sync: true,
         ..well()
     };
+    let later: fn() -> Known = || Known {
+        sync: true,
+        never_send_is_cut: true,
+        ..with(vec![Event::WinVWaits(true)])
+    };
     let reasons: fn() -> Known = || Known {
         start: [ProblemKind::DataFolder, ProblemKind::LoginEntry]
             .map(denied)
             .into(),
+        login: Some(Ok(LoginEntry::Missing)),
         ..well()
     };
     let full: fn() -> Known = || with(vec![Event::NotSaved(NotSaved::Full)]);
@@ -1149,12 +1217,41 @@ fn pictures() {
         ..well()
     };
     let old: fn() -> Known = || Known {
-        left: LeftBehind {
-            settings: Some("settings.toml.bad".into()),
-            history: None,
-        },
+        old_settings: Some(Some("settings.toml.bad".into())),
         ..well()
     };
+    let locked: fn() -> Known = || Known {
+        history: None,
+        ..with(vec![Event::Recording(Recording::NoHistory)])
+    };
+    let damaged: fn() -> Known = || Known {
+        damaged: true,
+        ..well()
+    };
+    let aside: fn() -> Known = || Known {
+        old_history: Some("hoardling.db.kept-1766700000000".into()),
+        history: Some((3, 212_000)),
+        ..well()
+    };
+    let stick: fn() -> Known = || Known {
+        data: r"E:\Hoardling\data".into(),
+        folder: Some(OpenFolder::Drive),
+        portable: true,
+        removable: true,
+        ..well()
+    };
+    let installed: fn() -> Known = || Known {
+        folder: Some(OpenFolder::Drive),
+        ..well()
+    };
+    let not_corrected: fn() -> Known = || {
+        with_damaged_settings(vec![
+            Event::Recording(Recording::Unread(Vec::new())),
+            Event::SettingsNotSaved(SettingsFault::Damaged),
+        ])
+    };
+    let unread_and_paused: fn() -> Known =
+        || with_damaged_settings(vec![Event::Recording(Recording::PausedUnread(Vec::new()))]);
     let before: fn() -> Known = || with(vec![Event::Recording(Recording::Unread(Vec::new()))]);
     let anyway: fn() -> Known = || with(vec![Event::Recording(Recording::Without(Vec::new()))]);
     let some: fn() -> Known = || {
@@ -1166,6 +1263,8 @@ fn pictures() {
     let states: &[State] = &[
         ("all-well", "en", usual, well, 0),
         ("newer-version", "en", usual, newer, 0),
+        ("win-v-later", "en", usual, later, 0),
+        ("win-v-later-german", "de", usual, later, 0),
         ("one-problem", "en", usual, one_fault, 0),
         ("one-problem-focus", "en", usual, one_fault, 1),
         ("four-problems", "en", usual, four_faults, 0),
@@ -1186,6 +1285,19 @@ fn pictures() {
         ("record-anyway-german", "de", usual, anyway, 0),
         ("record-anyway-in-part", "en", usual, some, 0),
         ("old-settings", "en", usual, old, 0),
+        ("locked", "en", usual, locked, 0),
+        ("locked-german", "de", usual, locked, 0),
+        ("damaged", "en", usual, damaged, 0),
+        ("damaged-german", "de", usual, damaged, 0),
+        ("set-aside", "en", usual, aside, 0),
+        ("set-aside-german", "de", usual, aside, 0),
+        ("folder-portable", "en", usual, stick, 0),
+        ("folder-portable-german", "de", usual, stick, 0),
+        ("folder-installed", "en", usual, installed, 0),
+        ("folder-installed-german", "de", usual, installed, 0),
+        ("settings-damaged", "en", usual, not_corrected, 0),
+        ("settings-damaged-german", "de", usual, not_corrected, 0),
+        ("settings-and-pause", "en", usual, unread_and_paused, 0),
         ("readable-copy", "en", usual, copy, 0),
         ("readable-copy-german", "de", usual, copy, 0),
         ("everything", "en", (720, 2150), everything, 0),

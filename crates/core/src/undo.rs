@@ -38,11 +38,6 @@ impl Store {
         Ok(deleted)
     }
 
-    /// How many clips there are, without the deleted ones.
-    pub fn clips(&self) -> Result<u64, Error> {
-        self.count("deleted_at IS NULL")
-    }
-
     /// How many clips `clear_history` would delete.
     pub fn clearable(&self) -> Result<u64, Error> {
         self.count(UNPROTECTED)
@@ -52,6 +47,11 @@ impl Store {
     /// bring back any more. `end_undo` and then `purge_deleted` remove them all.
     pub fn deleted_waiting(&self) -> Result<u64, Error> {
         self.count("deleted_at IS NOT NULL")
+    }
+
+    /// All clips, also those that the person keeps. A deleted one is no clip any more.
+    pub fn clips(&self) -> Result<u64, Error> {
+        self.count("deleted_at IS NULL")
     }
 
     fn count(&self, which: &str) -> Result<u64, Error> {
