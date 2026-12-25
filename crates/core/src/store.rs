@@ -53,6 +53,8 @@ const DELETED_PER_CLIP: i64 = 16;
 // Text that is read for one step of filling the index again.
 const REFILL_BYTES: usize = 64 * 1024;
 const MERGE_PAGES_PER_ADD: i32 = 32;
+// `compact` does most of it then, so an `add` need not take as long.
+const MERGE_PAGES_PER_ADD_IN_CLEAN_UP: i32 = 16;
 // In an FTS5 data table the rowids from here on hold the marks of deleted rows.
 // This is part of its file format: segment ids from 1 << 16 up, shifted by 37.
 const FIRST_TOMBSTONE_ROWID: i64 = 1 << 53;
@@ -304,16 +306,24 @@ impl Store {
         Ok(done?)
     }
 
-    // FTS5's own merging is off in the schema. It would do up to 64 pages for
-    // every level of the index inside the commit of one clip, which can take a
-    // second. While a clean-up is pending, `compact` does all the merging. The
-    // clip is saved by now, so an error here is not the caller's: damage is
-    // noted, and anything else is met again by the next merge.
+    // FTS5's automatic merging is off in the schema. It would do up to 64 pages
+    // for every level of the index inside the commit of one clip, which can take
+    // a second. What cannot be turned off is that it merges a whole level once
+    // there are 16 segments on it, so this has to come before that, also while a
+    // clean-up is pending that nobody carries on with. The clip is saved by now,
+    // so an error here is not the caller's: damage is noted, and anything else
+    // is met again by the next merge.
     fn merge_a_little(&self) {
-        if !matches!(meta(&self.conn, SCRUB_KEY), Ok(None)) {
-            return;
-        }
-        if let Err(e) = self.merge(MERGE_PAGES_PER_ADD) {
+        let pages = match (meta(&self.conn, SCRUB_KEY), self.index_is_whole()) {
+            (Ok(None), Ok(true)) => MERGE_PAGES_PER_ADD,
+            (Ok(Some(deleted)), Ok(true))
+                if matches!(self.hardly_any_clip_is_left(deleted), Ok(false)) =>
+            {
+                MERGE_PAGES_PER_ADD_IN_CLEAN_UP
+            }
+            _ => return,
+        };
+        if let Err(e) = self.merge(pages) {
             let _ = self.note_index_damage(e);
         }
     }

@@ -806,6 +806,28 @@ fn clearing_a_history_takes_its_index_apart_in_small_steps() {
 }
 
 #[test]
+fn adds_with_a_clean_up_that_nobody_does_stay_small() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 20);
+    store.delete(&[ClipId(1)]).unwrap();
+
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let wal = dir.path().join("clips.db-wal");
+    let mut most = 0;
+    for i in 1..300 {
+        side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let long: String = (i * 100..i * 100 + 10).map(filler).collect();
+        store.add(&text(&long, i as i64)).unwrap();
+        most = most.max(fs::metadata(&wal).unwrap().len() / 4096);
+    }
+    assert!(most < 150, "one add wrote {most} pages");
+    compact_all(&mut store);
+    assert_index_is_whole(&path, "filler", 318);
+}
+
+#[test]
 fn no_add_merges_much_of_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
