@@ -504,21 +504,23 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<KeyRow>>) 
 // What the tests and the pictures need.
 
 fn app(language: &str) -> App {
-    let mut settings = Settings::default();
-    settings.command_hotkeys = vec![
-        CommandHotkey {
-            command: "pause".into(),
-            keys: "Ctrl+Alt+P".into(),
-        },
-        CommandHotkey {
-            command: "buffer-copy:1".into(),
-            keys: "Ctrl+Shift+F1".into(),
-        },
-        CommandHotkey {
-            command: "buffer-paste:1".into(),
-            keys: "Ctrl+Shift+F2".into(),
-        },
-    ];
+    let settings = Settings {
+        command_hotkeys: vec![
+            CommandHotkey {
+                command: "pause".into(),
+                keys: "Ctrl+Alt+P".into(),
+            },
+            CommandHotkey {
+                command: "buffer-copy:1".into(),
+                keys: "Ctrl+Shift+F1".into(),
+            },
+            CommandHotkey {
+                command: "buffer-paste:1".into(),
+                keys: "Ctrl+Shift+F2".into(),
+            },
+        ],
+        ..Settings::default()
+    };
     let mut app = App {
         lang: Lang::new(language, &[]),
         system: System::default(),
