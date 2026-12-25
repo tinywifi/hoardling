@@ -211,7 +211,7 @@ const READY: [Ready; 10] = [
             // Pins of a circuit have numbers too, but short ones.
             r#"|\bpin["']?\s*[:=]\s*["']?\d{4}"#,
         ),
-        "Password: tulip-49-harbour",
+        "Password: tulip-49",
     ),
     leave_out(
         "keys",
@@ -739,12 +739,22 @@ impl Desk {
         }
     }
 
+    /// What a ready-made rule takes beyond its name.
+    fn also(&self, pattern: &str) -> Option<String> {
+        let is_it = |ready: &Ready| ready.key == "passwords" && ready.pattern == pattern;
+        let found = READY.iter().any(is_it);
+        found.then(|| say(&self.lang, "ready-made.passwords-also").into())
+    }
+
     fn detail(&self, rule: &Rule) -> String {
         let lang = &self.lang;
         let mut parts = Vec::new();
         let app = match rule {
             Rule::Name(_) => None,
-            Rule::Pattern(rule) => rule.app.as_ref(),
+            Rule::Pattern(rule) => {
+                parts.extend(self.also(&rule.pattern));
+                rule.app.as_ref()
+            }
             Rule::Clean(rule) => {
                 let text = rule.replace.as_str();
                 if rule.pattern.is_empty() {
@@ -819,7 +829,10 @@ impl Desk {
         left.map(|ready| ReadyRule {
             id: ready.key.into(),
             name: say(&self.lang, &format!("ready-made.{}", ready.key)),
-            sample: ready.sample.into(),
+            sample: match self.also(ready.pattern) {
+                Some(also) => format!("{}, {also}", ready.sample).into(),
+                None => ready.sample.into(),
+            },
         })
         .collect()
     }
@@ -1779,6 +1792,14 @@ fn a_ready_made_rule_needs_one_key() {
     assert_eq!(fixture.listed(), ["Card numbers"]);
     // It is offered no more, and the keys are on the new rule.
     assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 5);
+    // One says before and after that it takes more than its name tells.
+    let offer = fixture.part(AccessibleRole::Button, "Passwords with a label");
+    let sample = offer.accessible_description().unwrap();
+    assert_eq!(sample, "Password: tulip-49, also in code");
+    fixture.click(&offer);
+    let taken = "Passwords with a label, also in code";
+    fixture.click(&fixture.part(AccessibleRole::ListItem, taken));
+    fixture.click(&fixture.part(AccessibleRole::Button, "Remove"));
     fixture.press(Key::Delete);
     assert!(fixture.settings().skip_patterns.is_empty());
     assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 6);
