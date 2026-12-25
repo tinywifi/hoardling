@@ -43,6 +43,9 @@ url = "https://github.com/tinywifi/hoardling/releases/download/v1.10.0/Hoardling
 - The platforms are `windows-x86_64`, `windows-aarch64` and `macos`, where one
   file serves both kinds of Mac. Both kinds of Windows get the same setup file,
   but each needs its own entry. A platform that is left out sees no update.
+- A portable copy is told about a new version but does not download it, because the
+  setup file would put a second copy with an empty history beside it. The notice
+  says to extract the new portable zip over the old folder.
 - `file` may use letters, digits, `.`, `-` and `_`, and cannot start or end with
   a dot.
 - `size` is in bytes, at most 256 MiB.
@@ -80,8 +83,8 @@ every check fails.
    the releases page hands back. The address uses the tag, as above, because
    files in a draft have a different one.
 3. Sign it: `minisign -E -Sm hoardling-update.toml`
-4. Check it as Hoardling will: `minisign -H -Vm hoardling-update.toml -P RW...`
-   Without `-H`, minisign also accepts its old signature format, which Hoardling
+4. Check it as Hoardling will: `minisign -H -Vm hoardling-update.toml -p packaging/update.pub`
+   That is the file the builds read the key from. Without `-H`, minisign also accepts its old signature format, which Hoardling
    refuses.
 5. Upload the manifest and its signature to the draft. Any later change to the
    manifest, even a line ending, needs a new signature.

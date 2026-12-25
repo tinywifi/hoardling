@@ -337,6 +337,11 @@ fn held(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
         "scheduled-backup" if state.elevated => Some("note.admin-backup"),
         "scripts" if state.elevated => Some("note.admin-scripts"),
         "app-keystrokes" if state.elevated => Some("note.admin-keys"),
+        "sync" | "peer-send" | "peer-receive" | "sync-every-copy" | "never-send-apps"
+            if state.elevated =>
+        {
+            Some("note.admin-sync")
+        }
         "outside-programs" | "programs" if !settings.scripts => Some("note.scripts-off"),
         "programs" if !settings.outside_programs => Some("note.programs-off"),
         "peer-send" | "peer-receive" | "sync-every-copy" | "never-send-apps" if !settings.sync => {
@@ -873,6 +878,14 @@ mod tests {
         for id in ["scheduled-backup", "scripts", "app-keystrokes"] {
             assert_eq!(held(&on, normal, id), None, "{id}");
             assert!(held(&on, admin, id).unwrap().contains("administrator"));
+        }
+        let sync = Settings {
+            sync: true,
+            ..Settings::default()
+        };
+        for id in ["sync", "peer-send", "peer-receive", "never-send-apps"] {
+            assert_eq!(held(&sync, normal, id), None, "{id}");
+            assert!(held(&sync, admin, id).unwrap().contains("administrator"));
         }
         let scripts_only = Settings {
             scripts: true,

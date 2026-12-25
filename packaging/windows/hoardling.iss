@@ -134,7 +134,7 @@ var
   Box: TNewCheckBox;
   Next, Stop: TNewButton;
 begin
-  Form := CreateCustomForm(ScaleX(400), ScaleY(136), False, True);
+  Form := CreateCustomForm(ScaleX(400), ScaleY(154), False, True);
   try
     Form.Caption := 'Uninstall Hoardling';
 
@@ -142,13 +142,14 @@ begin
     Note.Parent := Form;
     Note.AutoSize := False;
     Note.WordWrap := True;
-    Note.SetBounds(ScaleX(16), ScaleY(16), Form.ClientWidth - ScaleX(32), ScaleY(34));
+    Note.SetBounds(ScaleX(16), ScaleY(16), Form.ClientWidth - ScaleX(32), ScaleY(52));
     Note.Caption := 'Your clips and settings stay on this computer unless you tick the box. ' +
-      'Hoardling finds them again if you install it later.';
+      'Hoardling finds them again if you install it later. ' +
+      'Backups in a folder you chose always stay.';
 
     Box := TNewCheckBox.Create(Form);
     Box.Parent := Form;
-    Box.SetBounds(ScaleX(16), ScaleY(58), Form.ClientWidth - ScaleX(32), ScaleY(20));
+    Box.SetBounds(ScaleX(16), ScaleY(76), Form.ClientWidth - ScaleX(32), ScaleY(20));
     Box.Caption := '&Delete my clips and settings too';
 
     Next := TNewButton.Create(Form);
