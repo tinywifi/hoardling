@@ -1943,6 +1943,7 @@ version = "0.1.0"
 dependencies = [
  "hoardling-core",
  "i-slint-backend-testing",
+ "i-slint-core",
  "slint",
  "slint-build",
  "tempfile",

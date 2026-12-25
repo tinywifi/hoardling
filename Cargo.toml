@@ -19,6 +19,7 @@ getrandom = "0.4"
 hkdf = "0.13"
 hmac = { version = "0.13", features = ["zeroize"] }
 i-slint-backend-testing = "=1.19.1"
+i-slint-core = { version = "=1.19.1", default-features = false }
 libc = "0.2"
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }

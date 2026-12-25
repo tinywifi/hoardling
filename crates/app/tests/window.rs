@@ -8,6 +8,7 @@ use hoardling::{
     ClipRow, KeyHint, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme,
 };
 use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery};
+use i_slint_core::input::{InternalKeyEvent, KeyEventType};
 use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{
@@ -1531,6 +1532,45 @@ fn a_screen_reader_pastes_the_row_it_is_on() {
     assert_eq!(fixture.window.get_selected(), 4);
     let marked = rows.iter().any(|row| row.marked);
     assert!(!marked, "the app pastes every marked clip");
+}
+
+#[test]
+fn an_input_method_gets_the_keys_while_it_composes() {
+    let fixture = Fixture::new(clips(9));
+    let compose = |event_type, preedit: &str, text: &str| {
+        let mut event = InternalKeyEvent {
+            event_type,
+            preedit_text: preedit.into(),
+            ..Default::default()
+        };
+        event.key_event.text = text.into();
+        fixture.send(WindowEvent::internal(event));
+    };
+    compose(
+        KeyEventType::UpdateComposition,
+        "\u{306b}\u{307b}\u{3093}",
+        "",
+    );
+    for key in [
+        Key::Return,
+        Key::Escape,
+        Key::Delete,
+        Key::Backspace,
+        Key::DownArrow,
+        Key::PageDown,
+    ] {
+        fixture.press(key);
+    }
+    fixture.key_down(Key::Control);
+    fixture.press("3");
+    fixture.key_up(Key::Control);
+    assert_eq!(fixture.calls(), []);
+    assert_eq!(fixture.window.get_selected(), 0);
+
+    compose(KeyEventType::CommitComposition, "", "\u{65e5}\u{672c}");
+    fixture.press(Key::Return);
+    let search = Call::Search("\u{65e5}\u{672c}".into());
+    assert_eq!(fixture.calls(), [search, Call::Chosen(0, false)]);
 }
 
 #[test]
