@@ -131,7 +131,7 @@ fn mark(marker: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::external::tests::link;
     #[cfg(windows)]
@@ -139,7 +139,7 @@ mod tests {
     use tempfile::TempDir;
 
     /// Lets everyone in, also into what is made there later.
-    fn open_up(path: &Path) {
+    pub(crate) fn open_up(path: &Path) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -175,7 +175,7 @@ mod tests {
         prepare_as(dir, false)
     }
 
-    fn of(path: &Path) -> Access {
+    pub(crate) fn of(path: &Path) -> Access {
         volume::access(path, Links::Follow).unwrap()
     }
 
