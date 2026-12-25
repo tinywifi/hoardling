@@ -722,6 +722,9 @@ impl Store {
     ///
     /// A step releases up to `pages` free pages, at most 256, and with zero
     /// pages it gets no further than the index.
+    ///
+    /// Only one store should do this for a history at a time. Two of them can take
+    /// a healthy search index for damaged, and it is then made again.
     pub fn compact(&mut self, pages: u32) -> Result<CleanUp, Error> {
         let pending = meta(&self.conn, SCRUB_KEY)?;
         if pending.is_none() && (self.free_pages()? == 0 || self.is_damaged()?) {
