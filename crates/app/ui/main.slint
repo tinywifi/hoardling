@@ -1,5 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { Fade, ListView, ScrollMark } from "list.slint";
+import { Label, QuietLabel } from "parts.slint";
 
 // The tests need Palette to stand in for the system. The app sets Theme.wanted.
 export { Palette, Theme }
@@ -74,29 +76,6 @@ export struct KeyHint {
     // The words of the command, to be shown on hover.
     label: string,
     description: string,
-}
-
-component Label inherits Text {
-    color: Theme.text;
-    font-size: Theme.body;
-    vertical-alignment: center;
-    overflow: elide;
-}
-
-component QuietLabel inherits Label {
-    color: Theme.quiet;
-    font-size: Theme.small;
-}
-
-// The compiler builds only the visible rows of a component that has this name and these members.
-component ListView inherits Flickable {
-    out property <length> visible-width: self.width;
-    out property <length> visible-height: self.height;
-    mouse-drag-pan-enabled: false;
-
-    public function ensure-row-visible(row: int, behavior: ScrollBehavior) { }
-
-    @children
 }
 
 struct Area {
@@ -320,61 +299,6 @@ component FoundLabel inherits Rectangle {
         color: root.quiet && root.matches.length == 0 ? Theme.quiet : Theme.text;
         font-size: root.quiet ? Theme.small : Theme.body;
         changed text => { }
-    }
-}
-
-// Lets a list or a text run out where it goes on below, instead of cutting a line in half.
-component Fade inherits Rectangle {
-    in property <length> content;
-    in property <length> offset;
-    // How much of the content is only the room at its end.
-    in property <length> spare;
-
-    // Slint estimates the height of a list, so its end is not exact.
-    if root.content - root.spare + root.offset > root.height + 1px: shade := Rectangle {
-        y: parent.height - self.height;
-        // Higher, it would cover a last row that is there with all its letters.
-        height: Theme.row / 2;
-        background: @linear-gradient(180deg, Theme.surface.with-alpha(0), Theme.surface 90%);
-    }
-}
-
-component ScrollMark inherits Rectangle {
-    in property <length> view;
-    in property <length> content;
-    in-out property <length> offset;
-    // The same as for a Fade.
-    in property <length> spare;
-    // From the right edge.
-    in property <length> inset;
-    callback dragged();
-    property <length> hidden: root.content - root.view;
-
-    if root.hidden > root.spare: touch := TouchArea {
-        property <length> grip;
-
-        // Wider than the mark, which would be hard to catch.
-        x: parent.width - self.width;
-        width: Theme.rail;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down {
-                self.grip = self.mouse-y - mark.y;
-            }
-        }
-        moved => {
-            let share = (self.mouse-y - self.grip) / (self.height - mark.height);
-            root.offset = -share.clamp(0, 1) * root.hidden;
-            root.dragged();
-        }
-
-        mark := Rectangle {
-            x: parent.width - self.width - root.inset;
-            y: -root.offset / root.hidden * (parent.height - self.height);
-            width: 3px;
-            height: max(Theme.row, root.height * (root.view / root.content));
-            border-radius: self.width / 2;
-            background: touch.has-hover || touch.pressed ? Theme.quiet : Theme.mark;
-        }
     }
 }
 
