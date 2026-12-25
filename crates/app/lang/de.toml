@@ -340,7 +340,7 @@ label = "Eine Leerzeile dazwischen"
 text = "Lässt genau eine Leerzeile zwischen Textzeilen."
 [help.text-slug]
 label = "Slug"
-text = "Macht aus jeder Zeile eine Folge aus lateinischen Kleinbuchstaben, Ziffern und Bindestrichen und entfernt Buchstaben anderer Alphabete. Würde eine Zeile alle Buchstaben verlieren, wird nichts geändert und die Zeile genannt."
+text = "Macht aus jeder Zeile kleine Buchstaben und Ziffern beliebiger Alphabete, mit Bindestrichen verbunden, wie in Webadressen. Lateinische Buchstaben verlieren ihre Akzente."
 [help.text-ascii]
 label = "Nur ASCII"
 text = "Entfernt Akzente, ersetzt typografische Anführungszeichen und Striche durch die auf der Tastatur und entfernt, was keine solche Entsprechung hat, etwa Hebräisch, Kyrillisch und Emojis. Würde eine Zeile alle Buchstaben verlieren, wird nichts geändert und die Zeile genannt."

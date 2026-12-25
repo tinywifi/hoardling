@@ -200,7 +200,7 @@ pub const ALL: &[Entry] = &[
     command(Area::TextTools, "text-join-wrapped", "Join wrapped lines", "Joins lines that were broken inside a paragraph, and keeps empty lines, list items, headings and table rows on their own lines. A word broken after a hyphen is put back together and keeps the hyphen."),
     command(Area::TextTools, "text-one-break", "Remove empty lines", "Leaves exactly one line break between lines of text."),
     command(Area::TextTools, "text-two-breaks", "One empty line between", "Leaves exactly one empty line between lines of text."),
-    command(Area::TextTools, "text-slug", "Slug", "Turns each line into small Latin letters, digits and hyphens, as in web addresses, and removes letters of other alphabets. If a line would lose all its letters, nothing changes and you are told which line."),
+    command(Area::TextTools, "text-slug", "Slug", "Turns each line into small letters and digits of any alphabet, joined with hyphens, as in web addresses. Latin letters lose their accents."),
     command(Area::TextTools, "text-ascii", "ASCII only", "Removes accents, makes quotes and dashes plain and removes what has no plain form, such as Hebrew, Cyrillic and emoji. If a line would lose all its letters, nothing changes and you are told which line."),
     command(Area::TextTools, "text-forward-slashes", "Forward slashes", "Turns every \\ into /."),
     command(Area::TextTools, "text-back-slashes", "Backslashes", "Turns every / into \\."),
