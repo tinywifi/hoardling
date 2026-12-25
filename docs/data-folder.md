@@ -35,27 +35,36 @@ It looks at the folder at each start, before it reads anything from it:
 - **Other accounts can open it, and it holds your clips or settings.** It is closed to them,
   with all that is in it, and Hoardling tells you once. Look through your settings, scripts
   and programs then, because someone may have changed them. Restart the computer once too: a
-  program of another account that had a file open before can still read it until it ends.
+  program of another account that had a file open before can still read it until it ends. If a
+  file cannot be closed, Hoardling names it and does not start. Such a file belongs to an
+  administrator, or it is locked in the Finder.
 - **It belongs to another account, or holds a file of one.** Hoardling reads nothing from it
   and does not start. If the folder is yours, make your account its owner and give it full
   control, with everything in it. This happens with an NTFS drive that you use on two
-  computers, because each has its own accounts. If it is not yours, choose another folder.
+  computers, because each has its own accounts. If it is not yours, choose another folder. If
+  it is only a file that you do not know, move it out of the data folder. Later starts notice
+  such a file directly in the folder, in `scripts` and in `themes`.
 - **You may write to it but not change its permissions.** Hoardling uses it and tells you at
-  each start, unless it holds a file of another account. Make your account its owner, or
-  choose another folder.
+  each start, unless it holds a file of another account. Make your account the owner of the
+  folder, with everything in it, or choose another folder. If you do this only for the folder
+  itself, Hoardling cannot close the files in it and does not start.
 - **It holds only other files.** Hoardling leaves it alone and does not start, because closing
   it would take those files away from the people who share them. Choose a new folder.
-- **It is a whole drive, such as `D:\`.** Hoardling does not start, because all of the drive
-  would be closed to others. Choose a folder on it.
+- **It is a whole drive, such as `D:\` or `/Volumes/Stick`.** Hoardling does not start, because
+  all of the drive would be closed to others. Choose a folder on it.
 - **The drive cannot keep files private,** such as a USB stick with FAT or exFAT. Hoardling
   works there and tells you at each start. Everyone who gets hold of the drive can read your
   clips. Scripts and programs from the settings run there too, if you turned them on.
 - **Hoardling runs as administrator and other accounts can open the folder.** It does not
   start. Start it once without administrator rights. It then closes the folder, or says what
-  to do.
+  to do. As administrator it changes no permissions at all, because another program of yours
+  could use that to open a protected place.
+
+`hoardling quit` ends a running Hoardling in all of these cases.
 
 A symbolic link or a junction in place of the data folder is followed, and the folder it leads
-to is closed. Those inside the data folder are kept, and what they lead to is not changed. The
+to is closed. If you change the link while Hoardling runs, it stays with the old folder until
+the next start. Links inside the data folder are kept, and what they lead to is not changed. The
 file `sync.key` must not be one. A hard link is another name for the same file, so a file with
 a second name elsewhere is closed under both names.
 
@@ -72,9 +81,10 @@ computers, use [sync](sync.md).
 
 Scheduled backups go into a folder you choose. Hoardling does not change who can open that
 folder, but on a drive of your own computer only you can open the backup files in it. There
-are two exceptions:
+are three exceptions:
 
 - On a drive that cannot keep files private, everyone can open them.
+- While Hoardling runs as administrator, they have the permissions of their folder.
 - On Windows, backups on a network drive have the permissions of their folder. Your account
   can have another identity on that computer, and a file that only lets in the one from here
   could not be opened by you either.

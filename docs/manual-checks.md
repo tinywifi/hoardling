@@ -69,6 +69,17 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
      `icacls C:\HoardlingOpen /grant *S-1-5-32-545:(OI)(CI)M`, and copy `settings.toml` from
      `C:\HoardlingTest\data` into it. Then move that copy back over the old file, and start
      Hoardling. **Expected:** it says again that it closed the folder.
+  8. Let Hoardling run and give everybody access again, as in step 6. From the second
+     account, make the file `C:\HoardlingTest\data\theirs.txt`. In your account, start the
+     portable copy again. **Expected:** it names the file and does not start. Then run
+     `C:\HoardlingTest\hoardling.exe quit`. **Expected:** the Hoardling that ran has ended.
+     Delete `theirs.txt` and start Hoardling. **Expected:** it says that it closed the folder.
+- [ ] Change a link under a Hoardling that runs as administrator. In a command prompt run
+  `mklink /J C:\HoardlingLink C:\HoardlingTest\data` and make the folder
+  `C:\HoardlingOther`. In a command prompt of the administrator, run
+  `set HOARDLING_DATA=C:\HoardlingLink` and start Hoardling. In the first prompt, run
+  `rmdir C:\HoardlingLink` and `mklink /J C:\HoardlingLink C:\HoardlingOther`. Then change a
+  setting. **Expected:** `C:\HoardlingOther` stays empty.
 - [ ] On a shared folder of another computer that is not in the same domain, choose a folder for
   scheduled backups and wait for one. **Expected:** the backup is made, and you can open and
   delete the file.
