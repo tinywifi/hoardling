@@ -38,19 +38,34 @@ pub fn hints(window: &MainWindow, keys: &Keymap) -> ModelRc<KeyHint> {
         ("delete", "remove", !picked.is_empty()),
         ("clear", clear, true),
     ];
-    let shown = commands.into_iter().filter_map(|(id, action, applies)| {
-        let chord = keys.chord(id);
-        (applies && keys.command(chord) == Some(id)).then(|| KeyHint {
-            key: readable(chord).into(),
-            label: help::entry(id).map_or("", |entry| entry.label).into(),
-            description: help::entry(id).map_or("", |entry| entry.text).into(),
-            action: match picked.len() {
-                2.. if id != "clear" => format!("{action} {}", picked.len()).into(),
-                _ => action.into(),
-            },
+    let shown = commands
+        .into_iter()
+        .filter(|(_, _, applies)| *applies)
+        .map(|(id, action, _)| match picked.len() {
+            count @ 2.. if id != "clear" => key_hint(id, &format!("{action} {count}"), keys),
+            _ => key_hint(id, action, keys),
         })
-    });
+        .filter(|hint| !hint.key.is_empty());
     ModelRc::new(shown.collect::<VecModel<_>>())
+}
+
+/// The words of a command and its key, if it has one that works. `settings` of the window takes one, with
+/// no action.
+pub fn key_hint(id: &str, action: &str, keys: &Keymap) -> KeyHint {
+    let chord = keys.chord(id);
+    let works = keys.command(chord) == Some(id);
+    let (label, description) = help::entry(id).map_or(("", ""), |entry| (entry.label, entry.text));
+    KeyHint {
+        key: if works {
+            readable(chord)
+        } else {
+            String::new()
+        }
+        .into(),
+        action: action.into(),
+        label: label.into(),
+        description: description.into(),
+    }
 }
 
 /// What `row-keys` of the window takes: the digits, or whatever else is held together with Ctrl or Cmd.

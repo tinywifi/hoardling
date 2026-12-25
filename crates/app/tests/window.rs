@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::cues::{hints, row_keys, spans, wrap_code};
+use hoardling::cues::{hints, key_hint, row_keys, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::{
@@ -22,6 +22,7 @@ enum Call {
     Search(String),
     Chosen(i32, bool),
     Removed(i32),
+    Command(String),
     Dismissed,
 }
 
@@ -41,6 +42,7 @@ impl Fixture {
         let window = MainWindow::new().unwrap();
         window.set_rows(ModelRc::new(VecModel::from(rows)));
         window.set_row_keys(row_keys(&keys));
+        window.set_settings(key_hint("settings", "", &keys));
         window.on_wrap_code(wrap_code);
 
         let weak = window.as_weak();
@@ -57,6 +59,8 @@ impl Fixture {
         window.on_chosen(move |index, plain| log.borrow_mut().push(Call::Chosen(index, plain)));
         let log = calls.clone();
         window.on_removed(move |index| log.borrow_mut().push(Call::Removed(index)));
+        let log = calls.clone();
+        window.on_command(move |id| log.borrow_mut().push(Call::Command(id.into())));
         let log = calls.clone();
         window.on_dismissed(move || log.borrow_mut().push(Call::Dismissed));
 
@@ -524,12 +528,79 @@ fn delete_with_a_modifier_removes_nothing() {
     assert_eq!(fixture.calls(), []);
 }
 
+fn opened() -> Call {
+    Call::Command("settings".into())
+}
+
 #[test]
-fn tab_stays_in_the_search() {
+fn the_gear_opens_the_settings() {
     let fixture = Fixture::new(clips(3));
-    fixture.press(Key::Tab);
+    let buttons = fixture.with_role(AccessibleRole::Button);
+    let [gear] = &buttons[..] else {
+        panic!("{} buttons", buttons.len())
+    };
+    assert_eq!(gear.accessible_label().unwrap(), "Settings");
+    let chord = fixture.keys.chord("settings");
+    let words = format!("Opens the settings. {chord}");
+    assert_eq!(gear.accessible_description().unwrap(), words);
+    gear.invoke_accessible_default_action();
+    assert_eq!(fixture.calls(), [opened()]);
+
+    // A click leaves the focus in the search.
+    let (at, size) = (gear.absolute_position(), gear.size());
+    fixture.click(at.x + size.width / 2.0, at.y + size.height / 2.0);
     fixture.type_text("a");
-    assert_eq!(fixture.calls(), [Call::Search("a".into())]);
+    assert_eq!(fixture.calls(), [opened(), Call::Search("a".into())]);
+
+    let mut keys = Keymap::default();
+    keys.bind("settings", None).unwrap();
+    fixture.window.set_settings(key_hint("settings", "", &keys));
+    assert_eq!(
+        gear.accessible_description().unwrap(),
+        "Opens the settings."
+    );
+}
+
+#[test]
+fn tab_goes_to_the_gear_and_back() {
+    let fixture = Fixture::new(clips(3));
+    let ring = || ElementHandle::find_by_element_id(&fixture.window, "MainWindow::ring").count();
+    let heard = fixture.heard();
+    assert_eq!(ring(), 0);
+    fixture.press(Key::Tab);
+    assert_eq!(ring(), 1);
+    // The keys of the window go on, except for the two that press a button.
+    fixture.press(Key::Return);
+    fixture.press(' ');
+    fixture.press_with(Key::Shift, Key::Return);
+    let plain = Call::Chosen(0, true);
+    assert_eq!(fixture.calls(), [opened(), opened(), plain]);
+    fixture.hold(Key::Return, 5);
+    assert_eq!(fixture.calls(), [opened()]);
+    assert_eq!(fixture.heard(), heard);
+    fixture.press(Key::DownArrow);
+    assert_eq!(fixture.window.get_selected(), 1);
+    assert_eq!(fixture.heard(), "clip 2, 3 minutes ago");
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), [Call::Dismissed]);
+
+    for back in [Key::Tab, Key::Backtab] {
+        fixture.press(back);
+        assert_eq!(ring(), 0);
+        fixture.type_text("a");
+        assert_eq!(fixture.calls().len(), 1);
+        fixture.press(Key::Tab);
+        assert_eq!(ring(), 1);
+    }
+
+    // The window that comes back is ready for a search.
+    assert_eq!(fixture.calls(), []);
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    assert_eq!(fixture.calls(), [Call::Dismissed]);
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    assert_eq!(ring(), 0);
+    fixture.type_text("a");
+    assert_eq!(fixture.calls().len(), 1);
 }
 
 #[test]
@@ -707,7 +778,10 @@ fn the_count_never_meets_the_search() {
             let mut found = text.filter(|t| t.accessible_label().is_some_and(|l| l == count));
             let label = found.next().unwrap();
             assert!(end < label.absolute_position().x);
-            assert!(label.absolute_position().x + label.size().width <= 720.0 - 16.0);
+            let gear = &fixture.with_role(AccessibleRole::Button)[0];
+            let end = label.absolute_position().x + label.size().width;
+            assert!(end < gear.absolute_position().x);
+            assert!(gear.absolute_position().x + gear.size().width < 720.0);
         }
     }
 }

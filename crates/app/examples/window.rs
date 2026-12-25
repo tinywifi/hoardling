@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::cues::{file_row, hints, is_code, row_keys, set_age, spans, wrap_code};
+use hoardling::cues::{file_row, hints, is_code, key_hint, row_keys, set_age, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Span, Theme};
@@ -27,6 +27,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut count = 1000;
     let mut selected = None;
     let mut notice = String::new();
+    let mut query = String::new();
     let mut theme = ColorScheme::Unknown;
     let mut args = std::env::args().skip(1);
     while let (Some(name), Some(value)) = (args.next(), args.next()) {
@@ -34,6 +35,7 @@ fn main() -> Result<(), slint::PlatformError> {
             "--clips" => count = value.parse().expect("--clips takes a number"),
             "--select" => selected = value.parse().ok(),
             "--notice" => notice = value,
+            "--search" => query = value,
             "--theme" if value == "dark" => theme = ColorScheme::Dark,
             "--theme" if value == "light" => theme = ColorScheme::Light,
             _ => panic!("unknown option {name} {value}"),
@@ -44,13 +46,16 @@ fn main() -> Result<(), slint::PlatformError> {
     window.global::<Theme>().set_wanted(theme);
     window.set_notice(notice.into());
     window.set_row_keys(row_keys(&Keymap::default()));
+    window.set_settings(key_hint("settings", "", &Keymap::default()));
+    window.on_command(|id| println!("command {id}"));
     window.on_wrap_code(wrap_code);
     let mut clips = sample_clips(count);
     for (id, clip) in clips.iter_mut().enumerate() {
         clip.id = id;
     }
     let first_recent = clips.iter().position(|clip| !clip.row.pinned);
-    let selected = selected.or(first_recent).unwrap_or(0) as i32;
+    let first = first_recent.filter(|_| query.is_empty());
+    let selected = selected.or(first).unwrap_or(0) as i32;
     let demo = Rc::new(Demo {
         window: window.as_weak(),
         clips: RefCell::new(clips),
@@ -58,7 +63,8 @@ fn main() -> Result<(), slint::PlatformError> {
         anchor: Cell::default(),
         typed: Timer::default(),
     });
-    demo.search("", selected);
+    demo.search(&query, selected);
+    window.set_query(query.into());
 
     let of = demo.clone();
     window.on_key(move |text, held| of.on_key(&text, &held));

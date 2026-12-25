@@ -97,6 +97,47 @@ fn text_from_the_right_ends_at_the_right() {
 }
 
 #[test]
+fn the_gear_is_sharp_at_every_scale() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    window.show().unwrap();
+    let ink = window.global::<Theme>().get_quiet();
+    let ink = Rgb8Pixel::new(ink.red(), ink.green(), ink.blue());
+    for scale_factor in [1.0, 1.25, 1.5, 2.0] {
+        let changed = WindowEvent::ScaleFactorChanged { scale_factor };
+        window.window().dispatch_event(changed);
+        let whole = |length: f32| (length * scale_factor) as usize;
+        let size = PhysicalSize::new(whole(720.0) as u32, whole(440.0) as u32);
+        screen.0.set_size(size);
+        let pixels = screen.draw();
+        let at = |x: usize, y: usize| pixels[y * whole(720.0) + x];
+
+        let bare = at(whole(660.0), whole(10.0));
+        let drawn: Vec<_> = (whole(4.0)..whole(44.0))
+            .flat_map(|y| (whole(670.0)..whole(716.0)).map(move |x| (x, y)))
+            .filter(|(x, y)| at(*x, *y) != bare)
+            .collect();
+        let left = drawn.iter().map(|(x, _)| *x).min().unwrap();
+        let right = drawn.iter().map(|(x, _)| *x).max().unwrap();
+        let (top, bottom) = (drawn[0].1, drawn[drawn.len() - 1].1);
+        let side = right - left;
+        assert_eq!(side, bottom - top, "at {scale_factor}");
+        assert!((whole(13.0)..=whole(15.0)).contains(&(side + 1)), "{side}");
+        // Every tooth is like the others, and none ends in half a pixel.
+        for (x, y) in drawn.iter().map(|(x, y)| (x - left, y - top)) {
+            let here = at(left + x, top + y);
+            for (x, y) in [(side - x, y), (x, side - y), (y, x)] {
+                // Slint draws the four quarters of a ring not quite alike.
+                let other = at(left + x, top + y);
+                let same = here.r.abs_diff(other.r) < 32;
+                assert!(same, "{x} {y} at {scale_factor}: {here:?}, {other:?}");
+            }
+            assert!(y > 0 || here == ink, "{x} at {scale_factor}");
+        }
+    }
+}
+
+#[test]
 fn a_hidden_window_lets_go_of_what_it_showed() {
     let _alone = ALONE.lock();
     let (screen, window) = open();

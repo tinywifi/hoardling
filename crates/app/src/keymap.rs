@@ -7,7 +7,7 @@ use toml_edit::{InlineTable, Value};
 
 const MAC: bool = cfg!(target_os = "macos");
 
-const DEFAULTS: [(&str, &str); 27] = [
+const DEFAULTS: [(&str, &str); 28] = [
     ("paste", "Enter"),
     ("paste-plain", "Shift+Enter"),
     ("delete", "Delete"),
@@ -27,6 +27,7 @@ const DEFAULTS: [(&str, &str); 27] = [
     ("scroll-page-down", "Alt+PageDown"),
     ("preview", if MAC { "Cmd+P" } else { "Ctrl+P" }),
     ("keep", if MAC { "Cmd+K" } else { "Ctrl+K" }),
+    ("settings", if MAC { "Cmd+," } else { "Ctrl+," }),
     ("paste-row:1", if MAC { "Cmd+1" } else { "Ctrl+1" }),
     ("paste-row:2", if MAC { "Cmd+2" } else { "Ctrl+2" }),
     ("paste-row:3", if MAC { "Cmd+3" } else { "Ctrl+3" }),
@@ -608,10 +609,10 @@ mod tests {
 
     #[test]
     fn default_key_table_is_complete() {
-        let (first, last, keep, preview) = if cfg!(target_os = "macos") {
-            ("Cmd+Up", "Cmd+Down", "Cmd+K", "Cmd+P")
+        let (first, last, keep, preview, settings) = if cfg!(target_os = "macos") {
+            ("Cmd+Up", "Cmd+Down", "Cmd+K", "Cmd+P", "Cmd+,")
         } else {
-            ("Ctrl+Home", "Ctrl+End", "Ctrl+K", "Ctrl+P")
+            ("Ctrl+Home", "Ctrl+End", "Ctrl+K", "Ctrl+P", "Ctrl+,")
         };
         let expect = [
             ("paste", "Enter"),
@@ -632,6 +633,7 @@ mod tests {
             ("scroll-page-down", "Alt+PageDown"),
             ("preview", preview),
             ("keep", keep),
+            ("settings", settings),
         ];
         let map = Keymap::default();
         for (id, chord) in expect {
@@ -674,6 +676,7 @@ mod tests {
             (Key::DownArrow.into(), "shift", Some("extend-down")),
             (Key::PageUp.into(), "alt", Some("scroll-page-up")),
             ("p".into(), "main", Some("preview")),
+            (",".into(), "main", Some("settings")),
             ("P".into(), "main shift", None),
             ("p".into(), "", None),
             ("p".into(), "other", None),

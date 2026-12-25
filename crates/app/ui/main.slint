@@ -854,6 +854,59 @@ component Magnifier inherits Rectangle {
     }
 }
 
+component Gear inherits Rectangle {
+    in property <color> ink;
+    // All in whole pixels of the screen, or the teeth would differ from each other.
+    property <length> tooth: round(2.4px / 1phx) * 1phx;
+    property <length> long: floor(2px / 1phx) * 1phx;
+    property <length> stroke: round(1.6px / 1phx) * 1phx;
+    property <length> size: self.tooth + 2 * floor(6px / 1phx) * 1phx;
+    // The slanted teeth are drawn like the handle of the magnifier, and end as far out as the others.
+    property <length> bit: round(1.7px / 1phx) * 1phx;
+    property <length> corner: round((0.5 - sqrt(2) / 4) * self.size / 1phx) * 1phx;
+    width: self.size;
+    height: self.size;
+
+    Rectangle {
+        x: root.long;
+        y: root.long;
+        width: root.size - 2 * root.long;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: root.stroke;
+        border-color: root.ink;
+    }
+
+    for side in 2: Rectangle {
+        x: side * (root.size - root.long);
+        y: (root.size - root.tooth) / 2;
+        width: root.long;
+        height: root.tooth;
+        background: root.ink;
+    }
+
+    for side in 2: Rectangle {
+        x: (root.size - root.tooth) / 2;
+        y: side * (root.size - root.long);
+        width: root.tooth;
+        height: root.long;
+        background: root.ink;
+    }
+
+    for step in floor(1.5px / 1phx): Rectangle {
+        property <length> near: root.corner + step * 1phx;
+        property <length> far: root.size - self.near - root.bit;
+
+        for side in 4: Rectangle {
+            x: mod(side, 2) == 0 ? near : far;
+            y: side < 2 ? near : far;
+            width: root.bit;
+            height: root.bit;
+            background: root.ink;
+        }
+    }
+}
+
 component KeyHelp inherits HorizontalLayout {
     in property <KeyHint> hint;
     spacing: 5px;
@@ -891,6 +944,8 @@ export component MainWindow inherits Window {
     // What the footer shows while there is no notice, the most important first. Without room for all
     // of them, the last ones are left out.
     in property <[KeyHint]> keys;
+    // The words and the key of the button for the settings. cues::key_hint makes them.
+    in property <KeyHint> settings: { label: @tr("Settings") };
     // What the first nine rows on screen show in the place of their age while Control or Cmd is held,
     // an empty text for a row without a key.
     in property <[string]> row-keys;
@@ -904,11 +959,14 @@ export component MainWindow inherits Window {
     // A person clicked a row or moved the selection, with Shift to stretch it and Control or Cmd to
     // add to it. It also comes when the row stays the same, and never for a change by the app.
     callback moved(index: int, modifiers: KeyboardModifiers);
+    // A button was pressed that stands for this command.
+    callback command(id: string);
     callback preview-resized();
     // Breaks the lines of a preview of code. The app answers with cues::wrap_code.
     pure callback wrap-code(text: string, matches: [Span], columns: int) -> WrappedCode;
     callback dismissed();
 
+    property <bool> focused: input.has-focus || gear.has-focus;
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
     // False once a person used the mouse in the list, so that nothing pulls it away.
@@ -943,6 +1001,17 @@ export component MainWindow inherits Window {
     default-font-size: Theme.body;
     forward-focus: input;
 
+    changed focused => {
+        root.follow = true;
+        if root.focused {
+            // The window may have lost it at the button, and typing always searches at first.
+            input.focus();
+        } else {
+            root.control-held = false;
+            root.drop-status();
+            root.dismissed();
+        }
+    }
     changed rows => {
         // Without rows there is no place to stay at, and the list then lets go of all it has built.
         root.follow = root.follow || root.rows.length == 0;
@@ -1150,6 +1219,13 @@ export component MainWindow inherits Window {
         return done || types-nothing ? accept : reject;
     }
 
+    function let-go(event: KeyEvent) -> EventResult {
+        if !event.modifiers.control {
+            root.control-held = false;
+        }
+        return reject;
+    }
+
     VerticalLayout {
         Rectangle {
             height: 48px;
@@ -1159,7 +1235,7 @@ export component MainWindow inherits Window {
             Magnifier { x: Theme.edge - 10px - self.width; }
 
             count := QuietLabel {
-                x: parent.width - self.width - 2 * Theme.gap;
+                x: gear.x - 4px - self.width;
                 width: self.preferred-width;
                 text: root.count;
                 visible: !self.text.is-empty;
@@ -1197,19 +1273,45 @@ export component MainWindow inherits Window {
                     root.search(self.text);
                 }
                 key-pressed(event) => { return root.handle(event); }
-                key-released(event) => {
-                    if !event.modifiers.control {
-                        root.control-held = false;
+                key-released(event) => { return root.let-go(event); }
+            }
+
+            gear := FocusScope {
+                x: parent.width - 2 * Theme.gap - teeth.width - teeth.x;
+                width: 32px;
+                height: 32px;
+                focus-on-click: false;
+                accessible-role: button;
+                accessible-label: root.settings.label;
+                accessible-description: root.settings.description + (root.settings.key.is-empty ? "" : " " + root.settings.key);
+                accessible-action-default => { root.command("settings"); }
+                key-pressed(event) => {
+                    let held = event.modifiers;
+                    let alone = !held.control && !held.alt && !held.shift && !held.meta;
+                    if alone && (event.text == Key.Return || event.text == Key.Space) {
+                        if !event.repeat {
+                            root.command("settings");
+                        }
+                        return accept;
                     }
-                    return reject;
+                    return root.handle(event);
                 }
-                changed has-focus => {
-                    root.follow = true;
-                    if !self.has-focus {
-                        root.control-held = false;
-                        root.drop-status();
-                        root.dismissed();
-                    }
+                key-released(event) => { return root.let-go(event); }
+
+                touch := TouchArea {
+                    clicked => { root.command("settings"); }
+                }
+
+                teeth := Gear {
+                    x: floor((parent.width - self.width) / 2 / 1phx) * 1phx;
+                    y: self.x;
+                    ink: touch.has-hover ? Theme.text : Theme.quiet;
+                }
+
+                if gear.has-focus: ring := Rectangle {
+                    border-radius: Theme.radius;
+                    border-width: 2px;
+                    border-color: Theme.accent;
                 }
             }
         }
@@ -1382,7 +1484,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    // The focus stays in the search field, so nothing else would tell a screen reader which clip is
+    // The focus is never in the list, so nothing else would tell a screen reader which clip is
     // selected. With `visible: false` it would not be told either.
     spoken := Rectangle {
         x: 0;
@@ -1391,7 +1493,7 @@ export component MainWindow inherits Window {
         height: 1px;
         accessible-role: text;
         // A hidden window has no focus. It would report every row that the app clears.
-        accessible-label: !input.has-focus ? "" : root.typing && root.rows.length > 0 ? root.kept-news : root.news;
+        accessible-label: !root.focused ? "" : root.typing && root.rows.length > 0 ? root.kept-news : root.news;
         accessible-live-region: polite;
     }
 
