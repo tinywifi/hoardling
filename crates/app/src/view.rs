@@ -1233,6 +1233,21 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_was_closed_keeps_no_rows() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.open();
+        view.on_rows(view.ticket.get(), Vec::new(), false);
+        let rows = Rc::downgrade(&view.model.borrow());
+        assert!(rows.upgrade().is_some());
+        view.close();
+        assert!(rows.upgrade().is_none());
+    }
+
+    #[test]
     fn a_command_that_nobody_carries_out_is_no_success() {
         let gate = Gate::default();
         for command in [Command::Pause, Command::Resume] {

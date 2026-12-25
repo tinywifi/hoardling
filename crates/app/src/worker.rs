@@ -375,6 +375,7 @@ mod tests {
     use super::*;
     use crate::lang::Lang;
     use hoardling_core::Source;
+    use hoardling_sys::TooLarge;
     use std::path::Path;
 
     fn copy(text: &str) -> Job {
@@ -420,6 +421,39 @@ mod tests {
             _ => panic!("nothing was said"),
         }
         assert!(start.elapsed() >= keep_trying);
+    }
+
+    #[test]
+    fn a_copy_that_is_saved_later_is_told_of_like_any_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let store = Store::open(&path).unwrap().store;
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let jobs = spawn_with(store, &Settings::default(), IDLE, KEEP_TRYING, reply).unwrap();
+        let Job::Capture(mut copied, recording) = copy("one") else {
+            panic!("no copy");
+        };
+        copied.too_large = vec![TooLarge {
+            format: "text/html".into(),
+            bytes: None,
+        }];
+        jobs.send(Job::Capture(copied, recording)).unwrap();
+        thread::sleep(2 * TRY_AGAIN);
+        other.execute_batch("COMMIT").unwrap();
+        let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(next(), Reply::Problem(why) if why.contains("without its formatting")));
+        assert!(matches!(next(), Reply::Changed));
+
+        // An error that stays is told at once, and not after a minute.
+        let damage = "ALTER TABLE clips RENAME TO gone";
+        other.execute_batch(damage).unwrap();
+        jobs.send(copy("two")).unwrap();
+        assert!(matches!(next(), Reply::Problem(why) if why.contains("was not saved")));
     }
 
     #[test]

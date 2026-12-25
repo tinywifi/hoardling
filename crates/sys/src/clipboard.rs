@@ -542,6 +542,17 @@ mod tests {
         let wanted = late.recv_timeout(limit).unwrap();
         assert!(matches!(wanted, Wanted::Nothing { .. }));
 
+        // The limit is for all of it, however often it asks.
+        let asks_on = |want: &dyn Fn(&Source) -> Wanted| {
+            for _ in 0..8 {
+                thread::sleep(Duration::from_millis(100));
+                want(&Source::default());
+            }
+            Ok(None)
+        };
+        let result = read_within(Duration::from_millis(400), &|_| Wanted::All, asks_on);
+        assert!(result.is_err());
+
         let ends = read_within(limit, &|_| Wanted::All, |_| panic!("for a test"));
         assert!(matches!(ends.map_err(Error::from), Err(Error::Os(_))));
     }

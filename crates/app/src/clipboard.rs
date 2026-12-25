@@ -554,6 +554,23 @@ mod tests {
         assert_eq!(desk.fake.calls(), ["remember_target", "write", "paste"]);
     }
 
+    #[test]
+    fn a_paste_that_gets_late_during_the_last_read_leaves_the_clipboard_alone() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Mail");
+        let held = desk.fake.hold_reads();
+        let aim = desk.requests.aim(Platform::target(&desk.fake));
+        desk.requests.paste(clip("ours").to_vec(), aim);
+        while desk.fake.reads() == 0 {
+            thread::yield_now();
+        }
+        desk.fake.put_in_front(Some(2));
+        desk.fake.remember_target();
+        drop(held);
+        assert!(matches!(desk.next(), Done::TooLate));
+        assert_eq!(desk.fake.written(), []);
+    }
+
     /// The person goes to another app during each write. Also tells what the reads are allowed.
     struct Restless(Fake, Sender<Wanted>);
 

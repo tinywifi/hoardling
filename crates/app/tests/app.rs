@@ -660,6 +660,19 @@ fn escape_and_typing_forget_the_moves() {
 }
 
 #[test]
+fn closing_forgets_an_enter_that_waits() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.type_text("apple");
+    app.press(Key::Return);
+    app.view.close();
+    app.view.open();
+    app.until("the rows", |app| app.lines().len() == 2);
+    app.wait();
+    assert!(app.view.is_open());
+    assert_eq!(app.fake.written(), []);
+}
+
+#[test]
 fn a_click_during_a_search_is_for_the_clip_that_was_clicked() {
     let app = App::open_with(&["apple", "pear"]);
     app.type_text("apple");
@@ -1294,6 +1307,33 @@ fn a_slow_program_does_not_hold_up_the_end_of_the_session() {
     app.view.finish();
     // Waiting twice in vain would take this long.
     assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn copies_that_wait_for_a_locked_history_get_time_at_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let app = App::with(Store::open(&path).unwrap().store, Settings::default());
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    app.copy("one");
+    app.until("the read", |app| app.fake.reads() == 1);
+    app.wait();
+    // The thread for the clipboard is stuck, so it never tells the worker to stop.
+    let _held = app.fake.hold_reads();
+    app.copy("slow");
+    app.until("the slow read", |app| app.fake.reads() == 2);
+    let freed = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(3));
+        other.execute_batch("COMMIT").unwrap();
+        other
+    });
+    app.view.finish();
+    let clips = "SELECT count(*) FROM clips";
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    let saved: u32 = reader.query_row(clips, [], |row| row.get(0)).unwrap();
+    assert_eq!(saved, 1);
+    freed.join().unwrap();
 }
 
 #[test]
