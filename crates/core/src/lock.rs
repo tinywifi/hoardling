@@ -444,7 +444,9 @@ fn readable_copies(db: &Path) -> Vec<PathBuf> {
     if KeyFile::read(db).is_err() || !is_encrypted(db).unwrap_or(false) {
         return Vec::new();
     }
-    let copies = before_update::copies(db).into_iter().map(|(copy, _)| copy);
+    let copies = before_update::deletable(db)
+        .into_iter()
+        .map(|copy| copy.path);
     copies.filter(|c| is_plain(c).unwrap_or(true)).collect()
 }
 

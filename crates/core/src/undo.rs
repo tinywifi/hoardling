@@ -49,11 +49,11 @@ impl Store {
     pub fn clear_for_good(&mut self) -> Result<usize, Error> {
         let deleted = self.clear_history()?;
         self.end_undo()?;
-        for (copy, _) in path_of(&self.conn)
+        for copy in path_of(&self.conn)
             .into_iter()
-            .flat_map(before_update::copies)
+            .flat_map(before_update::deletable)
         {
-            Self::delete_set_aside(&copy)?;
+            before_update::remove(&copy.path)?;
         }
         Ok(deleted)
     }

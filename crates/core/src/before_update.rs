@@ -1,6 +1,7 @@
 //! The copy of a history that is made before an update changes its layout.
 use crate::lock::{create, settle_folder};
-use crate::store::{ENDINGS, Store, aside_name, free_name, move_history, with_ending};
+use crate::store::{ENDINGS, aside_name, free_name, move_history, with_ending};
+use std::collections::BTreeSet;
 use std::fs::{File, remove_file};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ const UNFINISHED: &str = ".before-update-new";
 /// under that the file and its log belong together.
 pub(crate) fn copy(history: &Path) -> io::Result<PathBuf> {
     let unfinished = with_ending(history, UNFINISHED);
-    remove(&unfinished);
+    let _ = remove(&unfinished);
     let copied = copy_files(history, &unfinished).and_then(|()| {
         let copy = free_name(history, WHY);
         // The history comes last, so a copy that has it has everything.
@@ -26,7 +27,7 @@ pub(crate) fn copy(history: &Path) -> io::Result<PathBuf> {
         Ok(copy)
     });
     if copied.is_err() {
-        remove(&unfinished);
+        let _ = remove(&unfinished);
     }
     copied
 }
@@ -49,35 +50,75 @@ fn copy_files(history: &Path, copy: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// What cannot be deleted now is tried again at the next start.
-fn remove(copy: &Path) {
+/// The history goes first, so a copy that is still there is a whole one.
+pub(crate) fn remove(copy: &Path) -> io::Result<()> {
     for ending in ENDINGS {
-        let _ = remove_file(with_ending(copy, ending));
+        match remove_file(with_ending(copy, ending)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            removed => removed?,
+        }
     }
+    Ok(())
 }
 
-/// Every copy of this history, with the time at which it was made.
-pub(crate) fn copies(history: &Path) -> Vec<(PathBuf, u128)> {
+/// A history that was set aside, or copied before an update.
+pub(crate) struct Aside {
+    pub(crate) path: PathBuf,
+    pub(crate) is_copy: bool,
+    /// None if there is only what a crash has left of it, which nobody can use.
+    pub(crate) made: Option<u128>,
+}
+
+/// All of this history that lie beside it.
+pub(crate) fn asides(history: &Path) -> Vec<Aside> {
     let name = history.file_name().and_then(|name| name.to_str());
+    let unfinished = with_ending(history, UNFINISHED);
     let folder = history.parent().map(std::fs::read_dir);
     let files = folder.into_iter().flatten().flatten().flatten();
-    files
+    let paths: BTreeSet<PathBuf> = files
         .filter_map(|file| {
-            let file = history.with_file_name(file.file_name());
-            let (of, why, ms) = aside_name(&file)?;
-            (Some(of) == name && why == WHY).then(|| (file.clone(), ms))
+            let file = file.file_name().into_string().ok()?;
+            let ending = ENDINGS[1..].iter().find(|ending| file.ends_with(*ending));
+            let whole = &file[..file.len() - ending.map_or(0, |ending| ending.len())];
+            Some(history.with_file_name(whole))
         })
-        .collect()
+        .collect();
+    let aside = |path: PathBuf| {
+        if path == unfinished {
+            let (is_copy, made) = (true, None);
+            return Some(Aside {
+                path,
+                is_copy,
+                made,
+            });
+        }
+        let (of, why, ms) = aside_name(&path)?;
+        let (is_copy, made) = (why == WHY, path.exists().then_some(ms));
+        (Some(of) == name).then(|| Aside {
+            path: path.clone(),
+            is_copy,
+            made,
+        })
+    };
+    paths.into_iter().filter_map(aside).collect()
+}
+
+/// The copies that may be deleted.
+pub(crate) fn deletable(history: &Path) -> Vec<Aside> {
+    let mut asides = asides(history);
+    asides.retain(|aside| aside.is_copy);
+    asides
 }
 
 /// Deletes the copies that have had their time, and all earlier ones once there
 /// is a new one.
 pub(crate) fn delete_old(history: &Path, new: Option<&Path>, now: i64) {
-    for (copy, made) in copies(history) {
+    for copy in deletable(history) {
         // One from the future has the time of a clock that was wrong.
-        let old = (now as u128).abs_diff(made) > KEPT_MS;
-        if new.map_or(old, |new| new != copy) {
-            let _ = Store::delete_set_aside(&copy);
+        let old = |made| (now as u128).abs_diff(made) > KEPT_MS;
+        if new.map_or(copy.made.is_none_or(old), |new| new != copy.path) {
+            // What cannot be deleted now is tried again at the next start.
+            let _ = remove(&copy.path);
         }
     }
 }
@@ -85,7 +126,7 @@ pub(crate) fn delete_old(history: &Path, new: Option<&Path>, now: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lock;
+    use crate::{Store, lock};
     use rusqlite::Connection;
 
     #[test]
@@ -100,9 +141,9 @@ mod tests {
             std::fs::write(with_ending(&history, &format!(".{WHY}-{made}")), "").unwrap();
         }
         delete_old(&history, None, NOW);
-        let mut ages: Vec<i64> = copies(&history)
+        let mut ages: Vec<i64> = deletable(&history)
             .into_iter()
-            .map(|(_, made)| NOW - made as i64)
+            .map(|copy| NOW - copy.made.unwrap() as i64)
             .collect();
         ages.sort();
         assert_eq!(ages, [-WEEK, 0, WEEK]);

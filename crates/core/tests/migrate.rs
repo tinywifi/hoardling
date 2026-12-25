@@ -59,6 +59,16 @@ fn beside(path: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
+fn names(path: &Path) -> Vec<String> {
+    beside(path).into_keys().collect()
+}
+
+fn damage(path: &Path) {
+    let mut bytes = fs::read(path).unwrap();
+    bytes[100..4096].fill(0xff);
+    fs::write(path, bytes).unwrap();
+}
+
 #[test]
 fn migration_keeps_a_copy() {
     let (dir, path) = old_history();
@@ -195,9 +205,7 @@ fn missing_file_is_reported_as_new() {
     let opened = Store::open(&empty).unwrap();
     assert!(opened.created && opened.saved_before_update.is_none());
 
-    let mut damaged = fs::read(&path).unwrap();
-    damaged[100..4096].fill(0xff);
-    fs::write(&path, damaged).unwrap();
+    damage(&path);
     let opened = Store::open(&path).unwrap();
     assert!(opened.created && opened.recovered_from.is_some());
 }
@@ -252,8 +260,7 @@ fn a_copy_goes_when_the_history_is_cleared_for_good() {
 
     assert_eq!(store.clear_for_good().unwrap(), clips);
     assert!(!copy.exists());
-    let left: Vec<String> = beside(&path).into_keys().collect();
-    assert_eq!(left, ["other.db.before-update-5"]);
+    assert_eq!(names(&path), ["other.db.before-update-5"]);
     assert_eq!(store.undo_delete().unwrap(), None);
     while store.purge_deleted(now() as i64).unwrap() {}
     assert_eq!(store.deleted_waiting().unwrap(), 0);
@@ -272,4 +279,29 @@ fn a_copy_that_cannot_be_deleted_is_reported_and_stops_no_clear() {
     fs::remove_dir(&stuck).unwrap();
     assert_eq!(store.clear_for_good().unwrap(), 0);
     assert!(beside(&path).is_empty());
+}
+
+#[test]
+fn what_a_crash_has_left_of_a_copy_goes_at_the_next_start() {
+    let (dir, path) = old_history();
+    let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
+    // Each of the three moves can be the last one before the crash.
+    let place = |name: String| fs::write(dir.path().join(name), "clips").unwrap();
+    for ending in ["", "-wal", ".key"] {
+        place(format!("clips.db.before-update-new{ending}"));
+    }
+    place(format!("clips.db.before-update-{}.key", now()));
+    place(format!("clips.db.before-update-{}-wal", now() + 1));
+    // Also beside a damaged history, for which they are of no use.
+    place(format!("clips.db.damaged-{}", now() + 2));
+    drop(Store::open(&path).unwrap());
+    assert_eq!(version(&copy), 1);
+    let copy = copy.file_name().unwrap().to_str().unwrap();
+    for file in fs::read_dir(dir.path()).unwrap() {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        assert!(
+            name.starts_with(copy) || !name.contains("before-update"),
+            "{name}"
+        );
+    }
 }
