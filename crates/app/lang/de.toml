@@ -477,7 +477,7 @@ text = "Legt den bereinigten Text auch in die Zwischenablage des Systems, sodass
 label = "Anzahl der Clips"
 text = "Löscht die ältesten Clips oberhalb dieser Anzahl endgültig. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel zählen nicht mit."
 [help.max-age-days]
-label = "Höchstalter"
+label = "Verlauf aufbewahren"
 text = "Löscht Clips endgültig, die so viele Tage lang nicht benutzt wurden. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.max-history-mb]
 label = "Größe des Verlaufs"
@@ -495,7 +495,7 @@ text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird. Behaltene, 
 label = "Größe auf dem Datenträger"
 text = "Zeigt, wo der Verlauf gespeichert ist, wie groß er ist und welche Clips den meisten Platz belegen."
 [help.compact]
-label = "Jetzt komprimieren"
+label = "Verlaufsdatei verkleinern"
 text = "Gibt den Speicherplatz gelöschter Clips an den Datenträger zurück. Bei großem Verlauf kann das eine Weile dauern."
 [help.kept-first]
 label = "Behaltene Clips zuerst"
