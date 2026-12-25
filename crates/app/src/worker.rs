@@ -804,6 +804,7 @@ mod tests {
         let left: u32 = other.query_row(count, [], |row| row.get(0)).unwrap();
         assert_eq!(left, 1);
     }
+
     #[test]
     fn a_deleted_clip_leaves_the_file_when_no_undo_can_bring_it_back() {
         let dir = tempfile::tempdir().unwrap();
