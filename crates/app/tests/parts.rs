@@ -53,6 +53,8 @@ slint::slint! {
         in-out property <int> separator;
         in-out property <string> own;
         in property <string> refusal: "That is not a name.";
+        in property <bool> takes-nothing: true;
+        in property <bool> preselected;
 
         callback edited(what: string);
         callback take(text: string) -> bool;
@@ -63,6 +65,10 @@ slint::slint! {
 
         public function focus-number() {
             number-line.focus();
+        }
+
+        public function focus-text() {
+            text-line.focus();
         }
 
         preferred-width: 480px;
@@ -134,8 +140,9 @@ slint::slint! {
                             }
                         }
 
-                        TextLine {
+                        text-line := TextLine {
                             help: root.helps[3];
+                            preselected: root.preselected;
                             held: root.held;
                             locked: root.locked;
                             value: root.text;
@@ -567,9 +574,10 @@ impl Fixture {
         let log = calls.clone();
         sheet.on_escaped(move || log.borrow_mut().push("escaped".into()));
         let log = calls.clone();
+        let window = sheet.as_weak();
         sheet.on_take(move |text| {
             log.borrow_mut().push(format!("text {text}"));
-            text != "bad"
+            text != "bad" && (!text.is_empty() || window.unwrap().get_takes_nothing())
         });
         let (log, list) = (calls.clone(), entries.clone());
         sheet.on_add_entry(move |text| {
@@ -1160,13 +1168,13 @@ fn screen_readers_can_change_every_part() {
         ]
     );
 
-    // What was not taken is said, and the old value stays.
+    // What was not taken is said. A number goes back, and a text stays to be put right.
     number.set_accessible_value("5000");
     assert!(fixture.notes().contains(&"Takes 20 to 1000.".into()));
     assert_eq!(number.accessible_value().unwrap(), "90");
     text.set_accessible_value("bad");
     assert!(fixture.notes().contains(&"That is not a name.".into()));
-    assert_eq!(text.accessible_value().unwrap(), "code.exe");
+    assert_eq!(text.accessible_value().unwrap(), "bad");
     assert_eq!(fixture.calls(), ["text bad"]);
 
     let entry = fixture.part(AccessibleRole::ListItem, "mstsc.exe");
@@ -1719,7 +1727,7 @@ fn text_is_changed_by_keyboard() {
 }
 
 #[test]
-fn text_that_is_refused_goes_back() {
+fn text_that_is_refused_stays_until_it_is_changed() {
     let fixture = Fixture::new();
     let value = || {
         fixture
@@ -1732,7 +1740,6 @@ fn text_that_is_refused_goes_back() {
     fixture.tab_to("Program for editing");
     fixture.type_text("bad");
     fixture.press(Key::Return);
-    // It can still be put right.
     assert_eq!(fixture.calls(), ["text bad"]);
     assert_eq!(value(), "bad");
     assert!(refused());
@@ -1740,19 +1747,102 @@ fn text_that_is_refused_goes_back() {
     assert!(!refused());
     fixture.press(Key::Backspace);
     fixture.press(Key::Backspace);
+
+    // Leaving with Tab or a click is no other than Enter, and what was typed can still be put right.
     fixture.press(Key::Tab);
     assert_eq!(fixture.calls(), ["text bad"]);
-    assert_eq!(value(), "");
+    for _ in 0..3 {
+        assert_eq!(value(), "bad");
+        assert!(refused());
+        fixture.press(Key::Tab);
+    }
+    // It is asked for once, and not with every move of the focus.
+    assert_eq!(fixture.calls(), [""; 0]);
+    // Another sentence is about another text.
+    fixture.sheet.set_refusal("Something else.".into());
+    wait(1);
     assert!(refused());
 
-    // Leaving asks no second time for what Enter was refused.
-    fixture.press(Key::Backtab);
-    assert!(!refused());
-    fixture.type_text("bad");
-    fixture.press(Key::Return);
-    fixture.press(Key::Tab);
-    assert_eq!(fixture.calls(), ["text bad"]);
+    fixture.tab_to("Program for editing");
     assert!(refused());
+    fixture.press(Key::End);
+    fixture.type_text("ly");
+    assert!(!refused());
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), ["text badly"]);
+    assert_eq!(value(), "badly");
+
+    // Esc brings the old text back.
+    fixture.press(Key::Backtab);
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Escape);
+    fixture.press(Key::Escape);
+    assert_eq!(value(), "badly");
+    assert!(!fixture.notes().contains(&"Something else.".into()));
+    assert_eq!(fixture.calls(), ["text bad"]);
+}
+
+#[test]
+fn enter_offers_an_empty_text_too() {
+    let fixture = Fixture::new();
+    fixture.sheet.set_takes_nothing(false);
+    fixture.sheet.set_text("".into());
+    fixture.sheet.set_refusal("A name is missing.".into());
+    fixture.tab_to("Program for editing");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text "]);
+    assert_eq!(fixture.notes(), ["A name is missing."]);
+    // Where nothing is a good answer, Enter goes on.
+    fixture.sheet.set_takes_nothing(true);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text ", "accepted"]);
+    assert_eq!(fixture.notes(), [""; 0]);
+    // Only passing through asks for nothing.
+    fixture.press(Key::Tab);
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), [""; 0]);
+}
+
+#[test]
+fn an_old_text_can_be_there_to_be_typed_over() {
+    i_slint_backend_testing::init_no_event_loop();
+    let opened = |preselected| {
+        let fixture = Fixture::on_this_platform();
+        fixture.sheet.set_preselected(preselected);
+        fixture.sheet.invoke_focus_text();
+        wait(1);
+        fixture
+    };
+    let value = |fixture: &Fixture| {
+        let line = fixture.find("Program for editing");
+        line.accessible_value().unwrap()
+    };
+    let fixture = opened(false);
+    fixture.type_text("x");
+    assert!(value(&fixture).contains("winword.exe"));
+
+    let fixture = opened(true);
+    fixture.type_text("x");
+    assert_eq!(value(&fixture), "x");
+    fixture.type_text("y");
+    assert_eq!(value(&fixture), "xy");
+    // Another window in front for a moment selects nothing.
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.type_text("z");
+    assert_eq!(value(&fixture), "xyz");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text xyz", "accepted"]);
+
+    // A click into a text that is already open only moves the caret.
+    let fixture = opened(true);
+    let line = area_of(&fixture.find("Program for editing"));
+    fixture.click(line.x + line.width - 20.0, line.y + 14.0);
+    fixture.type_text("x");
+    assert_eq!(value(&fixture), "winword.exex");
 }
 
 #[test]

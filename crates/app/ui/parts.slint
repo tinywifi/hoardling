@@ -548,9 +548,13 @@ component Field inherits Rectangle {
     // Says so until the focus moves again. The text itself is gone by then.
     out property <bool> complains;
     in property <bool> wrong: root.refused;
+    // A text that was refused stays when the focus leaves, until it is changed or given up.
+    in property <bool> keeps;
     // The ring of the focus says that something can be written here, so the line below does not.
     in property <bool> ringed: root.has-focus;
     in property <color> behind: Theme.surface;
+
+    in property <bool> preselected;
 
     // True means that the text was taken. Only then does it leave the field.
     callback offered(text: string) -> bool;
@@ -561,6 +565,8 @@ component Field inherits Rectangle {
     callback key-pressed(event: KeyEvent) -> EventResult;
 
     property <int> moves: Describe.moves;
+    // Nobody has been here since the text was set.
+    property <bool> untouched: true;
 
     property <color> paper: root.wrong ? Theme.refused : root.behind;
 
@@ -579,7 +585,7 @@ component Field inherits Rectangle {
         input.text = text;
         root.changed-by-hand = true;
         let taken = root.offer();
-        if taken || !input.has-focus {
+        if taken || !(input.has-focus || root.keeps) {
             root.put-back();
         }
         return taken;
@@ -620,6 +626,9 @@ component Field inherits Rectangle {
             root.complains = false;
             root.offer();
         }
+        if root.refused && root.keeps {
+            return;
+        }
         root.put-back();
         root.left();
     }
@@ -629,6 +638,15 @@ component Field inherits Rectangle {
         // Half of a number and half of another one would make a third.
         if !root.changed-by-hand {
             root.put-back();
+            root.untouched = !input.has-focus;
+        }
+    }
+    changed has-focus => {
+        if root.has-focus && root.untouched {
+            root.untouched = false;
+            if root.preselected {
+                input.select-all();
+            }
         }
     }
     changed moves => {
@@ -677,6 +695,10 @@ component Field inherits Rectangle {
                 edited => { root.typed(); }
                 accepted => {
                     let text = self.text;
+                    // Nothing is an answer too, and may be refused.
+                    if text.is-empty {
+                        root.changed-by-hand = true;
+                    }
                     if root.offer() {
                         root.put-back();
                         root.entered(text);
@@ -855,10 +877,16 @@ export component TextLine inherits Part {
     // Why the last text was not taken.
     in property <string> refusal;
     in property <bool> locked;
-    // True if the text is taken.
+    // The old text is selected when the focus first gets here, so that typing replaces it. For a new
+    // name in the place of an old one.
+    in property <bool> preselected;
+    // True if the text is taken. An empty one comes with Enter even if nothing was typed.
     callback edited(text: string) -> bool;
     // Enter was pressed and the text is taken, or was not changed.
     callback accepted();
+
+    // The refusal of the text that stands there. Others may share the property.
+    property <string> said;
 
     // The field takes its share of the width, so the layout must not ask for a width.
     min-width: 0;
@@ -897,7 +925,7 @@ export component TextLine inherits Part {
         width: root.width;
         padding-bottom: root.beneath;
         help: root.help;
-        note: field.complains ? root.refusal : "";
+        note: field.complains ? root.said : "";
         held: root.held;
 
         field := Field {
@@ -907,7 +935,15 @@ export component TextLine inherits Part {
             stored: root.value;
             hint: root.hint;
             locked: root.locked;
-            offered(text) => { return root.edited(text); }
+            preselected: root.preselected;
+            keeps: true;
+            offered(text) => {
+                let taken = root.edited(text);
+                if !taken {
+                    root.said = root.refusal;
+                }
+                return taken;
+            }
             entered => {
                 if !root.locked {
                     root.accepted();
