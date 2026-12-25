@@ -56,6 +56,7 @@ slint::slint! {
         in property <string> emptied;
         in property <bool> takes-nothing: true;
         in property <bool> preselected;
+        in property <string> subject: "first";
         in property <bool> code;
 
         callback edited(what: string);
@@ -145,6 +146,7 @@ slint::slint! {
                         text-line := TextLine {
                             help: root.helps[3];
                             preselected: root.preselected;
+                            subject: root.subject;
                             code: root.code;
                             held: root.held;
                             locked: root.locked;
@@ -2198,6 +2200,55 @@ fn enter_with_another_key_confirms_nothing_on_a_new_page_either() {
         enter();
         assert_eq!(pages.calls(), ["accepted"], "{:?}", char::from(held));
     }
+}
+
+#[test]
+fn a_refused_text_does_not_go_over_to_another_thing() {
+    let fixture = Fixture::new();
+    let value = || {
+        let line = fixture.find("Program for editing");
+        line.accessible_value().unwrap()
+    };
+    fixture.tab_to("Program for editing");
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), ["text bad"]);
+    // Another value of the same thing leaves it alone.
+    fixture.sheet.set_text("second.exe".into());
+    wait(1);
+    assert_eq!(value(), "bad");
+    // The screen shows the next thing in the same line.
+    fixture.sheet.set_subject("second".into());
+    wait(1);
+    assert_eq!(value(), "second.exe");
+    assert_eq!(fixture.notes(), [""; 0]);
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["accepted"]);
+}
+
+#[test]
+fn a_locked_list_without_entries_shows_the_focus() {
+    let (fixture, screen) = Fixture::drawn(480, 600);
+    while fixture.entries.row_count() > 0 {
+        fixture.entries.remove(0);
+    }
+    let accent = rgb(fixture.sheet.global::<Theme>().get_accent());
+    let ring = || {
+        let list = area_of(&fixture.part(AccessibleRole::List, "Apps to leave out"));
+        let picture = draw(&screen);
+        let rows = list.y as usize..(list.y + list.height) as usize;
+        let rows = rows.flat_map(|y| &picture[y * 480..(y + 1) * 480]);
+        rows.filter(|pixel| **pixel == accent).count() > 100
+    };
+    fixture.sheet.set_locked(true);
+    wait(1);
+    assert!(!ring());
+    fixture.tab_to("Apps to leave out");
+    // The box goes, and the focus stays.
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.described(), "Apps to leave out");
+    assert!(ring());
 }
 
 #[test]

@@ -679,6 +679,11 @@ component Field inherits Rectangle {
         root.refused = false;
     }
 
+    public function drop-draft() {
+        root.put-back();
+        root.complains = false;
+    }
+
     public function finish() {
         // What was refused with Enter is not asked for again.
         if !root.refused {
@@ -774,8 +779,7 @@ component Field inherits Rectangle {
                         return reject;
                     }
                     if event.text == Key.Escape && root.changed-by-hand {
-                        root.put-back();
-                        root.complains = false;
+                        root.drop-draft();
                         root.given-up();
                         return accept;
                     }
@@ -942,6 +946,9 @@ export component TextLine inherits Part {
     in property <string> hint;
     // Why the last text was not taken.
     in property <string> refusal;
+    // What the text belongs to, for a line that shows one thing after another. What was typed for one of
+    // them is dropped when the next one comes.
+    in property <string> subject;
     in property <bool> locked;
     // The old text is selected when the focus first gets here, so that typing replaces it. For a new
     // name in the place of an old one.
@@ -955,6 +962,7 @@ export component TextLine inherits Part {
 
     // The refusal of the text that stands there. Others may share the property.
     property <string> said;
+    changed subject => { field.drop-draft(); }
 
     // The field takes its share of the width, so the layout must not ask for a width.
     min-width: 0;
@@ -1328,6 +1336,13 @@ export component EntryList inherits Part {
             // The box of a high list may lie on the line that the keys work on.
             Describe.close();
             return accept;
+        }
+
+        // Where a list that is locked and has no entries has nothing else to show the focus on.
+        Highlight {
+            y: 0;
+            height: heading.height;
+            focused: scope.has-focus && root.count == 0;
         }
 
         VerticalLayout {
