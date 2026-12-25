@@ -439,3 +439,25 @@ fn marks_cost_nothing_once_they_are_gone() {
         assert!(after < before + 50_000, "{before} bytes, then {after}");
     }
 }
+
+// To ask for the place of every letter takes time, and that at every key of a search.
+#[test]
+fn a_very_long_match_is_marked_at_its_start() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    window.show().unwrap();
+    let ink = pixel(window.global::<Theme>().get_found());
+    let text = "word ".repeat(1200);
+    window.set_preview(PreviewData {
+        kind: PreviewKind::Prose,
+        text: text.as_str().into(),
+        matches: spans(&text, &[0..text.len(), 0..0]),
+        ..Default::default()
+    });
+    let marked = || screen.draw().iter().filter(|p| **p == ink).count();
+    assert!(marked() > 20_000);
+    for _ in 0..10 {
+        window.invoke_run("scroll-page-down".into());
+    }
+    assert_eq!(marked(), 0);
+}

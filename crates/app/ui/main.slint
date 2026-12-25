@@ -256,8 +256,9 @@ component Found inherits Rectangle {
                 }
             }
 
-            // One letter after the other, to see where the line ends.
-            for byte in self.goes-on ? span.end - span.start : 0: Rectangle {
+            // One letter after the other, to see where the line ends. That takes time, so the rest of a
+            // very long match has no mark.
+            for byte in self.goes-on ? min(span.end - span.start, 2000) : 0: Rectangle {
                 init => { field.add-letter(span.start + byte); }
             }
         }
