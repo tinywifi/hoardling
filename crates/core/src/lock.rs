@@ -63,7 +63,7 @@ impl fmt::Display for LockError {
             LockError::Db(e) => write!(f, "database error: {e}"),
             LockError::Io(e) => write!(f, "file error: {e}"),
             LockError::WrongPassword => write!(f, "the password is wrong"),
-            LockError::WrongKey => write!(f, "the key that the system kept does not fit this history"),
+            LockError::WrongKey => write!(f, "the kept key does not fit this history"),
             LockError::KeyDoesNotFit => write!(
                 f,
                 "the key does not fit the history, or the beginning of the history is damaged"
