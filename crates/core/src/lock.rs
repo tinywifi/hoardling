@@ -12,6 +12,7 @@ use std::ffi::CStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
@@ -353,12 +354,12 @@ pub fn clean_up(db: &Path) -> Result<Found, LockError> {
     })
 }
 
-// Keeps other Hoardlings away for as long as the returned file is open. The file itself stays for
+// Keeps other Hoardlings away until the returned value is dropped. The file itself stays for
 // ever, because after deleting it two of them could each lock a file of their own.
 //
 // Some network drives offer no locks. There it goes on without one, and two Hoardlings at the same
 // moment can undo each other's work.
-fn alone(db: &Path) -> Result<Option<File>, LockError> {
+fn alone(db: &Path) -> Result<Option<impl Sized>, LockError> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     let file = match private(&mut options).open(beside(db, ".lock")) {
@@ -366,10 +367,34 @@ fn alone(db: &Path) -> Result<Option<File>, LockError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         file => file?,
     };
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+    match hold_lock(file) {
+        Ok(lock) => Ok(Some(lock)),
         Err(TryLockError::WouldBlock) => Err(LockError::InUse),
         Err(TryLockError::Error(_)) => Ok(None),
+    }
+}
+
+/// `File::try_lock`, with the lock ending when the returned value is dropped.
+pub fn hold_lock(file: File) -> Result<impl Deref<Target = File>, TryLockError> {
+    file.try_lock()?;
+    Ok(Lock(file))
+}
+
+struct Lock(File);
+
+impl Deref for Lock {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+// Unlocks by name: a program that another thread is starting holds a copy of the handle for a
+// moment, and closing ours alone would leave the lock taken.
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
 }
 

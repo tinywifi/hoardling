@@ -6,6 +6,8 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hoardling_core::lock::hold_lock;
+
 use crate::settings::{Every, ScheduledBackup};
 
 /// In the data folder: tells our backups from those of another copy, and is locked while we work.
@@ -350,30 +352,21 @@ fn is_leftover(name: &str, prefix: &str) -> bool {
             .any(|suffix| name.ends_with(&format!(".db{suffix}")))
 }
 
-/// Unlocks by name: a program that another thread is starting holds a copy of the handle for a
-/// moment, and closing ours alone would leave the lock taken.
-struct Lock(File);
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
 /// `None` when another run holds the lock. The tag depends on the machine and the data folder's
 /// own path too, so that a copy of that folder is a different copy of the app.
-fn lock_and_tag(data_dir: &Path, machine: &str) -> io::Result<Option<(Lock, String)>> {
-    let mut file = OpenOptions::new()
+fn lock_and_tag(data_dir: &Path, machine: &str) -> io::Result<Option<(impl Sized, String)>> {
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(data_dir.join(ID_FILE))?;
-    match file.try_lock() {
-        Ok(()) => {}
+    let lock = match hold_lock(file) {
+        Ok(lock) => lock,
         Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(e)) => return Err(e),
-    }
+    };
+    let mut file = &*lock;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     if bytes.len() != 16 || !bytes.iter().all(u8::is_ascii_hexdigit) {
@@ -388,7 +381,7 @@ fn lock_and_tag(data_dir: &Path, machine: &str) -> io::Result<Option<(Lock, Stri
     // One spelling for each folder, whatever way the app was started.
     bytes.extend_from_slice(data_dir.canonicalize()?.as_os_str().as_encoded_bytes());
     let tag = blake3::hash(&bytes).to_hex()[..16].to_string();
-    Ok(Some((Lock(file), tag)))
+    Ok(Some((lock, tag)))
 }
 
 fn sentence(error: &io::Error) -> &'static str {

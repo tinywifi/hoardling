@@ -1,6 +1,6 @@
 use hoardling_core::lock::{
-    DbKey, Found, LockError, change_password, clean_up, decrypt, encrypt, is_encrypted, login_blob,
-    plain_copy, set_login_blob, unlock, unlock_with_login,
+    DbKey, Found, LockError, change_password, clean_up, decrypt, encrypt, hold_lock, is_encrypted,
+    login_blob, plain_copy, set_login_blob, unlock, unlock_with_login,
 };
 use rusqlite::{Connection, ErrorCode};
 use std::fs::{self, File};
@@ -532,6 +532,21 @@ fn only_one_works_on_a_history() {
     change_password(&db, &key, "another").unwrap();
     decrypt(&db, &key).unwrap();
     assert!(dir.path().join("h.db.lock").exists());
+}
+
+// A program that another thread is starting has a copy of every open file for a moment.
+#[test]
+fn a_lock_ends_although_the_file_is_still_open_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lock");
+    let file = File::create(&path).unwrap();
+    let copy = file.try_clone().unwrap();
+    let lock = hold_lock(file).unwrap();
+    let other = File::open(&path).unwrap();
+    assert!(other.try_lock().is_err());
+    drop(lock);
+    other.try_lock().unwrap();
+    drop(copy);
 }
 
 // Somebody moves the encrypted history away without its key file, and starts again.
