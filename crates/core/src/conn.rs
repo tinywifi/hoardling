@@ -2,7 +2,7 @@
 //! every other page on that connection, although a new one can read them. The end of a long value
 //! can even come back as zeros without an error. So nobody holds the connection itself: whoever
 //! needs it hands its work to `run`, which looks at the connection afterwards.
-use crate::lock::DbKey;
+use crate::lock::{self, DbKey};
 use crate::search::StopAt;
 use crate::store::{Error, tune};
 use rusqlite::config::DbConfig;
@@ -62,6 +62,7 @@ impl Conn {
             conn.set_db_config(no_copy, true)?;
             key.apply(&conn)?;
         }
+        lock::step(11);
         (self.set_up)(&mut conn, &self.stop_at, self.in_step)?;
         if self.key.is_some() {
             conn.set_db_config(no_copy, false)?;

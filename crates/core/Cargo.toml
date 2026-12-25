@@ -38,6 +38,8 @@ unicode-segmentation.workspace = true
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
+aes.workspace = true
+cbc.workspace = true
 tempfile.workspace = true
 
 [[test]]

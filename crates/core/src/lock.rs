@@ -899,12 +899,13 @@ thread_local! {
     static FAULTS: std::cell::Cell<Faults> = const {
         std::cell::Cell::new(Faults { crash_at: 0, no_links: false, full_disk: false })
     };
-    static MEANWHILE: std::cell::RefCell<Box<dyn Fn(u8)>> = std::cell::RefCell::new(Box::new(|_| {}));
+    pub(crate) static MEANWHILE: std::cell::RefCell<Box<dyn Fn(u8)>> = std::cell::RefCell::new(Box::new(|_| {}));
 }
 
 // A test does something here that comes from another program, or unwinds, so that nothing after it
-// runs, as in a crash.
-fn step(_at: u8) {
+// runs, as in a crash. The numbers up to 6 are the steps of a change, and the others those of
+// `store.rs` and `conn.rs`.
+pub(crate) fn step(_at: u8) {
     #[cfg(test)]
     {
         MEANWHILE.with_borrow(|run| run(_at));

@@ -1791,7 +1791,11 @@ fn set_aside_with_key(path: &Path, why: &str) -> std::io::Result<Option<PathBuf>
         .iter()
         .chain(&[".key"])
         .filter(left)
-        .try_for_each(|ending| copy(&with_ending(path, ending), &with_ending(&kept, ending)));
+        .try_for_each(|ending| {
+            lock::step(12);
+            copy(&with_ending(path, ending), &with_ending(&kept, ending))
+        });
+    lock::step(13);
     let moved = copied.and_then(|()| match there {
         true => std::fs::rename(path, &kept),
         false => Ok(()),
@@ -1804,6 +1808,7 @@ fn set_aside_with_key(path: &Path, why: &str) -> std::io::Result<Option<PathBuf>
     }
     // SQLite would replay what is still here into the new history.
     for ending in ["-wal", "-shm", "-journal"] {
+        lock::step(14);
         remove(&with_ending(path, ending))?;
     }
     Ok(there.then_some(kept))
@@ -1870,7 +1875,10 @@ fn with_ending(path: &Path, ending: &str) -> PathBuf {
 mod tests {
     use super::*;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    use std::thread;
+    use std::collections::BTreeMap;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::{env, fs, thread};
 
     #[test]
     fn a_history_that_cannot_be_moved_whole_stays_where_it_is() {
@@ -1899,6 +1907,319 @@ mod tests {
             .query_row("PRAGMA checkpoint_fullfsync", [], |r| r.get(0))
             .unwrap();
         assert_eq!(on, 1);
+    }
+
+    const PASSWORD: &str = "correct horse";
+    const CLIPS: usize = 30;
+
+    fn clip(text: &str) -> Capture {
+        Capture {
+            formats: vec![plain_text(text)],
+            source_app: None,
+            at: 1,
+            origin: Origin::default(),
+        }
+    }
+
+    fn previews(store: &Store) -> Vec<String> {
+        let rows = store.recent(1000, None).unwrap();
+        rows.into_iter().map(|row| row.preview).collect()
+    }
+
+    fn files_in(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        let files = fs::read_dir(dir).unwrap().map(|file| {
+            let file = file.unwrap();
+            let name = file.file_name().into_string().unwrap();
+            (name, fs::read(file.path()).unwrap_or_default())
+        });
+        files.filter(|(name, _)| !name.ends_with(".lock")).collect()
+    }
+
+    // What a crash leaves of a history with a clip that is only in its log.
+    fn after_a_crash(encrypted: bool) -> BTreeMap<String, Vec<u8>> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        for i in 1..CLIPS {
+            store.add(&clip(&format!("clip {i}"))).unwrap();
+        }
+        if encrypted {
+            store = store.encrypt(PASSWORD).store.unwrap();
+        }
+        store.add(&clip("only in the log")).unwrap();
+        let mut files = files_in(dir.path());
+        files.remove("clips.db-shm");
+        files
+    }
+
+    // What the killed program works on.
+    fn work(what: &str, path: &Path) {
+        match what {
+            "encrypt" => {
+                let done = Store::open(path).unwrap().store.encrypt(PASSWORD);
+                assert!(done.refused.is_none(), "{:?}", done.refused);
+            }
+            "decrypt" => {
+                let key = lock::unlock(path, PASSWORD).unwrap();
+                let done = Store::open_with(path, &key).unwrap().store.decrypt();
+                assert!(done.refused.is_none(), "{:?}", done.refused);
+            }
+            _ => {
+                let key = lock::unlock(path, PASSWORD).unwrap();
+                Store::start_anew(path, &key).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn the_program_that_is_killed() {
+        let Ok(what) = env::var("HOARDLING_WORK") else {
+            return;
+        };
+        let at: usize = env::var("HOARDLING_STEP").unwrap().parse().unwrap();
+        let steps = Cell::new(0);
+        lock::MEANWHILE.set(Box::new(move |step| {
+            steps.set(steps.get() + 1);
+            if steps.get() == at {
+                println!("\nat step {step}");
+                loop {
+                    thread::park();
+                }
+            }
+        }));
+        work(&what, Path::new(&env::var("HOARDLING_PATH").unwrap()));
+    }
+
+    // Kills it at its step number `at`. Returns which one of the code that was, or none if the
+    // work was done before.
+    fn killed(what: &str, path: &Path, at: usize) -> Option<String> {
+        let mut program = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "store::tests::the_program_that_is_killed"])
+            .arg("--nocapture")
+            .env("HOARDLING_WORK", what)
+            .env("HOARDLING_STEP", at.to_string())
+            .env("HOARDLING_PATH", path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(program.stdout.take().unwrap()).lines();
+        let step = lines
+            .map_while(Result::ok)
+            .find_map(|line| Some(line.strip_prefix("at step ")?.to_owned()));
+        if step.is_some() {
+            program.kill().unwrap();
+        }
+        assert_eq!(
+            program.wait().unwrap().success(),
+            step.is_none(),
+            "{what} {at}"
+        );
+        step
+    }
+
+    fn lay_out(files: &BTreeMap<String, Vec<u8>>, dir: &Path) -> PathBuf {
+        for (name, bytes) in files {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+        dir.join("clips.db")
+    }
+
+    fn open_any(path: &Path) -> Store {
+        match Store::open(path) {
+            Err(Error::NeedsPassword { plain_copy, .. }) => {
+                assert_eq!(plain_copy, None);
+                let key = lock::unlock(path, PASSWORD).unwrap();
+                Store::open_with(path, &key).unwrap().store
+            }
+            opened => opened.unwrap().store,
+        }
+    }
+
+    #[test]
+    fn a_change_that_is_killed_loses_no_clip() {
+        for (what, on) in [("encrypt", true), ("decrypt", false)] {
+            let files = after_a_crash(!on);
+            let mut seen = Vec::new();
+            for at in 1.. {
+                let dir = tempfile::tempdir().unwrap();
+                let path = lay_out(&files, dir.path());
+                let step = killed(what, &path, at);
+                let store = open_any(&path);
+                let clips = previews(&store);
+                assert_eq!(clips.len(), CLIPS, "{what} {step:?}");
+                assert_eq!(clips[0], "only in the log", "{what} {step:?}");
+                let encrypted = store.key().is_some();
+                drop(store);
+                let left: Vec<String> = files_in(dir.path()).into_keys().collect();
+                // A key file that was not used yet is replaced the next time.
+                let known = left == ["clips.db"] || left == ["clips.db", "clips.db.key"];
+                assert!(
+                    known && (!encrypted || left.len() == 2),
+                    "{step:?}: {left:?}"
+                );
+                let Some(step) = step else {
+                    assert_eq!(encrypted, on);
+                    break;
+                };
+                seen.push(step);
+                // The change can be made after all.
+                if encrypted != on {
+                    work(what, &path);
+                    let store = open_any(&path);
+                    assert_eq!(store.key().is_some(), on);
+                    assert_eq!(previews(&store), clips);
+                }
+            }
+            for step in ["1", "2", "3", "4", "5"] {
+                assert!(seen.iter().any(|s| s == step), "{what}: {seen:?}");
+            }
+        }
+    }
+
+    // Until the new history is there, and afterwards, the old one is whole in one place.
+    #[test]
+    fn a_new_history_that_is_killed_while_it_starts_loses_no_clip() {
+        let files = after_a_crash(true);
+        let mut damaged = files.clone();
+        damaged.get_mut("clips.db").unwrap()[..4096].fill(0xa5);
+        let log = damaged.get_mut("clips.db-wal").unwrap();
+        // The first page is in the log too, and counts more than the one in the history.
+        log.clear();
+        log.extend(b"not a log, but it has to stay as well");
+        let mut gone = files.clone();
+        gone.remove("clips.db");
+        for (what, files) in [("damaged", damaged), ("gone", gone)] {
+            let mut seen = Vec::new();
+            for at in 1.. {
+                let dir = tempfile::tempdir().unwrap();
+                let path = lay_out(&files, dir.path());
+                let step = killed("anew", &path, at);
+                let whole = |now: &BTreeMap<String, Vec<u8>>| {
+                    let places = now.keys().filter_map(|name| name.strip_suffix(".key"));
+                    places.into_iter().any(|place| {
+                        files.iter().all(|(name, bytes)| {
+                            let ending = name.strip_prefix("clips.db").unwrap();
+                            now.get(&format!("{place}{ending}")) == Some(bytes)
+                        })
+                    })
+                };
+                let now = files_in(dir.path());
+                assert!(whole(&now), "{what} {step:?}: {:?}", now.keys());
+                assert!(now["clips.db.key"] == files["clips.db.key"]);
+
+                // The next start, where the person has to choose again if it was too early.
+                let key = lock::unlock(&path, PASSWORD).unwrap();
+                let mut store = Store::start_anew(&path, &key).unwrap().store;
+                assert!(previews(&store).is_empty());
+                store.add(&clip("fresh")).unwrap();
+                drop(store);
+                assert_eq!(previews(&open_any(&path)), ["fresh"]);
+                let now = files_in(dir.path());
+                assert!(whole(&now), "{what} {step:?}: {:?}", now.keys());
+                let Some(step) = step else {
+                    break;
+                };
+                seen.push(step);
+            }
+            for step in ["11", "12", "13", "14"] {
+                assert!(seen.iter().any(|s| s == step), "{what}: {seen:?}");
+            }
+        }
+    }
+
+    // On Windows it can be open in another program.
+    #[test]
+    fn the_old_history_that_cannot_be_deleted_is_told_after_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let old = with_ending(&path, ".old");
+        let stays = old.clone();
+        lock::MEANWHILE.set(Box::new(move |at| {
+            // A folder cannot be deleted like a file.
+            if at == 5 {
+                fs::remove_file(&stays).unwrap();
+                fs::create_dir(&stays).unwrap();
+            }
+        }));
+        let done = Store::open(&path).unwrap().store.encrypt(PASSWORD);
+        assert!(done.refused.is_none(), "{:?}", done.refused);
+        assert_eq!(done.plain_copy, Some(old.clone()));
+        fs::remove_dir(&old).unwrap();
+        // Nothing that is left after this one can be read by others.
+        let done = done.store.unwrap().decrypt();
+        lock::MEANWHILE.set(Box::new(|_| {}));
+        assert!(done.refused.is_none(), "{:?}", done.refused);
+        assert_eq!(done.plain_copy, None);
+    }
+
+    // An encrypted history in which clip 1 cannot be read.
+    fn with_a_damaged_page(dir: &Path) -> Store {
+        let path = dir.join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        for i in 1..CLIPS {
+            store
+                .add(&clip(&format!("clip {i} {}", "x".repeat(2000))))
+                .unwrap();
+        }
+        let mut store = store.encrypt(PASSWORD).store.unwrap();
+        let sql = "SELECT pageno FROM dbstat WHERE name = 'formats' AND pagetype = 'leaf'
+                   ORDER BY path";
+        let page = store
+            .conn
+            .raw()
+            .query_row(sql, [], |r| r.get::<_, i64>(0));
+        let page = page.unwrap() as usize;
+        let key = store.conn.close().unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[(page - 1) * 4096..page * 4096].fill(0xa5);
+        fs::write(&path, bytes).unwrap();
+        Store::open_with(&path, &key).unwrap().store
+    }
+
+    // Within a step nobody waits for a lock, and the log is copied sooner.
+    #[test]
+    fn a_connection_that_is_replaced_in_a_step_goes_on_like_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = with_a_damaged_page(dir.path());
+        let settings = |store: &mut Store| {
+            [
+                "busy_timeout",
+                "wal_autocheckpoint",
+                "cache_size",
+                "foreign_keys",
+            ]
+            .map(|name| {
+                let sql = format!("PRAGMA {name}");
+                let value = store.conn.raw().query_row(&sql, [], |r| r.get::<_, i64>(0));
+                value.unwrap()
+            })
+        };
+        for in_step in [false, true, false] {
+            store.conn.set_in_step(in_step).unwrap();
+            let (before, opened) = (settings(&mut store), store.conn.times_opened());
+            assert!(store.formats(ClipId(1)).is_err());
+            assert_eq!(store.conn.times_opened(), opened + 1);
+            assert_eq!(settings(&mut store), before, "in a step: {in_step}");
+        }
+    }
+
+    // Windows does not let anybody take the file away while it is open.
+    #[cfg(unix)]
+    #[test]
+    fn a_history_that_is_gone_after_damage_does_not_come_back_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = with_a_damaged_page(dir.path());
+        let (path, away) = (dir.path().join("clips.db"), dir.path().join("away"));
+        fs::rename(&path, &away).unwrap();
+        assert!(store.formats(ClipId(1)).is_err());
+        for _ in 0..2 {
+            let refused = store.add(&clip("nowhere"));
+            assert!(matches!(refused, Err(Error::Db(_))), "{refused:?}");
+            assert!(!path.exists());
+        }
+        fs::rename(&away, &path).unwrap();
+        store.add(&clip("somewhere")).unwrap();
+        assert_eq!(previews(&store).len(), CLIPS);
     }
 
     #[test]
