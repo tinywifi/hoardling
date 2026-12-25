@@ -1797,6 +1797,32 @@ mod tests {
     }
 
     #[test]
+    fn an_index_that_another_connection_found_damaged_is_no_damaged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        let fail = |store: &Store| {
+            let corrupt = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            let failed = store.write(|_| -> Result<(), Error> {
+                Err(rusqlite::Error::SqliteFailure(corrupt, None).into())
+            });
+            assert!(failed.is_err());
+        };
+        // Runs once the lock is free, before `write` looks at the index again.
+        let other = Connection::open(&path).unwrap();
+        let mark = move || mark_index_damaged(&other).unwrap();
+        store.conn.rollback_hook(Some(mark)).unwrap();
+        fail(&store);
+        assert!(!store.index_is_whole().unwrap());
+        assert!(!store.is_damaged().unwrap());
+
+        // Now the index is out of use from the start.
+        store.conn.rollback_hook(None::<fn()>).unwrap();
+        fail(&store);
+        assert!(store.is_damaged().unwrap());
+    }
+
+    #[test]
     fn only_damage_to_the_index_puts_it_out_of_use() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clips.db");
