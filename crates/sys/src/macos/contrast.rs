@@ -8,6 +8,7 @@ use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification};
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 /// Any thread.
 pub fn read() -> Contrast {
@@ -30,8 +31,12 @@ pub fn watch(on_change: Box<dyn Fn(Contrast)>) -> Result<Watch, Error> {
             "contrast can only be watched from the main thread".into(),
         ));
     }
-    let check = on_difference(read, on_change);
-    let block = RcBlock::new(move |_: NonNull<NSNotification>| contained(&check));
+    let check = Rc::new(on_difference(read, on_change));
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        // Ending the watch in the callback frees this block while it runs.
+        let check = Rc::clone(&check);
+        contained(&*check)
+    });
     // SAFETY: without a queue the block runs on the thread that posts, which is
     // the main thread. We are on it too, so the block never has to be Send.
     let observer = unsafe {

@@ -6,6 +6,7 @@ use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::NSApplicationWillTerminateNotification;
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 /// Dropping it ends the watch.
 pub struct Watch {
@@ -20,7 +21,12 @@ pub struct Watch {
 /// The wake watch stands for the main thread: it can only be made there and
 /// cannot leave it.
 pub fn watch(_wake: &wake::Watch, on_end: Box<dyn Fn()>) -> Result<Watch, Error> {
-    let block = RcBlock::new(move |_: NonNull<NSNotification>| contained(&on_end));
+    let on_end: Rc<dyn Fn()> = Rc::from(on_end);
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        // Ending the watch in the callback frees this block while it runs.
+        let on_end = Rc::clone(&on_end);
+        contained(&*on_end)
+    });
     // SAFETY: without a queue the block runs on the thread that posts, which is
     // the main thread. We are on it too, so the block never has to be Send.
     let observer = unsafe {
