@@ -157,6 +157,8 @@ pub struct State<'a> {
     /// The settings could not be saved the last time.
     pub unsaved: bool,
     pub faults: &'a [Fault],
+    /// The limits that wait for an answer.
+    pub questions: &'a [Question],
     /// The last text of the person's own between clips, from `own_separator`.
     pub separator: &'a str,
 }
@@ -170,6 +172,27 @@ pub struct Fault {
     pub on: Option<bool>,
     /// Empty if there is nothing to say about it.
     pub sentence: String,
+}
+
+/// A limit that would delete clips. The settings keep the old one until the person says yes.
+#[derive(Clone)]
+pub struct Question {
+    id: &'static str,
+    part: String,
+    value: u32,
+    /// How many clips would go, if somebody could count them.
+    lost: Option<u64>,
+}
+
+impl Question {
+    pub fn is(&self, id: &str, part: &str) -> bool {
+        self.id == id && self.part == part
+    }
+
+    /// For `change`, once the person has said yes.
+    pub fn new_value(&self) -> New {
+        part_of(&self.part, New::Number(self.value.into()))
+    }
 }
 
 /// What stands above the rows.
@@ -306,6 +329,16 @@ pub struct Number {
     pub unit: String,
     /// What to say when a number is not taken.
     pub refusal: String,
+    /// The value is not in force yet.
+    pub asks: Option<Asks>,
+}
+
+/// A question and its two answers.
+#[derive(Clone, PartialEq)]
+pub struct Asks {
+    pub question: String,
+    pub delete: String,
+    pub keep: String,
 }
 
 /// The number field reads what is typed as a 32-bit float.
@@ -332,6 +365,16 @@ pub enum New {
         was: String,
     },
     Part(String, Box<New>),
+}
+
+impl New {
+    /// The name of the part it is for, or nothing.
+    pub fn part(&self) -> &str {
+        match self {
+            New::Part(name, _) => name,
+            _ => "",
+        }
+    }
 }
 
 /// Everything the screen lists. Every setting stands there once.
@@ -405,7 +448,7 @@ fn item_of(settings: &Settings, state: State, entry: &'static help::Entry, lang:
             Cost::Measured(text) => Some(text.to_string()),
         },
         widget: widget(settings, state, entry, lang),
-        fields: fields(settings, entry, lang),
+        fields: fields(settings, state, entry, lang),
         held: held(settings, state, entry.id, lang),
         problem: problem(settings, state, entry.id, lang),
         locked: match entry.id {
@@ -461,7 +504,8 @@ fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -
         } => {
             let value = value.as_ref().and_then(settings::number).unwrap_or(0);
             let range = (min, max, zero_means_none);
-            Widget::Number(number(entry.id, lang.label(entry), value, range, lang))
+            let number = number(entry.id, lang.label(entry), value, range, lang);
+            Widget::Number(asked(number, state, entry.id, "", lang))
         }
         Control::Choice(names) => Widget::Choice {
             choices: named(entry.id, names, lang),
@@ -608,9 +652,17 @@ fn named(of: &str, names: &'static [&'static str], lang: &Lang) -> Vec<Named> {
     names.iter().map(named).collect()
 }
 
-fn fields(settings: &Settings, entry: &help::Entry, lang: &Lang) -> Vec<Field> {
+fn fields(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -> Vec<Field> {
     match settings.get(entry.id) {
-        Some(Value::InlineTable(table)) if screen(entry.id).is_none() => parts(&table, lang),
+        Some(Value::InlineTable(table)) if screen(entry.id).is_none() => {
+            let mut fields = parts(&table, lang);
+            for field in &mut fields {
+                if let Part::Number(number) = &mut field.part {
+                    *number = asked(number.clone(), state, entry.id, &field.name, lang);
+                }
+            }
+            fields
+        }
         Some(Value::String(text)) if entry.id == "paste-separator" => {
             let text = text.into_value();
             if own_separator(settings).is_none() {
@@ -672,6 +724,52 @@ fn number(of: &str, label: &str, value: u32, range: Range, lang: &Lang) -> Numbe
         "image" | "files" | "other" => "settings.like-all",
         _ => "settings.no-limit",
     };
+    Number {
+        value,
+        min,
+        max,
+        none: zero_means_none.then(|| lang.say(none, &[])),
+        unit: unit(of, value, lang),
+        refusal: out_of_range(of, label, (min, max, zero_means_none), lang),
+        asks: None,
+    }
+}
+
+/// With the limit that waits for an answer in the place of the one in force.
+fn asked(old: Number, state: State, id: &str, part: &str, lang: &Lang) -> Number {
+    let Some(question) = state.questions.iter().find(|q| q.is(id, part)) else {
+        return old;
+    };
+    let delete = lang.count("settings.delete", question.lost.unwrap_or(0), &[]);
+    let keep = match (old.value, id) {
+        (0, _) => lang.say("settings.keep-all", &[]),
+        // The question names the clips.
+        (value, "max-clips") => {
+            let value = lang.number(value.into());
+            lang.say("settings.keep", &[("value", &value)])
+        }
+        (value, _) => {
+            let value = format!("{} {}", lang.number(value.into()), old.unit);
+            lang.say("settings.keep", &[("value", &value)])
+        }
+    };
+    let of = if part.is_empty() { id } else { part };
+    Number {
+        value: question.value,
+        unit: unit(of, question.value, lang),
+        asks: Some(Asks {
+            question: match question.lost {
+                Some(lost) => lang.count("settings.lost", lost, &[]),
+                None => lang.say("settings.lost-uncounted", &[]),
+            },
+            delete,
+            keep,
+        }),
+        ..old
+    }
+}
+
+fn unit(of: &str, value: u32, lang: &Lang) -> String {
     let unit = match of {
         "max-clips" => "unit.clips",
         "max-age-days" | "image" | "files" | "other" => "unit.days",
@@ -680,19 +778,9 @@ fn number(of: &str, label: &str, value: u32, range: Range, lang: &Lang) -> Numbe
         "clear-clipboard-after" => "unit.seconds",
         "preview-width" => "unit.percent",
         "row-height" => "unit.lines",
-        _ => "",
+        _ => return String::new(),
     };
-    Number {
-        value,
-        min,
-        max,
-        none: zero_means_none.then(|| lang.say(none, &[])),
-        unit: match unit {
-            "" => String::new(),
-            unit => lang.count(unit, value.into(), &[]),
-        },
-        refusal: out_of_range(of, label, (min, max, zero_means_none), lang),
-    }
+    lang.count(unit, value.into(), &[])
 }
 
 /// The least, the most, and whether 0 is allowed and means no limit.
@@ -960,6 +1048,90 @@ fn fold(text: &str) -> String {
     }
 }
 
+/// What the person's own hand does to the settings.
+pub enum Changed {
+    Taken(Settings),
+    /// Nothing has changed, because clips would go.
+    Asks(Question),
+}
+
+/// Like `change`, except that no limit deletes clips before the person has said yes. `lost` counts the
+/// clips that a clean-up with the limits of these settings would delete, or says `None` if it cannot.
+pub fn change_or_ask(
+    settings: &Settings,
+    id: &str,
+    new: New,
+    lang: &Lang,
+    lost: impl FnOnce(&Settings) -> Option<u64>,
+) -> Result<Changed, String> {
+    let part = new.part().to_string();
+    let value = match &new {
+        New::Part(_, new) => new.as_ref(),
+        new => new,
+    };
+    let value = match value {
+        New::Number(n) => u32::try_from(*n).ok(),
+        _ => None,
+    };
+    let changed = change(settings, id, new, lang)?;
+    if let Some(value) = value
+        && let Some(entry) = help::entry(id)
+        && stricter(settings, &changed)
+    {
+        let lost = lost(&changed);
+        if lost != Some(0) {
+            let id = entry.id;
+            return Ok(Changed::Asks(Question {
+                id,
+                part,
+                value,
+                lost,
+            }));
+        }
+    }
+    Ok(Changed::Taken(changed))
+}
+
+fn stricter(old: &Settings, new: &Settings) -> bool {
+    let limits = |settings: &Settings| {
+        let age = settings.max_age_days;
+        let kinds = &settings.kind_limits;
+        // A kind without a limit of its own goes with all clips.
+        [
+            settings.max_clips,
+            settings.max_history_mb,
+            age,
+            kinds.image.or(age),
+            kinds.files.or(age),
+            kinds.other.or(age),
+        ]
+        .map(|limit| limit.unwrap_or(u32::MAX))
+    };
+    let (old, new) = (limits(old), limits(new));
+    old.iter().zip(new).any(|(old, new)| new < *old)
+}
+
+/// Why an entry that was just added or changed cannot be used. `problems` are those of the changed
+/// settings. Taken over, it would stop all recording.
+pub fn entry_problem(
+    problems: &[RuleProblem],
+    id: &str,
+    new: &New,
+    changed: &Settings,
+) -> Option<String> {
+    let (at, text) = match new {
+        New::Added(text) => (entries(changed, id).len().checked_sub(1)?, text),
+        New::Edited { at, text, .. } => (*at, text),
+        _ => return None,
+    };
+    // A blank one is dropped, so another stands there.
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut problems = problems.iter().filter(|p| p.list == id && p.at == Some(at));
+    problems.find(|p| p.pauses).map(|p| p.sentence.clone())
+}
+
 /// The settings with one value changed, or a sentence that says why not.
 pub fn change(settings: &Settings, id: &str, new: New, lang: &Lang) -> Result<Settings, String> {
     let unknown = || format!("there is no setting called {id}");
@@ -1015,6 +1187,14 @@ pub fn change(settings: &Settings, id: &str, new: New, lang: &Lang) -> Result<Se
         .set(id, value)
         .map_err(|why| sentence(&why, &id.replace('-', "_"), label))?;
     Ok(changed)
+}
+
+/// What a control hands over for a setting, or for one of its parts if it has a name.
+pub fn part_of(part: &str, new: New) -> New {
+    match part {
+        "" => new,
+        part => New::Part(part.to_string(), Box::new(new)),
+    }
 }
 
 // No part of a table is a table.
@@ -1581,6 +1761,198 @@ mod tests {
         let whole = std::env::temp_dir();
         assert!(said(Every::Week, "") && said(Every::Day, "Backup"));
         assert!(!said(Every::Off, "") && !said(Every::Week, whole.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_limit_that_would_delete_clips_asks_first() {
+        let kind = |name: &str, n| part_of(name, New::Number(n));
+        let mut set = Settings {
+            max_clips: Some(5000),
+            max_age_days: Some(50),
+            max_history_mb: Some(500),
+            ..Settings::default()
+        };
+        set.kind_limits.image = Some(90);
+        let ask = |settings: &Settings, id, new, lost: &dyn Fn() -> Option<u64>| {
+            change_or_ask(settings, id, new, &english(), |_| lost()).unwrap()
+        };
+        for (id, new) in [
+            ("max-clips", New::Number(5)),
+            ("max-age-days", New::Number(49)),
+            ("max-history-mb", New::Number(499)),
+            ("kind-limits", kind("image", 89)),
+            // They went with all clips until now, and now go sooner. The images did not.
+            ("kind-limits", kind("files", 7)),
+            ("kind-limits", kind("other", 49)),
+            ("kind-limits", kind("image", 0)),
+        ] {
+            for lost in [Some(1), None] {
+                let changed = ask(&set, id, new.clone(), &|| lost);
+                assert!(matches!(changed, Changed::Asks(_)), "{id}");
+            }
+            let Changed::Taken(changed) = ask(&set, id, new, &|| Some(0)) else {
+                panic!("{id} asks for nothing");
+            };
+            assert!(changed != set, "{id}");
+        }
+        for (id, new) in [
+            ("max-clips", New::Number(5001)),
+            ("max-clips", New::Number(0)),
+            ("max-age-days", New::Number(0)),
+            ("max-history-mb", New::Number(501)),
+            ("kind-limits", kind("image", 91)),
+            ("kind-limits", kind("files", 51)),
+            ("max-clip-mb", New::Number(1)),
+            ("sync", New::Switch(true)),
+        ] {
+            let never = || panic!("{id} counted for nothing");
+            assert!(matches!(ask(&set, id, new, &never), Changed::Taken(_)));
+        }
+        let none = Settings {
+            max_clips: None,
+            ..Settings::default()
+        };
+        let first = ask(&none, "max-clips", New::Number(10_000_000), &|| Some(3));
+        assert!(matches!(first, Changed::Asks(_)));
+        let wrong = change_or_ask(&set, "max-clips", New::Number(-5), &english(), |_| None);
+        assert!(wrong.is_err());
+    }
+
+    #[test]
+    fn a_question_shows_the_new_limit_and_names_the_old_one() {
+        let mut settings = Settings {
+            max_clips: Some(5000),
+            max_age_days: Some(50),
+            max_history_mb: Some(500),
+            ..Settings::default()
+        };
+        let ask = |settings: &Settings, id, new, lost| match change_or_ask(
+            settings,
+            id,
+            new,
+            &english(),
+            |_| lost,
+        ) {
+            Ok(Changed::Asks(question)) => question,
+            _ => panic!("{id} does not ask"),
+        };
+        let shown = |settings: &Settings, question: &Question, lang: &Lang| {
+            let questions = [question.clone()];
+            let state = State {
+                questions: &questions,
+                ..State::default()
+            };
+            let list = sections(settings, state, lang);
+            let found = item(&list, question.id).unwrap();
+            let number = match &found.widget {
+                Widget::Number(number) => number.clone(),
+                _ => {
+                    let mut parts = found.fields.iter();
+                    match &parts.find(|f| f.name == question.part).unwrap().part {
+                        Part::Number(number) => number.clone(),
+                        _ => panic!("no number"),
+                    }
+                }
+            };
+            let asks = number.asks.unwrap();
+            (number.value, asks.question, asks.delete, asks.keep)
+        };
+        for (id, part, new, lost, want) in [
+            (
+                "max-clips",
+                "",
+                5,
+                Some(4995),
+                (
+                    "4,995 clips would be deleted for good.",
+                    "Delete them",
+                    "Keep 5,000",
+                ),
+            ),
+            (
+                "max-age-days",
+                "",
+                1,
+                Some(1),
+                (
+                    "1 clip would be deleted for good.",
+                    "Delete it",
+                    "Keep 50 days",
+                ),
+            ),
+            (
+                "max-history-mb",
+                "",
+                20,
+                None,
+                (
+                    "Clips could be deleted for good.",
+                    "Delete them",
+                    "Keep 500 MB",
+                ),
+            ),
+            (
+                "kind-limits",
+                "files",
+                7,
+                Some(12),
+                (
+                    "12 clips would be deleted for good.",
+                    "Delete them",
+                    "Keep them",
+                ),
+            ),
+        ] {
+            let question = ask(&settings, id, part_of(part, New::Number(new)), lost);
+            let (value, sentence, delete, keep) = shown(&settings, &question, &english());
+            assert_eq!(i64::from(value), new);
+            assert_eq!((&*sentence, &*delete, &*keep), want);
+            assert!(question.is(id, part) && !question.is(id, "image"));
+        }
+        let question = ask(&settings, "max-clips", New::Number(5), Some(4995));
+        let (_, sentence, delete, keep) = shown(&settings, &question, &german());
+        assert_eq!(sentence, "4.995 Clips würden endgültig gelöscht.");
+        assert_eq!((&*delete, &*keep), ("Löschen", "5.000 behalten"));
+        // Yes changes this limit and nothing that has changed since.
+        settings.sync = true;
+        let after = changed_to(&settings, "max-clips", question.new_value()).unwrap();
+        assert!(after.max_clips == Some(5) && after.sync);
+    }
+
+    #[test]
+    fn an_entry_that_would_stop_recording_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut loaded = Settings::load(dir.path());
+        loaded.settings.skip_apps = vec!["tools/old.exe".to_string(), "ok.exe".to_string()];
+        let mut why = |new: New| {
+            let changed = changed_to(&loaded.settings, "skip-apps", new.clone()).unwrap();
+            let before = std::mem::replace(&mut loaded.settings, changed);
+            let problems = crate::rules_view::compile(&loaded, &english()).problems;
+            let why = entry_problem(&problems, "skip-apps", &new, &loaded.settings);
+            loaded.settings = before;
+            why
+        };
+        let edited = |at, was: &str, text: &str| New::Edited {
+            at,
+            was: was.to_string(),
+            text: text.to_string(),
+        };
+        let whole = "Give the whole path, or only the name of the program.";
+        for new in [
+            New::Added("tools/a.exe".to_string()),
+            edited(1, "ok.exe", "tools/a.exe"),
+        ] {
+            assert_eq!(why(new).as_deref(), Some(whole));
+        }
+        // The old one is wrong as well, but that is no reason to refuse others.
+        for new in [
+            New::Added("a.exe".to_string()),
+            New::Added(" ".to_string()),
+            edited(1, "ok.exe", "a.exe"),
+            edited(0, "tools/old.exe", "old.exe"),
+        ] {
+            assert_eq!(why(new), None);
+        }
     }
 
     #[test]
