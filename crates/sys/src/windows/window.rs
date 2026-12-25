@@ -33,7 +33,7 @@ pub fn prepare(window: WindowHandle<'_>) -> Result<(), Error> {
 /// Puts the window above all others, or without `on_top` above those that do
 /// not stay on top themselves. With `activate` it also gets the keyboard.
 /// Otherwise the app in front keeps it, but Windows can then leave the window
-/// under that app. It did so while this program had never been in front.
+/// under that app, which is an error here.
 pub fn raise(window: WindowHandle<'_>, on_top: bool, activate: bool) -> Result<(), Error> {
     let hwnd = own_window(window)?;
     place(hwnd, HWND_TOPMOST)?;

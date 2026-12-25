@@ -241,8 +241,8 @@ mod system {
             Ours(unsafe { create(WINIT_EX, WINIT, (100, 100), (400, 300)) })
         }
 
-        /// Was open before. Without that, Windows refused to lift a window that
-        /// did not take the keyboard.
+        /// Was open before, as in the app. Without that, Windows did not always
+        /// lift a window that leaves the keyboard to the app in front.
         fn opened() -> Ours {
             let ours = Ours::new();
             prepare(ours.handle()).unwrap();
