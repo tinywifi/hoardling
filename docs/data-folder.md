@@ -129,6 +129,13 @@ write there can add a history of their own, and Hoardling may even propose it, a
 as the one from before clips were lost. So choose a backup there only if you know its date and its
 number of clips.
 
+A backup is copied into the data folder and checked there before it takes the place of your
+history, which needs free space for that copy. The history from before is never deleted. It stays
+in the data folder as `hoardling.db.kept-` and a time, with its key file if it is encrypted. A
+backup that is not encrypted cannot take the place of an encrypted history. Files that begin with
+`hoardling.db.restore` are there while a backup is restored. If Hoardling was ended in the middle,
+the next start finishes the restore or deletes them.
+
 ## Files you export
 
 A file that you export to a place you chose gets the permissions of any new file there. This
