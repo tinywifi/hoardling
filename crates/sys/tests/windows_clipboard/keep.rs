@@ -242,12 +242,15 @@ fn what_is_put_back_comes_also_if_the_last_owner_is_slow() {
         started.elapsed()
     ));
     assert!(!matches!(put_back, Err(Error::Busy)), "it had begun");
+    // The copy that is there will be gone, which is no fault of its program.
+    let read_meanwhile = read();
     while !clipboard::holds_own_copy() && started.elapsed() < Duration::from_secs(8) {
         thread::sleep(Duration::from_millis(20));
     }
     drop(owner);
     assert!(clipboard::holds_own_copy());
     assert_eq!(but_history(everything()), before);
+    assert!(matches!(read_meanwhile, Ok(None)), "{read_meanwhile:?}");
 }
 
 #[test]

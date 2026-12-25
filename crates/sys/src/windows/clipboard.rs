@@ -309,6 +309,11 @@ pub(super) fn with_copy<T: Send + 'static>(
         if let Some(enough) = enough() {
             return Ok(Some(enough));
         }
+        // A late write of ours can have held the clipboard and is done now. The number
+        // also rises a moment before we have taken what was delivered.
+        if !is_same_copy(sequence) {
+            return Ok(None);
+        }
     }
     result.unwrap_or_else(|Stuck| {
         Err(Error::Os(
