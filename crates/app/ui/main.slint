@@ -411,6 +411,32 @@ component Preview inherits Rectangle {
     }
 }
 
+component Magnifier inherits Rectangle {
+    // Whole pixels of the screen, so that the ring is as strong as the handle.
+    property <length> stroke: floor(1.1px / 1phx) * 1phx;
+    width: 12px;
+    height: 12px;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 9px;
+        height: 9px;
+        border-radius: self.width / 2;
+        border-width: root.stroke;
+        border-color: Theme.quiet;
+    }
+
+    // The handle, one pixel of the screen after the other.
+    for step in ceil(4px / 1phx): Rectangle {
+        x: 7.5px + step * 1phx;
+        y: self.x;
+        width: root.stroke;
+        height: root.stroke;
+        background: Theme.quiet;
+    }
+}
+
 component KeyHelp inherits HorizontalLayout {
     in property <KeyHint> hint;
     spacing: 5px;
@@ -430,6 +456,9 @@ export component MainWindow inherits Window {
     // With several clips marked, this is the one that was picked last, and it is one of them.
     in-out property <int> selected;
     in-out property <string> query;
+    // "12 / 140" for a search and "140" otherwise, or empty. The app writes it, because a search may
+    // stop counting: "200+ / 14,000".
+    in property <string> count;
     in property <PreviewData> preview;
     // The room for an image in pixels of the screen. Larger ones are best scaled down beforehand.
     out property <physical-length> preview-width: max(0px, preview-pane.measure);
@@ -605,6 +634,15 @@ export component MainWindow inherits Window {
 
             WindowMoveArea { }
 
+            Magnifier { x: Theme.edge - 10px - self.width; }
+
+            count := QuietLabel {
+                x: parent.width - self.width - 2 * Theme.gap;
+                width: self.preferred-width;
+                text: root.count;
+                visible: !self.text.is-empty;
+            }
+
             hint := QuietLabel {
                 x: Theme.edge;
                 text: @tr("Search");
@@ -616,7 +654,7 @@ export component MainWindow inherits Window {
             input := TextInput {
                 // Keeps the cursor off the first letter of the hint.
                 x: hint.visible ? Theme.edge - 4px : Theme.edge;
-                width: parent.width - 2 * Theme.edge;
+                width: count.x - 2 * Theme.gap - self.x;
                 text <=> root.query;
                 color: Theme.text;
                 font-size: 15px;

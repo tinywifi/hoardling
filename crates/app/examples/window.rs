@@ -1,21 +1,23 @@
 //! Shows the window with made-up clips.
 //!
-//! cargo run --example window -- --theme dark --clips 1000 --select 5 --query "" --notice ""
+//! cargo run --example window -- --theme dark --clips 1000 --select 5 --notice ""
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use hoardling::cues::{hints, is_code, several_files};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
-use slint::language::ColorScheme;
+use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
-    Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel,
+    Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer,
+    VecModel, Weak,
 };
 
 #[derive(Clone)]
 struct Clip {
+    id: usize,
     row: ClipRow,
     preview: PreviewData,
 }
@@ -23,7 +25,6 @@ struct Clip {
 fn main() -> Result<(), slint::PlatformError> {
     let mut count = 1000;
     let mut selected = None;
-    let mut query = String::new();
     let mut notice = String::new();
     let mut theme = ColorScheme::Unknown;
     let mut args = std::env::args().skip(1);
@@ -31,7 +32,6 @@ fn main() -> Result<(), slint::PlatformError> {
         match name.as_str() {
             "--clips" => count = value.parse().expect("--clips takes a number"),
             "--select" => selected = value.parse().ok(),
-            "--query" => query = value,
             "--notice" => notice = value,
             "--theme" if value == "dark" => theme = ColorScheme::Dark,
             "--theme" if value == "light" => theme = ColorScheme::Light,
@@ -39,114 +39,169 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
-    let clips = sample_clips(count);
-    let first_recent = clips.iter().position(|clip| !clip.row.pinned);
-    let shown = Rc::new(VecModel::from(find(&clips, &query)));
-
     let window = MainWindow::new()?;
     window.global::<Theme>().set_wanted(theme);
-    show_rows(&window, &shown);
-    window.set_selected(selected.or(first_recent).unwrap_or(0) as i32);
-    window.set_query(query.into());
     window.set_notice(notice.into());
-    show_preview(&window, &shown);
-
-    let weak = window.as_weak();
-    window.on_key(move |text, held| {
-        let run = |id: &str| weak.unwrap().invoke_run(id.into());
-        Keymap::default().pressed(&text, &held).is_some_and(run)
+    let mut clips = sample_clips(count);
+    for (id, clip) in clips.iter_mut().enumerate() {
+        clip.id = id;
+    }
+    let first_recent = clips.iter().position(|clip| !clip.row.pinned);
+    let selected = selected.or(first_recent).unwrap_or(0) as i32;
+    let demo = Rc::new(Demo {
+        window: window.as_weak(),
+        clips: RefCell::new(clips),
+        shown: Default::default(),
+        anchor: Cell::new(selected),
     });
+    demo.search("", selected);
 
-    let weak = window.as_weak();
-    let model = shown.clone();
-    window.on_search(move |query| {
-        let window = weak.unwrap();
-        model.set_vec(find(&clips, &query));
-        show_rows(&window, &model);
-        window.set_selected(0);
-        show_preview(&window, &model);
-    });
-
-    let weak = window.as_weak();
-    let model = shown.clone();
-    window.on_removed(move |index| {
-        let window = weak.unwrap();
-        model.remove(index as usize);
-        mark_sections(&model);
-        window.set_selected(index.min(model.row_count() as i32 - 1).max(0));
-        show_preview(&window, &model);
-    });
-
-    let weak = window.as_weak();
-    let model = shown.clone();
-    window.on_preview_resized(move || show_preview(&weak.unwrap(), &model));
-
-    let weak = window.as_weak();
-    let anchor = Cell::new(window.get_selected());
-    window.on_moved(move |index, held| {
-        if !held.shift {
-            anchor.set(index);
-        }
-        let from = anchor.get();
-        let marked = |at| from != index && (from.min(index)..=from.max(index)).contains(&at);
-        for (at, mut clip) in shown.iter().enumerate() {
-            let marked = marked(at as i32);
-            if clip.row.marked != marked {
-                clip.row.marked = marked;
-                shown.set_row_data(at, clip);
-            }
-        }
-        show_preview(&weak.unwrap(), &shown);
-    });
-
-    let weak = window.as_weak();
+    let of = demo.clone();
+    window.on_key(move |text, held| of.on_key(&text, &held));
+    let of = demo.clone();
+    window.on_search(move |query| of.search(&query, 0));
+    let of = demo.clone();
+    window.on_removed(move |_| of.remove());
+    let of = demo.clone();
+    window.on_moved(move |index, held| of.mark(index, &held));
+    let of = demo.clone();
+    window.on_preview_resized(move || of.show_preview());
+    let of = demo.clone();
     window.on_chosen(move |index, plain| {
         println!("paste {index}{}", if plain { " as plain text" } else { "" });
-        let _ = weak.unwrap().hide();
+        let _ = of.window.unwrap().hide();
     });
-
-    let weak = window.as_weak();
+    let of = demo.clone();
     window.on_dismissed(move || {
-        let _ = weak.unwrap().hide();
+        let _ = of.window.unwrap().hide();
     });
 
     window.run()
 }
 
-fn find(clips: &[Clip], query: &str) -> Vec<Clip> {
-    let query = query.to_lowercase();
-    let matches = |clip: &&Clip| clip.row.line.to_lowercase().contains(&query);
-    clips.iter().filter(matches).cloned().collect()
+struct Demo {
+    window: Weak<MainWindow>,
+    clips: RefCell<Vec<Clip>>,
+    shown: RefCell<Rc<VecModel<Clip>>>,
+    /// Where a selection with Shift starts.
+    anchor: Cell<i32>,
 }
 
-fn show_rows(window: &MainWindow, shown: &Rc<VecModel<Clip>>) {
-    mark_sections(shown);
-    let rows = MapModel::new(shown.clone(), |clip: Clip| clip.row);
-    window.set_rows(ModelRc::new(rows));
-}
+impl Demo {
+    fn on_key(&self, text: &str, held: &KeyboardModifiers) -> bool {
+        let run = |id: &str| self.window.unwrap().invoke_run(id.into());
+        Keymap::default().pressed(text, held).is_some_and(run)
+    }
 
-fn mark_sections(shown: &VecModel<Clip>) {
-    let mut kept = false;
-    for (at, mut clip) in shown.iter().enumerate() {
-        let starts = clip.row.pinned != kept;
-        kept = clip.row.pinned;
-        if clip.row.starts_section != starts {
-            clip.row.starts_section = starts;
-            shown.set_row_data(at, clip);
+    fn search(&self, query: &str, selected: i32) {
+        let words = query.to_lowercase();
+        let matches = |clip: &&Clip| clip.row.line.to_lowercase().contains(&words);
+        let found: Vec<Clip> = self
+            .clips
+            .borrow()
+            .iter()
+            .filter(matches)
+            .cloned()
+            .collect();
+        let shown = Rc::new(VecModel::from(found));
+        self.shown.replace(shown.clone());
+        self.mark_sections();
+        let window = self.window.unwrap();
+        let rows = MapModel::new(shown, |clip: Clip| clip.row);
+        window.set_rows(ModelRc::new(rows));
+        window.set_selected(selected);
+        self.show_count(query);
+        self.show_preview();
+    }
+
+    /// Shift marks everything up to the clip, and Control adds the clip or takes it out.
+    fn mark(&self, index: i32, held: &KeyboardModifiers) {
+        let shown = self.shown.borrow().clone();
+        let none = !shown.iter().any(|clip| clip.row.marked);
+        let from = self.anchor.get();
+        if !held.shift {
+            self.anchor.set(index);
+        }
+        for (row, mut clip) in shown.iter().enumerate() {
+            let at = row as i32;
+            let marked = if held.shift {
+                from != index && (from.min(index)..=from.max(index)).contains(&at)
+            } else if held.control {
+                clip.row.marked != (at == index) || none && at == from
+            } else {
+                false
+            };
+            if clip.row.marked != marked {
+                clip.row.marked = marked;
+                shown.set_row_data(row, clip);
+            }
+        }
+        // The clip that was taken out is no longer the selected one, if there is another.
+        let marked = |row: usize| shown.row_data(row).is_some_and(|clip| clip.row.marked);
+        if !marked(index as usize) {
+            if let Some(other) = (0..shown.row_count()).find(|row| marked(*row)) {
+                self.window.unwrap().set_selected(other as i32);
+            }
+        }
+        self.show_preview();
+    }
+
+    fn remove(&self) {
+        let window = self.window.unwrap();
+        let shown = self.shown.borrow().clone();
+        let selected = window.get_selected();
+        let one = !shown.iter().any(|clip| clip.row.marked);
+        for row in (0..shown.row_count()).rev() {
+            let clip = shown.row_data(row).unwrap();
+            if clip.row.marked || one && row as i32 == selected {
+                shown.remove(row);
+                self.clips.borrow_mut().retain(|other| other.id != clip.id);
+            }
+        }
+        self.mark_sections();
+        window.set_selected(selected.min(shown.row_count() as i32 - 1).max(0));
+        self.anchor.set(window.get_selected());
+        self.show_count(&window.get_query());
+        self.show_preview();
+    }
+
+    fn mark_sections(&self) {
+        let shown = self.shown.borrow();
+        let mut kept = false;
+        for (row, mut clip) in shown.iter().enumerate() {
+            let starts = clip.row.pinned != kept;
+            kept = clip.row.pinned;
+            if clip.row.starts_section != starts {
+                clip.row.starts_section = starts;
+                shown.set_row_data(row, clip);
+            }
         }
     }
-}
 
-fn show_preview(window: &MainWindow, shown: &VecModel<Clip>) {
-    let clip = shown.row_data(window.get_selected() as usize);
-    let mut preview = clip.map(|clip| clip.preview).unwrap_or_default();
-    if preview.kind == PreviewKind::Image {
-        let wide = window.get_preview_width() / PICTURE.0 as f32;
-        let high = window.get_preview_height() / PICTURE.1 as f32;
-        preview.image = picture(wide.min(high).min(1.0));
+    fn show_count(&self, query: &str) {
+        let all = self.clips.borrow().len();
+        let count = match query {
+            "" => all.to_string(),
+            _ => format!("{} / {all}", self.shown.borrow().row_count()),
+        };
+        self.window.unwrap().set_count(count.into());
     }
-    window.set_preview(preview);
-    window.set_keys(hints(window, &Keymap::default()));
+
+    fn show_preview(&self) {
+        let window = self.window.unwrap();
+        let clip = self
+            .shown
+            .borrow()
+            .row_data(window.get_selected() as usize);
+        let mut preview = clip.map(|clip| clip.preview).unwrap_or_default();
+        if preview.kind == PreviewKind::Image {
+            let wide = window.get_preview_width() / PICTURE.0 as f32;
+            let high = window.get_preview_height() / PICTURE.1 as f32;
+            preview.image = picture(wide.min(high).min(1.0));
+        }
+        window.set_preview(preview);
+        window.set_keys(hints(&window, &Keymap::default()));
+    }
 }
 
 fn sample_clips(count: usize) -> Vec<Clip> {
@@ -257,6 +312,7 @@ fn sample_clips(count: usize) -> Vec<Clip> {
 
 fn clip(kind: PreviewKind, source: &str, line: &str, detail: String) -> Clip {
     Clip {
+        id: 0,
         row: ClipRow {
             line: line.trim().into(),
             kind,

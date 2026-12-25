@@ -618,6 +618,26 @@ fn footer_leaves_out_whole_hints_from_the_end() {
 }
 
 #[test]
+fn the_count_never_meets_the_search() {
+    let fixture = Fixture::new(clips(1));
+    fixture.type_text(&"long search ".repeat(20));
+    for count in ["", "140", "12 / 140", "200+ / 14,000"] {
+        fixture.window.set_count(count.into());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        let input = &fixture.with_role(AccessibleRole::TextInput)[0];
+        let end = input.absolute_position().x + input.size().width;
+        assert!(end > 500.0, "{count} leaves {end}");
+        if !count.is_empty() {
+            let text = fixture.with_role(AccessibleRole::Text).into_iter();
+            let mut found = text.filter(|t| t.accessible_label().is_some_and(|l| l == count));
+            let label = found.next().unwrap();
+            assert!(end < label.absolute_position().x);
+            assert!(label.absolute_position().x + label.size().width <= 720.0 - 16.0);
+        }
+    }
+}
+
+#[test]
 fn notice_takes_the_footer() {
     let fixture = Fixture::new(clips(1));
     fixture
