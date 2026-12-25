@@ -61,6 +61,7 @@ admin-command-line = "Hoardling is running as administrator, so it takes only sh
 admin-programs = "Hoardling is running as administrator, so scripts cannot start programs and \"Edit in another program\" is refused."
 admin-backup = "Scheduled backups do not run while Hoardling runs as administrator. Make a backup by hand, or quit it and start it without administrator rights."
 admin-scripts = "Hoardling runs as administrator, so your scripts do not run on a paste into an administrator window. The clip goes there unchanged."
+admin-sync = "Sync is off while Hoardling runs as administrator. Quit it and start it without administrator rights to use sync."
 admin-keys = "Hoardling is running as administrator, so it does not use these keys in windows of other administrator programs."
 scripts-off = "Does nothing while \"Scripts\" is off."
 programs-off = "Does nothing while \"Let scripts start programs\" is off."

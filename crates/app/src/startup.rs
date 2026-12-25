@@ -323,6 +323,8 @@ pub fn after_prompt(prompt: Prompt, turned_on: bool) -> AfterPrompt {
 ///   administrator window (the built-in suggestions still count)
 /// - runs no script on a paste into an administrator window
 /// - runs no scheduled backup
+/// - does not start sync, so it listens for no computer, sends nothing, also not by hand, and
+///   pairs with none (whoever can write `peers.toml` would get files read and written)
 ///
 /// The command channel is limited by `instance` itself.
 pub fn acts_elevated(windows_says: bool, restarted: bool) -> bool {

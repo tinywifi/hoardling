@@ -2533,6 +2533,24 @@ mod tests {
         assert_eq!(rights(), before);
     }
 
+    // Another program can put it there between two files.
+    #[test]
+    fn a_link_that_comes_after_the_first_file_takes_none_either() {
+        let dir = tempfile::tempdir().unwrap();
+        let (other, received) = (dir.path().join("other"), dir.path().join("received"));
+        fs::create_dir(&other).unwrap();
+        let inbox = inbox(&received);
+        save_files(&inbox, &[format("file:a", b"1")], &|| false).unwrap();
+        fs::rename(&received, dir.path().join("away")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, &received).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&other, &received).unwrap();
+        let saved = save_files(&inbox, &[format("file:x.dll", b"2")], &|| false);
+        assert_eq!(saved, Err(Refusal::Link));
+        assert!(names_in(&other).is_empty());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_folder_on_a_drive_that_ignores_owners_takes_no_files() {

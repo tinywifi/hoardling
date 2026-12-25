@@ -82,6 +82,7 @@ admin-command-line = "Hoardling läuft als Administrator und nimmt deshalb von d
 admin-programs = "Hoardling läuft als Administrator. Deshalb können Skripte keine Programme starten, und „In anderem Programm bearbeiten“ wird abgelehnt."
 admin-backup = "Regelmäßige Sicherungen laufen nicht, solange Hoardling als Administrator läuft. Sichern Sie von Hand, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
 admin-scripts = "Hoardling läuft als Administrator, deshalb laufen Ihre Skripte nicht beim Einfügen in ein Administratorfenster. Der Clip kommt dort unverändert an."
+admin-sync = "Die Synchronisierung ist ausgeschaltet, solange Hoardling als Administrator läuft. Beenden Sie Hoardling und starten Sie es ohne Administratorrechte, um sie zu verwenden."
 admin-keys = "Hoardling läuft als Administrator und verwendet diese Tasten deshalb nicht in Fenstern anderer Programme, die als Administrator laufen."
 scripts-off = "Wirkt nicht, solange „Skripte“ ausgeschaltet ist."
 programs-off = "Wirkt nicht, solange „Skripte dürfen Programme starten“ ausgeschaltet ist."
@@ -667,7 +668,7 @@ label = "Nach Updates suchen"
 text = "Fragt einmal täglich den Download-Server nach einer neuen Version und installiert nichts von selbst. Der Server sieht Ihre IP-Adresse, aber keine Clips."
 [help.elevated-mode]
 label = "In Administratorfenster einfügen"
-text = "Führt Hoardling als Administrator aus, um auch in Fenster von Programmen einzufügen, die als Administrator laufen (nur unter Windows); damit vertrauen Sie diese Rechte auch Ihren anderen Programmen an. Windows fragt nur nach, wenn Sie Hoardling selbst starten, nie beim Anmelden; regelmäßige Sicherungen, andere Programme zum Bearbeiten und für Skripte und die meisten Befehle der Befehlszeile sind dann ausgeschaltet."
+text = "Führt Hoardling als Administrator aus, um auch in Fenster von Programmen einzufügen, die als Administrator laufen (nur unter Windows); damit vertrauen Sie diese Rechte auch Ihren anderen Programmen an. Windows fragt nur nach, wenn Sie Hoardling selbst starten, nie beim Anmelden; regelmäßige Sicherungen, die Synchronisierung, andere Programme zum Bearbeiten und für Skripte und die meisten Befehle der Befehlszeile sind dann ausgeschaltet."
 [help.status]
 label = "Status"
 text = "Zeigt, ob Aufzeichnung, Tastenkürzel und Einfügen funktionieren, und was zu tun ist, wenn etwas davon nicht funktioniert."

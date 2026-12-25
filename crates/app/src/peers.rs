@@ -576,10 +576,14 @@ fn load_key(dir: &Path, may_be_new: bool) -> io::Result<Identity> {
 
 /// Makes a folder that only the user can open. One that is there already may have been moved
 /// here, so it is made private again, but only until `done`, because Windows then goes through
-/// every file in it. A link is refused, and so is a drive that cannot keep files private.
+/// every file in it. A link is refused every time, because another program can put one there
+/// later, and so is a drive that cannot keep files private.
 pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> Result<(), NotPrivate> {
     let made = match create_private_dir(path) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if path.symlink_metadata()?.is_symlink() {
+                return Err(NotPrivate::Link);
+            }
             if done.load(Ordering::Relaxed) {
                 return Ok(());
             }
