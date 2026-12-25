@@ -689,18 +689,28 @@ impl Store {
     }
 
     pub fn touch(&mut self, id: ClipId, at: i64) -> Result<(), Error> {
-        self.write(|tx| {
+        let moved = self.write(|tx| {
             let old: Option<i64> = tx
                 .prepare_cached("SELECT seq FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
                 .query_row([id.0], |r| r.get(0))
                 .optional()?;
-            let Some(old) = old else { return Ok(()) };
+            let Some(old) = old else { return Ok(false) };
+            let next = next_seq(tx)?;
+            if old + 1 == next {
+                // On top already it keeps its place, so the index need not change.
+                tx.prepare_cached("UPDATE clips SET used_at = ?2 WHERE id = ?1")?
+                    .execute(params![id.0, at])?;
+                return Ok(false);
+            }
             unindex(tx, old)?;
             tx.prepare_cached("UPDATE clips SET seq = ?2, used_at = ?3 WHERE id = ?1")?
-                .execute(params![id.0, next_seq(tx)?, at])?;
-            Ok(index_clip(tx, id.0)?)
+                .execute(params![id.0, next, at])?;
+            index_clip(tx, id.0)?;
+            Ok(true)
         })?;
-        self.merge_a_little();
+        if moved {
+            self.merge_a_little();
+        }
         Ok(())
     }
 

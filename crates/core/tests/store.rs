@@ -203,6 +203,34 @@ fn touch_moves_to_top() {
 }
 
 #[test]
+fn a_paste_of_the_clip_on_top_leaves_the_search_index_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let [a, b, c] =
+        ["first", "second", "third"].map(|word| new_id(store.add(&text(word, 1)).unwrap()));
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let index = || -> String {
+        let all = "SELECT group_concat(id || hex(block)) FROM clip_text_data";
+        side.query_row(all, [], |r| r.get(0)).unwrap()
+    };
+    let before = index();
+    store.touch(c, 50).unwrap();
+    assert!(index() == before);
+    let top = &store.recent(1, None).unwrap()[0];
+    assert_eq!((top.id, top.used_at), (c, 50));
+
+    // One that waits for an undo comes back to its place, so this one goes above it.
+    store.delete(&[c]).unwrap();
+    store.touch(b, 60).unwrap();
+    store.undo_delete().unwrap();
+    assert_eq!(previews(&store, 10), ["second", "third", "first"]);
+    store.touch(a, 70).unwrap();
+    assert_eq!(previews(&store, 10), ["first", "second", "third"]);
+    assert_index_follows_the_list(&path);
+}
+
+#[test]
 fn reopen_keeps_clips() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
