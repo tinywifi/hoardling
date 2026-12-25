@@ -364,6 +364,9 @@ pub fn apply(window: &MainWindow, settings: &Settings) {
         Look::Sheet => LookName::Sheet,
         Look::Menu => LookName::Menu,
         Look::Workbench => LookName::Workbench,
+        Look::Glide => LookName::Glide,
+        Look::Still => LookName::Still,
+        Look::Inset => LookName::Inset,
     });
     let system = hoardling_sys::contrast::read();
     t.set_scale(system.text_scale);

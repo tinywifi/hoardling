@@ -124,6 +124,9 @@ paste = "Den Clip einfügen"
 sheet = "Blatt"
 menu = "Menü"
 workbench = "Werkbank"
+glide = "Gleiten"
+still = "Ruhe"
+inset = "Einsatz"
 
 [say.choice.theme]
 system = "Wie das System"
@@ -796,7 +799,7 @@ label = "Zoom"
 text = "Macht ein Bild in der Vorschau größer oder kleiner."
 [help.look]
 label = "Ansicht"
-text = "Blatt, Menü oder Werkbank: drei Anordnungen des Fensters mit denselben Befehlen und Tasten."
+text = "Ändert die Anordnung des Fensters. Befehle und Tasten bleiben gleich."
 [help.theme]
 label = "Hell oder dunkel"
 text = "Folgt dem System oder ist immer hell oder immer dunkel."

@@ -205,9 +205,21 @@ macro_rules! choices {
     )+};
 }
 
+impl Look {
+    pub const ALL: [Self; 6] = [
+        Self::Sheet,
+        Self::Menu,
+        Self::Workbench,
+        Self::Glide,
+        Self::Still,
+        Self::Inset,
+    ];
+    pub const AVAILABLE: &[&str] = &["sheet"];
+}
+
 // Where a choice is a command, its name is the id of that command.
 choices! {
-    Look { Sheet = "sheet", Menu = "menu", Workbench = "workbench" }
+    Look { Sheet = "sheet", Menu = "menu", Workbench = "workbench", Glide = "glide", Still = "still", Inset = "inset" }
     Theme { System = "system", Light = "light", Dark = "dark" }
     HotkeyAgain { Close = "close", Next = "next" }
     OpenAt { Caret = "caret", Pointer = "pointer", Centre = "centre", Last = "last" }
@@ -1270,7 +1282,7 @@ mod tests {
     fn the_look_defaults_to_sheet_and_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Settings::default().look, Look::Sheet);
-        for look in [Look::Menu, Look::Workbench, Look::Sheet] {
+        for look in Look::ALL {
             change(dir.path(), |s| s.look = look);
             assert_eq!(Settings::load(dir.path()).settings.look, look);
         }

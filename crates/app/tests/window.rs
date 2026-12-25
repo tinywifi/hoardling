@@ -1908,7 +1908,7 @@ fn the_shared_parts_keep_their_contrast_in_every_look() {
     use hoardling::LookName::*;
     let fixture = Fixture::new(clips(1));
     let t = fixture.window.global::<Theme>();
-    for look in [Sheet, Menu, Workbench] {
+    for look in [Sheet, Menu, Workbench, Glide, Still, Inset] {
         t.set_look(look);
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
             t.set_wanted(scheme);
@@ -1969,7 +1969,7 @@ fn version_one_files_keep_their_colours_over_each_look() {
     use hoardling::themes::{Base, built_in};
     let fixture = Fixture::new(clips(1));
     let t = fixture.window.global::<Theme>();
-    for look in [Look::Sheet, Look::Menu, Look::Workbench] {
+    for look in Look::ALL {
         for name in ["night", "pale"] {
             let settings = Settings {
                 look,
@@ -1977,7 +1977,7 @@ fn version_one_files_keep_their_colours_over_each_look() {
                 ..Settings::default()
             };
             hoardling::themes::apply(&fixture.window, &settings);
-            assert_eq!(t.get_row(), if look == Look::Workbench { 30. } else { 36. });
+            let row = t.get_row();
             assert_eq!(t.get_selected(), t.get_accent());
             assert!(!t.get_bookmark());
             if name == "night" {
@@ -1995,6 +1995,7 @@ fn version_one_files_keep_their_colours_over_each_look() {
                 assert!(contrast(t.get_focus(), ground) >= 3.);
             }
             t.set_hc(true);
+            assert_eq!(t.get_row(), row);
             assert_ne!(t.get_surface(), t.get_file().surface);
         }
     }

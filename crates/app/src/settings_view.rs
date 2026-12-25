@@ -510,6 +510,10 @@ fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -
             let number = number(entry.id, lang.label(entry), value, range, lang);
             Widget::Number(asked(number, state, entry.id, "", lang))
         }
+        Control::Choice(_) if entry.id == "look" => Widget::Choice {
+            choices: named(entry.id, settings::Look::AVAILABLE, lang),
+            chosen: position(settings::Look::AVAILABLE, &text()),
+        },
         Control::Choice(names) => Widget::Choice {
             choices: named(entry.id, names, lang),
             chosen: position(names, &text()),
@@ -1366,6 +1370,29 @@ mod tests {
     }
 
     #[test]
+    fn settings_offer_only_the_arrangements_that_exist() {
+        use settings::Look;
+        for look in Look::ALL {
+            let list = all(&Settings {
+                look,
+                ..Settings::default()
+            });
+            let Widget::Choice { choices, chosen } = &item(&list, "look").unwrap().widget else {
+                panic!("look must be a choice");
+            };
+            assert_eq!(names(choices), Look::AVAILABLE);
+            assert_eq!(
+                choices[*chosen].name,
+                if Look::AVAILABLE.contains(&look.name()) {
+                    look.name()
+                } else {
+                    Look::AVAILABLE[0]
+                }
+            );
+        }
+    }
+
+    #[test]
     fn every_setting_stands_in_one_place() {
         let list = all(&Settings::default());
         let shown: Vec<&str> = items(&list).map(|i| i.entry.id).collect();
@@ -2112,6 +2139,7 @@ mod tests {
         Some(match &item.widget {
             Widget::Switch(on) => New::Switch(!on),
             Widget::Number(n) => number(n),
+            Widget::Choice { choices, .. } if choices.len() < 2 => return None,
             Widget::Choice { choices, chosen } => choice(choices, *chosen),
             Widget::Text { text, .. } => New::Text(format!("{text}x")),
             Widget::List { .. } => New::Added("x".to_string()),

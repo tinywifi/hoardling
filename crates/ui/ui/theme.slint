@@ -1,12 +1,19 @@
 import { Palette } from "std-widgets.slint";
 
-export enum LookName { sheet, menu, workbench }
+export enum LookName { sheet, menu, workbench, glide, still, inset }
 
 export struct FileColours {
     active: bool, dark: bool,
     surface: color, text: color, quiet: color, line: color, mark: color,
     hover: color, marked: color, found: color, found-on-marked: color,
     accent: color, on-accent: color, control-line: color, focus: color, danger: color,
+}
+
+struct LookStyle {
+    list: color, sheet: color, text: color, quiet: color, line: color,
+    hover: color, marked: color, accent: color, on-accent: color, match: color, danger: color,
+    space: length, row: length, row-radius: length, field-radius: length,
+    small: length, body: length, title: length,
 }
 
 export global Theme {
@@ -27,36 +34,87 @@ export global Theme {
     in property <ColorScheme> wanted: ColorScheme.unknown;
     property <bool> dark: custom ? file.dark : (root.wanted == ColorScheme.unknown ? Palette.color-scheme : root.wanted) == ColorScheme.dark;
 
-    out property <color> list: hc ? window-ground : custom ? file.surface
-        : menu ? (dark ? #2e3d35 : #d5decf) : workbench ? (dark ? #221d2a : #e2d8dc) : dark ? #171d25 : #f0f3f6;
-    out property <color> sheet: hc ? window-ground : custom ? file.surface
-        : menu ? (dark ? #222e28 : #e9eee4) : workbench ? (dark ? #26313f : #faf9fa) : dark ? #28313c : #ffffff;
-    out property <color> text: hc ? window-ink : custom ? file.text
-        : menu ? (dark ? #e6ece3 : #1d241f) : workbench ? (dark ? #f3eddf : #14202b) : dark ? #f4f8fc : #16283a;
-    out property <color> quiet: hc ? window-ink : custom ? file.quiet
-        : menu ? (dark ? #aebbb0 : #515d54) : workbench ? (dark ? #aeb6c3 : #5a5560) : dark ? #c1cfdd : #44576a;
-    out property <color> line: hc ? window-ink : custom ? file.line
-        : menu ? (dark ? #a2baa7 : #647063) : workbench ? (dark ? #a3b6cc : #627388) : dark ? #9eb2c6 : #687b8c;
-    out property <color> hover: hc ? window-ground : custom ? file.hover
-        : menu ? (dark ? #3a4a42 : #d6e1d6) : workbench ? (dark ? #394456 : #dae6f2) : dark ? #303b49 : #dae3ec;
-    out property <color> marked: hc ? window-ground : custom ? file.marked
-        : menu ? (dark ? #2e3d35 : #d5decf) : workbench ? (dark ? #34485e : #d6e1ed) : dark ? #202c38 : #e2e9f0;
-    out property <color> accent: hc ? highlight : custom ? file.accent
-        : menu ? (dark ? #a01a57 : #96134f) : workbench ? (dark ? #3f6080 : #48698a) : dark ? #8ed0ff : #00569f;
-    out property <color> on-accent: hc ? highlight-ink : custom ? file.on-accent
-        : menu ? #fff : workbench ? (dark ? #f6f1e6 : #ffffff) : dark ? #000000 : #ffffff;
-    out property <color> match: hc ? window-ink : custom ? file.found
-        : menu ? (dark ? #435c30 : #bfd0a8) : workbench ? #ffd369 : dark ? #185178 : #ffe298;
-    out property <color> native-danger: menu ? (dark ? #ffb8a8 : #8b1a10) : workbench ? (dark ? #ffb3ae : #9d1e38) : dark ? #ffaaa9 : #a1172b;
-    out property <color> danger: hc ? window-ink : custom ? file.danger
-        : native-danger;
+    property <LookStyle> style:
+        look == LookName.sheet ? {
+            list: dark ? #171d25 : #f0f3f6, sheet: dark ? #28313c : #ffffff,
+            text: dark ? #f4f8fc : #16283a, quiet: dark ? #c1cfdd : #44576a,
+            line: dark ? #9eb2c6 : #687b8c, hover: dark ? #303b49 : #dae3ec,
+            marked: dark ? #202c38 : #e2e9f0, accent: dark ? #8ed0ff : #00569f,
+            on-accent: dark ? #000000 : #ffffff, match: dark ? #185178 : #ffe298,
+            danger: dark ? #ffaaa9 : #a1172b,
+            space: 8px, row: 36px, row-radius: 8px, field-radius: 5px,
+            small: 13px, body: 14px, title: 24px,
+        } :
+        look == LookName.menu ? {
+            list: dark ? #2e3d35 : #d5decf, sheet: dark ? #222e28 : #e9eee4,
+            text: dark ? #e6ece3 : #1d241f, quiet: dark ? #aebbb0 : #515d54,
+            line: dark ? #a2baa7 : #647063, hover: dark ? #3a4a42 : #d6e1d6,
+            marked: dark ? #2e3d35 : #d5decf, accent: dark ? #a01a57 : #96134f,
+            on-accent: #ffffff, match: dark ? #435c30 : #bfd0a8,
+            danger: dark ? #ffb8a8 : #8b1a10,
+            space: 7px, row: 36px, row-radius: 0px, field-radius: 2px,
+            small: 13px, body: 14px, title: 20px,
+        } :
+        look == LookName.workbench ? {
+            list: dark ? #221d2a : #e2d8dc, sheet: dark ? #26313f : #faf9fa,
+            text: dark ? #f3eddf : #14202b, quiet: dark ? #aeb6c3 : #5a5560,
+            line: dark ? #a3b6cc : #627388, hover: dark ? #394456 : #dae6f2,
+            marked: dark ? #34485e : #d6e1ed, accent: dark ? #3f6080 : #48698a,
+            on-accent: dark ? #f6f1e6 : #ffffff, match: #ffd369,
+            danger: dark ? #ffb3ae : #9d1e38,
+            space: 6px, row: 30px, row-radius: 5px, field-radius: 3px,
+            small: 12.5px, body: 13px, title: 20px,
+        } :
+        look == LookName.glide ? {
+            list: dark ? #171d25 : #f0f3f6, sheet: dark ? #202731 : #ffffff,
+            text: dark ? #eff4fb : #182538, quiet: dark ? #b4c4d7 : #4d5e72,
+            line: dark ? #9eb2c6 : #687b8c, hover: dark ? #303b49 : #dae3ec,
+            marked: dark ? #304969 : #e1eeff, accent: dark ? #aed2ff : #1756a7,
+            on-accent: dark ? #000000 : #ffffff, match: dark ? #185178 : #ffe298,
+            danger: dark ? #ffaaa9 : #a1172b,
+            space: 8px, row: 39px, row-radius: 8px, field-radius: 5px,
+            small: 13px, body: 15px, title: 21px,
+        } :
+        look == LookName.still ? {
+            list: dark ? #1e1a23 : #f2eef7, sheet: dark ? #242429 : #fcfbfe,
+            text: dark ? #f8f6fa : #272334, quiet: dark ? #cdcad7 : #605b70,
+            line: dark ? #ac9dbb : #716880, hover: dark ? #3d3549 : #ece6f7,
+            marked: dark ? #503b72 : #ece2fc, accent: dark ? #e2d3ff : #64399d,
+            on-accent: dark ? #000000 : #ffffff, match: dark ? #503b72 : #ffe298,
+            danger: dark ? #ffaaa9 : #a1172b,
+            space: 7px, row: 33px, row-radius: 6px, field-radius: 4px,
+            small: 13px, body: 14px, title: 20px,
+        } :
+        {
+            list: dark ? #30332f : #eeefeb, sheet: dark ? #252725 : #fafaf8,
+            text: dark ? #f2f3ef : #252724, quiet: dark ? #b6bab3 : #60615d,
+            line: dark ? #9eb2a6 : #687068, hover: dark ? #343834 : #e3e6e0,
+            marked: dark ? #30332f : #eeefeb, accent: dark ? #dee2da : #30332f,
+            on-accent: dark ? #000000 : #ffffff, match: dark ? #30513a : #ffe298,
+            danger: dark ? #ffaaa9 : #a1172b,
+            space: 6px, row: 31px, row-radius: 4px, field-radius: 3px,
+            small: 12.5px, body: 13px, title: 20px,
+        };
+
+    out property <color> list: hc ? window-ground : custom ? file.surface : style.list;
+    out property <color> sheet: hc ? window-ground : custom ? file.surface : style.sheet;
+    out property <color> text: hc ? window-ink : custom ? file.text : style.text;
+    out property <color> quiet: hc ? window-ink : custom ? file.quiet : style.quiet;
+    out property <color> line: hc ? window-ink : custom ? file.line : style.line;
+    out property <color> hover: hc ? window-ground : custom ? file.hover : style.hover;
+    out property <color> marked: hc ? window-ground : custom ? file.marked : style.marked;
+    out property <color> accent: hc ? highlight : custom ? file.accent : style.accent;
+    out property <color> on-accent: hc ? highlight-ink : custom ? file.on-accent : style.on-accent;
+    out property <color> match: hc ? window-ink : custom ? file.found : style.match;
+    out property <color> danger: hc ? window-ink : custom ? file.danger : style.danger;
+    out property <color> native-danger: style.danger;
     out property <color> control-line: custom ? file.control-line : line;
     out property <color> mark: custom ? file.mark : control-line;
     out property <color> focus: hc ? ring : custom ? file.focus
         : menu && dark ? #f7acc9 : workbench ? (dark ? match : #285a8b) : accent;
-    out property <bool> bookmark: !custom && !hc && look == LookName.sheet;
+    out property <bool> bookmark: !custom && !hc && (look == LookName.sheet || look == LookName.glide || look == LookName.still);
     out property <bool> outline: !custom && !hc && dark && (menu || workbench);
-    out property <color> selected: bookmark ? sheet : accent;
+    out property <color> selected: bookmark ? (look == LookName.sheet ? sheet : marked) : accent;
     out property <color> on-selected: bookmark ? text : on-accent;
     out property <color> on-match: hc ? window-ground : !custom && workbench ? #14202b : text;
     out property <color> caret: bookmark ? accent : text;
@@ -76,13 +134,13 @@ export global Theme {
     // Existing layouts use one space and reserve rail for the scroll mark.
     out property <length> gap: space;
     out property <length> radius: field-radius;
-    out property <length> space: (menu ? 7px : workbench ? 6px : 8px);
-    out property <length> row: (workbench ? 30px : 36px) * scale;
-    out property <length> row-radius: (menu ? 0px : workbench ? 5px : 8px);
-    out property <length> field-radius: (menu ? 2px : workbench ? 3px : 5px);
-    out property <length> small: (workbench ? 12.5px : 13px) * scale;
-    out property <length> body: (workbench ? 13px : 14px) * scale;
-    out property <length> title: (menu || workbench ? 20px : 24px) * scale;
+    out property <length> space: style.space;
+    out property <length> row: style.row * scale;
+    out property <length> row-radius: style.row-radius;
+    out property <length> field-radius: style.field-radius;
+    out property <length> small: style.small * scale;
+    out property <length> body: style.body * scale;
+    out property <length> title: style.title * scale;
     out property <length> double-gap: 2 * space;
     out property <length> inset: 3 * space;
     out property <length> margin: 4 * space;

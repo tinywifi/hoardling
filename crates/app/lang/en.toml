@@ -103,6 +103,9 @@ paste = "Paste the clip"
 sheet = "Sheet"
 menu = "Menu"
 workbench = "Workbench"
+glide = "Glide"
+still = "Still"
+inset = "Inset"
 
 [say.choice.theme]
 system = "Same as the system"
