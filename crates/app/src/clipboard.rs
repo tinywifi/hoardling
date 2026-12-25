@@ -36,8 +36,10 @@ enum Request {
 
 pub enum Done {
     Pasted(Pasted),
-    /// The clip is on the clipboard, but it took too long or another app is meant by now.
+    /// It took too long or another app is meant by now, and the clipboard was left as it is.
     TooLate,
+    /// The same, but the clip was on the clipboard already.
+    TooLateToPaste,
     NotPasted(Error),
     NotRead(Error),
 }
@@ -160,12 +162,18 @@ fn paste(
     aim: &Aim,
     shared: &Shared,
 ) -> Result<Done, Error> {
-    write(clipboard, formats)?;
-    if aim.at.elapsed() > LATEST
-        || clipboard.target() != aim.target
-        || shared.openings.load(Ordering::SeqCst) != aim.opening
-    {
+    let too_late = || {
+        aim.at.elapsed() > LATEST
+            || clipboard.target() != aim.target
+            || shared.openings.load(Ordering::SeqCst) != aim.opening
+    };
+    // The person may have copied something else since.
+    if too_late() {
         return Ok(Done::TooLate);
+    }
+    write(clipboard, formats)?;
+    if too_late() {
+        return Ok(Done::TooLateToPaste);
     }
     let pasted = match &aim.target {
         Some(target) => clipboard.paste(target)?,
@@ -188,27 +196,69 @@ fn write(clipboard: &dyn Clipboard, formats: &[Format]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hoardling_core::Capture;
     use hoardling_sys::Platform;
     use hoardling_sys::fake::Fake;
 
-    #[test]
-    fn a_late_paste_is_only_copied() {
-        let fake = Fake::default();
-        fake.remember_target();
-        let clip = [Format {
+    fn clip() -> [Format; 1] {
+        [Format {
             name: "text/plain".into(),
             data: b"hi".to_vec(),
-        }];
+        }]
+    }
+
+    #[test]
+    fn a_late_paste_leaves_the_clipboard_alone() {
+        let fake = Fake::default();
+        fake.remember_target();
         let paste_after = |secs| {
             let aim = Aim {
                 target: Platform::target(&fake),
                 at: Instant::now() - Duration::from_secs(secs),
                 opening: 0,
             };
-            paste(&fake, &clip, &aim, &Shared::default()).unwrap()
+            paste(&fake, &clip(), &aim, &Shared::default()).unwrap()
         };
         assert!(matches!(paste_after(1), Done::Pasted(Pasted::Sent)));
         assert!(matches!(paste_after(3), Done::TooLate));
-        assert_eq!(fake.calls(), ["remember_target", "write", "paste", "write"]);
+        assert_eq!(fake.calls(), ["remember_target", "write", "paste"]);
+    }
+
+    /// The person goes to another app during each write.
+    struct Restless(Fake);
+
+    impl Clipboard for Restless {
+        fn read(&self) -> Result<Option<Capture>, Error> {
+            self.0.read()
+        }
+
+        fn write(&self, formats: &[Format]) -> Result<(), Error> {
+            self.0.put_in_front(Some(2));
+            self.0.remember_target();
+            self.0.write(formats)
+        }
+
+        fn target(&self) -> Option<Target> {
+            Clipboard::target(&self.0)
+        }
+
+        fn paste(&self, target: &Target) -> Result<Pasted, Error> {
+            self.0.paste(target)
+        }
+    }
+
+    #[test]
+    fn a_paste_that_gets_late_during_the_write_is_only_copied() {
+        let fake = Fake::default();
+        fake.remember_target();
+        let aim = Aim {
+            target: Platform::target(&fake),
+            at: Instant::now(),
+            opening: 0,
+        };
+        let done = paste(&Restless(fake.clone()), &clip(), &aim, &Shared::default());
+        assert!(matches!(done, Ok(Done::TooLateToPaste)));
+        assert_eq!(fake.written(), clip());
+        assert!(!fake.calls().contains(&"paste"));
     }
 }

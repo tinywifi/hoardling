@@ -349,8 +349,9 @@ fn a_late_paste_does_not_go_into_the_next_window() {
     drop(held);
     app.until("a sentence", |app| !app.window().get_notice().is_empty());
     let notice = app.window().get_notice();
-    assert!(notice.contains("only copied"), "{notice}");
-    assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+    assert!(notice.contains("not pasted"), "{notice}");
+    // What the person has copied since stays on the clipboard.
+    assert_eq!(app.fake.written(), []);
     assert!(!app.fake.calls().contains(&"paste"));
 }
 

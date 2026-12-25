@@ -41,7 +41,9 @@ const MOVES: [&str; 12] = [
     "scroll-page-down",
 ];
 const CUT_SHORT: &str = "Not everything was searched, so a clip may be missing.";
-const TOO_LATE: &str = "The last clip was ready too late to be pasted, so it was only copied.";
+const TOO_LATE: &str = "The last clip was ready too late, so it was not pasted.";
+const TOO_LATE_TO_PASTE: &str =
+    "The last clip was ready too late to be pasted, so it was only copied.";
 /// An import or a program that holds the clipboard does not keep Hoardling from ending.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
 
@@ -425,6 +427,7 @@ impl View {
             }
             // The window stays closed, since the person may be typing somewhere by now.
             Done::TooLate => self.tell(TOO_LATE),
+            Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
             Done::NotPasted(e) => self.explain(&format!("Not pasted: {e}")),
             Done::NotRead(e) => {
                 self.tell(&sentence(&format!("The last copy was not saved: {e}")));
