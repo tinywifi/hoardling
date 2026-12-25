@@ -68,6 +68,34 @@ export component Dot inherits Rectangle {
     }
 }
 
+// The keys of a command, such as Ctrl+Shift+F1. A screen reader hears of them from the row.
+export component Chord inherits VerticalLayout {
+    in property <string> text;
+    in property <bool> marked;
+
+    alignment: center;
+
+    Rectangle {
+        height: 18px;
+        border-radius: Theme.radius;
+        // The line is what shows on a ground of the same colour.
+        border-width: 1px;
+        border-color: root.marked ? Theme.surface : Theme.line;
+        background: root.marked ? Theme.surface : Theme.hover;
+
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+
+            QuietLabel {
+                accessible-role: none;
+                text: root.text;
+                color: Theme.text;
+            }
+        }
+    }
+}
+
 // Something to click inside of a control, which does not hear of the click itself.
 component Touch inherits TouchArea {
     pointer-event(event) => {

@@ -22,7 +22,7 @@ slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Describe, Described, Descriptions, Help } from "../ui/describe.slint";
     import { Fade, ScrollMark } from "../ui/list.slint";
-    import { Button, Choice, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine } from "../ui/parts.slint";
+    import { Button, Choice, Chord, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine } from "../ui/parts.slint";
 
     export { Describe, Help, Keys, Theme }
 
@@ -369,6 +369,11 @@ slint::slint! {
                         padding-left: Theme.gap;
                         padding-right: Theme.gap;
                         spacing: Theme.gap;
+
+                        Chord {
+                            text: "Ctrl+Shift+F1";
+                            marked: marked;
+                        }
                         HorizontalLayout {
                             spacing: 4px;
 
@@ -3673,6 +3678,32 @@ fn what_went_wrong_can_be_seen() {
             assert_eq!(drawn.colour(dot, 4.0, middle - 4.0), rgb(ground));
             assert!(contrast(wrong, rgb(ground)) >= 4.5);
         }
+    }
+}
+
+#[test]
+fn a_chord_stands_in_one_light_pill() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let drawn = Drawn::on(&screen, scheme);
+        let theme = drawn.samples.global::<Theme>();
+        let chords = ElementHandle::find_by_element_type_name(&drawn.samples, "Chord");
+        let chords: Vec<_> = chords.collect();
+        for (chord, ground) in chords.iter().zip([theme.get_hover(), theme.get_surface()]) {
+            let area = area_of(chord);
+            // As wide as its text, and lower than the row.
+            assert!(area.width > 60.0 && area.width < 120.0, "{area:?}");
+            let middle = area.height / 2.0;
+            assert_eq!(drawn.colour(chord, 3.0, middle), rgb(ground));
+            assert_ne!(drawn.colour(chord, 3.0, middle - 11.0), rgb(ground));
+            assert!(contrast(rgb(theme.get_text()), rgb(ground)) >= 4.5);
+            // The row says it.
+            let texts = chord.query_descendants().match_inherits("QuietLabel");
+            let role = texts.find_first().unwrap().accessible_role();
+            assert_eq!(role, Some(AccessibleRole::None));
+        }
+        assert_eq!(chords.len(), 2);
     }
 }
 
