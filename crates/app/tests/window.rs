@@ -1587,12 +1587,24 @@ fn matches_are_marked_in_the_preview() {
     ] {
         let found = show(PreviewKind::Prose, &text, &text);
         assert!(found.len() > 1, "{text}: {found:?}");
+        let first = if is_rtl(&text) {
+            near(found[0].1, right)
+        } else {
+            found[0].0 == left
+        };
+        assert!(first, "{text}: {found:?}");
         for line in &found[..found.len() - 1] {
             assert!(
                 line.1 - line.0 > 0.7 * (right - left).min(200.0),
                 "{line:?}"
             );
         }
+    }
+
+    for kind in [PreviewKind::Prose, PreviewKind::Code] {
+        let (top, line) = (show(kind, "one line", "line")[0].2, "one line");
+        let down = top - fixture.top_of(line);
+        assert!((0.0..4.0).contains(&down), "{down} below the line");
     }
 
     // Tabs and a break after "= " move what is behind them.
