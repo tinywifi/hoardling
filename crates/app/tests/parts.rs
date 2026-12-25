@@ -22,7 +22,7 @@ slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Describe, Described, Descriptions, Help } from "../ui/describe.slint";
     import { Fade, ScrollMark } from "../ui/list.slint";
-    import { Button, Choice, Chord, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine, Word } from "../ui/parts.slint";
+    import { Button, Calm, Choice, Chord, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine, Word } from "../ui/parts.slint";
 
     export { Describe, Help, Keys, Theme }
 
@@ -432,6 +432,81 @@ slint::slint! {
                 Word {
                     text: root.name;
                     chosen => { root.did("word " + root.name); }
+                }
+            }
+        }
+    }
+
+    // Two pages. The second confirms something in the place where the first one opened it.
+    export component Paged inherits Window {
+        in-out property <int> page;
+        in property <string> question: "One clip?";
+        in-out property <length> scrolled <=> list.content-y;
+        in-out property <string> name;
+        callback did(what: string);
+
+        public function restart() {
+            calm.restart();
+        }
+
+        preferred-width: 480px;
+        preferred-height: 200px;
+        default-font-size: Theme.body;
+
+        Descriptions {
+            calm := Calm {
+                page: root.page + root.question;
+
+                list := Flickable {
+                    mouse-drag-pan-enabled: false;
+                    content-height: 600px;
+
+                    VerticalLayout {
+                        alignment: start;
+
+                        if root.page == 0: Button {
+                            help: { label: "Open" };
+                            init => { self.focus(); }
+                            chosen => {
+                                root.did("open");
+                                root.page = 1;
+                            }
+                        }
+
+                        if root.page == 1: Button {
+                            help: { label: "Confirm" };
+                            chosen => { root.did("confirm"); }
+                        }
+
+                        if root.page == 1: Described {
+                            height: Theme.row;
+                            focused: keys.has-focus;
+                            clicked => { root.did("row"); }
+
+                            // It minds neither the pause nor whether a key is held.
+                            keys := FocusScope {
+                                focus-on-click: false;
+                                init => { self.focus(); }
+                                key-pressed(event) => {
+                                    if event.text == Key.Tab {
+                                        return reject;
+                                    }
+                                    root.did(Keys.press(event) ? "row" : "key");
+                                    return accept;
+                                }
+                            }
+                        }
+
+                        TextLine {
+                            help: { label: "Name" };
+                            value: root.name;
+                            edited(text) => {
+                                root.name = text;
+                                return true;
+                            }
+                            accepted => { root.did("accepted"); }
+                        }
+                    }
                 }
             }
         }
@@ -1847,6 +1922,233 @@ fn an_old_text_can_be_there_to_be_typed_over() {
     assert_eq!(value(&fixture), "winword.exex");
 }
 
+/// A window with two pages, for which a person has had time.
+struct Pages(Paged, Rc<RefCell<Vec<String>>>);
+
+impl Pages {
+    fn new() -> Self {
+        let pages = Paged::new().unwrap();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        pages.on_did(move |what| log.borrow_mut().push(what.into()));
+        pages.show().unwrap();
+        send(&pages, WindowEvent::WindowActiveChanged(true));
+        let pages = Self(pages, calls);
+        // Even the first page is new to whoever opened it with a double click.
+        pages.click(14.0);
+        assert_eq!(pages.calls(), [""; 0]);
+        wait(500);
+        pages
+    }
+
+    /// The second page, which has been read.
+    fn second() -> Self {
+        let pages = Self::new();
+        pages.click(14.0);
+        wait(500);
+        assert_eq!(pages.calls(), ["open"]);
+        pages
+    }
+
+    fn pointer(&self, y: f32, down: bool) {
+        let position = LogicalPosition::new(20.0, y);
+        let button = PointerEventButton::Left;
+        send(&self.0, WindowEvent::PointerMoved { position });
+        send(
+            &self.0,
+            if down {
+                WindowEvent::PointerPressed { position, button }
+            } else {
+                WindowEvent::PointerReleased { position, button }
+            },
+        );
+    }
+
+    fn click(&self, y: f32) {
+        self.pointer(y, true);
+        self.pointer(y, false);
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.1.take()
+    }
+}
+
+#[test]
+fn a_second_click_confirms_nothing_on_a_new_page() {
+    i_slint_backend_testing::init_no_event_loop();
+    let pages = Pages::new();
+    pages.click(14.0);
+    for _ in 0..4 {
+        wait(100);
+        pages.click(14.0);
+    }
+    assert_eq!(pages.calls(), ["open"]);
+    wait(100);
+    pages.click(14.0);
+    pages.click(42.0);
+    assert_eq!(pages.calls(), ["confirm", "row"]);
+
+    let pages = Pages::new();
+    for _ in 0..5 {
+        press(&pages.0, Key::Return);
+        press(&pages.0, " ");
+        wait(80);
+    }
+    assert_eq!(pages.calls(), ["open"]);
+    wait(200);
+    press(&pages.0, Key::Return);
+    press(&pages.0, " ");
+    assert_eq!(pages.calls(), ["row"; 2]);
+}
+
+#[test]
+fn a_new_question_has_to_be_read_too() {
+    i_slint_backend_testing::init_no_event_loop();
+    type Change = fn(&Paged);
+    let changes: [Change; 2] = [
+        |pages| pages.set_question("All 300 clips?".into()),
+        |pages| pages.invoke_restart(),
+    ];
+    for change in changes {
+        let pages = Pages::second();
+        change(&pages.0);
+        // The pause begins with the next turn of the event loop.
+        wait(1);
+        wait(400);
+        pages.click(14.0);
+        press(&pages.0, Key::Return);
+        assert_eq!(pages.calls(), [""; 0]);
+        wait(100);
+        pages.click(14.0);
+        press(&pages.0, Key::Return);
+        assert_eq!(pages.calls(), ["confirm"; 2]);
+
+        // Once more before the first pause is over makes it longer.
+        change(&pages.0);
+        wait(1);
+        wait(300);
+        pages.0.invoke_restart();
+        wait(300);
+        press(&pages.0, Key::Return);
+        assert_eq!(pages.calls(), [""; 0]);
+
+        // The pointer went down on the old question, however long ago that was.
+        for (y, call) in [(14.0, "confirm"), (42.0, "row")] {
+            for later in [10, 700] {
+                let pages = Pages::second();
+                pages.pointer(y, true);
+                change(&pages.0);
+                wait(1);
+                wait(later);
+                pages.pointer(y, false);
+                wait(600);
+                assert_eq!(pages.calls(), [""; 0], "{call} after {later}");
+                pages.click(y);
+                assert_eq!(pages.calls(), [call]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_that_is_held_confirms_nothing_on_a_new_page() {
+    i_slint_backend_testing::init_no_event_loop();
+    for key in [Key::Return, Key::Space] {
+        let pages = Pages::new();
+        let text: SharedString = key.into();
+        send(&pages.0, WindowEvent::KeyPressed { text: text.clone() });
+        for _ in 0..40 {
+            wait(30);
+            send(
+                &pages.0,
+                WindowEvent::KeyPressRepeated { text: text.clone() },
+            );
+        }
+        send(&pages.0, WindowEvent::KeyReleased { text });
+        assert_eq!(pages.calls(), ["open"]);
+        press(&pages.0, key);
+        assert_eq!(pages.calls(), ["row"]);
+    }
+}
+
+#[test]
+fn a_new_page_stops_nothing_but_a_confirmation() {
+    i_slint_backend_testing::init_no_event_loop();
+    let pages = Pages::second();
+    pages.0.invoke_restart();
+    for key in [Key::DownArrow, Key::Escape, Key::Delete] {
+        press(&pages.0, key);
+    }
+    assert_eq!(pages.calls(), ["key"; 3]);
+    let find = |label: &str| {
+        let mut found = ElementHandle::find_by_accessible_label(&pages.0, label);
+        found.next().unwrap()
+    };
+    // A screen reader reads first and has a way of its own to act.
+    find("Confirm").invoke_accessible_default_action();
+    assert_eq!(pages.calls(), ["confirm"]);
+    let position = LogicalPosition::new(20.0, 100.0);
+    let (delta_x, delta_y) = (0.0, -30.0);
+    send(
+        &pages.0,
+        WindowEvent::PointerScrolled {
+            position,
+            delta_x,
+            delta_y,
+        },
+    );
+    assert_eq!(pages.0.get_scrolled(), -30.0);
+
+    // Tab gets to the field at once and nowhere in between. A blank in a text is no confirmation, but
+    // Enter is one there too.
+    press(&pages.0, Key::Tab);
+    for letter in ["a", " ", "b"] {
+        press(&pages.0, letter);
+    }
+    press(&pages.0, Key::Return);
+    assert_eq!(find("Name").accessible_value().unwrap(), "a b");
+    assert_eq!(pages.calls(), [""; 0]);
+    wait(500);
+    press(&pages.0, Key::Return);
+    assert_eq!(pages.calls(), ["accepted"]);
+    assert_eq!(pages.0.get_name(), "a b");
+}
+
+#[test]
+fn a_page_that_stays_costs_nothing() {
+    i_slint_backend_testing::init_no_event_loop();
+    let pages = Pages::second();
+    // Away from everything that has a description.
+    let position = LogicalPosition::new(20.0, 180.0);
+    send(&pages.0, WindowEvent::PointerMoved { position });
+    pages.0.invoke_restart();
+    wait(1);
+    assert!(slint::platform::duration_until_next_timer_update().is_some());
+    wait(500);
+    wait(1);
+    assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+}
+
+#[test]
+fn a_screen_at_rest_runs_no_timer() {
+    let fixture = Fixture::new();
+    let due = || {
+        wait(3000);
+        wait(1);
+        slint::platform::duration_until_next_timer_update()
+    };
+    assert_eq!(due(), None);
+    // A list that was changed and a control that was used come to rest as well.
+    fixture.go_to_entry(Some(1));
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    fixture.press(Key::Delete);
+    fixture.tab_to("Compact the history file");
+    fixture.press(Key::Return);
+    assert_eq!(due(), None);
+}
+
 #[test]
 fn the_caret_stands_behind_an_old_text() {
     let fixture = Fixture::new();
@@ -1945,8 +2247,24 @@ fn a_control_acts_only_on_a_press_of_its_own() {
     let button = PointerEventButton::Left;
     let position = LogicalPosition::new(20.0, 14.0);
 
-    // The button goes while the pointer is down on it, and the link moves up into its place.
+    // The button goes while the pointer is down on it, and the link moves up into its place. It has
+    // had a click before.
     let (window, calls) = shifting();
+    let below = LogicalPosition::new(20.0, 42.0);
+    for event in [
+        WindowEvent::PointerMoved { position: below },
+        WindowEvent::PointerPressed {
+            position: below,
+            button,
+        },
+        WindowEvent::PointerReleased {
+            position: below,
+            button,
+        },
+    ] {
+        send(&window, event);
+    }
+    assert_eq!(calls.take(), ["work"]);
     send(&window, WindowEvent::PointerMoved { position });
     send(&window, WindowEvent::PointerPressed { position, button });
     window.set_asks(false);
@@ -1979,14 +2297,21 @@ fn a_control_acts_only_on_a_press_of_its_own() {
     fixture.move_to(entry.x + 20.0, entry.y + 10.0);
     let remove = area_of(&fixture.find("Remove"));
     for x in [entry.x + 20.0, remove.x + 20.0] {
-        let position = LogicalPosition::new(x, entry.y + 10.0);
-        fixture.sheet.set_entries(names(&["one", "two"]));
-        fixture.send(WindowEvent::PointerMoved { position });
-        fixture.send(WindowEvent::PointerPressed { position, button });
-        fixture.sheet.set_entries(names(&["three", "four"]));
-        fixture.send(WindowEvent::PointerReleased { position, button });
-        assert_eq!(fixture.calls(), [""; 0], "at {x}");
-        assert!(!fixture.is_writing(), "at {x}");
+        for anew in [false, true] {
+            let position = LogicalPosition::new(x, entry.y + 10.0);
+            fixture.entries.set_row_data(0, "one".into());
+            fixture.sheet.set_entries(fixture.entries.clone().into());
+            fixture.send(WindowEvent::PointerMoved { position });
+            fixture.send(WindowEvent::PointerPressed { position, button });
+            if anew {
+                fixture.sheet.set_entries(names(&["two", "three"]));
+            } else {
+                fixture.entries.set_row_data(0, "two".into());
+            }
+            fixture.send(WindowEvent::PointerReleased { position, button });
+            assert_eq!(fixture.calls(), [""; 0], "at {x}, {anew}");
+            assert!(!fixture.is_writing(), "at {x}, {anew}");
+        }
     }
 }
 
@@ -3852,6 +4177,17 @@ fn the_filled_button_can_be_read_in_every_state() {
         let hovered = fill();
         drawn.pointer(&button, Some(true));
         let pressed = fill();
+        // The label is written in the ink that belongs on it.
+        let area = area_of(&button);
+        let picture = draw(&drawn.screen);
+        let label = (area.y as usize + 8..area.y as usize + 20).flat_map(|y| {
+            let row = &picture[y * 480..(y + 1) * 480];
+            row[area.x as usize + 12..(area.x + area.width) as usize - 12].iter()
+        });
+        let best = label
+            .map(|pixel| contrast(*pixel, pressed))
+            .fold(1.0, f32::max);
+        assert!(best >= 4.5, "{best} in {scheme:?}");
         assert!(hovered != accent && pressed != hovered && pressed != accent);
         for fill in [accent, hovered, pressed] {
             assert!(contrast(fill, ink) >= 4.5, "{fill:?} in {scheme:?}");

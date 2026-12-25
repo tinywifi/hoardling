@@ -38,6 +38,48 @@ export global Keys {
     }
 }
 
+// Goes around the pages of a screen. After a change, nothing can be confirmed for half a second, so that
+// the second half of a double click or a second Enter answers no question that nobody has read. Arrow
+// keys, typing, Tab, Esc, the wheel and the actions of a screen reader stay free.
+export component Calm inherits FocusScope {
+    // Whatever has to be read before it is answered, for example the page and the text of its question.
+    in property <string> page;
+
+    property <bool> fresh: true;
+    // The page that the key went down on, or none.
+    property <int> began: -1;
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    capture-key-pressed(event) => {
+        if !event.repeat {
+            root.began = root.fresh ? -1 : Describe.turns;
+        }
+        // A blank in a text confirms nothing.
+        let confirms = Keys.press(event) && !(event.text == " " && TextInputInterface.text-input-focused);
+        return confirms && root.began != Describe.turns ? accept : reject;
+    }
+    changed page => { root.restart(); }
+
+    // For a change that no text tells of.
+    public function restart() {
+        Describe.turn-page();
+        root.fresh = true;
+        pause.restart();
+    }
+
+    pause := Timer {
+        interval: 500ms;
+        running: root.fresh;
+        triggered => { root.fresh = false; }
+    }
+
+    @children
+
+    // Takes every click, and leaves the wheel to what lies below.
+    if root.fresh: TouchArea { }
+}
+
 component Part inherits Described {
     // Keeps a description apart from the next label, so that it reads as one with its own.
     out property <length> beneath: Describe.in-place && !root.help.description.is-empty ? Theme.gap : 0;
@@ -109,6 +151,7 @@ component Press inherits TouchArea {
 
     property <bool> began;
     property <string> began-on;
+    property <int> began-at;
     property <length> down-x;
     property <length> down-y;
 
@@ -127,6 +170,7 @@ component Press inherits TouchArea {
         if event.kind == PointerEventKind.down {
             self.began = true;
             self.began-on = self.subject;
+            self.began-at = Describe.turns;
             self.down-x = x;
             self.down-y = y;
             self.went-down();
@@ -149,7 +193,7 @@ component Press inherits TouchArea {
         running: false;
         triggered => {
             self.running = false;
-            if root.began-on == root.subject {
+            if root.began-on == root.subject && root.began-at == Describe.turns {
                 root.acts();
             }
         }
@@ -568,6 +612,8 @@ component Field inherits Rectangle {
     property <int> moves: Describe.moves;
     // Nobody has been here since the text was set.
     property <bool> untouched: true;
+    // By a click, by Tab, which selects everything, or by the arrow keys.
+    property <bool> placed;
 
     property <color> paper: root.wrong ? Theme.refused : root.behind;
 
@@ -613,9 +659,17 @@ component Field inherits Rectangle {
         return !root.refused;
     }
 
-    // With the caret at the end. Slint takes an offset beyond the text for that.
     function set(text: string) {
         input.text = text;
+        root.placed = false;
+        if input.has-focus {
+            root.go-to-end();
+        }
+    }
+
+    // Slint takes an offset beyond the text for its end. Without the focus this would start the timer
+    // of the blinking caret, which then never stops.
+    function go-to-end() {
         input.set-selection-offsets(1000000000, 1000000000);
     }
 
@@ -647,11 +701,13 @@ component Field inherits Rectangle {
         }
     }
     changed has-focus => {
-        if root.has-focus && root.untouched {
-            root.untouched = false;
-            if root.preselected {
+        if root.has-focus {
+            if root.untouched && root.preselected {
                 input.select-all();
+            } else if !root.placed {
+                root.go-to-end();
             }
+            root.untouched = false;
         }
     }
     changed moves => {
@@ -695,6 +751,8 @@ component Field inherits Rectangle {
                 vertical-alignment: center;
 
                 cursor-position-changed(at) => {
+                    // Also called for a text that was set, long after that.
+                    root.placed = self.has-focus;
                     let mark = Theme.body + 5px;
                     self.slid = self.slid.clamp(mark - at.x, view.width - mark - at.x);
                 }
@@ -1259,7 +1317,6 @@ export component EntryList inherits Part {
                 // out of sight only comes back into it.
                 if !event.repeat && !(event.text == Key.Backspace && root.lately == Lately.closed) && !root.show(root.current) {
                     root.drop(root.current, root.entries[root.current]);
-                    root.show(min(root.current, root.entries.length - 1));
                 }
             } else {
                 return reject;
@@ -1347,7 +1404,6 @@ export component EntryList inherits Part {
             width: root.wide;
             height: root.adds ? Theme.row : place.height;
             content-height: self.height;
-            interactive: false;
             visible: root.writing;
 
             Rectangle {
