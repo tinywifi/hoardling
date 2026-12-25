@@ -353,6 +353,27 @@ fn groups_nest_and_broken_ones_lose_nothing() {
 }
 
 #[test]
+fn a_clip_in_too_many_groups_is_not_put_into_another_one() {
+    let s = Sample::new();
+    let mut parent = -1;
+    for level in 1..=65 {
+        parent = s.group(&format!("level {level}"), parent);
+        if level >= 64 {
+            let id = s.text(&format!("in level {level}"));
+            s.set(id, "lParentID", parent);
+        }
+    }
+    let (clips, skipped) = s.read();
+    assert_eq!(clips.len(), 1);
+    assert_eq!(
+        (clips[0].group.len(), clips[0].group[0].as_str()),
+        (64, "level 1")
+    );
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].why, "it is in too many groups inside each other");
+}
+
+#[test]
 fn keeps_dates_and_never_delete_marks() {
     let s = Sample::new();
     let dated = s.text("dated");

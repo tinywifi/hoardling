@@ -188,7 +188,8 @@ impl Store {
     }
 
     // Pins and hotkeys belong to one history. What they say everywhere is that the
-    // clip is not to be deleted.
+    // clip is not to be deleted. A path of more than `MAX_GROUP_LEVELS` names is not
+    // the whole one.
     pub(crate) fn outgoing(
         &self,
         id: ClipId,
@@ -200,7 +201,7 @@ impl Store {
         let mut path = Vec::new();
         let mut at = row.group;
         while let Some((parent, name)) = at.and_then(|id| groups.get(&id))
-            && path.len() < MAX_GROUP_LEVELS
+            && path.len() <= MAX_GROUP_LEVELS
         {
             path.push(name.clone());
             at = *parent;

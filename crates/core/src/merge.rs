@@ -1,9 +1,9 @@
 //! Reads the clips of another history of Hoardling, always from a private copy of
 //! it, for [`Store::import`].
 
-use crate::archive::{MAX_FORMATS, MAX_NAME_BYTES};
+use crate::archive::{MAX_FORMATS, MAX_GROUP_LEVELS, MAX_NAME_BYTES};
 use crate::buffers::SLOTS;
-use crate::ditto::{TOO_LARGE, private_copy};
+use crate::ditto::{TOO_DEEP, TOO_LARGE, private_copy};
 use crate::transfer::vet;
 use crate::{Capture, ClipId, Error, Incoming, Origin, Skipped, Store, lock};
 use rusqlite::{Connection, OpenFlags};
@@ -113,6 +113,7 @@ impl HoardlingDb {
                 Some(why) => Err(why),
                 None => match unless_damaged(self.store.outgoing(ClipId(id), &groups))? {
                     Ok(None) => continue,
+                    Ok(Some(clip)) if clip.group.len() > MAX_GROUP_LEVELS => Err(TOO_DEEP),
                     Ok(Some(clip)) if clip.group.iter().any(|name| too_long(name.len())) => {
                         Err(TOO_LARGE)
                     }

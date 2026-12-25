@@ -24,6 +24,7 @@ const MAX_CLIP_BYTES: usize = 64 << 20;
 // Windows allows 255 characters, and Ditto's text is UTF-16.
 const MAX_NAME_BYTES: usize = 510;
 pub(crate) const TOO_LARGE: &str = "it is too large";
+pub(crate) const TOO_DEEP: &str = "it is in too many groups inside each other";
 const LABEL_CHARS: usize = 60;
 
 // Bytes of a database that the slowest disk reads in a second.
@@ -465,9 +466,17 @@ impl DittoDb {
                 label
             };
             let title = title.trim();
+            let group = self.group_path(row.get::<_, Option<i64>>(4)?.unwrap_or(-1));
+            if group.len() > MAX_GROUP_LEVELS {
+                let why = TOO_DEEP;
+                if !each(Err(Skipped { what, why })) {
+                    return Ok(());
+                }
+                continue;
+            }
             let incoming = Incoming {
                 capture,
-                group: self.group_path(row.get::<_, Option<i64>>(4)?.unwrap_or(-1)),
+                group,
                 keep: row.get(3)?,
                 title: (!title.is_empty()).then(|| title.to_string()),
             };
@@ -543,13 +552,14 @@ impl DittoDb {
         Ok(Some(data))
     }
 
-    // A parent that is missing ends the path, and so does one already in it.
+    // A parent that is missing ends the path, and so does one already in it. One of
+    // more than `MAX_GROUP_LEVELS` names is not the whole path.
     fn group_path(&self, mut id: i64) -> Vec<String> {
         let mut seen = Vec::new();
         let mut path = Vec::new();
         while let Some(group) = self.groups.get(&id)
             && !seen.contains(&id)
-            && path.len() < MAX_GROUP_LEVELS
+            && path.len() <= MAX_GROUP_LEVELS
         {
             seen.push(id);
             path.push(group.name.clone());

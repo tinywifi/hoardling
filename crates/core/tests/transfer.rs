@@ -1,4 +1,4 @@
-use hoardling_core::archive::{ArchiveError, Reader};
+use hoardling_core::archive::{ArchiveError, Entry, Reader};
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Expiry, Format, HotkeyTarget, ImportError, Incoming,
     Origin, Outcome, Pin, Query, Rescue, Skipped, Store, Unlock, check_backup,
@@ -1047,6 +1047,28 @@ fn rows(path: &Path, sql: &str) -> Vec<Vec<Value>> {
         .unwrap()
         .map(Result::unwrap)
         .collect()
+}
+
+#[test]
+fn a_clip_in_too_many_groups_is_not_exported_to_another_one() {
+    let mut store = Store::in_memory().unwrap();
+    let ids = ["deep enough", "too deep"].map(|s| add(&mut store, s, 1));
+    let mut group = None;
+    for level in 1..=65 {
+        group = Some(store.add_group(group, &format!("level {level}")).unwrap());
+        if level == 64 {
+            store.set_group(&ids[..1], group).unwrap();
+        }
+    }
+    store.set_group(&ids[1..], group).unwrap();
+    let mut file = Vec::new();
+    assert_eq!(store.export(&ids, &mut file).unwrap(), 1);
+    let entries: Vec<Entry> = Reader::new(&file[..])
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(entries[0].group.len(), 64);
+    assert_eq!(entries[0].group[0], "level 1");
 }
 
 // A backup with these clips, on which `sql` was run.

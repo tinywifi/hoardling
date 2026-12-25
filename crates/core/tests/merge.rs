@@ -1,6 +1,6 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Format, HotkeyTarget, Incoming, Origin, Pin, Skipped, Store,
-    lock, merge,
+    Added, Capture, ClipId, Error, Format, GroupId, HotkeyTarget, Incoming, Origin, Pin, Skipped,
+    Store, lock, merge,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -343,4 +343,27 @@ fn a_name_without_end_is_not_taken_over() {
         let why = next.as_ref().err().map(|skipped| skipped.why);
         assert_eq!(why, (name != "fine").then_some("it is too large"), "{name}");
     }
+}
+
+#[test]
+fn a_clip_in_too_many_groups_is_not_put_into_another_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("theirs.db");
+    let mut their_store = open(&path);
+    let ids = ["deep enough", "too deep"].map(|s| add(&mut their_store, s, 100));
+    let mut groups: Vec<GroupId> = Vec::new();
+    for level in 1..=65 {
+        let name = format!("level {level}");
+        let group = their_store.add_group(groups.last().copied(), &name);
+        groups.push(group.unwrap());
+    }
+    their_store.set_group(&ids[..1], Some(groups[63])).unwrap();
+    their_store.set_group(&ids[1..], Some(groups[64])).unwrap();
+    drop(their_store);
+    let store = ours(dir.path());
+    let all = read(&merge::open(&path, None, &store).unwrap());
+    let path = &all[0].as_ref().unwrap().group;
+    assert_eq!((path.len(), path[0].as_str()), (64, "level 1"));
+    let why = all[1].as_ref().unwrap_err().why;
+    assert_eq!(why, "it is in too many groups inside each other");
 }
