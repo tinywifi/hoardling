@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
 import { Button, Keys, Label, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Fade, ScrollMark } from "list.slint";
 
 // A sentence, or several, at the left edge of the controls.
 export component Words inherits VerticalLayout {
@@ -26,13 +27,10 @@ export component Buttons inherits HorizontalLayout {
     alignment: start;
 }
 
-// A page that scrolls when the window is low, and keeps the control in focus in sight.
-export component Page inherits Flickable {
+// A page that scrolls when the window is low, keeps the control in focus in sight, and says that it
+// goes on below.
+export component Page inherits Rectangle {
     property <int> at: Describe.subject.id;
-
-    mouse-drag-pan-enabled: false;
-    content-width: self.width;
-    content-height: max(self.height, body.preferred-height);
 
     changed at => {
         if Describe.for-pointer || self.at == 0 {
@@ -41,20 +39,40 @@ export component Page inherits Flickable {
         let top = Describe.subject.y - self.absolute-position.y;
         let under = top + Describe.subject.height - self.height;
         if top < 0 {
-            self.content-y -= top;
+            view.content-y -= top;
         } else if under > 0 {
-            self.content-y -= min(under, top);
+            view.content-y -= min(under, top);
         }
     }
 
-    body := VerticalLayout {
-        x: 0;
-        width: root.width;
-        alignment: start;
-        padding-top: Theme.gap;
-        padding-bottom: Theme.gap;
+    view := Flickable {
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, body.preferred-height);
 
-        @children
+        body := VerticalLayout {
+            x: 0;
+            width: view.width;
+            alignment: start;
+            padding-top: Theme.gap;
+            padding-bottom: Theme.gap;
+
+            @children
+        }
+    }
+
+    Fade {
+        content: view.content-height;
+        offset: view.content-y;
+        spare: Theme.gap;
+    }
+
+    ScrollMark {
+        view: view.height;
+        content: view.content-height;
+        offset <=> view.content-y;
+        spare: Theme.gap;
+        inset: 3px;
     }
 }
 
@@ -260,11 +278,8 @@ export struct SyncComputer {
     id: string,
     name: string,
     reached: string,
-    sends: string,
-    not-sent: string,
+    // Empty if nothing is sent to it at all.
     every-copy: string,
-    accepts: string,
-    not-accepted: string,
     send-text: bool,
     send-images: bool,
     send-files: bool,
@@ -476,21 +491,16 @@ component Computer inherits Page {
         }
     }
 
-    Words {
-        text: Syncing.computer.sends + (Syncing.computer.not-sent.is-empty ? "" : " " + Syncing.computer.not-sent);
-        ink: Theme.quiet;
-    }
-
     // Without anything to send there is nothing for it to do.
     if !Syncing.computer.every-copy.is-empty: Switch {
-        help: Syncing.every-copy-help;
+        help: {
+            label: Syncing.every-copy-help.label,
+            // Says what stays here, which the general description does only in part.
+            description: Syncing.computer.every-copy,
+            cost: Syncing.every-copy-help.cost,
+        };
         on: Syncing.computer.every-copy-on;
         edited(on) => { Syncing.switched(Syncing.computer.id, SyncSwitch.every-copy, on); }
-    }
-
-    if !Syncing.computer.every-copy.is-empty: Words {
-        text: Syncing.computer.every-copy;
-        ink: Theme.quiet;
     }
 
     Table {
@@ -513,11 +523,6 @@ component Computer inherits Page {
             on: Syncing.computer.receive-files;
             edited(on) => { Syncing.switched(Syncing.computer.id, SyncSwitch.receive-files, on); }
         }
-    }
-
-    Words {
-        text: Syncing.computer.accepts + (Syncing.computer.not-accepted.is-empty ? "" : " " + Syncing.computer.not-accepted);
-        ink: Theme.quiet;
     }
 
     Buttons {
@@ -792,7 +797,12 @@ export component SyncScreen inherits Rectangle {
     property <SyncPage> page: Syncing.page;
 
     background: Theme.surface;
-    changed page => { Describe.forget(); }
+    // A page full of settings shows its descriptions in place.
+    init => { Describe.in-place = Syncing.page == SyncPage.computer; }
+    changed page => {
+        Describe.forget();
+        Describe.in-place = Syncing.page == SyncPage.computer;
+    }
 
     if Syncing.page == SyncPage.off: Off { }
     if Syncing.page == SyncPage.list: List { }

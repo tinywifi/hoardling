@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
 import { Button, Choice, Keys, Label, Link, Number, QuietLabel, Switch } from "parts.slint";
 import { Begin, Buttons, Page, Words } from "sync.slint";
-import { ListView, ScrollMark } from "list.slint";
+import { Fade, ListView, ScrollMark } from "list.slint";
 
 export enum TransferPage { home, offer, ask, running, message, export, restore, confirm, regular }
 
@@ -412,6 +412,11 @@ component Backups inherits Described {
             }
         }
 
+        Fade {
+            content: Transfer.backups.length * Theme.row;
+            offset: rows.content-y;
+        }
+
         ScrollMark {
             view: rows.visible-height;
             content: Transfer.backups.length * Theme.row;
@@ -629,7 +634,12 @@ export component TransferScreen inherits Rectangle {
     property <TransferPage> page: Transfer.page;
 
     background: Theme.surface;
-    changed page => { Describe.forget(); }
+    // A page full of settings shows its descriptions in place.
+    init => { Describe.in-place = Transfer.page == TransferPage.regular; }
+    changed page => {
+        Describe.forget();
+        Describe.in-place = Transfer.page == TransferPage.regular;
+    }
 
     if Transfer.page == TransferPage.home: Home { }
     if Transfer.page == TransferPage.offer || Transfer.page == TransferPage.ask: Ask { }

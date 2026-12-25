@@ -120,11 +120,7 @@ fn computer(
         id: id.to_string().into(),
         name: row.name.into(),
         reached: row.reached.into(),
-        sends: row.sends.into(),
-        not_sent: row.not_sent.unwrap_or_default().into(),
         every_copy: row.every_copy.unwrap_or_default().into(),
-        accepts: row.accepts.into(),
-        not_accepted: row.not_accepted.unwrap_or_default().into(),
         send_text: switches.send.text,
         send_images: switches.send.images,
         send_files: switches.send.files,
@@ -166,6 +162,7 @@ fn texts(sheet: &Sheet, lang: &Lang) {
     data.set_name_help(words(lang, "name", "name-about"));
     data.set_send_help(words(lang, "send", "send-about"));
     data.set_receive_help(words(lang, "receive", "receive-about"));
+    // The table has the description, which would stand there twice on its lines.
     let kinds = |about: &str| {
         model(
             ["text", "images", "files"]
@@ -173,8 +170,8 @@ fn texts(sheet: &Sheet, lang: &Lang) {
                 .to_vec(),
         )
     };
-    data.set_send_kinds(kinds("send-about"));
-    data.set_receive_kinds(kinds("receive-about"));
+    data.set_send_kinds(kinds(""));
+    data.set_receive_kinds(kinds(""));
     data.set_every_copy_help(help_of(lang, "sync-every-copy"));
     data.set_forget_help(words(lang, "forget", "forget-about"));
     data.set_forget_yes_help(words(lang, "forget-yes", ""));
@@ -503,11 +500,22 @@ fn a_computer_has_a_switch_for_each_kind_and_forgetting_is_not_easy() {
     fixture.press(Key::Tab);
     fixture.press(" ");
     assert_eq!(fixture.calls(), [format!("switch {id} SendText false")]);
-    assert_eq!(fixture.all(AccessibleRole::Switch).len(), 7);
-    for _ in 0..7 {
-        fixture.press(Key::Tab);
-    }
-    assert_eq!(fixture.focused(), "Back");
+    let passed: Vec<String> = (0..7)
+        .map(|_| {
+            fixture.press(Key::Tab);
+            fixture.focused()
+        })
+        .collect();
+    let all = [
+        "Images",
+        "Files",
+        "Send every copy",
+        "Text",
+        "Images",
+        "Files",
+        "Back",
+    ];
+    assert_eq!(passed, all);
     fixture.press(Key::Tab);
     assert_eq!(fixture.focused(), "Forget this computer");
     fixture.press(Key::Return);
@@ -708,6 +716,30 @@ fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
 }
 
 #[test]
+#[ignore = "draws pictures for a person to look at"]
+fn narrow_picture() {
+    let folder = std::path::PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let fixture = Fixture::on_this_platform("de");
+    screen.set_size(PhysicalSize::new(480, 260));
+    let mut row = fixture.rows.row_data(0).unwrap();
+    row.title = "Wohnzimmercomputer ".repeat(6).into();
+    fixture.rows.set_row_data(0, row);
+    fixture.show(SyncPage::List);
+    settle(&screen);
+    save(&screen, folder.join("narrow-german-light-100.png"));
+}
+
+/// Without the testing backend, timers go by the real clock and run when a picture is drawn.
+fn settle(screen: &MinimalSoftwareWindow) {
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(5));
+        draw(screen);
+    }
+}
+
+#[test]
 fn a_long_name_and_long_words_stay_inside_the_window() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
@@ -717,13 +749,19 @@ fn a_long_name_and_long_words_stay_inside_the_window() {
     row.title = "Wohnzimmercomputer ".repeat(6).into();
     fixture.rows.set_row_data(0, row);
     fixture.show(SyncPage::List);
+    // Without the testing backend, timers go by the real clock and run when a picture is drawn.
+    settle(&screen);
     // The mark of the current row is as wide as the list, so leave the list first.
     fixture.press(Key::Tab);
     let pixels = draw(&screen);
     // Nothing is drawn in the outermost columns, so nothing runs out of the window.
     let paper = pixels[0];
+    // Allows for the rounding where a rounded corner is blended onto the same colour.
+    let is_paper = |p: Rgb8Pixel| {
+        p.r.abs_diff(paper.r) < 8 && p.g.abs_diff(paper.g) < 8 && p.b.abs_diff(paper.b) < 8
+    };
     for line in pixels.chunks(480) {
-        assert!(line[0] == paper && line[479] == paper);
+        assert!(is_paper(line[0]) && is_paper(line[479]));
     }
     for row in fixture.all(AccessibleRole::ListItem) {
         assert!(row.size().width <= 480.0);
@@ -826,8 +864,7 @@ fn pictures() {
                     _ => {}
                 }
                 fixture.show(page);
-                draw(&screen);
-                wait(5);
+                settle(&screen);
                 let percent = scale * 100;
                 save(&screen, folder.join(format!("{state}-{theme}-{percent}.png")));
                 fixture.sheet.hide().unwrap();
