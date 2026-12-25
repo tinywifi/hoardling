@@ -880,9 +880,10 @@ full = "Der Sicherungsordner ist voll. Schaffen Sie Platz oder wählen Sie einen
 not-readable = "Die neue Sicherung ließ sich nicht wieder lesen, deshalb wurden die älteren behalten. Es wird erneut versucht."
 failed = "Die Sicherung konnte nicht erstellt werden. Prüfen Sie den Sicherungsordner oder wählen Sie einen anderen. Es wird erneut versucht."
 not-flushed = "Die Sicherung wurde erstellt, aber ihr Ordner konnte nicht auf dem Datenträger gespeichert werden, deshalb wurden ältere Sicherungen nicht gelöscht. Prüfen Sie den Sicherungsordner oder wählen Sie einen anderen."
-replaced = "Ein anderes Konto hat die neue Sicherung durch eine eigene Datei ersetzt und hat möglicherweise eine Kopie Ihres Verlaufs. Wählen Sie einen Ordner, in dem andere Konten nichts ändern können."
+replaced = "Ein anderes Konto oder Programm hat eine eigene Datei an die Stelle der neuen Sicherung gesetzt, deshalb wurde keine Sicherung erstellt. Wählen Sie einen Ordner, in dem niemand sonst etwas ändern kann."
 foreign = "Im Sicherungsordner liegen Dateien, die wie Ihre Sicherungen heißen, aber nicht auf der Liste von Hoardling stehen oder einem anderen Konto gehören. Hoardling zählt und löscht sie nicht, stellen Sie eine davon also nur wieder her, wenn Sie wissen, woher sie stammt."
 own-folder = "Die Sicherung konnte nicht erstellt werden, weil Hoardling nicht in seinen eigenen Datenordner schreiben kann. Es wird erneut versucht."
+no-room = "Die Sicherung konnte nicht erstellt werden, weil auf dem Laufwerk mit dem Datenordner von Hoardling kein Platz für eine weitere Kopie des Verlaufs ist. Schaffen Sie dort Platz. Es wird erneut versucht."
 
 [say.transfer.ask]
 ditto = "Die Clips, Gruppen und Zeitangaben werden in Ihren Verlauf kopiert. Die Datenbank von Ditto wird nur gelesen. Ein zweiter Import fügt nichts hinzu, und wenn Sie abbrechen, ändert sich nichts."
