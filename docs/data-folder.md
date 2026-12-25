@@ -83,7 +83,8 @@ Three more files lie beside the history `hoardling.db`:
 
 - `hoardling.db.key` holds the key, wrapped with your password. Without it nobody can open the
   history, not even with the password, so take it along whenever you copy the history.
-- `hoardling.db.lock` is empty. It keeps a second Hoardling away while the encryption changes.
+- `hoardling.db.lock` is empty. It keeps a second Hoardling away while the encryption changes or
+  a backup is restored. Restoring a backup makes it even if the history is not encrypted.
 - `hoardling.db.key.old-` and a time is a key file that was already there when encryption was
   turned on. It may belong to a history that was moved away.
 

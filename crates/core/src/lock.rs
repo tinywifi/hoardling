@@ -52,8 +52,8 @@ pub enum LockError {
     KeyFileDamaged,
     /// The new file is not a full copy of the history. The history was left as it is.
     CopyFailed,
-    /// Another Hoardling is changing the encryption or the key file, or cleans up. Nothing was
-    /// done here.
+    /// Another Hoardling, or another thread, is changing the encryption or the key file, restores a
+    /// backup or cleans up. Nothing was done here. It is worth another try after a moment.
     InUse,
 }
 
@@ -377,6 +377,11 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
 /// has it open, see `is_encrypted`.
 pub fn clean_up(db: &Path) -> Result<Found, LockError> {
     let _alone = alone(db)?;
+    clean_up_alone(db)
+}
+
+// Only while `alone` holds.
+pub(crate) fn clean_up_alone(db: &Path) -> Result<Found, LockError> {
     finish_or_undo(db)?;
     Ok(if is_encrypted(db)? {
         Found::Encrypted
@@ -392,7 +397,7 @@ pub fn clean_up(db: &Path) -> Result<Found, LockError> {
 //
 // Some network drives offer no locks. There it goes on without one, and two Hoardlings at the same
 // moment can undo each other's work.
-fn alone(db: &Path) -> Result<Option<impl Sized>, LockError> {
+pub(crate) fn alone(db: &Path) -> Result<Option<impl Sized>, LockError> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     let file = match private(&mut options).open(beside(db, ".lock")) {

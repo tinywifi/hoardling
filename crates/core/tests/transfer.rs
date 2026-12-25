@@ -929,3 +929,15 @@ fn a_history_is_known_by_any_of_its_names() {
     assert!(!store.is_at(&dir.path().join("missing.db")));
     assert!(!Store::in_memory().unwrap().is_at(&path));
 }
+
+#[test]
+fn a_history_can_be_restored_from_itself_and_from_what_was_set_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    add(&mut open(&path), "mine", 1);
+    let first = restore(&path, None, &path).unwrap().unwrap();
+    assert_eq!(previews(&open(&path)), ["mine"]);
+    let second = restore(&first, None, &path).unwrap().unwrap();
+    assert_eq!(previews(&open(&path)), ["mine"]);
+    assert!(first.exists() && second.exists());
+}

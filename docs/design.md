@@ -121,10 +121,10 @@ Older files stay readable as they are: histories that were set aside
 (`*.damaged-*`, `*.kept-*`, `*.left-*`), copies from before an update, backups and
 exports.
 
-`<history>.lock` keeps a second Hoardling away while the encryption changes. It is
-empty and stays there. A key file that is already there when encryption is turned
-on is kept as `<history>.key.old-<time>`, because it may belong to a history that
-was moved away.
+`<history>.lock` keeps a second Hoardling away while the encryption changes or a
+backup is restored. It is empty and stays there. A key file that is already there
+when encryption is turned on is kept as `<history>.key.old-<time>`, because it may
+belong to a history that was moved away.
 
 The database is checked once after each start, when idle, and copied before its
 layout changes. Settings show where it is, how large it is, and a button that

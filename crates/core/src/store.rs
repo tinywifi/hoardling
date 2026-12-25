@@ -399,6 +399,10 @@ impl Store {
     /// `<name>.kept-<ms>` files with clips in them that nobody names.
     ///
     /// A [`restore`](crate::restore) that was interrupted is finished or undone first.
+    /// While one is running, here or in another program, this is
+    /// [`LockError::InUse`] and nothing was done. [`clean_up`](crate::lock::clean_up)
+    /// says the same then. So a start has to try again after a moment, for as long as
+    /// a restore can take.
     ///
     /// While a store is open, this process must never read or copy the file by
     /// any other way than the store, not even to back it up. On macOS and Linux

@@ -2,7 +2,7 @@
 //! and a backup that takes the place of the history.
 
 use crate::archive::{Entry, MAX_GROUP_LEVELS, Writer, check_entry};
-use crate::lock::{self, DbKey, Found};
+use crate::lock::{self, DbKey, Found, LockError};
 use crate::store::{
     self, ENDINGS, Error, Store, add_formats, format_set, index_clip, keep_leftovers, last_aside,
     move_history, rename, total_size, with_ending,
@@ -476,27 +476,38 @@ const READY: &str = ".restore";
 const READY_KEY: &str = ".restore.key";
 const UNFINISHED: &str = ".restore-new";
 const UNFINISHED_KEY: &str = ".restore-new.key";
+// The one that counts comes first, before its key.
+const COPIES: [&str; 4] = [READY, READY_KEY, UNFINISHED, UNFINISHED_KEY];
 
-/// Puts a backup in the place of the history, which must be closed: also in
-/// another program, and nobody may open it before this returns. The history that
-/// was there is renamed and never deleted. Returns its new name, or None if there
-/// was none.
+/// Puts a backup in the place of the history, which must be closed, also in another
+/// program. The history that was there is renamed and never deleted. Returns its new
+/// name, or None if there was none.
 ///
 /// The backup is copied first, and checked like [`check_backup`] does. After an
-/// error the history is still in its place, or [`Store::open`] puts one there. An
-/// encrypted backup needs its key file beside it and the password of that time,
+/// error the history is still in its place, or [`Store::open`] puts one there. It can
+/// also be that the old one has its new name already: look for a `<name>.kept-<ms>`
+/// that was not there before, and tell the person.
+///
+/// An encrypted backup needs its key file beside it and the password of that time,
 /// which is the password of the history from then on.
+///
+/// Whoever opens the history before this returns gets [`LockError::InUse`], and so
+/// does this if another restore is running or the encryption is changing. An
+/// encrypted history that is open already is not always noticed.
 pub fn restore(
     backup: &Path,
     password: Option<&str>,
     history: &Path,
 ) -> Result<Option<PathBuf>, Error> {
-    finish_restore(history)?;
+    // Until the end, because whoever opens the history would take the copies for left
+    // over.
+    let _alone = lock::alone(history)?;
+    finish(history)?;
     // Before anything else opens the file, see `Store::open`.
     if is_open(history) {
         return Err(Error::StillOpen);
     }
-    let present = lock::clean_up(history)?;
+    let present = lock::clean_up_alone(history)?;
     let beside = |ending| fs::metadata(with_ending(backup, ending)).is_ok_and(|f| f.len() > 0);
     if beside("-wal") || beside("-journal") {
         return Err(Error::NotClosed);
@@ -519,11 +530,18 @@ pub fn restore(
 
 // Moves the history out of the way and the copy that is ready in.
 fn swap_in(history: &Path) -> Result<Option<PathBuf>, Error> {
+    // Somebody can have looked for the copies just before the first one was there.
+    if is_open(history) {
+        return Err(Error::StillOpen);
+    }
     let kept = match Store::set_aside(history) {
         Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => None,
         kept => Some(kept?),
     };
-    finish_restore(history).inspect_err(|_| {
+    if history.try_exists()? {
+        return Err(Error::StillOpen);
+    }
+    finish(history).inspect_err(|_| {
         if let Some(kept) = &kept {
             let _ = lock::remove(&with_ending(history, ".key"));
             let _ = move_history(kept, history, &ENDINGS);
@@ -545,7 +563,7 @@ fn is_open(history: &Path) -> bool {
     look().is_err_and(|e| store::is_locked(&e))
 }
 
-// Brings a copy that is ready for `finish_restore`.
+// Brings a copy that is ready for `finish`.
 fn fetch(backup: &Path, password: Option<&str>, history: &Path) -> Result<(), Error> {
     let [new, new_key] = [UNFINISHED, UNFINISHED_KEY].map(|ending| with_ending(history, ending));
     let key = match password {
@@ -577,7 +595,19 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 
 // Finishes a restore that has already moved the history out of the way, and
 // forgets one that has not. Has to come before anything else opens the history.
-pub(crate) fn finish_restore(history: &Path) -> io::Result<()> {
+pub(crate) fn finish_restore(history: &Path) -> Result<(), LockError> {
+    for ending in COPIES {
+        if with_ending(history, ending).try_exists()? {
+            // Or it is still running.
+            let _alone = lock::alone(history)?;
+            return Ok(finish(history)?);
+        }
+    }
+    Ok(())
+}
+
+// Only while `lock::alone` holds.
+fn finish(history: &Path) -> io::Result<()> {
     let [ready, key] = [READY, READY_KEY].map(|ending| with_ending(history, ending));
     if ready.try_exists()? && !history.try_exists()? {
         keep_leftovers(history, last_aside(history)?.as_ref())?;
@@ -593,8 +623,7 @@ pub(crate) fn finish_restore(history: &Path) -> io::Result<()> {
 }
 
 fn forget_copies(history: &Path) {
-    // The one that counts comes first, before its key.
-    for ending in [READY, READY_KEY, UNFINISHED, UNFINISHED_KEY] {
+    for ending in COPIES {
         let _ = lock::remove(&with_ending(history, ending));
     }
 }
@@ -603,6 +632,7 @@ fn forget_copies(history: &Path) {
 mod tests {
     use super::*;
     use crate::{CleanUp, Format, Origin, Query};
+    use std::thread;
 
     fn incoming(text: String, at: i64) -> Incoming {
         Incoming {
@@ -642,6 +672,8 @@ mod tests {
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .map(|f| f.unwrap().file_name().into_string().unwrap())
+            // This one stays for ever, see `lock::alone`.
+            .filter(|name| !name.ends_with(".lock"))
             .collect();
         names.sort();
         names
@@ -849,6 +881,102 @@ mod tests {
         fs::write(with_ending(&path, UNFINISHED), "half a history").unwrap();
         assert!(list(&open(&path)).is_empty());
         assert_eq!(files(dir.path()), names[..1]);
+    }
+
+    #[test]
+    fn nobody_can_open_a_history_while_a_backup_takes_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = ready(dir.path());
+        let to = dir.path().join("backup.db");
+        let mut store = open(&to);
+        import(&mut store, &[incoming("another".into(), 1)]).unwrap();
+        drop(store);
+        let restoring = lock::alone(&path).unwrap();
+        for step in ["ready", "set aside"] {
+            if step == "set aside" {
+                Store::set_aside(&path).unwrap();
+            }
+            let before = files(dir.path());
+            for refused in [
+                Store::open(&path).map(drop),
+                restore(&to, None, &path).map(drop),
+                lock::clean_up(&path).map(drop).map_err(Error::from),
+            ] {
+                assert!(
+                    matches!(refused, Err(Error::Lock(LockError::InUse))),
+                    "{step}: {refused:?}"
+                );
+            }
+            assert_eq!(files(dir.path()), before, "{step}");
+        }
+        drop(restoring);
+        assert_eq!(list(&open(&path)), ["past"]);
+    }
+
+    #[test]
+    fn a_history_that_was_opened_during_the_copy_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut present = open(&path);
+        import(&mut present, &[incoming("present".into(), 1)]).unwrap();
+        drop(open(&with_ending(&path, READY)));
+        assert!(matches!(swap_in(&path), Err(Error::StillOpen)));
+        assert_eq!(list(&present), ["present"]);
+        assert!(!files(dir.path()).iter().any(|name| name.contains("kept")));
+    }
+
+    #[test]
+    fn a_restore_loses_nothing_to_those_who_open_the_history_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        for (file, clip) in [("clips.db", "present"), ("backup.db", "past")] {
+            import(
+                &mut open(&dir.path().join(file)),
+                &[incoming(clip.into(), 1)],
+            )
+            .unwrap();
+        }
+        let to = dir.path().join("backup.db");
+        let is_told_to_wait = |e: &Error| match e {
+            Error::StillOpen | Error::Lock(LockError::InUse) => true,
+            Error::Db(e) => store::is_locked(e),
+            _ => false,
+        };
+        let mut restored = 0;
+        for round in 0..200 {
+            let done = thread::scope(|s| {
+                let others = [0, 1].map(|n| {
+                    let (path, is_told_to_wait) = (&path, &is_told_to_wait);
+                    s.spawn(move || {
+                        for _ in 0..3 {
+                            thread::sleep(Duration::from_micros((round * 37 + n * 613) % 4000));
+                            match Store::open(path) {
+                                Ok(opened) => assert_eq!(list(&opened.store).len(), 1),
+                                Err(e) => assert!(is_told_to_wait(&e), "{e:?}"),
+                            }
+                        }
+                    })
+                });
+                let done = restore(&to, None, &path);
+                for other in others {
+                    other.join().unwrap();
+                }
+                done
+            });
+            let now = list(&open(&path));
+            match done {
+                Ok(kept) => {
+                    restored += 1;
+                    assert_eq!(now, ["past"]);
+                    let kept = kept.unwrap();
+                    assert_eq!(list(&open(&kept)).len(), 1);
+                    Store::delete_set_aside(&kept).unwrap();
+                }
+                Err(e) => assert!(is_told_to_wait(&e), "{e:?}"),
+            }
+        }
+        assert!(restored > 0);
+        assert_eq!(files(dir.path()), ["backup.db", "clips.db"]);
     }
 
     #[test]
