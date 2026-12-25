@@ -674,6 +674,8 @@ fn send_to_names_what_stays_and_esc_cancels_a_send() {
     data.set_warning("Check this clip before you send it.".into());
     fixture.show(SyncPage::Warning);
     assert_eq!(fixture.focused(), "Cancel");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["back"]);
     fixture.press(Key::Tab);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), [format!("anyway {}", fixture.id(0))]);
