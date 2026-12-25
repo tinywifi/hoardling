@@ -418,6 +418,8 @@ pub struct BackupFile {
     pub clips: Option<u64>,
     /// What `backup_plan::is_foreign` says. Such a file is not listed, whatever its name says.
     pub foreign: bool,
+    /// Its key file lies beside it, so restoring needs the password from that time.
+    pub encrypted: bool,
 }
 
 impl BackupFile {
@@ -429,11 +431,14 @@ impl BackupFile {
         check: impl Fn(&Path) -> Option<u64>,
     ) -> io::Result<BackupFile> {
         let foreign = is_foreign(&path)?;
+        let mut key = path.clone().into_os_string();
+        key.push(".key");
         Ok(BackupFile {
             made,
             size: path.symlink_metadata()?.len(),
             clips: if foreign { None } else { check(&path) },
             foreign,
+            encrypted: Path::new(&key).try_exists()?,
             path,
         })
     }
@@ -1110,6 +1115,7 @@ mod tests {
             size: 1_572_864,
             clips,
             foreign: false,
+            encrypted: false,
         }
     }
 
@@ -1147,6 +1153,18 @@ mod tests {
             let theirs = look();
             assert_eq!((theirs.clips, theirs.foreign), (None, true));
         }
+    }
+
+    #[test]
+    fn a_backup_with_its_key_file_is_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hoardling-backup-1.db");
+        std::fs::write(&path, "").unwrap();
+        std::fs::write(dir.path().join("hoardling-backup-2.db.key"), "").unwrap();
+        let encrypted = || BackupFile::look(path.clone(), SystemTime::now(), |_| None);
+        assert!(!encrypted().unwrap().encrypted);
+        std::fs::write(dir.path().join("hoardling-backup-1.db.key"), "").unwrap();
+        assert!(encrypted().unwrap().encrypted);
     }
 
     #[test]
