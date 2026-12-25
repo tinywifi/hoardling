@@ -519,6 +519,8 @@ component Paper inherits Described {
         root.part.end += total - root.part.total;
         root.part.total = total;
         root.part.text = input.text;
+        // The cursor has told its new place before the part had this text.
+        root.last-anchor = input.anchor-position-byte-offset;
         root.stale = true;
         pause.restart();
         // More than the field had was changed, or somebody pasted a long text into the part. A tool that

@@ -516,6 +516,25 @@ fn searching_marks_the_place_and_keeps_the_focus() {
     assert_eq!(fixture.text(), "Tea, juice and more tea. Coffee.");
 }
 
+/// The next letter would replace it.
+#[test]
+fn what_was_just_typed_is_not_selected_after_leaving_the_text() {
+    let fixture = Fixture::new("one");
+    let stage = &fixture.stage;
+    let selection = || fixture.edited.borrow().draft.selection();
+    stage.write("a bc");
+    stage.with(&[Key::Control], "f");
+    assert_eq!(selection(), 4..4);
+    stage.press(Key::Escape);
+    stage.press(Key::Backspace);
+    stage.press(Key::Tab);
+    assert_ne!(fixture.described(), TEXT);
+    assert_eq!(selection(), 3..3);
+    stage.press(Key::Backtab);
+    stage.write(" ");
+    assert_eq!(fixture.text(), "a b one");
+}
+
 #[test]
 fn escape_closes_the_search_and_then_leaves() {
     let fixture = Fixture::new("one two");
