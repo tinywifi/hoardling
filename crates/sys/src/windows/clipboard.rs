@@ -1397,3 +1397,27 @@ mod convert {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_that_stops_in_the_middle_leaves_nothing_behind() {
+        let items: Items = vec![
+            (CF_UNICODETEXT, vec![b'a', 0, 0, 0]),
+            (CF_HDROP, vec![0; 24]),
+        ];
+        let left_after = |is_cancelled: &dyn Fn() -> bool| {
+            let written = put_items(ids().unwrap(), &items, || true, is_cancelled);
+            // SAFETY: a plain query.
+            (written.is_ok(), unsafe { CountClipboardFormats() })
+        };
+        // Both, our mark, and the other forms of the text that the system adds.
+        assert!(matches!(left_after(&|| false), (true, 3..)));
+        let asked = std::cell::Cell::new(0);
+        let after_the_text = || asked.replace(asked.get() + 1) == 1;
+        assert_eq!(left_after(&after_the_text), (false, 0));
+        assert_eq!(asked.get(), 2);
+    }
+}
