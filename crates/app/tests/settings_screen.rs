@@ -450,6 +450,7 @@ impl Keeper {
         global.set_sections_label(say("settings.sections"));
         global.set_no_hits(say("settings.no-hits"));
         global.set_remove(say("settings.remove"));
+        global.set_emptied(say("settings.emptied"));
         let count = self.hits.len() as u64;
         global.set_hits(match count {
             0 => SharedString::new(),
@@ -649,6 +650,8 @@ impl Fixture {
         });
         on!(on_left, |keeper, frame| {
             keeper.questions.clear();
+            // Builds every control anew, and with them goes what was refused.
+            keeper.shown.set_vec(Vec::new());
             keeper.show(&frame);
             keeper.calls.push("left".to_string());
         });
@@ -1875,6 +1878,19 @@ fn paused_recording_is_said_above_the_rows() {
     let list = fixture.part(AccessibleRole::List, "Apps to leave out");
     assert!(list.accessible_description().unwrap().ends_with(why));
 
+    // A text that was deleted says how the entry goes.
+    settle();
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::Return);
+    for _ in 0..8 {
+        fixture.press(Key::Backspace);
+    }
+    fixture.press(Key::Return);
+    fixture.part(AccessibleRole::Text, "Press Delete to remove it.");
+    fixture.press(Key::Escape);
+    settle();
+    fixture.press(Key::UpArrow);
+
     // Corrected, both are gone.
     fixture.press(Key::DownArrow);
     fixture.press(Key::DownArrow);
@@ -1891,6 +1907,25 @@ fn paused_recording_is_said_above_the_rows() {
     let bar = "Recording is paused, because the settings could not be read whole. Details";
     fixture.click_on(AccessibleRole::Button, bar);
     assert_eq!(fixture.calls(), ["open status"]);
+
+    // The focus does not go with a notice.
+    fixture.keeper.borrow_mut().unsaved = true;
+    fixture.show();
+    for (paused, unsaved) in [(false, true), (true, false), (false, false)] {
+        fixture.frame.invoke_open();
+        settle();
+        if fixture.keeper.borrow().loaded.pause_recording {
+            fixture.press(Key::Tab);
+            assert_eq!(fixture.kind(), SettingKind::Notice);
+        }
+        fixture.keeper.borrow_mut().loaded.pause_recording = paused;
+        fixture.keeper.borrow_mut().unsaved = unsaved;
+        fixture.show();
+        assert_eq!(fixture.kind(), SettingKind::Sections);
+        fixture.press(Key::DownArrow);
+        fixture.press(Key::UpArrow);
+        assert_eq!(fixture.keeper.borrow().section, "privacy");
+    }
 
     // Without a word it leads nowhere and takes no focus.
     fixture.keeper.borrow_mut().loaded.pause_recording = false;
