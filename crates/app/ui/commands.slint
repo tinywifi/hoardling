@@ -33,6 +33,8 @@ export struct PickRow {
     // What stands on the right for the marked row, with `aside` in small print beneath.
     text: string,
     aside: string,
+    // Where it is, in small print there too. It belongs into `spoken`, so nothing else reads it out.
+    place: string,
 }
 
 // theme.slint gets a colour for this with the marks in the list of clips. It then goes in here.

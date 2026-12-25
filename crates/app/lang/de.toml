@@ -1050,6 +1050,7 @@ setting = "Einstellung öffnen"
 [say.groups]
 name = "Gruppen"
 find = "Gruppe suchen oder anlegen"
+find-only = "Gruppe suchen"
 empty = "Gruppen halten Clips zusammen. Geben Sie einen Namen ein, um die erste anzulegen."
 nothing = "Keine Gruppe hat das im Namen. Versuchen Sie ein anderes Wort."
 open = "offen"
@@ -1059,8 +1060,7 @@ collects = "Neue Clips kommen in diese Gruppe."
 field = "Name"
 field-text = "Höchstens {max} Zeichen. Die Eingabetaste speichert den Namen, mit Esc bleibt alles, wie es war."
 hint = "Namen eingeben"
-no = "Nein"
-yes = "Ja"
+place = "in {path}"
 back = "Zurück"
 back-text = "Es ändert sich nichts."
 make = "Gruppe anlegen"
@@ -1070,11 +1070,23 @@ rename = "Umbenennen"
 one = "{count} Untergruppe"
 other = "{count} Untergruppen"
 
+[say.groups.keep-clips]
+one = "Clip behalten"
+other = "Clips behalten"
+
+[say.groups.delete-clips]
+one = "Clip auch löschen"
+other = "Clips auch löschen"
+
 [say.groups.do]
 open = "Öffnen"
 into = "Hierhin verschieben"
 inside = "Hier anlegen"
+rename = "Umbenennen"
+move = "Verschieben"
+delete = "Löschen"
 collect = "Neue Clips hier ablegen"
+collect-nowhere = "Neue Clips in keine Gruppe legen"
 
 [say.groups.do.clips]
 one = "Den Clip hierhin verschieben"

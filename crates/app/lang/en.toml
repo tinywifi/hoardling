@@ -424,6 +424,7 @@ setting = "open the setting"
 [say.groups]
 name = "Groups"
 find = "Find or make a group"
+find-only = "Find a group"
 empty = "Groups keep clips together. Type a name to make the first one."
 nothing = "No group has that in its name. Try another word."
 open = "open"
@@ -433,8 +434,7 @@ collects = "New clips go into this group."
 field = "Name"
 field-text = "Up to {max} characters. Enter saves the name, Esc leaves everything as it was."
 hint = "Type a name"
-no = "No"
-yes = "Yes"
+place = "in {path}"
 back = "Back"
 back-text = "Nothing changes."
 make = "Make the group"
@@ -444,11 +444,23 @@ rename = "Rename"
 one = "{count} group inside"
 other = "{count} groups inside"
 
+[say.groups.keep-clips]
+one = "Keep the clip"
+other = "Keep the clips"
+
+[say.groups.delete-clips]
+one = "Delete the clip too"
+other = "Delete the clips too"
+
 [say.groups.do]
 open = "Open"
 into = "Move it here"
 inside = "Make it in here"
+rename = "Rename it"
+move = "Move it"
+delete = "Delete it"
 collect = "Put new clips here"
+collect-nowhere = "Put new clips in no group"
 
 [say.groups.do.clips]
 one = "Move the clip here"
