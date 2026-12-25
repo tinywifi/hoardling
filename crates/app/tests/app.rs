@@ -9,6 +9,7 @@ use hoardling::instance::Answer;
 use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view;
+use hoardling::worker::Job;
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
@@ -1104,6 +1105,42 @@ fn settings_that_cannot_be_saved_count_until_the_end() {
     app.view.open();
     let notice = app.window().get_notice();
     assert!(notice.contains("could not be saved"), "{notice}");
+}
+
+#[test]
+fn a_stricter_limit_that_cannot_be_saved_deletes_nothing() {
+    let app = App::open_with(&["one", "two", "three"]);
+    let file = app.dir.path().join("settings.toml");
+    fs::create_dir(&file).unwrap();
+    let old = Settings::default;
+    let few = Settings {
+        max_clips: Some(1),
+        ..old()
+    };
+    let young = Settings {
+        max_age_days: Some(1),
+        ..old()
+    };
+    let small = Settings {
+        max_history_mb: Some(1),
+        ..old()
+    };
+    let mut young_images = old();
+    young_images.kind_limits.image = Some(1);
+    for stricter in [young, small, young_images, few.clone()] {
+        assert!(!app.view.change_settings(stricter));
+        assert!(app.view.settings() == old());
+    }
+    let notice = app.window().get_notice();
+    assert!(notice.contains("could not be saved"), "{notice}");
+    app.view.send(Job::Expire);
+    app.wait();
+    assert_eq!(app.lines(), ["three", "two", "one"]);
+
+    fs::remove_dir(&file).unwrap();
+    assert!(app.view.change_settings(few));
+    app.view.send(Job::Expire);
+    app.until("the clean-up", |app| app.lines() == ["three"]);
 }
 
 #[test]

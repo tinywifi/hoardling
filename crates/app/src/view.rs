@@ -16,6 +16,7 @@ use crate::recording::Recording;
 use crate::screens::commands::Choice;
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
+use crate::settings_view::stricter;
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
 use crate::worker::{self, Job, Reply, now_ms};
 use crate::{
@@ -414,14 +415,23 @@ impl View {
 
     /// The way in for every change that the person makes to the settings. It is saved, and
     /// everything that has read them at the start goes by the new ones from now on. `false` when they
-    /// could not be saved, which is told here.
-    pub fn change_settings(self: &Rc<Self>, settings: Settings) -> bool {
+    /// could not be saved, which is told here. Then the old limits stay in force if the new ones
+    /// could delete clips that the old ones keep.
+    pub fn change_settings(self: &Rc<Self>, mut settings: Settings) -> bool {
         let (old, saved) = {
             let mut loaded = self.loaded.borrow_mut();
             let old = mem::replace(&mut loaded.settings, settings.clone());
             (old, loaded.save(&self.dir))
         };
         if let Err(e) = &saved {
+            // The old limits are back at the next start, and deleted clips are not.
+            if stricter(&old, &settings) {
+                settings.max_clips = old.max_clips;
+                settings.max_age_days = old.max_age_days;
+                settings.max_history_mb = old.max_history_mb;
+                settings.kind_limits = old.kind_limits.clone();
+                self.loaded.borrow_mut().settings = settings.clone();
+            }
             self.tell(&sentence(&format!(
                 "The settings could not be saved, so the change is gone after the next start: {e}"
             )));
