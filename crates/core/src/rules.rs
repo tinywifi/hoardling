@@ -232,7 +232,10 @@ impl fmt::Display for Reason {
             Reason::FitsNothing => "no text fits the pattern",
             Reason::FitsEverything => "every text fits the pattern",
             Reason::NotAFullPath => "the path has to be a full one",
-            Reason::ShortPath => "short names such as PROGRA~1 are not known, only long ones",
+            Reason::ShortPath => {
+                "short names such as PROGRA~1 never match, only long ones do. If the long one \
+                 has a tilde, write ? for the ~"
+            }
             Reason::HasArguments => "only a program can be named, and nothing that follows it",
             Reason::NoPathsOnMac => "apps have a name or an identifier here, but no path",
             Reason::NotAWebAddress => {
@@ -2549,6 +2552,16 @@ mod tests {
         });
         assert_ne!(
             r.before_reading(&from("a.exe", r"C:\Apps\a.exe")),
+            Wanted::All
+        );
+        // What the sentence offers for a name that has a tilde.
+        assert!(Reason::ShortPath.to_string().contains("? for the ~"));
+        let r = rules(RuleSpec {
+            skip_apps: strs(&[r"C:\foo?2\a.exe"]),
+            ..Default::default()
+        });
+        assert_ne!(
+            r.before_reading(&from("a.exe", r"C:\foo~2\a.exe")),
             Wanted::All
         );
     }
