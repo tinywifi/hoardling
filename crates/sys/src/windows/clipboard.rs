@@ -1,4 +1,5 @@
 use std::mem;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -29,6 +30,7 @@ use windows::core::{PCWSTR, w};
 
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
+use super::wake::Callback;
 use crate::clipboard::{NoData, Taken, assemble, wait};
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
@@ -809,24 +811,25 @@ pub(super) fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-type Callback = Box<dyn Fn()>;
-
 /// Belongs to the main thread: the window is pumped by that thread's message
-/// loop and the callback runs there, so keep the callback short.
+/// loop and the callback runs there, so keep the callback short. It may drop the
+/// listener.
 pub struct Listener {
     window: HWND,
-    callback: *mut Callback,
+    _callback: Rc<Callback>,
 }
 
 impl Listener {
     pub fn new(on_change: Box<dyn Fn()>) -> Result<Listener, Error> {
+        // SAFETY: asks for our own program, which stays loaded.
         let instance = unsafe { GetModuleHandleW(None) }
             .map_err(|e| os_error("cannot find the module handle", e))?;
         let instance = HINSTANCE(instance.0);
         register_window_class(instance)?;
 
-        let callback = Box::into_raw(Box::new(on_change));
-        let created = unsafe {
+        // SAFETY: the class is registered, its name is static, and nothing is passed
+        // along to the window procedure.
+        let window = unsafe {
             CreateWindowExW(
                 Default::default(),
                 LISTENER_CLASS,
@@ -841,34 +844,34 @@ impl Listener {
                 Some(instance),
                 None,
             )
-        };
-        let window = match created {
-            Ok(window) => window,
-            Err(err) => {
-                drop(unsafe { Box::from_raw(callback) });
-                return Err(os_error("cannot create the clipboard window", err));
-            }
-        };
-        unsafe {
-            SetWindowLongPtrW(window, GWLP_USERDATA, callback as isize);
-            if let Err(err) = AddClipboardFormatListener(window) {
-                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-                let _ = DestroyWindow(window);
-                drop(Box::from_raw(callback));
-                return Err(os_error("cannot listen for clipboard changes", err));
-            }
         }
-        Ok(Listener { window, callback })
+        .map_err(|e| os_error("cannot create the clipboard window", e))?;
+        let callback = Rc::new(on_change);
+        // From here on dropping it cleans up, also when the next step fails.
+        let listener = Listener {
+            window,
+            _callback: Rc::clone(&callback),
+        };
+        // SAFETY: the window is ours. The listener keeps the callback for as long as
+        // the window leads to it.
+        unsafe {
+            SetWindowLongPtrW(window, GWLP_USERDATA, Rc::as_ptr(&callback) as isize);
+            AddClipboardFormatListener(window)
+        }
+        .map_err(|e| os_error("cannot listen for clipboard changes", e))?;
+        Ok(listener)
     }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
+        // SAFETY: the window is ours and belongs to this thread. It stops leading to
+        // the callback before that is let go, and a callback that is running now holds
+        // itself.
         unsafe {
             let _ = RemoveClipboardFormatListener(self.window);
             SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.window);
-            drop(Box::from_raw(self.callback));
         }
         *lock(&LAST) = None;
     }
@@ -885,6 +888,7 @@ fn register_window_class(instance: HINSTANCE) -> Result<(), Error> {
             lpszClassName: LISTENER_CLASS,
             ..Default::default()
         };
+        // SAFETY: the name is static, and the procedure stays loaded with the program.
         unsafe { RegisterClassW(&class) != 0 }
     });
     if ok {
@@ -903,14 +907,23 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if message == WM_CLIPBOARDUPDATE {
+        // SAFETY: plain query on the window that the system calls us for.
         let callback = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const Callback;
         // Null while the window is being created or torn down.
-        if let Some(callback) = unsafe { callback.as_ref() } {
+        if !callback.is_null() {
+            // SAFETY: only `Listener::new` sets it, to the callback in the `Rc` of the
+            // listener that owns this window. Both belong to this thread. It is held
+            // here as well, since the callback may drop the listener.
+            let callback = unsafe {
+                Rc::increment_strong_count(callback);
+                Rc::from_raw(callback)
+            };
             remember_source();
             callback();
         }
         return LRESULT(0);
     }
+    // SAFETY: passes on what the system sent.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 

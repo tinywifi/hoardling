@@ -1143,6 +1143,39 @@ fn listener_reports_changes_until_dropped() {
 }
 
 #[test]
+fn a_callback_may_drop_the_listener() {
+    struct Captured(Rc<Cell<bool>>);
+    impl Drop for Captured {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    let _turn = serial();
+    let dropped = Rc::new(Cell::new(false));
+    let while_running = Rc::new(Cell::new(None));
+    let slot = Rc::new(RefCell::new(None));
+    let captured = (
+        Captured(Rc::clone(&dropped)),
+        Rc::clone(&while_running),
+        Rc::clone(&slot),
+    );
+    let listener = Listener::new(Box::new(move || {
+        let (captured, while_running, slot) = &captured;
+        // Copies, so that a mistake does not make this test read freed memory.
+        let (dropped, while_running) = (Rc::clone(&captured.0), Rc::clone(while_running));
+        drop::<Option<Listener>>(slot.take());
+        while_running.set(Some(dropped.get()));
+    }));
+    *slot.borrow_mut() = Some(listener.unwrap());
+
+    raw_set(&[(CF_UNICODETEXT, utf16z("one"))]);
+    pump_until(|| while_running.get().is_some());
+    assert_eq!(while_running.get(), Some(false), "it was still running");
+    assert!(dropped.get(), "nobody let go of it");
+}
+
+#[test]
 fn copy_by_another_program_after_our_write_is_reported() {
     let _turn = serial();
     let count = Rc::new(Cell::new(0u32));
