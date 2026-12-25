@@ -63,9 +63,10 @@ slint::slint! {
 
 fn help_of(lang: &Lang, id: &str) -> Help {
     let entry = help::entry(id).unwrap();
+    // A cost that nobody measured is not shown.
     let cost = match entry.cost {
-        Cost::None => String::new(),
-        _ => lang.say("transfer.screen.cost", &[]),
+        Cost::Measured(text) => text.to_string(),
+        _ => String::new(),
     };
     Help {
         label: lang.label(entry).into(),

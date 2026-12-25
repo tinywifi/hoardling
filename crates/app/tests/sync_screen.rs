@@ -67,9 +67,10 @@ slint::slint! {
 
 fn help_of(lang: &Lang, id: &str) -> Help {
     let entry = help::entry(id).unwrap();
+    // A cost that nobody measured is not shown.
     let cost = match entry.cost {
-        Cost::None => String::new(),
-        _ => lang.say("sync.screen.cost", &[]),
+        Cost::Measured(text) => text.to_string(),
+        _ => String::new(),
     };
     Help {
         label: lang.label(entry).into(),
@@ -428,7 +429,7 @@ fn off_says_what_sync_does_and_starts_nothing() {
     let switch = fixture.part(AccessibleRole::Switch, "Sync with your other computers");
     assert_eq!(switch.accessible_checked(), Some(false));
     let description = switch.accessible_description().unwrap();
-    assert!(description.ends_with("not measured yet."), "{description}");
+    assert!(!description.contains("measured"), "{description}");
     assert_eq!(fixture.calls(), Vec::<String>::new());
     fixture.press(" ");
     assert_eq!(fixture.calls(), ["turn true"]);
