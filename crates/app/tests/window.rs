@@ -950,6 +950,28 @@ fn kept_clips_sit_under_one_divider() {
 }
 
 #[test]
+fn only_colours_and_files_have_a_mark() {
+    use PreviewKind::{Code, Colour, Files, Image, Nothing, Prose};
+    let fixture = Fixture::new(Vec::new());
+    let marks = || {
+        let count = |id: &str| ElementHandle::find_by_element_id(&fixture.window, id).count();
+        (
+            count("Clip::swatch"),
+            count("Clip::sheets"),
+            count("Clip::behind"),
+        )
+    };
+    fixture.set_rows([Prose, Code, Image, Nothing].map(of_kind).into());
+    assert_eq!(marks(), (0, 0, 0));
+    fixture.set_rows(vec![of_kind(Colour)]);
+    assert_eq!(marks(), (1, 0, 0));
+    let mut several = of_kind(Files);
+    several.several = true;
+    fixture.set_rows(vec![of_kind(Files), several]);
+    assert_eq!(marks(), (0, 2, 1));
+}
+
+#[test]
 fn ages_end_before_the_text() {
     let mut rows = clips(3);
     rows[0].age = "now".into();

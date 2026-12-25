@@ -13,6 +13,10 @@ export struct ClipRow {
     line: string,
     // The same as in the preview of the clip.
     kind: PreviewKind,
+    // Of a clip that is one.
+    colour: color,
+    // A clip of files that holds more than one.
+    several: bool,
     pinned: bool,
     // The first of the kept clips, or the first one after them. The app sets it, so that no row has
     // to ask for the one before it.
@@ -117,6 +121,21 @@ component ListView inherits Flickable {
     @children
 }
 
+// The place of a mark in front of a row.
+component Mark inherits Rectangle {
+    width: 14px;
+    height: 14px;
+}
+
+component Sheet inherits Rectangle {
+    in property <color> ink;
+    width: 9px;
+    height: 12px;
+    border-radius: 1.5px;
+    border-width: 1px;
+    border-color: root.ink;
+}
+
 component Clip inherits Rectangle {
     in property <ClipRow> data;
     in property <bool> selected;
@@ -171,6 +190,52 @@ component Clip inherits Rectangle {
                 height: 20px;
                 width: min(48px, 20px * self.source.width / self.source.height);
                 image-fit: cover;
+            }
+        }
+
+        if root.data.kind == PreviewKind.colour: VerticalLayout {
+            alignment: center;
+            // A colour that is half transparent looks as it does in the preview.
+            swatch := Mark {
+                border-radius: 3px;
+                background: Theme.surface;
+
+                Rectangle {
+                    border-radius: 3px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    background: root.data.colour;
+                }
+            }
+        }
+
+        if root.data.kind == PreviewKind.files: VerticalLayout {
+            alignment: center;
+            sheets := Mark {
+                Sheet {
+                    x: root.data.several ? 1px : 2px;
+                    y: root.data.several ? 2px : 1px;
+                    ink: root.age-ink;
+                }
+
+                // Only what the first one leaves to see.
+                if root.data.several: behind := Rectangle {
+                    Rectangle {
+                        x: 4px;
+                        y: 0;
+                        width: 9px;
+                        height: 1px;
+                        background: root.age-ink;
+                    }
+
+                    Rectangle {
+                        x: 12px;
+                        y: 0;
+                        width: 1px;
+                        height: 12px;
+                        background: root.age-ink;
+                    }
+                }
             }
         }
 

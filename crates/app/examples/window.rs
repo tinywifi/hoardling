@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use hoardling::cues::{hints, is_code};
+use hoardling::cues::{hints, is_code, several_files};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
@@ -295,6 +295,7 @@ fn colour(source: &str, text: &str, colour: Color) -> Clip {
     let mut clip = clip(PreviewKind::Colour, source, text, String::new());
     clip.preview.text = text.into();
     clip.preview.colour = colour;
+    clip.row.colour = colour;
     clip
 }
 
@@ -313,6 +314,7 @@ fn files(source: &str, files: &[(&str, &str)]) -> Clip {
     };
     let detail = format!("{} files", files.len());
     let mut clip = clip(PreviewKind::Files, source, &line, detail);
+    clip.row.several = several_files(&line);
     let files = files.iter().map(|(name, folder)| PreviewFile {
         name: (*name).into(),
         folder: (*folder).into(),
