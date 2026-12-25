@@ -2,9 +2,12 @@
 //! plain text. A text that cannot be told for certain is refused, because a rule
 //! that is there to keep it out has to know.
 //!
-//! A browser or Word can still show text that is missing here: in `<noscript>`, in
-//! SVG and MathML, after a script that holds another one, and in the headers and
-//! footers of RTF. Text that a style sheet hides is read like any other.
+//! A browser or Word can still show text that is missing here. In HTML that is the
+//! value of an `<input>`, the `alt` of an `<img>`, what is in `<noscript>`, SVG and
+//! MathML, and what comes after a script that holds another one. In RTF it is
+//! `\header`, `\footer`, `\annotation`, `\listtext`, `\pntxta`, `\dptxbxtext` and
+//! `\upr`. Text that a style sheet hides is read like any other, so it can split a
+//! word that people see as one.
 
 use std::collections::HashMap;
 

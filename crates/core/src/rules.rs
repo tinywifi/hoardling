@@ -303,8 +303,9 @@ pub enum Verdict {
     No {
         rule: String,
     },
-    /// The pattern took too long. The copy must not be saved, since it may be one
-    /// that the pattern is there to keep out.
+    /// Time ran out, in the pattern or before it, while the text was taken out of
+    /// HTML or RTF. The copy must not be saved, since it may be one that the pattern
+    /// is there to keep out.
     Stopped {
         rule: String,
     },
@@ -349,7 +350,8 @@ pub enum RulePart {
     /// The app, the title, the address or the text of the copy could not be found
     /// out. That counts as a match.
     Unreadable,
-    /// The pattern took too long. It leaves a copy out all the same, but files nothing.
+    /// Time ran out, in the pattern or while the text was taken out of HTML or RTF.
+    /// The rule leaves a copy out all the same, but files nothing.
     Stopped,
 }
 
@@ -598,9 +600,9 @@ fn fits_nothing(pattern: &str) -> bool {
     syntax::parse(pattern).is_ok_and(|p| p.properties().minimum_len().is_none())
 }
 
-/// The pattern fits no text at all, a short one, every sign of a keyboard and only
-/// foreign signs. `^\s*$|\d{6}` and `^.{0,20}$` do not, because they are there to
-/// leave out some copies.
+/// The pattern fits an empty text, a short one, one with every sign of a keyboard
+/// and one without any of them. `^\s*$|\d{6}` and `^.{0,20}$` do not, and they are
+/// there to leave out some copies.
 fn fits_everything(pattern: &bounded::Pattern) -> bool {
     let every_letter: String = (' '..='~').chain('\u{e000}'..'\u{e400}').collect();
     let text = [&*every_letter; 3].join("\n");
