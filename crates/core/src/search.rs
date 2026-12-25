@@ -216,7 +216,7 @@ impl Store {
             |_| Ok(()),
         );
         if let Err(e) = alone {
-            let _ = self.note_index_damage(e);
+            self.ignore(self.note_index_damage(e));
         }
     }
 

@@ -238,13 +238,7 @@ impl Rescue {
                 self.next_seq -= 1;
                 store.merge_a_little();
             }
-            // A value that is damaged in a way that SQLite has not noticed.
-            Err(Error::Db(e))
-                if e.sqlite_error_code()
-                    .is_none_or(|code| code == ErrorCode::ConstraintViolation) =>
-            {
-                whole = false;
-            }
+            Err(Error::Db(e)) if store.go_on_after(&e, is_wrong_value) => whole = false,
             Err(e) => return Err(e),
         }
         if whole {
@@ -441,6 +435,12 @@ fn read_rows(
         rows.push((r.get(0)?, r.get(1)?, r.get(2)?));
     }
     Ok(())
+}
+
+// A value that is damaged in a way that SQLite has not noticed.
+fn is_wrong_value(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code()
+        .is_none_or(|code| code == ErrorCode::ConstraintViolation)
 }
 
 // Every error of the old history comes through here. None stands for something

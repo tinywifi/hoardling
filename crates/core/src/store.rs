@@ -498,7 +498,7 @@ impl Store {
             && self.go_on_after(e, is_damage)
         {
             // The caller gets the error that came first.
-            let _ = self.note_damage();
+            self.ignore(self.note_damage());
         }
         done
     }
@@ -535,6 +535,13 @@ impl Store {
         }
     }
 
+    // For work that the caller can do without.
+    pub(crate) fn ignore<T>(&self, done: Result<T, Error>) {
+        if let Err(Error::Db(e)) = done {
+            self.go_on_after(&e, |_| true);
+        }
+    }
+
     // FTS5's automatic merging is off in the schema. It would do up to 64 pages
     // for every level of the index inside the commit of one clip, which can take
     // a second. What cannot be turned off is that it merges a whole level once
@@ -543,18 +550,22 @@ impl Store {
     // so an error here is not the caller's: damage is noted, and anything else
     // is met again by the next merge.
     pub(crate) fn merge_a_little(&self) {
-        let pages = match (meta(&self.conn, SCRUB_KEY), self.index_is_whole()) {
-            (Ok(None), Ok(true)) => MERGE_PAGES_PER_ADD,
-            (Ok(Some(deleted)), Ok(true))
-                if matches!(self.hardly_any_clip_is_left(deleted), Ok(false)) =>
-            {
-                MERGE_PAGES_PER_ADD_IN_CLEAN_UP
-            }
-            _ => return,
+        self.ignore(self.merge_for_add());
+    }
+
+    fn merge_for_add(&self) -> Result<(), Error> {
+        if !self.index_is_whole()? {
+            return Ok(());
+        }
+        let pages = match meta(&self.conn, SCRUB_KEY)? {
+            None => MERGE_PAGES_PER_ADD,
+            Some(deleted) if self.hardly_any_clip_is_left(deleted)? => return Ok(()),
+            Some(_) => MERGE_PAGES_PER_ADD_IN_CLEAN_UP,
         };
         if let Err(e) = self.merge(pages) {
-            let _ = self.note_index_damage(e);
+            self.note_index_damage(e)?;
         }
+        Ok(())
     }
 
     // Only for errors of statements that read nothing but the index. Takes the
@@ -669,7 +680,7 @@ impl Store {
         let removed = self.write(|tx| Ok(delete_in(tx, ids)?))?;
         if removed > 0 {
             // The clips are gone by now, and `compact` tries this again.
-            let _ = self.release_pages(FREE_PAGES_PER_DELETE);
+            self.ignore(self.release_pages(FREE_PAGES_PER_DELETE));
         }
         Ok(removed)
     }
@@ -735,7 +746,7 @@ impl Store {
         // so no error above may return before it.
         self.conn.busy_handler(Some(wait_for_lock))?;
         match done {
-            Err(Error::Db(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(None),
+            Err(Error::Db(e)) if self.go_on_after(&e, is_locked) => Ok(None),
             done => restored.and(done.map(Some)),
         }
     }
@@ -1457,6 +1468,10 @@ pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn is_locked(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
 }
 
 pub(crate) fn is_damage(e: &rusqlite::Error) -> bool {
