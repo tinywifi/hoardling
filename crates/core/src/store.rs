@@ -810,14 +810,17 @@ impl Store {
 
     /// Whether damage in the file keeps deleted text in it, leaves it without an
     /// index for its searches, or has kept a clip from being saved, changed or
-    /// removed. That stays so, and [`Store::compact`] cannot mend it. Offer the person [`Store::set_aside`] and a new history then,
-    /// with the clips that [`Rescue`](crate::Rescue) can still read.
+    /// removed. That stays so, and [`Store::compact`] cannot mend it. Offer the
+    /// person [`Store::set_aside`] and a new history then, with the clips that
+    /// [`Rescue`](crate::Rescue) can still read.
     ///
     /// This only reads a note that was made when the damage was met, so ask at
     /// every start and after an error of `add`. Damage that nothing has come upon
     /// yet is not known.
     pub fn is_damaged(&self) -> Result<bool, Error> {
-        Ok(meta(&self.conn, DAMAGED_KEY)?.is_some())
+        let noted = meta(&self.conn, DAMAGED_KEY);
+        // Damage in the notes themselves counts as well.
+        Ok(self.past(is_damage, noted)?.is_none_or(|n| n.is_some()))
     }
 
     pub(crate) fn index_has_gaps(&self) -> rusqlite::Result<bool> {

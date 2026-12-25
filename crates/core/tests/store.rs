@@ -1286,6 +1286,17 @@ fn damage_that_stops_an_expiry_or_a_purge_is_noted() {
 }
 
 #[test]
+fn a_history_whose_notes_cannot_be_read_is_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(filled_store(&path, 5));
+    damage_page(&path, "meta", 0);
+    let opened = Store::open(&path).unwrap();
+    assert_eq!(opened.recovered_from, None);
+    assert!(opened.store.is_damaged().unwrap());
+}
+
+#[test]
 fn a_search_with_a_nul_is_not_blamed_on_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
