@@ -951,28 +951,28 @@ export component RulesScreen inherits Rectangle {
             flick := Flickable {
                 // The labels are as far in as the text of a preview.
                 x: 20px - Theme.gap;
-                width: parent.width - self.x - 4px;
+                width: parent.width - self.x;
                 mouse-drag-pan-enabled: false;
                 content-height: page.preferred-height;
 
                 page := VerticalLayout {
+                    x: 0;
+                    // The rest is for the scroll mark.
                     width: flick.width - 12px;
                     padding-top: Theme.gap;
                     padding-bottom: 2 * Theme.gap;
                     spacing: 2 * Theme.gap;
 
-                    if !root.testing && !Rules.paused.is-empty: Rectangle {
-                        border-radius: Theme.radius;
-                        background: Theme.refused;
+                    if !root.testing && !Rules.paused.is-empty: HorizontalLayout {
+                        padding-left: Theme.gap;
+                        padding-right: Theme.gap;
+                        padding-top: 7px;
 
-                        HorizontalLayout {
-                            padding: Theme.gap;
-
-                            Label {
-                                text: Rules.paused;
-                                wrap: word-wrap;
-                                accessible-live-region: polite;
-                            }
+                        QuietLabel {
+                            text: Rules.paused;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
                         }
                     }
 

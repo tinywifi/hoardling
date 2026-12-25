@@ -1691,6 +1691,30 @@ fn a_held_key_adds_and_removes_one_rule() {
         fixture.send(WindowEvent::KeyReleased { text });
     }
     assert_eq!(fixture.settings().skip_patterns.len(), 2);
+
+    // The rule that a held Enter takes does not open under it.
+    fixture.press(Key::Escape);
+    fixture.press(Key::End);
+    let text = SharedString::from(Key::Return);
+    fixture.send(WindowEvent::KeyPressed { text: text.clone() });
+    fixture.send(WindowEvent::KeyPressRepeated { text });
+    assert_eq!(fixture.settings().skip_patterns.len(), 3);
+    assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 0);
+}
+
+#[test]
+fn two_keys_in_one_turn_reach_the_new_page() {
+    let fixture = Fixture::new(lived_in());
+    for key in [Key::DownArrow, Key::Return] {
+        let text = SharedString::from(key);
+        let window = fixture.frame.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    turns();
+    turns();
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.listed(), ["One-time codes", r"\bACME-\d{5}\b"]);
 }
 
 #[test]
@@ -1738,6 +1762,17 @@ fn the_keys_stay_where_they_are_when_the_rules_change() {
     assert_eq!(rule.accessible_item_selected(), Some(true));
     fixture.press(Key::Delete);
     assert_eq!(fixture.listed(), ["Card numbers", r"\bACME-\d{5}\b"]);
+
+    // On the last line of a list that gets shorter they go to what is the last line then.
+    fixture.press(Key::End);
+    let ids = fixture.desk.borrow().ids["skip-patterns"].clone();
+    for id in ids {
+        fixture.desk.borrow_mut().remove(id);
+    }
+    fixture.desk.borrow_mut().refresh(&fixture.rules());
+    turns();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.listed(), ["Bank account numbers"]);
 }
 
 #[test]
@@ -1910,6 +1945,20 @@ fn a_screen_reader_gets_lists_with_their_rows() {
     turns();
     let rule = fixture.part(AccessibleRole::ListItem, "Card numbers");
     assert_eq!(rule.accessible_expanded(), Some(true));
+}
+
+#[test]
+fn rings_and_marked_rows_stay_away_from_the_edges() {
+    let fixture = Fixture::new(many());
+    fixture.enter("text");
+    for face in ElementHandle::find_by_element_type_name(&fixture.frame, "Face") {
+        let end = face.absolute_position().x + face.size().width;
+        assert_eq!(end, 720.0 - 12.0);
+    }
+    for mark in ElementHandle::find_by_element_type_name(&fixture.frame, "ScrollMark") {
+        let end = mark.absolute_position().x + mark.size().width;
+        assert!(end == 720.0 || end == 288.0, "{end}");
+    }
 }
 
 #[test]
