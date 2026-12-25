@@ -65,6 +65,20 @@ pub fn claim(dir: &Path) -> io::Result<(Claim, PathBuf, Option<String>)> {
     }
 }
 
+/// The Hoardling that already runs with this data folder. For `quit`, which has to arrive also
+/// if `claim` refuses the folder, so this makes nothing and changes nothing. One that is only
+/// just starting may be missed.
+pub fn running(dir: &Path) -> io::Result<Option<Client>> {
+    // Written as `claim` does it.
+    let dir = data_folder::resolve(dir).or_else(|_| std::path::absolute(dir))?;
+    let client = os::client(&dir)?;
+    match client.connect(Instant::now() + TURN_LIMIT) {
+        Err(e) if os::nobody(&e) => Ok(None),
+        // If it is busy, `send` waits for its turn.
+        _ => Ok(Some(Client(client))),
+    }
+}
+
 impl Server {
     /// Answers commands on a thread of its own, one after the other, for as
     /// long as the process runs. `control_on` is asked for every command, and
@@ -483,6 +497,30 @@ mod tests {
         first(dir.path()).serve(echo).unwrap();
         let answer = running(dir.path()).send(&Command::Hide).unwrap();
         assert_eq!(answer, Ok("hide".into()));
+    }
+
+    // Setup sends `quit` and waits until Hoardling has ended.
+    #[test]
+    fn a_running_one_is_found_whatever_became_of_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        assert!(super::running(&data).unwrap().is_none());
+        assert!(!data.exists());
+        let server = first(&data);
+        server.serve(echo).unwrap();
+        let quit = || {
+            let client = super::running(&data).unwrap().expect("nobody was found");
+            assert_eq!(client.send(&Command::Quit).unwrap(), Ok("quit".into()));
+        };
+        quit();
+
+        crate::data_folder::tests::open_up(&data);
+        // As in a folder that others share, so every start is refused.
+        std::fs::write(data.join("holiday.jpg"), "sea").unwrap();
+        assert!(claim(&data).is_err());
+        quit();
+        let access = crate::data_folder::tests::of(&data);
+        assert_eq!(access, hoardling_sys::volume::Access::Open);
     }
 
     #[test]

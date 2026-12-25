@@ -27,9 +27,12 @@ pub struct Stream {
 }
 
 pub fn claim(dir: &Path) -> io::Result<Claim> {
-    let user = user();
+    let client = client(dir)?;
     let folder = private_folder(dir.join("run"))?;
-    let path = socket_path(&folder)?;
+    let path = client.path.clone();
+    if let Some(far) = path.parent().filter(|place| *place != folder) {
+        private_folder(far.into())?;
+    }
     let lock = File::options()
         .write(true)
         .create(true)
@@ -39,14 +42,14 @@ pub fn claim(dir: &Path) -> io::Result<Claim> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            return Ok(Claim::Running(super::Client(Client { path, user })));
+            return Ok(Claim::Running(super::Client(client)));
         }
         Err(TryLockError::Error(e)) => return Err(e),
     }
     // Somebody may have deleted the lock file of a running instance, so
     // the socket only goes once nobody answers there.
     match UnixStream::connect(&path) {
-        Ok(_) => return Ok(Claim::Running(super::Client(Client { path, user }))),
+        Ok(_) => return Ok(Claim::Running(super::Client(client))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(&path)?,
         Err(e) => return Err(e),
@@ -60,6 +63,14 @@ pub fn claim(dir: &Path) -> io::Result<Claim> {
     })))
 }
 
+/// For a Hoardling that may be running with this folder.
+pub fn client(dir: &Path) -> io::Result<Client> {
+    Ok(Client {
+        path: socket_path(&dir.join("run")),
+        user: user(),
+    })
+}
+
 /// All programs of a user have the same rights here, and no other user can
 /// connect.
 pub fn elevated() -> bool {
@@ -69,14 +80,13 @@ pub fn elevated() -> bool {
 /// Beside the lock, unless that is too long for a socket. Then it is in /tmp,
 /// under a name that every start arrives at. The lock stays where it is: were
 /// the system to tidy up /tmp, the next start would otherwise be first too.
-fn socket_path(folder: &Path) -> io::Result<PathBuf> {
+fn socket_path(folder: &Path) -> PathBuf {
     let path = folder.join("socket");
     if path.as_os_str().len() < MAX_SOCKET_PATH {
-        return Ok(path);
+        return path;
     }
     let name = blake3::hash(folder.as_os_str().as_encoded_bytes()).to_hex();
-    let far = format!("/tmp/hoardling-{}-{}", user(), &name[..32]);
-    Ok(private_folder(far.into())?.join("socket"))
+    format!("/tmp/hoardling-{}-{}/socket", user(), &name[..32]).into()
 }
 
 /// Makes a folder that only we can enter, or makes sure that it is one.
@@ -163,6 +173,11 @@ impl Client {
 
 /// The first instance has its lock before it has its socket.
 pub fn not_ready(e: &io::Error) -> bool {
+    nobody(e)
+}
+
+/// No instance has a socket.
+pub fn nobody(e: &io::Error) -> bool {
     matches!(
         e.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused

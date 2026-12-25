@@ -51,26 +51,33 @@ pub struct Stream {
     pub until: Instant,
 }
 
-pub fn claim(dir: &Path) -> io::Result<Claim> {
+/// For a Hoardling that may be running with this folder.
+pub fn client(dir: &Path) -> io::Result<Client> {
     let user = user_id()?;
     let folder = blake3::hash(dir.as_os_str().as_encoded_bytes()).to_hex();
     let name = format!(r"\\.\pipe\hoardling-{user}-{}", &folder[..32]);
+    let mut session = 0;
+    // SAFETY: writes to `session`, which outlives the call.
+    unsafe { ProcessIdToSessionId(std::process::id(), &mut session)? };
+    Ok(Client {
+        name,
+        user,
+        session,
+    })
+}
+
+pub fn claim(dir: &Path) -> io::Result<Claim> {
+    let client = client(dir)?;
     // Names the owner, because the pipe of an elevated process would
     // otherwise belong to all administrators.
-    match create(&name, &format!("O:{user}D:P(A;;GA;;;{user})")) {
+    let rights = format!("O:{user}D:P(A;;GA;;;{user})", user = client.user);
+    match create(&client.name, &rights) {
         Ok(pipe) => {
             let stream = Stream::new(pipe, Instant::now())?;
             Ok(Claim::First(super::Server(Server(stream))))
         }
         Err(e) if is(&e, ERROR_ACCESS_DENIED) || is(&e, ERROR_PIPE_BUSY) => {
-            let mut session = 0;
-            // SAFETY: writes to `session`, which outlives the call.
-            unsafe { ProcessIdToSessionId(std::process::id(), &mut session)? };
-            Ok(Claim::Running(super::Client(Client {
-                name,
-                user,
-                session,
-            })))
+            Ok(Claim::Running(super::Client(client)))
         }
         Err(e) => Err(e),
     }
@@ -179,6 +186,11 @@ fn not_ours() -> io::Error {
 /// The pipe is busy with another client.
 pub fn not_ready(e: &io::Error) -> bool {
     is(e, ERROR_PIPE_BUSY)
+}
+
+/// There is no pipe with this name.
+pub fn nobody(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound
 }
 
 impl Stream {
