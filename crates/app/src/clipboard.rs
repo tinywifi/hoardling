@@ -343,6 +343,8 @@ mod tests {
     use hoardling_sys::{Copied, Fields, Platform};
     use std::path::Path;
 
+    const PATIENCE: Duration = Duration::from_secs(20);
+
     fn clip(text: &str) -> [Format; 1] {
         [Format {
             name: "text/plain".into(),
@@ -406,7 +408,7 @@ mod tests {
         }
 
         fn next(&self) -> Done {
-            let done = self.done.recv_timeout(Duration::from_secs(20));
+            let done = self.done.recv_timeout(PATIENCE);
             done.expect("an answer")
         }
 
@@ -421,6 +423,14 @@ mod tests {
                 Ok(Job::Capture(copied, _)) => copied.capture.text().map(str::to_string),
                 _ => None,
             }
+        }
+    }
+
+    fn wait_for_a_read(fake: &Fake) {
+        let start = Instant::now();
+        while fake.reads() == 0 {
+            assert!(start.elapsed() < PATIENCE, "nothing has been read");
+            thread::yield_now();
         }
     }
 
@@ -576,7 +586,7 @@ mod tests {
             copy(&desk.fake, "one", "Mail");
             desk.requests.stop(main_waits);
             assert_eq!(desk.saved().as_deref(), Some("one"));
-            assert!(matches!(desk.jobs.recv(), Ok(Job::Stop)));
+            assert!(matches!(desk.jobs.recv_timeout(PATIENCE), Ok(Job::Stop)));
             assert_eq!(desk.fake.calls().contains(&"read_last"), main_waits);
         }
     }
@@ -605,9 +615,7 @@ mod tests {
         let held = desk.fake.hold_reads();
         let aim = desk.requests.aim(Platform::target(&desk.fake));
         desk.requests.paste(clip("ours").to_vec(), aim);
-        while desk.fake.reads() == 0 {
-            thread::yield_now();
-        }
+        wait_for_a_read(&desk.fake);
         desk.fake.put_in_front(Some(2));
         desk.fake.remember_target();
         drop(held);
@@ -677,13 +685,11 @@ mod tests {
         let held = fake.hold_reads();
         copy(&fake, "one", "Mail");
         desk.requests.read();
-        while fake.reads() == 0 {
-            thread::yield_now();
-        }
+        wait_for_a_read(&fake);
         desk.requests.pause();
         copy(&fake, "secret", "Mail");
         drop(held);
-        let wanted = asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        let wanted = asked.recv_timeout(PATIENCE).unwrap();
         assert!(matches!(wanted, Wanted::Nothing { rule } if rule.is_empty()));
         assert_eq!(desk.saved(), None);
         assert!(desk.done.try_recv().is_err());

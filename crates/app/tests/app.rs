@@ -1070,7 +1070,7 @@ fn a_pause_holds_once_it_is_answered_and_so_does_its_end() {
 
     let answer = app.obey(Command::Resume);
     assert!(waits(&answer));
-    app.calls.recv().unwrap()(&app.view);
+    app.calls.recv_timeout(PATIENCE).unwrap()(&app.view);
     // The pause ends a turn later.
     assert!(app.view.is_paused() && waits(&answer));
     app.until("its end", |_| answer.is_finished());
