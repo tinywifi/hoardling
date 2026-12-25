@@ -1170,12 +1170,12 @@ mod tests {
         }
     }
 
-    /// A file of another account that has one of our names and opens as a history. `None` if this
-    /// process may not give a file away.
-    fn planted(s: &Setup, name: &str, clips: u64) -> Option<PathBuf> {
+    /// A file of another account that has one of our names and opens as a history.
+    fn planted(s: &Setup, name: &str, clips: u64) -> PathBuf {
         let path = s.folder.path().join(name);
         fs::write(&path, format!("{GOOD} {clips}")).unwrap();
-        give_away(&path).then_some(path)
+        give_away(&path);
+        path
     }
 
     /// A folder in which every file with one of these words in it belongs to another account.
@@ -1211,14 +1211,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn files_of_another_account_do_not_push_out_our_backups() {
         let mut s = Setup::new(3);
         let ours: Vec<_> = (0..3).map(|day| s.made(day)).collect();
         for number in 10..13 {
             let name = numbered(&ours[0], number, seconds(0));
-            let Some(_) = planted(&s, &name, 0) else {
-                return;
-            };
+            planted(&s, &name, 0);
         }
         s.made(4);
         assert!(!ours[0].exists() && ours[1].exists() && ours[2].exists());
@@ -1226,14 +1225,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_file_of_another_account_does_not_hold_a_backup_back() {
         let mut s = Setup::new(3);
         let first = s.made(0);
         for day in 1..4 {
             let name = numbered(&first, 100 + day, seconds(day));
-            let Some(_) = planted(&s, &name, 1000) else {
-                return;
-            };
+            planted(&s, &name, 1000);
             s.made(day);
         }
     }
@@ -1281,22 +1279,18 @@ mod tests {
 
     // The name of the next backup can be guessed, up to the second.
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_new_backup_replaces_no_file_and_no_number_stops_it() {
         let mut s = Setup::new(3);
         let first = s.made(0);
         let mut theirs = Vec::new();
         for number in [2, 3, u64::MAX] {
             let name = numbered(&first, number, seconds(1));
-            let Some(path) = planted(&s, &name, 7) else {
-                return;
-            };
-            theirs.push(path);
+            theirs.push(planted(&s, &name, 7));
         }
         // SQLite would read this into a new backup with number 4.
         let log = numbered(&first, 4, seconds(1)) + "-wal";
-        let Some(log) = planted(&s, &log, 0) else {
-            return;
-        };
+        let log = planted(&s, &log, 0);
         let second = s.made(1);
         let third = s.made(2);
         assert!(theirs.iter().all(|path| check(path) == Some(7)));

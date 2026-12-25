@@ -1146,6 +1146,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_file_of_another_account_is_not_even_opened() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hoardling-backup-1.db");
@@ -1153,13 +1154,13 @@ mod tests {
         let look = || BackupFile::look(path.clone(), SystemTime::now(), |_| Some(9)).unwrap();
         let ours = look();
         assert_eq!((ours.size, ours.clips, ours.foreign), (5, Some(9), false));
-        if give_away(&path) {
-            let theirs = look();
-            assert_eq!((theirs.clips, theirs.foreign), (None, true));
-        }
+        give_away(&path);
+        let theirs = look();
+        assert_eq!((theirs.clips, theirs.foreign), (None, true));
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_backup_with_its_key_file_is_encrypted() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hoardling-backup-1.db");
@@ -1171,9 +1172,8 @@ mod tests {
         std::fs::write(&key, "").unwrap();
         assert!(encrypted().unwrap().encrypted);
         // Anybody could make a plain backup ask for a password with one.
-        if give_away(&key) {
-            assert!(!encrypted().unwrap().encrypted);
-        }
+        give_away(&key);
+        assert!(!encrypted().unwrap().encrypted);
     }
 
     #[test]

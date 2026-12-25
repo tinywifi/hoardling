@@ -412,26 +412,17 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
     }
 
-    /// Hands a file to another account, or says that this process may not do that.
+    /// Hands a file to another account.
     #[track_caller]
-    fn give_away(path: &Path) -> bool {
+    fn give_away(path: &Path) {
         #[cfg(unix)]
         {
-            use std::io::Write;
-            let given = std::os::unix::fs::lchown(path, Some(12345), None).is_ok();
-            if !given {
-                // Unlike `eprintln`, this is also shown for a test that passes.
-                let at = std::panic::Location::caller();
-                let _ = writeln!(io::stderr(), "NOT TESTED, because it needs root: {at}");
-            }
-            given
+            let given = std::os::unix::fs::lchown(path, Some(12345), None);
+            assert!(given.is_ok(), "run it as root: {given:?}");
         }
+        // The guests, a group that no test runs as.
         #[cfg(windows)]
-        {
-            // The guests, a group that no test runs as.
-            icacls(path, &["/setowner", "*S-1-5-32-546", "/L"]);
-            true
-        }
+        icacls(path, &["/setowner", "*S-1-5-32-546", "/L"]);
     }
 
     fn link(target: &Path, at: &Path) {
@@ -582,13 +573,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn what_belongs_to_another_account_is_told_apart_and_can_be_taken_over() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("folder");
         create_private_dir(&folder).unwrap();
-        if !give_away(&folder) {
-            return;
-        }
+        give_away(&folder);
         assert_eq!(of(&folder), Access::Foreign);
         // On Unix only root could, and nothing that Hoardling makes needs it there.
         #[cfg(windows)]
