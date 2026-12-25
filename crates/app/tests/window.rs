@@ -290,13 +290,26 @@ fn pages_and_both_ends_are_one_key_away() {
 fn home_and_end_move_in_the_search() {
     let fixture = Fixture::new(clips(3));
     fixture.window.set_selected(1);
-    fixture.type_text("bc");
-    fixture.press(Key::Home);
-    fixture.type_text("a");
-    fixture.press(Key::End);
-    fixture.type_text("d");
-    assert_eq!(fixture.window.get_query(), "abcd");
-    assert_eq!(fixture.window.get_selected(), 1);
+    let go = |held: bool, key: Key| match held {
+        true => fixture.press_with(Key::Control, key),
+        false => fixture.press(key),
+    };
+    // Slint says Control for Cmd on macOS. Elsewhere Control goes to the end of a word, and here that is
+    // the same. On macOS, Home and End do nothing in a text field.
+    let mut ways = vec![(true, Key::LeftArrow, Key::RightArrow)];
+    if !cfg!(target_os = "macos") {
+        ways.push((false, Key::Home, Key::End));
+    }
+    for (held, start, end) in ways {
+        fixture.window.set_query("".into());
+        fixture.type_text("bc");
+        go(held, start);
+        fixture.type_text("a");
+        go(held, end);
+        fixture.type_text("d");
+        assert_eq!(fixture.window.get_query(), "abcd");
+        assert_eq!(fixture.window.get_selected(), 1);
+    }
 }
 
 #[test]

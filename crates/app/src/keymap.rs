@@ -647,7 +647,9 @@ mod tests {
             assert_eq!(map.command(&chord), Some(id.as_str()));
         }
         assert_eq!(map.bindings.len(), expect.len() + 9);
-        for typed in ["Space", "Home", "End", "Ctrl+Delete", "Shift+Delete"] {
+        let typed = ["Space", "Home", "End", "Ctrl+Delete", "Shift+Delete"];
+        // They move in the search on macOS.
+        for typed in typed.into_iter().chain(["Cmd+Left", "Cmd+Right"]) {
             assert_eq!(map.command(typed), None, "{typed}");
         }
     }
