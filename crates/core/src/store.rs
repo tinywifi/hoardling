@@ -39,6 +39,7 @@ const GAPS_KEY: &str = "gaps";
 // from being saved, changed or removed.
 const DAMAGED_KEY: &str = "damaged";
 const FREE_PAGES_PER_DELETE: u32 = 256;
+const LARGE_CLIP_BYTES: i64 = 1024 * 1024;
 // How long a step that goes clip by clip holds the write lock before it stops.
 pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
 // Whichever commit takes the log past its limit copies it into the database.
@@ -1094,10 +1095,10 @@ impl Store {
         // a power cut could then damage the file. Does nothing elsewhere.
         conn.pragma_update(None, "checkpoint_fullfsync", true)?;
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
-        // Zeroes what is deleted inside a page, but not pages that become free,
-        // or deleting a large image would write it out once more. `compact`
-        // gives those back to the file system.
-        conn.pragma_update(None, "secure_delete", "FAST")?;
+        // Zeroes the pages that become free as well. A page can be used again
+        // before `compact` gives it back, and SQLite leaves what is behind the
+        // end of the new value as it was. See `delete_content` for large clips.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         conn.pragma_update(None, "cache_size", -256)?;
         conn.pragma_update(None, "mmap_size", 0)?;
         conn.pragma_update(None, "foreign_keys", true)?;
@@ -1217,8 +1218,7 @@ pub(crate) fn add_in(
             // text beside it can differ between copies.
             let beside = matches!(kind, Kind::Files | Kind::Image);
             let same_text = !beside || has_text_of(conn, id, c)?;
-            conn.prepare_cached("DELETE FROM formats WHERE clip_id = ?1")?
-                .execute([id])?;
+            delete_content(conn, "formats WHERE clip_id", id)?;
             // The same file list again leaves nothing that is worth a clean-up.
             if kind != Kind::Files || !same_text {
                 count_deleted(conn, 1)?;
@@ -1292,6 +1292,32 @@ pub(crate) fn add_formats(
     Ok(())
 }
 
+// Deletes what a clip or a buffer holds; `of` is the table with its column for
+// the id.
+//
+// Zeroing the pages of a large one takes as long as saving it, half a second for
+// 60 MiB, and so does giving them back at once. They stay as they are until
+// `compact` gives them back. If something else uses one of them before that, less
+// than a page of the large clip can stay behind the end of what is there now.
+pub(crate) fn delete_content(conn: &Connection, of: &str, id: i64) -> rusqlite::Result<usize> {
+    let bytes: i64 = conn
+        .prepare_cached(&format!(
+            "SELECT COALESCE(SUM(length(data)), 0) FROM {of} = ?1"
+        ))?
+        .query_row([id], |r| r.get(0))?;
+    let delete = || {
+        conn.prepare_cached(&format!("DELETE FROM {of} = ?1"))?
+            .execute([id])
+    };
+    if bytes <= LARGE_CLIP_BYTES {
+        return delete();
+    }
+    conn.pragma_update(None, "secure_delete", "FAST")?;
+    let deleted = delete();
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    deleted
+}
+
 pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<usize> {
     let mut stmt = conn.prepare_cached("DELETE FROM clips WHERE id = ?1")?;
     // With a damaged index even preparing this can fail.
@@ -1302,6 +1328,7 @@ pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<u
     };
     let mut removed = 0;
     for id in ids {
+        delete_content(conn, "formats WHERE clip_id", id.0)?;
         removed += stmt.execute([id.0])?;
         if let Some(unindex) = &mut unindex {
             unindex.execute([id.0])?;
@@ -1618,6 +1645,27 @@ mod tests {
         let on: i64 = store
             .conn
             .query_row("PRAGMA checkpoint_fullfsync", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(on, 1);
+    }
+
+    #[test]
+    fn small_clips_are_overwritten_after_a_large_one_could_not_be_deleted() {
+        let mut store = Store::in_memory().unwrap();
+        let mut large = numbered(1);
+        large.formats[0].data = vec![b' '; LARGE_CLIP_BYTES as usize + 1];
+        store.add(&large).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER damaged BEFORE DELETE ON formats
+                 BEGIN SELECT RAISE(ABORT, 'no'); END",
+            )
+            .unwrap();
+        assert!(store.delete_now(&[ClipId(1)]).is_err());
+        let on: i64 = store
+            .conn
+            .query_row("PRAGMA secure_delete", [], |r| r.get(0))
             .unwrap();
         assert_eq!(on, 1);
     }

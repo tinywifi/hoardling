@@ -631,6 +631,24 @@ fn deleting_a_large_clip_does_not_write_it_again() {
 }
 
 #[test]
+fn emptying_a_buffer_with_a_large_image_does_not_write_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let image = Format {
+        name: "image/png".into(),
+        data: vec![7; 16 << 20],
+    };
+    store.set_buffer(1, &[image]).unwrap();
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    store.set_buffer(1, &[]).unwrap();
+    let wal = fs::metadata(dir.path().join("clips.db-wal")).unwrap().len();
+    assert!(wal < 2 << 20, "emptying 16 MiB wrote {wal} bytes");
+}
+
+#[test]
 fn clip_ids_are_never_reused() {
     let mut store = Store::in_memory().unwrap();
     let a = new_id(store.add(&text("a", 1)).unwrap());
@@ -699,6 +717,32 @@ fn deleted_text_leaves_the_disk_after_compact() {
     for p in probes {
         let shown = String::from_utf8_lossy(p).into_owned();
         assert!(!contains(&after, p), "{shown} is still on disk");
+    }
+}
+
+#[test]
+fn deleted_text_is_not_left_behind_the_end_of_a_new_one() {
+    type Replace = fn(&mut Store, ClipId, &str);
+    let edit: Replace = |s, id, next| {
+        s.set_text(id, next).unwrap();
+    };
+    let copy_another: Replace = |s, id, next| {
+        s.delete_now(&[id]).unwrap();
+        s.add(&text(next, 9)).unwrap();
+    };
+    for (what, replace) in [("edit", edit), ("copy another", copy_another)] {
+        for size in (5_000..45_000).step_by(3_400) {
+            for less in [300, 1_500, 3_000] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("clips.db");
+                let mut store = filled_store(&path, 5);
+                let id = new_id(store.add(&text(&"SECRET ".repeat(size / 7), 8)).unwrap());
+                replace(&mut store, id, &"other ".repeat((size - less) / 6));
+                compact_all(&mut store);
+                let there = contains(&disk_bytes(&path), b"SECRET");
+                assert!(!there, "{what}: {size} characters, then {less} less");
+            }
+        }
     }
 }
 
@@ -846,7 +890,7 @@ fn an_add_during_the_clean_up_does_not_do_its_work() {
         let long: String = (i..i + 10).map(filler).collect();
         other.add(&text(&long, i as i64)).unwrap();
         let pages = fs::metadata(&wal).unwrap().len() / 4096;
-        assert!(pages < 100, "add {i} wrote {pages} pages");
+        assert!(pages < 130, "add {i} wrote {pages} pages");
         assert_eq!(index_state(&path), None, "a whole index was taken apart");
         i += 1;
         assert!(i < 6000, "the clean-up never ends");

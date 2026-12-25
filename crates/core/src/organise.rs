@@ -1,8 +1,8 @@
 use crate::expire::UNPROTECTED;
 use crate::search::fold;
 use crate::store::{
-    Error, ROW_COLUMNS, Row, Store, add_formats, count_deleted, delete_in, format_set, index_clip,
-    plain_text, row_from, total_size,
+    Error, ROW_COLUMNS, Row, Store, add_formats, count_deleted, delete_content, delete_in,
+    format_set, index_clip, plain_text, row_from, total_size,
 };
 use crate::{Capture, ClipId, Format, Origin};
 use rusqlite::types::Value;
@@ -450,8 +450,7 @@ fn replace_formats(conn: &Connection, id: ClipId, formats: Vec<Format>) -> Resul
         c.preview(),
         total_size(&c.formats) as i64
     ])?;
-    conn.prepare_cached("DELETE FROM formats WHERE clip_id = ?1")?
-        .execute([target.0])?;
+    delete_content(conn, "formats WHERE clip_id", target.0)?;
     add_formats(conn, target.0, &c.formats, false)?;
     index_clip(conn, target.0)?;
     count_deleted(conn, 1)?;
