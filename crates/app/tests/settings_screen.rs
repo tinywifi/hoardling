@@ -1942,6 +1942,250 @@ fn a_switch_that_the_system_turned_off_says_so() {
     assert_eq!(fixture.calls(), ["open encryption for encrypted-database"]);
 }
 
+#[test]
+fn what_is_refused_keeps_the_page_and_moves_nothing_under_a_click() {
+    let fixture = Fixture::new();
+    // Beneath the last row there is room for the sentence only after the page has moved.
+    fixture.tab_to("scheduled-backup", "keep");
+    fixture.type_text("0");
+    let said =
+        "Backups to keep: the number of backups to keep must be a whole number from 1 to 100.";
+    fixture.click_on(AccessibleRole::ListItem, "Privacy");
+    fixture.click_on(AccessibleRole::ListItem, "Privacy");
+    assert_eq!(fixture.keeper.borrow().section, "history");
+    let why = area(&fixture.part(AccessibleRole::Text, said));
+    assert!(fixture.page().holds(why), "{why:?}");
+    settle();
+    fixture.click_on(AccessibleRole::ListItem, "Privacy");
+    assert_eq!(fixture.keeper.borrow().section, "privacy");
+
+    // A double click on any place of the page. The sentence comes in between.
+    fixture.go_to("look");
+    let before = fixture.settings();
+    let page = fixture.page();
+    let mut moved = 0;
+    for step in 0..(page.height / 6.0) as i32 {
+        fixture.go_to("look");
+        fixture.tab_to("row-height", "");
+        // The sentence from the last round went away just now.
+        settle();
+        fixture.type_text("0");
+        let y = page.y + 3.0 + step as f32 * 6.0;
+        // In the middle of a description, where a click changes nothing.
+        let at = |label: &str| area(&fixture.part(AccessibleRole::Spinbox, label)).y;
+        let below = at("Preview size, %");
+        fixture.click(page.x + 200.0, y);
+        moved += usize::from(at("Preview size, %") != below);
+        fixture.click(page.x + 60.0, y);
+        let after = fixture.settings();
+        assert!(after == before, "{y}");
+        settle();
+    }
+    assert!(moved > 20, "{moved}");
+}
+
+#[test]
+fn a_double_click_starts_a_command_once() {
+    let fixture = Fixture::new();
+    fixture.go_to("system");
+    fixture.tab_to("export-settings", "");
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["run export-settings"]);
+    settle();
+    let button = area(&fixture.part(AccessibleRole::Button, "Export settings"));
+    fixture.click(button.x + 20.0, button.y + 10.0);
+    fixture.click(button.x + 20.0, button.y + 10.0);
+    assert_eq!(fixture.calls(), ["run export-settings"]);
+    settle();
+    fixture.press(" ");
+    assert_eq!(fixture.calls(), ["run export-settings"]);
+}
+
+#[test]
+fn a_search_keeps_its_rows_and_the_focus() {
+    let fixture = Fixture::new();
+    fixture.search("translations");
+    assert_eq!(fixture.shown_ids(), ["language"]);
+    fixture.tab_to("language", "");
+    fixture.keeper.borrow_mut().lang = Lang::new("de", &[]);
+    fixture.set(|settings| settings.language = "de".into());
+    // No German text has the word.
+    assert_eq!(fixture.shown_ids(), ["language"]);
+    assert_eq!(fixture.kind(), SettingKind::Choice);
+    fixture.press(Key::LeftArrow);
+    assert!(fixture.settings().language != "de");
+
+    // The search ends elsewhere, and the row in focus goes away with it.
+    fixture.frame.set_query("".into());
+    fixture.frame.invoke_searched("".into());
+    wait(100);
+    settle();
+    assert_eq!(fixture.kind(), SettingKind::Nothing);
+    assert_eq!(fixture.shown_ids()[0], "max-age-days");
+}
+
+#[test]
+fn a_search_shows_where_the_keys_are_and_what_it_found() {
+    let fixture = Fixture::new();
+    fixture.go_to("pasting");
+    fixture.search("sync");
+    let count = fixture.shown_ids().len();
+    let said = fixture.part(AccessibleRole::Text, &format!("{count} settings match."));
+    let polite = Some(slint::language::AccessibleLiveness::Polite);
+    assert_eq!(said.accessible_live_region(), polite);
+    let selected = || {
+        let left = by_role(&fixture.frame, AccessibleRole::ListItem);
+        let mut left = left.iter();
+        let chosen = left.find(|e| e.accessible_item_selected() == Some(true));
+        chosen.map(|e| String::from(e.accessible_label().unwrap()))
+    };
+    assert_eq!(selected(), None);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.kind(), SettingKind::Sections);
+    assert_eq!(selected().unwrap(), "Pasting and editing");
+    // Down passes over the sections without a hit.
+    let found = fixture.keeper.borrow().left.clone();
+    let found: Vec<_> = found.iter().collect();
+    let next = found[3..].iter().find(|s| s.found).unwrap();
+    assert!(next.id != found[3].id);
+    fixture.press(Key::DownArrow);
+    assert_eq!(
+        fixture.keeper.borrow().section,
+        String::from(next.id.clone())
+    );
+    assert_eq!(fixture.frame.get_query(), "");
+
+    // Another word shows its hits from the top.
+    fixture.search("clip");
+    let top = || area(&fixture.by_id("SettingsScreen::rows")[0]).y;
+    let start = top();
+    fixture.scroll(-300.0);
+    assert!(top() < start - 200.0);
+    fixture.search("clips");
+    assert_eq!(top(), start);
+
+    fixture.search("teapot");
+    let nothing = "No setting matches. Try another word.";
+    let said = fixture.part(AccessibleRole::Text, nothing);
+    assert_eq!(said.accessible_live_region(), polite);
+    assert!(!fixture.has(AccessibleRole::Text, "0 settings match."));
+}
+
+#[test]
+fn opening_at_a_setting_loses_nothing_that_was_typed() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.go_to("privacy");
+    fixture.tab_to("clear-clipboard-after", "");
+    fixture.type_text("30");
+    assert!(fixture.open_at("theme"));
+    assert_eq!(fixture.settings().clear_clipboard_after, Some(30));
+    assert_eq!(fixture.focus().0, "theme");
+    // A question is not left alone.
+    fixture.go_to("history");
+    fixture.tab_to("max-clips", "");
+    fixture.type_text("5");
+    fixture.open_at("theme");
+    assert_eq!(fixture.keeper.borrow().section, "history");
+    let question = area(&fixture.part(AccessibleRole::Text, LOST));
+    assert!(fixture.page().holds(question));
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+}
+
+#[test]
+fn the_list_on_the_left_follows_the_arrow_keys() {
+    let fixture = Fixture::new();
+    fixture.resize(480.0, 260.0);
+    settle();
+    let list = area(&fixture.by_id("SettingsScreen::left")[0]);
+    for (key, last) in [(Key::DownArrow, "System"), (Key::UpArrow, "History")] {
+        for _ in 0..6 {
+            fixture.press(key);
+        }
+        let row = area(&fixture.part(AccessibleRole::ListItem, last));
+        assert!(list.holds(row), "{last}: {row:?} in {list:?}");
+    }
+}
+
+#[test]
+fn an_unknown_section_is_the_first_one() {
+    let fixture = Fixture::new();
+    fixture.keeper.borrow_mut().section = "appearance".into();
+    fixture.show();
+    assert_eq!(fixture.shown_ids()[0], "max-age-days");
+    let left = by_role(&fixture.frame, AccessibleRole::ListItem);
+    assert_eq!(left[0].accessible_item_selected(), Some(true));
+}
+
+#[test]
+fn esc_belongs_to_a_control_that_is_open() {
+    let fixture = Fixture::new();
+    let escapes = |id: &str| {
+        assert!(fixture.is_open(), "{id}");
+        fixture.press(Key::Escape);
+        assert!(!fixture.is_open(), "{id}");
+        assert_eq!(fixture.calls(), [""; 0], "{id}");
+        assert_eq!(fixture.focus().0, id);
+        fixture.press(Key::Escape);
+        assert_eq!(fixture.calls(), ["escaped"], "{id}");
+    };
+    fixture.tab_to("max-age-days", "");
+    assert!(!fixture.is_open());
+    fixture.type_text("50");
+    escapes("max-age-days");
+    fixture.go_to("pasting");
+    fixture.tab_to("timestamp-format", "");
+    assert!(!fixture.is_open());
+    fixture.type_text("x");
+    escapes("timestamp-format");
+    fixture.go_to("privacy");
+    fixture.tab_to("skip-apps", "");
+    assert!(!fixture.is_open());
+    fixture.press(Key::Return);
+    escapes("skip-apps");
+}
+
+#[test]
+fn a_hotkey_stands_in_its_pill() {
+    let fixture = Fixture::with(stored::Settings {
+        hotkey: "F9".into(),
+        ..stored::Settings::default()
+    });
+    fixture.go_to("window");
+    let pills = || ElementHandle::find_by_element_type_name(&fixture.frame, "Chord").collect();
+    let shown: Vec<ElementHandle> = pills();
+    assert_eq!(shown.len(), 1);
+    let pill = area(&shown[0]);
+    fixture.part(AccessibleRole::Button, "Hotkey for the window, F9");
+    fixture.click(pill.x + 5.0, pill.y + 9.0);
+    assert_eq!(fixture.calls(), ["open recorder for hotkey"]);
+    assert_eq!(fixture.kind(), SettingKind::Key);
+    // Between the label and the pill a click only takes the focus.
+    settle();
+    fixture.click(pill.x - 40.0, pill.y + 9.0);
+    assert_eq!(fixture.calls(), [""; 0]);
+
+    fixture.set(|settings| settings.hotkey.clear());
+    let shown: Vec<ElementHandle> = pills();
+    assert_eq!(shown.len(), 0);
+    fixture.part(AccessibleRole::Button, "Hotkey for the window, no key");
+}
+
+#[test]
+fn a_note_stands_beneath_its_switch() {
+    let fixture = Fixture::new();
+    fixture.resize(720.0, 3000.0);
+    fixture.go_to("pasting");
+    let notes = || ElementHandle::find_by_element_type_name(&fixture.frame, "Held").count();
+    let height =
+        || area(&fixture.part(AccessibleRole::Switch, "Use cleaned text everywhere")).height;
+    let (before, tall) = (notes(), height());
+    fixture.set(|settings| settings.clean_links = true);
+    assert_eq!(notes(), before - 1);
+    assert!(height() < tall - 10.0, "{} {tall}", height());
+}
+
 struct Screen(Rc<MinimalSoftwareWindow>);
 
 impl Platform for Screen {
