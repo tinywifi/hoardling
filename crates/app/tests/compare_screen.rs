@@ -550,3 +550,33 @@ fn pictures() {
         }
     }
 }
+
+/// cargo test --release -p hoardling --test compare_screen -- --ignored --nocapture timing
+#[test]
+#[ignore = "measures, and proves nothing in a debug build"]
+fn timing() {
+    let screen = screen();
+    set_size(&screen, 720, 440, 1.0);
+    let (old, new) = long_texts();
+    let all_changed = old.replace("GET", "HEAD");
+    for (name, new) in [("10 lines changed", &new), ("all changed", &all_changed)] {
+        let fixture = Fixture::on_this_platform("a\n", "b\n", "en");
+        draw(&screen);
+        let start = std::time::Instant::now();
+        let compared = comparison(Some(&old), Some(new));
+        println!("{name}: compared in {:.1?}", start.elapsed());
+        drop(compared);
+        let start = std::time::Instant::now();
+        fixture.load(&old, new);
+        draw(&screen);
+        println!("  compared and drawn in {:.1?}", start.elapsed());
+        for key in [Key::DownArrow, Key::PageDown] {
+            let start = std::time::Instant::now();
+            for _ in 0..9 {
+                fixture.stage.press(key);
+                draw(&screen);
+            }
+            println!("  {key:?}: mean {:.1?}", start.elapsed() / 9);
+        }
+    }
+}
