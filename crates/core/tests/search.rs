@@ -676,6 +676,19 @@ fn an_app_is_found_by_the_name_that_people_know() {
 }
 
 #[test]
+fn the_clean_up_keeps_the_names_of_apps_that_have_clips() {
+    let mut store = Store::in_memory().unwrap();
+    for (text, id, name) in [("one", "org.a", "Letters"), ("two", "org.b", "Pictures")] {
+        store.add(&clip(text, Some(id), NOW)).unwrap();
+        store.set_app_name(id, name).unwrap();
+    }
+    let last = store.recent(1, None).unwrap()[0].id;
+    store.delete_now(&[last]).unwrap();
+    while store.compact(100).unwrap() != CleanUp::Done {}
+    assert_eq!(find(&store, "app:letters"), ["one"]);
+}
+
+#[test]
 #[ignore]
 fn search_speed() {
     let dir = tempfile::tempdir().unwrap();

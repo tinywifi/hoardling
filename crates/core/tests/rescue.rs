@@ -168,6 +168,24 @@ const ORGANISED: &str =
      FROM clips c LEFT JOIN clip_groups g ON g.id = c.group_id
      LEFT JOIN clip_groups p ON p.id = g.parent ORDER BY c.preview";
 
+// Without that, what a rescued clip says is still in the file after it was deleted.
+#[test]
+fn a_rescued_clip_is_in_the_index_at_its_place_alone() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    for i in 0..5 {
+        add(&mut store, &text(&format!("old {i}"), i));
+    }
+    drop(store);
+    let mut store = open(&new);
+    add(&mut store, &text("new one", 100));
+    assert_eq!(rescue_all(&old, &mut store), (5, 0));
+    let list = column(&new, "SELECT CAST(seq AS TEXT) FROM clips ORDER BY seq");
+    assert_eq!(list.len(), 6);
+    let indexed = "SELECT CAST(id AS TEXT) FROM clip_text_docsize ORDER BY id";
+    assert_eq!(column(&new, indexed), list);
+}
+
 #[test]
 fn apps_are_found_by_their_names_after_a_rescue() {
     let (dir, old, new) = two_histories();
