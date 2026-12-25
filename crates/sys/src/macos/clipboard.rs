@@ -207,6 +207,20 @@ pub(super) fn access_denied() -> Error {
     )
 }
 
+/// Nothing came back. Someone who takes a while to say no to the question of macOS cannot be
+/// told from an app that never delivers.
+pub(super) fn nothing_read(reads: &Reads) -> Error {
+    if !reads.has_no_answer {
+        return access_denied();
+    }
+    Error::Os(
+        "the last copy could not be read, so it was not saved. Copy it again. If that does not \
+         help, look in System Settings, Privacy & Security, Paste from Other Apps, if Hoardling \
+         is set to Allow"
+            .to_string(),
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
     Default,
@@ -336,6 +350,8 @@ pub(super) fn read_pasteboard(
     let mut failed: Vec<&str> = Vec::new();
     let mut too_large: Vec<TooLarge> = Vec::new();
     let mut left = with.max_bytes;
+    // Turning a TIFF into a PNG takes time, so once one did not fit, no other is tried.
+    let mut is_full = false;
     for offer in &offers {
         if !offer.names().all(|name| wanted.iter().any(|w| w == name)) {
             continue;
@@ -346,16 +362,20 @@ pub(super) fn read_pasteboard(
         if !offer.names().all(is_kept) && read.iter().flatten().any(shows_text) {
             continue;
         }
-        match read_offer(&items[offer.item], offer, left, &mut reads) {
+        let limit = if is_full && offer.or_tiff { 0 } else { left };
+        match read_offer(&items[offer.item], offer, limit, &mut reads) {
             Ok(data) => {
                 left = left.saturating_sub(data.len());
                 read[offer.item].push((offer.ty.clone(), data));
                 continue;
             }
-            Err(NoData::TooLarge(bytes)) => too_large.push(TooLarge {
-                format: offer.later.as_ref().unwrap_or(&offer.name).clone(),
-                bytes,
-            }),
+            Err(NoData::TooLarge(bytes)) => {
+                is_full |= offer.or_tiff;
+                too_large.push(TooLarge {
+                    format: offer.later.as_ref().unwrap_or(&offer.name).clone(),
+                    bytes,
+                });
+            }
             Err(NoData::Missing) => {}
         }
         failed.push(&offer.ty);
@@ -379,7 +399,7 @@ pub(super) fn read_pasteboard(
     }
     let changed = pb.changeCount() != before;
     match judge(access, reads.tried, reads.got, changed) {
-        Verdict::Denied => return Err(access_denied().into()),
+        Verdict::Denied => return Err(nothing_read(&reads).into()),
         Verdict::Changed => return Ok(None),
         Verdict::Fine => {}
     }

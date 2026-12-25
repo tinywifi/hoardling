@@ -336,7 +336,7 @@ pub(crate) mod item_names {
 pub(crate) struct Reads {
     pub(crate) tried: usize,
     pub(crate) got: usize,
-    has_no_answer: bool,
+    pub(crate) has_no_answer: bool,
 }
 
 #[cfg(any(target_os = "macos", test))]

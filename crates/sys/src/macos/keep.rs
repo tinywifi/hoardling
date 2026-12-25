@@ -8,7 +8,7 @@ use objc2_foundation::{NSArray, NSString};
 
 use super::clipboard::{
     self, Access, CONCEALED_TYPE, OWN_TYPE, PRIVATE_TYPES, TRANSIENT_TYPE, Verdict,
-    access_behavior, access_denied, items_for, items_of, judge, put, set_data,
+    access_behavior, access_denied, items_for, items_of, judge, nothing_read, put, set_data,
 };
 use super::origin;
 use super::paste::{self, Target};
@@ -48,7 +48,7 @@ pub fn keep() -> Result<Option<Kept>, Error> {
         let kept = read_all(&pb, &items_of(&pb, number), &mut reads);
         let changed = pb.changeCount() != number;
         match judge(access, reads.tried, reads.got, changed) {
-            Verdict::Denied => Err(access_denied()),
+            Verdict::Denied => Err(nothing_read(&reads)),
             Verdict::Changed => Err(Error::Busy),
             Verdict::Fine => Ok(kept.map(Kept)),
         }

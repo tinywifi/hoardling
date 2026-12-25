@@ -471,7 +471,11 @@ mod macos {
 
     fn a_promise_that_is_not_kept_is_waited_for_once(_: &NSApplication) {
         let (read, asked) = read_from(Wanted::All, true, NEVER);
-        assert!(matches!(read, Err(Error::Os(_))), "{read:?}");
+        let Err(Error::Os(why)) = read else {
+            panic!("{read:?}");
+        };
+        // The app is to blame, and not only the settings of macOS.
+        assert!(!why.contains("not letting"), "{why}");
         assert_eq!(asked, [TEXT]);
     }
 
