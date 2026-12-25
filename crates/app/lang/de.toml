@@ -74,8 +74,14 @@ every = "Wie oft"
 folder = "Ordner"
 keep = "Anzahl Sicherungen"
 
+[say.write]
+thousands = "."
+months = "1 2 3 4 5 6 7 8 9 10 11 12"
+moment = "{day}.{month}.{year}, {time}"
+
 [say.note]
 not-measured = "noch nicht gemessen"
+spared = "Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 always-on = "Das ist immer an."
 windows-only = "Nur unter Windows."
 admin-command-line = "Hoardling läuft als Administrator und nimmt deshalb von der Befehlszeile nur show, hide und quit an."
@@ -475,7 +481,7 @@ label = "Bereinigten Text überall verwenden"
 text = "Legt den bereinigten Text auch in die Zwischenablage des Systems, sodass ein normales Einfügen ihn verwendet. Die Formatierung geht verloren."
 [help.max-clips]
 label = "Anzahl der Clips"
-text = "Löscht die ältesten Clips oberhalb dieser Anzahl endgültig. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel zählen nicht mit."
+text = "Löscht die ältesten Clips oberhalb dieser Anzahl endgültig und zählt nur solche, die gelöscht werden dürfen. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.max-age-days]
 label = "Verlauf aufbewahren"
 text = "Löscht Clips endgültig, die so viele Tage lang nicht benutzt wurden. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."

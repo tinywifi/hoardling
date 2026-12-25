@@ -22,8 +22,9 @@ jobs:
           persist-credentials: false
       - name: Look for the update key
         run: |
-          if ! tr -d '\r' < packaging/update.pub | grep -qx 'RW[A-Za-z0-9+/]\{54\}'; then
-            echo "::error::packaging/update.pub is missing or holds no public key, so no release is built. See docs/releasing.md."
+          # Hoardling reads the second line and no other, so the key has to be there.
+          if ! sed -n 2p packaging/update.pub | tr -d '\r' | grep -qx 'RW[A-Za-z0-9+/]\{54\}'; then
+            echo "::error::packaging/update.pub is missing or its second line is no public key, so no release is built. See docs/releasing.md."
             exit 1
           fi
       - id: version
@@ -66,6 +67,8 @@ jobs:
         with:
           name: notices
       - run: rustup target add aarch64-pc-windows-msvc
+      - name: Say which compiler this is
+        run: rustc -V
       - name: Build
         run: |
           packaging\windows\build.ps1 -Version $env:VERSION -Arch x64
@@ -125,6 +128,8 @@ jobs:
         with:
           name: notices
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Say which compiler this is
+        run: rustc -V
       - name: Build
         run: packaging/macos/build.sh
       - name: Package, and sign if there is a certificate
@@ -166,3 +171,4 @@ jobs:
         with:
           name: Hoardling-${{ needs.prepare.outputs.version }}
           path: files
+          retention-days: 14

@@ -53,8 +53,15 @@ every = "How often"
 folder = "Folder"
 keep = "Backups to keep"
 
+# How numbers and times are written. The months stand in one line, from the first to the last.
+[say.write]
+thousands = ","
+months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
+moment = "{day} {month} {year}, {time}"
+
 [say.note]
 not-measured = "not measured yet"
+spared = "Kept, pinned and grouped clips and clips with a hotkey stay."
 always-on = "This is always on."
 windows-only = "Windows only."
 admin-command-line = "Hoardling is running as administrator, so it takes only show, hide and quit from the command line."

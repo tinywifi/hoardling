@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::iter;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +20,9 @@ const OTHER_TEXTS: [&str; 3] = ["text/html", "text/rtf", "text/uri-list"];
 const FETCHING: &str = "Retrieving data. Wait a few seconds and try to cut or copy again";
 const MAX_BYTES: usize = 64 << 20;
 const WAIT_STEP: Duration = Duration::from_millis(50);
+/// An app that has nothing for us says so sooner, unless it has stopped answering.
+#[cfg(any(target_os = "macos", test))]
+const NO_ANSWER_AFTER: Duration = Duration::from_secs(2);
 
 /// What else to find out about a copy, and how much of it to take. Leave out what no
 /// rule needs and what is not recorded, since these can hold private text and cost
@@ -35,7 +39,8 @@ pub struct Fields {
     pub judged: bool,
     /// The largest size of one format and of all of them together, as the other
     /// program delivers them: on Windows a text has two bytes for every letter there
-    /// and a picture is not packed. What is over it is named in `Copied::too_large`.
+    /// and a picture is not packed. On macOS a TIFF counts as the PNG that is made of
+    /// it. What is over it is named in `Copied::too_large`.
     pub max_bytes: usize,
 }
 
@@ -260,6 +265,116 @@ fn is_placeholder(capture: &Capture) -> bool {
     })
 }
 
+/// What the types of macOS are called in a clip. A copy there can have several items,
+/// and the same type in each of them.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod item_names {
+    /// More than this are neither read nor written.
+    pub(crate) const MAX_ITEMS: usize = 1024;
+
+    /// The name in the first item that has the type. It only has a number if the type
+    /// itself ends like one.
+    pub(crate) fn first(ty: &str) -> String {
+        match split_number(ty) {
+            Some(_) => later(ty, 0),
+            None => format!("mac:{ty}"),
+        }
+    }
+
+    pub(crate) fn later(ty: &str, item: usize) -> String {
+        format!("mac:{ty}#{}", item + 1)
+    }
+
+    /// The type and the item, counted from 0.
+    pub(crate) fn parse(name: &str) -> Option<(&str, usize)> {
+        let raw = name.strip_prefix("mac:")?;
+        Some(split_number(raw).map_or((raw, 0), |(ty, number)| (ty, number - 1)))
+    }
+
+    fn split_number(raw: &str) -> Option<(&str, usize)> {
+        let (ty, number) = raw.rsplit_once('#')?;
+        let number = number.parse().ok()?;
+        (1..=MAX_ITEMS).contains(&number).then_some((ty, number))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn every_name_leads_back_to_its_type_and_item() {
+            assert_eq!(first("public.png"), "mac:public.png");
+            assert_eq!(later("public.png", 1), "mac:public.png#2");
+            for ty in [
+                "public.png",
+                "a#b",
+                "a#0",
+                "a#1",
+                "a#2",
+                "a#+2",
+                "a#02",
+                "a#2#3",
+                "a#1024",
+                "a#1025",
+                "a#",
+                "#2",
+                "",
+            ] {
+                assert_eq!(parse(&first(ty)), Some((ty, 0)), "{ty}");
+                for item in [1, 2, MAX_ITEMS - 1] {
+                    assert_eq!(parse(&later(ty, item)), Some((ty, item)), "{ty}");
+                }
+            }
+            assert_eq!(parse("win:x#2"), None);
+        }
+    }
+}
+
+/// What the app that copied was asked for.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub(crate) struct Reads {
+    pub(crate) tried: usize,
+    pub(crate) got: usize,
+    pub(crate) has_no_answer: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Reads {
+    /// If an app never delivers what it has promised, macOS gives up on it, but takes no
+    /// limit from us and does not say after how long. So we wait for that only once, and
+    /// then ask for nothing more.
+    pub(crate) fn ask<T>(&mut self, get: impl FnOnce() -> Option<T>) -> Option<T> {
+        if self.has_no_answer {
+            return None;
+        }
+        self.tried += 1;
+        let started = Instant::now();
+        let data = get();
+        match data {
+            Some(_) => self.got += 1,
+            None => self.has_no_answer = started.elapsed() > NO_ANSWER_AFTER,
+        }
+        data
+    }
+}
+
+/// Keeps a flag up until it is dropped, which a panic does too.
+pub(crate) struct Raised(&'static AtomicBool);
+
+impl Raised {
+    pub(crate) fn new(flag: &'static AtomicBool) -> Raised {
+        flag.store(true, Ordering::SeqCst);
+        Raised(flag)
+    }
+}
+
+impl Drop for Raised {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Ends early with `false` once `go_on` says no.
 pub(crate) fn wait(time: Duration, go_on: impl Fn() -> bool) -> bool {
     let until = Instant::now() + time;
@@ -330,6 +445,32 @@ mod tests {
         let go_on = || started.elapsed() < time;
         assert!(!wait(Duration::from_secs(20), go_on));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_app_that_does_not_answer_is_waited_for_once() {
+        let mut reads = Reads::default();
+        assert_eq!(reads.ask(|| None::<u8>), None);
+        // The person can take that long to allow it.
+        let slowly = |data| {
+            thread::sleep(NO_ANSWER_AFTER + Duration::from_millis(1));
+            data
+        };
+        assert_eq!(reads.ask(|| slowly(Some(1))), Some(1));
+        assert_eq!(reads.ask(|| slowly(None)), None);
+        assert_eq!(reads.ask(|| -> Option<u8> { panic!("asked again") }), None);
+        assert_eq!((reads.tried, reads.got), (3, 1));
+    }
+
+    #[test]
+    fn a_flag_does_not_stay_up_after_a_panic() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let stopped = std::panic::catch_unwind(|| {
+            let _raised = Raised::new(&FLAG);
+            assert!(!FLAG.load(Ordering::SeqCst), "in the middle of a write");
+        });
+        assert!(stopped.is_err(), "it was not up");
+        assert!(!FLAG.load(Ordering::SeqCst));
     }
 
     #[test]
