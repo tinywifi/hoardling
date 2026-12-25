@@ -80,6 +80,163 @@ hotkey-copies = "Other apps use this key to copy, cut or paste, and will no long
 hotkey-altgr = "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
 hotkey-shortcut = "Other programs lose this shortcut while Hoardling runs."
 
+[say.sync.send]
+not-found = "The other computer cannot be reached at its address. Check that it is on and on the same network. If it has a new address, pair it again."
+refused = "The other computer did not take the clip. Sync may be off or busy there, or this kind of clip may be turned off there, as files are at first. If files could not be saved, Hoardling on that computer says why."
+no-answer = "The other computer did not answer. It may be asleep, or its firewall may block port {port}: wake it and allow Hoardling in the firewall. If it has a new address, pair it again."
+wrong-key = "The two computers may not be paired any more. Try again, and pair them again if this stays."
+cancelled = "Sending was cancelled. Send the clip again if you still want it there."
+cut-off = "The connection to the other computer was lost. Check the network and send the clip again."
+
+[say.sync.why]
+not-paired = "That computer is no longer paired with this one. Pair them again first."
+no-kind = "Only text, images and files can be sent, and this clip has none of them. Choose another clip."
+app = "The clip comes from an app on the list of apps that are never sent, so it stays here. If you take the app off the list, all its clips can be sent, not only this one."
+only-by-hand = "Clips go to the other computer only when you send them. Send it yourself, or turn on \"Send every copy\" for that computer."
+wipe = "The clip is to be wiped after one paste, so no copy of it is sent. Turn that off only if the clip may stay on both computers."
+public-address = "The address of the other computer is not on a local network. Pair it again over your own network."
+too-large = "The clip is larger than 64 MB. Move it another way, or send fewer files at once."
+too-many-files = "One clip holds at most 1,000 files. Copy fewer files at once."
+file-kind = "One of the files is a shortcut, a theme or a settings file, and those are never sent. Copy the other files without it."
+unreadable = "One of the files is gone, cannot be read or is a folder. Copy the files again, without folders."
+kind-off-text = "Sending text to the other computer is turned off here. Turn it on under \"What is sent\"."
+kind-off-images = "Sending images to the other computer is turned off here. Turn it on under \"What is sent\"."
+kind-off-files = "Sending files to the other computer is turned off here. Turn it on under \"What is sent\"."
+app-unknown = "It cannot be told if the clip comes from an app that is never sent, so it does not go by itself. Send it yourself if it may go."
+received = "The clip came from another computer, so it does not go on by itself. Send it yourself if it should go there."
+
+[say.sync.refusal]
+file-kind = "One of the files is a shortcut, a theme or a settings file, and those are never accepted. Send the other files without it."
+folder-full = "The folder for received files holds at most 2 GB. Delete some of the files there, then send again."
+drive-full = "The drive with the folder for received files is full. Make room on it, then send again."
+no-mark = "This drive cannot mark files as coming from another computer, so none are accepted. Move Hoardling to a drive with NTFS on Windows or APFS on macOS."
+not-saved = "The files could not be saved in the folder for received files. Check that this folder can be opened."
+kind-off-text = "A clip with text was not accepted, since accepting text from that computer is turned off here. Turn it on under \"What is accepted\"."
+kind-off-images = "Accepting images from that computer is turned off here. Turn it on under \"What is accepted\"."
+kind-off-files = "Accepting files from that computer is turned off here. Turn it on under \"What is accepted\"."
+kind-off-other = "A clip without text, images or files was not accepted."
+
+[say.sync.pair]
+not-found = "No computer can be reached at this address. Compare it with the one the other computer shows, and check that both are on the same network."
+refused = "Nothing is waiting at this address and port. Start pairing again on the other computer and type what it shows."
+no-answer = "The other computer did not answer. Its firewall may block the port: allow Hoardling there, and check that it still shows the code."
+wrong-key = "The other computer could not be verified. Start pairing again on both computers."
+cancelled = "Pairing was cancelled. Start it again when you are ready."
+cut-off = "The connection was lost during pairing. Start pairing again with a new code."
+io = "The connection failed during pairing. Check the network and start again with a new code."
+timed-out = "The other computer took too long to answer. Start again with a new code."
+closed = "The other computer ended the connection. The code may be wrong or already used: start again with a new one."
+bad-code = "A pairing code has eight digits. Type all of them."
+spent-code = "This code was already used. Get a new code on the other computer."
+wrong-code = "The codes do not match. Get a new code on the other computer and type that one."
+bad-name = "The name of this computer cannot be used. Give it a short, plain name and pair again."
+version = "The two computers run different versions of Hoardling. Update both and pair again."
+unknown-peer = "The other computer does not know this one. Pair the two again."
+too-large = "The other side sent more than pairing allows. Check that the address is the one the other computer shows."
+turned-down = "The other computer turned the pairing down. Start again on both computers."
+rejected = "What came from this address could not be verified. Check the address and start again with a new code."
+
+[say.sync]
+and = "{first} and {last}"
+nameless = "Unnamed computer"
+sending = "Sending to {name}. Press Esc to stop."
+
+[say.sync.notice]
+not-reached = "Clips did not reach {name}."
+refused = "Files from {name} were not saved."
+too-large = "A clip from {name} was larger than your limit and was not kept. Raise \"Largest clip\" to keep such clips."
+not-saved = "The change could not be saved and is lost at the next start. Check that the data folder can be written to."
+kind-off = "Clips from {name} were not kept."
+
+[say.sync.kind]
+text = "text"
+images = "images"
+files = "files"
+
+[say.sync.list]
+sends = "Sent to it: {kinds}."
+sends-nothing = "Nothing is sent to it."
+not-sent = "Not sent to it: {kinds}."
+accepts = "Accepted from it: {kinds}."
+accepts-nothing = "Nothing is accepted from it."
+not-accepted = "Not accepted from it: {kinds}."
+every-copy = "New copies of these kinds go to it by themselves. A copy stays here if its app is never sent or cannot be told, if it is wiped after one paste, or if it is over 64 MB, a folder or a shortcut."
+by-hand = "Clips go to it only when you send them."
+never-reached = "Not reached since Hoardling started."
+reached-now = "Reached just now."
+unreached = "The last clip did not reach it."
+empty = "No computer is paired yet. Choose \"Pair a computer\" to add one."
+
+[say.sync.list.minutes]
+one = "Reached {count} minute ago."
+other = "Reached {count} minutes ago."
+
+[say.sync.list.hours]
+one = "Reached {count} hour ago."
+other = "Reached {count} hours ago."
+
+[say.sync.list.days]
+one = "Reached {count} day ago."
+other = "Reached {count} days ago."
+
+[say.sync.remove]
+question = "Forget {name}? Nothing is sent to it any more, and nothing from it is accepted. Clips and files already received from it stay on this computer, and clips already sent to it stay there. To use it again, pair it again."
+
+[say.sync.target]
+no-picture = "Only the text is sent. The picture stays on this computer."
+no-pictures = "Where a clip holds text and a picture, only the text is sent."
+unsure-clip = "Hoardling cannot tell if this clip comes from an app that is never sent. Check it before you send it."
+
+[say.sync.step]
+offering = "Type one of these addresses, the port and the code on the other computer. If it cannot connect, allow Hoardling in the firewall of this computer."
+no-address = "This computer has no address on a local network. Connect it to your network and start pairing again."
+waiting = "Connecting to the other computer."
+done = "{name} is paired. Check what is sent to it and accepted from it."
+expired = "Nobody used the code in time. Start pairing again to get a new one."
+same-name = "Another computer in the list has the same name. If it is the same computer from before, forget the other one."
+offering-one = "Type this address, the port and the code on the other computer. If it cannot connect, allow Hoardling in the firewall of this computer."
+connected = "Somebody has connected. The code is being checked."
+same-folder = "Both computers use a copy of the same data folder, so they cannot be told apart. Quit Hoardling on one of them, delete sync.key and peers.toml in its data folder, and pair again."
+
+[say.sync.typed]
+not-an-address = "An address is four numbers from 0 to 255 with dots between them, like 192.168.1.20."
+port-in-address = "Type the number after the colon into the port field."
+not-ipv4 = "Type the IPv4 address, the one with four numbers and dots."
+public-address = "This address is not on a local network. Type one that the other computer shows."
+this-computer = "This is the address of this computer. Type the one the other computer shows."
+port = "The port is a number from 1 to 65535, as the other computer shows it."
+code-letters = "A code has digits only. Check what the other computer shows."
+code-long = "A code has eight digits. Remove the extra ones."
+leading-zeros = "Write each number without zeros in front, like 192.168.1.20."
+
+[say.sync.offer]
+timed-out = "A computer connected but did not finish. Start again with a new code."
+stranger = "What connected was not the computer you are pairing, or it runs another version of Hoardling. Start pairing again to get a new code."
+closed = "The connection ended before the two were paired. The code may have been typed wrong, or something else connected. Start pairing again to get a new code."
+
+[say.sync.received]
+one = "{name} has received {count} clip."
+other = "{name} has received {count} clips."
+
+[say.sync.reached-part]
+one = "{sent} of {count} clip reached {name}."
+other = "{sent} of {count} clips reached {name}."
+
+[say.sync.target.skipped]
+one = "{count} of {total} clips cannot go there."
+other = "{count} of {total} clips cannot go there."
+
+[say.sync.target.unsure]
+one = "Hoardling cannot tell if {count} of these clips comes from an app that is never sent. Check it before you send."
+other = "Hoardling cannot tell if {count} of these clips come from an app that is never sent. Check them before you send."
+
+[say.sync.button]
+open-folder = "Open the folder"
+
+[say.sync.from]
+machine = "From {name}"
+forgotten = "From a computer that is not in the list any more"
+
 [say.transfer.ask]
 ditto = "The clips, groups and dates are copied into your history. The Ditto database is only read. Importing it twice adds nothing, and nothing changes if you cancel."
 history = "The clips of this history are added to yours. Clips you already have are merged. Nothing changes if you cancel."

@@ -38,7 +38,7 @@ pub use incoming::{Incoming, Skipped};
 pub use organise::{Group, GroupId, HotkeyTarget, Pin};
 pub use rules::{
     App, AppFormats, AppList, FileRule, Matched, PatternSpec, Problem, Reason, RuleEffect,
-    RuleList, RulePart, RuleSpec, Rules, Seen, Source, Verdict, Wanted,
+    RuleList, RulePart, RuleSpec, Rules, Seen, Source, Verdict, Wanted, is_blank_text,
 };
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};

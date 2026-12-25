@@ -285,6 +285,16 @@ pub fn dib_to_png(d: &[u8]) -> Option<Vec<u8>> {
     encode_png(w as u32, h as u32, rgba)
 }
 
+/// The unpacked size of a bitmap that `dib_to_png` refuses only for having too many
+/// pixels.
+pub fn oversized_dib(d: &[u8]) -> Option<u64> {
+    let [width, height] = [i32_at(d, 4)?, i32_at(d, 8)?].map(i32::unsigned_abs);
+    let pixels = u64::from(width) * u64::from(height);
+    let bytes = pixels.saturating_mul(u16_at(d, 14)?.into()) / 8;
+    // A broken header can claim any size.
+    (pixels > MAX_PIXELS && bytes <= d.len() as u64).then(|| pixels.saturating_mul(4))
+}
+
 fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<u8>> {
     let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
     let (color, data) = if opaque {
@@ -307,4 +317,29 @@ fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<u8>> {
     writer.write_image_data(&data).ok()?;
     writer.finish().ok()?;
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bitmap_with_too_many_pixels_is_told_from_a_broken_one() {
+        let dib = |width: i32, height: i32| {
+            let mut dib = vec![0; 48 + (8192 / 8 * 4097)];
+            dib[0] = 40;
+            dib[4..8].copy_from_slice(&width.to_le_bytes());
+            dib[8..12].copy_from_slice(&height.to_le_bytes());
+            [dib[12], dib[14]] = [1, 1];
+            dib
+        };
+        let big = dib(8192, -4097);
+        assert_eq!(dib_to_png(&big), None);
+        assert_eq!(oversized_dib(&big), Some(8192 * 4097 * 4));
+        assert_eq!(oversized_dib(&dib(8192, 4096)), None);
+        for claim in [(8192, 1 << 20), (i32::MIN, i32::MIN)] {
+            assert_eq!(oversized_dib(&dib(claim.0, claim.1)), None);
+        }
+        assert_eq!(oversized_dib(&big[..14]), None);
+    }
 }

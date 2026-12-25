@@ -452,6 +452,9 @@ pub struct Loaded {
     /// The settings that could not be read whole and say what must be left out. Empty while
     /// recording is paused when the whole file could not be read.
     pub unread: Vec<String>,
+    /// More apps may be on the list of those that are never sent than `settings` holds. The app
+    /// sets this to false like `pause_recording`.
+    pub never_send_is_cut: bool,
     saved: Settings,
 }
 
@@ -463,7 +466,13 @@ impl Loaded {
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
             pause_recording: unread.is_some(),
             unread: unread.unwrap_or_default(),
+            never_send_is_cut: false,
         }
+    }
+
+    /// The list for `Peers::load` and `Peers::set_never_send`.
+    pub fn never_send(&self) -> Option<&[String]> {
+        (!self.never_send_is_cut).then_some(&self.settings.never_send_apps)
     }
 
     /// Writes what the app changed since the file was loaded or last saved. Everything else in the
@@ -527,7 +536,10 @@ impl Settings {
                 let problem = format!(
                     "recording is paused and no clip is removed, because {FILE} could not be read: {why}"
                 );
-                Loaded::new(settings, vec![problem], Some(Vec::new()))
+                Loaded {
+                    never_send_is_cut: true,
+                    ..Loaded::new(settings, vec![problem], Some(Vec::new()))
+                }
             }
         }
     }
@@ -537,12 +549,16 @@ impl Settings {
         let mut problems = Vec::new();
         let mut unread = Vec::new();
         let mut limits = Vec::new();
+        let mut never_send = Vec::new();
         for key in Settings::KEYS {
             if let Some(Ok(value)) = table.get(key).cloned().map(Item::into_value) {
                 let before = problems.len();
                 settings.put(key, &value, &mut problems);
                 if problems.len() > before && PRIVACY.contains(key) {
                     unread.push(key.to_string());
+                }
+                if problems.len() > before && *key == "never_send_apps" {
+                    never_send.push(key.to_string());
                 }
             }
         }
@@ -568,6 +584,14 @@ impl Settings {
                 format!("the number of clips is not limited, because {names} could not be used");
             problems.insert(0, why);
         }
+        without_effect(&all, "", &["never_"], &mut never_send);
+        if !never_send.is_empty() {
+            let names = never_send.join(" and ");
+            let why = format!(
+                "nothing is sent to other machines by itself, because {names} could not be read whole"
+            );
+            problems.insert(0, why);
+        }
         without_effect(
             &all,
             "",
@@ -580,7 +604,10 @@ impl Settings {
             problems.insert(0, why);
         }
         let unread = (!unread.is_empty()).then_some(unread);
-        Loaded::new(settings, problems, unread)
+        Loaded {
+            never_send_is_cut: !never_send.is_empty(),
+            ..Loaded::new(settings, problems, unread)
+        }
     }
 
     /// What is sent to a paired machine and accepted from it is kept with that machine, so
@@ -1317,6 +1344,44 @@ mod tests {
         }
         fs::remove_file(dir.path().join(FILE)).unwrap();
         assert!(!Settings::load(dir.path()).pause_recording);
+    }
+
+    #[test]
+    fn list_of_apps_never_sent_tells_if_it_was_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        for (body, name) in [
+            ("never_send_apps = ['KeePass', 5]\n", "never_send_apps"),
+            ("never_send_apps = true\n", "never_send_apps"),
+            ("never_send_app = ['KeePass']\n", "never_send_app"),
+            ("Never-Send-Apps = ['KeePass']\n", "Never-Send-Apps"),
+            (
+                "[keys]\nnever_send_apps = ['KeePass']\n",
+                "keys.never_send_apps",
+            ),
+        ] {
+            write(dir.path(), body);
+            let mut file = Settings::load(dir.path());
+            assert_eq!(file.never_send(), None, "{body}");
+            assert!(!file.pause_recording, "{body}");
+            let problem = file.problem.clone().unwrap();
+            let start = format!(
+                "nothing is sent to other machines by itself, because {name} could not be read whole"
+            );
+            assert!(problem.starts_with(&start), "{problem}");
+            file.never_send_is_cut = false;
+            assert_eq!(file.never_send(), Some(&*file.settings.never_send_apps));
+        }
+        write(dir.path(), DAMAGED);
+        assert_eq!(Settings::load(dir.path()).never_send(), None);
+        for (fine, list) in [
+            ("", texts(&[])),
+            ("skip_apps = [5]\n", texts(&[])),
+            ("never_send_apps = 'KeePass'\n", texts(&["KeePass"])),
+        ] {
+            write(dir.path(), fine);
+            let file = Settings::load(dir.path());
+            assert_eq!(file.never_send(), Some(&*list), "{fine}");
+        }
     }
 
     #[test]

@@ -53,6 +53,13 @@ impl AppList {
         let mut entries = self.0.iter();
         entries.any(|entry| entry.find_in(&app.program, &app.path).is_some())
     }
+
+    /// An entry goes by something that is not known of the app, so the app may be on the
+    /// list even if `has` says no.
+    pub fn cannot_tell(&self, app: &App) -> bool {
+        let mut entries = self.0.iter();
+        entries.any(|entry| entry.cannot_tell(&app.program, &app.path))
+    }
 }
 
 /// A title or an address, as far as it is known.
@@ -284,15 +291,14 @@ impl Wanted {
     /// Which of the formats that a copy offers to read before `Rules::allows` is
     /// asked. After that, drop those that `keeps` does not want. The names are
     /// those that they would have in `Format`.
+    ///
+    /// For a pattern every text is among them. Those that `keeps` does not want are
+    /// only needed if `is_blank_text` says yes to the plain one, or if there is none.
     pub fn reads<'a>(&self, offered: &[&'a str]) -> Vec<&'a str> {
-        let judged = match self {
-            Wanted::Chosen { judge: true, .. } if offered.contains(&TEXTS[0]) => &TEXTS[..1],
-            Wanted::Chosen { judge: true, .. } => &TEXTS[1..],
-            _ => &[],
-        };
+        let judge = matches!(self, Wanted::Chosen { judge: true, .. });
         let offered = offered.iter().copied();
         offered
-            .filter(|format| self.keeps(format) || judged.contains(&kind_of(format)))
+            .filter(|format| self.keeps(format) || judge && TEXTS.contains(&kind_of(format)))
             .collect()
     }
 
@@ -1098,6 +1104,12 @@ struct Judged<'a> {
 fn is_blank(text: &str) -> bool {
     let is_blank = |c: char| c.is_whitespace() || c.is_control() || c == '\u{fffc}';
     text.chars().all(is_blank)
+}
+
+/// Patterns go by the other texts of a copy if this says yes to its plain text.
+pub fn is_blank_text(plain: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&plain[..plain.len().min(SCAN_LIMIT)]);
+    is_blank(markup::as_seen(&text).as_deref().unwrap_or(&text))
 }
 
 fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, NoText> {
@@ -2386,6 +2398,36 @@ mod tests {
     }
 
     #[test]
+    fn app_list_says_when_too_little_is_known() {
+        let folder = if cfg!(target_os = "macos") {
+            "com.example.notes"
+        } else {
+            r"C:\Apps\Notes"
+        };
+        let only_name = App {
+            program: Some("other".into()),
+            path: None,
+        };
+        let only_identifier = App {
+            program: None,
+            path: Some("org.whispersystems.signal-desktop".into()),
+        };
+        for (entry, app, unsure) in [
+            ("signal", &only_identifier, true),
+            ("signal", &only_name, false),
+            ("org.whispersystems.*", &only_identifier, false),
+            ("org.whispersystems.*", &only_name, true),
+            (folder, &only_name, true),
+            (folder, &app("other", r"D:\other.exe"), false),
+            ("signal", &App::default(), true),
+        ] {
+            let (list, _) = AppList::new(&strs(&[entry]));
+            assert_eq!(list.cannot_tell(app), unsure, "{entry}");
+        }
+        assert!(!AppList::new(&[]).0.cannot_tell(&App::default()));
+    }
+
+    #[test]
     fn title_is_asked_for_only_with_a_title_rule() {
         let r = rules(RuleSpec {
             skip_apps: strs(&["keepass"]),
@@ -2776,6 +2818,7 @@ mod tests {
             ("text/html", "hunter<b>2</b>"),
             ("image/png", ""),
         ];
+        let blank = [("text/plain", " \u{fffc}"), secret[1], secret[2]];
         let harmless = [("text/plain", "x"), ("text/html", "x"), ("image/png", "")];
         for (app, kept) in [
             ("chrome.exe", vec!["text/html"]),
@@ -2784,17 +2827,13 @@ mod tests {
         ] {
             assert!(!judged(app, &secret).0, "{app}");
             assert!(!judged(app, &secret[1..]).0, "{app}");
+            assert!(!judged(app, &blank).0, "{app}");
             assert_eq!(judged(app, &harmless), (true, strs(&kept)), "{app}");
         }
 
-        // The HTML of a large table takes long to make, and is not needed here.
         let excel = r.before_reading(&from("excel.exe", r"C:\excel.exe"));
         let offered = ["text/plain", "text/html", "text/rtf", "image/png", "win:x"];
-        assert_eq!(excel.reads(&offered), ["text/plain", "image/png"]);
-        assert_eq!(
-            excel.reads(&offered[1..]),
-            ["text/html", "text/rtf", "image/png"]
-        );
+        assert_eq!(excel.reads(&offered), offered[..4]);
         let items = ["text/html", "mac:public.html#2", "image/png", "mac:x#2"];
         assert_eq!(excel.reads(&items), items[..3]);
         let word_only = rules(RuleSpec {
