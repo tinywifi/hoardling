@@ -1152,6 +1152,37 @@ fn what_is_shown_is_what_is_pasted() {
 }
 
 #[test]
+fn a_quick_writer_pastes_at_once() {
+    let fixture = Fixture::new(Some(LIST));
+    for pause in [60, 100, 150] {
+        let pasted_once = || {
+            fixture.hit(Key::Return);
+            let pasted = std::mem::take(&mut fixture.bench.borrow_mut().pasted);
+            assert_eq!(pasted, [LIST.to_uppercase()], "{pause} ms");
+        };
+        let write = || {
+            for letter in "up".chars() {
+                wait(pause);
+                fixture.hit(letter);
+            }
+            wait(pause);
+        };
+        // Right after the screen appeared, after a step and after the letters were deleted.
+        fixture.frame.invoke_open();
+        write();
+        pasted_once();
+        fixture.with_control(Key::Return);
+        write();
+        pasted_once();
+        fixture.times(2, Key::Backspace);
+        write();
+        pasted_once();
+        fixture.times(2, Key::Backspace);
+        fixture.press(Key::Backspace);
+    }
+}
+
+#[test]
 fn a_second_click_or_enter_confirms_nothing_new() {
     let fixture = Fixture::with(Some(LIST), vec![own("Tidy", &["trim", "upper"])]);
     let steps = || fixture.screen().get_steps();

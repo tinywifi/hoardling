@@ -526,6 +526,8 @@ export component TextScreen inherits Rectangle {
         // One more Backspace than there are letters is not meant for a step.
         if root.typed.is-empty {
             root.change();
+        } else {
+            root.settling = false;
         }
     }
 
