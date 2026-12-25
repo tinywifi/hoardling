@@ -875,6 +875,7 @@ impl Desk {
                 "only-app" => say(lang, "every-app"),
                 _ => "".into(),
             },
+            code: key == "pattern" && matches!(rule, Rule::Pattern(_) | Rule::Clean(_)),
         };
         let app = |app: &Option<String>| field("only-app", app.as_deref().unwrap_or(""));
         match rule {

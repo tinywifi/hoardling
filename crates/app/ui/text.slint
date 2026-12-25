@@ -47,6 +47,7 @@ export global TextTools {
     // Those and the picked one, for example "1 Trim   2 Sort lines", with a space that does not
     // break after each number. Empty if there is just one.
     in property <string> line;
+    in property <string> line-label;
     // The step that failed, in bytes of `line`.
     in property <int> failed-from;
     in property <int> failed-to;
@@ -78,13 +79,16 @@ export global TextTools {
     callback search(typed: string);
     // Empty for none, and then the result is that of the steps.
     callback picked(tool: string);
-    callback step-added(tool: string);
+    // The picked one is a step now, and nothing is picked any more. `picked` does not come for that.
+    callback step-added();
+    // Nothing is picked after it either.
     callback step-taken-back();
-    // The result of the steps and this tool. Empty for only the steps.
-    callback pasted(tool: string);
-    callback saved(tool: string);
+    // Exactly the result that stands there, and all of it.
+    callback pasted();
+    callback saved();
     // True if the name is taken.
     callback named(name: string) -> bool;
+    // Nothing is picked after it.
     callback removed(tool: string);
 }
 
@@ -96,6 +100,9 @@ component Tool inherits Described {
     callback used();
 
     property <bool> strong: root.chosen && root.active;
+    // What the last click was for, and the one before it. Another tool may come to stand here.
+    property <string> last;
+    property <string> before;
 
     height: Theme.row;
     help: root.data.help;
@@ -145,18 +152,120 @@ component Tool inherits Described {
     }
 
     TouchArea {
-        clicked => { root.picked(); }
-        double-clicked => { root.used(); }
+        clicked => {
+            root.before = root.last;
+            root.last = root.data.id;
+            root.picked();
+        }
+        double-clicked => {
+            if root.before == root.data.id {
+                root.used();
+            }
+        }
     }
 }
 
-// The text before or after, which scrolls by itself.
+// Something that may be longer than its place. Only then do the keys reach it.
+component Scrolled inherits Described {
+    in property <length> content;
+    // How much of that is only the room at its end.
+    in property <length> spare;
+    // What the scroll mark leaves.
+    out property <length> free: flick.width - 12px - Theme.gap;
+
+    names-itself: true;
+    describes-itself: true;
+    focused: scope.has-focus;
+
+    accessible-role: groupbox;
+    accessible-label: root.help.label;
+
+    public function scroll-to(y: length) {
+        flick.content-y = (-y).clamp(min(0px, flick.height - flick.content-height), 0px);
+    }
+
+    // As little as possible.
+    public function show(y: length, height: length) {
+        root.scroll-to((-flick.content-y).clamp(y + height - flick.height, y));
+    }
+
+    function scroll-by(by: length) {
+        root.scroll-to(by - flick.content-y);
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: flick.content-height > flick.height + 1px;
+        key-pressed(event) => {
+            if !Keys.alone(event) {
+                return reject;
+            }
+            if event.text == Key.UpArrow {
+                root.scroll-by(-Theme.row);
+            } else if event.text == Key.DownArrow {
+                root.scroll-by(Theme.row);
+            } else if event.text == Key.PageUp {
+                root.scroll-by(min(-Theme.row, Theme.row - flick.height));
+            } else if event.text == Key.PageDown {
+                root.scroll-by(max(Theme.row, flick.height - Theme.row));
+            } else if event.text == Key.Home {
+                root.scroll-to(0);
+            } else if event.text == Key.End {
+                root.scroll-to(flick.content-height);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+    }
+
+    flick := Flickable {
+        y: 2px;
+        height: parent.height - 4px;
+        mouse-drag-pan-enabled: false;
+        content-height: root.content;
+
+        @children
+    }
+
+    Fade {
+        y: flick.y;
+        height: flick.height;
+        spare: root.spare;
+        content: flick.content-height;
+        offset: flick.content-y;
+    }
+
+    Rectangle {
+        x: -Theme.gap;
+        y: -4px;
+        width: parent.width + Theme.gap - 12px;
+        height: parent.height + 4px;
+        border-radius: Theme.radius;
+        border-width: scope.has-focus ? 2px : 0;
+        border-color: Theme.accent;
+    }
+
+    ScrollMark {
+        y: flick.y;
+        height: flick.height;
+        inset: 4px;
+        spare: root.spare;
+        view: flick.height;
+        content: flick.content-height;
+        offset <=> flick.content-y;
+    }
+}
+
+// The text before or after.
 component Side inherits Rectangle {
     in property <ToolText> data;
     in property <string> about;
     in property <string> failure;
     // Instead of a text.
     in property <string> hint;
+    // It belongs to something that was picked before.
+    in property <bool> old;
 
     min-height: 2 * Theme.row;
     preferred-height: 0;
@@ -177,7 +286,7 @@ component Side inherits Rectangle {
 
             QuietLabel {
                 horizontal-stretch: 0;
-                text: root.data.note;
+                text: root.old ? "" : root.data.note;
             }
         }
 
@@ -199,101 +308,36 @@ component Side inherits Rectangle {
 
             Label {
                 text: root.failure.is-empty ? root.hint : root.failure;
-                color: root.failure.is-empty ? Theme.quiet : Theme.text;
+                color: root.failure.is-empty || root.old ? Theme.quiet : Theme.wrong;
                 vertical-alignment: top;
                 wrap: word-wrap;
                 accessible-live-region: polite;
             }
         }
 
-        if root.failure.is-empty && root.hint.is-empty: view := Described {
+        if root.failure.is-empty && root.hint.is-empty: view := Scrolled {
             property <string> shown: root.data.text;
 
             vertical-stretch: 1;
             min-height: 0;
             preferred-height: 0;
             help: { label: root.data.label };
-            names-itself: true;
-            describes-itself: true;
-            focused: scope.has-focus;
+            content: words.height;
+            spare: Theme.gap;
+            changed shown => { self.scroll-to(0); }
 
-            function scroll-by(by: length) {
-                flick.content-y = (flick.content-y - by).clamp(min(0px, flick.height - flick.content-height), 0px);
-            }
-
-            changed shown => { flick.content-y = 0; }
-
-            // Only a text that goes on needs the keys.
-            scope := FocusScope {
-                focus-on-click: false;
-                focus-on-tab-navigation: flick.content-height > flick.height + 1px;
-                key-pressed(event) => {
-                    if !Keys.alone(event) {
-                        return reject;
-                    }
-                    if event.text == Key.UpArrow {
-                        view.scroll-by(-Theme.row);
-                    } else if event.text == Key.DownArrow {
-                        view.scroll-by(Theme.row);
-                    } else if event.text == Key.PageUp {
-                        view.scroll-by(Theme.row - flick.height);
-                    } else if event.text == Key.PageDown {
-                        view.scroll-by(flick.height - Theme.row);
-                    } else if event.text == Key.Home {
-                        view.scroll-by(-flick.content-height);
-                    } else if event.text == Key.End {
-                        view.scroll-by(flick.content-height);
-                    } else {
-                        return reject;
-                    }
-                    return accept;
-                }
-            }
-
-            flick := Flickable {
-                height: parent.height - 4px;
-                mouse-drag-pan-enabled: false;
-                content-height: words.height;
-
-                words := Text {
-                    x: 0;
-                    y: 0;
-                    width: flick.width - 12px - Theme.gap;
-                    height: self.preferred-height + Theme.gap;
-                    text: root.data.text;
-                    color: Theme.text;
-                    font-family: root.data.code ? Theme.code-font : "";
-                    font-size: root.data.code ? Theme.code : Theme.body;
-                    horizontal-alignment: root.data.rtl ? right : left;
-                    wrap: word-wrap;
-                    accessible-description: root.data.label + ", " + root.data.note;
-                }
-            }
-
-            Fade {
-                height: flick.height;
-                spare: Theme.gap;
-                content: flick.content-height;
-                offset: flick.content-y;
-            }
-
-            Rectangle {
-                x: -Theme.gap;
-                y: -4px;
-                width: parent.width + Theme.gap - 12px;
-                height: parent.height + 4px;
-                border-radius: Theme.radius;
-                border-width: scope.has-focus ? 2px : 0;
-                border-color: Theme.accent;
-            }
-
-            ScrollMark {
-                height: flick.height;
-                inset: 4px;
-                spare: Theme.gap;
-                view: flick.height;
-                content: flick.content-height;
-                offset <=> flick.content-y;
+            words := Text {
+                x: 0;
+                y: 0;
+                width: view.free;
+                height: self.preferred-height + Theme.gap;
+                text: root.data.text;
+                color: root.old ? Theme.quiet : Theme.text;
+                font-family: root.data.code ? Theme.code-font : "";
+                font-size: root.data.code ? Theme.code : Theme.body;
+                horizontal-alignment: root.data.rtl ? right : left;
+                wrap: word-wrap;
+                accessible-description: root.data.label + ", " + root.data.note;
             }
         }
     }
@@ -305,21 +349,39 @@ export component TextScreen inherits Rectangle {
     // The search field has the focus.
     in property <bool> active: true;
 
-    // For the footer: there is a result to paste, a tool is picked, and it can be removed.
-    out property <bool> can-use: TextTools.empty.is-empty && TextTools.ready && TextTools.failure.is-empty && (root.tool || TextTools.steps > 0);
+    // For the footer: there is a result to paste, a tool is picked, and it can be removed. Only while
+    // the keys of the search field work.
+    out property <bool> can-use: root.active && root.usable;
     out property <bool> tool: TextTools.current >= 0 && TextTools.current < TextTools.tools.length;
-    out property <bool> own: root.tool && TextTools.tools[TextTools.current].own;
+    out property <bool> own: root.active && root.mine;
+    // A name is being written.
+    out property <bool> naming;
 
     // The search field has to take the focus again.
     callback finished();
 
     property <string> id: root.tool ? TextTools.tools[TextTools.current].id : "";
+    property <bool> mine: root.tool && TextTools.tools[TextTools.current].own;
+    // Something was typed, but no tool is picked. The result is only that of the steps then.
+    property <bool> astray: !root.tool && !root.typed.is-empty;
+    property <bool> usable: TextTools.empty.is-empty && TextTools.ready && TextTools.failure.is-empty && (root.tool || (TextTools.steps > 0 && !root.astray));
+    // The one that the app was told last.
+    property <string> told;
+    // Something else stands under the pointer or the keys than a moment ago. The next click or Enter
+    // may still be meant for how it was before.
+    property <bool> settling;
+    // With fewer lines the text as it was copied has no room beside a line of steps.
+    property <bool> roomy: right.height > 300px;
+    property <bool> alone: TextTools.line.is-empty;
 
     // After the screen appeared. The app has set the text and no steps.
     public function open() {
         root.typed = "";
+        root.naming = false;
         TextTools.search("");
-        root.pick(-1);
+        root.pick-none();
+        TextTools.picked("");
+        root.change();
     }
 
     // True if the key is used up.
@@ -343,12 +405,12 @@ export component TextScreen inherits Rectangle {
                 if !event.repeat {
                     root.use();
                 }
-            } else if event.text == Key.Backspace && root.typed.is-empty {
-                if !event.repeat && TextTools.steps > 0 {
+            } else if event.text == Key.Backspace && root.typed.is-empty && TextTools.steps > 0 {
+                if !event.repeat {
                     root.take-back();
                 }
             } else if Keys.remove(event) && root.typed.is-empty {
-                if !event.repeat && root.own {
+                if !event.repeat && root.mine {
                     root.remove();
                 }
             } else {
@@ -374,56 +436,91 @@ export component TextScreen inherits Rectangle {
     }
 
     function pick(index: int) {
-        TextTools.current = index;
-        TextTools.picked(root.id);
-        if index >= 0 {
-            list.ensure-row-visible(index, ScrollBehavior.instant);
+        if index < 0 {
+            root.pick-none();
         } else {
-            list.content-y = 0;
+            TextTools.current = index;
+            list.ensure-row-visible(index, ScrollBehavior.instant);
+        }
+        // The second click of two would take the result away that it is meant for.
+        if root.told != root.id {
+            root.told = root.id;
+            TextTools.picked(root.id);
         }
     }
 
+    function pick-none() {
+        TextTools.current = -1;
+        list.content-y = 0;
+    }
+
+    function change() {
+        root.settling = true;
+        moment.restart();
+    }
+
     function use() {
-        if root.can-use {
-            TextTools.pasted(root.id);
+        if root.usable && !root.settling {
+            root.change();
+            TextTools.pasted();
         }
     }
 
     function save() {
-        if root.can-use {
-            TextTools.saved(root.id);
+        if root.usable && !root.settling {
+            root.change();
+            TextTools.saved();
         }
     }
 
     function add-step() {
-        if root.can-use && root.tool {
-            TextTools.step-added(root.id);
+        if root.usable && root.tool && !root.settling {
+            TextTools.step-added();
             root.next();
         }
     }
 
     function take-back() {
-        TextTools.step-taken-back();
-        root.next();
+        if !root.settling {
+            TextTools.step-taken-back();
+            root.next();
+        }
     }
 
     function remove() {
-        TextTools.removed(root.id);
-        root.next();
+        if !root.settling {
+            TextTools.removed(root.id);
+            root.next();
+        }
     }
 
     function next() {
-        if root.typed.is-empty {
-            root.pick(-1);
-        } else {
-            root.typed = "";
-        }
-        root.finished();
+        root.told = "";
+        root.pick-none();
+        root.typed = "";
+        root.change();
     }
 
     changed typed => {
         TextTools.search(root.typed);
         root.pick(root.typed.is-empty || TextTools.tools.length == 0 ? -1 : 0);
+        // One more Backspace than there are letters is not meant for a step.
+        if root.typed.is-empty {
+            root.change();
+        }
+    }
+
+    // The app may have taken the tool away that was picked, and may bring it back.
+    changed id => {
+        if root.id.is-empty {
+            root.told = "";
+        }
+    }
+
+    moment := Timer {
+        interval: 500ms;
+        running: root.settling;
+        triggered => { root.settling = false; }
     }
 
     left := Rectangle {
@@ -523,7 +620,7 @@ export component TextScreen inherits Rectangle {
             height: parent.height;
             padding-top: Theme.gap;
 
-            if !TextTools.line.is-empty: VerticalLayout {
+            if !root.alone: VerticalLayout {
                 vertical-stretch: 0;
                 padding-right: 12px;
                 padding-bottom: Theme.gap;
@@ -536,15 +633,34 @@ export component TextScreen inherits Rectangle {
                         horizontal-stretch: 1;
                         alignment: center;
 
-                        Marked {
-                            text: TextTools.line;
-                            from: TextTools.failed-from;
-                            to: TextTools.failed-to;
-                            selection-background-color: Theme.refused;
+                        // However many there are, the buttons below stay in the window.
+                        trail := Scrolled {
+                            height: min(steps.preferred-height + 4px, root.roomy ? 72px : 40px);
+                            help: { label: TextTools.line-label };
+                            content: steps.height;
+
+                            steps := Marked {
+                                x: 0;
+                                y: 0;
+                                width: trail.free;
+                                height: self.preferred-height;
+                                text: TextTools.line;
+                                from: TextTools.failed-from;
+                                to: TextTools.failed-to;
+                                selection-background-color: Theme.refused;
+                                // The last step is the one that people work on.
+                                cursor-position-changed(at) => {
+                                    if self.to > 0 {
+                                        trail.show(at.y, Theme.body + 4px);
+                                    } else {
+                                        trail.scroll-to(self.height);
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    if TextTools.steps > 0 || root.own: Button {
+                    if TextTools.steps > 0 || root.mine: Button {
                         horizontal-stretch: 0;
                         help: TextTools.steps > 0 ? TextTools.back : TextTools.remove;
                         chosen => {
@@ -553,26 +669,34 @@ export component TextScreen inherits Rectangle {
                             } else {
                                 root.remove();
                             }
+                            root.finished();
                         }
                     }
                 }
 
                 if TextTools.nameable && right.height > 200px: TextLine {
+                    property <bool> written: self.focused && !self.accessible-value.is-empty;
+
                     help: TextTools.name;
                     hint: TextTools.name-hint;
                     refusal: TextTools.refusal;
+                    changed written => { root.naming = self.written; }
                     edited(name) => { return TextTools.named(name); }
-                    accepted => { root.finished(); }
+                    accepted => {
+                        root.naming = false;
+                        root.change();
+                        root.finished();
+                    }
                 }
             }
 
             // Where there is no room for all of it, the result matters most.
-            if right.height > 200px || TextTools.line.is-empty: Side {
+            if root.roomy || root.alone: Side {
                 vertical-stretch: 2;
                 data: TextTools.original;
             }
 
-            if right.height > 200px || TextTools.line.is-empty: Rectangle {
+            if root.roomy || root.alone: Rectangle {
                 height: 1px;
                 background: Theme.line;
             }
@@ -581,8 +705,9 @@ export component TextScreen inherits Rectangle {
                 vertical-stretch: 3;
                 data: TextTools.result;
                 // The steps of an own one stand above already.
-                about: root.tool && !root.own && right.height > 200px ? Describe.text(TextTools.tools[TextTools.current].help) : "";
+                about: root.tool && !root.mine && right.height > 200px ? Describe.text(TextTools.tools[TextTools.current].help) : "";
                 failure: TextTools.failure;
+                old: !TextTools.ready || root.astray;
                 hint: root.tool || TextTools.steps > 0 ? "" : TextTools.hint;
             }
 
@@ -597,8 +722,11 @@ export component TextScreen inherits Rectangle {
                 // The one that is cut where the window is too narrow for all of them.
                 Button {
                     help: TextTools.add;
-                    locked: !root.can-use || !root.tool;
-                    chosen => { root.add-step(); }
+                    locked: !root.usable || !root.tool;
+                    chosen => {
+                        root.add-step();
+                        root.finished();
+                    }
                 }
 
                 Rectangle { }
@@ -606,17 +734,39 @@ export component TextScreen inherits Rectangle {
                 Button {
                     min-width: self.preferred-width;
                     help: TextTools.save;
-                    locked: !root.can-use;
-                    chosen => { root.save(); }
+                    locked: !root.usable;
+                    chosen => {
+                        root.save();
+                        root.finished();
+                    }
                 }
 
                 Button {
                     min-width: self.preferred-width;
                     help: TextTools.paste;
-                    locked: !root.can-use;
-                    chosen => { root.use(); }
+                    primary: true;
+                    locked: !root.usable;
+                    chosen => {
+                        root.use();
+                        root.finished();
+                    }
                 }
             }
         }
+    }
+
+    // The focus stays in the search field, so nothing else would tell a screen reader what is picked.
+    // Nothing of the text itself.
+    Rectangle {
+        property <string> name: root.tool ? TextTools.tools[TextTools.current].help.label : root.astray ? "" : TextTools.line;
+        property <string> note: TextTools.failure.is-empty ? TextTools.result.note : "";
+
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: 1px;
+        accessible-role: text;
+        accessible-label: !root.active || !TextTools.ready ? "" : self.name.is-empty || self.note.is-empty ? self.name : self.name + ", " + self.note;
+        accessible-live-region: polite;
     }
 }

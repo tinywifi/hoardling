@@ -58,6 +58,8 @@ export struct RuleField {
     help: Help,
     value: string,
     hint: string,
+    // It is a pattern.
+    code: bool,
 }
 
 export struct RuleSwitch {
@@ -689,6 +691,7 @@ component RuleRows inherits Described {
                     hint: field.hint;
                     refusal: Rules.refusal;
                     preselected: true;
+                    code: field.code;
                     function keep-draft() {
                         if self.at == RuleSpot.draft {
                             State.field = place;
