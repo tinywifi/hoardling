@@ -34,8 +34,9 @@ const TOO_BIG: &str =
 const PRIVATE: &str = "This copy is private or your rules leave it out. Buffers are saved to disk, so it was not put into one.";
 const NOT_SAVED: &str = "The buffer could not be saved, so it was not changed.";
 const NOT_LOADED: &str = "The buffer could not be read, so nothing was pasted.";
-const NOT_PUT_BACK: &str = "Your clipboard could not be put back yet. Hoardling still has it: close what is using the clipboard and press a buffer key again.";
-const NOT_PUT_BACK_UNCHANGED: &str = "The buffer was not changed, and your clipboard could not be put back yet. Hoardling still has it: press a buffer key again.";
+const NOT_PUT_BACK: &str = "Your clipboard could not be put back yet. Hoardling still has it. If it does not come back by itself, close the program that is using the clipboard and press a buffer key again.";
+const NOT_PUT_BACK_UNCHANGED: &str = "The buffer was not changed, and your clipboard could not be put back yet. Hoardling still has it. If it does not come back by itself, press a buffer key again.";
+const LOST_AT_QUIT: &str = "Your clipboard could not be put back before Hoardling closed.";
 const LATE_ANSWER: &str = "The app answered late or copied again. That is in the buffer now and the clipboard is as it was.";
 const NOT_PASTED: &str = "The buffer is on the clipboard but was not pasted. Paste it yourself.";
 const PASTE_BROKEN: &str =
@@ -93,10 +94,13 @@ pub trait System {
     /// Whether the clipboard still holds the copy it held at that number. The
     /// number can rise without a new copy, when promised data is delivered.
     fn same(&self, number: i64) -> bool;
+    /// Whether Hoardling wrote what is on the clipboard now.
+    fn holds_own_copy(&self) -> bool;
     fn now(&self) -> Instant;
     /// `None` if it has a foreign private mark or not all of it can be put back.
     fn keep(&self) -> Result<Option<Self::Kept>, Error>;
-    /// Gives the number that the write left behind, as `write` does.
+    /// Gives the number that the write left behind, as `write` does. After an error
+    /// other than `Busy` the content can still arrive later.
     fn put_back(&self, kept: &Self::Kept) -> Result<i64, Error>;
     fn take(&self) -> Result<Taken, Error>;
     fn write(&self, formats: &[Format]) -> Result<i64, Error>;
@@ -312,7 +316,14 @@ impl<K> Buffers<K> {
         system: &S,
         slots: &mut impl Slots,
     ) -> Result<(), &'static str> {
-        self.settle(system, slots).map(drop)
+        let given_back = self.settle(system, slots).map(drop);
+        given_back.map_err(|why| {
+            if why == NOT_PUT_BACK {
+                LOST_AT_QUIT
+            } else {
+                why
+            }
+        })
     }
 
     /// When to call `expire`, so that old clipboard content is not held on to.
@@ -397,7 +408,13 @@ impl<K> Buffers<K> {
     ) -> Result<(K, i64), &'static str> {
         for _ in 0..TRIES {
             if !system.same(seen) {
-                return Err(INTERRUPTED);
+                // It can be an earlier try that has come through after all.
+                let number = system.number();
+                if !system.holds_own_copy() {
+                    return Err(INTERRUPTED);
+                }
+                self.ours = Some(number);
+                return Ok((kept, number));
             }
             match system.put_back(&kept) {
                 Ok(number) => {
@@ -501,6 +518,13 @@ mod tests {
         }
     }
 
+    fn ours(clipboard: Clipboard) -> Clipboard {
+        Clipboard {
+            program: Some("hoardling".into()),
+            ..clipboard
+        }
+    }
+
     /// What the app does when it gets the copy keys.
     enum Answer {
         Copies(Clipboard),
@@ -530,6 +554,8 @@ mod tests {
         busy: Cell<u32>,
         /// How many of them empty the clipboard and then fail.
         half: Cell<u32>,
+        /// The next put back fails after 3 seconds and arrives after this long.
+        late: Cell<Option<Duration>>,
         take_busy: Cell<u32>,
         /// Promised data is delivered: the number rises without a new copy.
         promised: Cell<bool>,
@@ -582,6 +608,7 @@ mod tests {
                 copy_takes: Cell::default(),
                 busy: Cell::new(0),
                 half: Cell::new(0),
+                late: Cell::new(None),
                 take_busy: Cell::new(0),
                 promised: Cell::new(false),
                 keep_fails: Cell::new(false),
@@ -650,7 +677,7 @@ mod tests {
                 return Err(Error::Os("half".into()));
             }
             self.writes.set(self.writes.get() + 1);
-            self.replace(with);
+            self.replace(ours(with));
             Ok(self.number.get())
         }
     }
@@ -672,6 +699,10 @@ mod tests {
             number >= self.copied_at.get()
         }
 
+        fn holds_own_copy(&self) -> bool {
+            self.clipboard.borrow().program.as_deref() == Some("hoardling")
+        }
+
         fn now(&self) -> Instant {
             self.clock.get()
         }
@@ -684,6 +715,12 @@ mod tests {
         }
 
         fn put_back(&self, kept: &Clipboard) -> Result<i64, Error> {
+            if let Some(after) = self.late.take() {
+                self.after(after, ours(kept.clone()));
+                self.busy.set(TRIES);
+                self.wait(Duration::from_secs(3));
+                return Err(Error::Os("late".into()));
+            }
             self.written(kept.clone())
         }
 
@@ -1029,6 +1066,39 @@ mod tests {
     }
 
     #[test]
+    fn put_back_that_comes_late_is_our_own() {
+        let mut disk = Disk::default();
+        let fake = Fake::new("old").selects("picked");
+        fake.late.set(Some(3200 * MS));
+        let mut buffers = Buffers::default();
+        assert_eq!(copy(&mut buffers, &fake, &mut disk, 1), Ok(None));
+        assert_eq!(fake.text(), "old");
+        assert_eq!(buffers.changed(&fake, &mut disk), Change::Skip);
+        // The second write of the app is still caught.
+        fake.busy.set(0);
+        fake.replace(clip("picked again", "word"));
+        assert!(matches!(
+            buffers.changed(&fake, &mut disk),
+            Change::Skip | Change::Late(_)
+        ));
+        assert_eq!(fake.text(), "old");
+    }
+
+    #[test]
+    fn put_back_that_comes_after_all_tries_leaves_nothing_due() {
+        let mut disk = Disk::default();
+        let fake = Fake::new("old").selects("picked").selects("more");
+        fake.late.set(Some(Duration::from_secs(5)));
+        let mut buffers = Buffers::default();
+        assert_eq!(copy(&mut buffers, &fake, &mut disk, 1), Err(NOT_PUT_BACK));
+        fake.wait(Duration::from_secs(2));
+        assert_eq!(fake.text(), "old");
+        fake.busy.set(0);
+        assert_eq!(copy(&mut buffers, &fake, &mut disk, 2), Ok(None));
+        assert_eq!(fake.text(), "old");
+    }
+
+    #[test]
     fn paste_says_the_truth_about_a_failed_write() {
         let mut disk = Disk::default();
         let fake = Fake::new("old").selects("picked");
@@ -1298,6 +1368,11 @@ mod tests {
         assert_eq!(copy(&mut buffers, &fake, &mut disk, 1), Err(NOT_PUT_BACK));
         buffers.quit(&fake, &mut disk).unwrap();
         assert_eq!(fake.text(), "old");
+
+        let (fake, mut disk) = (Fake::new("old").selects("picked"), Disk::default());
+        fake.busy.set(TRIES * 2);
+        assert_eq!(copy(&mut buffers, &fake, &mut disk, 1), Err(NOT_PUT_BACK));
+        assert_eq!(buffers.quit(&fake, &mut disk), Err(LOST_AT_QUIT));
 
         let (fake, mut disk, mut buffers) = unanswered();
         fake.replace(clip("slow", "word"));
