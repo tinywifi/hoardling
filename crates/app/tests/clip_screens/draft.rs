@@ -38,6 +38,8 @@ struct Step {
     before: usize,
     /// A letter was typed, or something was deleted.
     typed: bool,
+    /// `Draft::returns` before it, or after it once it is undone.
+    returns: bool,
 }
 
 impl Draft {
@@ -58,12 +60,14 @@ impl Draft {
         draft
     }
 
-    /// Another program has saved this. The selection stays where it was, as far as there is
-    /// still text. What was done before cannot be undone any more.
+    /// Another program has saved this, which is one step to undo. The selection stays where it
+    /// was, as far as there is still text.
     pub fn reload(&mut self, original: &str) {
         let (anchor, cursor) = (self.anchor, self.cursor);
-        *self = Draft::new(original);
+        let new = Draft::new(original);
+        self.step(0..self.text.len(), &new.text, None, new.returns);
         self.select(anchor, cursor);
+        self.show(0, 0);
     }
 
     /// For finding something in it. To save it, take `saved`.
@@ -187,12 +191,12 @@ impl Draft {
             let after = &self.text[self.near(selection.end)..part.end];
             let rest = field.strip_prefix(before);
             if let Some(new) = rest.and_then(|rest| rest.strip_suffix(after)) {
-                self.step(selection, new, None);
+                self.step(selection, new, None, self.returns);
                 return;
             }
         }
         let length = self.text.len();
-        self.step(part.clone(), field, Some(cursor));
+        self.step(part.clone(), field, Some(cursor), self.returns);
         self.part = part.start..part.end + self.text.len() - length;
         let cursor = part.start.saturating_add(cursor);
         self.select(cursor, cursor);
@@ -201,16 +205,17 @@ impl Draft {
     /// Puts `new` in the place of a range of the whole text, with the cursor after it. Call
     /// `show` after it.
     pub fn change(&mut self, range: Range<usize>, new: &str) {
-        self.step(range, new, None);
+        self.step(range, new, None, self.returns);
     }
 
     /// Puts it in the place of the selection. Call `show` after it.
     pub fn paste(&mut self, text: &str) {
-        self.step(self.selection(), &text.replace("\r\n", "\n"), None);
+        let text = text.replace("\r\n", "\n");
+        self.step(self.selection(), &text, None, self.returns);
     }
 
-    /// `typed` is the place of the cursor in `new` if a person typed it.
-    fn step(&mut self, range: Range<usize>, new: &str, typed: Option<usize>) {
+    /// `typed` is the place of the cursor in `new` if a person typed it. `returns` holds after it.
+    fn step(&mut self, range: Range<usize>, new: &str, typed: Option<usize>, returns: bool) {
         let old = &self.text[range.clone()];
         let alike = |(a, b): &(u8, u8)| a == b;
         // What stands after the cursor was there before. Among equal letters only that tells which
@@ -231,9 +236,10 @@ impl Draft {
             before: self.cursor,
             // More at once is pasted, which is a step of its own.
             typed: typed.is_some() && rest.chars().count() <= 1,
+            returns: std::mem::replace(&mut self.returns, returns),
         };
         let end = range.start + new.len();
-        if !step.old.is_empty() || !step.new.is_empty() {
+        if !step.old.is_empty() || !step.new.is_empty() || step.returns != returns {
             self.text
                 .replace_range(step.at..step.at + step.old.len(), &step.new);
             self.undone.clear();
@@ -271,9 +277,10 @@ impl Draft {
 
     /// Puts the cursor where it was before the last step. Call `show` after it.
     pub fn undo(&mut self) {
-        if let Some(step) = self.done.pop() {
+        if let Some(mut step) = self.done.pop() {
             self.text
                 .replace_range(step.at..step.at + step.new.len(), &step.old);
+            std::mem::swap(&mut self.returns, &mut step.returns);
             self.select(step.before, step.before);
             self.undone.push(step);
         }
@@ -281,9 +288,10 @@ impl Draft {
 
     /// Puts the cursor after what was undone last. Call `show` after it.
     pub fn redo(&mut self) {
-        if let Some(step) = self.undone.pop() {
+        if let Some(mut step) = self.undone.pop() {
             self.text
                 .replace_range(step.at..step.at + step.old.len(), &step.new);
+            std::mem::swap(&mut self.returns, &mut step.returns);
             let end = step.at + step.new.len();
             self.select(end, end);
             self.done.push(step);
@@ -522,6 +530,35 @@ fn line_ends_are_saved_as_they_came() {
     draft.go(usize::MAX, false);
     draft.paste("three\r\n");
     assert_eq!(draft.saved(), "one\ntwo\nthree\n");
+    // A tool writes the end of Windows into the field.
+    let mut draft = Draft::new("one\r\n");
+    draft.typed("one\r\ntwo\n", 8);
+    assert_eq!(draft.saved(), "one\r\ntwo\r\n");
+}
+
+#[test]
+fn a_save_from_another_program_is_one_step_with_its_line_ends() {
+    let mut draft = Draft::new("one\r\ntwo");
+    draft.typed("typed one\ntwo", 6);
+    let saves = ["typed one\ntwo", "wrong", "", "a\r\nb"];
+    for text in saves {
+        draft.reload(text);
+        assert_eq!(draft.saved(), text);
+    }
+    let texts = ["one\r\ntwo", "typed one\r\ntwo"];
+    let texts: Vec<&str> = texts.into_iter().chain(saves).collect();
+    for text in texts.iter().rev().skip(1) {
+        draft.undo();
+        assert_eq!(draft.saved(), *text);
+    }
+    assert!(draft.done.is_empty());
+    for text in &texts[1..] {
+        draft.redo();
+        assert_eq!(draft.saved(), *text);
+    }
+    // The same text once more is nothing to undo.
+    draft.reload("a\r\nb");
+    assert_eq!(draft.done.len(), 5);
 }
 
 /// The view needs at least two pages on each side to roll, however many bytes a letter has.

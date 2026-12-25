@@ -1071,6 +1071,29 @@ fn a_text_in_another_program_is_only_shown() {
 }
 
 #[test]
+fn a_save_in_another_program_can_be_undone() {
+    let fixture = Fixture::new("one\r\ntwo");
+    let stage = &fixture.stage;
+    stage.write("typed ");
+    fixture.editor().set_outside("Elsewhere".into());
+    settle();
+    fixture.load("wrong");
+    fixture.editor().set_outside("".into());
+    settle();
+    let saved = || fixture.edited.borrow().draft.saved();
+    for (key, text) in [
+        ("z", "typed one\r\ntwo"),
+        ("z", "one\r\ntwo"),
+        ("y", "typed one\r\ntwo"),
+        ("y", "wrong"),
+    ] {
+        stage.with(&[Key::Control], key);
+        assert_eq!(saved(), text);
+        assert_eq!(fixture.held(), fixture.text());
+    }
+}
+
+#[test]
 fn an_encrypted_history_asks_before_it_writes_a_file() {
     let fixture = Fixture::new("one two");
     let stage = &fixture.stage;
