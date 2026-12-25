@@ -353,9 +353,9 @@ fn warning(key: &str, old: &Value, new: &Value) -> Option<&'static str> {
         "enter_does" if new.as_str() == Some("paste-enter") => Some(
             "Enter will also press Enter in the other program, which can run a command in a terminal.",
         ),
-        "file_rules" if new.as_array().is_some_and(|rules| !rules.is_empty()) => {
-            Some("New clips that match go into a group automatically and never expire.")
-        }
+        "file_rules" if new.as_array().is_some_and(|rules| !rules.is_empty()) => Some(
+            "New clips that match go into a group automatically, where the history limits and clearing leave them.",
+        ),
         _ => None,
     }
 }
@@ -936,7 +936,7 @@ mod tests {
         );
         let warnings: Vec<_> = plan.changes.iter().map(|c| c.warning).collect();
         assert_eq!(warnings[0], Some(WEAKER));
-        assert!(warnings[1].unwrap().contains("never expire"));
+        assert!(warnings[1].unwrap().contains("history limits"));
         assert!(warnings[2].unwrap().contains("terminal"));
         assert_eq!(warnings[3], None);
     }

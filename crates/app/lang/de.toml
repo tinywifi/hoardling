@@ -28,10 +28,10 @@ label = "Einfügen"
 text = "Fügt die ausgewählten Clips mit ihrer Formatierung in die App ein, aus der Sie gekommen sind."
 [help.paste-plain]
 label = "Als reinen Text einfügen"
-text = "Fügt nur den Text ein, ohne Schriften, Farben und Links."
+text = "Fügt nur den Text ein, ohne Schriften, Farben und Links. Bei kopierten Dateien wird eingefügt, wo sie liegen."
 [help.paste-enter]
 label = "Einfügen und Eingabetaste drücken"
-text = "Fügt den Clip ein und sendet dann die Eingabetaste, zum Beispiel um eine Suche abzuschicken."
+text = "Fügt den Clip ein und drückt dann die Eingabetaste. Das kann eine Nachricht abschicken oder in einem Terminal einen Befehl ausführen."
 [help.copy-only]
 label = "Kopieren ohne Einfügen"
 text = "Legt den Clip in die Zwischenablage des Systems und lässt die andere App in Ruhe."
@@ -43,37 +43,37 @@ label = "Löschen rückgängig machen"
 text = "Holt das zuletzt Gelöschte zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
 [help.forget-deleted]
 label = "Gelöschte Clips jetzt vergessen"
-text = "Entfernt gelöschte Clips sofort aus der Verlaufsdatei. Danach können sie nicht zurückgeholt werden."
+text = "Entfernt gelöschte Clips sofort aus der Verlaufsdatei, und sie können nicht zurückgeholt werden. Früher erstellte Sicherungen und Exporte enthalten sie weiterhin."
 [help.clear-history]
 label = "Verlauf leeren"
 text = "Löscht alles außer Clips, die behalten werden, angeheftet sind, in einer Gruppe liegen oder ein Tastenkürzel haben. Sie können das 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen."
 [help.keep]
 label = "Behalten"
-text = "Markiert einen Clip, damit er nie abläuft. Erneut ausführen, um die Markierung zu entfernen."
+text = "Schützt einen Clip vor den Grenzen des Verlaufs und vor dem Leeren, aber nicht vor einer Ablaufzeit oder „Nach einmaligem Einfügen löschen“. Erneut ausführen, um die Markierung zu entfernen."
 [help.pin-top]
 label = "Oben anheften"
-text = "Behält den Clip und hält ihn oben in der Liste fest."
+text = "Hält den Clip oben in der Liste fest, wo die Grenzen des Verlaufs und das Leeren ihn nicht entfernen."
 [help.pin-bottom]
 label = "Unten anheften"
-text = "Behält den Clip und hält ihn unten in der Liste fest."
+text = "Hält den Clip unten in der Liste fest, wo die Grenzen des Verlaufs und das Leeren ihn nicht entfernen."
 [help.unpin]
 label = "Lösen"
-text = "Reiht einen angehefteten Clip wieder bei den anderen ein. Er kann wieder ablaufen, außer er ist zum Behalten markiert."
+text = "Reiht einen angehefteten Clip wieder bei den anderen ein. Er kann wieder ablaufen, wenn ihn nichts anderes schützt."
 [help.set-title]
 label = "Titel vergeben"
 text = "Gibt dem Clip einen eigenen Namen. Die Liste zeigt den Titel anstelle des Textes, und die Suche findet beides."
 [help.clip-hotkey]
 label = "Tastenkürzel für diesen Clip festlegen"
-text = "Fügt diesen Clip in jeder App mit einer Taste Ihrer Wahl ein. Ein Clip mit Tastenkürzel läuft nie ab."
+text = "Fügt diesen Clip in jeder App mit einer Taste Ihrer Wahl ein. Die Grenzen des Verlaufs und das Leeren lassen einen Clip mit Tastenkürzel unberührt."
 [help.set-expiry]
 label = "Zu einem festen Zeitpunkt ablaufen lassen"
-text = "Entfernt diesen Clip zum gewählten Zeitpunkt, auch wenn er behalten wird. Danach lässt sich das nicht rückgängig machen."
+text = "Entfernt diesen Clip zum gewählten Zeitpunkt, auch wenn er behalten wird, angeheftet ist oder in einer Gruppe liegt. Danach lässt sich das nicht rückgängig machen."
 [help.wipe-after-paste]
 label = "Nach einmaligem Einfügen löschen"
-text = "Entfernt den Clip endgültig, sobald er einmal eingefügt wurde. Nützlich für ein Passwort."
+text = "Entfernt den Clip endgültig aus dem Verlauf, sobald Hoardling ihn eingefügt hat. Er bleibt in der Zwischenablage des Systems, bis etwas anderes kopiert oder die Zwischenablage geleert wird."
 [help.make-template]
 label = "Als Vorlage verwenden"
-text = "Füllt beim Einfügen dieses Clips Platzhalter wie das Datum aus. Der gespeicherte Text bleibt, wie er ist."
+text = "Füllt beim Einfügen dieses Clips Platzhalter wie das Datum aus und fügt nur seinen Text ein. Der gespeicherte Clip bleibt, wie er ist."
 [help.restore-original]
 label = "Original zurückholen"
 text = "Ersetzt bereinigten Text durch das Original mit allen seinen Formaten."
@@ -154,22 +154,22 @@ label = "Gruppe verschieben"
 text = "Legt eine Gruppe in eine andere oder zurück auf die oberste Ebene."
 [help.delete-group]
 label = "Gruppe löschen"
-text = "Entfernt die Gruppe und legt ihre Clips zurück in den Verlauf. Sie werden gefragt, ob die Clips auch gelöscht werden sollen."
+text = "Entfernt die Gruppe samt Untergruppen und fragt, ob auch deren Clips gelöscht werden sollen. Wenn nicht, bleiben die Clips und werden als „Behalten“ markiert, und die Gruppen lassen sich nicht zurückholen."
 [help.move-to-group]
 label = "In eine Gruppe verschieben"
-text = "Nimmt die ausgewählten Clips aus ihrer Gruppe und legt sie in eine andere. Clips in einer Gruppe laufen nie ab."
+text = "Nimmt die ausgewählten Clips aus ihrer Gruppe und legt sie in eine andere. Die Grenzen des Verlaufs und das Leeren lassen gruppierte Clips unberührt."
 [help.leave-group]
 label = "Aus der Gruppe nehmen"
 text = "Legt die ausgewählten Clips zurück in den Verlauf, wo sie wieder ablaufen können."
 [help.active-group]
 label = "Gruppe für neue Clips"
-text = "Alles, was Sie kopieren, kommt in diese Gruppe, bis Sie das ausschalten."
+text = "Alles, was Sie kopieren, kommt in diese Gruppe, bis Sie das ausschalten. Die Grenzen des Verlaufs entfernen keine gruppierten Clips, der Verlauf wächst also immer weiter."
 [help.group-hotkey]
 label = "Tastenkürzel für diese Gruppe festlegen"
 text = "Öffnet das Fenster aus jeder App mit dieser Gruppe."
 [help.paste-joined]
 label = "Zusammengefügt einfügen"
-text = "Fügt die ausgewählten Clips als einen Text ein, in der Reihenfolge Ihrer Auswahl und mit einem Trennzeichen Ihrer Wahl."
+text = "Fügt die ausgewählten Clips als einen Text ein, in der Reihenfolge Ihrer Auswahl und mit einem Trennzeichen Ihrer Wahl. Clips ohne Text werden ausgelassen."
 [help.paste-separator]
 label = "Trennzeichen für zusammengefügte Clips"
 text = "Was zwischen den Clips steht, wenn sie als ein Text eingefügt werden: eine neue Zeile, ein Tabulator, ein Komma oder eigener Text."
@@ -181,7 +181,7 @@ label = "Nächsten Clip einfügen"
 text = "Fügt den nächsten Clip aus der Warteschlange in seinem eigenen Format ein und meldet, wenn die Warteschlange leer ist."
 [help.type-out]
 label = "Clip tippen"
-text = "Tippt den Text als Tastenanschläge, für Felder und Remotekonsolen, die das Einfügen verweigern. Es hört auf, wenn Sie Esc drücken oder zu einem anderen Fenster wechseln."
+text = "Tippt den Text als Tastenanschläge, wo das Einfügen verweigert wird, und Esc oder ein anderes Fenster stoppt das. Bei langem Text oder Zeilenumbrüchen, die die Eingabetaste drücken, wird vorher gefragt."
 [help.type-delay]
 label = "Pause zwischen getippten Tasten"
 text = "Eine längere Pause hilft bei langsamen Remotekonsolen, die Buchstaben verlieren."
@@ -193,7 +193,7 @@ label = "Dateinamen einfügen"
 text = "Fügt nur die Namen kopierter Dateien als Text ein, einen pro Zeile."
 [help.plain-by-default]
 label = "Standardmäßig als reinen Text einfügen"
-text = "Vertauscht die beiden Einfügetasten, sodass die normale ohne Formatierung einfügt."
+text = "Vertauscht bei Text die beiden Einfügetasten, sodass die normale ohne Formatierung einfügt."
 [help.paste-moves-up]
 label = "Eingefügten Clip nach oben holen"
 text = "Ist dies ausgeschaltet, ändert das Einfügen die Reihenfolge der Liste nicht."
@@ -202,10 +202,10 @@ label = "Vor dem Einfügen warten"
 text = "Zusätzliche Zeit für eine App, die nur langsam wieder in den Vordergrund kommt. Erhöhen Sie den Wert, wenn beim Einfügen etwas verloren geht."
 [help.app-keystrokes]
 label = "Tasten zum Kopieren und Einfügen je App"
-text = "Verwendet in den aufgeführten Apps andere Tasten, zum Beispiel Umschalt+Einfg in einem Terminal."
+text = "Verwendet in den aufgeführten Apps andere Tasten, zum Beispiel Umschalt+Einfg in einem Terminal. Einige Terminals bekommen die richtigen Tasten, auch ohne aufgeführt zu sein."
 [help.buffer-copy]
 label = "In Puffer 1, 2 oder 3 kopieren"
-text = "Kopiert die Auswahl in einen eigenen Speicher. Die Zwischenablage des Systems ist danach wieder wie vorher."
+text = "Legt die Auswahl in einen von drei Puffern und lässt die Zwischenablage des Systems, wie sie war. Sie bleibt dort, auch nach einem Neustart oder dem Leeren des Verlaufs, bis Sie diesen Puffer erneut benutzen."
 [help.buffer-paste]
 label = "Aus Puffer 1, 2 oder 3 einfügen"
 text = "Fügt ein, was in diesem Puffer liegt. Danach liegt es auch in der Zwischenablage des Systems."
@@ -256,10 +256,10 @@ label = "Eine Leerzeile dazwischen"
 text = "Lässt genau eine Leerzeile zwischen Textzeilen."
 [help.text-slug]
 label = "Slug"
-text = "Macht aus jeder Zeile eine Folge aus lateinischen Kleinbuchstaben, Ziffern und Bindestrichen; Buchstaben anderer Alphabete werden entfernt."
+text = "Macht aus jeder Zeile eine Folge aus lateinischen Kleinbuchstaben, Ziffern und Bindestrichen und entfernt Buchstaben anderer Alphabete. Würde eine Zeile alle Buchstaben verlieren, wird nichts geändert und die Zeile genannt."
 [help.text-ascii]
 label = "Nur ASCII"
-text = "Entfernt Akzente und ersetzt typografische Anführungszeichen und Striche durch einfache; alles ohne einfache Entsprechung, auch Hebräisch, Kyrillisch und Emoji, wird entfernt."
+text = "Entfernt Akzente, macht Anführungszeichen und Striche einfach und entfernt, was keine einfache Entsprechung hat, etwa Hebräisch, Kyrillisch und Emoji. Würde eine Zeile alle Buchstaben verlieren, wird nichts geändert und die Zeile genannt."
 [help.text-forward-slashes]
 label = "Schrägstriche"
 text = "Macht aus jedem \\ ein /."
@@ -301,10 +301,10 @@ label = "Tracker aus Links entfernen"
 text = "Entfernt bekannte Tracking-Parameter wie utm_source aus Webadressen."
 [help.text-split-lines]
 label = "In Zeilen aufteilen"
-text = "Macht aus jeder Zeile, die mehr als Leerzeichen enthält, einen eigenen Clip, höchstens 1.000."
+text = "Macht aus jeder Zeile, die mehr als Leerzeichen enthält, einen eigenen Clip. Wären das mehr als 1.000 Clips, wird nichts erzeugt."
 [help.text-split-pattern]
 label = "An einem Muster aufteilen"
-text = "Trennt den Text dort, wo ein regulärer Ausdruck passt, entfernt den passenden Text und macht aus jedem nicht leeren Teil einen Clip, höchstens 1.000."
+text = "Trennt den Text dort, wo ein regulärer Ausdruck passt, entfernt den passenden Text und macht aus jedem nicht leeren Teil einen Clip. Wären das mehr als 1.000 Clips, wird nichts erzeugt."
 [help.text-chain]
 label = "Mehrere Schritte auf einmal"
 text = "Führt Textwerkzeuge nacheinander aus, in einer Reihenfolge, die Sie unter einem Namen speichern. Schlägt eines fehl, wird es genannt und nichts geändert."
@@ -319,10 +319,10 @@ label = "Format für Datum und Uhrzeit"
 text = "Wie Datum und Uhrzeit beim Einfügen geschrieben werden. YYYY, MM, DD, HH, mm und ss stehen für Jahr, Monat, Tag, Stunde, Minute und Sekunde."
 [help.edit]
 label = "Bearbeiten"
-text = "Öffnet den Text des Clips im eingebauten Editor. Beim Speichern bleibt nur reiner Text."
+text = "Öffnet den Text des Clips im eingebauten Editor. Beim Speichern bleibt nur reiner Text, und die alte Formatierung lässt sich nicht zurückholen."
 [help.edit-outside]
 label = "In anderem Programm bearbeiten"
-text = "Öffnet den Clip in einem Programm Ihrer Wahl und übernimmt, was Sie dort speichern. Eine lesbare Kopie liegt in einer temporären Datei, bis Sie fertig sind."
+text = "Öffnet einen Text oder ein Bild in einem anderen Programm und übernimmt, was Sie dort speichern. Eine lesbare Kopie liegt in einer temporären Datei, bis Sie fertig sind."
 [help.outside-editor]
 label = "Programm zum Bearbeiten"
 text = "Das Programm, das „In anderem Programm bearbeiten“ startet, eines für Text und eines für Bilder."
@@ -340,7 +340,7 @@ label = "Schrift mit fester Breite"
 text = "Zeigt Text in einer Schrift, in der jeder Buchstabe gleich breit ist, damit Spalten untereinander stehen."
 [help.qr-code]
 label = "Als QR-Code anzeigen"
-text = "Zeichnet den Text als Code, den ein Telefon scannen kann. Nichts wird irgendwohin gesendet."
+text = "Zeichnet den Text als Code, den ein Telefon scannen kann, wenn er nicht zu lang ist. Nichts wird irgendwohin gesendet."
 [help.counts]
 label = "Textstatistik"
 text = "Zeigt die Anzahl der Zeichen, Wörter, Zeilen und Bytes."
@@ -352,7 +352,7 @@ label = "Aufzeichnung anhalten"
 text = "Speichert nichts mehr, was Sie kopieren, bis Sie sie wieder einschalten. Kopieren und Einfügen in anderen Apps geht weiterhin."
 [help.skip-next]
 label = "Nächste Kopie auslassen"
-text = "Lässt das Nächste, was Sie kopieren, aus und zeichnet dann wieder auf."
+text = "Lässt das Nächste, was Sie kopieren, aus, wenn Sie es innerhalb einer Minute kopieren, und zeichnet dann wieder auf."
 [help.skip-apps]
 label = "Ausgeschlossene Apps"
 text = "Nichts, was aus diesen Apps kopiert wird, wird gespeichert. Geben Sie einen Namen oder einen vollständigen Pfad an, mit * für beliebige Zeichen."
@@ -361,13 +361,13 @@ label = "Nur diese Apps"
 text = "Speichert Kopien aus diesen Apps und aus keinen anderen. Leer lassen, um alle Apps aufzuzeichnen."
 [help.skip-windows]
 label = "Ausgeschlossene Fenster"
-text = "Speichert nichts, was kopiert wird, während der Fenstertitel passt. Die Titel werden dafür gelesen, aber nicht gespeichert."
+text = "Speichert nichts, was kopiert wird, während der Fenstertitel passt, ohne den Titel dafür zu speichern. Unter macOS braucht das die Berechtigung „Bedienungshilfen“."
 [help.skip-pages]
 label = "Ausgeschlossene Webseiten"
 text = "Speichert nichts, was von passenden Adressen kopiert wird. Das geht, wenn der Browser angibt, von welcher Seite eine Kopie kam."
 [help.skip-patterns]
 label = "Ausgeschlossener Text"
-text = "Speichert nichts, was zu diesen regulären Ausdrücken passt, zum Beispiel Kartennummern."
+text = "Speichert nichts, dessen Text zu diesen regulären Ausdrücken (Suchmustern) passt, zum Beispiel Kartennummern. Geprüft werden nur die ersten 256 KB reinen Textes, nicht die mitgelieferten formatierten Fassungen."
 [help.rule-test]
 label = "Regeln testen"
 text = "Zeigt, was die Regeln mit dem ausgewählten Clip tun würden und welcher Teil davon gepasst hat."
@@ -379,34 +379,34 @@ label = "Fenstertitel und Seitenadressen aufzeichnen"
 text = "Speichert Fenstertitel und Seitenadresse mit jedem Clip, damit Sie danach suchen können. Diese Angaben können Privates enthalten und bleiben, bis der Clip gelöscht ist."
 [help.file-rules]
 label = "Clips in Gruppen einsortieren"
-text = "Legt neue Clips, die zu einer App oder einem Muster passen, in eine Gruppe. Clips in einer Gruppe laufen nie ab."
+text = "Legt neue Clips, die zu einer App oder einem Muster passen, in eine Gruppe. Die Grenzen des Verlaufs und das Leeren lassen gruppierte Clips unberührt."
 [help.clean-links]
 label = "Tracker beim Kopieren entfernen"
-text = "Entfernt beim Kopieren bekannte Tracking-Parameter aus Links. Das Original bleibt beim Clip erhalten."
+text = "Entfernt bekannte Tracking-Parameter aus Links in dem reinen Text, den Hoardling speichert, und bewahrt das Original beim Clip auf. Ein normales Einfügen in anderen Apps ändert sich nur, wenn „Bereinigten Text überall verwenden“ eingeschaltet ist."
 [help.clean-empty-lines]
 label = "Leerzeilen beim Kopieren entfernen"
-text = "Entfernt beim Kopieren Leerzeilen aus Text. Das Original bleibt beim Clip erhalten."
+text = "Entfernt Leerzeilen aus dem Text, den Hoardling speichert, ohne dessen Formatierung. Das Original bleibt beim Clip erhalten."
 [help.clean-line-ends]
 label = "Leerzeichen am Zeilenende beim Kopieren entfernen"
-text = "Entfernt beim Kopieren Leerzeichen am Ende jeder Zeile. Das Original bleibt beim Clip erhalten."
+text = "Entfernt Leerzeichen am Ende jeder Zeile in dem Text, den Hoardling speichert, ohne dessen Formatierung. Das Original bleibt beim Clip erhalten."
 [help.clean-replace]
 label = "Text beim Kopieren ersetzen"
-text = "Wendet eigene Muster zum Suchen und Ersetzen auf das Kopierte an, in allen Apps oder in einer. Das Original bleibt beim Clip erhalten."
+text = "Wendet eigene Muster zum Suchen und Ersetzen, für alle Apps oder eine, auf den Text an, den Hoardling speichert, ohne dessen Formatierung. Das Original bleibt beim Clip erhalten."
 [help.clean-clipboard]
 label = "Bereinigten Text überall verwenden"
 text = "Legt den bereinigten Text auch in die Zwischenablage des Systems, sodass ein normales Einfügen ihn verwendet. Die Formatierung geht verloren."
 [help.max-clips]
 label = "Anzahl der Clips"
-text = "Entfernt die ältesten Clips oberhalb dieser Anzahl. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel zählen nicht mit."
+text = "Löscht die ältesten Clips oberhalb dieser Anzahl endgültig. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel zählen nicht mit."
 [help.max-age-days]
 label = "Höchstalter"
-text = "Entfernt Clips, die so viele Tage lang nicht benutzt wurden. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
+text = "Löscht Clips endgültig, die so viele Tage lang nicht benutzt wurden. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.max-history-mb]
 label = "Größe des Verlaufs"
-text = "Entfernt die ältesten Clips, bis der Verlauf in diesen Platz passt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
+text = "Löscht die ältesten Clips endgültig, bis der Verlauf in diesen Platz passt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.kind-limits]
 label = "Grenzen nach Art"
-text = "Legt für Bilder, Dateien oder andere Clips ein kürzeres Höchstalter fest, weil Bilder den meisten Platz belegen."
+text = "Löscht Bilder, Dateien oder andere Clips endgültig, sobald sie das Höchstalter erreichen, das Sie für jede Art festlegen. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.max-clip-mb]
 label = "Größter Clip"
 text = "Kopien über dieser Größe werden nicht gespeichert. Sie werden benachrichtigt, wenn das passiert."
@@ -424,19 +424,19 @@ label = "Behaltene Clips zuerst"
 text = "Führt jeden behaltenen Clip oben auf, nicht nur die angehefteten."
 [help.private-copies]
 label = "Private Kopien ausschließen"
-text = "Speichert keine Kopien, die ein Passwortmanager oder Browser als privat kennzeichnet. Das ist immer an."
+text = "Speichert keine Kopien, die ein Passwortmanager oder Browser als privat kennzeichnet, was nicht alle tun. Das ist immer an."
 [help.hide-text]
 label = "Clip-Text verbergen"
 text = "Zeigt in Liste und Vorschau nur Titel oder die ersten paar Zeichen. Nützlich, wenn Sie Ihren Bildschirm teilen."
 [help.clear-clipboard-after]
 label = "Zwischenablage des Systems leeren"
-text = "Leert die Zwischenablage des Systems einige Sekunden nach dem Kopieren oder Einfügen, außer es wurde inzwischen etwas anderes kopiert. Der Verlauf bleibt unberührt."
+text = "Leert die Zwischenablage des Systems einige Sekunden nach dem Kopieren oder Einfügen, außer es wurde inzwischen etwas anderes kopiert. Bei angehaltener Aufzeichnung geschieht nichts, und der Verlauf bleibt unberührt."
 [help.encrypted-database]
 label = "Verlauf verschlüsseln"
-text = "Schützt die Verlaufsdatei mit einem Passwort, das Sie beim Start von Hoardling eingeben. Ein vergessenes Passwort lässt sich nicht wiederherstellen."
+text = "Schützt die Verlaufsdatei mit einem Passwort, das beim Start abgefragt wird, und zeichnet nichts auf, bis Sie es eingeben. Ein vergessenes Passwort lässt sich nicht wiederherstellen, und exportierte Dateien sind nicht geschützt."
 [help.change-password]
 label = "Passwort ändern"
-text = "Verschlüsselt den Verlauf mit einem neuen Passwort."
+text = "Legt ein neues Passwort fest. Wer das alte Passwort und eine frühere Kopie der Dateien von Hoardling hat, kann den Verlauf weiterhin öffnen."
 [help.hotkey]
 label = "Tastenkürzel für das Fenster"
 text = "Öffnet Hoardling aus jeder App."
@@ -499,10 +499,10 @@ label = "Apps ohne Tastenkürzel"
 text = "Schaltet die Tastenkürzel von Hoardling aus, solange eine dieser Apps im Vordergrund ist, damit ein Remotedesktop die Tasten bekommt."
 [help.win-v]
 label = "Mit Win+V öffnen"
-text = "Übernimmt Win+V vom Zwischenablageverlauf von Windows und gibt es zurück, wenn Sie dies ausschalten. Nur unter Windows."
+text = "Übernimmt Win+V vom Zwischenablageverlauf von Windows und gibt es zurück, wenn Sie dies ausschalten (nur unter Windows). Beide Änderungen wirken womöglich erst, nachdem Sie sich neu angemeldet haben."
 [help.scripts]
 label = "Skripte"
-text = "Führt beim Kopieren oder Einfügen Skripte aus, die Sie schreiben. Ein Skript kann einen Clip ändern, benennen, einsortieren oder auslassen, erreicht aber weder Dateien noch das Netzwerk."
+text = "Führt Ihre Skripte beim Kopieren, Einfügen oder auf Wunsch aus, um Clips zu ändern, zu benennen, einzusortieren oder auszulassen, ohne Zugriff auf Dateien oder Netzwerk, außer Sie lassen sie Programme starten. Schlägt ein Skript fehl, bleibt der Clip unverändert erhalten."
 [help.script-log]
 label = "Meldungen der Skripte"
 text = "Zeigt Fehler aus Skripten mit der Zeile, aus der sie kamen."
@@ -523,7 +523,7 @@ label = "Hoardling-Datei importieren"
 text = "Fügt die Clips aus einem Export oder aus einem anderen Hoardling-Verlauf hinzu. Schon vorhandene Clips werden zusammengeführt."
 [help.export-file]
 label = "Clips exportieren"
-text = "Schreibt die ausgewählten Clips oder alle in eine Datei, die Hoardling importieren kann. Die Datei ist nicht verschlüsselt."
+text = "Schreibt die ausgewählten Clips oder alle in eine Datei, die Hoardling importieren kann. Die Datei ist nicht verschlüsselt und enthält weder Anheftungen, Tastenkürzel, Ablaufzeiten noch „Nach einmaligem Einfügen löschen“."
 [help.export-text]
 label = "Als Text oder CSV exportieren"
 text = "Schreibt Textclips in eine Text- oder CSV-Datei und Bilder in einen Ordner, mit der Uhrzeit im Dateinamen. Die Dateien sind nicht verschlüsselt."
@@ -538,7 +538,7 @@ label = "Regelmäßig sichern"
 text = "Schreibt täglich oder wöchentlich eine Kopie des Verlaufs in einen Ordner Ihrer Wahl und behält nur die neuesten davon. Schrumpft der Verlauf stark, bleibt außerdem eine Sicherung von vorher erhalten. Wenn Sie ihn also aus Datenschutzgründen leeren, löschen Sie auch die Sicherungen."
 [help.export-settings]
 label = "Einstellungen exportieren"
-text = "Schreibt Einstellungen, Tasten und Regeln in eine Datei. Passwörter und gekoppelte Computer bleiben außen vor."
+text = "Schreibt Einstellungen, Tasten und Regeln in eine Datei. Passwörter, gekoppelte Computer und was zu diesem Computer gehört, etwa Ordner und Programme, bleiben außen vor."
 [help.import-settings]
 label = "Einstellungen importieren"
 text = "Übernimmt Einstellungen aus einer Datei und zeigt vorher, was sich ändert. Skripte, die Synchronisierung und alles, was Programme ausführt oder diesen Computer für andere öffnet, werden dabei nicht eingeschaltet."
@@ -547,25 +547,25 @@ label = "Mit Ihren anderen Computern synchronisieren"
 text = "Sie können damit Clips an gekoppelte Computer senden, über das lokale Netzwerk und verschlüsselt. Solange die Synchronisierung eingeschaltet ist, wartet dieser Computer auf Verbindungen."
 [help.pair]
 label = "Computer koppeln"
-text = "Zeigt einen achtstelligen Code, der auf dem anderen Computer einzugeben ist. Jeder Code gilt nur einmal."
+text = "Zeigt die Adresse dieses Computers und einen achtstelligen Code, die auf dem anderen Computer einzugeben sind. Jeder Code erlaubt nur einen Versuch."
 [help.unpair]
 label = "Diesen Computer vergessen"
 text = "Sendet nichts mehr an ihn und weist ab, was er sendet."
 [help.send-to]
 label = "An einen Computer senden"
-text = "Sendet die ausgewählten Clips an einen gekoppelten Computer."
+text = "Sendet die ausgewählten Clips an einen gekoppelten Computer. Clips aus Apps, die nie gesendet werden, und Clips, die nach dem Einfügen gelöscht werden sollen, bleiben hier."
 [help.peer-send]
 label = "Was gesendet wird"
-text = "Legt fest, ob Text, Bilder und Dateien an den gewählten Computer gesendet werden. Nichts wird gesendet, außer Sie verlangen es oder schalten das Senden jeder Kopie ein."
+text = "Legt fest, ob Text, Bilder und Dateien an den gewählten Computer gesendet werden, und alle drei sind anfangs an. Nichts wird gesendet, außer Sie verlangen es oder schalten „Jede Kopie senden“ ein."
 [help.peer-receive]
 label = "Was angenommen wird"
-text = "Legt fest, ob Text, Bilder und Dateien von dem gewählten Computer angenommen werden."
+text = "Legt fest, ob Text, Bilder und Dateien von dem gewählten Computer angenommen werden, wobei Dateien anfangs aus sind. Angenommene Dateien werden auf diesem Computer gespeichert, insgesamt bis zu 2 GB."
 [help.sync-every-copy]
 label = "Jede Kopie senden"
-text = "Sendet jeden neuen Clip an den gewählten Computer, sobald Sie ihn kopieren."
+text = "Sendet neue Clips an den gewählten Computer, sobald Sie sie kopieren, außer denen aus Apps, die nie gesendet werden. Ist der Computer nicht erreichbar, wird ein Clip nicht nachträglich gesendet."
 [help.never-send-apps]
 label = "Apps, die nie gesendet werden"
-text = "Clips, die aus diesen Apps kopiert wurden, bleiben auf diesem Computer."
+text = "Die Synchronisierung sendet Clips, die aus diesen Apps kopiert wurden, nie an einen anderen Computer."
 [help.autostart]
 label = "Beim Anmelden starten"
 text = "Startet Hoardling beim Anmelden im Hintergrund. Es geht kein Fenster auf."
@@ -589,7 +589,7 @@ label = "Nach Updates suchen"
 text = "Fragt einmal täglich den Download-Server nach einer neuen Version und installiert nichts von selbst. Der Server sieht Ihre IP-Adresse, aber keine Clips."
 [help.elevated-mode]
 label = "In Administratorfenster einfügen"
-text = "Führt Hoardling als Administrator aus, weil Windows das Einfügen in solche Fenster sonst blockiert; damit vertrauen Sie diese Rechte auch den Programmen Ihres Kontos an, und regelmäßige Sicherungen pausieren. Nur unter Windows; Windows fragt Sie bei jedem Start."
+text = "Führt Hoardling als Administrator aus, um in Administratorfenster einzufügen, womit Sie diese Rechte auch Ihren anderen Programmen anvertrauen (nur unter Windows, gefragt wird nur, wenn Sie es selbst starten, nie beim Anmelden). Regelmäßige Sicherungen, externe Programme und Editor sowie die meisten Befehle der Befehlszeile sind dann aus."
 [help.status]
 label = "Status"
 text = "Zeigt, ob Aufzeichnung, Tastenkürzel und Einfügen funktionieren, und was zu tun ist, wenn etwas davon nicht funktioniert."
@@ -608,7 +608,7 @@ text = "Setzt die Aufzeichnung fort."
 [help.cli-list]
 text = "Gibt die neuesten Clips aus, einen pro Zeile, mit ihrer ID."
 [help.cli-print]
-text = "Gibt einen Clip aus oder schreibt ein Bild in die Standardausgabe."
+text = "Gibt einen Clip aus oder reicht ein Bild an eine Datei oder ein anderes Programm weiter."
 [help.cli-search]
 text = "Gibt die passenden Clips aus, mit derselben Syntax wie im Suchfeld."
 [help.cli-copy]
@@ -616,9 +616,9 @@ text = "Legt den Clip an dieser Stelle der Liste in die Zwischenablage."
 [help.cli-paste]
 text = "Fügt den Clip an dieser Stelle der Liste ein."
 [help.cli-add]
-text = "Speichert Text als neuen Clip, aus dem Aufruf oder von der Standardeingabe."
+text = "Speichert Text als neuen Clip, hinter dem Befehl getippt oder von einem anderen Programm gesendet."
 [help.cli-export]
-text = "Schreibt den Verlauf oder mit --id einen Clip in eine Datei."
+text = "Schreibt den Verlauf oder mit --id einen Clip in eine Datei. Die Datei ist nicht verschlüsselt."
 [help.cli-import]
 text = "Fügt die Clips aus einer Datei hinzu."
 [help.cli-backup]
