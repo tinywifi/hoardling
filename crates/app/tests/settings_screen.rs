@@ -1084,8 +1084,8 @@ fn a_number_that_is_refused_says_why_in_view() {
     german.go_to("history");
     for part in ["image", "files", "other"] {
         german.tab_to("kind-limits", part);
+        // It is there while the person still types.
         german.type_text("99999999");
-        german.press(Key::Return);
         let texts = by_role(&german.frame, AccessibleRole::Text);
         let why = texts
             .iter()
@@ -1123,6 +1123,10 @@ fn a_page_scrolls_only_when_it_has_to() {
     fixture.scroll(-9000.0);
     assert_eq!((marks(), shades()), (1, 0));
     fixture.go_to("window");
+    assert_eq!(top(), start);
+    fixture.scroll(-300.0);
+    fixture.press(Key::UpArrow);
+    assert_eq!(fixture.keeper.borrow().section, "look");
     assert_eq!(top(), start);
 }
 

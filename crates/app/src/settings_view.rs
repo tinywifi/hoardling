@@ -1134,6 +1134,7 @@ mod tests {
             panic!("no number");
         };
         assert_eq!((images.value, images.unit.as_str()), (90, "days"));
+        assert_eq!(images.none.as_deref(), Some("like all clips"));
         assert_eq!(
             images.refusal,
             "Images must be a whole number from 1 to 10000000, or 0 to follow \"Keep history for\"."
