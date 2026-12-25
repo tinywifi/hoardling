@@ -535,3 +535,19 @@ fn an_empty_filter_does_not_panic() {
     q.app = Some(String::new());
     assert_eq!(store.search(&q, 10).unwrap().len(), 1);
 }
+
+#[test]
+fn debug_output_hides_where_a_clip_came_from() {
+    let mut store = Store::in_memory().unwrap();
+    let copied = clip_from("one", "Inbox", "https://a.example/");
+    let Added::New(id) = store.add(&copied).unwrap() else {
+        panic!("not new")
+    };
+    let details = store.details(id).unwrap().unwrap();
+    assert_eq!(details.origin, copied.origin);
+    for shown in [format!("{details:?}"), format!("{copied:?}")] {
+        assert!(shown.contains("Origin"), "{shown}");
+        assert!(!shown.contains("Inbox"), "{shown}");
+        assert!(!shown.contains("a.example"), "{shown}");
+    }
+}
