@@ -144,8 +144,18 @@ pub enum Old {
 pub enum Left {
     Open,
     Closed,
-    /// Closed, and its key file is lost. So the key that came back with the error is the last one.
+    /// Closed, and its key file is lost. So the key that the store still has is the last one.
     OnlyKey,
+}
+
+impl Left {
+    /// `key` is the one of a store that did not open again. If nobody can tell, it counts as the last.
+    pub fn closed(history: &Path, key: Option<&DbKey>) -> Self {
+        match key.map(|key| lock::unlock_with_login(history, key.bytes())) {
+            Some(Err(_)) => Self::OnlyKey,
+            _ => Self::Closed,
+        }
+    }
 }
 
 /// Why the encryption or the password was not changed.
@@ -361,7 +371,7 @@ pub fn check(history: &Path, key: &DbKey, password: &str) -> Check {
 }
 
 /// After `encrypt` or `decrypt`. `None` if it was done and the history did not open again: `look`
-/// tells what comes next.
+/// tells what comes next. With the last key there is no next, only another try.
 pub fn after_switch(
     encrypts: bool,
     refused: Option<&LockError>,
@@ -376,7 +386,8 @@ pub fn after_switch(
     };
     match refused {
         Some(error) => Some(State::Failed(Failed::after(error, old), left)),
-        None if left != Left::Open => None,
+        None if left == Left::OnlyKey => Some(State::Failed(Failed::Unexpected, left)),
+        None if left == Left::Closed => None,
         None if encrypts => Some(State::Encrypted),
         None => Some(State::Decrypted { has_backups }),
     }
@@ -1163,7 +1174,8 @@ mod tests {
             let after = |left| after_switch(encrypts, None, left, has_backups);
             assert_eq!(after(Left::Open), Some(done));
             assert_eq!(after(Left::Closed), None);
-            assert_eq!(after(Left::OnlyKey), None);
+            let not_open = State::Failed(Failed::Unexpected, Left::OnlyKey);
+            assert_eq!(after(Left::OnlyKey), Some(not_open));
         }
     }
 
@@ -1190,15 +1202,25 @@ mod tests {
                 lines[1],
                 "Nothing you copy is recorded until the history is open."
             );
-            // The key file has another name by now, and "Back" still leads to the choice.
-            assert!(!history.key().exists());
+            // "Back" leads to the choice again, also if the old key file lost its name on the way.
+            let _ = fs::remove_file(history.key());
             assert_eq!(history.look(), Some(State::Readable));
         }
     }
 
-    /// The key came back with the error, and nothing else opens the history any more.
+    /// Nothing else opens the history any more.
     #[test]
     fn the_last_key_is_not_given_up() {
+        let history = History::new();
+        let path = history.path();
+        assert_eq!(Left::closed(&path, None), Left::Closed);
+        let key = lock::encrypt(&path, PASSWORD).unwrap();
+        assert_eq!(Left::closed(&path, Some(&key)), Left::Closed);
+        fs::copy(History::encrypted().key(), history.key()).unwrap();
+        assert_eq!(Left::closed(&path, Some(&key)), Left::OnlyKey);
+        fs::remove_file(history.key()).unwrap();
+        assert_eq!(Left::closed(&path, Some(&key)), Left::OnlyKey);
+
         let lang = Lang::new("en", &[]);
         for why in [Failed::InUse, Failed::Damaged(Old::Unknown)] {
             let view = view(&lang, State::Failed(why, Left::OnlyKey), &facts());
