@@ -269,6 +269,72 @@ pub fn ditto_offer(
     places.into_iter().find(|path| is_file(path))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Hoard,
+    Text,
+    Csv,
+}
+
+impl Form {
+    pub fn label(self, lang: &Lang) -> String {
+        let key = match self {
+            Form::Hoard => "transfer.export.form.hoard",
+            Form::Text => "transfer.export.form.text",
+            Form::Csv => "transfer.export.form.csv",
+        };
+        lang.say(key, &[])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    Selected,
+    All,
+}
+
+/// What can be exported, with the words for each, the one chosen at first in front.
+pub fn export_choices(lang: &Lang, selected: u64, all: u64) -> Vec<(What, String)> {
+    let chosen = (selected > 0).then(|| {
+        let words = lang.count("transfer.export.selected", selected, &[]);
+        (What::Selected, words)
+    });
+    let all = (What::All, lang.count("transfer.export.all", all, &[]));
+    chosen.into_iter().chain([all]).collect()
+}
+
+/// The name proposed for an export. `date` is the local day as `2026-12-25`.
+pub fn export_name(form: Form, date: &str) -> String {
+    let ending = match form {
+        Form::Hoard => "hoard",
+        Form::Text => "txt",
+        Form::Csv => "csv",
+    };
+    format!("hoardling-export-{date}.{ending}")
+}
+
+/// What the person reads before the export is written. `clips` is the number chosen.
+pub fn export_notes(lang: &Lang, form: Form, clips: u64) -> Vec<String> {
+    let kept = match form {
+        Form::Hoard => "transfer.export.hoard",
+        Form::Text | Form::Csv => "transfer.export.text",
+    };
+    vec![
+        lang.count("transfer.export.count", clips, &[]),
+        lang.say(kept, &[]),
+        lang.say("transfer.export.unencrypted", &[]),
+    ]
+}
+
+pub fn export_done(lang: &Lang, written: u64, left_out: u64) -> String {
+    let done = lang.count("transfer.export.done", written, &[]);
+    if left_out == 0 {
+        return done;
+    }
+    let left = lang.count("transfer.export.left-out", left_out, &[]);
+    format!("{done} {left}")
+}
+
 /// Whether a line of a list of files stays on this computer. What is not plainly local does not.
 fn is_local(line: &str) -> bool {
     let line = line.replace('\\', "/");
@@ -657,5 +723,35 @@ mod tests {
         );
         assert_eq!(ditto_offer(true, places.clone(), there), None);
         assert_eq!(ditto_offer(false, places, |_| false), None);
+    }
+
+    #[test]
+    fn export_names_the_file_and_warns() {
+        assert_eq!(
+            export_name(Form::Hoard, "2026-12-25"),
+            "hoardling-export-2026-12-25.hoard"
+        );
+        assert_eq!(export_name(Form::Text, "d"), "hoardling-export-d.txt");
+        assert_eq!(export_name(Form::Csv, "d"), "hoardling-export-d.csv");
+        for form in [Form::Hoard, Form::Text, Form::Csv] {
+            let notes = export_notes(&en(), form, 2).join(" ");
+            assert!(notes.contains("2 clips"), "{notes}");
+            assert!(notes.contains("not encrypted"), "{notes}");
+        }
+        assert!(export_notes(&en(), Form::Hoard, 1)[1].contains("pins"));
+        assert!(export_notes(&en(), Form::Csv, 1)[1].contains("images"));
+        assert_eq!(export_done(&en(), 1, 0), "Exported 1 clip.");
+        assert!(export_done(&en(), 3, 2).contains("2 clips"));
+    }
+
+    #[test]
+    fn export_offers_the_selection_first() {
+        let choices = export_choices(&en(), 2, 9);
+        assert_eq!(choices[0].0, What::Selected);
+        assert!(choices[1].1.contains("9 clips"), "{choices:?}");
+        assert_eq!(export_choices(&en(), 0, 9).len(), 1);
+        for form in [Form::Hoard, Form::Text, Form::Csv] {
+            assert!(!form.label(&en()).contains("transfer."));
+        }
     }
 }
