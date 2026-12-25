@@ -324,6 +324,18 @@ fn words<'a>(old: &'a str, new: &'a str) -> (Pieces<'a>, Pieces<'a>) {
     (left, right)
 }
 
+/// Whether nobody would see the letter, although the line differs by it. Joiners and tags are part of
+/// an emoji, a flag or a word of a script that needs them, but do nothing after an ASCII letter.
+fn is_hidden(letter: char, before: char) -> bool {
+    match letter {
+        '\u{200c}' | '\u{200d}' | '\u{e0001}'..='\u{e007f}' => before.is_ascii(),
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' => true,
+        '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' => true,
+        '\u{feff}' | '\u{fff9}'..='\u{fffb}' => true,
+        _ => letter.is_control(),
+    }
+}
+
 /// The changed pieces are underlined. Slint takes such a text only as Markdown.
 fn styled(pieces: &[(&str, bool)], (cut_start, cut_end): (bool, bool)) -> StyledText {
     let mark = |cut: bool| if cut { "\u{2026}" } else { "" };
@@ -336,12 +348,14 @@ fn styled(pieces: &[(&str, bool)], (cut_start, cut_end): (bool, bool)) -> Styled
         .peekable();
 
     let mut text = String::new();
-    let (mut after_space, mut open) = (true, false);
+    let (mut after_space, mut open, mut before) = (true, false, ' ');
     while let Some((letter, changed)) = letters.next() {
         if changed != open {
             text += if changed { "<u>" } else { "</u>" };
             open = changed;
         }
+        let hidden = is_hidden(letter, before);
+        before = if hidden { before } else { letter };
         let space = letter == ' ';
         let alone = !after_space && letters.peek().is_some_and(|(next, _)| *next != ' ');
         match letter {
@@ -350,7 +364,7 @@ fn styled(pieces: &[(&str, bool)], (cut_start, cut_end): (bool, bool)) -> Styled
             ' ' => text.push('\u{a0}'),
             '\t' => text += "\u{a0}\u{a0}\u{a0}\u{a0}",
             _ if letter.is_ascii_punctuation() => text.extend(['\\', letter]),
-            _ if letter.is_control() => text.push('\u{fffd}'),
+            _ if hidden => text.push('\u{fffd}'),
             _ => text.push(letter),
         }
         after_space = space;
@@ -389,6 +403,28 @@ fn a_line_of_code_is_shown_as_it_is() {
                 "{word} in {shown}"
             );
         }
+    }
+}
+
+#[test]
+fn letters_that_nobody_can_see_are_shown() {
+    for (line, shown) in [
+        ("port\u{200b} 80\u{feff}", "port\u{fffd} 80\u{fffd}"),
+        (
+            "a\u{200d}b\u{202e}c \u{200c}",
+            "a\u{fffd}b\u{fffd}c \u{fffd}",
+        ),
+        ("key\u{e0061}\u{e0062}", "key\u{fffd}\u{fffd}"),
+        // These are needed where they stand.
+        ("👩\u{200d}👧", "👩\u{200d}👧"),
+        (
+            "🏴\u{e0065}\u{e006e}\u{e007f}",
+            "🏴\u{e0065}\u{e006e}\u{e007f}",
+        ),
+        ("می\u{200c}خواهم", "می\u{200c}خواهم"),
+    ] {
+        let expected = StyledText::from_markdown(shown).unwrap();
+        assert_eq!(styled(&[(line, false)], (false, false)), expected);
     }
 }
 
