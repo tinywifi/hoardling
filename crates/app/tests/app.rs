@@ -647,6 +647,7 @@ fn a_pause_reaches_a_read_that_is_still_to_come() {
     app.view.pause(false);
     app.wait();
     assert_eq!(app.lines(), ["one"]);
+    assert_eq!(app.fake.reads(), 1);
 }
 
 #[test]
