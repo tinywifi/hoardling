@@ -2289,6 +2289,94 @@ fn a_key_with_another_one_acts_on_nothing() {
 }
 
 #[test]
+fn a_refused_entry_stays_until_it_is_changed() {
+    let fixture = Fixture::new();
+    for (entry, label, call) in [
+        (None, "Add an app", "add bad"),
+        (Some(1), "Apps to leave out", "change 1 mstsc.exe to bad"),
+    ] {
+        fixture.go_to_entry(entry);
+        fixture.press(Key::Return);
+        fixture.select_all();
+        fixture.type_text("bad");
+        let field = || {
+            let field = fixture.part(AccessibleRole::TextInput, label);
+            field.accessible_value().unwrap()
+        };
+        // It is asked for once, and stays however far the focus goes.
+        for _ in 0..3 {
+            fixture.press(Key::Tab);
+            assert_eq!(field(), "bad", "{label}");
+            assert_eq!(fixture.notes(), ["That is not a name."], "{label}");
+        }
+        assert_eq!(fixture.calls(), [call]);
+        // A number that was typed in the meantime is handed over on the way back.
+        fixture.tab_to("Age");
+        fixture.select_all();
+        fixture.type_text("60");
+        fixture.tab_to("Apps to leave out");
+        assert_eq!(fixture.calls(), ["number 60"]);
+        assert_eq!(fixture.notes(), ["That is not a name."], "{label}");
+        fixture.sheet.set_number(50);
+        // It can be put right, or given up.
+        fixture.press(Key::End);
+        fixture.type_text("ly");
+        assert_eq!(field(), "badly");
+        assert_eq!(fixture.notes(), [""; 0]);
+        // The box that came with Tab goes first.
+        fixture.press(Key::Escape);
+        fixture.press(Key::Escape);
+        assert!(!fixture.is_writing(), "{label}");
+        fixture.press(Key::Tab);
+        assert_eq!(fixture.calls(), [""; 0]);
+    }
+
+    // The keys get to it as well when the screen gives the focus to the list or its heading is clicked.
+    fixture.go_to_entry(Some(1));
+    fixture.press(Key::Return);
+    fixture.select_all();
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    let list = area_of(&fixture.part(AccessibleRole::List, "Apps to leave out"));
+    fixture.click(list.x + 20.0, list.y + 14.0);
+    fixture.press(Key::End);
+    fixture.type_text("2");
+    fixture.press(Key::Return);
+    assert_eq!(
+        fixture.calls(),
+        ["change 1 mstsc.exe to bad", "change 1 mstsc.exe to bad2"]
+    );
+    assert!(!fixture.is_writing());
+
+    // There is one line to write in. Whoever goes on to another entry gives this one up.
+    fixture.press(Key::Return);
+    fixture.select_all();
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    fixture.calls();
+    let entry = area_of(&fixture.find("KeePassXC.exe"));
+    fixture.click(entry.x + 20.0, entry.y + 10.0);
+    let field = fixture.part(AccessibleRole::TextInput, "Apps to leave out");
+    assert_eq!(field.accessible_value().unwrap(), "KeePassXC.exe");
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), [""; 0]);
+
+    // Removing another one gives it up as well, and nothing is written into the wrong entry.
+    fixture.go_to_entry(Some(1));
+    fixture.press(Key::Return);
+    fixture.select_all();
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    fixture.calls();
+    fixture.point_at(&fixture.find("KeePassXC.exe"));
+    let remove = area_of(&fixture.find("Remove"));
+    fixture.click(remove.x + 10.0, remove.y + 10.0);
+    assert_eq!(fixture.calls(), ["remove 0 KeePassXC.exe"]);
+    assert!(!fixture.is_writing());
+    assert_eq!(fixture.entries(), ["bad2"]);
+}
+
+#[test]
 fn a_page_that_stays_costs_nothing() {
     i_slint_backend_testing::init_no_event_loop();
     let pages = Pages::second();
@@ -2621,8 +2709,6 @@ fn list_keeps_an_entry_that_is_refused() {
     assert_eq!(fixture.calls(), [""; 0]);
     assert_eq!(fixture.entries(), ["KeePassXC.exe", "mstsc.exe"]);
     assert!(refused());
-    fixture.press(Key::Tab);
-    assert!(!refused());
 }
 
 #[test]
