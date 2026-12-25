@@ -241,6 +241,23 @@ fn turning_it_off_restores_a_plain_file() {
     assert_eq!(files(dir.path()), ["h.db"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_private_history_stays_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let mode = |name: &str| {
+        let file = fs::metadata(dir.path().join(name)).unwrap();
+        file.permissions().mode() & 0o777
+    };
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+    let key = encrypt(&db, PASSWORD).unwrap();
+    assert_eq!([mode("h.db"), mode("h.db.key")], [0o600; 2]);
+    decrypt(&db, &key).unwrap();
+    assert_eq!(mode("h.db"), 0o600);
+}
+
 #[test]
 fn old_log_is_not_replayed() {
     let dir = tempfile::tempdir().unwrap();
