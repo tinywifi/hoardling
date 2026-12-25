@@ -1,5 +1,5 @@
-//! What happens between "paste this" and the finished paste. Everything that takes a `Desk` waits
-//! for other programs, so it belongs on the worker thread.
+//! What happens between "paste this" and the finished paste. Everything that takes a `System` waits
+//! for other programs, so it belongs on the thread that owns the clipboard.
 
 use crate::settings::Settings;
 use hoardling_core::template::{self, TooLarge, Values};
@@ -7,7 +7,7 @@ use hoardling_core::transform::Transform;
 use hoardling_core::{Capture, ClipId, Format, Kind};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
 use hoardling_sys::type_text::Typed;
-use hoardling_sys::{Blocked, Error, Pasted, Platform};
+use hoardling_sys::{Blocked, Error};
 use std::collections::VecDeque;
 use std::iter;
 use std::sync::Arc;
@@ -29,86 +29,113 @@ const LINE_END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 // The system only tells that the keys were sent. The program takes the clip from the clipboard a
 // moment later, and until then nothing may replace the clip or move the cursor.
 const TAKING: Duration = Duration::from_millis(100);
-const CHECKS: u32 = 3;
-const BETWEEN_CHECKS: Duration = Duration::from_millis(50);
+const MODIFIERS_HELD: Duration = Duration::from_secs(1);
 const MOST_LEFT: usize = 500;
 const TYPED_UNASKED: usize = 2000;
 
-/// What the system does for a paste. The app passes the functions of `hoardling_sys`, and
-/// `thread::sleep` for `pause`.
-pub struct Desk<'a> {
-    pub platform: &'a dyn Platform,
-    pub target_app: &'a dyn Fn() -> Option<String>,
-    /// Returns once the remembered window is in front.
-    pub bring_forward: &'a dyn Fn() -> Result<(), Blocked>,
-    pub paste_with: &'a dyn Fn(&[Keystroke]) -> Result<Pasted, Error>,
-    pub type_text: &'a dyn Fn(&str, Duration, &AtomicBool) -> Result<Typed, Error>,
-    pub pause: &'a dyn Fn(Duration),
+/// What the system does for a paste. The app fills this in with the functions of `hoardling_sys`.
+pub trait System {
+    /// `Target` in the `paste` module of the system.
+    type Window: PartialEq;
+
+    /// The window that was remembered last.
+    fn target(&self) -> Option<Self::Window>;
+    fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error>;
+    /// Whether the clipboard still holds what `write_clipboard` put there last. In doubt it says no.
+    fn holds_own_copy(&self) -> bool;
+    /// Returns once the window is in front.
+    fn bring_forward(&self, window: &Self::Window) -> Result<(), Blocked>;
+    /// Sends keys to the window if it is in front, and never brings it there. The error is
+    /// `Why::Blocked`, or `Why::Keys` if the system has no such keys, and in doubt `Why::Partly`.
+    fn paste_if_in_front(&self, window: &Self::Window, keys: &[Keystroke]) -> Result<(), Why>;
+    /// Types into the window if it is in front, and never brings it there.
+    fn type_text(
+        &self,
+        window: &Self::Window,
+        text: &str,
+        delay: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Typed, Error>;
+    /// Waits until no modifier key is held any more, and says whether that happened in time.
+    fn wait_for_modifiers_up(&self, limit: Duration) -> bool;
+    fn pause(&self, time: Duration);
 }
 
 /// Where a paste goes and how, as it was when the person gave the command.
-pub struct Target {
-    app: Option<String>,
+pub struct Target<W> {
+    window: Option<W>,
     keys: Result<Vec<Keystroke>, ParseError>,
     delay: Duration,
     type_delay: Duration,
 }
 
-impl Target {
-    /// `app` is the answer of `target_app` at the moment of the command.
-    pub fn new(app: Option<String>, settings: &Settings) -> Target {
+impl<W: PartialEq> Target<W> {
+    /// `window` and `app` are the answers of `target` and `target_app` at the moment of the
+    /// command. Without a window the clip is only copied. That is also right for a hotkey that
+    /// found no window in front, because the remembered one can be from long ago.
+    ///
+    /// `own_keys` is false for an administrator window while Hoardling is elevated. Any program of
+    /// the account can change the settings, and keys from there would act with rights it lacks.
+    pub fn new(
+        window: Option<W>,
+        app: Option<&str>,
+        settings: &Settings,
+        own_keys: bool,
+    ) -> Target<W> {
         Target {
-            keys: paste_keys(app.as_deref().unwrap_or_default(), settings),
-            app,
+            window,
+            keys: paste_keys(app.unwrap_or_default(), settings, own_keys),
             delay: Duration::from_millis(settings.paste_delay.into()),
             type_delay: Duration::from_millis(settings.type_delay.into()),
         }
     }
 
-    // The hotkey can be pressed in another window while a paste waits. An app without a name is
-    // left to the system, which finds out if its window has closed.
-    fn has_changed(&self, desk: &Desk) -> bool {
-        let now = (desk.target_app)();
-        self.app.is_some() && now.is_some() && now != self.app
+    // The window, unless a hotkey was pressed in another one since.
+    fn check(&self, system: &impl System<Window = W>) -> Result<&W, Why> {
+        let no_target = Why::Blocked(Blocked::NoTarget);
+        let window = self.window.as_ref().ok_or(no_target)?;
+        if system.target().as_ref() != Some(window) {
+            return Err(Why::TargetChanged);
+        }
+        Ok(window)
     }
 }
 
-fn paste_keys(app: &str, settings: &Settings) -> Result<Vec<Keystroke>, ParseError> {
-    let mut entries = settings.app_keystrokes.iter();
-    let texts = match entries.find(|entry| is_same_app(&entry.app, app)) {
-        Some(entry) => entry.paste.iter().map(String::as_str).collect(),
-        None => {
-            let known = SUGGESTIONS
-                .iter()
-                .find(|known| known.app.eq_ignore_ascii_case(app));
-            Vec::from_iter(known.map(|known| known.paste))
-        }
-    };
-    let texts = if texts.is_empty() {
-        vec![USUAL_KEYS]
-    } else {
-        texts
-    };
-    texts.into_iter().map(Keystroke::parse).collect()
+fn paste_keys(
+    app: &str,
+    settings: &Settings,
+    own_keys: bool,
+) -> Result<Vec<Keystroke>, ParseError> {
+    let mut entries = settings.app_keystrokes.iter().filter(|_| own_keys);
+    // Someone who only set the keys for copying still wants the suggested ones for pasting.
+    let entry = entries.find(|entry| !entry.paste.is_empty() && is_same_app(&entry.app, app));
+    if let Some(entry) = entry {
+        return entry.paste.iter().map(|k| Keystroke::parse(k)).collect();
+    }
+    let mut known = SUGGESTIONS.iter();
+    let known = known.find(|known| known.app.eq_ignore_ascii_case(app));
+    Keystroke::parse(known.map_or(USUAL_KEYS, |known| known.paste)).map(|keys| vec![keys])
 }
 
 // As in the rules, case does not matter and `.exe` can be left out.
 fn is_same_app(entry: &str, app: &str) -> bool {
     let [entry, app] = [entry, app].map(|name| name.trim().to_lowercase());
-    entry == app || app.strip_suffix(".exe") == Some(&entry)
+    !entry.is_empty() && (entry == app || app.strip_suffix(".exe") == Some(&entry))
 }
 
 /// Keys to send after the paste.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Then {
-    /// How often to press the left arrow key.
+    /// How often to press the left arrow key. It is not pressed if Enter follows, which would
+    /// otherwise split the text.
     pub left: usize,
     pub enter: bool,
 }
 
 impl Then {
     fn keys(self) -> Result<Vec<Keystroke>, ParseError> {
-        let names = iter::repeat_n("Left", self.left).chain(self.enter.then_some("Enter"));
+        let left = if self.enter { 0 } else { self.left };
+        let names = iter::repeat_n("Left", left).chain(self.enter.then_some("Enter"));
         names.map(Keystroke::parse).collect()
     }
 }
@@ -118,10 +145,10 @@ pub enum Outcome {
     Pasted,
     /// The clip was pasted, but the keys after it were not sent.
     Unfinished(Why),
-    /// The clip is on the clipboard and was not pasted.
+    /// The clip is on the clipboard and was not pasted. Only after `Why::Partly` it may have been.
     OnlyCopied(Why),
-    /// Another program put something else on the clipboard before the paste, and that is still
-    /// there. Nothing was pasted.
+    /// Another program changed the clipboard before the paste, and that change is still there.
+    /// Nothing was pasted.
     Replaced,
     NotCopied(Error),
     /// There was nothing to paste, so the clipboard was left alone.
@@ -131,78 +158,97 @@ pub enum Outcome {
 #[derive(Debug)]
 pub enum Why {
     Blocked(Blocked),
-    /// Another app has become the target since the command.
+    /// Another window has become the target since the command.
     TargetChanged,
-    /// It could not be checked that the clipboard still holds the clip.
-    Unconfirmed(Error),
+    /// Another program changed the clipboard, perhaps before the paste had taken the clip.
+    Replaced,
+    /// The queue was ended during the wait.
+    Ended,
     /// These keys cannot be sent. The error says what to change.
     Keys(Error),
+    /// The system took only some of the key events, so the program may have acted on them.
+    Partly(Error),
 }
 
 /// Returns when the program has had time to take the clip, so that the next paste cannot replace
 /// it too early.
-pub fn paste(clip: &[Format], then: Then, target: &Target, desk: &Desk) -> Outcome {
+pub fn paste<S: System>(
+    clip: &[Format],
+    then: Then,
+    target: &Target<S::Window>,
+    system: &S,
+) -> Outcome {
+    paste_unless(&AtomicBool::new(false), clip, then, target, system)
+}
+
+fn paste_unless<S: System>(
+    ended: &AtomicBool,
+    clip: &[Format],
+    then: Then,
+    target: &Target<S::Window>,
+    system: &S,
+) -> Outcome {
     if clip.is_empty() {
         return Outcome::Nothing;
     }
-    if let Err(error) = desk.platform.write_clipboard(clip) {
+    if let Err(error) = system.write_clipboard(clip) {
         return Outcome::NotCopied(error);
     }
-    if let Err(outcome) = send(target, desk) {
-        return outcome;
+    match send(ended, target, system) {
+        Ok(()) => (),
+        Err(Why::Replaced) => return Outcome::Replaced,
+        Err(why) => return Outcome::OnlyCopied(why),
     }
-    (desk.pause)(target.delay.max(TAKING));
+    system.pause(target.delay.max(TAKING));
     if then == Then::default() {
         return Outcome::Pasted;
     }
-    match press(&then.keys(), target, desk) {
+    let window = is_ready(target, system);
+    match window.and_then(|window| press(&then.keys(), window, system)) {
         Ok(()) => Outcome::Pasted,
         Err(why) => Outcome::Unfinished(why),
     }
 }
 
-fn send(target: &Target, desk: &Desk) -> Result<(), Outcome> {
-    still_there(desk)?;
-    if target.has_changed(desk) {
-        return Err(Outcome::OnlyCopied(Why::TargetChanged));
+fn send<S: System>(ended: &AtomicBool, target: &Target<S::Window>, system: &S) -> Result<(), Why> {
+    let window = bring_forward(target, system, || is_ready(target, system))?;
+    if ended.load(Ordering::Relaxed) {
+        return Err(Why::Ended);
     }
-    (desk.bring_forward)().map_err(|blocked| Outcome::OnlyCopied(Why::Blocked(blocked)))?;
-    (desk.pause)(target.delay);
-    // The wait is long enough for a copy somewhere else.
-    still_there(desk)?;
-    press(&target.keys, target, desk).map_err(Outcome::OnlyCopied)
+    press(&target.keys, window, system)
 }
 
-// Our own clip is never read back, so whatever is read came from another program.
-fn still_there(desk: &Desk) -> Result<(), Outcome> {
-    let mut checks = 1;
-    loop {
-        match desk.platform.read_clipboard() {
-            Ok(None) => return Ok(()),
-            Ok(Some(_)) => return Err(Outcome::Replaced),
-            Err(Error::Busy) if checks < CHECKS => (desk.pause)(BETWEEN_CHECKS),
-            Err(error) => return Err(Outcome::OnlyCopied(Why::Unconfirmed(error))),
-        }
-        checks += 1;
-    }
+fn bring_forward<'a, S: System>(
+    target: &'a Target<S::Window>,
+    system: &S,
+    check: impl Fn() -> Result<&'a S::Window, Why>,
+) -> Result<&'a S::Window, Why> {
+    system.bring_forward(check()?).map_err(Why::Blocked)?;
+    system.pause(target.delay);
+    // The wait is long enough for a copy or a command somewhere else.
+    check()
 }
 
-fn press(
+// A replaced clip comes first, because every other answer says that it is on the clipboard.
+fn is_ready<'a, S: System>(
+    target: &'a Target<S::Window>,
+    system: &S,
+) -> Result<&'a S::Window, Why> {
+    let window = target.check(system);
+    if !system.holds_own_copy() {
+        return Err(Why::Replaced);
+    }
+    window
+}
+
+fn press<S: System>(
     keys: &Result<Vec<Keystroke>, ParseError>,
-    target: &Target,
-    desk: &Desk,
+    window: &S::Window,
+    system: &S,
 ) -> Result<(), Why> {
-    let keys = match keys {
-        Ok(keys) => keys,
-        Err(problem) => return Err(Why::Keys(Error::Os(problem.to_string()))),
-    };
-    if target.has_changed(desk) {
-        return Err(Why::TargetChanged);
-    }
-    match (desk.paste_with)(keys) {
-        Ok(Pasted::Sent) => Ok(()),
-        Ok(Pasted::OnlyCopied(blocked)) => Err(Why::Blocked(blocked)),
-        Err(error) => Err(Why::Keys(error)),
+    match keys {
+        Ok(keys) => system.paste_if_in_front(window, keys),
+        Err(problem) => Err(Why::Keys(Error::Os(problem.to_string()))),
     }
 }
 
@@ -300,7 +346,8 @@ pub struct Turn {
 }
 
 impl Queue {
-    /// Setting `ended` ends the queue, also for presses that are still waiting for the worker.
+    /// Setting `ended` ends the queue, also for presses that still wait for their turn and for a
+    /// paste that waits for its window.
     pub fn new(clips: Vec<ClipId>, ended: Arc<AtomicBool>) -> Queue {
         let total = clips.len();
         Queue {
@@ -315,17 +362,21 @@ impl Queue {
     }
 
     /// Pastes the next clip in its own format. `None` when there is none or the queue was ended.
-    /// `read` gives no formats for a clip that is gone. A clip that did not get as far as the
-    /// clipboard, because another program was using it, has its turn again at the next press.
-    pub fn next<E>(
+    /// `read` gives no formats for a clip that is gone. A clip that was not pasted has its turn
+    /// again at the next press, unless it would fail in the same way.
+    pub fn next<E, S: System>(
         &mut self,
         read: impl Fn(ClipId) -> Result<Vec<Format>, E>,
-        target: &Target,
-        desk: &Desk,
+        target: &Target<S::Window>,
+        system: &S,
     ) -> Result<Option<Turn>, E> {
         if self.left.is_empty() || self.ended.load(Ordering::Relaxed) {
             return Ok(None);
         }
+        // The paste lets go of the modifiers. For someone who holds them and taps the hotkey again,
+        // the second tap would then be a plain letter for the program. After the limit there is
+        // nothing left but to paste all the same.
+        system.wait_for_modifiers_up(MODIFIERS_HELD);
         let mut clip = Vec::new();
         let mut skipped = 0;
         while clip.is_empty()
@@ -338,8 +389,11 @@ impl Queue {
                 skipped += 1;
             }
         }
-        let outcome = paste(&clip, Then::default(), target, desk);
-        if !matches!(outcome, Outcome::Replaced | Outcome::NotCopied(Error::Busy)) {
+        if self.ended.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let outcome = paste_unless(&self.ended, &clip, Then::default(), target, system);
+        if !comes_again(&outcome) {
             self.left.pop_front();
         }
         self.progress.pasted += usize::from(matches!(outcome, Outcome::Pasted));
@@ -349,6 +403,19 @@ impl Queue {
             skipped,
             progress: self.progress,
         }))
+    }
+}
+
+// In doubt it does, because a clip that comes twice is noticed and a missing one is not.
+fn comes_again(outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::Pasted | Outcome::Unfinished(_) | Outcome::Nothing => false,
+        Outcome::Replaced => true,
+        Outcome::NotCopied(error) => matches!(error, Error::Busy),
+        Outcome::OnlyCopied(why) => !matches!(
+            why,
+            Why::Keys(_) | Why::Blocked(Blocked::NeedsPermission | Blocked::ElevatedTarget)
+        ),
     }
 }
 
@@ -442,44 +509,59 @@ pub fn fill(clip: Vec<Format>, values: &Values) -> Result<Filled, TooLarge> {
 #[derive(Debug)]
 pub enum Typing {
     Done,
-    /// So many characters take a while, and nobody has agreed to it yet. Nothing was typed.
-    Ask(usize),
+    /// Nobody has agreed to it yet. Nothing was typed.
+    Ask(TypingQuestion),
     Stopped {
         typed: usize,
         total: usize,
     },
     /// The error says why, and if a part had been typed before.
     Refused(Error),
-    /// Another app has become the target since the command. Nothing was typed.
-    TargetChanged,
+    /// The window could not be reached or is no longer the target. Nothing was typed.
+    NotTyped(Why),
     /// The clip has no text.
     Nothing,
 }
 
-/// How many characters there are to type, if that is so many that the person has to agree first.
-pub fn typing_question(clip: &[Format]) -> Option<usize> {
-    let count = text_of(clip)?.chars().count();
-    (count > TYPED_UNASKED).then_some(count)
+/// Why the person has to agree before a clip is typed. Both reasons can hold at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypingQuestion {
+    /// How many characters there are, if so many take a while.
+    pub long: Option<usize>,
+    /// How often Enter is pressed, once for every line break. It can send a message or start a
+    /// command.
+    pub enters: usize,
+}
+
+pub fn typing_question(clip: &[Format]) -> Option<TypingQuestion> {
+    let text = text_of(clip)?;
+    let count = text.chars().count();
+    let question = TypingQuestion {
+        long: (count > TYPED_UNASKED).then_some(count),
+        enters: text.matches(['\r', '\n']).count() - text.matches("\r\n").count(),
+    };
+    (question.long.is_some() || question.enters > 0).then_some(question)
 }
 
 /// Types the text of a clip and leaves the clipboard alone.
-pub fn type_out(
+pub fn type_out<S: System>(
     clip: &[Format],
     agreed: bool,
-    target: &Target,
+    target: &Target<S::Window>,
     stop: &AtomicBool,
-    desk: &Desk,
+    system: &S,
 ) -> Typing {
     let Some(text) = text_of(clip) else {
         return Typing::Nothing;
     };
-    if let Some(count) = typing_question(clip).filter(|_| !agreed) {
-        return Typing::Ask(count);
+    if let Some(question) = typing_question(clip).filter(|_| !agreed) {
+        return Typing::Ask(question);
     }
-    if target.has_changed(desk) {
-        return Typing::TargetChanged;
-    }
-    match (desk.type_text)(text, target.type_delay, stop) {
+    let window = match bring_forward(target, system, || target.check(system)) {
+        Ok(window) => window,
+        Err(why) => return Typing::NotTyped(why),
+    };
+    match system.type_text(window, text, target.type_delay, stop) {
         Ok(Typed { finished: true, .. }) => Typing::Done,
         Ok(Typed { typed, .. }) => Typing::Stopped {
             typed,
@@ -704,22 +786,38 @@ mod tests {
         };
         assert!(fill(clip(&[(TEXT, "{=clipboard}.")]), &values).is_err());
     }
+
+    #[test]
+    fn typing_asks_for_long_text_and_for_line_breaks() {
+        let question = |text: &str| typing_question(&clip(&[(TEXT, text)]));
+        let asks = |long, enters| Some(TypingQuestion { long, enters });
+        assert_eq!(question(&"é".repeat(2000)), None);
+        assert_eq!(question("a\tb"), None);
+        assert_eq!(question(&"é".repeat(2001)), asks(Some(2001), 0));
+        assert_eq!(question("secret\n"), asks(None, 1));
+        assert_eq!(question("a\r\nb\rc\n\r\n"), asks(None, 4));
+        let both = "a".repeat(2000) + "\r\n";
+        assert_eq!(question(&both), asks(Some(2002), 1));
+    }
 }
 
-// The fake platform is not there on the other systems.
-#[cfg(all(test, not(any(windows, target_os = "macos"))))]
-mod desk_tests {
+/// A paste on a desktop that is only pretended.
+#[cfg(test)]
+mod desktop_tests {
     use super::*;
     use crate::settings::AppKeystrokes;
     use hoardling_core::{Added, Store};
-    use hoardling_sys::fake::Fake;
     use std::cell::{Cell, RefCell};
 
     const NOTEPAD: &str = "notepad.exe";
     const LONG_WAIT: Duration = Duration::from_millis(250);
+    // The remembered window, and a second one of the same program.
+    const WINDOW: u32 = 1;
+    const SECOND: u32 = 2;
 
     #[derive(Debug, Clone, PartialEq)]
     enum Did {
+        LetGo(Duration),
         Write,
         Check,
         Front,
@@ -729,117 +827,168 @@ mod desk_tests {
 
     type Event = Box<dyn Fn(&World)>;
 
-    /// A desktop around the fake platform. Its program takes a paste from the clipboard only once
-    /// some time has gone by.
+    /// Its program takes a paste from the clipboard only once some time has gone by.
     #[derive(Default)]
     struct World {
-        fake: Fake,
-        app: RefCell<Option<String>>,
-        did: RefCell<Vec<Did>>,
-        taking: Cell<bool>,
-        pasted: RefCell<Vec<Vec<Format>>>,
+        app: Cell<Option<&'static str>>,
+        target: Cell<Option<u32>>,
+        front: Cell<Option<u32>>,
         blocked: Cell<Option<Blocked>>,
-        refuses_writes: Cell<bool>,
-        busy_checks: Cell<u32>,
-        /// What happens during the coming waits, one after another.
+        clipboard: RefCell<Vec<Format>>,
+        /// Goes up with every change of the clipboard.
+        number: Cell<u32>,
+        own_number: Cell<Option<u32>>,
+        refuses_writes: Cell<Option<fn() -> Error>>,
+        /// Another program copies right after each write.
+        is_overwritten: Cell<bool>,
+        refuses_keys: RefCell<Option<Why>>,
+        did: RefCell<Vec<Did>>,
+        is_taking: Cell<bool>,
+        pasted: RefCell<Vec<Vec<Format>>>,
+        /// What happens during the coming waits and with each typed character, one after another.
         meanwhile: RefCell<VecDeque<Event>>,
+        while_keys_are_held: RefCell<Option<Event>>,
         typed: RefCell<Vec<(String, Duration)>>,
-        typing: RefCell<Option<Result<Typed, Error>>>,
+        refuses_typing: Cell<bool>,
     }
 
-    impl Platform for World {
-        fn read_clipboard(&self) -> Result<Option<Capture>, Error> {
-            self.did.borrow_mut().push(Did::Check);
-            if let Some(left) = self.busy_checks.get().checked_sub(1) {
-                self.busy_checks.set(left);
-                return Err(Error::Busy);
-            }
-            self.fake.read_clipboard()
+    impl System for World {
+        type Window = u32;
+
+        fn target(&self) -> Option<u32> {
+            self.target.get()
         }
 
         fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error> {
-            self.did.borrow_mut().push(Did::Write);
-            if self.refuses_writes.get() {
-                return Err(Error::Busy);
+            self.did(Did::Write);
+            if let Some(error) = self.refuses_writes.get() {
+                return Err(error());
             }
-            self.fake.write_clipboard(formats)
-        }
-
-        fn remember_target(&self) {
-            self.fake.remember_target();
-        }
-
-        fn paste(&self) -> Result<Pasted, Error> {
-            match self.blocked.get() {
-                Some(blocked) => Ok(Pasted::OnlyCopied(blocked)),
-                None => self.fake.paste(),
+            self.copy(formats.to_vec());
+            self.own_number.set(Some(self.number.get()));
+            if self.is_overwritten.get() {
+                self.copy(text("other"));
             }
+            Ok(())
         }
 
-        fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
-            self.fake.set_hotkey(id, keys)
+        fn holds_own_copy(&self) -> bool {
+            self.did(Did::Check);
+            self.own_number.get() == Some(self.number.get())
         }
 
-        fn set_autostart(&self, on: bool) -> Result<(), Error> {
-            self.fake.set_autostart(on)
+        fn bring_forward(&self, window: &u32) -> Result<(), Blocked> {
+            self.did(Did::Front);
+            self.find(None)?;
+            self.front.set(Some(*window));
+            Ok(())
+        }
+
+        fn paste_if_in_front(&self, window: &u32, keys: &[Keystroke]) -> Result<(), Why> {
+            if let Some(why) = self.refuses_keys.take() {
+                return Err(why);
+            }
+            self.find(Some(*window)).map_err(Why::Blocked)?;
+            self.did(Did::Press(keys.to_vec()));
+            self.is_taking.set(true);
+            Ok(())
+        }
+
+        fn type_text(
+            &self,
+            window: &u32,
+            text: &str,
+            delay: Duration,
+            stop: &AtomicBool,
+        ) -> Result<Typed, Error> {
+            if self.refuses_typing.get() {
+                return Err(Error::Os("let go".into()));
+            }
+            if self.find(Some(*window)).is_err() {
+                return Err(Error::Os("not in front".into()));
+            }
+            let goes_on = |_: &char| !stop.load(Ordering::Relaxed);
+            let typed: String = text
+                .chars()
+                .take_while(goes_on)
+                .inspect(|_| self.time_goes_by())
+                .collect();
+            let result = Typed {
+                typed: typed.chars().count(),
+                finished: typed == text,
+            };
+            self.typed.borrow_mut().push((typed, delay));
+            Ok(result)
+        }
+
+        fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
+            self.did(Did::LetGo(limit));
+            let event = self.while_keys_are_held.take();
+            event.is_none_or(|event| {
+                event(self);
+                false
+            })
+        }
+
+        fn pause(&self, time: Duration) {
+            self.did(Did::Wait(time));
+            if time >= TAKING && self.is_taking.replace(false) {
+                self.pasted
+                    .borrow_mut()
+                    .push(self.clipboard.borrow().clone());
+            }
+            self.time_goes_by();
         }
     }
 
     impl World {
         fn new() -> World {
-            let world = World::default();
-            world.remember_target();
-            world.app.replace(Some(NOTEPAD.into()));
-            world
+            World {
+                app: Cell::new(Some(NOTEPAD)),
+                target: Cell::new(Some(WINDOW)),
+                ..Default::default()
+            }
         }
 
-        fn with_desk<T>(&self, run: impl FnOnce(&Desk) -> T) -> T {
-            run(&Desk {
-                platform: self,
-                target_app: &|| self.app.borrow().clone(),
-                bring_forward: &|| {
-                    self.did.borrow_mut().push(Did::Front);
-                    match self.paste() {
-                        Ok(Pasted::OnlyCopied(blocked)) => Err(blocked),
-                        _ => Ok(()),
-                    }
-                },
-                paste_with: &|keys| {
-                    let result = self.paste();
-                    if matches!(result, Ok(Pasted::Sent)) {
-                        self.did.borrow_mut().push(Did::Press(keys.to_vec()));
-                        self.taking.set(true);
-                    }
-                    result
-                },
-                type_text: &|text, delay, _| {
-                    self.typed.borrow_mut().push((text.into(), delay));
-                    let all = Typed {
-                        typed: text.chars().count(),
-                        finished: true,
-                    };
-                    self.typing.take().unwrap_or(Ok(all))
-                },
-                pause: &|time| {
-                    self.did.borrow_mut().push(Did::Wait(time));
-                    if time >= TAKING && self.taking.replace(false) {
-                        self.pasted.borrow_mut().push(self.fake.written());
-                    }
-                    let event = self.meanwhile.borrow_mut().pop_front();
-                    if let Some(event) = event {
-                        event(self);
-                    }
-                },
-            })
+        fn did(&self, did: Did) {
+            self.did.borrow_mut().push(did);
+        }
+
+        fn time_goes_by(&self) {
+            let event = self.meanwhile.borrow_mut().pop_front();
+            if let Some(event) = event {
+                event(self);
+            }
+        }
+
+        fn find(&self, in_front: Option<u32>) -> Result<(), Blocked> {
+            if let Some(blocked) = self.blocked.get() {
+                return Err(blocked);
+            }
+            if in_front.is_some() && self.front.get() != in_front {
+                return Err(Blocked::NotInFront);
+            }
+            Ok(())
+        }
+
+        /// Any program puts this on the clipboard. Without formats it empties it.
+        fn copy(&self, formats: Vec<Format>) {
+            self.clipboard.replace(formats);
+            self.number.set(self.number.get() + 1);
+        }
+
+        /// The person presses a hotkey in this window.
+        fn remember(&self, window: u32) {
+            self.target.set(Some(window));
+            self.front.set(Some(window));
+        }
+
+        fn command(&self, settings: &Settings) -> Target<u32> {
+            Target::new(self.target.get(), self.app.get(), settings, true)
         }
 
         fn paste_clip(&self, clip: &[Format], settings: &Settings) -> Outcome {
-            let target = self.target(settings);
-            self.with_desk(|desk| paste(clip, Then::default(), &target, desk))
-        }
-
-        fn target(&self, settings: &Settings) -> Target {
-            Target::new(self.app.borrow().clone(), settings)
+            paste(clip, Then::default(), &self.command(settings), self)
         }
 
         fn then_during_waits(&self, events: Vec<Event>) {
@@ -854,22 +1003,24 @@ mod desk_tests {
             });
             pressed.collect()
         }
+
+        fn fronts(&self) -> usize {
+            let did = self.did.borrow();
+            did.iter().filter(|did| **did == Did::Front).count()
+        }
     }
 
     fn text(text: impl Into<Vec<u8>>) -> Vec<Format> {
         vec![format(TEXT, text)]
     }
 
-    fn capture(formats: Vec<Format>) -> Capture {
-        Capture {
+    fn add(store: &mut Store, formats: Vec<Format>) -> ClipId {
+        let capture = Capture {
             formats,
             source_app: None,
             at: 0,
-        }
-    }
-
-    fn add(store: &mut Store, formats: Vec<Format>) -> ClipId {
-        match store.add(&capture(formats)).unwrap() {
+        };
+        match store.add(&capture).unwrap() {
             Added::New(id) | Added::Moved(id) => id,
             Added::TooLarge => panic!("too large"),
         }
@@ -897,6 +1048,22 @@ mod desk_tests {
         }
     }
 
+    /// What can happen to the clipboard while a paste waits.
+    fn other_copies() -> Vec<Event> {
+        vec![
+            Box::new(|world| world.copy(text("other"))),
+            // The marker keeps it out of every history.
+            Box::new(|world| {
+                let marker = "win:ExcludeClipboardContentFromMonitorProcessing";
+                world.copy(vec![format(TEXT, "secret"), format(marker, "")]);
+            }),
+            Box::new(|world| world.copy(Vec::new())),
+            // The same bytes again, as from a program that copies every format it finds.
+            Box::new(|world| world.copy(text("a"))),
+        ]
+    }
+
+    // It compares what is handed to the write. What a system makes of it is not seen here.
     #[test]
     fn stored_bytes_are_pasted_bytes() {
         let mut store = Store::in_memory().unwrap();
@@ -946,26 +1113,45 @@ mod desk_tests {
     fn terminal_gets_its_own_keystroke() {
         let usual = &[USUAL_KEYS][..];
         for (app, settings, expected) in [
-            (NOTEPAD, Settings::default(), usual),
-            ("PuTTY.exe", Settings::default(), &["Shift+Insert"]),
+            (Some(NOTEPAD), Settings::default(), usual),
+            (Some("PuTTY.exe"), Settings::default(), &["Shift+Insert"]),
             (
-                "putty.exe",
+                Some("putty.exe"),
                 with_keys("putty.exe", &["Ctrl+B", "]"]),
                 &["Ctrl+B", "]"],
             ),
             (
-                "Cmd.EXE",
+                Some("Cmd.EXE"),
                 with_keys(" cmd ", &["Ctrl+Shift+V"]),
                 &["Ctrl+Shift+V"],
             ),
-            // The person has the last word: an empty list stands for the usual keys.
-            ("putty.exe", with_keys("putty.exe", &[]), usual),
-            (NOTEPAD, with_keys("putty.exe", &["F5"]), usual),
+            (Some(NOTEPAD), with_keys("putty.exe", &["F5"]), usual),
+            // An empty list stands for keys that were never set.
+            (
+                Some("putty.exe"),
+                with_keys("putty.exe", &[]),
+                &["Shift+Insert"],
+            ),
+            (Some(NOTEPAD), with_keys(NOTEPAD, &[]), usual),
+            (None, with_keys(" ", &["F5"]), usual),
         ] {
             let world = World::new();
-            world.app.replace(Some(app.into()));
+            world.app.set(app);
             world.paste_clip(&text("a"), &settings);
-            assert_eq!(world.pressed(), [keys(expected)], "{app}");
+            assert_eq!(world.pressed(), [keys(expected)], "{app:?}");
+        }
+    }
+
+    #[test]
+    fn an_administrator_window_gets_no_keys_from_the_settings() {
+        for (app, expected) in [("putty.exe", "Shift+Insert"), (NOTEPAD, USUAL_KEYS)] {
+            let world = World::new();
+            let settings = with_keys(app, &["F5"]);
+            for (own_keys, expected) in [(true, "F5"), (false, expected)] {
+                let target = Target::new(Some(WINDOW), Some(app), &settings, own_keys);
+                paste(&text("a"), Then::default(), &target, &world);
+                assert_eq!(world.pressed().pop(), Some(keys(&[expected])));
+            }
         }
     }
 
@@ -977,82 +1163,117 @@ mod desk_tests {
             panic!("{outcome:?}");
         };
         assert!(error.to_string().contains("Foo"));
-        assert_eq!(world.fake.written(), text("a"));
+        assert_eq!(*world.clipboard.borrow(), text("a"));
         assert!(world.pressed().is_empty());
     }
 
     #[test]
-    fn moved_target_only_copies_and_says_so() {
-        let gone = World::default();
-        let outcome = gone.paste_clip(&text("a"), &slow());
-        assert!(matches!(
-            outcome,
-            Outcome::OnlyCopied(Why::Blocked(Blocked::NoTarget))
-        ));
+    fn a_target_that_is_gone_only_copies_and_says_so() {
+        let never = World::new();
+        never.target.set(None);
+        let first = never.paste_clip(&text("a"), &slow());
 
-        let before = World::new();
-        let target = before.target(&slow());
-        before.app.replace(Some("other.exe".into()));
-        let outcome = before.with_desk(|desk| paste(&text("a"), Then::default(), &target, desk));
-        assert!(matches!(outcome, Outcome::OnlyCopied(Why::TargetChanged)));
-        assert!(!before.did.borrow().contains(&Did::Front));
-
-        let during = World::new();
-        during.then_during_waits(vec![Box::new(|world| {
-            world.app.replace(Some("other.exe".into()));
-        })]);
-        let outcome = during.paste_clip(&text("a"), &slow());
-        assert!(matches!(outcome, Outcome::OnlyCopied(Why::TargetChanged)));
+        // The hotkey found no window, and the one that is remembered is from long ago.
+        let old = World::new();
+        let target = Target::new(None, None, &slow(), true);
+        let second = paste(&text("a"), Then::default(), &target, &old);
 
         let closed = World::new();
         closed.then_during_waits(vec![Box::new(|world| {
-            world.app.replace(None);
             world.blocked.set(Some(Blocked::NoTarget));
         })]);
-        let outcome = closed.paste_clip(&text("a"), &slow());
-        assert!(matches!(
-            outcome,
-            Outcome::OnlyCopied(Why::Blocked(Blocked::NoTarget))
-        ));
+        let third = closed.paste_clip(&text("a"), &slow());
 
-        for world in [gone, before, during, closed] {
-            assert_eq!(world.fake.written(), text("a"));
+        for (outcome, world, fronts) in [(first, never, 0), (second, old, 0), (third, closed, 1)] {
+            assert!(
+                matches!(
+                    outcome,
+                    Outcome::OnlyCopied(Why::Blocked(Blocked::NoTarget))
+                ),
+                "{outcome:?}"
+            );
+            assert_eq!(*world.clipboard.borrow(), text("a"));
+            assert_eq!(world.fronts(), fronts);
             assert!(world.pressed().is_empty());
         }
     }
 
     #[test]
+    fn another_window_of_the_same_program_gets_nothing() {
+        // The program may also have no name.
+        for app in [Some(NOTEPAD), None] {
+            let before = World::new();
+            before.app.set(app);
+            let target = before.command(&slow());
+            before.remember(SECOND);
+            let first = paste(&text("a"), Then::default(), &target, &before);
+            assert_eq!(before.fronts(), 0);
+
+            let during = World::new();
+            during.app.set(app);
+            during.then_during_waits(vec![Box::new(|world| world.remember(SECOND))]);
+            let second = during.paste_clip(&text("a"), &slow());
+
+            for (outcome, world) in [(first, before), (second, during)] {
+                assert!(
+                    matches!(outcome, Outcome::OnlyCopied(Why::TargetChanged)),
+                    "{outcome:?}"
+                );
+                assert_eq!(*world.clipboard.borrow(), text("a"));
+                assert!(world.pressed().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_lost_front_is_not_taken_back() {
+        let world = World::new();
+        world.then_during_waits(vec![Box::new(|world| world.front.set(Some(SECOND)))]);
+        let outcome = world.paste_clip(&text("a"), &slow());
+        assert!(
+            matches!(
+                outcome,
+                Outcome::OnlyCopied(Why::Blocked(Blocked::NotInFront))
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(world.front.get(), Some(SECOND));
+        assert!(world.pressed().is_empty());
+    }
+
+    #[test]
     fn what_another_program_copied_is_never_pasted() {
+        for event in other_copies() {
+            let world = World::new();
+            world.then_during_waits(vec![event]);
+            let outcome = world.paste_clip(&text("a"), &slow());
+            assert!(matches!(outcome, Outcome::Replaced), "{outcome:?}");
+            assert!(world.pressed().is_empty());
+        }
+        // The answer must not say that the clip is on the clipboard.
         let world = World::new();
         world.then_during_waits(vec![Box::new(|world| {
-            world.fake.copy(capture(text("other")));
+            world.copy(text("other"));
+            world.remember(SECOND);
         })]);
         let outcome = world.paste_clip(&text("a"), &slow());
-        assert!(matches!(outcome, Outcome::Replaced));
-        assert!(world.pressed().is_empty());
+        assert!(matches!(outcome, Outcome::Replaced), "{outcome:?}");
     }
 
     #[test]
     fn a_write_is_confirmed_before_the_paste() {
         let world = World::new();
-        world.busy_checks.set(CHECKS - 1);
+        world.is_overwritten.set(true);
         let outcome = world.paste_clip(&text("a"), &Settings::default());
-        assert!(matches!(outcome, Outcome::Pasted));
-        let world = World::new();
-        world.busy_checks.set(CHECKS);
-        let outcome = world.paste_clip(&text("a"), &Settings::default());
-        assert!(matches!(
-            outcome,
-            Outcome::OnlyCopied(Why::Unconfirmed(Error::Busy))
-        ));
+        assert!(matches!(outcome, Outcome::Replaced));
+        assert_eq!(world.fronts(), 0);
         assert!(world.pressed().is_empty());
-        assert!(!world.did.borrow().contains(&Did::Front));
     }
 
     #[test]
     fn without_a_write_nothing_is_pasted() {
         let world = World::new();
-        world.refuses_writes.set(true);
+        world.refuses_writes.set(Some(|| Error::Busy));
         let outcome = world.paste_clip(&text("a"), &Settings::default());
         assert!(matches!(outcome, Outcome::NotCopied(Error::Busy)));
         assert_eq!(*world.did.borrow(), [Did::Write]);
@@ -1063,53 +1284,86 @@ mod desk_tests {
     }
 
     #[test]
-    fn arrows_and_enter_follow_once_the_clip_was_taken() {
-        let then = Then {
-            left: 2,
-            enter: true,
-        };
-        let world = World::new();
-        let target = world.target(&Settings::default());
-        let outcome = world.with_desk(|desk| paste(&text("a"), then, &target, desk));
-        assert!(matches!(outcome, Outcome::Pasted));
-        let did = world.did.borrow();
-        assert_eq!(
-            did[did.len() - 3..],
-            [
-                Did::Press(keys(&[USUAL_KEYS])),
-                Did::Wait(TAKING),
-                Did::Press(keys(&["Left", "Left", "Enter"])),
-            ]
-        );
+    fn arrows_or_enter_follow_once_the_clip_was_taken() {
+        // Both together would press Enter in the middle of the text.
+        for (left, enter, expected) in [
+            (2, false, &["Left", "Left"][..]),
+            (0, true, &["Enter"]),
+            (2, true, &["Enter"]),
+        ] {
+            let world = World::new();
+            let target = world.command(&Settings::default());
+            let outcome = paste(&text("a"), Then { left, enter }, &target, &world);
+            assert!(matches!(outcome, Outcome::Pasted));
+            let did = world.did.borrow();
+            assert_eq!(
+                did[did.len() - 4..],
+                [
+                    Did::Press(keys(&[USUAL_KEYS])),
+                    Did::Wait(TAKING),
+                    Did::Check,
+                    Did::Press(keys(expected)),
+                ]
+            );
+        }
     }
 
-    #[test]
-    fn enter_is_never_pressed_without_the_paste() {
+    fn paste_and_enter(world: &World) -> Outcome {
         let then = Then {
             left: 0,
             enter: true,
         };
+        paste(&text("a"), then, &world.command(&slow()), world)
+    }
+
+    #[test]
+    fn enter_is_never_pressed_without_the_paste() {
         let world = World::new();
-        world.blocked.set(Some(Blocked::NotInFront));
-        let target = world.target(&Settings::default());
-        let outcome = world.with_desk(|desk| paste(&text("a"), then, &target, desk));
+        world.blocked.set(Some(Blocked::NeedsPermission));
+        let outcome = paste_and_enter(&world);
         assert!(matches!(
             outcome,
-            Outcome::OnlyCopied(Why::Blocked(Blocked::NotInFront))
+            Outcome::OnlyCopied(Why::Blocked(Blocked::NeedsPermission))
         ));
         assert!(world.pressed().is_empty());
 
-        let world = World::new();
-        world.then_during_waits(vec![
-            Box::new(|_| ()),
-            Box::new(|world| world.blocked.set(Some(Blocked::NoTarget))),
-        ]);
-        let outcome = world.with_desk(|desk| paste(&text("a"), then, &target, desk));
+        // The program may have taken the other copy.
+        for event in other_copies() {
+            let world = World::new();
+            world.then_during_waits(vec![Box::new(|_| ()), event]);
+            let outcome = paste_and_enter(&world);
+            assert!(
+                matches!(outcome, Outcome::Unfinished(Why::Replaced)),
+                "{outcome:?}"
+            );
+            assert_eq!(world.pressed(), [keys(&[USUAL_KEYS])]);
+        }
+    }
+
+    #[test]
+    fn enter_goes_to_the_window_of_the_paste_only() {
+        let after_the_paste = |event: Event| {
+            let world = World::new();
+            world.then_during_waits(vec![Box::new(|_| ()), event]);
+            let outcome = paste_and_enter(&world);
+            assert_eq!(world.pressed(), [keys(&[USUAL_KEYS])]);
+            assert_eq!(world.fronts(), 1);
+            outcome
+        };
         assert!(matches!(
-            outcome,
+            after_the_paste(Box::new(|world| world.remember(SECOND))),
+            Outcome::Unfinished(Why::TargetChanged)
+        ));
+        assert!(matches!(
+            after_the_paste(Box::new(|world| world.front.set(None))),
+            Outcome::Unfinished(Why::Blocked(Blocked::NotInFront))
+        ));
+        assert!(matches!(
+            after_the_paste(Box::new(|world| {
+                world.blocked.set(Some(Blocked::NoTarget));
+            })),
             Outcome::Unfinished(Why::Blocked(Blocked::NoTarget))
         ));
-        assert_eq!(world.pressed(), [keys(&[USUAL_KEYS])]);
     }
 
     #[test]
@@ -1128,12 +1382,12 @@ mod desk_tests {
         };
         let filled = fill(store.formats(id).unwrap(), &values).unwrap();
         let world = World::new();
-        let target = world.target(&Settings::default());
         let then = Then {
             left: filled.left,
             enter: false,
         };
-        let outcome = world.with_desk(|desk| paste(&filled.formats, then, &target, desk));
+        let target = world.command(&Settings::default());
+        let outcome = paste(&filled.formats, then, &target, &world);
         assert!(matches!(outcome, Outcome::Pasted));
         assert_eq!(*world.pasted.borrow(), [text("<copied>")]);
         assert_eq!(world.pressed()[1], keys(&["Left"]));
@@ -1171,10 +1425,15 @@ mod desk_tests {
         }
 
         fn press(&mut self) -> Option<Turn> {
-            let target = self.world.target(&Settings::default());
+            let target = self.world.command(&Settings::default());
             let read = |id| self.store.formats(id);
-            let next = |desk: &Desk| self.queue.next(read, &target, desk);
-            self.world.with_desk(next).unwrap()
+            self.queue.next(read, &target, &self.world).unwrap()
+        }
+
+        /// The person presses Esc.
+        fn end(&self) -> Event {
+            let ended = self.ended.clone();
+            Box::new(move |_| ended.store(true, Ordering::Relaxed))
         }
     }
 
@@ -1224,10 +1483,20 @@ mod desk_tests {
             add(&mut line.store, text(format!("new {n}")));
             // Copied again, so that it moves to the top of the history.
             add(&mut line.store, line.clips[3].clone());
-            line.world.fake.copy(capture(text("new")));
+            line.world.copy(text("new"));
             line.press().unwrap();
         }
         assert_eq!(*line.world.pasted.borrow(), line.clips);
+    }
+
+    #[test]
+    fn a_second_tap_on_the_queue_key_stays_a_hotkey() {
+        let mut line = Line::new();
+        line.press().unwrap();
+        assert_eq!(
+            line.world.did.borrow()[..2],
+            [Did::LetGo(MODIFIERS_HELD), Did::Write]
+        );
     }
 
     #[test]
@@ -1237,99 +1506,197 @@ mod desk_tests {
         line.ended.store(true, Ordering::Relaxed);
         assert!(line.press().is_none());
         assert_eq!(line.world.pressed().len(), 1);
+
+        let mut line = Line::new();
+        line.world.while_keys_are_held.replace(Some(line.end()));
+        assert!(line.press().is_none());
+        assert_eq!(*line.world.did.borrow(), [Did::LetGo(MODIFIERS_HELD)]);
+
+        let mut line = Line::new();
+        line.world.then_during_waits(vec![line.end()]);
+        let turn = line.press().unwrap();
+        assert!(matches!(turn.outcome, Outcome::OnlyCopied(Why::Ended)));
+        assert_eq!(turn.progress, progress(4, 0, 0, 4));
+        assert!(line.world.pressed().is_empty());
+        assert!(line.press().is_none());
     }
 
     #[test]
-    fn a_clip_that_missed_the_clipboard_has_its_turn_again() {
+    fn a_clip_that_was_not_pasted_has_its_turn_again() {
         let mut line = Line::new();
-        line.world.refuses_writes.set(true);
-        let turn = line.press().unwrap();
-        assert!(matches!(turn.outcome, Outcome::NotCopied(Error::Busy)));
-        assert_eq!(turn.progress, progress(4, 0, 0, 4));
-        line.world.refuses_writes.set(false);
-        line.world.then_during_waits(vec![Box::new(|world| {
-            world.fake.copy(capture(text("other")));
-        })]);
-        assert!(matches!(line.press().unwrap().outcome, Outcome::Replaced));
-        line.press().unwrap();
-        assert_eq!(*line.world.pasted.borrow(), line.clips[..1]);
-        // On the clipboard it can be pasted by hand, so the next press goes on.
-        line.world.blocked.set(Some(Blocked::NeedsPermission));
-        let turn = line.press().unwrap();
-        assert!(matches!(turn.outcome, Outcome::OnlyCopied(_)));
-        assert_eq!(turn.progress, progress(4, 1, 0, 2));
-        assert_eq!(line.world.fake.written(), line.clips[1]);
+        let again = |line: &mut Line, is_right: fn(&Outcome) -> bool| {
+            let turn = line.press().unwrap();
+            assert!(is_right(&turn.outcome), "{:?}", turn.outcome);
+            assert_eq!(turn.progress, progress(4, 0, 0, 4));
+        };
+        line.world.refuses_writes.set(Some(|| Error::Busy));
+        again(&mut line, |o| matches!(o, Outcome::NotCopied(Error::Busy)));
+        line.world.refuses_writes.set(None);
+
+        line.world
+            .then_during_waits(vec![Box::new(|world| world.copy(text("other")))]);
+        again(&mut line, |o| matches!(o, Outcome::Replaced));
+
+        // The next press comes from another window while this one still waits.
+        line.world
+            .then_during_waits(vec![Box::new(|world| world.remember(SECOND))]);
+        again(&mut line, |o| {
+            matches!(o, Outcome::OnlyCopied(Why::TargetChanged))
+        });
+
+        line.world
+            .then_during_waits(vec![Box::new(|world| world.front.set(None))]);
+        again(&mut line, |o| {
+            matches!(o, Outcome::OnlyCopied(Why::Blocked(Blocked::NotInFront)))
+        });
+
+        line.world.blocked.set(Some(Blocked::NoTarget));
+        again(&mut line, |o| {
+            matches!(o, Outcome::OnlyCopied(Why::Blocked(Blocked::NoTarget)))
+        });
+        line.world.blocked.set(None);
+
+        let partly = Why::Partly(Error::Os("3 of 4".into()));
+        line.world.refuses_keys.replace(Some(partly));
+        again(&mut line, |o| {
+            matches!(o, Outcome::OnlyCopied(Why::Partly(_)))
+        });
+
+        for _ in 0..4 {
+            line.press().unwrap();
+        }
+        assert_eq!(*line.world.pasted.borrow(), line.clips);
+    }
+
+    // On the clipboard it can be pasted by hand, so the next press goes on.
+    #[test]
+    fn a_clip_that_would_fail_again_makes_room_for_the_next() {
+        let mut line = Line::new();
+        for (left, blocked) in [(3, Blocked::NeedsPermission), (2, Blocked::ElevatedTarget)] {
+            line.world.blocked.set(Some(blocked));
+            let turn = line.press().unwrap();
+            assert!(matches!(turn.outcome, Outcome::OnlyCopied(_)));
+            assert_eq!(turn.progress, progress(4, 0, 0, left));
+            assert_eq!(*line.world.clipboard.borrow(), line.clips[3 - left]);
+        }
+        line.world.blocked.set(None);
+        let no_key = Why::Keys(Error::Os("no such key".into()));
+        line.world.refuses_keys.replace(Some(no_key));
+        assert_eq!(line.press().unwrap().progress, progress(4, 0, 0, 1));
+        let no_format = || Error::Os("nothing to put on the clipboard".into());
+        line.world.refuses_writes.set(Some(no_format));
+        assert_eq!(line.press().unwrap().progress, progress(4, 0, 0, 0));
     }
 
     #[test]
     fn an_unreadable_history_keeps_the_queue() {
         let mut line = Line::new();
-        let target = line.world.target(&Settings::default());
-        let failed = line
-            .world
-            .with_desk(|desk| line.queue.next(|_| Err("broken"), &target, desk));
+        let target = line.world.command(&Settings::default());
+        let failed = line.queue.next(|_| Err("broken"), &target, &line.world);
         assert_eq!(failed.err(), Some("broken"));
         assert_eq!(line.press().unwrap().progress, progress(4, 1, 0, 3));
     }
 
     fn type_clip(world: &World, clip: &[Format], agreed: bool) -> Typing {
-        let target = world.target(&Settings::default());
-        let stop = AtomicBool::new(false);
-        world.with_desk(|desk| type_out(clip, agreed, &target, &stop, desk))
+        let target = world.command(&slow());
+        type_out(clip, agreed, &target, &AtomicBool::new(false), world)
     }
 
     #[test]
-    fn long_text_asks_before_typing() {
+    fn typing_asks_before_it_touches_anything() {
+        for (text, question) in [
+            (text("é".repeat(2001)), (Some(2001), 0)),
+            (text("secret\n"), (None, 1)),
+        ] {
+            let world = World::new();
+            let (long, enters) = question;
+            let typing = type_clip(&world, &text, false);
+            assert!(
+                matches!(typing, Typing::Ask(q) if q == TypingQuestion { long, enters }),
+                "{typing:?}"
+            );
+            assert!(world.did.borrow().is_empty());
+            assert!(matches!(type_clip(&world, &text, true), Typing::Done));
+            let delay = Duration::from_millis(10);
+            let typed = String::from_utf8(text[0].data.clone()).unwrap();
+            assert_eq!(*world.typed.borrow(), [(typed, delay)]);
+        }
+    }
+
+    // The clipboard is left alone.
+    #[test]
+    fn typing_waits_for_a_slow_window_too() {
         let world = World::new();
-        let short = text("é".repeat(2000));
-        assert_eq!(typing_question(&short), None);
-        assert!(matches!(type_clip(&world, &short, false), Typing::Done));
-        let long = text("é".repeat(2001));
-        assert_eq!(typing_question(&long), Some(2001));
-        assert!(matches!(type_clip(&world, &long, false), Typing::Ask(2001)));
-        assert_eq!(world.typed.borrow().len(), 1);
-        assert!(matches!(type_clip(&world, &long, true), Typing::Done));
-        let delay = Duration::from_millis(10);
-        assert_eq!(world.typed.borrow()[1], ("é".repeat(2001), delay));
-        // The clipboard is not touched.
-        assert!(world.did.borrow().is_empty());
+        assert!(matches!(type_clip(&world, &text("a"), false), Typing::Done));
+        assert_eq!(*world.did.borrow(), [Did::Front, Did::Wait(LONG_WAIT)]);
     }
 
     #[test]
     fn stopped_typing_says_how_far_it_got() {
-        let world = World::new();
-        let stopped = Typed {
-            typed: 3,
-            finished: false,
-        };
-        world.typing.replace(Some(Ok(stopped)));
-        assert!(matches!(
-            type_clip(&world, &text("a\r\nbé"), false),
-            Typing::Stopped { typed: 3, total: 5 }
-        ));
+        for (waits, expected) in [(0, 0), (3, 3)] {
+            let world = World::new();
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut events: Vec<Event> = Vec::new();
+            events.resize_with(waits, || Box::new(|_| ()));
+            let flag = stop.clone();
+            events.push(Box::new(move |_| flag.store(true, Ordering::Relaxed)));
+            world.then_during_waits(events);
+            let target = world.command(&slow());
+            let typing = type_out(&text("a\r\nbé"), true, &target, &stop, &world);
+            assert!(
+                matches!(typing, Typing::Stopped { typed, total: 5 } if typed == expected),
+                "{typing:?}"
+            );
+        }
     }
 
     #[test]
     fn refused_typing_gives_the_reason() {
         let world = World::new();
-        world.typing.replace(Some(Err(Error::Os("let go".into()))));
+        world.refuses_typing.set(true);
         let Typing::Refused(error) = type_clip(&world, &text("a"), false) else {
             panic!("not refused");
         };
         assert_eq!(error.to_string(), "let go");
+        let world = World::new();
         let image = [format("image/png", b"picture")];
         assert!(matches!(type_clip(&world, &image, false), Typing::Nothing));
-        assert_eq!(world.typed.borrow().len(), 1);
+        assert!(world.did.borrow().is_empty());
     }
 
     #[test]
-    fn nothing_is_typed_into_another_app() {
-        let world = World::new();
-        let target = world.target(&Settings::default());
-        world.app.replace(Some("other.exe".into()));
+    fn nothing_is_typed_into_another_window() {
+        let before = World::new();
+        let target = before.command(&slow());
+        before.remember(SECOND);
         let stop = AtomicBool::new(false);
-        let typing = world.with_desk(|desk| type_out(&text("a"), true, &target, &stop, desk));
-        assert!(matches!(typing, Typing::TargetChanged));
-        assert!(world.typed.borrow().is_empty());
+        let typing = type_out(&text("a"), true, &target, &stop, &before);
+        assert!(matches!(typing, Typing::NotTyped(Why::TargetChanged)));
+        assert_eq!(before.fronts(), 0);
+
+        let during = World::new();
+        during.then_during_waits(vec![Box::new(|world| world.remember(SECOND))]);
+        assert!(matches!(
+            type_clip(&during, &text("a"), true),
+            Typing::NotTyped(Why::TargetChanged)
+        ));
+
+        let lost = World::new();
+        lost.then_during_waits(vec![Box::new(|world| world.front.set(None))]);
+        assert!(matches!(
+            type_clip(&lost, &text("a"), true),
+            Typing::Refused(_)
+        ));
+        assert_eq!(lost.fronts(), 1);
+
+        let gone = World::new();
+        gone.blocked.set(Some(Blocked::NoTarget));
+        assert!(matches!(
+            type_clip(&gone, &text("a"), true),
+            Typing::NotTyped(Why::Blocked(Blocked::NoTarget))
+        ));
+        for world in [before, during, lost, gone] {
+            assert!(world.typed.borrow().is_empty());
+        }
     }
 }
