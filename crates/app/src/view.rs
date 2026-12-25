@@ -889,12 +889,13 @@ impl View {
 
         let old = selected(&window);
         let searched = self.search.replace(Search::Done) != Search::Done;
-        let index = if searched {
-            0
-        } else {
-            let kept = self.rows.borrow().get(old).map(|row| row.id);
-            let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
-            found.unwrap_or(old.min(rows.len().saturating_sub(1)))
+        let kept = self.rows.borrow().get(old).map(|row| row.id);
+        let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
+        let clicked = self.clicked.get();
+        let index = match found {
+            Some(index) if !searched || clicked => index,
+            _ if searched => 0,
+            _ => old.min(rows.len().saturating_sub(1)),
         };
         self.rows.replace(rows);
         window.set_loading(false);
@@ -915,8 +916,12 @@ impl View {
         }
         self.show_keys(&window);
         self.preview();
-        for id in self.waiting.take() {
-            window.invoke_run(id);
+        let waiting = self.waiting.take();
+        // The person has clicked since, so none of these keys is about that row.
+        if !clicked {
+            for id in waiting {
+                window.invoke_run(id);
+            }
         }
     }
 

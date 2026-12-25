@@ -702,6 +702,25 @@ fn keys_after_a_click_during_a_search_are_for_the_rows_that_are_there() {
 }
 
 #[test]
+fn a_click_during_a_search_keeps_its_clip_when_the_rows_come() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.type_text("apple");
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    app.select(2);
+    assert_eq!(app.selected_line(), "apple");
+    app.until("the rows", |app| app.lines().len() == 2);
+    app.wait();
+    assert_eq!(
+        (app.selected_line().as_str(), app.fake.written()),
+        ("apple", vec![])
+    );
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
 fn a_move_after_a_click_during_a_search_is_not_made_again_in_its_rows() {
     let app = App::open_with(&["apple", "apple pie", "pear"]);
     app.type_text("apple");
