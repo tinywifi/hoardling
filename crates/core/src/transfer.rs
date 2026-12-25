@@ -492,6 +492,20 @@ const UNFINISHED_KEY: &str = ".restore-new.key";
 // The one that counts comes first, before its key.
 const COPIES: [&str; 4] = [READY, READY_KEY, UNFINISHED, UNFINISHED_KEY];
 
+/// What opens an encrypted backup.
+pub enum Unlock<'a> {
+    /// The one of the time when the backup was made.
+    Password(&'a str),
+    /// For a history that is opened with the login, Touch ID or Windows Hello. It has
+    /// to come out of the key file of the backup, by [`login_blob`](lock::login_blob)
+    /// or [`presence_blob`](lock::presence_blob) of the backup and
+    /// [`unlock_with_login`](lock::unlock_with_login). Never take the key of the
+    /// history that is open now. It can open an older backup as well, but that one's
+    /// key file may only know a password that the person has forgotten, and then
+    /// nothing opens the restored history at the next start.
+    Key(&'a DbKey),
+}
+
 /// Puts a backup in the place of the history, which must be closed, also in another
 /// program. The history that was there is renamed and never deleted. Returns its new
 /// name, or None if there was none.
@@ -501,15 +515,17 @@ const COPIES: [&str; 4] = [READY, READY_KEY, UNFINISHED, UNFINISHED_KEY];
 /// also be that the old one has its new name already: look for a `<name>.kept-<ms>`
 /// that was not there before, and tell the person.
 ///
-/// An encrypted backup needs its key file beside it and the password of that time,
-/// which is the password of the history from then on.
+/// An encrypted backup needs its key file beside it. What opens the backup opens the
+/// history from then on, so tell the person which password counts. A key file in
+/// which the password is damaged is [`LockError::KeyFileDamaged`], also with a key.
+/// [`change_password`](lock::change_password) mends it.
 ///
 /// Whoever opens the history before this returns gets [`LockError::InUse`], and so
 /// does this if another restore is running or the encryption is changing. An
 /// encrypted history that is open already is not always noticed.
 pub fn restore(
     backup: &Path,
-    password: Option<&str>,
+    unlock: Option<Unlock<'_>>,
     history: &Path,
 ) -> Result<Option<PathBuf>, Error> {
     // Until the end, because whoever opens the history would take the copies for left
@@ -525,13 +541,13 @@ pub fn restore(
     if beside("-wal") || beside("-journal") {
         return Err(Error::NotClosed);
     }
-    let password = match (lock::is_encrypted(backup)?, password) {
+    let unlock = match (lock::is_encrypted(backup)?, unlock) {
         (true, None) => return Err(Error::NeedsPassword),
-        (true, password) => password,
+        (true, unlock) => unlock,
         (false, _) if present != Found::Plain => return Err(Error::NotEncrypted),
         (false, _) => None,
     };
-    fetch(backup, password, history)
+    fetch(backup, unlock, history)
         .and_then(|()| swap_in(history))
         .inspect_err(|_| {
             // Without a history the next `Store::open` has to use the copy.
@@ -577,16 +593,24 @@ fn is_open(history: &Path) -> bool {
 }
 
 // Brings a copy that is ready for `finish`.
-fn fetch(backup: &Path, password: Option<&str>, history: &Path) -> Result<(), Error> {
+fn fetch(backup: &Path, unlock: Option<Unlock<'_>>, history: &Path) -> Result<(), Error> {
     let [new, new_key] = [UNFINISHED, UNFINISHED_KEY].map(|ending| with_ending(history, ending));
-    let key = match password {
+    let key = match unlock {
         None => None,
-        Some(password) => {
+        Some(unlock) => {
             match copy(&with_ending(backup, ".key"), &new_key) {
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    return Err(LockError::KeyFileMissing.into());
+                }
                 copied => copied?,
             }
-            Some(lock::unlock(&new, password)?)
+            Some(match unlock {
+                Unlock::Password(password) => lock::unlock(&new, password)?,
+                Unlock::Key(key) => {
+                    lock::check_key_file(&new)?;
+                    lock::unlock_with_login(&new, key.bytes())?
+                }
+            })
         }
     };
     copy(backup, &new)?;
@@ -863,7 +887,8 @@ mod tests {
         }
         assert_eq!(check_backup(&to, Some(&key)).unwrap(), 1);
 
-        let kept = restore(&to, Some("secret"), &path).unwrap().unwrap();
+        let unlock = Unlock::Password("secret");
+        let kept = restore(&to, Some(unlock), &path).unwrap().unwrap();
         let key = lock::unlock(&path, "secret").unwrap();
         assert_eq!(list(&open_encrypted(&path, &key)), ["MARKERWORD"]);
         assert_eq!(list(&open_encrypted(&kept, &key)), ["later", "MARKERWORD"]);

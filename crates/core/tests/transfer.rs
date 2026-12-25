@@ -1,7 +1,9 @@
 use hoardling_core::archive::{ArchiveError, Reader};
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Expiry, Format, HotkeyTarget, ImportError, Incoming,
-    Origin, Outcome, Pin, Query, Skipped, Store, check_backup, lock, restore,
+    Origin, Outcome, Pin, Query, Skipped, Store, Unlock, check_backup,
+    lock::{self, LockError},
+    restore,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -877,19 +879,19 @@ fn an_encrypted_backup_is_restored_with_its_key_file() {
         Err(Error::NeedsPassword)
     ));
     assert!(matches!(
-        restore(&to, Some("wrong"), &path),
-        Err(Error::Lock(lock::LockError::WrongPassword))
+        restore(&to, Some(Unlock::Password("wrong")), &path),
+        Err(Error::Lock(LockError::WrongPassword))
     ));
     fs::rename(file("backup.db.key"), file("elsewhere")).unwrap();
     assert!(matches!(
-        restore(&to, Some("then"), &path),
-        Err(Error::Lock(lock::LockError::KeyFileMissing))
+        restore(&to, Some(Unlock::Password("then")), &path),
+        Err(Error::Lock(LockError::KeyFileMissing))
     ));
     fs::rename(file("elsewhere"), file("backup.db.key")).unwrap();
     assert_eq!(fs::read(&path).unwrap(), before);
     assert!(!files(dir.path()).iter().any(|n| n.contains("restore")));
 
-    restore(&to, Some("then"), &path).unwrap();
+    restore(&to, Some(Unlock::Password("then")), &path).unwrap();
     let conn = Connection::open(&path).unwrap();
     lock::unlock(&path, "then").unwrap().apply(&conn).unwrap();
     let clip: String = conn
@@ -907,7 +909,9 @@ fn an_encrypted_backup_is_restored_with_its_key_file() {
 
     // The key file of the history that goes stays with it.
     fs::copy(&to, &path).unwrap();
-    let kept = restore(&to, Some("then"), &path).unwrap().unwrap();
+    let kept = restore(&to, Some(Unlock::Password("then")), &path)
+        .unwrap()
+        .unwrap();
     let mut key_file = kept.into_os_string();
     key_file.push(".key");
     assert!(Path::new(&key_file).exists());
@@ -1072,4 +1076,72 @@ fn a_history_can_be_restored_from_itself_and_from_what_was_set_aside() {
     let second = restore(&first, None, &path).unwrap().unwrap();
     assert_eq!(previews(&open(&path)), ["mine"]);
     assert!(first.exists() && second.exists());
+}
+
+#[test]
+fn a_foreign_key_file_beside_the_backup_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    for name in ["now.db", "past.db", "foreign.db"] {
+        add(&mut open(&at(name)), name, 1);
+        lock::encrypt(&at(name), "secret").unwrap();
+    }
+    fs::copy(at("foreign.db.key"), at("past.db.key")).unwrap();
+    let before = fs::read(at("now.db")).unwrap();
+    let refused = restore(
+        &at("past.db"),
+        Some(Unlock::Password("secret")),
+        &at("now.db"),
+    );
+    assert!(
+        matches!(refused, Err(Error::Lock(LockError::KeyDoesNotFit))),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(at("now.db")).unwrap(), before);
+    assert!(
+        !files(dir.path())
+            .iter()
+            .any(|name| name.contains("restore"))
+    );
+}
+
+#[test]
+fn a_key_opens_a_backup_only_with_the_key_file_that_it_belongs_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    let key = lock::encrypt(&to, "then").unwrap();
+    let foreign = dir.path().join("foreign.db");
+    add(&mut open(&foreign), "foreign", 1);
+    let foreign_key = lock::encrypt(&foreign, "then").unwrap();
+    let key_file = dir.path().join("backup.db.key");
+    let whole = fs::read_to_string(&key_file).unwrap();
+    let password = whole.find("password").unwrap();
+    let refused = |key| {
+        let refused = restore(&to, Some(Unlock::Key(key)), &path).unwrap_err();
+        assert_eq!(previews(&open(&path)), ["present"]);
+        match refused {
+            Error::Lock(why) => why,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(matches!(refused(&foreign_key), LockError::WrongKey));
+    // Both keep the line by which the key is recognised, and no password opens them.
+    let cut_off = &whole[..password];
+    let damaged = format!("{}00\n", whole.trim_end());
+    for text in [cut_off, &damaged] {
+        fs::write(&key_file, text).unwrap();
+        assert!(matches!(refused(&key), LockError::KeyFileDamaged));
+    }
+    fs::remove_file(&key_file).unwrap();
+    assert!(matches!(refused(&key), LockError::KeyFileMissing));
+
+    fs::write(&key_file, damaged).unwrap();
+    lock::change_password(&to, &key, "now").unwrap();
+    restore(&to, Some(Unlock::Key(&key)), &path).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    lock::unlock(&path, "now").unwrap().apply(&conn).unwrap();
+    let clip: String = conn
+        .query_row("SELECT preview FROM clips", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(clip, "past");
 }
