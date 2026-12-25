@@ -1104,6 +1104,17 @@ fn damage_to_the_clips_is_not_blamed_on_the_index() {
 }
 
 #[test]
+fn a_search_with_a_nul_is_not_blamed_on_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 20);
+    store.add(&text("filler abc\0def", 100)).unwrap();
+    assert_eq!(hits(&store, "abc\0def"), 1);
+    assert_eq!(hits(&store, "\0\0\0"), 0);
+    assert_index_is_whole(&path, "filler", 21);
+}
+
+#[test]
 fn a_rebuild_leaves_out_clips_that_cannot_be_read() {
     for table in ["formats", "clips", "formats_clip"] {
         for at in [0, 50, 100] {

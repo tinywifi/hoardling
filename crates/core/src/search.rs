@@ -134,7 +134,9 @@ impl Store {
         match &q.matching {
             Match::All => Ok(indexed(self.run_indexed(Sql::new(q), limit)?)),
             Match::Plain(text) => {
-                if text.chars().count() >= 3 && self.index_is_whole()? {
+                // FTS5 reads a phrase only up to a NUL, and then reports an error.
+                let fits = text.chars().count() >= 3 && !text.contains('\0');
+                if fits && self.index_is_whole()? {
                     match self.search_index(q, text, limit) {
                         Err(e) if may_be_the_index(&e) => self.check_index(text),
                         found => return Ok(found?),
