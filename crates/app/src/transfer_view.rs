@@ -921,7 +921,7 @@ mod tests {
             };
             let lines = done.lines(&Lang::new("de", &[])).join(" ");
             assert!(
-                !lines.contains("transfer.") && !lines.contains("Andere"),
+                !lines.contains("transfer.") && !lines.contains("andere Gründe"),
                 "{lines}"
             );
         }
