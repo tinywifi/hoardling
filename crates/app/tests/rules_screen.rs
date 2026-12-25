@@ -40,7 +40,7 @@ slint::slint! {
     export component Frame inherits Window {
         in property <[Hint]> keys;
         in property <string> search: "Search";
-        out property <RuleSpot> spot: screen.spot;
+        out property <RuleSpot> spot: Rules.spot;
         callback escaped();
 
         public function open() {
@@ -48,7 +48,7 @@ slint::slint! {
         }
 
         public function leave() {
-            screen.leave();
+            Rules.leave();
         }
 
         preferred-width: 720px;
