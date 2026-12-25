@@ -55,7 +55,8 @@ pub struct Rescue {
     old: Connection,
     /// Clips that are now whole in the new history, or were there before.
     pub copied: u64,
-    /// Clips that cannot be read, or only in part. Such a part is copied too.
+    /// Clips that cannot be read, or only in part. Such a part is copied too,
+    /// unless it is only the original of a changed clip.
     /// So does a clip count that the new history had already, but without a
     /// format or the original that it has here: those are not copied. Warn the
     /// person before the old files are deleted if this is not 0.
@@ -113,7 +114,7 @@ impl Rescue {
             .filter(|c| both(&c.name) && !NOT_COPIED.contains(&c.name.as_str()))
             .collect();
         let deleted = if both("deleted_at") {
-            "deleted_at IS NOT NULL"
+            "typeof(deleted_at) = 'integer'"
         } else {
             "0"
         };
@@ -123,7 +124,11 @@ impl Rescue {
             copied: 0,
             unreadable: 0,
             tables: vec![
-                ("clips", format!("seq, {deleted}")),
+                // With a wrong place the clip only comes after the others.
+                (
+                    "clips",
+                    format!("iif(typeof(seq) = 'integer', seq, 0), {deleted}"),
+                ),
                 ("formats", "clip_id, 0".into()),
             ],
             next_id: 0,
@@ -442,7 +447,9 @@ impl Column {
         }
     }
 
-    // A clip with a time of 0 would be the first to go over the limits.
+    // A clip with a time of 0 would be the first to go over the limits. A secret
+    // that was to go by itself stays if damage has hit just that: its own expiry
+    // time or the mark to wipe it after a paste.
     fn default(&self) -> Value {
         match self.name.as_str() {
             _ if self.can_be_null => Value::Null,

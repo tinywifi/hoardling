@@ -374,6 +374,24 @@ fn a_value_of_the_wrong_kind_is_left_out_and_the_clip_comes_back() {
 }
 
 #[test]
+fn a_clip_whose_place_or_time_of_deletion_is_damaged_comes_back() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    for (i, name) in ["a", "b", "c"].iter().enumerate() {
+        add(&mut store, &text(name, i as i64));
+    }
+    drop(store);
+    sql(
+        &old,
+        "UPDATE clips SET deleted_at = 'then' WHERE id = 2;
+         UPDATE clips SET seq = 'last' WHERE id = 3;",
+    );
+    let mut store = open(&new);
+    assert_eq!(rescue_all(&old, &mut store), (3, 0));
+    assert_eq!(previews(&store), ["b", "a", "c"]);
+}
+
+#[test]
 fn starting_again_copies_only_the_rest() {
     let (_dir, old, new) = two_histories();
     let mut store = open(&old);
