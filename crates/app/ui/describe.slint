@@ -51,6 +51,7 @@ export global Describe {
 
     // Goes up when a page or its question changes. A press that began before is no answer to it.
     out property <int> turns;
+    property <duration> turned-at: -1s;
 
     // With the id 0 there is none.
     property <Subject> pointed;
@@ -69,6 +70,13 @@ export global Describe {
 
     public function turn-page() {
         self.turns += 1;
+        self.turned-at = animation-tick();
+    }
+
+    // Whether a press may count. Slint holds a finger back for 100 ms on a page that scrolls and then
+    // hands it on past what Calm lays over the page.
+    public function is-settled() -> bool {
+        return animation-tick() - self.turned-at >= 500ms;
     }
 
     public function point-at(control: Subject) {
@@ -229,7 +237,7 @@ export component Described inherits Rectangle {
         }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
-                self.began = Describe.turns;
+                self.began = Describe.is-settled() ? Describe.turns : -1;
                 Describe.close();
             }
         }

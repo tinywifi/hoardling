@@ -168,7 +168,7 @@ component Press inherits TouchArea {
         let x = self.absolute-position.x + self.mouse-x;
         let y = self.absolute-position.y + self.mouse-y;
         if event.kind == PointerEventKind.down {
-            self.began = true;
+            self.began = Describe.is-settled();
             self.began-on = self.subject;
             self.began-at = Describe.turns;
             self.down-x = x;

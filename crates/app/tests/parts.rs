@@ -441,6 +441,8 @@ slint::slint! {
     export component Paged inherits Window {
         in-out property <int> page;
         in property <string> question: "One clip?";
+        // Like a finger on any page that scrolls.
+        in property <bool> drags;
         in-out property <length> scrolled <=> list.content-y;
         in-out property <string> name;
         callback did(what: string);
@@ -458,7 +460,7 @@ slint::slint! {
                 page: root.page + root.question;
 
                 list := Flickable {
-                    mouse-drag-pan-enabled: false;
+                    mouse-drag-pan-enabled: root.drags;
                     content-height: 600px;
 
                     VerticalLayout {
@@ -2113,6 +2115,30 @@ fn a_new_page_stops_nothing_but_a_confirmation() {
     press(&pages.0, Key::Return);
     assert_eq!(pages.calls(), ["accepted"]);
     assert_eq!(pages.0.get_name(), "a b");
+}
+
+/// Slint holds a press on a page that can be dragged back for 100 ms. By then the page may be another.
+#[test]
+fn a_press_that_was_held_back_answers_no_new_question() {
+    i_slint_backend_testing::init_no_event_loop();
+    for (y, call) in [(14.0, "confirm"), (42.0, "row")] {
+        for (before, after) in [(30, 30), (30, 200), (30, 700), (90, 30), (150, 30)] {
+            let pages = Pages::second();
+            pages.0.set_drags(true);
+            pages.pointer(y, true);
+            wait(before);
+            pages.0.set_question("All 300 clips?".into());
+            for _ in 0..after / 10 {
+                wait(10);
+            }
+            pages.pointer(y, false);
+            wait(600);
+            assert_eq!(pages.calls(), [""; 0], "{call}, {before} and {after} ms");
+            pages.click(y);
+            wait(5);
+            assert_eq!(pages.calls(), [call], "{before} and {after} ms");
+        }
+    }
 }
 
 #[test]
