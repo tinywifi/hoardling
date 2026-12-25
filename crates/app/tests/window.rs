@@ -39,7 +39,7 @@ impl Fixture {
 
         let weak = window.as_weak();
         let map = keys.clone();
-        window.on_key(move |text, held| {
+        window.on_key(move |text, held, _| {
             let run = |id: &str| weak.unwrap().invoke_run(id.into());
             map.pressed(&text, &held).is_some_and(run)
         });

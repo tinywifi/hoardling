@@ -52,7 +52,7 @@ fn main() -> Result<(), slint::PlatformError> {
     show_preview(&window, &shown);
 
     let weak = window.as_weak();
-    window.on_key(move |text, held| {
+    window.on_key(move |text, held, _| {
         let run = |id: &str| weak.unwrap().invoke_run(id.into());
         Keymap::default().pressed(&text, &held).is_some_and(run)
     });

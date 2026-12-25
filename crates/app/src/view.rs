@@ -24,6 +24,21 @@ use std::time::{Duration, Instant};
 const WINDOW_KEY: u32 = 1;
 const WIN_V: u32 = 2;
 const MOST_ROWS: u32 = 1000;
+/// These go on while their key is held, and do not wait for a search.
+const MOVES: [&str; 12] = [
+    "up",
+    "down",
+    "page-up",
+    "page-down",
+    "first",
+    "last",
+    "extend-up",
+    "extend-down",
+    "scroll-up",
+    "scroll-down",
+    "scroll-page-up",
+    "scroll-page-down",
+];
 const CUT_SHORT: &str = "Not everything was searched, so a clip may be missing.";
 const TOO_LATE: &str = "The last clip was ready too late to be pasted, so it was only copied.";
 /// An import or a program that holds the clipboard does not keep Hoardling from ending.
@@ -269,9 +284,9 @@ impl View {
             }
         };
         let keyed = Rc::downgrade(self);
-        window.on_key(move |text, held| {
+        window.on_key(move |text, held, repeated| {
             let view = keyed.upgrade();
-            view.is_some_and(|view| view.on_key(&text, &held))
+            view.is_some_and(|view| view.on_key(&text, &held, repeated))
         });
         let view = with.clone();
         window.on_search(move |_| view(&|view| view.on_search()));
@@ -411,12 +426,12 @@ impl View {
         self.show();
     }
 
-    fn on_key(&self, text: &str, held: &KeyboardModifiers) -> bool {
+    fn on_key(&self, text: &str, held: &KeyboardModifiers, repeated: bool) -> bool {
         let command = {
             let loaded = self.loaded.borrow();
             loaded.settings.keys.pressed(text, held).map(str::to_string)
         };
-        command.is_some_and(|id| self.run(&id))
+        command.is_some_and(|id| repeated && !MOVES.contains(&id.as_str()) || self.run(&id))
     }
 
     /// Does what a command id stands for. `false` when it means nothing here.

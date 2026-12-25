@@ -343,7 +343,7 @@ export component MainWindow inherits Window {
 
     // Every key press comes here first. True means that it is dealt with, false leaves it to the
     // search field. The window has no keys of its own.
-    callback key(text: string, modifiers: KeyboardModifiers) -> bool;
+    callback key(text: string, modifiers: KeyboardModifiers, repeated: bool) -> bool;
     callback search(query: string);
     callback chosen(index: int, plain: bool);
     callback removed(index: int);
@@ -494,7 +494,7 @@ export component MainWindow inherits Window {
             return reject;
         }
         root.held-down = event.repeat;
-        let done = root.key(event.text, event.modifiers);
+        let done = root.key(event.text, event.modifiers, event.repeat);
         root.held-down = false;
         return done ? accept : reject;
     }
