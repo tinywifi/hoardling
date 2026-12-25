@@ -23,6 +23,7 @@ pub mod macos;
 pub mod network;
 pub mod notice;
 pub mod ocr;
+pub mod open;
 mod origin;
 pub mod place;
 pub mod session_end;
