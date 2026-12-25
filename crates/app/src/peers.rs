@@ -148,10 +148,11 @@ impl Machine {
 // Has no `Debug`, because it holds a clip.
 pub struct Outgoing {
     pub clip: Capture,
-    /// The app that the clip was copied from, as the system tells it for a new copy. For a clip
-    /// from the history, `app_in_history` makes it. `clip.source_app` is not looked at, because it
-    /// holds only one of the two names.
-    pub app: App,
+    /// Every app that the clip may have been copied from. For a new copy these are the owner of the
+    /// clipboard and the app in front, for each source that the system tells. For a clip from the
+    /// history it is the one that `app_in_history` makes. `clip.source_app` is not looked at,
+    /// because it holds only one of the two names.
+    pub apps: Vec<App>,
     /// The clip is marked to be wiped after one paste.
     pub wipe: bool,
     /// The clip came from another machine.
@@ -258,7 +259,7 @@ pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<AppCheck
     if !c.by_hand && !sw.every_copy {
         return Err(WhyNot::OnlyByHand);
     }
-    let check = match is_from(&c.app, sw) {
+    let check = match is_from(&c.apps, sw) {
         Some(true) => return Err(WhyNot::App),
         Some(false) => AppCheck::Clear,
         // It was copied on another machine, so the list of this one says nothing about it.
@@ -272,29 +273,41 @@ pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<AppCheck
     Ok(check)
 }
 
-/// Whether an app is on the list, or `None` if that cannot be told.
-fn is_from(app: &App, sw: &Switches) -> Option<bool> {
-    let known = |name: &Option<String>| name.clone().filter(|name| !name.trim().is_empty());
-    let app = App {
-        program: known(&app.program),
-        path: known(&app.path),
+/// Whether one of the apps is on the list, or `None` if that cannot be told.
+fn is_from(apps: &[App], sw: &Switches) -> Option<bool> {
+    let judge = |app: &App| {
+        let known = |name: &Option<String>| name.clone().filter(|name| !name.trim().is_empty());
+        let app = App {
+            program: known(&app.program),
+            path: known(&app.path),
+        };
+        let has_folder = app.path.as_ref().is_some_and(|p| p.contains(['\\', '/']));
+        let entries = sw.never_send.iter().map(|entry| {
+            // Without a folder to compare, a program on the list counts wherever it is.
+            let name = entry.trim().trim_matches('"').rsplit(['\\', '/']).next();
+            name.filter(|name| {
+                !has_folder
+                    && name.to_ascii_lowercase().ends_with(".exe")
+                    && !name.contains(['*', '?'])
+            })
+            .unwrap_or(entry)
+            .to_string()
+        });
+        let (list, unusable) = AppList::new(&entries.collect::<Vec<_>>());
+        if list.has(&app) {
+            return Some(true);
+        }
+        let unsure = sw.list_is_cut || !unusable.is_empty() || list.cannot_tell(&app);
+        (!unsure).then_some(false)
     };
-    let has_folder = app.path.as_ref().is_some_and(|p| p.contains(['\\', '/']));
-    let entries = sw.never_send.iter().map(|entry| {
-        // Without a folder to compare, a program on the list counts wherever it is.
-        let name = entry.trim().trim_matches('"').rsplit(['\\', '/']).next();
-        name.filter(|name| {
-            !has_folder && name.to_ascii_lowercase().ends_with(".exe") && !name.contains(['*', '?'])
-        })
-        .unwrap_or(entry)
-        .to_string()
-    });
-    let (list, unusable) = AppList::new(&entries.collect::<Vec<_>>());
-    if list.has(&app) {
+    let answers = match apps {
+        [] => vec![judge(&App::default())],
+        apps => apps.iter().map(judge).collect(),
+    };
+    if answers.contains(&Some(true)) {
         return Some(true);
     }
-    let unsure = sw.list_is_cut || !unusable.is_empty() || list.cannot_tell(&app);
-    (!unsure).then_some(false)
+    (!answers.contains(&None)).then_some(false)
 }
 
 /// The machines this one is paired with, and its own key. Clones share one list, so a change
@@ -682,6 +695,7 @@ fn make_private(path: &Path) -> io::Result<()> {
 pub(crate) mod tests {
     use super::*;
     use hoardling_core::Format;
+    use std::slice;
 
     fn peer(name: &str, key: u8) -> Peer {
         Peer {
@@ -704,10 +718,10 @@ pub(crate) mod tests {
                 source_app: None,
                 at: 0,
             },
-            app: App {
+            apps: vec![App {
                 program: Some(app.to_string()),
                 path: Some(format!(r"C:\Apps\{app}")),
-            },
+            }],
             wipe: false,
             received: false,
             by_hand: true,
@@ -855,18 +869,22 @@ pub(crate) mod tests {
 
     /// What a list says about a clip of this app, sent by hand and by itself.
     fn judged(list: Option<&[&str]>, app: &App) -> [Result<AppCheck, WhyNot>; 2] {
+        judged_all(list, slice::from_ref(app))
+    }
+
+    fn judged_all(list: Option<&[&str]>, apps: &[App]) -> [Result<AppCheck, WhyNot>; 2] {
         let dir = tempfile::tempdir().unwrap();
         let list: Option<Vec<String>> = list.map(|l| l.iter().map(|e| e.to_string()).collect());
         let peers = Peers::load(dir.path(), list.as_deref()).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         send_every_copy(&peers, &id);
-        ask_both(&peers, &id, app)
+        ask_both(&peers, &id, apps)
     }
 
-    fn ask_both(peers: &Peers, id: &PeerId, app: &App) -> [Result<AppCheck, WhyNot>; 2] {
+    fn ask_both(peers: &Peers, id: &PeerId, apps: &[App]) -> [Result<AppCheck, WhyNot>; 2] {
         [true, false].map(|by_hand| {
             let c = Outgoing {
-                app: app.clone(),
+                apps: apps.to_vec(),
                 by_hand,
                 ..clip("text/plain", "")
             };
@@ -914,6 +932,30 @@ pub(crate) mod tests {
         // The same program in another folder.
         let entry = r"D:\Old\KeePass.exe";
         assert_eq!(judged(Some(&[entry]), &program), outside);
+    }
+
+    #[test]
+    fn every_app_of_a_new_copy_counts() {
+        let signal = app("Signal", "org.whispersystems.signal-desktop");
+        let helper = app("helper", "com.example.helper");
+        let notes = app("Notes", "com.apple.Notes");
+        let all = |apps: &[&App]| {
+            let apps: Vec<App> = apps.iter().copied().cloned().collect();
+            judged_all(Some(&["Signal"]), &apps)
+        };
+        let nobody = App::default();
+        for apps in [
+            [&signal, &notes],
+            [&helper, &signal],
+            [&nobody, &signal],
+            [&signal, &nobody],
+        ] {
+            assert_eq!(all(&apps), LISTED);
+        }
+        assert_eq!(all(&[&helper, &notes]), CLEAR);
+        assert_eq!(all(&[&notes, &nobody]), UNSURE);
+        assert_eq!(all(&[]), UNSURE);
+        assert_eq!(judged_all(Some(&[]), &[]), CLEAR);
     }
 
     #[test]
@@ -970,13 +1012,14 @@ pub(crate) mod tests {
         let peers = Peers::load(dir.path(), Some(&["keepass".to_string()])).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         send_every_copy(&peers, &id);
-        assert_eq!(ask_both(&peers, &id, &notes), CLEAR);
+        let ask = |app: &App| ask_both(&peers, &id, slice::from_ref(app));
+        assert_eq!(ask(&notes), CLEAR);
         peers.set_never_send(None);
-        assert_eq!(ask_both(&peers, &id, &notes), UNSURE);
+        assert_eq!(ask(&notes), UNSURE);
         // Nobody has taken it off the list.
-        assert_eq!(ask_both(&peers, &id, &keepass), LISTED);
+        assert_eq!(ask(&keepass), LISTED);
         peers.set_never_send(Some(&[]));
-        assert_eq!(ask_both(&peers, &id, &keepass), CLEAR);
+        assert_eq!(ask(&keepass), CLEAR);
     }
 
     #[test]
@@ -985,20 +1028,21 @@ pub(crate) mod tests {
         let peers = Peers::load(dir.path(), Some(&["keepass".to_string()])).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         send_every_copy(&peers, &id);
-        let ask = |by_hand, app: App| {
+        let ask = |by_hand, apps: Vec<App>| {
             let c = Outgoing {
-                app,
+                apps,
                 received: true,
                 by_hand,
                 ..clip("text/plain", "")
             };
             allowed(&peers.switches(&id), &c)
         };
-        let nobody = App::default();
-        assert_eq!(ask(false, nobody.clone()), Err(WhyNot::Received));
-        assert_eq!(ask(true, nobody), Ok(AppCheck::Clear));
+        for nobody in [vec![], vec![App::default()]] {
+            assert_eq!(ask(false, nobody.clone()), Err(WhyNot::Received));
+            assert_eq!(ask(true, nobody), Ok(AppCheck::Clear));
+        }
         let keepass = app("KeePass.exe", r"C:\Apps\KeePass.exe");
-        assert_eq!(ask(true, keepass), Err(WhyNot::App));
+        assert_eq!(ask(true, vec![keepass]), Err(WhyNot::App));
     }
 
     /// A drive that others can read gets no key, and one that has a key already is not used.

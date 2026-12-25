@@ -1426,7 +1426,7 @@ mod tests {
                 source_app: None,
                 at: 0,
             },
-            app: app_in_history(Some("notes.exe")),
+            apps: vec![app_in_history(Some("notes.exe"))],
             wipe: false,
             received: false,
             by_hand: true,
@@ -1570,7 +1570,7 @@ mod tests {
         let to = desk.knows(&laptop, socket.local_addr().unwrap().port());
 
         let mut from_app = text("hunter2");
-        from_app.app = app_in_history(Some("KeePass.exe"));
+        from_app.apps = vec![app_in_history(Some("KeePass.exe"))];
         let mut wiped = text("hunter2");
         wiped.wipe = true;
         let other = clip(&[format("private-format", b"x")]);
