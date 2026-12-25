@@ -310,6 +310,13 @@ fn transfer_speed() {
         Ok::<(), ArchiveError>(())
     };
     import("the export, into none", &mut open("empty.db"), read);
+    let mut said_no = Instant::now();
+    let cancelled = store.import(read, |n| {
+        said_no = Instant::now();
+        n < 19_999
+    });
+    assert!(cancelled.is_err());
+    once("cancel at the last one", said_no);
     import("the export, between", &mut store, read);
     let mut n = many;
     let add = |store: &mut Store, n: i64| {
