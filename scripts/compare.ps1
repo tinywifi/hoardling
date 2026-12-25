@@ -9,6 +9,8 @@ param(
     [string]$Hoardling,
     [string]$Out = 'bench-out',
     [int]$Rounds = 3,
+    # Who has the first turn on the machine, when nothing has been loaded yet.
+    [string]$First = 'Hoardling',
     # More arguments for bench.ps1, such as @{ Texts = 450; GapMilliseconds = 500 }.
     [hashtable]$More = @{}
 )
@@ -69,11 +71,16 @@ foreach ($program in $programs) {
     if ($file.EndsWith('.zip')) { Expand-Archive $file $folder -Force } else { Copy-Item $file $program.Path }
 }
 
+# To see that each one was measured and nothing else.
+Get-ChildItem (Join-Path $Out programs) -Recurse -File -Filter *.exe |
+    ForEach-Object { Write-Host "$($_.Name) $($_.Length) bytes $((Get-FileHash $_).Hash)" }
+
+$start = [math]::Max(0, @($programs.Options.Label).IndexOf($First))
 $failed = @()
 for ($round = 0; $round -lt $Rounds; $round++) {
     # Another program goes first in every round.
     for ($i = 0; $i -lt $programs.Count; $i++) {
-        $program = $programs[($round + $i) % $programs.Count]
+        $program = $programs[($start + $round + $i) % $programs.Count]
         $options = $program.Options
         Write-Host "round $($round + 1) of $Rounds, $($options.Label), $(Get-Date -Format HH:mm:ss)"
         try {

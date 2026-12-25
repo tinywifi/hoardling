@@ -281,6 +281,8 @@ $script:names = @()
 $script:path = $null
 $script:job = [IntPtr]::Zero
 $script:polls = 0
+# Looks at the history that found it busy, to tell a slow program from one that could not be read.
+$script:unread = 0
 [void][Bench]::timeBeginPeriod(1)
 
 # One cheap look at whether this desktop takes synthetic input at all.
@@ -340,8 +342,10 @@ function Get-Rows {
 function Wait-Rows([int]$Above, [int]$Milliseconds) {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     do {
-        $seen = (Get-RowsNow) -gt $Above
+        $rows = Get-RowsNow
+        $seen = $rows -gt $Above
         $script:polls++
+        if ($rows -lt 0) { $script:unread++ }
         if ($seen) { break }
         [System.Windows.Forms.Application]::DoEvents()
         [System.Threading.Thread]::Sleep($PollMilliseconds)
@@ -440,6 +444,8 @@ function Measure-Openings {
     if ($why) {
         Write-Host "window of $Label, opening $($times.Count + 1): $why"
         Save-Screen "$Label-problem"
+        Get-HistoryFiles | Where-Object { $_.Extension -in '.toml', '.ini', '.json' -and $_.Length -lt 4KB } |
+            ForEach-Object { Write-Host "$($_.Name):`n$(Get-Content $_ -Raw)" }
     }
     if ($times) { $result.First = $times[0] }
     if ($times.Count -gt 1) { $result.Later = (Get-Spread $times[1..($times.Count - 1)]).median }
@@ -492,16 +498,21 @@ function Invoke-Run {
     $cpu = @{}
     $copies = @{}
     $record = @{ text = @(); image = @() }
+    $slow = @()
     foreach ($kind in 'text', 'image') {
         $before = (Get-Usage).Cpu
         $mine = @($clips | Where-Object Kind -eq $kind)
         foreach ($clip in $mine) {
             $rows = Get-Rows
+            $script:unread = 0
             Set-Clip $clip
             $took = Wait-Rows $rows 5000
             if ($null -ne $took) {
                 $inARow = 0
                 $record[$kind] += $took
+                if ($took -gt 200) {
+                    $slow += '{0} {1} of {2} bytes: {3:0} ms, not readable {4} times' -f $kind, $record[$kind].Count, $clip.Data.Length, $took, $script:unread
+                }
             } else {
                 $missed++
                 if (++$inARow -eq 3) {
@@ -578,6 +589,10 @@ function Invoke-Run {
         historyMB = ($files | Measure-Object Length -Sum).Sum / 1MB
         missed = $missed
         rows = $rows
+        slow = $slow
+        # Every copy in its order, rounded.
+        textMs = @($record.text | ForEach-Object { [math]::Round($_, 1) })
+        imageMs = @($record.image | ForEach-Object { [math]::Round($_, 1) })
         visibleWindow = $start.Window
         files = @($files | ForEach-Object { "$($_.Name) $($_.Length)" })
     }
