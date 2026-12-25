@@ -1036,7 +1036,7 @@ note-app-only = "Der Pfad der App und die App im Vordergrund sind nicht bekannt,
 
 [say.commands]
 name = "Befehle"
-nothing = "Kein Befehl und keine Einstellung heißt so. Versuchen Sie ein anderes Wort, oder löschen Sie es, um alle Befehle zu sehen."
+nothing = "Kein Befehl und keine Einstellung hat das im Namen oder in der Beschreibung. Versuchen Sie ein anderes Wort, oder löschen Sie es, um alle Befehle zu sehen."
 recent = "zuletzt benutzt"
 about = "in der Beschreibung"
 setting = "Einstellung"
@@ -1045,7 +1045,7 @@ not-measured = "Aufwand: noch nicht gemessen."
 [say.commands.key]
 run = "ausführen"
 next = "weiter"
-setting = "ändern"
+setting = "Einstellung öffnen"
 
 [say.groups]
 name = "Gruppen"

@@ -410,7 +410,7 @@ note-app-only = "The path of the app and the app in front are not known, so rule
 
 [say.commands]
 name = "Commands"
-nothing = "No command or setting is called that. Try another word, or delete it to see every command."
+nothing = "No command or setting has that in its name or description. Try another word, or delete it to see every command."
 recent = "used last"
 about = "in the description"
 setting = "setting"
@@ -419,7 +419,7 @@ not-measured = "Cost: not measured yet."
 [say.commands.key]
 run = "run"
 next = "go on"
-setting = "change"
+setting = "open the setting"
 
 [say.groups]
 name = "Groups"

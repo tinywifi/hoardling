@@ -835,7 +835,7 @@ fn a_setting_says_that_it_is_one() {
     assert_eq!(row.note, "setting");
     assert_eq!(row.spoken, "Keep history for, setting");
     let hint = fixture.frame.get_keys().row_data(0).unwrap();
-    assert_eq!((&*hint.key, &*hint.action), ("Enter", "change"));
+    assert_eq!((&*hint.key, &*hint.action), ("Enter", "open the setting"));
 }
 
 #[test]
