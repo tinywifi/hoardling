@@ -1,6 +1,7 @@
 //! The settings screen without its window: what it lists, and what a change does.
 
 use crate::help::{self, Area, Control, Cost};
+use crate::keymap::{Refused, Warning, global_hotkey};
 use crate::lang::{self, Lang};
 use crate::settings::{self, Settings};
 use hoardling_core::transform::Transform;
@@ -255,6 +256,35 @@ fn part_range(name: &str) -> (u32, u32, bool) {
     }
 }
 
+/// What a chosen key takes from other apps, to show before it is set.
+pub fn hotkey_warning(warning: Warning, lang: &Lang) -> String {
+    let key = match warning {
+        Warning::Copies => "note.hotkey-copies",
+        Warning::AltGr => "note.hotkey-altgr",
+        Warning::Shortcut => "note.hotkey-shortcut",
+    };
+    lang.say(key, &[])
+}
+
+// No full stop, like the English of `Refused`.
+fn hotkey_refusal(why: &Refused, lang: &Lang) -> String {
+    let mut shown = "";
+    let key = match why {
+        Refused::NotACombination => "note.hotkey-no-combination",
+        Refused::NotAHotkeyKey => "note.hotkey-wrong-key",
+        Refused::NumberPadEnter => "note.hotkey-number-pad",
+        Refused::Needed { shown: name } => {
+            shown = name;
+            if cfg!(target_os = "macos") {
+                "note.hotkey-needed-mac"
+            } else {
+                "note.hotkey-needed"
+            }
+        }
+    };
+    lang.say(key, &[("key", shown)])
+}
+
 // Checked here, because `settings.rs` can only say it in English.
 fn check_range(control: Control, new: &New, label: &str, lang: &Lang) -> Result<(), String> {
     let (n, (min, max, zero_means_none), backups) = match (control, new) {
@@ -366,6 +396,12 @@ pub fn change(settings: &Settings, id: &str, new: New, lang: &Lang) -> Result<Se
         return Err(about_setting("note.own-screen"));
     }
     check_range(entry.control, &new, label, lang)?;
+    if entry.control == Control::Key
+        && let New::Text(text) = &new
+        && let Err(why) = global_hotkey(text)
+    {
+        return Err(format!("{label}: {}.", hotkey_refusal(&why, lang)));
+    }
     let value = match new {
         New::Part(name, new) => {
             let Some(Value::InlineTable(mut table)) = settings.get(id) else {
@@ -1037,6 +1073,34 @@ mod tests {
         file.settings = changed_to(&file.settings, "stay-open", New::Switch(true)).unwrap();
         file.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).settings.language, "xx");
+    }
+
+    #[test]
+    fn hotkey_sentences_are_said_in_the_chosen_language() {
+        let shown = "A".to_string();
+        for why in [
+            Refused::NotACombination,
+            Refused::NotAHotkeyKey,
+            Refused::NumberPadEnter,
+            Refused::Needed { shown },
+        ] {
+            assert_eq!(hotkey_refusal(&why, &english()), why.to_string());
+            assert!(hotkey_refusal(&why, &german()) != why.to_string());
+        }
+        for warning in [Warning::Copies, Warning::AltGr, Warning::Shortcut] {
+            assert_eq!(hotkey_warning(warning, &english()), warning.sentence());
+            assert!(hotkey_warning(warning, &german()) != warning.sentence());
+        }
+        let space = New::Text("Space".to_string());
+        let refused = change(&Settings::default(), "hotkey", space, &german()).unwrap_err();
+        assert!(
+            refused.starts_with("Tastenkürzel für das Fenster: "),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("wird in anderen Apps gebraucht"),
+            "{refused}"
+        );
     }
 
     #[test]
