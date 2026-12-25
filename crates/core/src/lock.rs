@@ -256,6 +256,11 @@ pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
     if !is_plain(db)? {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
+    // The change would replace the link, and leave the readable history where it leads to.
+    if !is_ordinary(db) {
+        let link = io::Error::new(io::ErrorKind::InvalidInput, "the history is only a link");
+        return Err(link.into());
+    }
     let key = DbKey::random()?;
     let mut file = KeyFile(vec![KEY_FILE_HEADER.into()]);
     file.set("check", Some(key.check()));
@@ -281,11 +286,14 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
     switch(db, Some(key), None)
 }
 
-/// The old, readable history, if it could not be deleted after encrypting, for example because
-/// another program has it open. `clean_up` tries again.
+/// A readable copy beside the encrypted history that could not be deleted, for example because
+/// another program has it open. To be asked after `encrypt`, and after a `decrypt` that failed.
+/// `clean_up` tries again to delete it.
 pub fn plain_copy(db: &Path) -> Option<PathBuf> {
-    let old = beside(db, ".old");
-    is_plain(&old).unwrap_or(true).then_some(old)
+    [".old", ".new"]
+        .map(|suffix| beside(db, suffix))
+        .into_iter()
+        .find(|copy| is_plain(copy).unwrap_or(true))
 }
 
 fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockError> {
@@ -344,7 +352,7 @@ fn alone(db: &Path) -> Result<Option<File>, LockError> {
 fn finish_or_undo(db: &Path) -> Result<(), LockError> {
     let old = beside(db, ".old");
     let is_history = |path: &Path| Ok::<_, io::Error>(is_plain(path)? || is_encrypted(path)?);
-    if !is_history(db)? && is_history(&old)? {
+    if !is_history(db)? && is_ordinary(&old) && is_history(&old)? {
         fs::rename(&old, db)?;
     }
     // Files that cannot be deleted now are tried again the next time.
@@ -353,27 +361,42 @@ fn finish_or_undo(db: &Path) -> Result<(), LockError> {
 }
 
 fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
+    let _ = remove(&beside(db, ".key-new"));
     let new = beside(db, ".new");
-    remove(&beside(db, ".key-new"))?;
-    if !new.try_exists()? && !old.try_exists()? {
+    if [&new, old]
+        .map(fs::symlink_metadata)
+        .iter()
+        .all(Result::is_err)
+    {
         return Ok(());
     }
+    let (plain, encrypted) = (is_plain(db)?, is_encrypted(db)?);
     // The new history never went live, whatever state it is in.
-    remove(&new)?;
-    if is_plain(db)? {
+    let new_is_gone = discard(&new, encrypted);
+    if plain || encrypted {
         settle(db)?;
-        remove(&beside(db, ".key"))?;
-    } else if is_encrypted(db)? {
-        settle(db)?;
-        // Before the swap, `.old` is the live file under a second name. But then it is as
-        // encrypted as the live one, so this never overwrites a history that is in use.
-        if is_plain(old)? {
-            overwrite(old)?;
-        }
     }
-    remove(old)?;
+    if plain {
+        remove(&beside(db, ".key"))?;
+    }
+    // Before the swap, `.old` is the live file under a second name. But then it is as encrypted
+    // as the live one, so this never overwrites a history that is in use.
+    discard(old, encrypted)?;
     settle_folder(db);
-    Ok(())
+    new_is_gone
+}
+
+fn discard(path: &Path, readable_is_secret: bool) -> io::Result<()> {
+    if readable_is_secret && is_ordinary(path) && is_plain(path).unwrap_or(false) {
+        // Fails on some full drives, where deleting still works.
+        let _ = overwrite(path);
+    }
+    remove(path)
+}
+
+// Behind a link can be a file of another program.
+fn is_ordinary(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
 }
 
 // Writes a complete copy as `.new` and checks it.
@@ -626,6 +649,10 @@ fn stretch(
 // Leaves the header for the deletion, so that `clean_up` still knows the file for a plain one
 // if it is interrupted here.
 fn overwrite(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if FAULTS.get().full_disk {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
     let mut file = OpenOptions::new().write(true).open(path)?;
     let zeros = vec![0; 1 << 20];
     let mut left = file.metadata()?.len().saturating_sub(16);
@@ -879,6 +906,63 @@ mod tests {
                 &["h.db"]
             };
             assert_eq!(files(dir.path()), wanted, "{case}");
+        }
+    }
+
+    const MARKER: &str = "PLAINTEXTMARKER";
+
+    fn mark(db: &Path) {
+        let conn = open(db, None).unwrap();
+        conn.execute("UPDATE clips SET data = ?1 WHERE id = 5", [MARKER])
+            .unwrap();
+    }
+
+    fn holds_marker(path: &Path) -> bool {
+        let bytes = fs::read(path).unwrap();
+        bytes.windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+    }
+
+    // The second name shows what is left on the disk after the old file is deleted.
+    #[test]
+    fn the_old_history_is_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = history(dir.path());
+        mark(&db);
+        let (old, witness) = (beside(&db, ".old"), dir.path().join("witness"));
+        let link = {
+            let witness = witness.clone();
+            move |at| {
+                if at == 4 {
+                    fs::hard_link(&old, &witness).unwrap();
+                    assert!(holds_marker(&witness));
+                }
+            }
+        };
+        meanwhile(link, || encrypt(&db, "password").unwrap());
+        assert_eq!(files(dir.path()), ["h.db", "h.db.key", "witness"]);
+        assert!(!holds_marker(&witness));
+    }
+
+    // Turning it off has written it, and could neither swap nor delete it.
+    #[test]
+    fn a_readable_copy_is_reported_and_overwritten() {
+        for full_disk in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (db, key) = encrypted(dir.path());
+            assert_eq!(plain_copy(&db), None);
+            let other = tempfile::tempdir().unwrap();
+            mark(&history(other.path()));
+            let (new, witness) = (beside(&db, ".new"), dir.path().join("witness"));
+            fs::copy(other.path().join("h.db"), &new).unwrap();
+            fs::hard_link(&new, &witness).unwrap();
+            assert_eq!(plain_copy(&db), Some(new));
+
+            let found = with(Faults { full_disk, ..FINE }, || clean_up(&db).unwrap());
+            assert_eq!(found, Found::Encrypted);
+            assert_eq!(plain_copy(&db), None);
+            assert_eq!(files(dir.path()), ["h.db", "h.db.key", "witness"]);
+            assert_eq!(holds_marker(&witness), full_disk);
+            assert_whole(&db, Some(&key));
         }
     }
 

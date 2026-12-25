@@ -244,7 +244,7 @@ fn turning_it_off_restores_a_plain_file() {
 
 #[cfg(unix)]
 #[test]
-fn a_private_history_stays_private() {
+fn nobody_else_may_open_the_files() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let db = plain(dir.path());
@@ -252,11 +252,42 @@ fn a_private_history_stays_private() {
         let file = fs::metadata(dir.path().join(name)).unwrap();
         file.permissions().mode() & 0o777
     };
-    fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
     let key = encrypt(&db, PASSWORD).unwrap();
-    assert_eq!([mode("h.db"), mode("h.db.key")], [0o600; 2]);
+    for name in ["h.db", "h.db.key", "h.db.lock"] {
+        assert_eq!(mode(name), 0o600, "{name}");
+    }
     decrypt(&db, &key).unwrap();
     assert_eq!(mode("h.db"), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let theirs = plain(other.path());
+    let before = fs::read(&theirs).unwrap();
+    let (db, key) = encrypted(dir.path());
+    let link = |name: &str| symlink(&theirs, dir.path().join(name)).unwrap();
+
+    link("h.db.old");
+    link("h.db.new");
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+    link("h.db.new");
+    link("h.db.key-new");
+    decrypt(&db, &key).unwrap();
+    assert_whole(&db, None);
+
+    // A history behind a link would stay readable there.
+    fs::remove_file(&db).unwrap();
+    link("h.db.old");
+    assert_eq!(clean_up(&db).unwrap(), Found::Plain);
+    assert!(!db.exists());
+    link("h.db");
+    assert!(encrypt(&db, PASSWORD).is_err());
+    assert_eq!(files(dir.path()), ["h.db"]);
+    assert!(fs::read(&theirs).unwrap() == before);
 }
 
 #[test]
