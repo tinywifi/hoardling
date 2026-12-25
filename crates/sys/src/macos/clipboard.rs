@@ -1,6 +1,6 @@
 use super::front::Watch;
 use super::origin;
-use crate::clipboard::{NoData, NotSaved, Taken, assemble, reads_for_all, wait};
+use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, reads_for_all, wait};
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
 use hoardling_core::{Format, Source, Wanted, is_blank_text};
@@ -168,12 +168,11 @@ pub fn holds_own_copy() -> bool {
 pub fn clear_if_unchanged(number: i64) -> Result<bool, Error> {
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
-        WRITING.store(true, Ordering::SeqCst);
+        let _writing = Raised::new(&WRITING);
         let is_same = pb.changeCount() as i64 == number;
         if is_same {
             OWN_COUNT.store(pb.clearContents(), Ordering::SeqCst);
         }
-        WRITING.store(false, Ordering::SeqCst);
         Ok(is_same)
     })
 }
@@ -659,7 +658,7 @@ pub(super) fn put(items: Items, only_here: bool) -> Result<i64, Error> {
         .map(ProtocolObject::from_retained)
         .collect();
     let pb = NSPasteboard::generalPasteboard();
-    WRITING.store(true, Ordering::SeqCst);
+    let writing = Raised::new(&WRITING);
     // The count clearing returns is ours; a copy by another app after it gets a later one.
     let count = if only_here {
         pb.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly)
@@ -668,7 +667,7 @@ pub(super) fn put(items: Items, only_here: bool) -> Result<i64, Error> {
     };
     let written = writers.is_empty() || pb.writeObjects(&NSArray::from_retained_slice(&writers));
     OWN_COUNT.store(count, Ordering::SeqCst);
-    WRITING.store(false, Ordering::SeqCst);
+    drop(writing);
     if written {
         Ok(count as i64)
     } else if wait(REFUSED_WAIT, || pb.changeCount() == count) {

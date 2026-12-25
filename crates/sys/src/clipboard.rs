@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::iter;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -260,6 +261,22 @@ fn is_placeholder(capture: &Capture) -> bool {
     })
 }
 
+/// Keeps a flag up until it is dropped, which a panic does too.
+pub(crate) struct Raised(&'static AtomicBool);
+
+impl Raised {
+    pub(crate) fn new(flag: &'static AtomicBool) -> Raised {
+        flag.store(true, Ordering::SeqCst);
+        Raised(flag)
+    }
+}
+
+impl Drop for Raised {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Ends early with `false` once `go_on` says no.
 pub(crate) fn wait(time: Duration, go_on: impl Fn() -> bool) -> bool {
     let until = Instant::now() + time;
@@ -330,6 +347,17 @@ mod tests {
         let go_on = || started.elapsed() < time;
         assert!(!wait(Duration::from_secs(20), go_on));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_flag_does_not_stay_up_after_a_panic() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let stopped = std::panic::catch_unwind(|| {
+            let _raised = Raised::new(&FLAG);
+            assert!(!FLAG.load(Ordering::SeqCst), "in the middle of a write");
+        });
+        assert!(stopped.is_err(), "it was not up");
+        assert!(!FLAG.load(Ordering::SeqCst));
     }
 
     #[test]
