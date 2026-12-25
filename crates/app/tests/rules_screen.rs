@@ -1800,7 +1800,10 @@ fn the_test_names_the_rule_and_marks_the_match() {
     let text =
         "Hi Mira, please book the train with 4111 1111 1111 1111, valid until 04/28. Thanks!";
     fixture.test(typed(text), from("Thunderbird.exe"));
-    assert!(fixture.says("This copy would be left out, because of the rule \"Card numbers\"."));
+    assert!(
+        fixture
+            .says("This copy would be left out, because of the rule \u{201c}Card numbers\u{201d}.")
+    );
     assert!(fixture.says(&format!("Thunderbird.exe: {text}")));
     assert_eq!(marked(&fixture), "4111 1111 1111 1111");
     let shown = fixture.part(AccessibleRole::Text, text);
@@ -1845,14 +1848,14 @@ fn the_verdict_says_what_becomes_of_a_copy() {
     ]);
     assert_eq!(
         verdict(word, "winword.exe"),
-        "This copy would be saved without RTF, because of the rule \"winword.exe\"."
+        "This copy would be saved without RTF, because of the rule \u{201c}winword.exe\u{201d}."
     );
     assert_eq!(
         verdict(
             typed("See https://www.bahn.de/?utm_source=news today"),
             "firefox.exe"
         ),
-        "This copy would be saved, with its text changed by \"Remove trackers on copy\"."
+        "This copy would be saved, with its text changed by \u{201c}Remove trackers on copy\u{201d}."
     );
     assert_eq!(
         verdict(typed("let x = 5;"), "Code.exe"),
@@ -1860,7 +1863,7 @@ fn the_verdict_says_what_becomes_of_a_copy() {
     );
     assert_eq!(
         verdict(typed("tulip-49-harbour"), "KeePassXC.exe"),
-        "This copy would be left out, because of the rule \"KeePassXC.exe\"."
+        "This copy would be left out, because of the rule \u{201c}KeePassXC.exe\u{201d}."
     );
     let excel = copied(&[
         ("text/plain", "\u{201c}net\u{201d}\t1,200"),
