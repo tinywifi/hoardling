@@ -133,6 +133,10 @@ component Tool inherits Described {
             alignment: start;
 
             for part[index] in root.data.parts: Rectangle {
+                property <bool> last: index == root.data.parts.length - 1;
+
+                // Where there is no room for all of them, the last one gives way.
+                min-width: self.last ? 0px : piece.preferred-width;
                 if part.found: Rectangle {
                     height: 17px;
                     border-radius: 2px;
@@ -141,13 +145,13 @@ component Tool inherits Described {
                 }
 
                 piece := Text {
+                    width: parent.width;
                     accessible-role: none;
                     text: part.text;
                     color: root.strong ? Theme.on-accent : Theme.text;
                     font-size: Theme.body;
                     vertical-alignment: center;
-                    // The others keep their width.
-                    overflow: index == root.data.parts.length - 1 ? elide : clip;
+                    overflow: last ? elide : clip;
                 }
             }
         }
