@@ -177,7 +177,8 @@ pub enum NoPng {
     TooLarge(Option<u64>),
 }
 
-/// Goes row by row and stops at `limit`, so it needs little more memory than the PNG.
+/// Goes row by row and stops at `limit`, so beside the PNG it needs room for about four
+/// unpacked rows.
 // shortcut: pure noise comes out a third larger than its pixels, since the encoder cannot
 // start over without packing. Look at that once somebody misses such a picture.
 pub fn dib_to_png(d: &[u8], limit: usize) -> Result<Vec<u8>, NoPng> {
@@ -442,6 +443,14 @@ mod tests {
         const RED: [u8; 3] = [255, 0, 0];
         const GREEN: [u8; 3] = [0, 255, 0];
         const BLUE: [u8; 3] = [0, 0, 255];
+        // The lower row comes first, and with a negative height the upper one.
+        let drawn = |high: i32| {
+            let dib = dib(1, high as u32, &[255, 0, 0, 0, 0, 0, 255, 0]);
+            pixels(&dib_to_png(&dib, 1000).unwrap())
+        };
+        assert_eq!(drawn(2), [RED, BLUE].concat());
+        assert_eq!(drawn(-2), [BLUE, RED].concat());
+
         // Red, green, blue and red. The bytes are blue, green, red and an unused one.
         let palette = [0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0];
         let dib = |wide: u8, bits: u8, packing: u8, colours: u8, rest: &[&[u8]]| {
@@ -483,6 +492,10 @@ mod tests {
         let upper = [0x1F, 0x00, 0xFF, 0xFF];
         let masked = dib(2, 16, 3, 0, &[&masks, &lower, &upper]);
         assert_eq!(masked, plain);
+        // Ten bits for each colour, of which only the highest is set.
+        let masks = [0, 0, 0xF0, 0x3F, 0, 0xFC, 0x0F, 0, 0xFF, 0x03, 0, 0];
+        let ten = dib(1, 32, 3, 0, &[&masks, &[0, 0, 0, 0x20], &[0, 0, 0x08, 0]]);
+        assert_eq!(ten, [[0, 128, 0], [128, 0, 0]].concat());
     }
 
     #[test]
