@@ -750,4 +750,52 @@ mod tests {
         };
         assert!(at.saturating_duration_since(asked) < Duration::from_millis(500));
     }
+
+    #[test]
+    fn the_time_for_a_mark_begins_when_the_copy_has_been_read() {
+        let desk = desk();
+        let held = desk.fake.hold_reads();
+        copy(&desk.fake, "secret", "Safe");
+        desk.requests.read();
+        while desk.fake.reads() == 0 {
+            thread::yield_now();
+        }
+        let answered = Instant::now();
+        drop(held);
+        let Ok(Job::Capture(_, _, at)) = desk.jobs.recv() else {
+            panic!("no copy");
+        };
+        assert!(at >= answered);
+    }
+
+    #[test]
+    fn a_pause_during_its_read_does_not_hide_a_mark() {
+        let desk = desk();
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        let reads = desk.fake.reads();
+        let held = desk.fake.hold_reads();
+        desk.fake.mark_private(safe());
+        desk.requests.read();
+        while desk.fake.reads() == reads {
+            thread::yield_now();
+        }
+        desk.requests.pause();
+        drop(held);
+        let told = desk.jobs.recv_timeout(Duration::from_secs(20));
+        assert!(matches!(told, Ok(Job::MarkedPrivate(..))));
+    }
+
+    #[test]
+    fn an_unfinished_copy_is_not_waited_for_much_longer() {
+        let desk = desk();
+        desk.fake.set_unfinished(true);
+        // The machine can be busy with something else now and then.
+        assert!((0..10).any(|_| {
+            copy(&desk.fake, "one", "Mail");
+            let start = Instant::now();
+            assert_eq!(desk.read().as_deref(), Some("one"));
+            start.elapsed() < 2 * SETTLE
+        }));
+    }
 }

@@ -205,6 +205,12 @@ mod tests {
         assert!(may_be_same_program(&vault, &vault));
         assert!(may_be_same_program(&vault, &of(Some("vault.exe"), "x.exe")));
         assert!(!may_be_same_program(&vault, &mail));
+        let elsewhere = Source {
+            path: Some("somewhere else/vault.exe".into()),
+            ..vault.clone()
+        };
+        assert!(vault.path.is_some());
+        assert!(!may_be_same_program(&vault, &elsewhere));
 
         assert!(may_be_same_program(&vault, &Source::default()));
         let only_named = Source {

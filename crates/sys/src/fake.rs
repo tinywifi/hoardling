@@ -462,20 +462,20 @@ mod tests {
     fn of_a_private_copy_only_the_program_is_told() {
         let fake = Fake::default();
         fake.copy(capture(), vec![source("Vault")]);
-        fake.mark_private(vec![source("Vault")]);
+        fake.mark_private(vec![source("Vault"), source("Mail")]);
         let heard = RefCell::new(Vec::new());
         let want = |source: &Source| {
             heard.borrow_mut().push(source.clone());
             Wanted::All
         };
         assert_eq!(fake.read(&want, Fields::default()).unwrap(), None);
-        let expected = Source {
+        let expected = ["Vault", "Mail"].map(|program| Source {
             window_title: Seen::Missing,
             page_address: Seen::Missing,
             private: true,
-            ..source("Vault")
-        };
-        assert!(heard.into_inner() == [expected]);
+            ..source(program)
+        });
+        assert!(heard.into_inner() == expected);
     }
 
     #[test]
