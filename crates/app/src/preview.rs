@@ -1,3 +1,4 @@
+use hoardling_core::transform::hex_colour;
 use hoardling_core::{Capture, Format, Kind, percent_decode};
 use png::Transformations;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -23,7 +24,8 @@ pub enum Content {
     #[default]
     Nothing,
     Text(String),
-    Colour(String, [u8; 3]),
+    /// With its red, green, blue and how solid it is.
+    Colour(String, [u8; 4]),
     Image(SharedPixelBuffer<Rgba8Pixel>),
     Files(Vec<File>),
 }
@@ -66,28 +68,14 @@ fn text(text: &str) -> Preview {
         let end = text.floor_char_boundary(LONGEST_TEXT);
         Content::Text(format!("{}\n…", &text[..end]))
     } else {
-        match colour(text.trim()) {
-            Some(rgb) => Content::Colour(text.trim().to_string(), rgb),
+        match hex_colour(text) {
+            Some(rgba) => Content::Colour(text.trim().to_string(), rgba),
             None => Content::Text(text.to_string()),
         }
     };
     Preview {
         size: count(text.chars().count(), "character"),
         content,
-    }
-}
-
-fn colour(text: &str) -> Option<[u8; 3]> {
-    let digits = text.strip_prefix('#')?;
-    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let value = u32::from_str_radix(digits, 16).ok()?;
-    let [_, r, g, b] = value.to_be_bytes();
-    match digits.len() {
-        6 => Some([r, g, b]),
-        3 => Some([g & 15, b >> 4, b & 15].map(|half| half * 17)),
-        _ => None,
     }
 }
 
@@ -244,12 +232,13 @@ mod tests {
     #[test]
     fn colours_are_recognised() {
         for (text, want) in [
-            ("#2F6F62", [0x2f, 0x6f, 0x62]),
-            (" #fff\n", [0xff, 0xff, 0xff]),
+            ("#2F6F62", [0x2f, 0x6f, 0x62, 0xff]),
+            (" #fff\n", [0xff; 4]),
+            ("#2f6f6280", [0x2f, 0x6f, 0x62, 0x80]),
         ] {
             match clip("text/plain", text.as_bytes()).content {
-                Content::Colour(shown, rgb) => {
-                    assert_eq!((shown.as_str(), rgb), (text.trim(), want))
+                Content::Colour(shown, rgba) => {
+                    assert_eq!((shown.as_str(), rgba), (text.trim(), want))
                 }
                 other => panic!("{text}: {other:?}"),
             }

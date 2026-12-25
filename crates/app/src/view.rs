@@ -647,10 +647,10 @@ fn preview_data(row: &Row, preview: Preview, fixed_width: bool) -> PreviewData {
             data.rtl = is_rtl(&text);
             data.text = text.into();
         }
-        Content::Colour(text, [r, g, b]) => {
+        Content::Colour(text, [r, g, b, a]) => {
             data.kind = PreviewKind::Colour;
             data.text = text.into();
-            data.colour = Color::from_rgb_u8(r, g, b);
+            data.colour = Color::from_argb_u8(a, r, g, b);
         }
         Content::Image(pixels) => {
             data.kind = PreviewKind::Image;
