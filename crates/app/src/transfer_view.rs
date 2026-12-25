@@ -15,15 +15,55 @@ const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
 const SETTINGS_HEADER: &[u8] = b"# Hoardling settings, written by version ";
 /// The reason of a clip that `screen` leaves out.
 pub const ON_ANOTHER_COMPUTER: &str = "it lists files on another computer";
-/// Lists that the shell reads and that we cannot check. `text/uri-list` carries the files.
-const UNREAD_LISTS: [&str; 7] = [
+// Never taken from a file: our reading does not keep these, or they are lists we cannot check.
+const NEVER_TAKEN: [&str; 38] = [
+    "win:DataObject",
+    "win:Ole Private Data",
+    "win:OwnerLink",
+    "win:ObjectLink",
+    "win:Link Source",
+    "win:Link Source Descriptor",
+    "win:Embed Source",
+    "win:Embedded Object",
+    "win:Custom Link Source",
+    "win:Object Descriptor",
+    "win:Native",
+    "win:FileContents",
+    "win:FileGroupDescriptor",
+    "win:FileGroupDescriptorW",
+    "win:Preferred DropEffect",
+    "win:Performed DropEffect",
+    "win:Paste Succeeded",
+    "win:Logical Performed DropEffect",
+    "win:DragContext",
+    "win:DragImageBits",
+    "win:Hoardling Own",
+    "win:ExcludeClipboardContentFromMonitorProcessing",
+    "win:Clipboard Viewer Ignore",
+    "win:CanIncludeInClipboardHistory",
+    "win:Chromium internal source URL",
+    "win:HTML Format",
+    "win:Rich Text Format",
+    "win:PNG",
+    "win:image/png",
     "win:Shell IDList Array",
     "win:FileName",
     "win:FileNameW",
-    "win:FileGroupDescriptor",
-    "win:FileGroupDescriptorW",
-    "win:FileContents",
-    "mac:NSFilenamesPboardType",
+    "mac:public.file-url",
+    "mac:public.tiff",
+    "mac:public.utf16-external-plain-text",
+    "mac:public.utf16-plain-text",
+    "mac:com.apple.traditional-mac-plain-text",
+    "mac:app.hoardling.own",
+];
+// Windows may take `#15` for the number of a standard format.
+const NEVER_TAKEN_STARTS: [&str; 6] = [
+    "win:#",
+    "mac:dyn.",
+    "mac:next",
+    "mac:apple ",
+    "mac:corepasteboardflavortype",
+    "mac:org.nspasteboard.",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,28 +188,56 @@ impl Failure {
 
 /// Whether a list of files makes this computer connect to another one when it is used.
 pub fn names_other_computer(format: &Format) -> bool {
-    // Windows takes format names in any case and ends them at a NUL.
-    let name = format.name.split('\0').next().unwrap_or_default();
-    let name = name.to_ascii_lowercase();
-    let list = name == "text/uri-list"
-        || name == "mac:public.file-url"
-        || name.starts_with("mac:public.file-url#");
-    list && String::from_utf8_lossy(&format.data)
-        .lines()
+    let name = plain_name(&format.name);
+    let (list, data) = match name.as_str() {
+        "text/uri-list" | "mac:public.file-url" => (true, String::from_utf8_lossy(&format.data)),
+        "mac:public.url" | "win:uniformresourcelocator" => {
+            (false, String::from_utf8_lossy(&format.data))
+        }
+        "win:uniformresourcelocatorw" => {
+            let (pairs, _) = format.data.as_chunks();
+            let units: Vec<u16> = pairs.iter().map(|p| u16::from_le_bytes(*p)).collect();
+            (false, String::from_utf16_lossy(&units).into())
+        }
+        _ => return false,
+    };
+    data.split('\0')
+        .flat_map(str::lines)
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .any(|line| !is_local(line))
+        // A web address may stay; a list of files holds nothing but files.
+        .any(|line| (list || leads_to_files(line)) && !is_local(line))
+}
+
+/// Windows takes format names in any case and ends them at a NUL. macOS names of a second
+/// item end in `#2` and so on.
+fn plain_name(name: &str) -> String {
+    let name = name.split('\0').next().unwrap_or_default();
+    let name = name.to_ascii_lowercase();
+    match name.rsplit_once('#') {
+        Some((base, n)) if base.starts_with("mac:") && n.parse::<u8>().is_ok() => base.to_string(),
+        _ => name,
+    }
+}
+
+fn leads_to_files(line: &str) -> bool {
+    let line = line.replace('\\', "/").to_ascii_lowercase();
+    ["file:", "smb:", "//"]
+        .iter()
+        .any(|start| line.starts_with(start))
+}
+
+fn is_never_taken(name: &str) -> bool {
+    let name = plain_name(name);
+    NEVER_TAKEN.iter().any(|n| n.eq_ignore_ascii_case(&name))
+        || NEVER_TAKEN_STARTS.iter().any(|s| name.starts_with(s))
+        || (name.starts_with("mac:ns") && name.ends_with("pboardtype"))
 }
 
 /// Every clip read from a file goes through this before the store sees it.
 pub fn screen(mut clip: Incoming, other_computers: bool) -> Result<Incoming, Skipped> {
     let formats = &mut clip.capture.formats;
-    formats.retain(|f| {
-        let name = f.name.split('\0').next().unwrap_or_default();
-        !UNREAD_LISTS
-            .iter()
-            .any(|list| list.eq_ignore_ascii_case(name))
-    });
+    formats.retain(|f| !is_never_taken(&f.name));
     let why = if formats.is_empty() {
         "nothing is stored for it"
     } else if !other_computers && formats.iter().any(names_other_computer) {
@@ -566,6 +634,82 @@ mod tests {
         Format {
             name: "text/uri-list".into(),
             data: data.into(),
+        }
+    }
+
+    fn format(name: &str, data: impl Into<Vec<u8>>) -> Format {
+        Format {
+            name: name.into(),
+            data: data.into(),
+        }
+    }
+
+    #[test]
+    fn only_names_our_reading_could_make_are_taken() {
+        for name in [
+            "mac:CorePasteboardFlavorType 0x6675726C",
+            "mac:Apple URL pasteboard type",
+            "mac:NSStringPboardType",
+            "mac:NSFilenamesPboardType#2",
+            "mac:NeXT smart paste pasteboard type",
+            "mac:dyn.ah62d4rv4gu8y",
+            "mac:public.file-url",
+            "mac:public.tiff",
+            "mac:org.nspasteboard.source",
+            "mac:app.hoardling.own",
+            "win:DataObject",
+            "win:link source",
+            "win:Embedded Object",
+            "win:Custom Link Source",
+            "win:#15",
+            "win:Hoardling Own",
+            "win:Chromium internal source URL",
+            "win:HTML Format",
+            "win:FileNameW",
+        ] {
+            assert!(
+                screen(clip(vec![format(name, "x")]), true).is_err(),
+                "{name}"
+            );
+        }
+        for name in [
+            "text/html",
+            "text/rtf",
+            "mac:public.html#2",
+            "mac:com.adobe.pdf",
+            "win:Csv",
+        ] {
+            assert!(
+                screen(clip(vec![format(name, "x")]), false).is_ok(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_address_of_a_server_is_judged_like_a_file_list() {
+        let wide = |text: &str| -> Vec<u8> {
+            let units = text.encode_utf16().chain([0]);
+            units.flat_map(u16::to_le_bytes).collect()
+        };
+        for address in [
+            "file://server/a",
+            "SMB://server/a",
+            "//server/a",
+            r"\\server\a",
+        ] {
+            for format in [
+                format("win:UniformResourceLocatorW", wide(address)),
+                format("win:uniformresourcelocator", format!("{address}\0")),
+                format("mac:public.url", address),
+                format("mac:public.url#2", address),
+            ] {
+                assert!(names_other_computer(&format), "{} {address}", format.name);
+            }
+        }
+        for address in ["https://example.com/a", "file:///C:/a", "mailto:a@b.c"] {
+            let url = format("win:UniformResourceLocatorW", wide(address));
+            assert!(!names_other_computer(&url), "{address}");
         }
     }
 
