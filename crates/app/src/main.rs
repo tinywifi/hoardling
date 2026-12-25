@@ -1,13 +1,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use hoardling::cli::{self, Command};
+use hoardling::cli_output;
 use hoardling::instance::{self, Answer, Claim, Server};
 use hoardling::settings::{self, Settings};
 use hoardling::view::{self, View};
 use hoardling_core::Store;
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -21,8 +22,8 @@ fn main() -> ExitCode {
         return print(give_back_win_v());
     }
     let command = match cli::parse(args) {
-        Ok(Command::Help) => return print(Ok(cli::HELP.trim_end().into())),
-        Ok(Command::Version) => return print(Ok(cli::VERSION.into())),
+        Ok(Command::Help) => return print(Ok(cli::HELP.into())),
+        Ok(Command::Version) => return print(Ok(format!("{}\n", cli::VERSION).into())),
         Ok(command) => command,
         Err(e) => return print(Err(e)),
     };
@@ -96,7 +97,7 @@ fn run(dir: &Path, server: Server, hidden: bool) -> ExitCode {
 fn end_or_explain(command: &Command, why: &str) -> Answer {
     if *command == Command::Quit {
         let _ = slint::quit_event_loop();
-        return Ok(String::new());
+        return Ok(Vec::new());
     }
     Err(why.into())
 }
@@ -141,9 +142,7 @@ fn allow_to_come_forward() {
 #[cfg(windows)]
 fn give_back_win_v() -> Answer {
     let given_back = hoardling_sys::windows::win_v::give_back();
-    given_back
-        .map(|()| String::new())
-        .map_err(|e| e.to_string())
+    given_back.map(|()| Vec::new()).map_err(|e| e.to_string())
 }
 
 #[cfg(not(windows))]
@@ -154,16 +153,7 @@ fn give_back_win_v() -> Answer {
 fn print(answer: Answer) -> ExitCode {
     #[cfg(windows)]
     cli::attach_console();
-    // Whoever started this may have stopped listening, which is no reason to crash.
-    match answer {
-        Ok(text) if text.is_empty() => ExitCode::SUCCESS,
-        Ok(text) => {
-            let _ = writeln!(io::stdout(), "{text}");
-            ExitCode::SUCCESS
-        }
-        Err(text) => {
-            let _ = writeln!(io::stderr(), "{text}");
-            ExitCode::FAILURE
-        }
-    }
+    let (mut out, mut err) = (io::stdout(), io::stderr());
+    let terminal = out.is_terminal();
+    cli_output::report(answer, terminal, &mut out, &mut err).into()
 }

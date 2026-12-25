@@ -20,8 +20,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev
         if: runner.os == 'Linux'
       - run: cargo fmt --check
@@ -31,3 +31,10 @@ jobs:
       - run: cargo test --workspace --no-fail-fast -- --test-threads=1
       - run: cargo test -p hoardling-sys --test https -- --ignored --nocapture
         if: ${{ !cancelled() && runner.os == 'Windows' }}
+      # The ARM program is built on request only, so this is where a change that
+      # does not compile for it shows. Left off work branches to save minutes.
+      - name: Compile for Windows on ARM
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/heads/work/')
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo check --locked --workspace --target aarch64-pc-windows-msvc

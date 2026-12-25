@@ -49,18 +49,12 @@ jobs:
   # No build cache in the jobs below: what is shipped is built from scratch.
   windows:
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x64, runner: windows-latest }
-    runs-on: ${{ matrix.runner }}
+    runs-on: windows-latest
     # Holds the signing secrets. docs/releasing.md says how to protect it.
     environment: release
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      ARCH: ${{ matrix.arch }}
       HOARDLING_UPDATE_KEY: ${{ vars.HOARDLING_UPDATE_KEY }}
     defaults:
       run:
@@ -72,21 +66,50 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notices
+      - run: rustup target add aarch64-pc-windows-msvc
       - name: Build
-        run: packaging\windows\build.ps1 -Version $env:VERSION -Arch $env:ARCH
+        run: |
+          packaging\windows\build.ps1 -Version $env:VERSION -Arch x64
+          packaging\windows\build.ps1 -Version $env:VERSION -Arch arm64
+      - name: Try the import check on programs that break it
+        run: packaging\windows\test-check-imports.ps1
+      - name: Check what the programs import
+        run: >
+          packaging\windows\check-imports.ps1
+          target\x86_64-pc-windows-msvc\release\hoardling.exe,
+          target\aarch64-pc-windows-msvc\release\hoardling.exe
       - name: Package, and sign if there is a certificate
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: packaging\windows\package.ps1 -Version $env:VERSION -Arch $env:ARCH -Notices THIRD-PARTY-NOTICES.txt
+        run: packaging\windows\package.ps1 -Version $env:VERSION -Notices THIRD-PARTY-NOTICES.txt
       - name: Install, update and uninstall
-        run: packaging\windows\test.ps1 -Version $env:VERSION -Arch $env:ARCH
+        run: packaging\windows\test.ps1 -Version $env:VERSION -Arch x64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: built-windows-${{ matrix.arch }}
+          name: built-windows
           path: target/dist/*
           if-no-files-found: error
           retention-days: 1
+
+  # The ARM program is built above and first run here.
+  windows-arm:
+    needs: [prepare, windows]
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-windows
+          path: target/dist
+      - name: Install, update and uninstall
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: packaging\windows\test.ps1 -Version $env:VERSION -Arch arm64
 
   macos:
     needs: prepare
@@ -124,7 +147,7 @@ jobs:
           retention-days: 1
 
   sums:
-    needs: [prepare, windows, macos]
+    needs: [prepare, windows, windows-arm, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -136,6 +159,8 @@ jobs:
       - name: Write the SHA-256 sums
         working-directory: files
         run: |
+          # The files of one job can be gone when another is run again days later.
+          ls && test "$(ls | wc -l)" = 4
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
           cat SHA256SUMS

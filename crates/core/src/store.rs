@@ -2,15 +2,28 @@ use crate::{Capture, ClipId, Format, Kind, QueryError};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-// Longer text is indexed only up to this point; short queries and regexes still
-// see more.
-const INDEXED_TEXT_BYTES: usize = 256 * 1024;
+// How much of a clip's text can be found, by the index and by the scans in
+// search.rs alike. The formats_long index in the schema repeats the number.
+pub(crate) const INDEXED_TEXT_BYTES: usize = 256 * 1024;
 const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const WAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
 const SCRUB_KEY: &str = "scrub";
 pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
+// Whichever commit takes the log past its limit copies it into the database.
+// The limit is lower during a step, so that `add` is not the one to do it.
+const LOG_PAGES: u32 = 1000;
+const LOG_PAGES_IN_STEPS: u32 = 256;
+const LOCK_POLL: Duration = Duration::from_millis(2);
+const LOCK_POLLS: i32 = 1000;
+// Index pages one step of `compact` writes. A step can go over, because FTS5
+// only stops between two trigrams.
+const MERGE_PAGES: i32 = 16;
+const AUTOMERGE_DEFAULT: i64 = 4;
+// In an FTS5 data table the rowids from here on hold the marks of deleted rows.
+// This is part of its file format: segment ids from 1 << 16 up, shifted by 37.
+const FIRST_TOMBSTONE_ROWID: i64 = 1 << 53;
 
 // One entry per schema version. Nothing has shipped yet, so version 1 is
 // still edited in place; once it ships, changes go in a new entry.
@@ -35,6 +48,8 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clips (
         data BLOB NOT NULL
     );
     CREATE UNIQUE INDEX formats_clip ON formats(clip_id, name);
+    CREATE INDEX formats_long ON formats(clip_id)
+        WHERE length(data) > 262144 AND name IN ('text/plain', 'text/uri-list');
     CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
     CREATE VIRTUAL TABLE clip_text USING fts5(
         text, content='', contentless_delete=1, tokenize='trigram'
@@ -117,7 +132,7 @@ pub struct Opened {
 pub struct Store {
     pub(crate) conn: Connection,
     max_clip_bytes: u64,
-    pub(crate) search_budget: std::time::Duration,
+    pub(crate) search_budget: Duration,
 }
 
 pub(crate) const ROW_COLUMNS: &str =
@@ -279,44 +294,137 @@ impl Store {
         Ok(removed)
     }
 
-    /// Finishes the clean-up that `delete` and `expire` leave for idle time and
-    /// returns how many free pages are still in the file.
+    /// Does one short step of the clean-up that `delete` and `expire` leave for
+    /// idle time. Returns whether work is left; call it again until it is not.
     ///
     /// Right after `delete` the clip is gone from every query, its rows are
     /// zeroed on their pages, and up to 256 free pages go back to the file
-    /// system. Two copies can remain on disk until this runs: older page
-    /// images in the write-ahead log, and the clip's trigrams in the search
-    /// index. This rebuilds the index, truncates the log and releases up to
-    /// `pages` more free pages. Zero pages skips only that last step. Safe to
-    /// call at any time; it does nothing when no clean-up is pending.
-    pub fn compact(&mut self, pages: u32) -> Result<u32, Error> {
-        let pending = self.scrub_pending()?;
-        if pending {
-            self.conn
-                .execute("INSERT INTO clip_text (clip_text) VALUES ('optimize')", [])?;
+    /// system. Two copies can remain on disk until this returns false: older
+    /// page images in the write-ahead log, and the clip's trigrams in the
+    /// search index. What is pending is noted in the file, so the clean-up
+    /// carries on after a restart.
+    ///
+    /// The lock is only held for short transactions, but pause a few
+    /// milliseconds between calls so that a waiting `add` on another connection
+    /// gets its turn. Until the last step new clips are merged into the index
+    /// by this alone, so keep calling once it has begun. A step never
+    /// waits for a lock: if another connection holds it, nothing is done and
+    /// work is left. A step releases up to `pages` free pages, at most 256, and
+    /// with zero pages free ones stay and count as work left.
+    pub fn compact(&mut self, pages: u32) -> Result<bool, Error> {
+        let pending = self.pending_scrub()?;
+        let free = self.free_pages()?;
+        if pending.is_none() && free == 0 {
+            return Ok(false);
         }
-        let left = self.release_pages(pages)?;
-        if pending {
-            let busy: i64 = self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            // A reader held the log open; try again on the next call.
-            if busy == 0 {
-                self.conn
-                    .execute("DELETE FROM meta WHERE key = ?1", [SCRUB_KEY])?;
-            }
+        self.conn.busy_timeout(Duration::ZERO)?;
+        self.checkpoint_after(LOG_PAGES_IN_STEPS)?;
+        let left = self.compact_step(pending, free, pages);
+        self.checkpoint_after(LOG_PAGES)?;
+        self.conn.busy_handler(Some(wait_for_lock))?;
+        match left {
+            Err(Error::Db(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(true),
+            left => left,
         }
-        Ok(left)
     }
 
-    fn scrub_pending(&self) -> Result<bool, Error> {
-        let found: Option<i64> = self
+    fn checkpoint_after(&self, pages: u32) -> Result<(), Error> {
+        Ok(self.conn.pragma_update(None, "wal_autocheckpoint", pages)?)
+    }
+
+    fn compact_step(&mut self, pending: Option<i64>, free: u32, pages: u32) -> Result<bool, Error> {
+        if pending.is_some() {
+            let merging = self.index_has_deleted_text()?;
+            self.let_adds_merge(!merging)?;
+            if merging {
+                self.merge_index()?;
+                return Ok(true);
+            }
+        }
+        if free > 0 && pages > 0 {
+            let left = self.release_pages(pages.min(FREE_PAGES_PER_DELETE))?;
+            return Ok(pending.is_some() || left > 0);
+        }
+        let Some(deletes) = pending else {
+            return Ok(true);
+        };
+        if !self.empty_log()? {
+            return Ok(true);
+        }
+        // A delete since the start of this step has changed the count.
+        let cleared = self.conn.execute(
+            "DELETE FROM meta WHERE key = ?1 AND value = ?2",
+            params![SCRUB_KEY, deletes],
+        )?;
+        Ok(cleared == 0 || free > 0)
+    }
+
+    // The number of deletes since the last finished clean-up.
+    fn pending_scrub(&self) -> Result<Option<i64>, Error> {
+        Ok(self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [SCRUB_KEY], |r| {
-                r.get(0)
-            })
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+            .query_row([SCRUB_KEY], |r| r.get(0))
+            .optional()?)
+    }
+
+    // A delete only marks the clip in the index. FTS5 keeps those marks beside
+    // the segment that holds the text and drops both once the segment has been
+    // merged into another.
+    fn index_has_deleted_text(&self) -> Result<bool, Error> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM clip_text_data WHERE id >= ?1)")?
+            .query_row([FIRST_TOMBSTONE_ROWID], |r| r.get(0))?)
+    }
+
+    fn merge_index(&self) -> Result<(), Error> {
+        let merge = |pages: i32| -> Result<bool, Error> {
+            let before = self.conn.total_changes();
+            self.conn
+                .prepare_cached("INSERT INTO clip_text (clip_text, rank) VALUES ('merge', ?1)")?
+                .execute([pages])?;
+            // FTS5 documents one change as "found nothing to merge".
+            Ok(self.conn.total_changes() - before > 1)
+        };
+        // A negative count starts a rewrite of the whole index. Only do that
+        // when no merge is under way, or every `add` would start it again.
+        if !merge(MERGE_PAGES)? {
+            merge(-MERGE_PAGES)?;
+        }
+        Ok(())
+    }
+
+    // FTS5 has an insert carry on any merge that is under way, hundreds of pages
+    // at a time, so that is off while `compact` does the merging.
+    fn let_adds_merge(&self, on: bool) -> Result<(), Error> {
+        let wanted = if on { AUTOMERGE_DEFAULT } else { 0 };
+        let current: Option<i64> = self
+            .conn
+            .prepare_cached("SELECT v FROM clip_text_config WHERE k = 'automerge'")?
+            .query_row([], |r| r.get(0))
             .optional()?;
-        Ok(found.is_some())
+        if current.unwrap_or(AUTOMERGE_DEFAULT) != wanted {
+            self.conn.execute(
+                "INSERT INTO clip_text (clip_text, rank) VALUES ('automerge', ?1)",
+                [wanted],
+            )?;
+        }
+        Ok(())
+    }
+
+    // Copying the log does not block writers when passive, so what is left for
+    // the truncating run, which does, is short.
+    fn empty_log(&self) -> Result<bool, Error> {
+        let mut busy = 0;
+        for mode in ["PASSIVE", "TRUNCATE"] {
+            busy = self
+                .conn
+                .query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+                    r.get::<_, i64>(0)
+                })?;
+        }
+        Ok(busy == 0)
     }
 
     pub(crate) fn release_pages(&mut self, pages: u32) -> Result<u32, Error> {
@@ -325,33 +433,26 @@ impl Store {
             self.conn
                 .execute_batch(&format!("PRAGMA incremental_vacuum({pages})"))?;
         }
-        let left: i64 = self
+        self.free_pages()
+    }
+
+    fn free_pages(&self) -> Result<u32, Error> {
+        let free: i64 = self
             .conn
-            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-        Ok(left.max(0) as u32)
+            .prepare_cached("PRAGMA freelist_count")?
+            .query_row([], |r| r.get(0))?;
+        Ok(free.max(0) as u32)
     }
 
     fn open_file(path: &Path) -> Result<Store, Error> {
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_millis(2000))?;
+        let mut conn = Connection::open(path)?;
+        conn.busy_handler(Some(wait_for_lock))?;
         // Has to come before anything is written; it cannot be changed later.
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
-        let mut store = Self::setup(conn)?;
-        store.finish_pending()?;
-        Ok(store)
-    }
-
-    fn finish_pending(&mut self) -> Result<(), Error> {
-        let free: i64 = self
-            .conn
-            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-        if free > 0 || self.scrub_pending()? {
-            self.compact(FREE_PAGES_PER_DELETE)?;
-        }
-        Ok(())
+        Self::setup(conn)
     }
 
     fn setup(conn: Connection) -> Result<Store, Error> {
@@ -366,6 +467,13 @@ impl Store {
             search_budget: crate::search::DEFAULT_SEARCH_BUDGET,
         })
     }
+}
+
+// SQLite's own busy timeout sleeps up to 100 ms between tries, which can miss
+// the pauses between the steps of `compact` many times in a row.
+fn wait_for_lock(tries: i32) -> bool {
+    std::thread::sleep(LOCK_POLL);
+    tries < LOCK_POLLS
 }
 
 fn migrate(conn: &Connection) -> Result<(), Error> {
@@ -393,7 +501,8 @@ pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<u
     }
     if removed > 0 {
         conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 1)",
+            "INSERT INTO meta (key, value) VALUES (?1, 1)
+             ON CONFLICT (key) DO UPDATE SET value = value + 1",
             [SCRUB_KEY],
         )?;
     }
@@ -418,8 +527,21 @@ fn index_text(conn: &Connection, id: i64, c: &Capture) -> rusqlite::Result<()> {
         return Ok(());
     }
     conn.prepare_cached("INSERT INTO clip_text (rowid, text) VALUES (?1, ?2)")?
-        .execute(params![id, text])?;
+        .execute(params![id, shorten_gaps(&text)])?;
     Ok(())
+}
+
+// Cuts runs of whitespace to two characters. A query has at most one in a row,
+// so it finds the same clips, but three spaces would be by far the most common
+// trigram in source code, and `compact` cannot stop inside a trigram.
+fn shorten_gaps(text: &str) -> String {
+    let mut run = 0;
+    text.chars()
+        .filter(|c| {
+            run = if c.is_whitespace() { run + 1 } else { 0 };
+            run <= 2
+        })
+        .collect()
 }
 
 fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {

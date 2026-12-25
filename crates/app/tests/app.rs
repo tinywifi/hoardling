@@ -565,18 +565,18 @@ fn commands_reach_the_window() {
         }
         answer
     };
-    assert_eq!(send(Command::Start { hidden: true }), Ok(String::new()));
+    assert_eq!(send(Command::Start { hidden: true }), Ok(Vec::new()));
     assert!(!app.view.is_open());
     for (command, open) in [
         (Command::Show, true),
         (Command::Hide, false),
         (Command::Start { hidden: false }, true),
     ] {
-        assert_eq!(send(command), Ok(String::new()));
+        assert_eq!(send(command), Ok(Vec::new()));
         assert_eq!(app.view.is_open(), open);
     }
     for command in [Command::Pause, Command::Resume] {
-        assert_eq!(send(command), Ok(String::new()));
+        assert_eq!(send(command), Ok(Vec::new()));
     }
     assert_eq!(app.calls("come_forward"), ["pause", "resume"]);
     assert!(send(Command::Copy(1)).is_err());

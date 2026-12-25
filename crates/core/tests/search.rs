@@ -1,5 +1,7 @@
 use hoardling_core::{Added, Capture, Expiry, Format, Kind, Match, Query, QueryError, Store};
 
+use std::time::{Duration, Instant};
+
 const DAY: i64 = 86_400_000;
 const NOW: i64 = 1_800_000_000_000;
 
@@ -248,8 +250,6 @@ fn file_lists_are_searched_by_name() {
 #[test]
 #[ignore]
 fn search_speed() {
-    use std::time::Instant;
-
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(&dir.path().join("speed.db")).unwrap().store;
     let mut seed = 0x2545_f491_4f6c_dd1du64;
@@ -346,9 +346,8 @@ fn hostile_store(clips: usize) -> Store {
 
 #[test]
 fn hostile_patterns_are_bounded() {
-    use std::time::Instant;
     let mut store = hostile_store(40);
-    store.set_search_budget(std::time::Duration::from_millis(100));
+    store.set_search_budget(Duration::from_millis(100));
     for pattern in [
         "/(a|aa|aaa|aaaa){1,1000}b/",
         "/(a|aa|aaa|aaaa){1,40}b/",
@@ -376,11 +375,11 @@ fn a_spent_budget_returns_what_was_found_and_says_so() {
     assert_eq!(all.rows.len(), 3);
     assert!(!all.cut_short);
 
-    store.set_search_budget(std::time::Duration::ZERO);
+    store.set_search_budget(Duration::ZERO);
     let cut = store.search_report(&q, 10).unwrap();
     assert!(cut.cut_short);
     assert!(cut.rows.len() < 3);
-    // Indexed searches never scan, so they are never cut.
+    // Indexed searches never scan, so time cannot cut them short.
     let plain = Query::parse("abc", NOW, 0).unwrap();
     assert!(!store.search_report(&plain, 10).unwrap().cut_short);
 }
@@ -396,6 +395,17 @@ fn scans_walk_the_seq_index_without_a_sorter() {
     }
 }
 
+// Text that keeps the regex engine's lazy automaton from settling, so that
+// patterns that count letters are slow on every byte.
+fn noise(len: usize) -> String {
+    let mut seed = 1u64;
+    let mut letter = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (b'a' + (seed >> 60) as u8 % 6) as char
+    };
+    (0..len).map(|_| letter()).collect()
+}
+
 #[test]
 #[ignore]
 fn hostile_timing() {
@@ -405,13 +415,188 @@ fn hostile_timing() {
         "/(a|aa|aaa|aaaa){1,200}b/",
         "/(\\w+\\s*)+$b/",
         "/\\w+\\d+b/",
+        "/[a-f]*a[a-f]{200}z/",
+        "/[a-f]*a[a-f]{3000}z/",
     ] {
         let Ok(q) = Query::parse(pattern, NOW, 0) else {
             println!("{pattern}: refused at parse");
             continue;
         };
-        let t = std::time::Instant::now();
+        let t = Instant::now();
         let found = store.search_report(&q, 10).unwrap();
         println!("{pattern}: {:?} cut_short={}", t.elapsed(), found.cut_short);
+    }
+
+    let store = store_with(&[&noise(256 * KIB)]);
+    for pattern in [
+        "/[a-f]*a[a-f]{20}z/",
+        "/[a-f]*a[a-f]{200}z/",
+        "/[a-f]*a[a-f]{3000}z/",
+    ] {
+        let q = Query::parse(pattern, NOW, 0).unwrap();
+        let t = Instant::now();
+        let found = store.search_report(&q, 10).unwrap();
+        println!(
+            "noise {pattern}: {:?} cut_short={}",
+            t.elapsed(),
+            found.cut_short
+        );
+    }
+}
+
+const KIB: usize = 1024;
+const CUT: usize = 256 * KIB;
+// Places inside the text where a search in parts could start or end one.
+const EDGES: [usize; 6] = [4 * KIB, 32 * KIB, 60 * KIB, 64 * KIB, 120 * KIB, 128 * KIB];
+
+fn found(text: &str, pattern: &str) -> hoardling_core::Found {
+    let mut store = store_with(&[text]);
+    // These are about what matches, not how fast an unoptimised build is.
+    store.set_search_budget(Duration::from_secs(60));
+    let q = Query::parse(pattern, NOW, 0).unwrap();
+    store.search_report(&q, 10).unwrap()
+}
+
+fn hit(text: &str, pattern: &str) -> bool {
+    !found(text, pattern).rows.is_empty()
+}
+
+fn padded(before: usize, word: &str, after: usize) -> String {
+    format!("{}{word}{}", "x".repeat(before), "x".repeat(after))
+}
+
+#[test]
+fn start_anchors_and_boundaries_hold_anywhere_in_the_text() {
+    for edge in EDGES {
+        // The word is in the middle of a run of x, not at a start of anything.
+        let text = padded(edge, "foo", 5000);
+        for pattern in ["/^foo/", "/(?m)^foo/", r"/\Afoo/", r"/\bfoo/"] {
+            assert!(!hit(&text, pattern), "{pattern} at {edge}");
+        }
+        assert!(hit(&text, r"/\Bfoo/"), "at {edge}");
+
+        let text = format!("{}\nfoo{}", "x".repeat(edge - 1), "x".repeat(5000));
+        for pattern in ["/(?m)^foo/", r"/\bfoo/"] {
+            assert!(hit(&text, pattern), "{pattern} at {edge}");
+        }
+        for pattern in ["/^foo/", r"/\Afoo/", r"/\Bfoo/"] {
+            assert!(!hit(&text, pattern), "{pattern} at {edge}");
+        }
+    }
+}
+
+#[test]
+fn end_anchors_and_boundaries_hold_anywhere_in_the_text() {
+    for edge in EDGES.into_iter().chain([CUT]) {
+        let text = padded(edge - 3, "foo", 5000);
+        for pattern in ["/foo$/", "/(?m)foo$/", r"/foo\z/", r"/foo\b/"] {
+            assert!(!hit(&text, pattern), "{pattern} at {edge}");
+        }
+        assert!(hit(&text, r"/foo\B/"), "at {edge}");
+
+        let text = format!("{}foo\n{}", "x".repeat(edge - 3), "x".repeat(5000));
+        for pattern in ["/(?m)foo$/", r"/foo\b/"] {
+            assert!(hit(&text, pattern), "{pattern} at {edge}");
+        }
+        for pattern in ["/foo$/", r"/foo\z/", r"/foo\B/"] {
+            assert!(!hit(&text, pattern), "{pattern} at {edge}");
+        }
+    }
+}
+
+#[test]
+fn text_that_really_ends_at_the_cut_has_an_end_there() {
+    let exact = padded(CUT - 3, "foo", 0);
+    for pattern in ["/foo$/", r"/foo\z/", r"/foo\b/"] {
+        assert!(hit(&exact, pattern), "{pattern}");
+    }
+    assert!(!hit(&exact, r"/foo\B/"));
+}
+
+#[test]
+fn a_character_split_by_the_cut_is_still_seen() {
+    for tail in ["é", "語", "𝒳"] {
+        for before in 1..tail.len() {
+            let text = format!("{}fo{tail}", "x".repeat(CUT - 2 - before));
+            assert!(!hit(&text, r"/fo\b/"), "{tail} split after {before}");
+            assert!(hit(&text, r"/fo\B/"), "{tail} split after {before}");
+        }
+    }
+}
+
+#[test]
+fn a_match_can_be_as_long_as_the_text() {
+    let text = format!("{}foo{}bar", "x".repeat(1000), "y".repeat(200 * KIB));
+    for pattern in ["/foo.*bar/", "/^x+foo.*bar$/", "foo*bar"] {
+        assert!(hit(&text, pattern), "{pattern}");
+    }
+    assert!(!hit(&text, "/foo.*baz/"));
+}
+
+#[test]
+fn a_slow_clip_does_not_hide_the_ones_after_it() {
+    let mut store = store_with(&["abz", &noise(128 * KIB)]);
+    let q = Query::parse("/[a-f]*a[a-f]{20}z|^abz$/", NOW, 0).unwrap();
+
+    store.set_search_budget(Duration::from_secs(600));
+    // The first search is slower, because it also prepares the pattern.
+    let took = [(); 2].map(|_| {
+        let started = Instant::now();
+        assert!(!store.search_report(&q, 10).unwrap().cut_short);
+        started.elapsed()
+    });
+    // Too little for all of the long clip, enough to find that out.
+    store.set_search_budget(took[0].min(took[1]) / 4);
+
+    let report = store.search_report(&q, 10).unwrap();
+    assert!(report.cut_short);
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(report.rows[0].preview, "abz");
+}
+
+#[test]
+fn text_past_the_cut_that_was_not_searched_is_reported() {
+    let long = padded(CUT + 10, "needle", 0);
+    for query in ["/needle/", "need*e", "dl", "needle"] {
+        let report = found(&long, query);
+        assert!(report.rows.is_empty(), "{query}");
+        assert!(report.cut_short, "{query}");
+
+        let report = found("hello", query);
+        assert!(!report.cut_short, "{query} in a short clip");
+
+        // Found in the part that is searched, so nothing was lost.
+        let report = found(&padded(10, "needle", CUT), query);
+        assert_eq!(report.rows.len(), 1, "{query}");
+        assert!(!report.cut_short, "{query} before the cut");
+    }
+    assert!(!found(&long, "").cut_short);
+}
+
+#[test]
+fn only_clips_the_search_asked_about_count_as_cut() {
+    let mut store = Store::in_memory().unwrap();
+    let long = padded(CUT + 10, "needle", 0);
+    store.add(&clip(&long, Some("old"), NOW - 5 * DAY)).unwrap();
+    store.add(&clip("needle one", Some("new"), NOW)).unwrap();
+    store.add(&clip("needle two", Some("new"), NOW)).unwrap();
+    let mut picture = clip("", Some("new"), NOW);
+    picture.formats[0].name = "image/png".into();
+    picture.formats[0].data = vec![1; 2 * CUT];
+    store.add(&picture).unwrap();
+    store.set_search_budget(Duration::from_secs(60));
+
+    for word in ["needle", "/needle/"] {
+        let cut = |filters: &str, limit| {
+            let q = Query::parse(&format!("{word} {filters}"), NOW, 0).unwrap();
+            store.search_report(&q, limit).unwrap().cut_short
+        };
+        assert!(cut("", 10), "{word}");
+        assert!(cut("app:old", 10), "{word}");
+        assert!(cut("until:4d kind:text", 10), "{word}");
+        assert!(!cut("app:new", 10), "{word}");
+        assert!(!cut("since:1d", 10), "{word}");
+        // Two newer clips fill the list before the long one is reached.
+        assert!(!cut("", 2), "{word}");
     }
 }

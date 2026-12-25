@@ -47,7 +47,7 @@ pub fn post(call: Call) {
 /// panic and answers nobody else in the meantime, so long work belongs to the worker.
 pub fn obey(command: Command, post: impl FnOnce(Call)) -> Answer {
     post(match command {
-        Command::Start { hidden: true } => return Ok(String::new()),
+        Command::Start { hidden: true } => return Ok(Vec::new()),
         Command::Start { hidden: false } | Command::Show => Box::new(|view| view.open()),
         Command::Hide => Box::new(|view| view.close()),
         Command::Pause => Box::new(|view| view.pause(true)),
@@ -55,7 +55,7 @@ pub fn obey(command: Command, post: impl FnOnce(Call)) -> Answer {
         Command::Quit => Box::new(|view| view.quit()),
         _ => return Err("this version of Hoardling cannot do that yet".into()),
     });
-    Ok(String::new())
+    Ok(Vec::new())
 }
 
 /// Says why Hoardling cannot run, and ends the event loop when that is closed.

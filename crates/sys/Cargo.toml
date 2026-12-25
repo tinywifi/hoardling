@@ -10,6 +10,7 @@ hoardling-core = { workspace = true }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 global-hotkey = { workspace = true }
+png = { workspace = true }
 tray-icon = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -18,13 +19,15 @@ libc = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 block2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "NSScreen", "NSGraphics", "libc", "objc2-core-graphics"] }
+dispatch2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "NSScreen", "NSGraphics", "libc", "objc2-core-graphics", "NSWindow", "NSPanel", "NSView", "NSControl", "NSTextField", "NSParagraphStyle", "NSAccessibility", "NSAccessibilityConstants", "NSEvent"] }
 objc2-application-services = { workspace = true, features = ["HIServices", "AXUIElement", "AXError", "AXValue", "libc"] }
 objc2-core-foundation = { workspace = true, features = ["CFData", "CFDictionary", "CFNumber", "CFString", "CFUUID", "CFArray"] }
 objc2-core-graphics = { workspace = true, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow"] }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSObject", "NSEnumerator", "NSValue", "block2", "NSError", "NSOperation", "NSURL", "NSURLCache", "NSURLCredentialStorage", "NSURLError", "NSHTTPCookieStorage", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSPropertyList"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSString", "NSRunLoop", "NSTimer", "NSDate", "NSDictionary", "NSLocale", "NSObject", "NSEnumerator", "NSValue", "block2", "NSError", "NSOperation", "NSURL", "NSURLCache", "NSURLCredentialStorage", "NSURLError", "NSHTTPCookieStorage", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSPropertyList", "NSNotification"] }
 
 [target.'cfg(windows)'.dependencies]
+hoardling-core = { workspace = true, features = ["windows-formats"] }
 png = { workspace = true }
 windows = { workspace = true, features = [
     "std",
@@ -34,6 +37,7 @@ windows = { workspace = true, features = [
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",
+    "UI_ViewManagement",
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemServices",
     "Win32_Foundation",
@@ -44,10 +48,12 @@ windows = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Time",
@@ -55,6 +61,7 @@ windows = { workspace = true, features = [
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -65,8 +72,17 @@ tempfile = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_System_ProcessStatus"] }
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
 
 [[test]]
 name = "macos_place"
+harness = false
+
+# Reading a keyboard layout works on the main thread only.
+[[test]]
+name = "macos_typing_table"
+harness = false
+
+[[test]]
+name = "macos_main_thread"
 harness = false

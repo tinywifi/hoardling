@@ -1948,6 +1948,7 @@ name = "hoardling"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "global-hotkey",
  "hoardling-core",
  "hoardling-sys",
  "i-slint-backend-testing",
@@ -1970,8 +1971,10 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "getrandom 0.4.4",
+ "png",
  "qrcode",
  "regex",
+ "regex-automata",
  "rhai",
  "rusqlite",
  "serde",
@@ -2002,6 +2005,7 @@ name = "hoardling-sys"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "dispatch2",
  "global-hotkey",
  "hoardling-core",
  "libc",

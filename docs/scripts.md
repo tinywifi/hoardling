@@ -1,9 +1,48 @@
 # Scripts
 
-A script runs on a clip when it is copied or pasted. It is written in Rhai, a small
-embedded language whose syntax resembles Rust and JavaScript. Scripts come from
-settings and may have been copied from the internet, so they only ever see the one
-clip they are given.
+A script runs on a clip when it is copied, when it is pasted, or when you ask for it.
+It is written in Rhai, a small
+embedded language whose syntax resembles Rust and JavaScript. Scripts may
+have been copied from the internet, so they only ever see the one clip they are
+given. Scripts are off until you turn on "Scripts" in the settings.
+
+## Files
+
+Each script is one file whose name ends in `.rhai`, in the `scripts` folder inside
+Hoardling's data folder. Create the folder if it is not there. The file name without
+`.rhai` is the name of the script. The first line says when it runs:
+
+| first line       | the script runs            |
+|------------------|----------------------------|
+| `// use: copy`   | on every copy              |
+| `// use: paste`  | on every paste             |
+| `// use: demand` | only when you ask for it   |
+
+Scripts for the same use run one after another in the order of their names, ignoring
+case. Each one sees what the one before it changed. To set the order, start the names
+with numbers, such as `10-links.rhai` and `20-trim.rhai`.
+
+Before each copy or paste, Hoardling looks at the names, sizes and times of the files
+and reads them again if anything differs. So a new or edited script counts at once. A
+change of permissions alone is seen when you open the list of scripts, or after two
+minutes without a copy or paste.
+
+A file may be at most 64 KiB, and only the first 32 files run. Files whose name starts
+with a dot are ignored. A name that ends in `.rhai.txt`, which some editors make, does not
+run; rename the file. One copy or paste can take about 15 seconds at worst, and
+longer with many slow scripts: after 10 seconds no script may start a program, and a
+script that has started is stopped only by its own limits. If a script is still waiting
+to run after 10 seconds, none of the changes of any script are kept, even if no script
+failed.
+
+**A clip is kept when the script that would have dropped it fails.** If a script for
+that use fails or cannot run, none of the changes are kept and the message names the
+script and the line. The scripts after it still run, so that one of them can still drop
+the clip.
+
+A file that does not say its use, because of a typo in the first line or because it
+cannot be read as text, never runs. It is named in a message at a copy or paste, once
+until the files are read again. The other scripts run and their changes are kept.
 
 ## The clip
 
@@ -15,6 +54,10 @@ The script has one variable, `clip`:
 | `clip.title`  | string or `()`  | yes      |
 | `clip.group`  | string or `()`  | yes      |
 | `clip.app`    | string or `()`  | no       |
+
+`clip.app` is the program the clip was copied from: its file name on Windows, such as
+`notepad.exe`, and its bundle identifier on macOS, such as `com.apple.TextEdit`. To find the identifier of an app on a Mac, run
+`osascript -e 'id of app "1Password"'` in Terminal with the name of the app.
 
 `()` means the value is absent, for example `clip.text` on an image. Assigning `()`
 clears a field. Assigning any other type (a number, say) is an error that names the
@@ -70,14 +113,14 @@ only what you trust.
 
 Time spent waiting for programs does not count against the 250 ms below. It has a limit of its own:
 once a script has waited 5 seconds in total, the next `run` is an error. The script and its programs
-together therefore take little more than 10 seconds at worst.
+together therefore take up to about 10 seconds at worst.
 
 An error from `run` stops the script and leaves the clip as it was, unless the script catches it
 with `try { ... } catch { ... }`.
 
 ## Limits
 
-A run stops with an error, and the clip is saved unchanged, when it exceeds any of:
+A run stops with an error, and the clip stays unchanged, when it exceeds any of:
 
 - 1,000,000 operations
 - 250 ms of wall time, without the time spent waiting for programs
@@ -94,26 +137,43 @@ Errors carry the line number of the failing statement.
 
 ## Examples
 
-Drop clips copied from a password manager:
+On copy, drop clips from a password manager (on a Mac, check the two identifiers with
+`osascript -e 'id of app "1Password"'` and `osascript -e 'id of app "KeePassXC"'`):
 
 ```rust
-if clip.app == "KeePassXC.exe" || clip.app == "1Password.exe" {
+// use: copy
+if clip.app == "KeePassXC.exe" || clip.app == "1Password.exe"
+    || clip.app == "org.keepassxc.keepassxc" || clip.app == "com.1password.1password" {
     skip();
 }
 ```
 
-Strip tracking parameters from copied links and file them in a group:
+On copy, strip tracking parameters from links and file them in a group. It also removes a
+`?` or `&` at the end of a link that had no such parameter:
 
 ```rust
-if matches(clip.text, "^https?://\\S+$") {
-    clip.text = replace(clip.text, "[?&]utm_[a-z]+=[^&]*", "");
+// use: copy
+if clip.text != () && clip.text.bytes <= 65536 && matches(clip.text, "^https?://\\S+$") {
+    let link = replace(clip.text, "([?&])(utm_[a-z_]+=[^&#]*&?)+", "$1");
+    clip.text = replace(link, "[?&]($|#)", "$1");
     clip.group = "links";
 }
 ```
 
-Sort the lines of a clip with a program listed as `sort`:
+On paste, leave out the spaces and empty lines at the end:
 
 ```rust
+// use: paste
+// Patterns search at most 64 KiB, so a longer text is left as it is.
+if clip.text != () && clip.text.bytes <= 65536 {
+    clip.text = replace(clip.text, "\\s+$", "");
+}
+```
+
+On demand, sort the lines with a program listed as `sort`:
+
+```rust
+// use: demand
 if clip.text != () {
     clip.text = run("sort", clip.text);
 }

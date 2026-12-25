@@ -10,8 +10,8 @@ use std::{io, thread};
 const IDLE: Duration = Duration::from_secs(30);
 /// How often it looks for clips that got too old while nothing else happens.
 const AGE_CHECK: Duration = Duration::from_secs(3600);
-// 4 MB at a time, so that a job never waits long for the clean-up.
-const PAGES_AT_ONCE: u32 = 1024;
+// The most that one step of the store gives back.
+const PAGES_AT_ONCE: u32 = 256;
 
 pub enum Job {
     Capture(Capture),
@@ -199,14 +199,7 @@ impl<F: Fn(Reply)> Worker<F> {
         if self.store.expire(&self.limits, now_ms())? > 0 {
             (self.reply)(Reply::Changed);
         }
-        let mut free = u32::MAX;
-        while waiting.is_empty() {
-            let left = self.store.compact(PAGES_AT_ONCE)?;
-            // A file made without support for this never gets any smaller.
-            if left == 0 || left >= free {
-                break;
-            }
-            free = left;
+        while waiting.is_empty() && self.store.compact(PAGES_AT_ONCE)? {
             waiting.extend(queue.try_iter());
         }
         Ok(())

@@ -14,10 +14,9 @@ pub enum TextFormat {
     /// Made safe for spreadsheets, so it is not always the exact text: an
     /// apostrophe is put before anything a spreadsheet could run as a formula.
     ///
-    /// One offset holds for the whole file. Clips from the other side of a clock
-    /// change show a time that is an hour off, but the offset beside it keeps
-    /// the moment exact.
-    Csv { utc_offset_minutes: i32 },
+    /// `utc_offset` gives the minutes from UTC at a time in unix milliseconds,
+    /// which differ between the two sides of a clock change.
+    Csv { utc_offset: fn(i64) -> i32 },
 }
 
 pub struct TextExport<W: Write> {
@@ -52,8 +51,8 @@ impl<W: Write> TextExport<W> {
                 }
                 self.w.write_all(text.as_bytes())?;
             }
-            TextFormat::Csv { utc_offset_minutes } => {
-                let time = time_with_offset(e.used_at, *utc_offset_minutes);
+            TextFormat::Csv { utc_offset } => {
+                let time = time_with_offset(e.used_at, utc_offset(e.used_at));
                 let app = e.source_app.as_deref().unwrap_or_default();
                 let title = e.title.as_deref().unwrap_or_default();
                 for value in [&time, app, &e.group.join("/"), title] {
@@ -98,8 +97,8 @@ fn is_formula(piece: &str) -> bool {
 /// folder that is a link is refused, but `folder` itself may be one.
 ///
 /// Deeply nested groups can exceed the path length of the system. That is an
-/// error for this clip only, so count it and go on with the next one. The name
-/// is an hour off if the offset is not the one of the day of the copy.
+/// error for this clip only, so count it and go on with the next one. Pass the
+/// offset of the day of this copy, or the name is an hour off.
 pub fn save_image(
     folder: &Path,
     e: &Entry,
@@ -215,9 +214,7 @@ mod tests {
 
     // 2026-12-25 14:30:05 UTC.
     const AT: i64 = 1_798_209_005_250;
-    const CSV: TextFormat = TextFormat::Csv {
-        utc_offset_minutes: 60,
-    };
+    const CSV: TextFormat = TextFormat::Csv { utc_offset: |_| 60 };
 
     fn entry(formats: &[(&str, &[u8])]) -> Entry {
         Entry {
@@ -306,15 +303,28 @@ mod tests {
 
     #[test]
     fn csv_time_is_local_and_names_its_offset() {
-        for (utc_offset_minutes, time) in [
-            (0, "2026-12-25 14:30:05 +00:00"),
-            (330, "2026-12-25 20:00:05 +05:30"),
-            (-30, "2026-12-25 14:00:05 -00:30"),
-            (-600, "2026-12-25 04:30:05 -10:00"),
-        ] {
-            let csv = export(TextFormat::Csv { utc_offset_minutes }, &[text("a")]);
+        type Offset = fn(i64) -> i32;
+        let cases: [(Offset, &str); 4] = [
+            (|_| 0, "2026-12-25 14:30:05 +00:00"),
+            (|_| 330, "2026-12-25 20:00:05 +05:30"),
+            (|_| -30, "2026-12-25 14:00:05 -00:30"),
+            (|_| -600, "2026-12-25 04:30:05 -10:00"),
+        ];
+        for (utc_offset, time) in cases {
+            let csv = export(TextFormat::Csv { utc_offset }, &[text("a")]);
             assert_eq!(read_csv(&csv, ',')[1][0], time);
         }
+    }
+
+    #[test]
+    fn csv_takes_the_offset_of_each_clip() {
+        let utc_offset = |ms| if ms < AT { 60 } else { 120 };
+        let mut before = text("a");
+        before.used_at -= 1000;
+        let csv = export(TextFormat::Csv { utc_offset }, &[before, text("b")]);
+        let rows = read_csv(&csv, ',');
+        assert_eq!(rows[1][0], "2026-12-25 15:30:04 +01:00");
+        assert_eq!(rows[2][0], "2026-12-25 16:30:05 +02:00");
     }
 
     #[test]

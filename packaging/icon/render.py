@@ -12,8 +12,8 @@ from PIL import Image
 
 HERE = Path(__file__).parent
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
-# The main drawing sits on a 16 pixel grid and blurs at sizes that do not fit it.
-TUNED = {20: "hoardling-20.svg", 24: "hoardling-24.svg", 40: "hoardling-20.svg"}
+# The main drawing has too much detail for the smallest sizes.
+TUNED = {16: "hoardling-16.svg", 20: "hoardling-20.svg", 24: "hoardling-24.svg"}
 
 
 def render(name, size):
@@ -52,5 +52,9 @@ def write_iconset(folder):
 
 write_ico(HERE / "hoardling.ico")
 write_iconset(HERE / "hoardling.iconset")
+# The Windows tray shows one of these, by the scaling of the display.
+for size in (16, 20, 24, 32):
+    name = TUNED.get(size, "hoardling.svg")
+    render(name, size).save(HERE / f"hoardling-{size}.png", optimize=True)
 render("hoardling-template.svg", 18).save(HERE / "hoardlingTemplate.png", optimize=True)
 render("hoardling-template.svg", 36).save(HERE / "hoardlingTemplate@2x.png", optimize=True)

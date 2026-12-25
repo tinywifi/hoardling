@@ -63,7 +63,8 @@ impl Platform for Mac {
     }
 
     fn set_paused(&self, on: bool) {
-        self.shell.set_paused(on);
+        // The menu shows it in any case. The icon can stay behind while there is no taskbar.
+        let _ = self.shell.set_paused(on);
     }
 
     fn set_autostart(&self, on: bool) -> Result<(), Error> {

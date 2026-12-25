@@ -10,7 +10,7 @@ use toml_edit::{
 
 const FILE: &str = "settings.toml";
 const MAX_BACKUPS: u32 = 99;
-const MOST_BACKUPS: u32 = 100;
+pub(crate) const MOST_BACKUPS: u32 = 100;
 
 // What must not be recorded or shown. Recording waits when one of these could not be read whole.
 const PRIVACY: [&str; 7] = [
@@ -261,6 +261,11 @@ macro_rules! parts {
     )+};
 }
 
+/// The values of a part of a table that takes only some.
+pub(crate) fn part_choices(part: &str) -> Option<&'static [&'static str]> {
+    (part == "every").then_some(Every::NAMES)
+}
+
 parts! {
     /// Text that is not recorded. Without an app it counts everywhere.
     PatternRule needs [pattern] {
@@ -444,16 +449,20 @@ pub struct Loaded {
     /// Set when it is not known what must be left out. The app then records nothing until the
     /// person chooses to go on, and sets this to false.
     pub pause_recording: bool,
+    /// The settings that could not be read whole and say what must be left out. Empty while
+    /// recording is paused when the whole file could not be read.
+    pub unread: Vec<String>,
     saved: Settings,
 }
 
 impl Loaded {
-    fn new(settings: Settings, problems: Vec<String>, pause_recording: bool) -> Loaded {
+    fn new(settings: Settings, problems: Vec<String>, unread: Option<Vec<String>>) -> Loaded {
         Loaded {
             saved: settings.clone(),
             settings,
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
-            pause_recording,
+            pause_recording: unread.is_some(),
+            unread: unread.unwrap_or_default(),
         }
     }
 
@@ -517,7 +526,7 @@ impl Settings {
                 let problem = format!(
                     "recording is paused and no clip is removed, because {FILE} could not be read: {why}"
                 );
-                Loaded::new(settings, vec![problem], true)
+                Loaded::new(settings, vec![problem], Some(Vec::new()))
             }
         }
     }
@@ -569,7 +578,8 @@ impl Settings {
             let why = format!("recording is paused, because {names} could not be read whole");
             problems.insert(0, why);
         }
-        Loaded::new(settings, problems, !unread.is_empty())
+        let unread = (!unread.is_empty()).then_some(unread);
+        Loaded::new(settings, problems, unread)
     }
 
     /// What is sent to a paired machine and accepted from it is kept with that machine, so
@@ -898,7 +908,7 @@ fn set_like(table: &mut dyn TableLike, key: &str, mut value: Value) {
     }
 }
 
-fn number(value: &Value) -> Option<u32> {
+pub(crate) fn number(value: &Value) -> Option<u32> {
     value.as_integer().and_then(|n| u32::try_from(n).ok())
 }
 
@@ -935,6 +945,12 @@ fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let result = write_synced(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
+    }
+    // Without this a power cut can bring the old file back. The new one is in place either way,
+    // so a failure here is not one of the save.
+    #[cfg(unix)]
+    if result.is_ok() {
+        let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
     }
     result
 }
@@ -1088,7 +1104,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), DAMAGED);
         let mut file = Settings::load(dir.path());
-        assert!(file.pause_recording);
+        assert!(file.pause_recording && file.unread.is_empty());
         assert_eq!(file.settings.max_clips, None);
         let problem = file.problem.clone().unwrap();
         assert!(problem.contains("recording is paused"), "{problem}");
@@ -1167,6 +1183,8 @@ mod tests {
             write(dir.path(), &format!("{name} = {value}\n"));
             let file = Settings::load(dir.path());
             assert!(file.pause_recording, "{name} = {value}");
+            assert!(file.unread.iter().all(|id| id.contains(name)));
+            assert!(!file.unread.is_empty());
             let problem = file.problem.unwrap();
             let start = format!("recording is paused, because {name} could not be read");
             assert!(problem.starts_with(&start), "{problem}");
@@ -1422,6 +1440,14 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_key_without_a_chord_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "[keys]\nfold_clip = ''\npreview = ''\n");
+        let problem = Settings::load(dir.path()).problem.unwrap();
+        assert_eq!(problem, "keys.fold_clip is not a command");
+    }
+
+    #[test]
     fn save_leaves_only_the_file_behind() {
         let dir = tempfile::tempdir().unwrap();
         // Another copy of the app could be writing under this name.
@@ -1429,6 +1455,17 @@ mod tests {
         change(dir.path(), |s| s.autostart = true);
         assert!(Settings::load(dir.path()).settings.autostart);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn save_puts_a_new_file_in_place_of_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "max_clips = 5\n");
+        // Still names the old file, which a save that writes into it would change.
+        let old = dir.path().join("old");
+        fs::hard_link(dir.path().join(FILE), &old).unwrap();
+        change(dir.path(), |s| s.autostart = true);
+        assert_eq!(fs::read_to_string(old).unwrap(), "max_clips = 5\n");
     }
 
     #[test]

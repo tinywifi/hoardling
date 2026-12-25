@@ -1,4 +1,5 @@
-; package.ps1 compiles this and passes Version, Arch and Stage.
+; package.ps1 compiles this and passes Version, StageX64 and StageArm64.
+; One installer holds both programs, so nobody has to know which one they need.
 #define Numbers Copy(Version, 1, Pos("-", Version + "-") - 1)
 
 [Setup]
@@ -12,18 +13,14 @@ DefaultDirName={autopf}\Hoardling
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 MinVersion=10.0
-#if Arch == "arm64"
-ArchitecturesAllowed=arm64
-ArchitecturesInstallIn64BitMode=arm64
-#else
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
-#endif
+; Windows 10 on ARM cannot run x64 programs, hence both names.
+ArchitecturesAllowed=x64compatible or arm64
+ArchitecturesInstallIn64BitMode=x64compatible or arm64
 RestartApplications=no
 WizardStyle=modern dynamic
 SetupIconFile=..\icon\hoardling.ico
 UninstallDisplayIcon={app}\hoardling.exe
-OutputBaseFilename=Hoardling-{#Version}-{#Arch}-setup
+OutputBaseFilename=Hoardling-{#Version}-setup
 Compression=lzma2/max
 SolidCompression=yes
 #ifdef Sign
@@ -34,9 +31,10 @@ SignTool=sign
 ConfirmUninstall=Remove %1 from this computer?
 
 [Files]
-Source: "{#Stage}\hoardling.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageX64}\hoardling.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsArm64
+Source: "{#StageArm64}\hoardling.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: IsArm64
+Source: "{#StageX64}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageX64}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Hoardling"; Filename: "{app}\hoardling.exe"
@@ -195,11 +193,40 @@ begin
   Tell('give-back-win-v');
 end;
 
-procedure RemoveClips;
+{ DelTree removes a link inside the folder, but not what the link points to. }
+function HoldsLink(Folder: String): Boolean;
+var
+  Found: TFindRec;
 begin
-  if DirExists(UsualDataFolder) and not DelTree(UsualDataFolder, True, True, True) then
+  Result := False;
+  if FindFirst(Folder + '\*', Found) then
+  try
+    repeat
+      if (Found.Name <> '.') and (Found.Name <> '..') then
+        if Found.Attributes and FILE_ATTRIBUTE_REPARSE_POINT <> 0 then
+          Result := True
+        else if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+          Result := HoldsLink(Folder + '\' + Found.Name);
+    until Result or not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+procedure RemoveClips;
+var
+  Linked: Boolean;
+begin
+  if not DirExists(UsualDataFolder) then
+    Exit;
+  Linked := HoldsLink(UsualDataFolder);
+  if not DelTree(UsualDataFolder, True, True, True) then
     MsgBox('Some of your clips or settings could not be deleted. They are still in ' + UsualDataFolder +
       '. Another program may be using them.', mbError, MB_OK);
+  if Linked then
+    MsgBox('Something in your clips folder was a link to another place. ' +
+      'The files it pointed to are still there. Delete them yourself if you want them gone.',
+      mbInformation, MB_OK);
 end;
 
 function InitializeUninstall: Boolean;

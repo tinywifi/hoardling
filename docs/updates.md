@@ -23,11 +23,17 @@ size = 3481600
 sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 url = "https://github.com/tinywifi/hoardling/releases/download/v1.10.0/Hoardling-1.10.0-setup.exe"
 
+[windows-aarch64]
+file = "Hoardling-1.10.0-setup.exe"
+size = 3481600
+sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+url = "https://github.com/tinywifi/hoardling/releases/download/v1.10.0/Hoardling-1.10.0-setup.exe"
+
 [macos]
-file = "Hoardling-1.10.0.dmg"
+file = "Hoardling-1.10.0-macos.dmg"
 size = 6291456
 sha256 = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
-url = "https://github.com/tinywifi/hoardling/releases/download/v1.10.0/Hoardling-1.10.0.dmg"
+url = "https://github.com/tinywifi/hoardling/releases/download/v1.10.0/Hoardling-1.10.0-macos.dmg"
 ```
 
 - `version` follows [semver](https://semver.org) without a leading `v`. So 1.10
@@ -35,7 +41,8 @@ url = "https://github.com/tinywifi/hoardling/releases/download/v1.10.0/Hoardling
   to someone who already runs one.
 - `date` is a TOML date, without quotes.
 - The platforms are `windows-x86_64`, `windows-aarch64` and `macos`, where one
-  file serves both kinds of Mac. A platform that is left out sees no update.
+  file serves both kinds of Mac. Both kinds of Windows get the same setup file,
+  but each needs its own entry. A platform that is left out sees no update.
 - `file` may use letters, digits, `.`, `-` and `_`, and cannot start or end with
   a dot.
 - `size` is in bytes, at most 256 MiB.

@@ -19,6 +19,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--read-image") => stand_in(),
         Some("--app") => app(&args[1]),
+        Some("--linger") => thread::sleep(Duration::from_secs(8)),
         _ => run_tests(args.iter().find(|arg| !arg.starts_with("--"))),
     }
 }
@@ -28,6 +29,7 @@ fn run_tests(filter: Option<&String>) {
         ("text_comes_back_unchanged", text_comes_back_unchanged),
         ("slow_child_is_killed", slow_child_is_killed),
         ("cancel_kills_the_child", cancel_kills_the_child),
+        ("held_pipes_do_not_hang", held_pipes_do_not_hang),
         ("cancelled_before_start", cancelled_before_start),
         ("child_ends_with_the_app", child_ends_with_the_app),
         ("exit_codes_become_errors", exit_codes_become_errors),
@@ -69,6 +71,7 @@ fn run_tests(filter: Option<&String>) {
     }
 }
 
+#[expect(clippy::zombie_processes, reason = "leaving one behind is the test")]
 fn stand_in() -> ! {
     // Looks at the image without taking it from the input.
     let start = io::stdin().lock().fill_buf().unwrap_or_default().to_vec();
@@ -89,6 +92,15 @@ fn stand_in() -> ! {
         "bad-image" => Err(OcrError::BadImage),
         "failed" => Err(OcrError::Failed("the engine\r\nis busy".into())),
         "crash" => panic!("secret words"),
+        // Leaves a process behind that holds the pipes of the answer.
+        "leftover" => {
+            Command::new(this_program())
+                .arg("--linger")
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap();
+            Ok("text".into())
+        }
         "long" => Ok("a".repeat(value.parse().unwrap())),
         "environment" => Ok(std::env::vars().map(|(name, _)| name + "\n").collect()),
         "priority" => Ok(lower_priority().to_string()),
@@ -267,6 +279,15 @@ fn cancel_kills_the_child() {
         assert!(took < Duration::from_millis(500), "{took:?}");
         child.assert_reaped();
     });
+}
+
+fn held_pipes_do_not_hang() {
+    let started = Instant::now();
+    let limit = Duration::from_secs(2);
+    let png = image("leftover");
+    let result = read_text_with(&this_program(), limit, &png, &AtomicBool::new(false));
+    assert_eq!(result, Err(OcrError::Failed("it took too long".into())));
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 fn cancelled_before_start() {

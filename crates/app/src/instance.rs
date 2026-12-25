@@ -26,7 +26,7 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 const FILE_ANSWER_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// What a command has to say, or why it failed.
-pub type Answer = Result<String, String>;
+pub type Answer = Result<Vec<u8>, String>;
 
 pub enum Claim {
     First(Server),
@@ -104,14 +104,26 @@ fn converse(stream: &mut os::Stream, on: &impl Fn(Command) -> Answer) -> io::Res
     // left no command behind that would run later.
     stream.write_all(&[PROTOCOL])?;
     let answer = match read_message(stream) {
-        Ok((name, argument)) => run(&name, argument, on),
+        Ok((name, argument)) => match String::from_utf8(argument) {
+            Ok(argument) => run(&name, argument, on),
+            Err(_) => Err(nonsense().to_string()),
+        },
         Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(e.to_string()),
         Err(e) => return Err(e),
     };
     stream.until = Instant::now() + MESSAGE_LIMIT;
+    let answer = answer.and_then(|bytes| {
+        if fits("ok", &bytes) {
+            Ok(bytes)
+        } else {
+            Err("this is longer than 64 MB, which is too long to print. \
+                 Write the clip to a file with hoardling export --id <id> <file>"
+                .into())
+        }
+    });
     match &answer {
-        Ok(text) => write_message(stream, "ok", text),
-        Err(text) => write_message(stream, "error", text),
+        Ok(bytes) => write_message(stream, "ok", bytes),
+        Err(text) => write_message(stream, "error", text.as_bytes()),
     }
 }
 
@@ -143,7 +155,8 @@ impl Client {
         })?;
         let mut stream = self.connect()?;
         // Its window would open where the person who asked cannot see it.
-        if matches!(command, Command::Start { .. }) && self.0.is_elsewhere(&stream) {
+        if matches!(command, Command::Start { .. } | Command::Show) && self.0.is_elsewhere(&stream)
+        {
             return Ok(Err(
                 "Hoardling is already running in another session of this user".into(),
             ));
@@ -154,19 +167,23 @@ impl Client {
             return Err(io::Error::other("another version of Hoardling is running"));
         }
         stream.until = Instant::now() + MESSAGE_LIMIT;
-        write_message(&mut stream, command.name(), &argument)?;
+        write_message(&mut stream, command.name(), argument.as_bytes())?;
 
         stream.until = Instant::now()
             + match command {
-                Command::Export(_) | Command::Import(_) | Command::Backup(_) => FILE_ANSWER_LIMIT,
+                Command::Compact
+                | Command::ExportClip(..)
+                | Command::Export(_)
+                | Command::Import(_)
+                | Command::Backup(_) => FILE_ANSWER_LIMIT,
                 _ => ANSWER_LIMIT,
             };
         match read_message(&mut stream) {
-            Ok((word, text)) if word == "ok" => Ok(Ok(text)),
-            Ok((_, text)) => Ok(Err(text)),
+            Ok((word, bytes)) if word == "ok" => Ok(Ok(bytes)),
+            Ok((_, bytes)) => Ok(Err(String::from_utf8_lossy(&bytes).into_owned())),
             // It may be gone before its answer is out.
             Err(e) if *command == Command::Quit && e.kind() == io::ErrorKind::UnexpectedEof => {
-                Ok(Ok(String::new()))
+                Ok(Ok(Vec::new()))
             }
             Err(e) => Err(e),
         }
@@ -186,38 +203,60 @@ impl Client {
     }
 }
 
-// A message is its length in four bytes, a word, a line break and a text. The
-// word is the name of the command, or "ok" or "error" in an answer.
-fn write_message(to: &mut impl Write, word: &str, text: &str) -> io::Result<()> {
-    let length = word.len() + 1 + text.len();
-    if length > MAX_MESSAGE {
+// A message is its length in four bytes, a word, a line break and the rest.
+// The word is the name of the command, or "ok" or "error" in an answer.
+fn write_message(to: &mut impl Write, word: &str, rest: &[u8]) -> io::Result<()> {
+    if !fits(word, rest) {
         return Err(too_long());
     }
+    let length = word.len() + 1 + rest.len();
     let mut start = (length as u32).to_le_bytes().to_vec();
     start.extend_from_slice(word.as_bytes());
     start.push(b'\n');
     to.write_all(&start)?;
-    to.write_all(text.as_bytes())
+    to.write_all(rest)
 }
 
-fn read_message(from: &mut impl Read) -> io::Result<(String, String)> {
+fn fits(word: &str, rest: &[u8]) -> bool {
+    word.len() + 1 + rest.len() <= MAX_MESSAGE
+}
+
+/// The rest is read into a buffer of its own, so that a large answer is in
+/// memory only once.
+fn read_message(from: &mut impl Read) -> io::Result<(String, Vec<u8>)> {
     let mut length = [0; 4];
     from.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
     if length > MAX_MESSAGE {
         return Err(too_long());
     }
+    let mut from = from.take(length as u64);
+    let mut word = String::new();
+    loop {
+        // No word is longer than this.
+        if from.limit() == 0 || word.len() > 16 {
+            return Err(nonsense());
+        }
+        let mut byte = [0];
+        from.read_exact(&mut byte)?;
+        match byte[0] {
+            b'\n' => break,
+            byte if byte.is_ascii() => word.push(byte.into()),
+            _ => return Err(nonsense()),
+        }
+    }
     // Grows with what arrives, not with what was announced.
-    let mut bytes = Vec::new();
-    from.take(length as u64).read_to_end(&mut bytes)?;
-    if bytes.len() < length {
+    let mut rest = Vec::new();
+    let announced = from.limit();
+    from.read_to_end(&mut rest)?;
+    if (rest.len() as u64) < announced {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    str::from_utf8(&bytes)
-        .ok()
-        .and_then(|message| message.split_once('\n'))
-        .map(|(word, text)| (word.to_string(), text.to_string()))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the message makes no sense"))
+    Ok((word, rest))
+}
+
+fn nonsense() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "the message makes no sense")
 }
 
 fn too_long() -> io::Error {
@@ -250,6 +289,7 @@ mod os;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hoardling_core::ClipId;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::sync::{Arc, Barrier, mpsc};
 
@@ -268,7 +308,7 @@ mod tests {
     }
 
     pub fn echo(command: Command) -> Answer {
-        Ok(format!("{command:?}"))
+        Ok(format!("{command:?}").into_bytes())
     }
 
     // A connection whose other side has said hello, for messages that
@@ -289,7 +329,7 @@ mod tests {
             .serve(move |command| {
                 let answer = match command {
                     Command::Search(_) => Err("nothing found".to_string()),
-                    _ => Ok("line\nline".to_string()),
+                    _ => Ok("line\nline".into()),
                 };
                 tell.send(command).unwrap();
                 answer
@@ -327,6 +367,10 @@ mod tests {
             Command::Paste(1),
             Command::Add("x".into()),
             Command::Search("x".into()),
+            Command::List,
+            Command::Print(ClipId(1)),
+            Command::Compact,
+            Command::ExportClip(ClipId(1), file()),
             Command::Export(file()),
             Command::Import(file()),
             Command::Backup(file()),
@@ -355,7 +399,7 @@ mod tests {
                 move || control_on.load(Relaxed),
                 move |command| {
                     tell.send(command).unwrap();
-                    Ok(String::new())
+                    Ok(Vec::new())
                 },
             )
             .unwrap();
@@ -441,6 +485,7 @@ mod tests {
         stream.write_all(&length.to_le_bytes()).unwrap();
         let (word, text) = read_message(&mut stream).unwrap();
         assert_eq!(word, "error");
+        let text = String::from_utf8(text).unwrap();
         assert!(text.contains("too long"), "{text}");
         drop(stream);
 
@@ -467,8 +512,13 @@ mod tests {
             stream.write_all(message).unwrap();
             let (word, text) = read_message(&mut stream).unwrap();
             assert_eq!(word, "error", "{message:?}");
+            let text = String::from_utf8(text).unwrap();
             assert!(!text.contains("could not finish"), "{message:?}");
         }
+        let mut stream = greeted(&client);
+        stream.write_all(&[0xff; 100]).unwrap();
+        let (word, _) = read_message(&mut stream).unwrap();
+        assert_eq!(word, "error");
     }
 
     #[test]
@@ -500,7 +550,7 @@ mod tests {
         server
             .serve(move |command| {
                 tell.send(command).unwrap();
-                Ok(String::new())
+                Ok(Vec::new())
             })
             .unwrap();
         client.send(&Command::Show).unwrap().unwrap();
@@ -519,12 +569,48 @@ mod tests {
                 stream.write_all(&[PROTOCOL]).unwrap();
                 thread::sleep(Duration::from_secs(1));
                 read_message(stream).unwrap();
-                write_message(stream, "ok", "").unwrap();
+                write_message(stream, "ok", b"").unwrap();
             })
         });
         // More than the system keeps for a reader that is not there yet.
         let add = Command::Add("x".repeat(8 * 1024 * 1024));
         assert!(client.send(&add).unwrap().is_ok());
+    }
+
+    // A clip that is printed to a program which stops reading, or ends.
+    #[test]
+    fn a_large_answer_nobody_reads_is_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        first(dir.path())
+            .serve(|command| match command {
+                Command::Print(_) => Ok(vec![7; 8 * 1024 * 1024]),
+                command => echo(command),
+            })
+            .unwrap();
+        let client = running(dir.path());
+        let print = b"print\n1";
+        for hang_up in [true, false] {
+            let mut stream = greeted(&client);
+            let length = print.len() as u32;
+            stream.write_all(&length.to_le_bytes()).unwrap();
+            stream.write_all(print).unwrap();
+            let held = (!hang_up).then_some(stream);
+            assert_eq!(client.send(&Command::Show).unwrap(), Ok("show".into()));
+            drop(held);
+        }
+        let answer = client.send(&Command::Print(ClipId(1))).unwrap().unwrap();
+        assert_eq!(answer.len(), 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn an_answer_too_long_to_send_says_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        first(dir.path())
+            .serve(|_| Ok(vec![0; MAX_MESSAGE]))
+            .unwrap();
+        let answer = running(dir.path()).send(&Command::Print(ClipId(1)));
+        let message = answer.unwrap().unwrap_err();
+        assert!(message.contains("export --id"), "{message}");
     }
 
     #[test]
@@ -555,7 +641,7 @@ mod tests {
                 });
             }
         });
-        assert_eq!(client.send(&Command::Quit).unwrap(), Ok(String::new()));
+        assert_eq!(client.send(&Command::Quit).unwrap(), Ok(Vec::new()));
         let error = client.send(&Command::Show).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }

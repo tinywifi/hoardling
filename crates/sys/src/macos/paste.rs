@@ -34,6 +34,12 @@ type Layout = [Option<char>; 0x33];
 
 static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
 
+/// A character that one key press types, with that key and its modifiers.
+pub(super) type Typing = (char, u16, CGEventFlags);
+
+// Read along with `LAYOUT`, for typing text. Keys with fewer modifiers come first.
+pub(super) static TYPING: Mutex<Vec<Typing>> = Mutex::new(Vec::new());
+
 // The same for a US keyboard, used until a layout has been read. The gap is
 // the extra key of ISO keyboards.
 const US_KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `";
@@ -47,13 +53,13 @@ const FUNCTION_KEYS: [u16; 20] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Step {
-    code: u16,
-    up: bool,
-    flags: CGEventFlags,
+pub(super) struct Step {
+    pub(super) code: u16,
+    pub(super) up: bool,
+    pub(super) flags: CGEventFlags,
 }
 
-trait Desktop {
+pub(super) trait Desktop {
     fn trusted(&self) -> bool;
     fn frontmost(&self) -> Option<Pid>;
     fn running(&self, pid: Pid) -> bool;
@@ -82,6 +88,8 @@ pub fn give_way() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
+    // The layout may have changed while our window was open.
+    refresh_layout();
     let app = NSApplication::sharedApplication(mtm);
     let target = *lock_target();
     let running = target.and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
@@ -168,7 +176,7 @@ fn copy_from(
 }
 
 // Makes sure keys sent now go to the remembered app and nowhere else.
-fn reach(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Blocked> {
+pub(super) fn reach(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Blocked> {
     if !desktop.trusted() {
         return Err(Blocked::NeedsPermission);
     }
@@ -195,7 +203,7 @@ fn wait_for_front(desktop: &dyn Desktop, pid: Pid) -> bool {
     false
 }
 
-fn lock_target() -> MutexGuard<'static, Option<Pid>> {
+pub(super) fn lock_target() -> MutexGuard<'static, Option<Pid>> {
     TARGET.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -275,7 +283,7 @@ fn own_pid() -> Pid {
     std::process::id() as Pid
 }
 
-struct System;
+pub(super) struct System;
 
 impl Desktop for System {
     fn trusted(&self) -> bool {
@@ -344,7 +352,7 @@ impl Desktop for System {
 
 // A modifier still held from the hotkey would join the chord, and a key of the
 // chord that is already down would arrive as a repeat.
-fn releases(chords: &[Step], is_down: impl Fn(u16) -> bool) -> Vec<Step> {
+pub(super) fn releases(chords: &[Step], is_down: impl Fn(u16) -> bool) -> Vec<Step> {
     let mut codes = MODIFIERS.to_vec();
     for step in chords {
         if !codes.contains(&step.code) {
@@ -368,7 +376,37 @@ fn refresh_layout() {
     }
     // A failed read clears it rather than keeping a layout the user may have
     // switched away from.
+    TYPING.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *lock_layout() = read_layout();
+}
+
+// An input method that is neither a plain layout nor in its letters mode takes
+// key presses to compose with. Main thread only.
+pub(super) fn input_method_composes() -> bool {
+    let Some(source) = NonNull::new(unsafe { TISCopyCurrentKeyboardInputSource() }) else {
+        return false;
+    };
+    // Copy rule: we own the source and release it when this drops.
+    let source: CFRetained<CFType> = unsafe { CFRetained::from_raw(source) };
+    let property = |key| unsafe { TISGetInputSourceProperty(&source, key) };
+    let kind = unsafe {
+        property(kTISPropertyInputSourceType)
+            .cast::<CFString>()
+            .as_ref()
+    };
+    let ascii = unsafe {
+        property(kTISPropertyInputSourceIsASCIICapable)
+            .cast::<CFBoolean>()
+            .as_ref()
+    };
+    composes(
+        kind == Some(unsafe { kTISTypeKeyboardLayout }),
+        ascii.is_some_and(CFBoolean::as_bool),
+    )
+}
+
+fn composes(is_layout: bool, types_ascii: bool) -> bool {
+    !is_layout && !types_ascii
 }
 
 // Layouts without Latin letters give way to the ASCII-capable one the system
@@ -384,7 +422,7 @@ fn read_layout() -> Option<Layout> {
         return None;
     }
     let keyboard = CGEventSource::keyboard_type(None);
-    let typed_by = |code| {
+    let translate = |code, action, state, options| {
         let mut dead = 0u32;
         let mut length = 0usize;
         let mut text = [0u16; 4];
@@ -392,10 +430,10 @@ fn read_layout() -> Option<Layout> {
             UCKeyTranslate(
                 bytes.as_ptr(),
                 code,
-                KEY_ACTION_DISPLAY,
-                COMMAND_STATE,
+                action,
+                state,
                 keyboard,
-                NO_DEAD_KEYS,
+                options,
                 &mut dead,
                 text.len(),
                 &mut length,
@@ -405,12 +443,39 @@ fn read_layout() -> Option<Layout> {
         if status != 0 || length != 1 {
             return None;
         }
-        char::from_u32(u32::from(text[0])).map(|c| c.to_ascii_lowercase())
+        char::from_u32(u32::from(text[0]))
+    };
+    // Dead keys give nothing here, so they are not used for typing.
+    let states = [
+        (0, CGEventFlags::empty()),
+        (SHIFT_STATE, CGEventFlags::MaskShift),
+        (OPTION_STATE, CGEventFlags::MaskAlternate),
+        (
+            SHIFT_STATE | OPTION_STATE,
+            CGEventFlags::MaskShift | CGEventFlags::MaskAlternate,
+        ),
+    ];
+    *TYPING.lock().unwrap_or_else(|e| e.into_inner()) = states
+        .into_iter()
+        .flat_map(|(state, flags)| {
+            // 0x5D and 0x5E are the yen and underscore keys of Japanese keyboards.
+            (0..0x33).chain([0x5D, 0x5E]).filter_map(move |code| {
+                let c = translate(code, KEY_ACTION_DOWN, state, 0)?;
+                (!c.is_control()).then_some((c, code, flags))
+            })
+        })
+        .collect();
+    let typed_by = |code| {
+        translate(code, KEY_ACTION_DISPLAY, COMMAND_STATE, NO_DEAD_KEYS)
+            .map(|c| c.to_ascii_lowercase())
     };
     Some(std::array::from_fn(|code| typed_by(code as u16)))
 }
 
+const KEY_ACTION_DOWN: u16 = 0;
 const KEY_ACTION_DISPLAY: u16 = 3;
+const SHIFT_STATE: u32 = 2;
+const OPTION_STATE: u32 = 8;
 // cmdKey is 0x100 in event modifiers, and UCKeyTranslate takes them shifted right by 8.
 const COMMAND_STATE: u32 = 1;
 const NO_DEAD_KEYS: u32 = 1;
@@ -418,6 +483,10 @@ const NO_DEAD_KEYS: u32 = 1;
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+    static kTISPropertyInputSourceType: &'static CFString;
+    static kTISPropertyInputSourceIsASCIICapable: &'static CFString;
+    static kTISTypeKeyboardLayout: &'static CFString;
+    fn TISCopyCurrentKeyboardInputSource() -> *mut CFType;
     fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> *mut CFType;
     fn TISGetInputSourceProperty(source: &CFType, key: &CFString) -> *const CFData;
     #[allow(clippy::too_many_arguments)]
@@ -702,6 +771,13 @@ mod tests {
         let released = releases(&chords, |code| [0x3C, 9, 0x24].contains(&code));
         assert_eq!(released, [step(0x3C, true, none), step(9, true, none)]);
         assert!(releases(&chords, |_| false).is_empty());
+    }
+
+    #[test]
+    fn only_a_composing_input_method_is_refused() {
+        assert!(composes(false, false));
+        // A Russian layout, and the letters mode of a Japanese input method.
+        assert!(!composes(true, false) && !composes(false, true));
     }
 
     #[test]

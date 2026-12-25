@@ -2,15 +2,20 @@ use hoardling_core::{Capture, Format};
 use std::fmt;
 
 mod clock;
+pub mod contrast;
 pub mod fake;
+pub mod front;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod http;
 // Only the Windows and macOS code sends the steps.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub mod keystroke;
+pub mod language;
+pub mod machine;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod notice;
 pub mod ocr;
 pub mod origin;
 pub mod place;
@@ -18,7 +23,10 @@ pub mod place;
 pub mod shell;
 #[cfg(any(windows, test))]
 mod strips;
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub mod type_text;
 pub mod volume;
+pub mod wake;
 #[cfg(windows)]
 pub mod windows;
 
@@ -59,15 +67,37 @@ pub enum Blocked {
 pub enum Error {
     /// Another program kept the clipboard open.
     Busy,
-    Hotkey(String),
+    /// The keys as the user wrote them, and why they cannot be used. Only the
+    /// problem may go into a log, not the keys.
+    Hotkey(String, HotkeyProblem),
     Os(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyProblem {
+    /// Another program has it, or another hotkey of our own.
+    Taken,
+    /// The system keeps it for itself. On Windows this can also be another
+    /// program that holds a shortcut with the Windows key.
+    Reserved,
+    /// Not a key we know, or one that needs Ctrl, Alt or the system key with
+    /// it. Only the F keys do not.
+    NotAKey,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Busy => write!(f, "another program is using the clipboard"),
-            Error::Hotkey(keys) => write!(f, "cannot use {keys} as a hotkey"),
+            Error::Hotkey(keys, HotkeyProblem::Taken) => {
+                write!(f, "{keys} is already used by another program or hotkey")
+            }
+            Error::Hotkey(keys, HotkeyProblem::Reserved) => {
+                write!(f, "{keys} is reserved by the system")
+            }
+            Error::Hotkey(keys, HotkeyProblem::NotAKey) => {
+                write!(f, "{keys} cannot be used as a hotkey")
+            }
             Error::Os(message) => write!(f, "{message}"),
         }
     }

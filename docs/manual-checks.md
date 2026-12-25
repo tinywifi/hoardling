@@ -1,0 +1,303 @@
+# Checks by hand
+
+These are the checks that only a person at a real desktop can make. Make them
+before each release, with the release build.
+
+They take more than half an hour for each system. Nobody has timed them. I expect
+about two hours each for Windows and macOS, and half an hour for sync. The plan
+asked for half an hour, so each system starts with "First": the checks where a
+fault would lose or leak something. If time is short, do those and the sync
+checks, and write down what was left out.
+
+A feature that the build does not have yet cannot be checked. Write that beside
+the box.
+
+## You need
+
+- A Windows 10 or 11 computer and a Mac, on the same network, each with a second
+  monitor set to a different scaling.
+- A password manager, a phone or second Apple device for the Mac, and a USB stick
+  formatted as FAT or exFAT.
+- Notepad or TextEdit, a browser, a word processor, a terminal, VS Code or
+  another editor, a remote desktop session to a third machine, and Ditto with
+  some history on Windows.
+- A second Windows account without administrator rights.
+
+Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
+(Option+Shift+V on a Mac) unless you change it.
+
+# Windows
+
+## First: installing and keeping things private
+
+- [ ] Run the installer as an ordinary user. **Expected:** it asks for no
+  administrator password, and Hoardling starts and shows its tray icon.
+- [ ] Copy a password in your password manager. **Expected:** it is not in the
+  history.
+- [ ] Add the browser's private window to the windows to leave out, and copy from
+  it. Then copy from a normal window. **Expected:** only the second copy is kept.
+- [ ] Add an app to leave out, pick a program installed from the Store, and copy
+  from it. **Expected:** nothing is kept, also after that program has been
+  updated.
+- [ ] Turn on clearing the clipboard after a few seconds, with Windows clipboard
+  history on. Copy something and wait. Then copy something, and copy a second
+  thing at once that Hoardling leaves out. **Expected:** the first is cleared; the
+  second is still on the clipboard.
+- [ ] Turn on wipe after one paste for a clip and paste it. **Expected:** it
+  pastes once and is gone from the history.
+
+## First: pasting into the right place
+
+- [ ] Paste a clip into Notepad, the browser's address bar, the word processor,
+  the terminal and the editor. **Expected:** each gets the whole text once. No
+  menu or Start menu opens, and no stray "v" appears.
+- [ ] Do the same while you keep the keys of the hotkey held a little too long.
+  **Expected:** the same.
+- [ ] Paste into the remote desktop session. **Expected:** the right text arrives.
+- [ ] Set a wait before pasting of 3 seconds. Paste, and switch to another window
+  during the wait. **Expected:** nothing is pasted there, and Hoardling says so.
+- [ ] Paste again with the wait, and copy a password in the password manager
+  during it. **Expected:** the password is not pasted and Enter is not pressed.
+- [ ] Choose three clips to paste one after another. Press the key twice quickly,
+  in two different windows. **Expected:** no clip is skipped or lost.
+- [ ] Paste and press Enter into a terminal with a text of several lines.
+  **Expected:** nothing runs that you did not mean to run.
+- [ ] Use "Type the clip" into a password field and into the remote console.
+  **Expected:** the exact text. Escape stops it, and switching windows stops it.
+- [ ] Switch on a Japanese or Chinese input method and type a clip. **Expected:**
+  Hoardling refuses before the first key.
+- [ ] Press the paste key with an administrator window in front, with elevated
+  mode off. **Expected:** the clip is on the clipboard and Hoardling says to press
+  Ctrl+V.
+
+## First: keys, sleep and nothing lost
+
+- [ ] Put the computer to sleep, wake it, press the hotkey in Notepad, and copy
+  something. Do this once on a laptop with modern standby. **Expected:** the
+  window opens and the copy is in the history.
+- [ ] Copy a large range in Excel, then copy ten short things quickly.
+  **Expected:** Excel never hangs, and every copy is there once.
+- [ ] Turn on Windows clipboard history, copy something, and paste it from
+  Hoardling. **Expected:** it pastes; the history of Hoardling gets no double
+  entry.
+- [ ] Import from Ditto while Ditto is running. **Expected:** the counts make
+  sense, groups and dates are right, pictures are right, and Ditto still works.
+- [ ] Start Hoardling a second time. **Expected:** the running one shows its
+  window.
+- [ ] Sign in to the same account in a second session (remote desktop) and start
+  Hoardling there. **Expected:** it says that it already runs in another session.
+
+## First: elevated mode, Win+V, the installer again
+
+- [ ] Turn elevated mode on and accept the prompt. **Expected:** the prompt is in
+  front, the history is the same, and pasting into an administrator window works.
+- [ ] Turn it on again and decline the prompt. **Expected:** Hoardling stays
+  running as before and nothing is reported as an error.
+- [ ] In the account without administrator rights, try elevated mode and type an
+  administrator's password. **Expected:** Hoardling does not end up showing the
+  administrator's history instead of yours.
+- [ ] Turn on "Open with Win+V" with Windows clipboard history on, sign out and
+  in, and press Win+V. Repeat with clipboard history off. **Expected:**
+  Hoardling opens. Note whether Win+Ctrl+V and Win+Shift+V still work.
+- [ ] Turn the switch off, sign out and in. **Expected:** Win+V opens the Windows
+  panel again.
+- [ ] Turn on start at login and restart. **Expected:** Hoardling is in the tray
+  and no window opens. Then switch it off in Task Manager under startup apps:
+  Hoardling's settings say that Windows has switched it off.
+- [ ] Turn Win+V on again, then uninstall with the box for deleting clips not
+  ticked. **Expected:** the clips are still there and Win+V works for Windows.
+- [ ] Install again and uninstall with the box ticked. **Expected:** the clips
+  and settings folder is gone, or the uninstaller names what stayed.
+- [ ] Start the portable copy from the USB stick. **Expected:** it works, or says
+  clearly what does not work on such a drive.
+
+## The rest: screen and window
+
+- [ ] With the second monitor left of or above the main one and at another
+  scaling, open the window in each place setting (at the text cursor, at the
+  pointer, centred, last place) in Notepad, the word processor, Firefox, the
+  editor, the terminal, a right-to-left program and an administrator window.
+  **Expected:** always fully visible, the right size, near the cursor where the
+  program reports one.
+- [ ] Put the taskbar on another side and hide it automatically. **Expected:** the
+  window is never under it.
+- [ ] Unplug the second monitor, open the window, plug it in again. **Expected:**
+  it opens on screen, and its saved place on the second monitor is used again.
+- [ ] Change the scaling from 100 % to 150 % while Hoardling runs. **Expected:**
+  tray icon, window and notices are sharp.
+- [ ] Open the window over a full-screen program, over the remote desktop, and
+  over a program that stays on top. **Expected:** it is in front and has the
+  keyboard. It has no taskbar button.
+- [ ] Open the window and type at once. **Expected:** the text is in the search
+  field. Escape closes the window and you are back where you were.
+- [ ] Pause recording, end Explorer in Task Manager and start it again. Repeat
+  with the tray icon hidden. **Expected:** the icon returns in its paused look; a
+  hidden one stays hidden.
+
+## The rest: keys
+
+- [ ] Set F9 as a hotkey, press it in another program, then remove it.
+  **Expected:** it works, and the other program gets F9 back. F12 is refused.
+- [ ] In the key recorder try AltGr, a number pad key with Num Lock on and off,
+  PrintScreen, and a key on a non-US layout. **Expected:** each is shown as it is
+  printed on the keyboard, or refused with a reason.
+- [ ] Try to record a key that Hoardling already uses. **Expected:** it is shown
+  as taken and its action does not run.
+
+## The rest: reading and looks
+
+- [ ] Start Narrator, open the window and move with the arrows. **Expected:** the
+  selected clip and the descriptions of settings are read out. A notice for a new
+  copy is announced.
+- [ ] Turn on high contrast, then set the text size in Windows to 200 %.
+  **Expected:** everything is readable and nothing is cut off.
+- [ ] Switch between light and dark while Hoardling runs. **Expected:** it
+  follows.
+- [ ] Type with an input method in the search field. **Expected:** Enter and
+  Escape end the composition and do not paste or close.
+- [ ] Copy emoji, Arabic or Hebrew and Chinese text. **Expected:** shown
+  correctly in list and preview. Cursor placement in a right-to-left template is
+  right.
+- [ ] Turn on the notice for new copies, start a copy a few seconds later from a
+  terminal and lock the screen at once. **Expected:** nothing shows on the lock
+  screen.
+- [ ] Read text in a very wide screenshot and in a long scrolled one.
+  **Expected:** the text is right and in order.
+
+## The rest: other programs
+
+- [ ] Turn on recording of window titles and page addresses. Copy from a browser,
+  a Store app, a dictation tool, a password add-on and the remote desktop.
+  **Expected:** the preview names the right program, or says that it is a guess.
+- [ ] Copy a file in Explorer and use paste path, paste name and open folder.
+  **Expected:** right results.
+- [ ] Edit a clip in another program: Notepad from the Store, VS Code that is
+  already running, and an image editor. Save twice. Then quit Hoardling while one
+  is open. **Expected:** each save comes back; quitting warns.
+- [ ] Export as CSV with a clip that starts with `=` and one that holds `;=1+1`,
+  and open it in Excel. **Expected:** nothing is computed.
+- [ ] Run a script that starts a program. **Expected:** no console window
+  flashes.
+- [ ] Save a picture clip from a group as a file, and back up to a network share
+  and to the stick. **Expected:** the files open, or the error names the cause.
+
+# macOS
+
+## First: installing and permissions
+
+- [ ] Open the disk image and drag Hoardling to Applications. Start it.
+  **Expected:** the only warning is the expected one for an unsigned or
+  notarised app.
+- [ ] Paste without having given the Accessibility permission. **Expected:** the
+  clip is on the clipboard and Hoardling says so.
+- [ ] Give the permission and paste again, without restarting. **Expected:** it
+  pastes.
+- [ ] Watch for prompts during all of these checks. **Expected:** Screen Recording
+  is never asked for.
+- [ ] On macOS 15.4 or later, set "Paste from Other Apps" for Hoardling to deny,
+  and copy. **Expected:** Hoardling says why nothing is recorded, and pasting your
+  own clips still works.
+
+## First: keeping things private
+
+- [ ] Copy a password in your password manager. **Expected:** not in the history.
+- [ ] Add that app to leave out, and copy from it, also from its small panel that
+  does not take the front. **Expected:** nothing is kept.
+- [ ] Add an app to leave out, copy in it and switch away at once.
+  **Expected:** nothing is kept.
+- [ ] Add a window title to leave out. Copy from that window, with the permission
+  and without it. **Expected:** with it, nothing is kept; without it, the settings
+  say that the rule does not work.
+- [ ] Copy on the phone and let it arrive on the Mac, with one app on the list to
+  leave out, then with "only these apps" set. **Expected:** kept in the first
+  case, not kept in the second.
+- [ ] Turn on clearing the clipboard after a few seconds and copy. **Expected:**
+  the clipboard is empty afterwards, but not if you copied something newer.
+
+## First: pasting into the right place
+
+- [ ] Paste into TextEdit, Safari, the word processor, Terminal and the editor,
+  also with the window hotkey held a little long. **Expected:** the whole text
+  once, in the program you came from.
+- [ ] Do this on macOS 14 or later, starting with Hoardling not in front.
+  **Expected:** the other program comes back and gets the paste.
+- [ ] Paste into the remote desktop session and a virtual machine. **Expected:**
+  the right text.
+- [ ] Set a wait before pasting and switch apps during it. Then copy a password
+  during it. **Expected:** nothing is pasted in either case.
+- [ ] Use a Dvorak, a French and a Japanese keyboard if you have them, and paste.
+  **Expected:** it pastes and nothing else happens.
+- [ ] "Type the clip" into a password field, a remote console and Spotlight, with
+  Accessibility on and Input Monitoring off. **Expected:** the exact text or a
+  refusal; Escape stops it; a change of app stops it.
+- [ ] Turn on one input source per document, have a Japanese input method in the
+  target, and type a clip. **Expected:** refused before the first key.
+
+## First: sleep, login and nothing lost
+
+- [ ] Sleep, wake, press the hotkey in TextEdit and copy something.
+  **Expected:** the window opens and the copy is there.
+- [ ] Copy something while the menu of the tray icon is held open, and copy ten
+  things quickly. **Expected:** the last copy is always there.
+- [ ] Copy a full screenshot of a large display. **Expected:** it is kept as a
+  picture.
+- [ ] Turn on start at login, log out and in. **Expected:** it starts without a
+  window. Switch it off in System Settings: Hoardling says so.
+- [ ] Turn on start at login while running the app straight from Downloads.
+  **Expected:** it still starts at the next login, or says that it cannot.
+- [ ] Follow the steps to delete the app in the release notes. **Expected:**
+  nothing is left that starts or holds clips.
+
+## The rest: screen, keys and looks
+
+- [ ] Put a second screen above, below and left of the main one, one Retina and
+  one not. Open the window at the text cursor in TextEdit, Safari, Chrome and an
+  Electron app, with the permission and without. **Expected:** fully visible, near
+  the cursor or at the pointer, and no prompt. Try the first opening after a
+  start too.
+- [ ] With a notch, an automatically hidden menu bar and Dock. **Expected:** the
+  window is never under them.
+- [ ] Open the window above a full-screen app and on another Space.
+  **Expected:** it appears there with the keyboard, and Escape returns you.
+- [ ] Switch between light and dark, and pause. **Expected:** the menu bar mark
+  stays readable and gets dimmer. Hide it and show it: the gap closes and the menu
+  works.
+- [ ] Set a hotkey, including one the system already uses. **Expected:** the one
+  in use is refused with a reason.
+- [ ] Start VoiceOver and move through the list and the settings. **Expected:**
+  clips, descriptions and notices are read.
+- [ ] Turn on increase contrast and larger text. **Expected:** readable, nothing
+  cut off.
+- [ ] Turn on the notice for new copies and lock the screen just before a copy
+  arrives. **Expected:** nothing shows on the lock screen.
+- [ ] Read text in a picture, also with a system language other than English.
+  **Expected:** right text, or a message that helps.
+- [ ] Copy a file in Finder, then paste its path, paste its name, open its folder
+  and send it to the other machine. **Expected:** a real path and the real file,
+  never a number in place of a name.
+- [ ] Edit a clip in another program and save twice. Choose a kind of clip that no
+  program opens. **Expected:** saves come back; the second case gives a message.
+- [ ] If you have an Intel Mac or macOS 11, start the app, paste and read text in
+  a picture. **Expected:** all work.
+
+# Sync, with both machines
+
+- [ ] Turn sync on on both. **Expected:** Windows asks about the firewall and
+  macOS about the local network, each with a clear reason.
+- [ ] Pair with the code. Try a wrong code first. **Expected:** the wrong one
+  fails and is used up; a new one pairs.
+- [ ] Send a text each way. **Expected:** it arrives once. Nothing is accepted on
+  a machine where accepting is off.
+- [ ] Copy a password, copy from an app on the never-send list, and copy from a
+  left-out window, with "send every copy" on. **Expected:** none arrives.
+- [ ] Turn images and files off and copy a picture with text. **Expected:** no
+  picture arrives.
+- [ ] Send a picture and several files. Open a received program or script.
+  **Expected:** they arrive whole, and Windows or macOS warns before opening.
+- [ ] Forget the other machine during a large send. **Expected:** the send stops
+  and nothing more arrives.
+- [ ] Put one machine to sleep, send, wake it, send again. **Expected:** first a
+  message that names the cause, then it works.
+- [ ] Change the address of one machine. **Expected:** the message says what to do.
+- [ ] Keep the Mac's data folder on the stick and turn sync on. **Expected:** it
+  refuses, or nobody else can read the key file.

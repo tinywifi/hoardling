@@ -5,6 +5,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use toml_edit::{DocumentMut, Item, TableLike};
 
 const MANIFEST: &str =
@@ -12,6 +13,7 @@ const MANIFEST: &str =
 const MAX_MANIFEST: usize = 64 * 1024;
 const MAX_SIGNATURE: usize = 16 * 1024;
 const MAX_DOWNLOAD: u64 = 256 * 1024 * 1024;
+const UNFINISHED_FOR: Duration = Duration::from_secs(60 * 60);
 
 // One macOS build runs on both kinds of Mac.
 const PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -264,6 +266,7 @@ fn is_plain_name(name: &str) -> bool {
 
 /// Saves the file in `dir` and returns its path. It is never opened or run.
 pub fn download(fetch: &dyn Fetch, update: &Update, dir: &Path) -> Result<PathBuf, UpdateError> {
+    remove_unfinished(dir, update);
     let path = dir.join(&update.file);
     let partial = dir.join(format!("{}.{}.partial", update.file, std::process::id()));
     let file = OpenOptions::new()
@@ -275,6 +278,31 @@ pub fn download(fetch: &dyn Fetch, update: &Update, dir: &Path) -> Result<PathBu
         let _ = fs::remove_file(&partial);
     }
     saved.map(|()| path)
+}
+
+// A quit during a download leaves its file behind. Only names that `download` gives are removed,
+// of any version. A copy of Hoardling that is downloading right now, this one or another, has
+// written to its file in the last hour.
+fn remove_unfinished(dir: &Path, update: &Update) {
+    let Some((before, after)) = update.file.split_once(&update.version) else {
+        return;
+    };
+    let is_left = |name: &str| {
+        let (file, process) = name.strip_suffix(".partial")?.rsplit_once('.')?;
+        let version = file.strip_prefix(before)?.strip_suffix(after)?;
+        Some(process.parse::<u32>().is_ok() && Version::parse(version).is_ok())
+    };
+    let is_old = |entry: &fs::DirEntry| {
+        let written = entry.metadata().and_then(|file| file.modified()).ok()?;
+        Some(written.elapsed().ok()? > UNFINISHED_FOR)
+    };
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().and_then(is_left) == Some(true)
+            && is_old(&entry) == Some(true)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn save(fetch: &dyn Fetch, update: &Update, file: File) -> Result<(), UpdateError> {
@@ -323,6 +351,7 @@ mod tests {
     use minisign::{KeyAlgorithm, KeyPair};
     use std::cell::Cell;
     use std::collections::HashMap;
+    use std::time::SystemTime;
 
     const FILE: &[u8] = b"pretend this is an installer";
     const FILE_URL: &str = "https://example.com/Hoardling-1.10.0-setup.exe";
@@ -603,6 +632,37 @@ mod tests {
         assert_eq!(path, dir.path().join(NAME));
         assert_eq!(fs::read(path).unwrap(), FILE);
         assert_eq!(names_in(dir.path()), [NAME]);
+    }
+
+    #[test]
+    fn download_removes_what_an_earlier_run_left_unfinished() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = [
+            "Hoardling-1.9.0-setup.exe",
+            "Hoardling-1.9.0-setup.exe.old.partial",
+            "Hoardling-mine-setup.exe.12.partial",
+            "Other-1.9.0-setup.exe.12.partial",
+            "notes.partial",
+            "Hoardling-1.10.0-setup.exe.88.partial",
+        ];
+        let left = [
+            "Hoardling-1.9.0-setup.exe.123.partial",
+            "Hoardling-1.10.0-setup.exe.77.partial",
+        ];
+        for name in kept.iter().chain(&left) {
+            let file = File::create(dir.path().join(name)).unwrap();
+            if !name.contains(".88.") {
+                file.set_modified(SystemTime::now() - Duration::from_secs(2 * 3600))
+                    .unwrap();
+            }
+        }
+        let site = Site::signed(&manifest("1.10.0"), &new_pair());
+        download(&site, &update(), dir.path()).unwrap();
+        let mut names = names_in(dir.path());
+        names.sort();
+        let mut expected = [&kept[..], &[NAME]].concat();
+        expected.sort();
+        assert_eq!(names, expected);
     }
 
     #[test]

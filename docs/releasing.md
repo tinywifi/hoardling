@@ -5,8 +5,9 @@ machines. It publishes nothing.
 
 | File | What it is |
 | --- | --- |
-| `Hoardling-<version>-x64-setup.exe` | Windows installer for one user, no administrator needed |
-| `Hoardling-<version>-x64-portable.zip` | Windows program that keeps its data in its own folder |
+| `Hoardling-<version>-setup.exe` | Windows installer for one user, no administrator needed, for x64 and ARM |
+| `Hoardling-<version>-x64-portable.zip` | Windows program that keeps its data in its own folder, for Intel and AMD processors |
+| `Hoardling-<version>-arm64-portable.zip` | The same for ARM processors |
 | `Hoardling-<version>-macos.dmg` | macOS 11 or later, Apple silicon and Intel |
 | `SHA256SUMS` | SHA-256 of each file above |
 
@@ -23,7 +24,8 @@ machines. It publishes nothing.
 5. Create a draft release on GitHub for the tag and upload the files and
    `SHA256SUMS`.
 6. Write and sign the update manifest as [updates.md](updates.md) says, and
-   upload it and its signature to the same draft.
+   upload it and its signature to the same draft. Give `windows-x86_64` and
+   `windows-aarch64` the same setup file.
 7. Publish the draft.
 
 Every normal release needs that manifest. Copies already installed read it from
@@ -104,7 +106,10 @@ every unsigned update.
 | Clips and settings of a portable copy | `data`, beside `hoardling.exe` |
 | Start menu entry | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Hoardling.lnk` |
 | Login entry, if turned on | `Hoardling` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
-| Uninstall entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall` |
+| Uninstall entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{CBC0E224-E587-409B-9F73-76330F875D70}_is1` |
+
+The uninstall entry holds the version, the publisher (`Hoardling contributors`),
+the folder and the size, so Settings and deployment tools can show them.
 
 If the environment variable `HOARDLING_DATA` is set, clips and settings are in the
 folder it names instead, for installed and portable copies alike.
@@ -120,13 +125,16 @@ with `hoardling quit`. They never end it by force on their own.
 Silent use:
 
 ```
-Hoardling-<version>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES
-Hoardling-<version>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /FORCECLOSEAPPLICATIONS
+Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FORCECLOSEAPPLICATIONS
+Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Programs\Hoardling"
 "%LOCALAPPDATA%\Programs\Hoardling\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
-The first fails with an exit code other than 0 if Hoardling does not close. The
-second ends it by force in that case, and is meant for silent updates. The third
+The first installs or updates, and fails with an exit code other than 0 if
+Hoardling does not close. The second ends it by force in that case, and is meant
+for silent updates. The third installs into another folder, which later updates
+find again. `/LOG="<file>"` writes down what happened. The fourth uninstalls and
 always keeps clips and settings. Only the box in the uninstaller's window, which
 starts empty, deletes them. The box is only there when they are in the usual
 folder. With `HOARDLING_DATA`, in a folder with a `portable` file, or when the
@@ -136,16 +144,29 @@ leaves them.
 Before it removes the program, the uninstaller runs `hoardling give-back-win-v`,
 which returns Win+V to Windows if Hoardling had taken it.
 
-ARM64 needs one more row in the `windows` matrix, `{ arch: arm64, runner: <an
-ARM64 runner> }`. The scripts take `arm64` already, but no ARM64 build has been
-made or tested yet. In December 2026 GitHub's `windows-11-arm` machines had Rust
-1.92, which is too old for Hoardling, so that row needs `rustup update stable`.
+## Windows on ARM
+
+The one installer holds the x64 and the ARM program and installs the one that
+fits the computer, so nobody has to choose. Only the portable zips are separate.
+
+The workflow builds the ARM program on an x64 machine and then installs, updates
+and removes it on a `windows-11-arm` machine, which costs the same per minute as
+an x64 Windows one. The `Hoardling-<version>` artifact is not made if that fails.
+
+## Imports
+
+Before packaging, `packaging/windows/check-imports.ps1` reads what each Windows
+program imports. It stops the release on `SetWindowsHookEx`, which antivirus and
+anti-cheat programs take for spying, and on any DLL that is not on its list of
+DLLs every Windows has. That covers a C runtime that was not linked in. When a
+new dependency brings in a DLL of Windows, add it to the list. The check does not
+see what a program loads by name while it runs.
 
 ## macOS
 
 | What | Where |
 | --- | --- |
-| Bundle identifier | `io.github.tinywifi.hoardling` |
+| Bundle identifier | `cc.tinywifi.hoardling` |
 | Clips and settings | `~/Library/Application Support/Hoardling` |
 | Login entry, if turned on | `~/Library/LaunchAgents/app.hoardling.plist` |
 
@@ -155,12 +176,14 @@ the two paths above if they should go too.
 
 ## Building the files locally
 
-On Windows, with Rust, the Windows SDK, Inno Setup 6.6 or later and PowerShell
-7.4 or later:
+On Windows, with Rust, the Windows SDK, the MSVC build tools for x64 and ARM64,
+Inno Setup 6.6 or later and PowerShell 7.4 or later:
 
 ```
 python packaging\notices.py THIRD-PARTY-NOTICES.txt
-packaging\windows\build.ps1 -Version 0.1.0
+rustup target add aarch64-pc-windows-msvc
+packaging\windows\build.ps1 -Version 0.1.0 -Arch x64
+packaging\windows\build.ps1 -Version 0.1.0 -Arch arm64
 packaging\windows\package.ps1 -Version 0.1.0 -Notices THIRD-PARTY-NOTICES.txt
 ```
 
@@ -186,7 +209,8 @@ download page.
 
 ## Icon
 
-The drawings are the SVG files in `packaging/icon`. The main one sits on a 16
-pixel grid. 20 and 24 pixels have their own drawings, because the main one blurs
-there, and so has 16 pixels on macOS. After a change, run
+The icon is a spotted cloth tied into a bundle, with a yellow slip sticking out.
+The drawings are the SVG files in `packaging/icon`. The main one is for 32 pixels
+and more. 16, 20 and 24 pixels have simpler drawings of their own, because the
+main one blurs there, and so has 16 pixels on macOS. After a change, run
 `uv run packaging/icon/render.py` and commit what it writes.

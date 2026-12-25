@@ -8,7 +8,8 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, ScopedJoinHandle};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 const FLAG: &str = "--read-image";
@@ -68,38 +69,43 @@ pub fn read_text_with(
     let reader = Reader::start(program).map_err(could_not_start)?;
 
     thread::scope(|scope| {
-        // Dropped before the scope waits for the threads below, and they only
-        // end once the child has.
+        // Dropped before the scope waits for the thread below, and that only
+        // ends once the child has.
         let mut reader = reader;
         let (input, output, errors) = (
             reader.child.stdin.take(),
             reader.child.stdout.take(),
             reader.child.stderr.take(),
         );
-        let worker = || thread::Builder::new().name("image reader".into());
-        worker()
+        // shortcut: a process that keeps the child's input open without reading it blocks this
+        // thread, and with it the call. Copy the image for a thread of its own if one turns up.
+        thread::Builder::new()
+            .name("image reader".into())
             .spawn_scoped(scope, move || {
                 // A child that stops reading early says why in its exit code.
                 input.map(|mut input| input.write_all(png))
             })
             .map_err(could_not_start)?;
-        let text = worker()
-            .spawn_scoped(scope, move || read_up_to(output, MAX_TEXT_BYTES))
-            .map_err(could_not_start)?;
-        let errors = worker()
-            .spawn_scoped(scope, move || read_end(errors, MAX_ERROR_BYTES))
-            .map_err(could_not_start)?;
+        let text = pipe(move || read_up_to(output, MAX_TEXT_BYTES))?;
+        let errors = pipe(move || read_end(errors, MAX_ERROR_BYTES))?;
 
         let status = reader.wait(deadline, cancel)?;
-        let text = joined(text)?;
+        // Known without the text, which may never come when another process holds the pipe.
+        match status.code() {
+            Some(NO_LANGUAGE) => return Err(OcrError::NoLanguage),
+            Some(BAD_IMAGE) => return Err(OcrError::BadImage),
+            _ => {}
+        }
+        let text = received(&text, deadline, cancel)?;
         if text.len() > MAX_TEXT_BYTES {
             return Err(failed("there is too much text"));
         }
         match status.code() {
             Some(0) => String::from_utf8(text).map_err(|_| failed("the text came back damaged")),
-            Some(NO_LANGUAGE) => Err(OcrError::NoLanguage),
-            Some(BAD_IMAGE) => Err(OcrError::BadImage),
-            Some(FAILED) => Err(OcrError::Failed(last_line(&joined(errors)?))),
+            Some(FAILED) => {
+                let errors = received(&errors, deadline, cancel)?;
+                Err(OcrError::Failed(last_line(&errors)))
+            }
             // What a crash prints may quote the text, so it is not passed on.
             _ => Err(failed(&format!(
                 "the reader stopped unexpectedly, {status}"
@@ -344,10 +350,31 @@ fn read_end(source: Option<impl Read>, most: usize) -> io::Result<Vec<u8>> {
     Ok(end)
 }
 
-fn joined(thread: ScopedJoinHandle<'_, io::Result<Vec<u8>>>) -> Result<Vec<u8>, OcrError> {
-    match thread.join() {
-        Ok(Ok(bytes)) => Ok(bytes),
-        _ => Err(failed("the reader's answer could not be read")),
+type Answer = Receiver<io::Result<Vec<u8>>>;
+
+// Not part of the scope: another process that holds the pipe open would keep the thread for ever.
+fn pipe(read: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static) -> Result<Answer, OcrError> {
+    let (send, answer) = mpsc::channel();
+    thread::Builder::new()
+        .name("image reader".into())
+        .spawn(move || send.send(read()))
+        .map_err(could_not_start)?;
+    Ok(answer)
+}
+
+fn received(answer: &Answer, deadline: Instant, cancel: &AtomicBool) -> Result<Vec<u8>, OcrError> {
+    loop {
+        match answer.recv_timeout(POLL) {
+            Ok(Ok(bytes)) => return Ok(bytes),
+            Err(RecvTimeoutError::Timeout) => {}
+            _ => return Err(failed("the reader's answer could not be read")),
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
+        if Instant::now() >= deadline {
+            return Err(failed("it took too long"));
+        }
     }
 }
 
