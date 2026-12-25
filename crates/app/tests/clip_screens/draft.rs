@@ -8,7 +8,8 @@ use std::ops::Range;
 
 /// A text up to this many bytes is in the field as a whole.
 pub const WHOLE: usize = 32 * 1024;
-/// How much of a longer one is there on each side of the view, at least and at most.
+/// How much of a longer one is there on each side of the view, at least and at most. The editor
+/// asks for a new part when typing made one much larger.
 const REACH: (usize, usize) = (12 * 1024, 128 * 1024);
 /// How far from there a part looks for the end of a line to stop at.
 const LINE: usize = 4 * 1024;
@@ -25,6 +26,7 @@ struct Step {
     at: usize,
     old: String,
     new: String,
+    /// A letter was typed, or something was deleted.
     typed: bool,
 }
 
@@ -104,11 +106,13 @@ impl Draft {
         let ends = old.bytes().rev().zip(new.bytes().rev());
         let tail = ends.take_while(alike).count();
         let tail = old.len() - old.ceil_char_boundary(old.len() - tail);
+        let new = &new[..new.len() - tail];
         let step = Step {
             at: range.start + head,
             old: old[..old.len() - tail].to_string(),
-            new: new[..new.len() - tail].to_string(),
-            typed,
+            new: new.to_string(),
+            // More at once is pasted, which is a step of its own.
+            typed: typed && new.chars().count() <= 1,
         };
         if step.old.is_empty() && step.new.is_empty() {
             return;

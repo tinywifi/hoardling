@@ -442,6 +442,10 @@ component Paper inherits Described {
     function follow() {
         let top = -scroll.content-y;
         let rest = scroll.content-height - top - scroll.height;
+        // Another part would take away the word that an input method is composing.
+        if !input.preedit-text.is-empty {
+            return;
+        }
         if (top >= scroll.height || root.part.start == 0) && (rest >= scroll.height || root.part.end == root.part.total) {
             return;
         }
@@ -483,8 +487,8 @@ component Paper inherits Described {
         root.part.text = text;
         root.stale = true;
         pause.restart();
-        // Somebody pasted a long text into the part.
-        if root.part.end - root.part.start > 300000 {
+        // Somebody pasted a long text into the part. A part never comes with more than this.
+        if root.part.end - root.part.start > max(65536, 5 * root.page) {
             root.run(EditorAct.show);
         }
     }

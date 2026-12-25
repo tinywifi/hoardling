@@ -502,17 +502,17 @@ fn a_long_text_is_there_from_end_to_end() {
         .held()
         .ends_with("01999 INFO request served in 393 ms\n")
     {
-        stage.roll(-300.0);
+        stage.roll(-2_000.0);
         let held = fixture.held();
         assert!(is_part(&held));
         let start = text.find(&held).unwrap();
         assert!(start >= last, "{start} {last}");
         last = start;
         turns += 1;
-        assert!(turns < 1_000);
+        assert!(turns < 100);
     }
-    // A line is about 16 points high, so 2,000 of them take about 107 turns.
-    assert!(turns > 80, "{turns}");
+    // A line is about 16 points high, so 2,000 of them take about 16 turns.
+    assert!(turns > 12, "{turns}");
 
     stage.with(&[Key::Control], Key::Home);
     assert!(fixture.held().starts_with("00000 "));
@@ -540,8 +540,8 @@ fn a_far_place_is_found_and_changed_in_a_long_text() {
     // The view has gone on, but the letters still go to the cursor.
     stage.with(&[Key::Control], Key::Home);
     stage.write("a");
-    for _ in 0..80 {
-        stage.roll(-300.0);
+    for _ in 0..12 {
+        stage.roll(-2_000.0);
     }
     assert!(!fixture.held().contains("00000 "));
     stage.write("b");
@@ -576,6 +576,26 @@ fn a_selection_may_be_larger_than_the_field() {
     stage.with(&[Key::Shift], Key::LeftArrow);
     stage.press(Key::Delete);
     assert_eq!(fixture.text(), "\n");
+}
+
+#[test]
+fn a_short_text_may_grow_long_by_pasting() {
+    let text = &long_text()[..30_000];
+    let fixture = Fixture::new(text);
+    let stage = &fixture.stage;
+    for times in [2, 4] {
+        stage.with(&[Key::Control], "a");
+        stage.with(&[Key::Control], "c");
+        stage.press(Key::RightArrow);
+        stage.with(&[Key::Control], "v");
+        assert_eq!(fixture.text().len(), times * text.len());
+    }
+    stage.write("end");
+    assert!(fixture.held().len() < 60_000);
+    assert_eq!(fixture.text(), text.repeat(4) + "end");
+    stage.with(&[Key::Control], "z");
+    stage.with(&[Key::Control], "z");
+    assert_eq!(fixture.text(), text.repeat(2));
 }
 
 #[test]
