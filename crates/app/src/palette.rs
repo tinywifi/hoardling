@@ -318,18 +318,21 @@ mod tests {
         let settings = crate::settings::Settings::default();
         let lang = Lang::new("en", &[]);
         let sections = crate::settings_view::sections(&settings, Default::default(), &lang);
-        let shown: Vec<&str> = sections
-            .iter()
-            .flat_map(|s| &s.items)
+        let groups = sections.iter().flat_map(|s| &s.groups);
+        let mut shown: Vec<&str> = groups
+            .flat_map(|g| &g.items)
+            .filter(|i| i.entry.control != Control::None)
             .map(|i| i.entry.id)
             .collect();
+        shown.sort_unstable();
         let palette = open();
-        let listed: Vec<&str> = palette
+        let mut listed: Vec<&str> = palette
             .listed
             .iter()
             .filter(|l| l.row.setting)
             .map(|l| l.row.entry.id)
             .collect();
+        listed.sort_unstable();
         assert_eq!(listed, shown);
         let mut every: Vec<&str> = palette.listed.iter().map(|l| l.row.entry.id).collect();
         let count = every.len();

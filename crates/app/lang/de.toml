@@ -65,6 +65,12 @@ off = "Nie"
 day = "Täglich"
 week = "Wöchentlich"
 
+[say.choice.paste-separator]
+line = "Neue Zeile"
+tab = "Tabulator"
+comma = "Komma"
+own = "Eigener Text"
+
 [say.part]
 text = "Text"
 image = "Bilder"
@@ -80,9 +86,7 @@ months = "1 2 3 4 5 6 7 8 9 10 11 12"
 moment = "{day}.{month}.{year}, {time}"
 
 [say.note]
-not-measured = "noch nicht gemessen"
 spared = "Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
-always-on = "Das ist immer an."
 windows-only = "Nur unter Windows."
 admin-command-line = "Hoardling läuft als Administrator und nimmt deshalb von der Befehlszeile nur show, hide und quit an."
 admin-programs = "Hoardling läuft als Administrator. Deshalb können Skripte keine Programme starten, und „In anderem Programm bearbeiten“ wird abgelehnt."
@@ -94,10 +98,13 @@ scripts-off = "Wirkt nicht, solange „Skripte“ ausgeschaltet ist."
 programs-off = "Wirkt nicht, solange „Skripte dürfen Programme starten“ ausgeschaltet ist."
 sync-off = "Wirkt nicht, solange „Clips synchronisieren“ ausgeschaltet ist."
 nothing-cleans = "Wirkt nicht, solange „Tracker beim Kopieren entfernen“, „Leerzeilen beim Kopieren entfernen“ und „Zeilenenden beim Kopieren säubern“ ausgeschaltet sind und „Text beim Kopieren ersetzen“ leer ist."
+history-at = "Der Verlauf liegt in {path}."
+list-changed = "{setting}: Das hat sich inzwischen geändert. Versuchen Sie es noch einmal."
 own-screen = "{setting}: Das wird in einer eigenen Ansicht geändert."
 no-parts = "{setting} hat keine Teile."
 out-of-range = "{setting}: Bitte eine ganze Zahl von {min} bis {max} eingeben."
 out-of-range-or-none = "{setting}: Bitte eine ganze Zahl von {min} bis {max} eingeben, oder 0 für keine Grenze."
+out-of-range-or-like-all = "{setting}: Bitte eine ganze Zahl von {min} bis {max} eingeben, oder 0, damit „Verlauf aufbewahren“ gilt."
 backups-range = "{setting}: Die Anzahl der Sicherungen muss zwischen {min} und {max} liegen."
 hotkey-no-combination = "Das ist keine Tastenkombination; schreiben Sie sie mit den englischen Tastennamen, etwa Ctrl+Shift+V"
 hotkey-wrong-key = "Diese Taste lässt sich nicht als Tastenkürzel verwenden; wählen Sie eine andere"
@@ -107,6 +114,136 @@ hotkey-needed-mac = "{key} wird in anderen Apps gebraucht; halten Sie dazu die C
 hotkey-copies = "Andere Apps verwenden diese Taste zum Kopieren, Ausschneiden oder Einfügen und bekommen sie dann nicht mehr."
 hotkey-altgr = "Auf vielen Tastaturen zählt AltGr als Strg+Alt, sodass sich ein Zeichen vielleicht nicht mehr tippen lässt."
 hotkey-shortcut = "Andere Apps verlieren dieses Tastenkürzel, solange Hoardling läuft."
+
+[say.settings]
+sections = "Bereiche"
+place = "{section} › {group}"
+no-hits = "Keine Einstellung passt dazu. Versuchen Sie ein anderes Wort."
+none = "keine"
+unchanged = "unverändert"
+nothing = "nichts"
+no-limit = "unbegrenzt"
+like-all = "wie alle Clips"
+never = "nie"
+usual-program = "das übliche Programm"
+add = "Eintrag hinzufügen"
+add-app = "App hinzufügen"
+add-title = "Fenstertitel hinzufügen"
+add-page = "Adresse hinzufügen"
+remove = "Entfernen"
+on = "ein"
+off = "aus"
+no-key = "keine Taste"
+other-clips = "Clips anderer Art, also weder Text noch Bilder noch Dateien."
+lost-uncounted = "Clips könnten endgültig gelöscht werden."
+keep = "{value} behalten"
+keep-all = "Behalten"
+paused = "Die Aufzeichnung ist angehalten. Der Grund ist „{setting}“."
+paused-until = "Die Aufzeichnung ist angehalten, bis Sie das korrigieren."
+all-paused = "Die Aufzeichnung ist angehalten, weil die Einstellungen nicht vollständig gelesen werden konnten."
+unread = "Einige Einstellungen konnten nicht gelesen werden, deshalb gelten dafür die üblichen."
+unsaved = "Die Einstellungen konnten nicht gespeichert werden. Die letzten Änderungen gehen verloren, wenn Hoardling beendet wird."
+change = "Ändern"
+details = "Einzelheiten"
+no-backup-folder = "Es entsteht keine Sicherung, bis Sie den vollständigen Pfad eines Ordners angeben."
+never-send-cut = "Diese Liste konnte nicht vollständig gelesen werden, deshalb wird nichts automatisch gesendet."
+
+[say.settings.section]
+history = "Verlauf"
+privacy = "Datenschutz"
+pasting = "Einfügen und Bearbeiten"
+look = "Aussehen"
+window = "Fenster und Tasten"
+sync = "Synchronisierung"
+system = "System"
+
+[say.settings.group]
+limits = "Wie viel bleibt"
+file = "Verlaufsdatei"
+groups = "Gruppen"
+saved = "Was gespeichert wird"
+protection = "Schutz"
+pasting = "Einfügen"
+trouble = "Wenn das Einfügen nicht klappt"
+editing = "Bearbeiten und Werkzeuge"
+cleaning = "Kopien aufräumen"
+colours = "Farben und Sprache"
+clips = "Liste und Vorschau"
+opening = "Öffnen"
+open = "Solange es offen ist"
+choosing = "Eingabetaste und Klicks"
+keys = "Weitere Tasten"
+here = "Dieser Computer"
+each = "Jeder gekoppelte Computer"
+start = "Start und Updates"
+copying = "Bei jeder Kopie"
+programs = "Skripte und Befehlszeile"
+settings = "Einstellungsdatei"
+more = "Weiteres"
+
+[say.settings.lost]
+one = "{count} Clip würde endgültig gelöscht."
+other = "{count} Clips würden endgültig gelöscht."
+
+[say.settings.delete]
+one = "Löschen"
+other = "Löschen"
+
+[say.settings.hits]
+one = "{count} Einstellung passt."
+other = "{count} Einstellungen passen."
+
+[say.settings.rules]
+one = "{count} Regel"
+other = "{count} Regeln"
+
+[say.settings.changed]
+one = "{count} geändert"
+other = "{count} geändert"
+
+[say.settings.hotkeys]
+one = "{count} Tastenkürzel"
+other = "{count} Tastenkürzel"
+
+[say.settings.apps]
+one = "{count} App"
+other = "{count} Apps"
+
+[say.settings.programs]
+one = "{count} Programm"
+other = "{count} Programme"
+
+[say.settings.chains]
+one = "{count} gespeichert"
+other = "{count} gespeichert"
+
+[say.unit.clips]
+one = "Clip"
+other = "Clips"
+
+[say.unit.days]
+one = "Tag"
+other = "Tage"
+
+[say.unit.seconds]
+one = "Sekunde"
+other = "Sekunden"
+
+[say.unit.milliseconds]
+one = "ms"
+other = "ms"
+
+[say.unit.megabytes]
+one = "MB"
+other = "MB"
+
+[say.unit.percent]
+one = "%"
+other = "%"
+
+[say.unit.lines]
+one = "Zeile"
+other = "Zeilen"
 
 [help.paste]
 label = "Einfügen"

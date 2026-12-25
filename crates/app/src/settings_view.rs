@@ -1,95 +1,348 @@
 //! The settings screen without its window: what it lists, and what a change does.
 
-use crate::help::{self, Area, Control, Cost};
+use crate::help::{self, Control, Cost};
+use crate::hotkeys;
 use crate::keymap::{Refused, Warning, global_hotkey};
 use crate::lang::{self, Lang};
-use crate::settings::{self, Settings};
+use crate::rules_view::RuleProblem;
+use crate::settings::{self, Every, Settings};
 use hoardling_core::transform::Transform;
+use std::path::Path;
 use toml_edit::{Array, InlineTable, Value};
 
 // No Debug on what holds values: rules can hold window titles and addresses.
 
-/// What the app is doing, as far as it holds a setting back.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct State {
+type Layout = &'static [(
+    &'static str,
+    &'static [(&'static str, &'static [&'static str])],
+)];
+
+/// The sections in the words people look for, the quiet labels in each, and what stands under each
+/// label, with related rows next to each other. The first two are keys of the language table.
+const LAYOUT: Layout = &[
+    (
+        "history",
+        &[
+            (
+                "limits",
+                &[
+                    "max-age-days",
+                    "kind-limits",
+                    "max-clips",
+                    "max-history-mb",
+                    "max-clip-mb",
+                    "clear-on-quit",
+                ],
+            ),
+            ("file", &["compact", "scheduled-backup"]),
+            ("groups", &["active-group", "file-rules"]),
+        ],
+    ),
+    (
+        "privacy",
+        &[
+            (
+                "saved",
+                &[
+                    "private-copies",
+                    "skip-apps",
+                    "only-apps",
+                    "skip-windows",
+                    "skip-pages",
+                    "skip-patterns",
+                    "app-formats",
+                    "record-origin",
+                ],
+            ),
+            (
+                "protection",
+                &["hide-text", "clear-clipboard-after", "encrypted-database"],
+            ),
+        ],
+    ),
+    (
+        "pasting",
+        &[
+            (
+                "pasting",
+                &["plain-by-default", "paste-moves-up", "paste-separator"],
+            ),
+            (
+                "trouble",
+                &[
+                    "paste-delay",
+                    "type-delay",
+                    "app-keystrokes",
+                    "elevated-mode",
+                ],
+            ),
+            (
+                "editing",
+                &["outside-editor", "ocr", "text-chain", "timestamp-format"],
+            ),
+            (
+                "cleaning",
+                &[
+                    "clean-links",
+                    "clean-empty-lines",
+                    "clean-line-ends",
+                    "clean-replace",
+                    "clean-clipboard",
+                ],
+            ),
+        ],
+    ),
+    (
+        "look",
+        &[
+            ("colours", &["theme", "theme-file", "language"]),
+            (
+                "clips",
+                &["row-height", "preview-width", "fixed-width", "kept-first"],
+            ),
+        ],
+    ),
+    (
+        "window",
+        &[
+            (
+                "opening",
+                &["hotkey", "win-v", "hotkey-again", "open-at", "open-on"],
+            ),
+            ("open", &["stay-open", "on-top"]),
+            (
+                "choosing",
+                &["enter-does", "click-does", "double-click-does"],
+            ),
+            ("keys", &["keys", "command-hotkeys", "hotkeys-off-in"]),
+        ],
+    ),
+    (
+        "sync",
+        &[
+            ("here", &["sync", "never-send-apps"]),
+            ("each", &["peer-send", "peer-receive", "sync-every-copy"]),
+        ],
+    ),
+    (
+        "system",
+        &[
+            ("start", &["autostart", "tray-icon", "update-check"]),
+            ("copying", &["notice-on-copy", "sound-on-copy"]),
+            (
+                "programs",
+                &["scripts", "outside-programs", "programs", "command-line"],
+            ),
+            ("settings", &["export-settings", "import-settings"]),
+        ],
+    ),
+];
+
+/// What the screen has to know besides the settings.
+#[derive(Clone, Copy, Default)]
+pub struct State<'a> {
     /// Hoardling runs as administrator.
     pub elevated: bool,
     pub macos: bool,
+    /// Where the history is, and how large, as a person reads it: "14.2 MB".
+    pub history: Option<(&'a Path, &'a str)>,
+    /// What `rules_view::compile` found wrong with the rules.
+    pub problems: &'a [RuleProblem],
+    /// `Loaded::problem` has something to say.
+    pub unread: bool,
+    /// `Loaded::pause_recording`.
+    pub paused: bool,
+    /// `Loaded::never_send_is_cut`.
+    pub never_send_is_cut: bool,
+    /// The settings could not be saved the last time.
+    pub unsaved: bool,
+    pub faults: &'a [Fault],
+    /// The limits that wait for an answer.
+    pub questions: &'a [Question],
+    /// The last text of the person's own between clips, from `own_separator`.
+    pub separator: &'a str,
+}
+
+/// Something that is not as the settings say, for example because the system refused it.
+#[derive(Clone)]
+pub struct Fault {
+    /// The setting.
+    pub id: &'static str,
+    /// How a switch really stands.
+    pub on: Option<bool>,
+    /// Empty if there is nothing to say about it.
+    pub sentence: String,
+}
+
+/// A limit that would delete clips. The settings keep the old one until the person says yes.
+#[derive(Clone)]
+pub struct Question {
+    id: &'static str,
+    part: String,
+    value: u32,
+    /// How many clips would go, if somebody could count them.
+    lost: Option<u64>,
+}
+
+impl Question {
+    pub fn is(&self, id: &str, part: &str) -> bool {
+        self.id == id && self.part == part
+    }
+
+    /// For `change`, once the person has said yes.
+    pub fn new_value(&self) -> New {
+        part_of(&self.part, New::Number(self.value.into()))
+    }
+}
+
+/// What stands above the rows.
+#[derive(Clone, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    /// The word at its end if it leads somewhere.
+    pub word: String,
+    pub leads: Leads,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Leads {
+    Nowhere,
+    /// To this setting.
+    Setting(&'static str),
+    /// To the screen that says what works and what does not.
+    Status,
 }
 
 #[derive(Clone, PartialEq)]
 pub struct Section {
-    pub area: Area,
-    /// The heading, in the chosen language.
+    pub id: &'static str,
+    /// In the chosen language, like every label here.
     pub label: String,
+    pub groups: Vec<Group>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Group {
+    pub label: String,
+    /// A sentence that holds for several items and is said once, above them.
+    pub note: Option<String>,
     pub items: Vec<Item>,
 }
 
-/// A setting with every word a person reads about it, in the chosen language.
+/// A setting, or a command that belongs to one, with every word a person reads about it.
 #[derive(Clone, PartialEq)]
 pub struct Item {
     pub entry: &'static help::Entry,
     pub label: String,
     pub text: String,
-    /// What stands beside the description about cost.
+    /// The text without what the note of the group says. A screen reader gets the whole text,
+    /// because a person can come to an item without passing the note.
+    pub shown: String,
+    /// The last sentence of the description, about cost.
     pub cost: Option<String>,
     pub widget: Widget,
-    /// Why the setting has no effect, or cannot be changed, right now.
+    /// Lines that stand set in beneath it.
+    pub fields: Vec<Field>,
+    /// Why the setting has no effect or cannot be changed right now, or where the history is.
     pub held: Option<String>,
+    /// What is wrong and should be put right.
+    pub problem: Option<String>,
+    /// It is shown, but nobody can change it here.
+    pub locked: bool,
+    /// Its lines go on from the item above, so it has no heading of its own.
+    pub joined: bool,
 }
 
 /// One of the values of a choice: `name` goes to `change`, `label` is shown.
 #[derive(Clone, PartialEq)]
 pub struct Named {
-    pub name: &'static str,
+    pub name: String,
     pub label: String,
 }
 
-/// One named value of a table.
+/// A line beneath an item. The name goes to `change` with `New::Part`, unless it is empty.
 #[derive(Clone, PartialEq)]
 pub struct Field {
     pub name: String,
     pub label: String,
+    /// A description, where the label alone would mislead.
+    pub text: String,
     pub part: Part,
 }
 
 #[derive(Clone, PartialEq)]
 pub enum Widget {
     Switch(bool),
-    Number {
-        value: u32,
-        min: u32,
-        max: u32,
-        /// 0 is allowed and means no limit.
-        zero_means_none: bool,
-    },
+    Number(Number),
     Choice {
         choices: Vec<Named>,
         chosen: usize,
     },
-    Text(String),
-    List(Vec<String>),
-    /// A table with a fixed set of names.
-    Parts(Vec<Field>),
-    Key(String),
-    /// The id of the screen that changes this setting.
-    Screen(&'static str),
+    Text {
+        text: String,
+        /// What stands there while there is no text.
+        hint: String,
+    },
+    List {
+        entries: Vec<String>,
+        /// "Add an app".
+        add: String,
+    },
+    /// A table with a fixed set of names, which are its fields.
+    Table,
+    /// The recorder changes it.
+    Key {
+        /// As a person reads them, or empty.
+        keys: String,
+        /// What stands there without keys.
+        none: String,
+    },
+    /// Another screen changes this setting.
+    Screen {
+        id: &'static str,
+        /// "3 rules", or nothing if the settings do not hold it.
+        state: String,
+    },
+    /// Runs the command of this id.
+    Button {
+        /// Stands beside it, for example the size of the history.
+        state: String,
+    },
 }
 
 #[derive(Clone, PartialEq)]
 pub enum Part {
-    Text(String),
-    Number {
-        value: u32,
-        min: u32,
-        max: u32,
-        zero_means_none: bool,
-    },
-    Choice {
-        choices: Vec<Named>,
-        chosen: usize,
-    },
+    Text { text: String, hint: String },
+    Number(Number),
+    Choice { choices: Vec<Named>, chosen: usize },
 }
+
+#[derive(Clone, PartialEq)]
+pub struct Number {
+    pub value: u32,
+    pub min: u32,
+    /// At most `MOST`.
+    pub max: u32,
+    /// What 0 reads as, if it is allowed: "no limit".
+    pub none: Option<String>,
+    /// In the plural form that goes with the value. Empty for a bare number.
+    pub unit: String,
+    /// What to say when a number is not taken.
+    pub refusal: String,
+    /// The value is not in force yet.
+    pub asks: Option<Asks>,
+}
+
+/// A question and its two answers.
+#[derive(Clone, PartialEq)]
+pub struct Asks {
+    pub question: String,
+    pub delete: String,
+    pub keep: String,
+}
+
+/// The number field reads what is typed as a 32-bit float.
+const MOST: u32 = 10_000_000;
 
 /// What the person put into a control.
 #[derive(Clone)]
@@ -99,35 +352,112 @@ pub enum New {
     /// Also the name of a choice, and a key.
     Text(String),
     List(Vec<String>),
+    /// One more entry at the end of a list.
+    Added(String),
+    /// `was` is what the person saw at that place. The list may have changed since.
+    Edited {
+        at: usize,
+        was: String,
+        text: String,
+    },
+    Removed {
+        at: usize,
+        was: String,
+    },
     Part(String, Box<New>),
 }
 
-/// Everything the screen lists, by area in the order of `help::ALL`. Commands have no control.
-pub fn sections(settings: &Settings, state: State, lang: &Lang) -> Vec<Section> {
-    let mut sections: Vec<Section> = Vec::new();
-    for entry in help::ALL.iter().filter(|e| e.control != Control::None) {
-        let found = Item {
-            entry,
-            label: lang.label(entry).to_string(),
-            text: lang.text(entry).to_string(),
-            cost: match entry.cost {
-                Cost::None => None,
-                Cost::NotMeasured => Some(lang.say("note.not-measured", &[])),
-                Cost::Measured(text) => Some(text.to_string()),
-            },
-            widget: widget(settings, entry, lang),
-            held: held(settings, state, entry.id).map(|key| lang.say(key, &[])),
-        };
-        match sections.iter_mut().find(|s| s.area == entry.area) {
-            Some(section) => section.items.push(found),
-            None => sections.push(Section {
-                area: entry.area,
-                label: lang.area(entry.area).to_string(),
-                items: vec![found],
-            }),
+impl New {
+    /// The name of the part it is for, or nothing.
+    pub fn part(&self) -> &str {
+        match self {
+            New::Part(name, _) => name,
+            _ => "",
         }
     }
+}
+
+/// Everything the screen lists. Every setting stands there once.
+pub fn sections(settings: &Settings, state: State, lang: &Lang) -> Vec<Section> {
+    arranged(LAYOUT, settings, state, lang)
+}
+
+fn arranged(layout: Layout, settings: &Settings, state: State, lang: &Lang) -> Vec<Section> {
+    let made = |entry| item_of(settings, state, entry, lang);
+    let mut sections: Vec<Section> = Vec::new();
+    for &(id, groups) in layout {
+        let groups = groups.iter().map(|&(label, ids)| {
+            let entries = ids.iter().filter_map(|id| help::entry(id));
+            let mut group = Group {
+                label: lang.say(&format!("settings.group.{label}"), &[]),
+                note: None,
+                items: entries.map(made).collect(),
+            };
+            if label == "limits" {
+                say_once(&mut group, lang.say("note.spared", &[]));
+            }
+            group
+        });
+        sections.push(Section {
+            id,
+            label: lang.say(&format!("settings.section.{id}"), &[]),
+            groups: groups.collect(),
+        });
+    }
+    // A new setting shows up before anybody has given it a place.
+    let left: Vec<Item> = help::ALL
+        .iter()
+        .filter(|entry| entry.control != Control::None && item(&sections, entry.id).is_none())
+        .map(made)
+        .collect();
+    if let Some(last) = sections.last_mut()
+        && !left.is_empty()
+    {
+        last.groups.push(Group {
+            label: lang.say("settings.group.more", &[]),
+            note: None,
+            items: left,
+        });
+    }
     sections
+}
+
+/// Takes a sentence off the end of the texts and puts it above them. A text that does not end with
+/// it, for example in another translation, stays whole.
+fn say_once(group: &mut Group, sentence: String) {
+    for item in &mut group.items {
+        if let Some(rest) = item.text.strip_suffix(sentence.as_str()) {
+            item.shown = rest.trim_end().to_string();
+        }
+    }
+    group.note = needs_note(group).then_some(sentence);
+}
+
+fn needs_note(group: &Group) -> bool {
+    group.items.iter().any(|item| item.shown != item.text)
+}
+
+fn item_of(settings: &Settings, state: State, entry: &'static help::Entry, lang: &Lang) -> Item {
+    Item {
+        entry,
+        label: lang.label(entry).to_string(),
+        text: lang.text(entry).to_string(),
+        shown: lang.text(entry).to_string(),
+        cost: match entry.cost {
+            Cost::None | Cost::NotMeasured => None,
+            Cost::Measured(text) => Some(text.to_string()),
+        },
+        widget: widget(settings, state, entry, lang),
+        fields: fields(settings, state, entry, lang),
+        held: held(settings, state, entry.id, lang),
+        problem: problem(settings, state, entry.id, lang),
+        locked: match entry.id {
+            "private-copies" => true,
+            "win-v" | "elevated-mode" => state.macos,
+            _ => false,
+        },
+        joined: entry.id == "kind-limits",
+    }
 }
 
 fn screen(id: &str) -> Option<&'static str> {
@@ -138,64 +468,167 @@ fn screen(id: &str) -> Option<&'static str> {
         "active-group" => Some("groups"),
         "keys" | "command-hotkeys" | "app-keystrokes" => Some("keys"),
         "programs" => Some("scripts"),
+        // Needs a password first.
+        "encrypted-database" => Some("encryption"),
         // What goes to a machine is kept with that machine, not in the settings.
         "peer-send" | "peer-receive" | "sync-every-copy" => Some("machines"),
         _ => None,
     }
 }
 
-fn widget(settings: &Settings, entry: &help::Entry, lang: &Lang) -> Widget {
-    if let Some(screen) = screen(entry.id) {
-        return Widget::Screen(screen);
+fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -> Widget {
+    if let Some(id) = screen(entry.id) {
+        let state = set_there(settings, state, entry.id, lang);
+        return Widget::Screen { id, state };
     }
     let value = settings.get(entry.id);
     let text = || {
         let text = value.as_ref().and_then(Value::as_str);
         text.unwrap_or_default().to_string()
     };
-    let number = || value.as_ref().and_then(settings::number).unwrap_or(0);
     // Free text in the file, and a choice on screen.
-    if entry.id == "language" {
-        return language(&text(), lang);
+    match entry.id {
+        "language" => return language(&text(), lang),
+        "paste-separator" => {
+            let (choices, chosen) = separator(&text(), state.separator, lang);
+            return Widget::Choice { choices, chosen };
+        }
+        _ => {}
     }
     match entry.control {
-        Control::Switch => Widget::Switch(value.as_ref().and_then(Value::as_bool) == Some(true)),
+        Control::Switch => Widget::Switch(stands(settings, state, entry.id)),
         Control::Number {
             min,
             max,
             zero_means_none,
-        } => Widget::Number {
-            value: number(),
-            min,
-            max,
-            zero_means_none,
-        },
+        } => {
+            let value = value.as_ref().and_then(settings::number).unwrap_or(0);
+            let range = (min, max, zero_means_none);
+            let number = number(entry.id, lang.label(entry), value, range, lang);
+            Widget::Number(asked(number, state, entry.id, "", lang))
+        }
         Control::Choice(names) => Widget::Choice {
             choices: named(entry.id, names, lang),
             chosen: position(names, &text()),
         },
-        Control::Key => Widget::Key(text()),
-        Control::List => match &value {
-            Some(Value::InlineTable(table)) => Widget::Parts(parts(table, lang)),
-            _ => {
-                let list = value.as_ref().and_then(Value::as_array);
-                let texts = list.into_iter().flatten().filter_map(Value::as_str);
-                Widget::List(texts.map(str::to_string).collect())
-            }
+        Control::Key => Widget::Key {
+            keys: hotkeys::name(&text(), |_| None),
+            none: lang.say("settings.no-key", &[]),
         },
-        // `None` was left out above.
-        Control::Text | Control::None => Widget::Text(text()),
+        Control::List => match &value {
+            Some(Value::InlineTable(_)) => Widget::Table,
+            _ => Widget::List {
+                entries: entries(settings, entry.id),
+                add: add(entry.id, lang),
+            },
+        },
+        Control::Text => Widget::Text {
+            text: text(),
+            hint: lang.say("settings.none", &[]),
+        },
+        Control::None => Widget::Button {
+            state: match (entry.id, state.history) {
+                ("compact", Some((_, size))) => size.to_string(),
+                _ => String::new(),
+            },
+        },
     }
+}
+
+fn stands(settings: &Settings, state: State, id: &str) -> bool {
+    let fault = state.faults.iter().find(|fault| fault.id == id);
+    let wanted = || settings.get(id).as_ref().and_then(Value::as_bool);
+    fault.and_then(|fault| fault.on).or_else(wanted) == Some(true)
+}
+
+fn entries(settings: &Settings, id: &str) -> Vec<String> {
+    let list = settings.get(id);
+    let list = list.as_ref().and_then(Value::as_array);
+    let texts = list.into_iter().flatten().filter_map(Value::as_str);
+    texts.map(str::to_string).collect()
+}
+
+fn add(id: &str, lang: &Lang) -> String {
+    let key = match id {
+        "skip-apps" | "only-apps" | "hotkeys-off-in" | "never-send-apps" => "settings.add-app",
+        "skip-windows" => "settings.add-title",
+        "skip-pages" => "settings.add-page",
+        _ => "settings.add",
+    };
+    lang.say(key, &[])
+}
+
+/// A few words about a setting that has a screen of its own.
+fn set_there(settings: &Settings, state: State, id: &str, lang: &Lang) -> String {
+    let value = settings.get(id);
+    let count = match (&value, Settings::default().get(id)) {
+        (Some(Value::Boolean(_)), _) => {
+            let on = stands(settings, state, id);
+            return lang.say(if on { "settings.on" } else { "settings.off" }, &[]);
+        }
+        (Some(Value::Array(list)), _) => list.len(),
+        // All keys are in there, also those that nobody changed.
+        (Some(Value::InlineTable(keys)), Some(Value::InlineTable(usual))) => {
+            let same = |(id, chord): &(&str, &Value)| {
+                usual.get(id).and_then(Value::as_str) == chord.as_str()
+            };
+            keys.iter().filter(|key| !same(key)).count()
+        }
+        // It is kept with each computer.
+        _ => return String::new(),
+    };
+    if count == 0 {
+        let none = match id {
+            "keys" => "settings.unchanged",
+            _ => "settings.none",
+        };
+        return lang.say(none, &[]);
+    }
+    let key = match id {
+        "active-group" => return entries(settings, id).join(" \u{203a} "),
+        "keys" => "settings.changed",
+        "command-hotkeys" => "settings.hotkeys",
+        "app-keystrokes" => "settings.apps",
+        "programs" => "settings.programs",
+        "text-chain" => "settings.chains",
+        _ => "settings.rules",
+    };
+    lang.count(key, count as u64, &[])
+}
+
+const SEPARATORS: [(&str, &str); 3] = [
+    ("\n", "choice.paste-separator.line"),
+    ("\t", "choice.paste-separator.tab"),
+    (",", "choice.paste-separator.comma"),
+];
+
+/// The text between clips if it is one of the person's own. The screen remembers the last one before
+/// every change, so that nothing is lost by a look at the other choices.
+pub fn own_separator(settings: &Settings) -> Option<&str> {
+    let text = settings.paste_separator.as_str();
+    (!SEPARATORS.iter().any(|(name, _)| *name == text)).then_some(text)
+}
+
+// The last one is a text of the person's own, which stands in a field beneath.
+fn separator(written: &str, own: &str, lang: &Lang) -> (Vec<Named>, usize) {
+    let chosen = SEPARATORS.iter().position(|(name, _)| *name == written);
+    let own = (own, "choice.paste-separator.own");
+    let named = |(name, key): (&str, &str)| Named {
+        name: name.to_string(),
+        label: lang.say(key, &[]),
+    };
+    let choices = SEPARATORS.into_iter().chain([own]).map(named);
+    (choices.collect(), chosen.unwrap_or(SEPARATORS.len()))
 }
 
 // A code that no file has shows what is in force. The settings keep it until the person picks.
 fn language(written: &str, lang: &Lang) -> Widget {
     let system = Named {
-        name: "system",
+        name: "system".to_string(),
         label: lang.say("choice.language.system", &[]),
     };
     let shipped = Lang::languages().map(|(name, own)| Named {
-        name,
+        name: name.to_string(),
         label: own.to_string(),
     });
     let choices: Vec<Named> = std::iter::once(system).chain(shipped).collect();
@@ -212,42 +645,148 @@ fn language(written: &str, lang: &Lang) -> Widget {
 
 /// `of` is the setting, or the part of a table, whose values these are.
 fn named(of: &str, names: &'static [&'static str], lang: &Lang) -> Vec<Named> {
-    let named = |&name: &&'static str| Named {
-        name,
+    let named = |name: &&'static str| Named {
+        name: name.to_string(),
         label: lang.say(&format!("choice.{of}.{name}"), &[]),
     };
     names.iter().map(named).collect()
 }
 
+fn fields(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -> Vec<Field> {
+    match settings.get(entry.id) {
+        Some(Value::InlineTable(table)) if screen(entry.id).is_none() => {
+            let mut fields = parts(&table, lang);
+            for field in &mut fields {
+                if let Part::Number(number) = &mut field.part {
+                    *number = asked(number.clone(), state, entry.id, &field.name, lang);
+                }
+            }
+            fields
+        }
+        Some(Value::String(text)) if entry.id == "paste-separator" => {
+            let text = text.into_value();
+            if own_separator(settings).is_none() {
+                return Vec::new();
+            }
+            vec![Field {
+                name: String::new(),
+                label: lang.say("choice.paste-separator.own", &[]),
+                text: String::new(),
+                part: Part::Text {
+                    text,
+                    hint: lang.say("settings.nothing", &[]),
+                },
+            }]
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn parts(table: &InlineTable, lang: &Lang) -> Vec<Field> {
     let part = |(name, value): (&str, &Value)| {
+        let label = lang.say(&format!("part.{name}"), &[]);
         let part = match (value.as_str(), settings::part_choices(name)) {
             (Some(text), Some(names)) => Part::Choice {
                 choices: named(name, names, lang),
                 chosen: position(names, text),
             },
-            (Some(text), None) => Part::Text(text.to_string()),
+            (Some(text), None) => Part::Text {
+                text: text.to_string(),
+                hint: match name {
+                    "folder" => lang.say("settings.none", &[]),
+                    _ => lang.say("settings.usual-program", &[]),
+                },
+            },
             (None, _) => {
-                let (min, max, zero_means_none) = part_range(name);
-                Part::Number {
-                    value: settings::number(value).unwrap_or(0).min(help::NO_LIMIT),
-                    min,
-                    max,
-                    zero_means_none,
-                }
+                let value = settings::number(value).unwrap_or(0).min(help::NO_LIMIT);
+                Part::Number(number(name, &label, value, part_range(name), lang))
             }
         };
         Field {
             name: name.to_string(),
-            label: lang.say(&format!("part.{name}"), &[]),
+            label,
+            text: match name {
+                "other" => lang.say("settings.other-clips", &[]),
+                _ => String::new(),
+            },
             part,
         }
     };
     table.iter().map(part).collect()
 }
 
-/// The bounds of a number in a table, and whether 0 means no limit.
-fn part_range(name: &str) -> (u32, u32, bool) {
+/// `of` is the setting, or the part of a table.
+fn number(of: &str, label: &str, value: u32, range: Range, lang: &Lang) -> Number {
+    let (min, max, zero_means_none) = range;
+    let max = max.min(MOST);
+    let none = match of {
+        "clear-clipboard-after" => "settings.never",
+        "image" | "files" | "other" => "settings.like-all",
+        _ => "settings.no-limit",
+    };
+    Number {
+        value,
+        min,
+        max,
+        none: zero_means_none.then(|| lang.say(none, &[])),
+        unit: unit(of, value, lang),
+        refusal: out_of_range(of, label, (min, max, zero_means_none), lang),
+        asks: None,
+    }
+}
+
+/// With the limit that waits for an answer in the place of the one in force.
+fn asked(old: Number, state: State, id: &str, part: &str, lang: &Lang) -> Number {
+    let Some(question) = state.questions.iter().find(|q| q.is(id, part)) else {
+        return old;
+    };
+    let delete = lang.count("settings.delete", question.lost.unwrap_or(0), &[]);
+    let keep = match (old.value, id) {
+        (0, _) => lang.say("settings.keep-all", &[]),
+        // The question names the clips.
+        (value, "max-clips") => {
+            let value = lang.number(value.into());
+            lang.say("settings.keep", &[("value", &value)])
+        }
+        (value, _) => {
+            let value = format!("{} {}", lang.number(value.into()), old.unit);
+            lang.say("settings.keep", &[("value", &value)])
+        }
+    };
+    let of = if part.is_empty() { id } else { part };
+    Number {
+        value: question.value,
+        unit: unit(of, question.value, lang),
+        asks: Some(Asks {
+            question: match question.lost {
+                Some(lost) => lang.count("settings.lost", lost, &[]),
+                None => lang.say("settings.lost-uncounted", &[]),
+            },
+            delete,
+            keep,
+        }),
+        ..old
+    }
+}
+
+fn unit(of: &str, value: u32, lang: &Lang) -> String {
+    let unit = match of {
+        "max-clips" => "unit.clips",
+        "max-age-days" | "image" | "files" | "other" => "unit.days",
+        "max-history-mb" | "max-clip-mb" => "unit.megabytes",
+        "paste-delay" | "type-delay" => "unit.milliseconds",
+        "clear-clipboard-after" => "unit.seconds",
+        "preview-width" => "unit.percent",
+        "row-height" => "unit.lines",
+        _ => return String::new(),
+    };
+    lang.count(unit, value.into(), &[])
+}
+
+/// The least, the most, and whether 0 is allowed and means no limit.
+type Range = (u32, u32, bool);
+
+fn part_range(name: &str) -> Range {
     // The number of backups has its own range; every other number is an age.
     if name == "keep" {
         (1, settings::MOST_BACKUPS, false)
@@ -287,7 +826,7 @@ fn hotkey_refusal(why: &Refused, lang: &Lang) -> String {
 
 // Checked here, because `settings.rs` can only say it in English.
 fn check_range(control: Control, new: &New, label: &str, lang: &Lang) -> Result<(), String> {
-    let (n, (min, max, zero_means_none), backups) = match (control, new) {
+    let (n, of, range) = match (control, new) {
         (
             Control::Number {
                 min,
@@ -295,40 +834,115 @@ fn check_range(control: Control, new: &New, label: &str, lang: &Lang) -> Result<
                 zero_means_none,
             },
             New::Number(n),
-        ) => (*n, (min, max, zero_means_none), false),
+        ) => (*n, "", (min, max, zero_means_none)),
         (_, New::Part(name, new)) => match **new {
-            New::Number(n) => (n, part_range(name), name == "keep"),
+            New::Number(n) => (n, name.as_str(), part_range(name)),
             _ => return Ok(()),
         },
         _ => return Ok(()),
     };
+    let (min, max, zero_means_none) = range;
     if (i64::from(min)..=i64::from(max)).contains(&n) || (zero_means_none && n == 0) {
         return Ok(());
     }
-    let key = if backups {
+    Err(out_of_range(of, label, range, lang))
+}
+
+fn out_of_range(of: &str, label: &str, range: Range, lang: &Lang) -> String {
+    let (min, max, zero_means_none) = range;
+    let key = if of == "keep" {
         "note.backups-range"
+    } else if matches!(of, "image" | "files" | "other") {
+        "note.out-of-range-or-like-all"
     } else if zero_means_none {
         "note.out-of-range-or-none"
     } else {
         "note.out-of-range"
     };
     let (min, max) = (min.to_string(), max.to_string());
-    let values = [("setting", label), ("min", &min), ("max", &max)];
-    Err(lang.say(key, &values))
+    lang.say(key, &[("setting", label), ("min", &min), ("max", &max)])
 }
 
 fn position(names: &[&str], name: &str) -> usize {
     names.iter().position(|n| *n == name).unwrap_or(0)
 }
 
+fn held(settings: &Settings, state: State, id: &str, lang: &Lang) -> Option<String> {
+    let note = note(settings, state, id).map(|key| lang.say(key, &[]));
+    let place = state.history.filter(|_| id == "compact").map(|(path, _)| {
+        let path = path.display().to_string();
+        lang.say("note.history-at", &[("path", &path)])
+    });
+    joined(note.into_iter().chain(place))
+}
+
+fn joined(said: impl Iterator<Item = String>) -> Option<String> {
+    let said: Vec<String> = said.collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+fn problem(settings: &Settings, state: State, id: &str, lang: &Lang) -> Option<String> {
+    let entries = entries(settings, id);
+    let faults = state.faults.iter().filter(|fault| fault.id == id);
+    let faults = faults.map(|fault| fault.sentence.clone());
+    let backup = &settings.scheduled_backup;
+    let own = match id {
+        // As `backup_plan` has it.
+        "scheduled-backup"
+            if backup.every != Every::Off && !Path::new(&backup.folder).is_absolute() =>
+        {
+            Some("settings.no-backup-folder")
+        }
+        "never-send-apps" if state.never_send_is_cut => Some("settings.never-send-cut"),
+        _ => None,
+    };
+    let rules = state.problems.iter().filter(|p| p.list == id).map(|p| {
+        let said = match p.at.and_then(|at| entries.get(at)) {
+            Some(entry) => format!("{entry}: {}", p.sentence),
+            None => p.sentence.clone(),
+        };
+        // The other sentences about recording say it themselves.
+        match p.pauses && p.at.is_some() && id != "app-formats" {
+            true => format!("{said} {}", lang.say("settings.paused-until", &[])),
+            false => said,
+        }
+    });
+    let own = own.map(|key| lang.say(key, &[]));
+    joined(
+        faults
+            .chain(own)
+            .chain(rules)
+            .filter(|said| !said.is_empty()),
+    )
+}
+
+/// What a person has to know before anything else on this screen.
+pub fn notice(state: State, lang: &Lang) -> Option<Notice> {
+    let say = |key| lang.say(key, &[]);
+    let pausing = state.problems.iter().find(|p| p.pauses);
+    let (text, word, leads) = if state.paused {
+        let text = say("settings.all-paused");
+        (Some(text), say("settings.details"), Leads::Status)
+    } else if let Some(entry) = pausing.and_then(|p| help::entry(p.list)) {
+        let text = lang.say("settings.paused", &[("setting", lang.label(entry))]);
+        (Some(text), say("settings.change"), Leads::Setting(entry.id))
+    } else if state.unread {
+        let text = say("settings.unread");
+        (Some(text), say("settings.details"), Leads::Status)
+    } else {
+        (None, String::new(), Leads::Nowhere)
+    };
+    let unsaved = state.unsaved.then(|| say("settings.unsaved"));
+    joined(text.into_iter().chain(unsaved)).map(|text| Notice { text, word, leads })
+}
+
 // Keys of the language table. Each note names other settings by their labels.
-fn held(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
+fn note(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
     let cleans = settings.clean_links
         || settings.clean_empty_lines
         || settings.clean_line_ends
         || !settings.clean_replace.is_empty();
     match id {
-        "private-copies" => Some("note.always-on"),
         "win-v" | "elevated-mode" if state.macos => Some("note.windows-only"),
         "command-line" if state.elevated => Some("note.admin-command-line"),
         "outside-programs" | "programs" | "outside-editor" if state.elevated => {
@@ -352,28 +966,73 @@ fn held(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
     }
 }
 
-/// The entry whose description and cost stand on the right.
 pub fn item<'a>(sections: &'a [Section], id: &str) -> Option<&'a Item> {
-    let mut items = sections.iter().flat_map(|s| &s.items);
+    let mut items = sections
+        .iter()
+        .flat_map(|s| &s.groups)
+        .flat_map(|g| &g.items);
     items.find(|i| i.entry.id == id)
 }
 
-/// The entries that hold every typed word in their id, label, description or area.
-pub fn search(sections: &[Section], typed: &str) -> Vec<Section> {
+/// The section to show before the screen can open at a setting.
+pub fn section_of(sections: &[Section], id: &str) -> Option<&'static str> {
+    let holds = |s: &&Section| {
+        s.groups
+            .iter()
+            .any(|g| g.items.iter().any(|i| i.entry.id == id))
+    };
+    sections.iter().find(holds).map(|section| section.id)
+}
+
+/// The settings that hold every typed word in their id, label, description, section or group. Ask only
+/// when something was typed: a change of a setting or of the language must not take a row away from
+/// under the focus.
+pub fn search(sections: &[Section], typed: &str) -> Vec<&'static str> {
     let words: Vec<String> = typed.split_whitespace().map(fold).collect();
-    let found = sections.iter().filter_map(|section| {
-        let mut section = section.clone();
-        let area = &section.label;
-        section.items.retain(|item| {
-            let about = fold(&format!(
-                "{} {} {} {area}",
-                item.entry.id, item.label, item.text
-            ));
-            words.iter().all(|word| about.contains(word.as_str()))
-        });
-        (!section.items.is_empty()).then_some(section)
-    });
-    found.collect()
+    let mut hits = Vec::new();
+    for section in sections {
+        for group in &section.groups {
+            for item in &group.items {
+                let about = fold(&format!(
+                    "{} {} {} {} {}",
+                    item.entry.id, item.label, item.text, section.label, group.label
+                ));
+                if words.iter().all(|word| about.contains(word.as_str())) {
+                    hits.push(item.entry.id);
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// What is left of the sections with only these settings. Groups and sections without one are left out.
+pub fn only(sections: &[Section], ids: &[&str]) -> Vec<Section> {
+    let mut found = sections.to_vec();
+    for section in &mut found {
+        for group in &mut section.groups {
+            let mut above = false;
+            group.items.retain_mut(|item| {
+                let fits = ids.contains(&item.entry.id);
+                // Without the item it goes on from, it needs its heading.
+                item.joined &= above;
+                above = fits;
+                fits
+            });
+            if !needs_note(group) {
+                group.note = None;
+            }
+        }
+        section.groups.retain(|group| !group.items.is_empty());
+    }
+    found.retain(|section| !section.groups.is_empty());
+    found
+}
+
+/// Where the hits of a group belong: "Privacy › what is saved".
+pub fn place(section: &Section, group: &Group, lang: &Lang) -> String {
+    let names = [("section", &*section.label), ("group", &*group.label)];
+    lang.say("settings.place", &names)
 }
 
 fn fold(text: &str) -> String {
@@ -387,6 +1046,90 @@ fn fold(text: &str) -> String {
     } else {
         plain(text).to_lowercase()
     }
+}
+
+/// What the person's own hand does to the settings.
+pub enum Changed {
+    Taken(Settings),
+    /// Nothing has changed, because clips would go.
+    Asks(Question),
+}
+
+/// Like `change`, except that no limit deletes clips before the person has said yes. `lost` counts the
+/// clips that a clean-up with the limits of these settings would delete, or says `None` if it cannot.
+pub fn change_or_ask(
+    settings: &Settings,
+    id: &str,
+    new: New,
+    lang: &Lang,
+    lost: impl FnOnce(&Settings) -> Option<u64>,
+) -> Result<Changed, String> {
+    let part = new.part().to_string();
+    let value = match &new {
+        New::Part(_, new) => new.as_ref(),
+        new => new,
+    };
+    let value = match value {
+        New::Number(n) => u32::try_from(*n).ok(),
+        _ => None,
+    };
+    let changed = change(settings, id, new, lang)?;
+    if let Some(value) = value
+        && let Some(entry) = help::entry(id)
+        && stricter(settings, &changed)
+    {
+        let lost = lost(&changed);
+        if lost != Some(0) {
+            let id = entry.id;
+            return Ok(Changed::Asks(Question {
+                id,
+                part,
+                value,
+                lost,
+            }));
+        }
+    }
+    Ok(Changed::Taken(changed))
+}
+
+fn stricter(old: &Settings, new: &Settings) -> bool {
+    let limits = |settings: &Settings| {
+        let age = settings.max_age_days;
+        let kinds = &settings.kind_limits;
+        // A kind without a limit of its own goes with all clips.
+        [
+            settings.max_clips,
+            settings.max_history_mb,
+            age,
+            kinds.image.or(age),
+            kinds.files.or(age),
+            kinds.other.or(age),
+        ]
+        .map(|limit| limit.unwrap_or(u32::MAX))
+    };
+    let (old, new) = (limits(old), limits(new));
+    old.iter().zip(new).any(|(old, new)| new < *old)
+}
+
+/// Why an entry that was just added or changed cannot be used. `problems` are those of the changed
+/// settings. Taken over, it would stop all recording.
+pub fn entry_problem(
+    problems: &[RuleProblem],
+    id: &str,
+    new: &New,
+    changed: &Settings,
+) -> Option<String> {
+    let (at, text) = match new {
+        New::Added(text) => (entries(changed, id).len().checked_sub(1)?, text),
+        New::Edited { at, text, .. } => (*at, text),
+        _ => return None,
+    };
+    // A blank one is dropped, so another stands there.
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut problems = problems.iter().filter(|p| p.list == id && p.at == Some(at));
+    problems.find(|p| p.pauses).map(|p| p.sentence.clone())
 }
 
 /// The settings with one value changed, or a sentence that says why not.
@@ -403,10 +1146,32 @@ pub fn change(settings: &Settings, id: &str, new: New, lang: &Lang) -> Result<Se
     check_range(entry.control, &new, label, lang)?;
     if entry.control == Control::Key
         && let New::Text(text) = &new
+        && !text.is_empty()
         && let Err(why) = global_hotkey(text)
     {
         return Err(format!("{label}: {}.", hotkey_refusal(&why, lang)));
     }
+    let gone = || about_setting("note.list-changed");
+    let mut list = entries(settings, id);
+    let new = match new {
+        New::Added(text) => {
+            list.push(text);
+            New::List(list)
+        }
+        New::Edited { at, was, text } => {
+            let entry = list.get_mut(at).filter(|entry| **entry == was);
+            *entry.ok_or_else(gone)? = text;
+            New::List(list)
+        }
+        New::Removed { at, was } => {
+            list.get(at)
+                .filter(|entry| **entry == was)
+                .ok_or_else(gone)?;
+            list.remove(at);
+            New::List(list)
+        }
+        new => new,
+    };
     let value = match new {
         New::Part(name, new) => {
             let Some(Value::InlineTable(mut table)) = settings.get(id) else {
@@ -424,6 +1189,14 @@ pub fn change(settings: &Settings, id: &str, new: New, lang: &Lang) -> Result<Se
     Ok(changed)
 }
 
+/// What a control hands over for a setting, or for one of its parts if it has a name.
+pub fn part_of(part: &str, new: New) -> New {
+    match part {
+        "" => new,
+        part => New::Part(part.to_string(), Box::new(new)),
+    }
+}
+
 // No part of a table is a table.
 fn plain_value(new: New) -> Option<Value> {
     match new {
@@ -435,7 +1208,8 @@ fn plain_value(new: New) -> Option<Value> {
             let filled = list.into_iter().filter(|line| !line.trim().is_empty());
             Some(Value::Array(filled.collect::<Array>()))
         }
-        New::Part(..) => None,
+        // The first three have become a list by now.
+        New::Added(_) | New::Edited { .. } | New::Removed { .. } | New::Part(..) => None,
     }
 }
 
@@ -555,53 +1329,646 @@ mod tests {
     }
 
     fn fields<'a>(list: &'a [Section], id: &str) -> &'a [Field] {
+        &item(list, id).unwrap().fields
+    }
+
+    fn shown_list(list: &[Section], id: &str) -> Vec<String> {
         match &item(list, id).unwrap().widget {
-            Widget::Parts(fields) => fields,
-            _ => panic!("{id} has no parts"),
+            Widget::List { entries, .. } => entries.clone(),
+            _ => panic!("{id} is no list"),
         }
     }
 
-    fn names(choices: &[Named]) -> Vec<&'static str> {
-        choices.iter().map(|c| c.name).collect()
+    fn shown_number<'a>(list: &'a [Section], id: &str) -> &'a Number {
+        match &item(list, id).unwrap().widget {
+            Widget::Number(number) => number,
+            _ => panic!("{id} is no number"),
+        }
+    }
+
+    fn names(choices: &[Named]) -> Vec<&str> {
+        choices.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    fn hits(list: &[Section], typed: &str) -> Vec<Section> {
+        only(list, &search(list, typed))
     }
 
     fn items(sections: &[Section]) -> impl Iterator<Item = &Item> {
-        sections.iter().flat_map(|s| &s.items)
+        let groups = sections.iter().flat_map(|s| &s.groups);
+        groups.flat_map(|g| &g.items)
+    }
+
+    #[test]
+    fn every_setting_stands_in_one_place() {
+        let list = all(&Settings::default());
+        let shown: Vec<&str> = items(&list).map(|i| i.entry.id).collect();
+        let settings = help::ALL.iter().filter(|e| e.control != Control::None);
+        let settings = settings.map(|e| e.id.to_string());
+        for id in every_id().into_iter().chain(settings) {
+            assert_eq!(shown.iter().filter(|s| **s == id).count(), 1, "{id}");
+        }
+        // Nothing is left out because its id is misspelled, and nothing waits for a place.
+        let placed = LAYOUT.iter().flat_map(|(_, groups)| *groups);
+        let placed: Vec<&str> = placed.flat_map(|(_, ids)| *ids).copied().collect();
+        assert_eq!(shown, placed);
+        assert!(list.len() <= 7);
+        for section in &list {
+            assert!(section.groups.len() <= 4, "{}", section.id);
+        }
+    }
+
+    #[test]
+    fn a_setting_without_a_place_comes_last() {
+        let layout: Layout = &[
+            ("history", &[("limits", &["max-age-days", "compact"])]),
+            ("system", &[("start", &["autostart"])]),
+        ];
+        let list = arranged(layout, &Settings::default(), State::default(), &english());
+        assert_eq!(list.len(), 2);
+        let last = list[1].groups.last().unwrap();
+        assert_eq!(last.label, "more");
+        let settings = help::ALL.iter().filter(|e| e.control != Control::None);
+        assert_eq!(last.items.len() + 2, settings.count());
+        assert!(item(&list, "hide-text").is_some());
+        // A command does not come by itself.
+        assert!(item(&list, "export-settings").is_none());
     }
 
     #[test]
     fn every_setting_has_a_control() {
-        let list = all(&Settings::default());
-        for id in every_id() {
-            assert!(item(&list, &id).is_some(), "{id}");
-        }
-        let entries = help::ALL.iter().filter(|e| e.control != Control::None);
-        assert_eq!(items(&list).count(), entries.count());
-        for found in items(&list) {
+        for found in items(&all(&Settings::default())) {
             let entry = found.entry;
             let fits = matches!(
                 (&found.widget, entry.control),
-                (Widget::Screen(_), _)
+                (Widget::Screen { .. }, _)
                     | (Widget::Switch(_), Control::Switch)
-                    | (Widget::Number { .. }, Control::Number { .. })
-                    | (Widget::Choice { .. }, Control::Choice(_))
-                    | (Widget::Text(_), Control::Text)
-                    | (Widget::Choice { .. }, Control::Text)
-                    | (Widget::List(_) | Widget::Parts(_), Control::List)
-                    | (Widget::Key(_), Control::Key)
+                    | (Widget::Number(_), Control::Number { .. })
+                    | (Widget::Choice { .. }, Control::Choice(_) | Control::Text)
+                    | (Widget::Text { .. }, Control::Text)
+                    | (Widget::List { .. } | Widget::Table, Control::List)
+                    | (Widget::Key { .. }, Control::Key)
+                    | (Widget::Button { .. }, Control::None)
             );
             assert!(fits, "{}", entry.id);
+            assert_eq!(
+                found.widget == Widget::Table,
+                found.fields.len() > 1,
+                "{}",
+                entry.id
+            );
         }
-        for section in &list {
-            for found in &section.items {
-                assert_eq!(found.entry.area, section.area);
+    }
+
+    #[test]
+    fn the_limits_by_kind_go_on_from_the_age() {
+        let list = all(&Settings::default());
+        let limits = &list[0].groups[0].items;
+        assert_eq!(limits[0].entry.id, "max-age-days");
+        assert_eq!(limits[1].entry.id, "kind-limits");
+        let joined = items(&list).filter(|i| i.joined).map(|i| i.entry.id);
+        assert!(joined.eq(["kind-limits"]));
+        // Found without the one above, they need their heading.
+        let alone = hits(&list, "limits by kind");
+        assert!(!item(&alone, "kind-limits").unwrap().joined);
+        let both = hits(&list, "kept, pinned and grouped");
+        assert!(item(&both, "max-age-days").is_some());
+        assert!(item(&both, "kind-limits").unwrap().joined);
+    }
+
+    #[test]
+    fn the_history_says_where_and_how_large_it_is() {
+        let state = State {
+            history: Some((Path::new("/home/mira/history.db"), "14.2 MB")),
+            ..State::default()
+        };
+        let list = sections(&Settings::default(), state, &english());
+        let compact = item(&list, "compact").unwrap();
+        let size = "14.2 MB".to_string();
+        assert!(compact.widget == Widget::Button { state: size });
+        let place = "The history is in /home/mira/history.db.";
+        assert_eq!(compact.held.as_deref(), Some(place));
+        let other = item(&list, "export-settings").unwrap();
+        let nothing = String::new();
+        assert!(other.widget == Widget::Button { state: nothing });
+        assert!(other.held.is_none());
+    }
+
+    #[test]
+    fn a_number_has_its_unit_and_its_limits() {
+        let mut settings = Settings {
+            max_age_days: Some(1),
+            ..Settings::default()
+        };
+        settings.kind_limits.image = Some(90);
+        let list = all(&settings);
+        let units = ["max-age-days", "row-height", "max-clips", "paste-delay"];
+        let units = units.map(|id| shown_number(&list, id).unit.as_str());
+        assert_eq!(units, ["day", "line", "clips", "ms"]);
+        let Part::Number(images) = &fields(&list, "kind-limits")[0].part else {
+            panic!("no number");
+        };
+        assert_eq!((images.value, images.unit.as_str()), (90, "days"));
+        assert_eq!(images.none.as_deref(), Some("like all clips"));
+        let texts = fields(&list, "kind-limits").iter().map(|f| f.text.as_str());
+        let other = "Clips of other kinds, neither text, image nor files.";
+        assert_eq!(texts.collect::<Vec<_>>(), ["", "", other]);
+        assert_eq!(
+            images.refusal,
+            "Images must be a whole number from 1 to 10000000, or 0 to follow \"Keep history for\"."
+        );
+        assert_eq!(
+            shown_number(&list, "row-height").refusal,
+            "Row height must be a whole number from 1 to 10."
+        );
+        let none = |id| shown_number(&list, id).none.as_deref();
+        assert_eq!(none("row-height"), None);
+        assert_eq!(none("max-clips"), Some("no limit"));
+        assert_eq!(none("clear-clipboard-after"), Some("never"));
+        for found in items(&list) {
+            if let Widget::Number(number) = &found.widget {
+                assert!(!number.unit.is_empty(), "{}", found.entry.id);
+                assert!(number.max <= MOST, "{}", found.entry.id);
             }
         }
-        let areas: Vec<_> = list.iter().map(|s| s.area.label()).collect();
-        let mut unique = areas.clone();
-        unique.sort_unstable();
-        unique.dedup();
-        assert_eq!(areas.len(), unique.len());
+    }
+
+    #[test]
+    fn a_text_of_their_own_stands_beneath_the_separator() {
+        let set = |text: &str| Settings {
+            paste_separator: text.to_string(),
+            ..Settings::default()
+        };
+        for (text, want) in [
+            ("\n", 0),
+            ("\t", 1),
+            (",", 2),
+            ("", 3),
+            (" / ", 3),
+            (", ", 3),
+        ] {
+            let list = all(&set(text));
+            let found = item(&list, "paste-separator").unwrap();
+            let Widget::Choice { choices, chosen } = &found.widget else {
+                panic!("no choice");
+            };
+            assert_eq!(*chosen, want, "{text:?}");
+            assert_eq!(choices.len(), 4);
+            assert_eq!(found.fields.len(), usize::from(want == 3), "{text:?}");
+            // What is picked comes back as it is.
+            if want < 3 {
+                assert_eq!(choices[want].name, text);
+            } else {
+                let own = matches!(&found.fields[0].part, Part::Text { text: t, .. } if t == text);
+                assert!(own, "{text:?}");
+            }
+        }
+        let own = changed_to(&set(","), "paste-separator", New::Text(String::new())).unwrap();
+        assert_eq!(fields(&all(&own), "paste-separator").len(), 1);
+
+        // It comes back after a look at the other choices.
+        assert_eq!(own_separator(&set(" / ")), Some(" / "));
+        assert_eq!(own_separator(&set("\t")), None);
+        let state = State {
+            separator: " / ",
+            ..State::default()
+        };
+        let list = sections(&set(","), state, &english());
+        let Widget::Choice { choices, chosen } = &item(&list, "paste-separator").unwrap().widget
+        else {
+            panic!("no choice");
+        };
+        assert_eq!((names(choices)[3], *chosen), (" / ", 2));
+    }
+
+    #[test]
+    fn a_screen_of_its_own_says_what_is_set_there() {
+        let state = |settings: &Settings, id: &str| match &item(&all(settings), id).unwrap().widget
+        {
+            Widget::Screen { state, .. } => state.clone(),
+            _ => panic!("{id} has no screen"),
+        };
+        let mut settings = Settings::default();
+        for id in ["file-rules", "active-group", "programs"] {
+            assert_eq!(state(&settings, id), "none", "{id}");
+        }
+        assert_eq!(state(&settings, "keys"), "unchanged");
+        assert_eq!(state(&settings, "peer-send"), "");
+        settings.clean_replace = vec![CleanReplace::default()];
+        settings.active_group = vec!["Work".to_string(), "Invoices".to_string()];
+        settings.keys.bind("delete", Some("Ctrl+D")).unwrap();
+        settings.keys.bind("paste-plain", None).unwrap();
+        assert_eq!(state(&settings, "clean-replace"), "1 rule");
+        assert_eq!(state(&settings, "active-group"), "Work \u{203a} Invoices");
+        assert_eq!(state(&settings, "keys"), "2 changed");
+    }
+
+    #[test]
+    fn a_list_changes_only_where_the_person_saw_it() {
+        let set = |ids: &[&str]| Settings {
+            skip_apps: ids.iter().map(|id| id.to_string()).collect(),
+            ..Settings::default()
+        };
+        let settings = set(&["a.exe", "b.exe"]);
+        let was = |was: &str| was.to_string();
+        let edited = |at, seen: &str| New::Edited {
+            at,
+            was: was(seen),
+            text: was("c.exe"),
+        };
+        let removed = |at, seen: &str| New::Removed { at, was: was(seen) };
+        for (new, want) in [
+            (New::Added(was("c.exe")), &["a.exe", "b.exe", "c.exe"][..]),
+            (edited(1, "b.exe"), &["a.exe", "c.exe"]),
+            (removed(0, "a.exe"), &["b.exe"]),
+        ] {
+            let after = changed_to(&settings, "skip-apps", new).unwrap();
+            assert_eq!(after.skip_apps, want);
+        }
+        for new in [
+            edited(0, "b.exe"),
+            removed(0, "b.exe"),
+            edited(2, "b.exe"),
+            removed(2, "b.exe"),
+        ] {
+            let said = changed_to(&settings, "skip-apps", new).unwrap_err();
+            assert_eq!(
+                said,
+                "Apps to leave out has changed in the meantime. Try again."
+            );
+        }
+    }
+
+    fn rule_problem(list: &'static str, at: Option<usize>, pauses: bool) -> RuleProblem {
+        RuleProblem {
+            list,
+            at,
+            sentence: "Give the whole path.".to_string(),
+            pauses,
+        }
+    }
+
+    #[test]
+    fn a_rule_that_cannot_be_used_is_said_beneath_it() {
+        let settings = Settings {
+            skip_apps: vec!["ok.exe".to_string(), "tools\\a.exe".to_string()],
+            ..Settings::default()
+        };
+        let problems = [
+            rule_problem("skip-apps", Some(1), true),
+            rule_problem("skip-patterns", Some(0), true),
+            rule_problem("only-apps", None, true),
+            rule_problem("file-rules", Some(0), false),
+            rule_problem("app-formats", Some(0), true),
+        ];
+        let state = State {
+            problems: &problems,
+            ..State::default()
+        };
+        let list = sections(&settings, state, &english());
+        let said = |id| item(&list, id).unwrap().problem.as_deref();
+        let paused = "Recording is paused until you correct it.";
+        assert_eq!(
+            said("skip-apps").unwrap(),
+            format!("tools\\a.exe: Give the whole path. {paused}")
+        );
+        assert_eq!(
+            said("skip-patterns").unwrap(),
+            format!("Give the whole path. {paused}")
+        );
+        // Nothing is paused, or the sentence of the rule says so itself.
+        for id in ["only-apps", "file-rules", "app-formats"] {
+            assert_eq!(said(id), Some("Give the whole path."), "{id}");
+        }
+        assert_eq!(said("skip-pages"), None);
+        // What is wrong is told apart from what is good to know.
+        assert_eq!(item(&list, "skip-apps").unwrap().held, None);
+    }
+
+    #[test]
+    fn what_stops_everything_is_said_above_the_rows() {
+        let of = |state| {
+            let said = notice(state, &english());
+            said.map(|n| (n.text, n.word, n.leads))
+        };
+        let problems = [
+            rule_problem("file-rules", Some(0), false),
+            rule_problem("skip-apps", Some(1), true),
+        ];
+        let plain = State::default();
+        let rule = State {
+            problems: &problems,
+            ..plain
+        };
+        let unread = State {
+            unread: true,
+            ..rule
+        };
+        let paused = State {
+            paused: true,
+            ..unread
+        };
+        let unsaved = State {
+            unsaved: true,
+            ..plain
+        };
+        assert!(of(plain).is_none());
+        let quiet = State {
+            problems: &problems[..1],
+            ..plain
+        };
+        assert!(of(quiet).is_none());
+        let by_rule = "Recording is paused because of \u{201c}Apps to leave out\u{201d}.";
+        let change = ("Change".to_string(), Leads::Setting("skip-apps"));
+        let want = Some((by_rule.to_string(), change.0, change.1));
+        assert_eq!(of(rule), want);
+        assert_eq!(of(unread), want);
+        let (text, word, leads) = of(paused).unwrap();
+        assert!(text.contains("could not be read whole"), "{text}");
+        assert_eq!((word.as_str(), leads), ("Details", Leads::Status));
+        let (text, _, leads) = of(State {
+            unread: true,
+            ..plain
+        })
+        .unwrap();
+        assert!(text.starts_with("Some settings"), "{text}");
+        assert_eq!(leads, Leads::Status);
+        let (text, word, leads) = of(unsaved).unwrap();
+        assert!(text.contains("could not be saved"), "{text}");
+        assert_eq!((word.as_str(), leads), ("", Leads::Nowhere));
+        // It does not hide behind the other one.
+        let both = State {
+            unsaved: true,
+            ..rule
+        };
+        let (text, _, leads) = of(both).unwrap();
+        assert!(text.starts_with(by_rule) && text.contains("could not be saved"));
+        assert_eq!(leads, Leads::Setting("skip-apps"));
+    }
+
+    #[test]
+    fn a_switch_shows_what_is_so_and_why() {
+        let settings = Settings {
+            autostart: true,
+            win_v: true,
+            encrypted_database: true,
+            ..Settings::default()
+        };
+        let fault = |id, on, sentence: &str| Fault {
+            id,
+            on,
+            sentence: sentence.to_string(),
+        };
+        let faults = [
+            fault("autostart", Some(false), "Windows has turned it off."),
+            fault("encrypted-database", Some(false), ""),
+            fault("hotkey", None, "Another program has this hotkey."),
+        ];
+        let state = State {
+            faults: &faults,
+            ..State::default()
+        };
+        let list = sections(&settings, state, &english());
+        let found = |id| item(&list, id).unwrap();
+        assert!(found("autostart").widget == Widget::Switch(false));
+        assert!(found("win-v").widget == Widget::Switch(true));
+        let said = |id| found(id).problem.as_deref();
+        assert_eq!(said("autostart"), Some("Windows has turned it off."));
+        assert_eq!(said("hotkey"), Some("Another program has this hotkey."));
+        assert_eq!(said("encrypted-database"), None);
+        // The password comes first, so it leads to a screen and never turns by itself.
+        for (state, want) in [(state, "off"), (State::default(), "on")] {
+            let list = sections(&settings, state, &english());
+            let there = Widget::Screen {
+                id: "encryption",
+                state: want.to_string(),
+            };
+            assert!(item(&list, "encrypted-database").unwrap().widget == there);
+        }
+    }
+
+    #[test]
+    fn a_backup_without_a_folder_says_that_there_is_none() {
+        let said = |every, folder: &str| {
+            let mut settings = Settings::default();
+            settings.scheduled_backup.every = every;
+            settings.scheduled_backup.folder = folder.to_string();
+            item(&all(&settings), "scheduled-backup")
+                .unwrap()
+                .problem
+                .is_some()
+        };
+        let whole = std::env::temp_dir();
+        assert!(said(Every::Week, "") && said(Every::Day, "Backup"));
+        assert!(!said(Every::Off, "") && !said(Every::Week, whole.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_limit_that_would_delete_clips_asks_first() {
+        let kind = |name: &str, n| part_of(name, New::Number(n));
+        let mut set = Settings {
+            max_clips: Some(5000),
+            max_age_days: Some(50),
+            max_history_mb: Some(500),
+            ..Settings::default()
+        };
+        set.kind_limits.image = Some(90);
+        let ask = |settings: &Settings, id, new, lost: &dyn Fn() -> Option<u64>| {
+            change_or_ask(settings, id, new, &english(), |_| lost()).unwrap()
+        };
+        for (id, new) in [
+            ("max-clips", New::Number(5)),
+            ("max-age-days", New::Number(49)),
+            ("max-history-mb", New::Number(499)),
+            ("kind-limits", kind("image", 89)),
+            // They went with all clips until now, and now go sooner. The images did not.
+            ("kind-limits", kind("files", 7)),
+            ("kind-limits", kind("other", 49)),
+            ("kind-limits", kind("image", 0)),
+        ] {
+            for lost in [Some(1), None] {
+                let changed = ask(&set, id, new.clone(), &|| lost);
+                assert!(matches!(changed, Changed::Asks(_)), "{id}");
+            }
+            let Changed::Taken(changed) = ask(&set, id, new, &|| Some(0)) else {
+                panic!("{id} asks for nothing");
+            };
+            assert!(changed != set, "{id}");
+        }
+        for (id, new) in [
+            ("max-clips", New::Number(5001)),
+            ("max-clips", New::Number(0)),
+            ("max-age-days", New::Number(0)),
+            ("max-history-mb", New::Number(501)),
+            ("kind-limits", kind("image", 91)),
+            ("kind-limits", kind("files", 51)),
+            ("max-clip-mb", New::Number(1)),
+            ("sync", New::Switch(true)),
+        ] {
+            let never = || panic!("{id} counted for nothing");
+            assert!(matches!(ask(&set, id, new, &never), Changed::Taken(_)));
+        }
+        let none = Settings {
+            max_clips: None,
+            ..Settings::default()
+        };
+        let first = ask(&none, "max-clips", New::Number(10_000_000), &|| Some(3));
+        assert!(matches!(first, Changed::Asks(_)));
+        let wrong = change_or_ask(&set, "max-clips", New::Number(-5), &english(), |_| None);
+        assert!(wrong.is_err());
+    }
+
+    #[test]
+    fn a_question_shows_the_new_limit_and_names_the_old_one() {
+        let mut settings = Settings {
+            max_clips: Some(5000),
+            max_age_days: Some(50),
+            max_history_mb: Some(500),
+            ..Settings::default()
+        };
+        let ask = |settings: &Settings, id, new, lost| match change_or_ask(
+            settings,
+            id,
+            new,
+            &english(),
+            |_| lost,
+        ) {
+            Ok(Changed::Asks(question)) => question,
+            _ => panic!("{id} does not ask"),
+        };
+        let shown = |settings: &Settings, question: &Question, lang: &Lang| {
+            let questions = [question.clone()];
+            let state = State {
+                questions: &questions,
+                ..State::default()
+            };
+            let list = sections(settings, state, lang);
+            let found = item(&list, question.id).unwrap();
+            let number = match &found.widget {
+                Widget::Number(number) => number.clone(),
+                _ => {
+                    let mut parts = found.fields.iter();
+                    match &parts.find(|f| f.name == question.part).unwrap().part {
+                        Part::Number(number) => number.clone(),
+                        _ => panic!("no number"),
+                    }
+                }
+            };
+            let asks = number.asks.unwrap();
+            (number.value, asks.question, asks.delete, asks.keep)
+        };
+        for (id, part, new, lost, want) in [
+            (
+                "max-clips",
+                "",
+                5,
+                Some(4995),
+                (
+                    "4,995 clips would be deleted for good.",
+                    "Delete them",
+                    "Keep 5,000",
+                ),
+            ),
+            (
+                "max-age-days",
+                "",
+                1,
+                Some(1),
+                (
+                    "1 clip would be deleted for good.",
+                    "Delete it",
+                    "Keep 50 days",
+                ),
+            ),
+            (
+                "max-history-mb",
+                "",
+                20,
+                None,
+                (
+                    "Clips could be deleted for good.",
+                    "Delete them",
+                    "Keep 500 MB",
+                ),
+            ),
+            (
+                "kind-limits",
+                "files",
+                7,
+                Some(12),
+                (
+                    "12 clips would be deleted for good.",
+                    "Delete them",
+                    "Keep them",
+                ),
+            ),
+        ] {
+            let question = ask(&settings, id, part_of(part, New::Number(new)), lost);
+            let (value, sentence, delete, keep) = shown(&settings, &question, &english());
+            assert_eq!(i64::from(value), new);
+            assert_eq!((&*sentence, &*delete, &*keep), want);
+            assert!(question.is(id, part) && !question.is(id, "image"));
+        }
+        let question = ask(&settings, "max-clips", New::Number(5), Some(4995));
+        let (_, sentence, delete, keep) = shown(&settings, &question, &german());
+        assert_eq!(sentence, "4.995 Clips würden endgültig gelöscht.");
+        assert_eq!((&*delete, &*keep), ("Löschen", "5.000 behalten"));
+        // Yes changes this limit and nothing that has changed since.
+        settings.sync = true;
+        let after = changed_to(&settings, "max-clips", question.new_value()).unwrap();
+        assert!(after.max_clips == Some(5) && after.sync);
+    }
+
+    #[test]
+    fn an_entry_that_would_stop_recording_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut loaded = Settings::load(dir.path());
+        loaded.settings.skip_apps = vec!["tools/old.exe".to_string(), "ok.exe".to_string()];
+        let mut why = |new: New| {
+            let changed = changed_to(&loaded.settings, "skip-apps", new.clone()).unwrap();
+            let before = std::mem::replace(&mut loaded.settings, changed);
+            let problems = crate::rules_view::compile(&loaded, &english()).problems;
+            let why = entry_problem(&problems, "skip-apps", &new, &loaded.settings);
+            loaded.settings = before;
+            why
+        };
+        let edited = |at, was: &str, text: &str| New::Edited {
+            at,
+            was: was.to_string(),
+            text: text.to_string(),
+        };
+        let whole = "Give the whole path, or only the name of the program.";
+        for new in [
+            New::Added("tools/a.exe".to_string()),
+            edited(1, "ok.exe", "tools/a.exe"),
+        ] {
+            assert_eq!(why(new).as_deref(), Some(whole));
+        }
+        // The old one is wrong as well, but that is no reason to refuse others.
+        for new in [
+            New::Added("a.exe".to_string()),
+            New::Added(" ".to_string()),
+            edited(1, "ok.exe", "a.exe"),
+            edited(0, "tools/old.exe", "old.exe"),
+        ] {
+            assert_eq!(why(new), None);
+        }
+    }
+
+    #[test]
+    fn a_hotkey_reads_as_its_keys_or_as_none() {
+        let shown = |hotkey: &str| {
+            let settings = Settings {
+                hotkey: hotkey.to_string(),
+                ..Settings::default()
+            };
+            match &item(&all(&settings), "hotkey").unwrap().widget {
+                Widget::Key { keys, none } => (keys.clone(), none.clone()),
+                _ => panic!("no key"),
+            }
+        };
+        assert_eq!(shown("F9"), ("F9".to_string(), "no key".to_string()));
+        assert_eq!(shown("").0, "");
     }
 
     #[test]
@@ -609,8 +1976,7 @@ mod tests {
         let typed = ["", " ", "word", "\t"].map(str::to_string).to_vec();
         for id in ["only-apps", "skip-apps"] {
             let after = changed_to(&Settings::default(), id, New::List(typed.clone())).unwrap();
-            let shown = item(&all(&after), id).unwrap().widget.clone();
-            assert!(shown == Widget::List(vec!["word".to_string()]), "{id}");
+            assert_eq!(shown_list(&all(&after), id), ["word"], "{id}");
         }
         let blank = New::List(vec![String::new(), " ".to_string()]);
         let after = changed_to(&Settings::default(), "only-apps", blank).unwrap();
@@ -624,23 +1990,14 @@ mod tests {
         std::fs::write(dir.path().join("settings.toml"), file).unwrap();
         let list = all(&Settings::load(dir.path()).settings);
         for (id, want) in [("row-height", 1), ("max-clips", 0)] {
-            let shown = &item(&list, id).unwrap().widget;
-            assert!(
-                matches!(shown, Widget::Number { value, .. } if *value == want),
-                "{id}"
-            );
+            assert_eq!(shown_number(&list, id).value, want, "{id}");
         }
         let parts = fields(&list, "scheduled-backup");
-        let keep = &parts.iter().find(|f| f.name == "keep").unwrap().part;
-        assert!(matches!(
-            keep,
-            Part::Number {
-                value: 100,
-                min: 1,
-                max: 100,
-                zero_means_none: false
-            }
-        ));
+        let Part::Number(keep) = &parts.iter().find(|f| f.name == "keep").unwrap().part else {
+            panic!("no number");
+        };
+        assert_eq!((keep.value, keep.min, keep.max), (100, 1, 100));
+        assert!(keep.none.is_none());
     }
 
     #[test]
@@ -657,68 +2014,116 @@ mod tests {
             ("command-hotkeys", "keys"),
             ("app-keystrokes", "keys"),
             ("programs", "scripts"),
+            ("encrypted-database", "encryption"),
             ("peer-send", "machines"),
             ("peer-receive", "machines"),
             ("sync-every-copy", "machines"),
         ] {
             let found = item(&list, id).unwrap();
-            assert!(found.widget == Widget::Screen(screen), "{id}");
+            let there = matches!(&found.widget, Widget::Screen { id, .. } if *id == screen);
+            assert!(there, "{id}");
             let refused = changed_to(&Settings::default(), id, New::Switch(true)).unwrap_err();
             assert!(refused.contains(&found.label), "{refused}");
         }
     }
 
     #[test]
-    fn focus_shows_the_description() {
-        let list = all(&Settings::default());
-        let shown = item(&list, "paste-delay").unwrap();
-        let entry = help::entry("paste-delay").unwrap();
-        assert!(shown.entry == entry);
-        assert!(item(&list, "paste").is_none(), "a command has no control");
+    fn only_a_measured_cost_is_said() {
+        let of = |cost| {
+            let entry = help::Entry {
+                cost,
+                ..*help::entry("ocr").unwrap()
+            };
+            let entry = Box::leak(Box::new(entry));
+            item_of(&Settings::default(), State::default(), entry, &german()).cost
+        };
+        assert_eq!(of(Cost::None), None);
+        assert_eq!(of(Cost::NotMeasured), None);
+        let measured = "Memory: 3 MB.";
+        assert_eq!(of(Cost::Measured(measured)).as_deref(), Some(measured));
     }
 
     #[test]
-    fn cost_without_a_number_says_so() {
-        let list = all(&Settings::default());
-        let cost = |list: &[Section], id| item(list, id).unwrap().cost.clone();
-        assert_eq!(cost(&list, "ocr").as_deref(), Some("not measured yet"));
-        assert_eq!(cost(&list, "paste-delay"), None);
-        let list = sections(&Settings::default(), State::default(), &german());
-        assert_eq!(cost(&list, "ocr").as_deref(), Some("noch nicht gemessen"));
+    fn what_all_limits_spare_is_said_once_above_them() {
+        let five = [
+            "max-age-days",
+            "kind-limits",
+            "max-clips",
+            "max-history-mb",
+            "clear-on-quit",
+        ];
+        for lang in [Lang::new("en", &[]), german()] {
+            let list = sections(&Settings::default(), State::default(), &lang);
+            let spared = lang.say("note.spared", &[]);
+            let groups = || list.iter().flat_map(|s| &s.groups);
+            let notes: Vec<_> = groups().filter_map(|g| g.note.as_ref()).collect();
+            assert_eq!(notes, [&spared]);
+            assert_eq!(list[0].groups[0].note.as_ref(), Some(&spared));
+            for item in groups().flat_map(|g| &g.items) {
+                if five.contains(&item.entry.id) {
+                    assert_eq!(format!("{} {spared}", item.shown), item.text);
+                } else {
+                    assert_eq!(item.shown, item.text);
+                }
+            }
+
+            // It stays as long as one of the five is there, and is found by its words too.
+            for id in five {
+                let found = hits(&list, id);
+                assert_eq!(found[0].groups[0].note.as_ref(), Some(&spared), "{id}");
+            }
+            let found = hits(&list, "max-clip-mb");
+            assert!(found[0].groups[0].note.is_none());
+            let found = hits(&list, &spared);
+            assert!(five.iter().all(|id| item(&found, id).is_some()));
+        }
     }
 
-    fn another(widget: &Widget) -> Option<New> {
-        let text = |t: &str| New::Text(t.to_string());
-        Some(match widget {
-            Widget::Switch(on) => New::Switch(!on),
-            Widget::Number {
-                value, min, max, ..
-            } => New::Number(i64::from(if value == min {
-                *max.min(&(min + 1))
+    #[test]
+    fn a_text_that_ends_otherwise_stays_whole() {
+        let mut group = all(&Settings::default())[0].groups[0].clone();
+        for item in &mut group.items {
+            item.shown = item.text.clone();
+        }
+        let before = group.items.clone();
+        say_once(&mut group, "Something else.".to_string());
+        assert!(group.note.is_none());
+        assert!(group.items == before);
+    }
+
+    fn another(item: &Item) -> Option<New> {
+        let number = |n: &Number| {
+            let other = if n.value == n.min {
+                n.max.min(n.min + 1)
             } else {
-                *min
-            })),
-            Widget::Choice { choices, chosen } => text(choices[(chosen + 1) % choices.len()].name),
-            Widget::Text(old) => text(&format!("{old}x")),
-            Widget::List(old) => {
-                let mut list = old.clone();
-                list.push("x".to_string());
-                New::List(list)
-            }
-            Widget::Parts(parts) => {
-                let field = parts.last()?;
-                let new = match &field.part {
-                    Part::Text(old) => text(&format!("{old}x")),
-                    Part::Number { value, .. } => New::Number(i64::from(value + 1)),
-                    Part::Choice { choices, chosen } => {
-                        text(choices[(chosen + 1) % choices.len()].name)
-                    }
-                };
-                New::Part(field.name.clone(), Box::new(new))
-            }
-            Widget::Key(_) => text("Ctrl+Alt+H"),
-            Widget::Screen(_) => return None,
+                n.min
+            };
+            New::Number(other.into())
+        };
+        let choice = |choices: &[Named], chosen: usize| {
+            New::Text(choices[(chosen + 1) % choices.len()].name.to_string())
+        };
+        Some(match &item.widget {
+            Widget::Switch(on) => New::Switch(!on),
+            Widget::Number(n) => number(n),
+            Widget::Choice { choices, chosen } => choice(choices, *chosen),
+            Widget::Text { text, .. } => New::Text(format!("{text}x")),
+            Widget::List { .. } => New::Added("x".to_string()),
+            Widget::Table => another_part(item.fields.last()?),
+            Widget::Key { .. } => New::Text("Ctrl+Alt+H".to_string()),
+            Widget::Screen { .. } | Widget::Button { .. } => return None,
         })
+    }
+
+    fn another_part(field: &Field) -> New {
+        let new = match &field.part {
+            Part::Text { text, .. } => New::Text(format!("{text}x")),
+            Part::Number(n) => New::Number(i64::from(n.value + 1)),
+            Part::Choice { choices, chosen } => {
+                New::Text(choices[(chosen + 1) % choices.len()].name.to_string())
+            }
+        };
+        New::Part(field.name.clone(), Box::new(new))
     }
 
     #[test]
@@ -730,17 +2135,17 @@ mod tests {
             if found.entry.id == "private-copies" {
                 continue;
             }
-            let Some(new) = another(&found.widget) else {
+            let Some(new) = another(found) else {
                 continue;
             };
             let id = found.entry.id;
             let mut file = Settings::load(dir.path());
             file.settings = changed_to(&file.settings, id, new).unwrap();
-            let want = item(&all(&file.settings), id).unwrap().widget.clone();
-            assert!(want != found.widget, "{id} did not change");
+            let want = item(&all(&file.settings), id).unwrap().clone();
+            assert!(want != *found, "{id} did not change");
             file.save(dir.path()).unwrap();
             let back = all(&Settings::load(dir.path()).settings);
-            assert!(item(&back, id).unwrap().widget == want, "{id}");
+            assert!(*item(&back, id).unwrap() == want, "{id}");
             changed += 1;
         }
         assert!(changed > 40, "{changed}");
@@ -752,8 +2157,7 @@ mod tests {
         for id in ["outside-editor", "kind-limits", "scheduled-backup"] {
             let parts = fields(&list, id);
             for (at, field) in parts.iter().enumerate() {
-                let one = Widget::Parts(parts[..=at].to_vec());
-                let new = another(&one).unwrap();
+                let new = another_part(field);
                 let settings = changed_to(&Settings::default(), id, new).unwrap();
                 let after = all(&settings);
                 assert!(fields(&after, id)[at] != *field, "{id}.{}", field.name);
@@ -813,23 +2217,37 @@ mod tests {
     }
 
     #[test]
-    fn search_looks_at_label_description_and_area() {
+    fn search_looks_at_label_description_and_place() {
         let list = all(&Settings::default());
         let ids = |typed: &str| -> Vec<&'static str> {
-            let found = search(&list, typed);
-            assert!(found.iter().all(|s| !s.items.is_empty()), "{typed}");
+            let found = hits(&list, typed);
+            let mut groups = found.iter().flat_map(|s| &s.groups);
+            assert!(groups.all(|g| !g.items.is_empty()), "{typed}");
+            assert!(found.iter().all(|s| !s.groups.is_empty()), "{typed}");
             items(&found).map(|i| i.entry.id).collect()
         };
         assert_eq!(ids("").len(), items(&list).count());
         assert_eq!(ids("  ROW   height "), ["row-height"]);
         assert_eq!(ids("caret pointer"), ["open-at"]);
         assert!(ids("privacy").contains(&"hide-text"));
+        assert!(ids("clean up copies").contains(&"clean-links"));
         assert_eq!(ids("dárk"), ids("dark"));
         assert!(ids("dark").contains(&"theme"));
         assert!(ids("theme").contains(&"theme"));
         for nothing in ["qqqq", "жжж", "שלום", "row qqqq"] {
             assert!(ids(nothing).is_empty(), "{nothing}");
         }
+    }
+
+    #[test]
+    fn a_hit_says_where_it_belongs() {
+        let list = all(&Settings::default());
+        let found = hits(&list, "row height");
+        let (section, group) = (&found[0], &found[0].groups[0]);
+        assert_eq!(
+            place(section, group, &english()),
+            "Appearance \u{203a} list and preview"
+        );
     }
 
     fn label(id: &str) -> &'static str {
@@ -857,10 +2275,8 @@ mod tests {
             macos: true,
             ..normal
         };
-        assert_eq!(
-            held(&plain, normal, "private-copies").as_deref(),
-            Some("This is always on.")
-        );
+        // Its description says why.
+        assert_eq!(held(&plain, normal, "private-copies"), None);
         assert_eq!(held(&on, normal, "command-line"), None);
         assert!(
             held(&on, admin, "command-line")
@@ -953,6 +2369,13 @@ mod tests {
             assert_eq!(held(&plain, normal, id), None);
             assert_eq!(held(&plain, mac, id).as_deref(), Some("Windows only."));
         }
+        let locked = |state| -> Vec<&str> {
+            let list = sections(&plain, state, &english());
+            let locked = items(&list).filter(|i| i.locked);
+            locked.map(|i| i.entry.id).collect()
+        };
+        assert_eq!(locked(normal), ["private-copies"]);
+        assert_eq!(locked(mac), ["private-copies", "elevated-mode", "win-v"]);
         assert_eq!(held(&plain, admin, "ocr"), None);
     }
 
@@ -960,9 +2383,13 @@ mod tests {
     fn everything_shown_is_in_the_chosen_language() {
         let lang = german();
         let list = sections(&Settings::default(), State::default(), &lang);
-        for section in &list {
-            assert_eq!(section.label, lang.area(section.area));
+        let plain = all(&Settings::default());
+        for (section, english) in list.iter().zip(&plain) {
+            for (group, english) in section.groups.iter().zip(&english.groups) {
+                assert!(group.label != english.label, "{}", group.label);
+            }
         }
+        assert_eq!(list[1].label, "Datenschutz");
         for found in items(&list) {
             assert_eq!(found.label, lang.label(found.entry));
             assert_eq!(found.text, lang.text(found.entry));
@@ -997,25 +2424,38 @@ mod tests {
         choices("language", &["system"]);
         let list = all(&Settings::default());
         for found in items(&list) {
-            if let Widget::Parts(parts) = &found.widget {
-                for field in parts {
-                    keys.push(format!("part.{}", field.name));
-                    if let Some(names) = settings::part_choices(&field.name) {
-                        keys.extend(names.iter().map(|n| format!("choice.{}.{n}", field.name)));
-                    }
+            for field in &found.fields {
+                keys.push(format!("part.{}", field.name));
+                if let Some(names) = settings::part_choices(&field.name) {
+                    keys.extend(names.iter().map(|n| format!("choice.{}.{n}", field.name)));
                 }
             }
         }
+        for (id, groups) in LAYOUT {
+            keys.push(format!("settings.section.{id}"));
+            keys.extend(groups.iter().map(|(id, _)| format!("settings.group.{id}")));
+        }
         // German words that are the same as the English ones.
-        let same = ["part.text"];
-        // Every note is written out in full above the tests, so none can be left out here.
+        let same = ["part.text", "settings.section.system", "settings.place"];
+        // The others are written out in full above the tests, so none can be left out here.
         let code = include_str!("settings_view.rs");
         let code = code.split("#[cfg(test)]").next().unwrap();
-        let notes = code.split("\"note.").skip(1);
-        keys.extend(notes.map(|rest| format!("note.{}", rest.split('"').next().unwrap())));
+        for of in ["note", "settings", "unit", "choice"] {
+            let start = format!("\"{of}.");
+            let found = code.split(&start).skip(1);
+            let found = found.map(|rest| rest.split('"').next().unwrap());
+            let whole = found.filter(|rest| !rest.contains('{'));
+            keys.extend(whole.map(|rest| format!("{of}.{rest}")));
+        }
         assert!(keys.iter().filter(|k| k.starts_with("note.")).count() > 10);
         for key in &keys {
-            assert!(english().say(key, &[]) != *key, "no English for say.{key}");
+            // The count is in the plural forms.
+            if english().say(key, &[]) == *key {
+                let count = |lang: &Lang| lang.count(key, 2, &[]);
+                assert!(count(&english()) != *key, "no English for say.{key}");
+                assert!(count(&german()) != *key, "no German for say.{key}");
+                continue;
+            }
             let translated = german().say(key, &[]) != english().say(key, &[]);
             assert!(
                 translated || same.contains(&key.as_str()),
@@ -1120,7 +2560,7 @@ mod tests {
     fn search_finds_translated_words_and_ids() {
         let list = sections(&Settings::default(), State::default(), &german());
         let ids = |typed: &str| -> Vec<&'static str> {
-            let found = search(&list, typed);
+            let found = hits(&list, typed);
             items(&found).map(|i| i.entry.id).collect()
         };
         assert_eq!(ids("zeilenhöhe"), ["row-height"]);
@@ -1150,7 +2590,7 @@ mod tests {
             (
                 "kind-limits",
                 part("image", -1),
-                "Grenzen nach Art: Bitte eine ganze Zahl von 1 bis 2147483647 eingeben, oder 0 für keine Grenze.",
+                "Grenzen nach Art: Bitte eine ganze Zahl von 1 bis 2147483647 eingeben, oder 0, damit „Verlauf aufbewahren“ gilt.",
             ),
             (
                 "scheduled-backup",

@@ -44,6 +44,12 @@ off = "Never"
 day = "Every day"
 week = "Every week"
 
+[say.choice.paste-separator]
+line = "New line"
+tab = "Tab"
+comma = "Comma"
+own = "Own text"
+
 [say.part]
 text = "Text"
 image = "Images"
@@ -60,9 +66,7 @@ months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
 moment = "{day} {month} {year}, {time}"
 
 [say.note]
-not-measured = "not measured yet"
 spared = "Kept, pinned and grouped clips and clips with a hotkey stay."
-always-on = "This is always on."
 windows-only = "Windows only."
 admin-command-line = "Hoardling is running as administrator, so it takes only show, hide and quit from the command line."
 admin-programs = "Hoardling is running as administrator, so scripts cannot start programs and “Edit in another program” is refused."
@@ -74,10 +78,13 @@ scripts-off = "Does nothing while “Scripts” is off."
 programs-off = "Does nothing while “Let scripts start programs” is off."
 sync-off = "Does nothing while “Sync with your other computers” is off."
 nothing-cleans = "Does nothing while “Remove trackers on copy”, “Remove empty lines on copy” and “Trim line ends on copy” are off and “Replace text on copy” is empty."
+history-at = "The history is in {path}."
+list-changed = "{setting} has changed in the meantime. Try again."
 own-screen = "{setting} is changed on its own screen."
 no-parts = "{setting} has no parts."
 out-of-range = "{setting} must be a whole number from {min} to {max}."
 out-of-range-or-none = "{setting} must be a whole number from {min} to {max}, or 0 for no limit."
+out-of-range-or-like-all = "{setting} must be a whole number from {min} to {max}, or 0 to follow \"Keep history for\"."
 backups-range = "{setting}: the number of backups to keep must be a whole number from {min} to {max}."
 hotkey-no-combination = "This is not a key combination; write it like Ctrl+Shift+V"
 hotkey-wrong-key = "This key cannot be used for a hotkey; choose another one"
@@ -87,6 +94,136 @@ hotkey-needed-mac = "{key} is needed in other apps; hold Control, Option or Comm
 hotkey-copies = "Other apps use this key to copy, cut or paste, and will no longer get it."
 hotkey-altgr = "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
 hotkey-shortcut = "Other apps lose this shortcut while Hoardling runs."
+
+[say.settings]
+sections = "Sections"
+place = "{section} › {group}"
+no-hits = "No setting matches. Try another word."
+none = "none"
+unchanged = "unchanged"
+nothing = "nothing"
+no-limit = "no limit"
+like-all = "like all clips"
+never = "never"
+usual-program = "the usual program"
+add = "Add an entry"
+add-app = "Add an app"
+add-title = "Add a window title"
+add-page = "Add an address"
+remove = "Remove"
+on = "on"
+off = "off"
+no-key = "no key"
+other-clips = "Clips of other kinds, neither text, image nor files."
+lost-uncounted = "Clips could be deleted for good."
+keep = "Keep {value}"
+keep-all = "Keep them"
+paused = "Recording is paused because of “{setting}”."
+paused-until = "Recording is paused until you correct it."
+all-paused = "Recording is paused, because the settings could not be read whole."
+unread = "Some settings could not be read, so the usual ones are used instead."
+unsaved = "The settings could not be saved, so the last changes are lost when Hoardling quits."
+change = "Change"
+details = "Details"
+no-backup-folder = "No backup is made until you give the whole path of a folder."
+never-send-cut = "This list could not be read whole, so nothing is sent automatically."
+
+[say.settings.section]
+history = "History"
+privacy = "Privacy"
+pasting = "Pasting and editing"
+look = "Appearance"
+window = "Window and keys"
+sync = "Sync"
+system = "System"
+
+[say.settings.group]
+limits = "how much is kept"
+file = "history file"
+groups = "groups"
+saved = "what is saved"
+protection = "protection"
+pasting = "pasting"
+trouble = "if a paste goes wrong"
+editing = "editing and tools"
+cleaning = "cleaning up copies"
+colours = "colours and language"
+clips = "list and preview"
+opening = "opening"
+open = "while it is open"
+choosing = "Enter and clicks"
+keys = "other keys"
+here = "this computer"
+each = "each paired computer"
+start = "start and updates"
+copying = "on every copy"
+programs = "scripts and command line"
+settings = "settings file"
+more = "more"
+
+[say.settings.lost]
+one = "{count} clip would be deleted for good."
+other = "{count} clips would be deleted for good."
+
+[say.settings.delete]
+one = "Delete it"
+other = "Delete them"
+
+[say.settings.hits]
+one = "{count} setting matches."
+other = "{count} settings match."
+
+[say.settings.rules]
+one = "{count} rule"
+other = "{count} rules"
+
+[say.settings.changed]
+one = "{count} changed"
+other = "{count} changed"
+
+[say.settings.hotkeys]
+one = "{count} hotkey"
+other = "{count} hotkeys"
+
+[say.settings.apps]
+one = "{count} app"
+other = "{count} apps"
+
+[say.settings.programs]
+one = "{count} program"
+other = "{count} programs"
+
+[say.settings.chains]
+one = "{count} saved"
+other = "{count} saved"
+
+[say.unit.clips]
+one = "clip"
+other = "clips"
+
+[say.unit.days]
+one = "day"
+other = "days"
+
+[say.unit.seconds]
+one = "second"
+other = "seconds"
+
+[say.unit.milliseconds]
+one = "ms"
+other = "ms"
+
+[say.unit.megabytes]
+one = "MB"
+other = "MB"
+
+[say.unit.percent]
+one = "%"
+other = "%"
+
+[say.unit.lines]
+one = "line"
+other = "lines"
 
 [say.sync.send]
 not-found = "The other computer cannot be reached at its address. Check that it is on and on the same network. If it has a new address, pair it again."
