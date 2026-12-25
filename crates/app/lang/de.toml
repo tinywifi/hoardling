@@ -511,7 +511,7 @@ label = "Zwischenablage des Systems leeren"
 text = "Leert die Zwischenablage des Systems einige Sekunden nach dem Kopieren oder Einfügen, außer es wurde inzwischen etwas anderes kopiert. Bei angehaltener Aufzeichnung geschieht nichts, und der Verlauf bleibt unberührt."
 [help.encrypted-database]
 label = "Verlauf verschlüsseln"
-text = "Schützt die Verlaufsdatei mit einem Passwort, das beim Start abgefragt wird, und zeichnet nichts auf, bis Sie es eingeben. Ein vergessenes Passwort lässt sich nicht wiederherstellen, und exportierte Dateien sind nicht geschützt."
+text = "Schützt die Verlaufsdatei mit einem Passwort, das beim Start abgefragt wird, wenn nicht Ihre Anmeldung sie entsperrt, und zeichnet bis dahin nichts auf. Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, ist er endgültig verloren. Exporte, frühere Sicherungen und beiseitegelegte Verläufe bleiben lesbar."
 [help.change-password]
 label = "Passwort ändern"
 text = "Legt ein neues Passwort fest. Wer das alte Passwort und eine frühere Kopie der Dateien von Hoardling hat, kann den Verlauf weiterhin öffnen."
@@ -607,13 +607,13 @@ label = "Als Text oder CSV exportieren"
 text = "Schreibt Textclips in eine Text- oder CSV-Datei und Bilder in einen Ordner, mit der Uhrzeit im Dateinamen. Die Dateien sind nicht verschlüsselt."
 [help.backup-now]
 label = "Jetzt sichern"
-text = "Schreibt eine Kopie des ganzen Verlaufs in eine Datei Ihrer Wahl."
+text = "Schreibt eine Kopie des ganzen Verlaufs in eine Datei Ihrer Wahl. Ist der Verlauf verschlüsselt, kommt eine zweite Datei mit der Endung .key daneben, und zum Wiederherstellen brauchen Sie beide Dateien und das damalige Passwort."
 [help.restore-backup]
 label = "Sicherung wiederherstellen"
-text = "Ersetzt den Verlauf durch eine Sicherung. Der jetzige Verlauf wird daneben aufbewahrt."
+text = "Ersetzt den Verlauf durch eine Sicherung und bewahrt den jetzigen Verlauf daneben auf. Für eine verschlüsselte Sicherung brauchen Sie ihre .key-Datei und das damalige Passwort."
 [help.scheduled-backup]
 label = "Regelmäßig sichern"
-text = "Schreibt täglich oder wöchentlich eine Kopie des Verlaufs in einen Ordner Ihrer Wahl und behält nur die neuesten davon. Schrumpft der Verlauf stark, bleibt außerdem eine Sicherung von vorher erhalten. Wenn Sie ihn also aus Datenschutzgründen leeren, löschen Sie auch die Sicherungen."
+text = "Schreibt täglich oder wöchentlich eine Kopie des Verlaufs, bei einem verschlüsselten Verlauf mit seiner .key-Datei, in einen Ordner Ihrer Wahl und behält nur die neuesten davon. Schrumpft der Verlauf stark, bleibt außerdem eine Sicherung von vorher erhalten. Wenn Sie ihn also aus Datenschutzgründen leeren, löschen Sie auch die Sicherungen."
 [help.export-settings]
 label = "Einstellungen exportieren"
 text = "Schreibt Einstellungen, Tasten und Regeln in eine Datei. Passwörter, gekoppelte Computer und was zu diesem Computer gehört, etwa Ordner und Programme, bleiben außen vor."
@@ -700,7 +700,7 @@ text = "Schreibt den Verlauf oder mit --id einen Clip in eine Datei. Die Datei i
 [help.cli-import]
 text = "Fügt die Clips aus einer Datei hinzu."
 [help.cli-backup]
-text = "Schreibt eine Kopie des Verlaufs."
+text = "Schreibt eine Kopie des Verlaufs und, wenn er verschlüsselt ist, seine .key-Datei daneben."
 [help.cli-compact]
 text = "Gibt den Speicherplatz gelöschter Clips an den Datenträger zurück."
 [help.cli-quit]
