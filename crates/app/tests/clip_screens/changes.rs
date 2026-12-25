@@ -173,7 +173,16 @@ impl Model for ChangeRows {
         let row = ChangeRow { change, ..empty };
         Some(match (old, new) {
             (Some(old), Some(new)) => {
-                let (left, right) = words(old.text, new.text);
+                let (mut left, mut right) = words(old.text, new.text);
+                // After another difference the two are cut at different words, and the rest of the
+                // longer one is no change.
+                let inner =
+                    |pieces: &Pieces| pieces.iter().rev().skip(1).any(|(_, changed)| *changed);
+                if old.cut.1 && new.cut.1 && (inner(&left) || inner(&right)) {
+                    for last in [left.last_mut(), right.last_mut()].into_iter().flatten() {
+                        last.1 = false;
+                    }
+                }
                 ChangeRow {
                     kind: ChangeKind::Changed,
                     left: old.shown(old.left, &left),
@@ -499,4 +508,29 @@ fn two_long_lines_show_where_they_differ() {
     let row = rows.row_data(1).unwrap();
     assert!(format!("{:?}", row.right.text).contains("word \u{2026}"));
     assert!(row.spoken.ends_with(", shortened"), "{}", row.spoken);
+}
+
+#[test]
+fn where_two_long_lines_are_cut_is_no_change() {
+    let old: String = (0..400).map(|n| format!("w{n} ")).collect();
+    let shown = |line: &str, changed: &str| {
+        let marked = line[..500].replacen(changed, &format!("<u>{changed}</u>"), 1);
+        StyledText::from_markdown(&(marked + "\u{2026}")).unwrap()
+    };
+    let longer = old.replacen("w3", "something_longer", 1);
+    // Only the end differs, and that is the change.
+    let end = old.replacen("w119", "last", 1);
+    for (new, was, is) in [(&longer, "w3", "something_longer"), (&end, "w119", "last")] {
+        let row = compared(&old, new).row_data(0).unwrap();
+        assert_eq!(row.left.text, shown(&old, was));
+        assert_eq!(row.right.text, shown(new, is));
+    }
+    let shorter = old.replacen("w3 ", "", 1);
+    let row = compared(&old, &shorter).row_data(0).unwrap();
+    assert_eq!(row.left.text, shown(&old, "w3 "));
+    let unmarked = format!("{}\u{2026}", &shorter[..500]);
+    assert_eq!(
+        row.right.text,
+        StyledText::from_markdown(&unmarked).unwrap()
+    );
 }
