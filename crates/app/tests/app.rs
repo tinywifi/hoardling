@@ -754,3 +754,33 @@ fn quitting_keeps_the_last_copy() {
     let store = Store::open(&path).unwrap().store;
     assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
 }
+#[test]
+fn a_problem_that_comes_again_is_told_once() {
+    let app = App::new();
+    for text in ["One.", "Two.", "One."] {
+        app.view.tell(text);
+    }
+    app.view.open();
+    assert_eq!(app.window().get_notice(), "One. Two.");
+}
+
+#[test]
+fn the_preview_shows_when_the_clip_was_copied_again() {
+    let app = App::new();
+    app.fake.copy(Capture {
+        formats: vec![format("text/plain", "one")],
+        source_app: None,
+        at: 0,
+    });
+    app.view.on_event(Event::ClipboardChanged);
+    app.view.open();
+    let is_old = |app: &App| {
+        let detail = app.window().get_preview().detail;
+        detail.contains("1970-01-01") || detail.contains("1969-12-31")
+    };
+    app.until("the old time", is_old);
+    app.copy("one");
+    app.until("the new time", |app| !is_old(app));
+    assert_eq!(app.lines(), ["one"]);
+}
+

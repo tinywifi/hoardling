@@ -93,7 +93,8 @@ pub struct View {
     /// The clips in the window, without their text.
     rows: RefCell<Vec<Row>>,
     model: RefCell<Rc<VecModel<ClipRow>>>,
-    previewed: Cell<Option<ClipId>>,
+    /// With the time that its preview tells.
+    previewed: Cell<Option<(ClipId, i64)>>,
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     /// Whether the next rows keep the selection, or start at the top as after typing.
@@ -370,6 +371,9 @@ impl View {
                 self.waiting.take();
                 self.tell(&sentence(&text));
             }
+                if notice.contains(text) {
+                    return;
+                }
             Reply::Stopped => {
                 let _ = slint::quit_event_loop();
             }
@@ -500,12 +504,15 @@ impl View {
 
     fn preview(&self) {
         let Some(window) = self.window() else { return };
-        let id = self.id_at(selected(&window));
-        if id == self.previewed.replace(id) {
+        let wanted = {
+            let rows = self.rows.borrow();
+            rows.get(selected(&window)).map(|row| (row.id, row.used_at))
+        };
+        if wanted == self.previewed.replace(wanted) {
             return;
         }
-        match id {
-            Some(id) => self.look_up(&window, id),
+        match wanted {
+            Some((id, _)) => self.look_up(&window, id),
             None => window.set_preview(PreviewData::default()),
         }
     }
@@ -522,14 +529,14 @@ impl View {
     fn on_resized(&self) {
         let Some(window) = self.window() else { return };
         let rows = self.rows.borrow();
-        let row = rows.iter().find(|row| Some(row.id) == self.previewed.get());
+        let row = rows.iter().find(|row| self.is_previewed(row.id));
         if let Some(row) = row.filter(|row| row.kind == Kind::Image) {
             self.look_up(&window, row.id);
         }
     }
 
     fn on_preview(&self, id: ClipId, preview: Preview) {
-        let Some(window) = self.window().filter(|_| self.previewed.get() == Some(id)) else {
+        let Some(window) = self.window().filter(|_| self.is_previewed(id)) else {
             return;
         };
         let rows = self.rows.borrow();
@@ -554,6 +561,10 @@ impl View {
         };
         self.pasting.set(true);
         self.close();
+    fn is_previewed(&self, id: ClipId) -> bool {
+        self.previewed.get().is_some_and(|(shown, _)| shown == id)
+    }
+
         self.send(Job::Paste { id, plain, aim });
     }
 
