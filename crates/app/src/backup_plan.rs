@@ -173,6 +173,11 @@ impl BackupPlan {
 
     /// Makes a backup if one is due and then removes the ones that are too many.
     ///
+    /// Call it once at every start, also when backups are off, and once more before encryption is
+    /// switched on. If Hoardling was ended during a backup, `backup-copy` in the data folder still holds
+    /// the whole history, readable if it was not encrypted then, and nothing else removes it. Never call
+    /// it while `volume::lends_rights()` is true.
+    ///
     /// `write` writes the whole history into an empty file that only the user can open, and must
     /// not put another file in its place. SQLite's `VACUUM INTO` takes such a file. This one is in the
     /// data folder, because `write` opens it by its name, and in the backup folder others could
@@ -180,26 +185,36 @@ impl BackupPlan {
     /// more copy of the history, and `write` has to say `StorageFull` if there is none.
     ///
     /// If what it wrote is encrypted, the key file of the history goes beside the backup as
-    /// `<backup>.key`, before the backup has its name. It is removed after its backup, and a key file
-    /// without a backup goes at the next run.
+    /// `<backup>.key`, before the backup has its name. It is removed after its backup. One that belongs
+    /// to no backup on the list goes at the next run.
     ///
     /// `check` gives the number of clips of a path that opens as a history of ours, and must not
-    /// change it or create anything.
-    /// - It opens the file with the key of the history only if a key file of our own lies beside it,
-    ///   which is so if `is_foreign` says `Ok(false)` of `<path>.key` and `lock::unlock_with_login`
-    ///   takes the key. Without a key file it opens the file without a key. Otherwise the plain
-    ///   backups from before the history was encrypted would never open, so they would never be
-    ///   removed, and what they hold would stay readable in the folder.
-    /// - It opens the file read-only and with `immutable=1`, or SQLite would take over a log that
-    ///   others put beside it.
-    /// - It asks `hoardling_core::holds_only_ours` before anything else, because a file from outside
-    ///   can hold a condition that `PRAGMA quick_check` would work on for hours. `quick_check` comes
-    ///   after it. A check that was given up counts as `None`.
+    /// change it or create anything. A look that was given up counts as `None`. In this order:
+    /// 1. It opens `hoardling_core::read_only_address` of the path, for reading only. Otherwise SQLite
+    ///    would take over a log that others put beside the file.
+    /// 2. If a key file of our own lies beside it, it applies the key of the history. That is so if
+    ///    `is_foreign` says `Ok(false)` of `<path>.key` and `lock::unlock_with_login` takes the key.
+    ///    Nothing can come before this, and it already reads the list of tables. Without a key file it
+    ///    uses no key. Otherwise the plain backups from before the history was encrypted would never
+    ///    open, so they would never be removed, and what they hold would stay readable in the folder.
+    /// 3. It asks `hoardling_core::holds_only_ours`, because a file from outside can hold a condition
+    ///    that `PRAGMA quick_check` would work on for hours.
+    /// 4. With `Look::Whole` it asks `PRAGMA quick_check(1)`, since damage can pass the step before.
+    /// 5. It counts with `hoardling_core::count_clips`. Deleted clips stay in the table until undo is
+    ///    over, and with them a history that lost its clips would seem to have them still.
+    ///
+    /// Both close the file before they return. Windows removes no file that is open, and nobody is told
+    /// when `backup-copy` stays.
+    ///
+    /// Once encryption is switched off, also if it is switched on again, `check` says `None` to every
+    /// encrypted backup from before. Those are neither counted nor removed, because nobody can tell
+    /// what they hold. So up to `keep` of them stay for ever each time.
     ///
     /// Only what a list in the data folder names is counted, checked and removed. Whoever can write
     /// to the backup folder can make files with the same names, and a hard link to a file of the
-    /// person's own even belongs to the person. A backup that is no longer in the folder leaves the
-    /// list, so those in a folder that was chosen earlier stay for ever.
+    /// person's own even belongs to the person. A backup leaves the list only when it is removed here.
+    /// So it still counts when its drive or its folder is back, or the other computer that uses this
+    /// data folder in turn. The price: a link at the name of a backup that was moved away counts too.
     pub fn run(
         &mut self,
         settings: &ScheduledBackup,
