@@ -15,6 +15,7 @@ const MAX_RESULT: usize = 64 * 1024 * 1024;
 pub struct Find {
     hits: Vec<Range<usize>>,
     more: bool,
+    too_long: bool,
 }
 
 pub fn find(text: &str, needle: &str, match_case: bool) -> Find {
@@ -22,8 +23,14 @@ pub fn find(text: &str, needle: &str, match_case: bool) -> Find {
 }
 
 fn find_at_most(text: &str, needle: &str, match_case: bool, limit: usize) -> Find {
-    let Some(pattern) = pattern(needle, match_case) else {
-        return Find::default();
+    let pattern = match pattern(needle, match_case) {
+        Ok(Some(pattern)) => pattern,
+        other => {
+            return Find {
+                too_long: other.is_err(),
+                ..Find::default()
+            };
+        }
     };
     // Fused, so that asking for more after the last place does not read the text again.
     let mut places = places(text, &pattern).fuse();
@@ -31,18 +38,21 @@ fn find_at_most(text: &str, needle: &str, match_case: bool, limit: usize) -> Fin
     Find {
         hits,
         more: places.next().is_some(),
+        too_long: false,
     }
 }
 
-/// `None` for an empty search, and for one too long to be searched for.
-fn pattern(needle: &str, match_case: bool) -> Option<Regex> {
+/// `None` for an empty search.
+fn pattern(needle: &str, match_case: bool) -> Result<Option<Regex>, ReplaceError> {
     if needle.is_empty() {
-        return None;
+        return Ok(None);
     }
+    // An escaped text is always a valid pattern, so it can only be too big.
     RegexBuilder::new(&regex::escape(needle))
         .case_insensitive(!match_case)
         .build()
-        .ok()
+        .map(Some)
+        .map_err(|_| ReplaceError::SearchTooLong)
 }
 
 /// Every place where the search text stands, from left to right without overlap. A
@@ -124,43 +134,73 @@ impl Find {
         (self.hits[index] == selection).then_some(index)
     }
     pub fn status(&self, current: Option<usize>) -> String {
+        if self.too_long {
+            return ReplaceError::SearchTooLong.sentence().into();
+        }
         let count = grouped(self.len());
-        match (current, self.more) {
-            _ if self.is_empty() && self.more => {
-                "Too many places to search. Type more of what you look for.".into()
+        let place = match current {
+            Some(i) => format!("{} of {count}", grouped(i + 1)),
+            None => format!("{count} found"),
+        };
+        match (self.is_empty(), self.more) {
+            (true, true) => "Too many places to search. Type more of what you look for.".into(),
+            (true, false) => "Not found".into(),
+            (false, false) => place,
+            (false, true) if current.is_some() => {
+                format!("{place} found, not all of the text was searched")
             }
-            _ if self.is_empty() => "Not found".into(),
-            (Some(i), false) => format!("{} of {count}", grouped(i + 1)),
-            (Some(i), true) => format!("{} of more than {count}", grouped(i + 1)),
-            (None, false) => format!("{count} found"),
-            (None, true) => format!("More than {count} found"),
+            (false, true) => format!("{place}, not all of the text was searched"),
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplaceError {
+    ResultTooLong,
+    SearchTooLong,
+}
+
+impl ReplaceError {
+    pub fn sentence(self) -> &'static str {
+        match self {
+            ReplaceError::ResultTooLong => {
+                "The result would be longer than 64 MB. Nothing was replaced."
+            }
+            ReplaceError::SearchTooLong => {
+                "The search text is too long. Search for a shorter part of it."
+            }
+        }
+    }
+}
+
+/// The new text and where the cursor goes, or `None` if the selection is no match.
 pub fn replace_one(
     text: &str,
     selection: Range<usize>,
     needle: &str,
     match_case: bool,
     replacement: &str,
-) -> Option<(String, usize)> {
-    let pattern = pattern(needle, match_case)?;
-    text.get(selection.clone())?;
-    let found = pattern.find_at(text, selection.start)?.range();
-    if found != selection || !whole(text, found.start) || !whole(text, found.end) {
-        return None;
+) -> Result<Option<(String, usize)>, ReplaceError> {
+    let Some(pattern) = pattern(needle, match_case)? else {
+        return Ok(None);
+    };
+    if text.get(selection.clone()).is_none() {
+        return Ok(None);
     }
+    let found = pattern.find_at(text, selection.start).map(|m| m.range());
+    if found.as_ref() != Some(&selection)
+        || !whole(text, selection.start)
+        || !whole(text, selection.end)
+    {
+        return Ok(None);
+    }
+    if text.len() - selection.len() + replacement.len() > MAX_RESULT {
+        return Err(ReplaceError::ResultTooLong);
+    }
+    let cursor = selection.start + replacement.len();
     let mut out = text.to_string();
-    out.replace_range(found, replacement);
-    Some((out, selection.start + replacement.len()))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct ResultTooLong;
-
-impl ResultTooLong {
-    pub const SENTENCE: &str = "The result would be longer than 64 MB. Nothing was replaced.";
+    out.replace_range(selection, replacement);
+    Ok(Some((out, cursor)))
 }
 
 pub fn replace_all(
@@ -168,15 +208,15 @@ pub fn replace_all(
     needle: &str,
     match_case: bool,
     replacement: &str,
-) -> Result<(String, usize), ResultTooLong> {
-    let Some(pattern) = pattern(needle, match_case) else {
+) -> Result<(String, usize), ReplaceError> {
+    let Some(pattern) = pattern(needle, match_case)? else {
         return Ok((text.to_string(), 0));
     };
     let (mut out, mut copied, mut count) = (String::new(), 0, 0);
     for found in places(text, &pattern).flatten() {
         let kept = &text[copied..found.start];
         if out.len() + kept.len() + replacement.len() > MAX_RESULT {
-            return Err(ResultTooLong);
+            return Err(ReplaceError::ResultTooLong);
         }
         out.push_str(kept);
         out.push_str(replacement);
@@ -185,7 +225,7 @@ pub fn replace_all(
     }
     let rest = &text[copied..];
     if count > 0 && out.len() + rest.len() > MAX_RESULT {
-        return Err(ResultTooLong);
+        return Err(ReplaceError::ResultTooLong);
     }
     out.push_str(rest);
     Ok((out, count))
@@ -202,6 +242,11 @@ pub fn replaced_sentence(count: usize) -> String {
 const LINE_CHARS: usize = 500;
 /// And never after more than this many bytes, since one character can be long.
 const LINE_BYTES: usize = 2_000;
+/// How much of the shared start stays before the first difference in two long lines.
+const BEFORE: usize = 80;
+/// The most lines of both texts together. A comparison needs a few hundred bytes a
+/// line, so this and a copy of two full texts stay below about 200 MB.
+const MAX_LINES: usize = 200_000;
 /// Unchanged lines shown before and after a change.
 const CONTEXT: usize = 3;
 
@@ -212,7 +257,8 @@ pub enum Row<'a> {
         left: Option<usize>,
         right: Option<usize>,
         text: &'a str,
-        cut: bool,
+        cut_start: bool,
+        cut_end: bool,
     },
     Folded(usize),
 }
@@ -220,6 +266,7 @@ pub enum Row<'a> {
 pub struct Rows {
     lines: Vec<Line>,
     items: Vec<Item>,
+    coarse: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -228,6 +275,8 @@ enum Item {
         index: usize,
         left: Option<usize>,
         right: Option<usize>,
+        /// Where the shown text starts in the line.
+        from: usize,
     },
     Folded(usize),
 }
@@ -240,18 +289,28 @@ pub enum Comparison {
 pub fn comparison(old: Option<&str>, new: Option<&str>) -> Comparison {
     let (Some(old), Some(new)) = (old, new) else {
         return Comparison::Sentence(
-            "Only text can be compared, and one of the two clips has none.",
+            "Only text can be compared, and at least one of the two clips has none.",
         );
     };
     if old == new {
         return Comparison::Sentence("Both texts are the same.");
     }
-    let lines = compare(old, new);
+    let count = |text: &str| text.lines().take(MAX_LINES + 1).count();
+    if count(old) + count(new) > MAX_LINES {
+        return Comparison::Sentence(
+            "These two texts have more than 200,000 lines together, which is too many to compare.",
+        );
+    }
+    let (lines, coarse) = compare(old, new);
     if lines.iter().all(|line| line.change == Change::Same) {
         return Comparison::Sentence("The lines are the same. Only the line endings differ.");
     }
     let items = items(&lines);
-    Comparison::Rows(Rows { lines, items })
+    Comparison::Rows(Rows {
+        lines,
+        items,
+        coarse,
+    })
 }
 
 fn items(lines: &[Line]) -> Vec<Item> {
@@ -270,6 +329,7 @@ fn items(lines: &[Line]) -> Vec<Item> {
             hidden if same && hidden > 1 => head..head + hidden,
             _ => 0..0,
         };
+        let from = if same { Vec::new() } else { starts(run) };
         for (i, line) in run.iter().enumerate() {
             left += usize::from(line.change != Change::Added);
             right += usize::from(line.change != Change::Removed);
@@ -278,6 +338,7 @@ fn items(lines: &[Line]) -> Vec<Item> {
                     index: index + i,
                     left: (line.change != Change::Added).then_some(left),
                     right: (line.change != Change::Removed).then_some(right),
+                    from: from.get(i).copied().unwrap_or(0),
                 });
             } else if i == hidden.start {
                 items.push(Item::Folded(hidden.len()));
@@ -286,6 +347,44 @@ fn items(lines: &[Line]) -> Vec<Item> {
         index += run.len();
     }
     items
+}
+
+/// Where each changed line starts to be shown. The first removed line answers the
+/// first added one, and so on.
+fn starts(run: &[Line]) -> Vec<usize> {
+    let mut from = vec![0; run.len()];
+    let of = |change| (0..run.len()).filter(move |&i| run[i].change == change);
+    for (old, new) in of(Change::Removed).zip(of(Change::Added)) {
+        let start = shown_from(&run[old].text, &run[new].text);
+        from[old] = start;
+        from[new] = start;
+    }
+    from
+}
+
+/// 0, unless the cut starts of two lines would not show where they differ.
+fn shown_from(old: &str, new: &str) -> usize {
+    let ((old_start, old_cut), (new_start, new_cut)) = (cut(old), cut(new));
+    if !old_cut && !new_cut {
+        return 0;
+    }
+    let differs = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if differs < old_start.len().min(new_start.len()) {
+        return 0;
+    }
+    let mut at = old.floor_char_boundary(differs.saturating_sub(BEFORE));
+    // Bounded, since one character can be any length.
+    for _ in 0..BEFORE {
+        if whole(old, at) {
+            break;
+        }
+        at = old.floor_char_boundary(at - 1);
+    }
+    at
 }
 
 /// The start of a long line, ending between two characters.
@@ -308,18 +407,30 @@ impl Rows {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+    /// What to say above the rows, if the comparison is not the best one.
+    pub fn note(&self) -> Option<&'static str> {
+        self.coarse.then_some(
+            "The comparison took too long, so some equal lines may show as removed and added.",
+        )
+    }
     pub fn row(&self, index: usize) -> Option<Row<'_>> {
         Some(match *self.items.get(index)? {
             Item::Folded(count) => Row::Folded(count),
-            Item::Line { index, left, right } => {
+            Item::Line {
+                index,
+                left,
+                right,
+                from,
+            } => {
                 let line = &self.lines[index];
-                let (text, cut) = cut(&line.text);
+                let (text, cut_end) = cut(&line.text[from..]);
                 Row::Line {
                     change: line.change,
                     left,
                     right,
                     text,
-                    cut,
+                    cut_start: from > 0,
+                    cut_end,
                 }
             }
         })
@@ -478,8 +589,14 @@ mod tests {
     fn a_very_common_search_stops_counting_and_says_so() {
         let find = find_at_most("aaaaa", "a", true, 3);
         assert_eq!(find.len(), 3);
-        assert_eq!(find.status(Some(0)), "1 of more than 3");
-        assert_eq!(find.status(None), "More than 3 found");
+        assert_eq!(
+            find.status(Some(0)),
+            "1 of 3 found, not all of the text was searched"
+        );
+        assert_eq!(
+            find.status(None),
+            "3 found, not all of the text was searched"
+        );
         // Places that split a character count against the limit as well.
         let find = find_at_most("e\u{301}e\u{301}e", "e", true, 2);
         assert_eq!(
@@ -491,9 +608,17 @@ mod tests {
     #[test]
     fn replace_changes_only_the_selected_match() {
         let done = replace_one("ab ab", 3..5, "ab", true, "abab");
-        assert_eq!(done, Some(("ab abab".into(), 7)));
-        assert_eq!(replace_one("ab ab", 1..3, "ab", true, "x"), None);
-        assert_eq!(replace_one("ab", 0..9, "ab", true, "x"), None);
+        assert_eq!(done, Ok(Some(("ab abab".into(), 7))));
+        assert_eq!(replace_one("ab ab", 1..3, "ab", true, "x"), Ok(None));
+        assert_eq!(replace_one("ab", 0..9, "ab", true, "x"), Ok(None));
+    }
+
+    #[test]
+    fn replace_never_cuts_an_accent_off_its_letter() {
+        let done = replace_one("cafe\u{301}", 3..4, "e", true, "a");
+        assert_eq!(done, Ok(None));
+        let done = replace_one("e\u{301}", 1..3, "\u{301}", true, "a");
+        assert_eq!(done, Ok(None));
     }
 
     #[test]
@@ -508,7 +633,37 @@ mod tests {
     #[test]
     fn replace_all_refuses_a_result_that_is_too_long() {
         let long = "x".repeat(MAX_RESULT / 2 + 1);
-        assert_eq!(replace_all("aa", "a", true, &long), Err(ResultTooLong));
+        assert_eq!(
+            replace_all("aa", "a", true, &long),
+            Err(ReplaceError::ResultTooLong)
+        );
+        // Too long only with the text after the last match.
+        let long = "x".repeat(MAX_RESULT - 5);
+        assert_eq!(
+            replace_all("abbbbbbbbbb", "a", true, &long),
+            Err(ReplaceError::ResultTooLong)
+        );
+        assert_eq!(
+            replace_one("abbbbbbbbbb", 0..1, "a", true, &long),
+            Err(ReplaceError::ResultTooLong)
+        );
+    }
+
+    #[test]
+    fn a_search_text_too_long_to_search_for_is_said_to_be_so() {
+        let long = "a".repeat(1 << 20);
+        assert_eq!(
+            find(&long, &long, false).status(None),
+            "The search text is too long. Search for a shorter part of it."
+        );
+        assert_eq!(
+            replace_all(&long, &long, false, "b"),
+            Err(ReplaceError::SearchTooLong)
+        );
+        assert_eq!(
+            replace_one(&long, 0..long.len(), &long, false, "b"),
+            Err(ReplaceError::SearchTooLong)
+        );
     }
 
     fn rows(old: &str, new: &str) -> Rows {
@@ -574,18 +729,18 @@ mod tests {
             format!("a{}", "\u{301}".repeat(5000)),
         ] {
             let rows = rows(&long, "short");
-            let Some(Row::Line { text, cut, .. }) = rows.row(0) else {
+            let Some(Row::Line { text, cut_end, .. }) = rows.row(0) else {
                 panic!("no row");
             };
-            assert!(cut);
+            assert!(cut_end);
             assert!(text.len() <= LINE_BYTES && long.starts_with(text));
             assert!(text.graphemes(true).count() <= LINE_CHARS);
         }
         let rows = rows(&"é".repeat(600), "é");
-        let Some(Row::Line { text, cut, .. }) = rows.row(0) else {
+        let Some(Row::Line { text, cut_end, .. }) = rows.row(0) else {
             panic!("no row");
         };
-        assert_eq!((text.chars().count(), cut), (LINE_CHARS, true));
+        assert_eq!((text.chars().count(), cut_end), (LINE_CHARS, true));
     }
 
     #[test]
@@ -601,8 +756,69 @@ mod tests {
         );
         assert_eq!(
             said(None, Some("a")),
-            "Only text can be compared, and one of the two clips has none."
+            "Only text can be compared, and at least one of the two clips has none."
         );
+        assert_eq!(said(None, None), said(None, Some("a")));
+    }
+
+    #[test]
+    fn too_many_lines_get_a_sentence_instead_of_a_comparison() {
+        let old = "a\n".repeat(MAX_LINES / 2);
+        let new = "b\n".repeat(MAX_LINES / 2 + 1);
+        assert!(matches!(
+            comparison(Some(&old), Some(&new)),
+            Comparison::Sentence(
+                "These two texts have more than 200,000 lines together, which is too many to compare."
+            )
+        ));
+    }
+
+    #[test]
+    fn a_rough_comparison_says_that_it_is_one() {
+        let mut rows = rows("a", "b");
+        assert_eq!(rows.note(), None);
+        rows.coarse = true;
+        assert_eq!(
+            rows.note(),
+            Some(
+                "The comparison took too long, so some equal lines may show as removed and added."
+            )
+        );
+    }
+
+    /// The text of each row, and whether its start and its end are cut.
+    fn pieces(rows: &Rows) -> Vec<(&str, bool, bool)> {
+        (0..rows.len())
+            .filter_map(|i| match rows.row(i)? {
+                Row::Line {
+                    text,
+                    cut_start,
+                    cut_end,
+                    ..
+                } => Some((text, cut_start, cut_end)),
+                Row::Folded(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn long_lines_that_differ_far_in_show_the_difference() {
+        let old = format!("{}old{}", "é".repeat(3000), "z".repeat(3000));
+        let new = old.replace("old", "new");
+        let rows = rows(&old, &new);
+        let pieces = pieces(&rows);
+        for (piece, word) in pieces.iter().zip(["old", "new"]) {
+            assert!(piece.0.starts_with(&"é".repeat(40)));
+            assert!(piece.0.contains(word));
+            assert_eq!((piece.1, piece.2), (true, true));
+        }
+    }
+
+    #[test]
+    fn a_difference_near_the_start_leaves_the_start_alone() {
+        let old = "a".repeat(600);
+        let rows = rows(&old, &format!("b{old}"));
+        assert!(pieces(&rows).iter().all(|piece| !piece.1));
     }
 
     #[test]
@@ -616,9 +832,16 @@ mod tests {
             let i = (y * picture.side as usize + x) * 4;
             picture.pixels[i..i + 4].to_vec()
         };
-        let edge = QUIET * scale;
-        assert_eq!(at(edge - 1, edge - 1), [255; 4]);
-        assert_eq!(at(edge, edge), [0, 0, 0, 255]);
+        let code = hoardling_core::qr::qr("hi").unwrap();
+        for y in 0..modules {
+            for x in 0..modules {
+                let inside = |n: usize| (QUIET..QUIET + code.size).contains(&n);
+                let dark = inside(x) && inside(y) && code.dark[(y - QUIET) * code.size + x - QUIET];
+                let shade = if dark { 0 } else { 255 };
+                let centre = |n: usize| n * scale + scale / 2;
+                assert_eq!(at(centre(x), centre(y)), [shade, shade, shade, 255]);
+            }
+        }
         assert_eq!(qr_picture("hi", 1).unwrap().side as usize, modules);
     }
 

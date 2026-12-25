@@ -316,7 +316,8 @@ mod tests {
     #[test]
     fn typing_also_finds_the_settings_the_settings_screen_shows() {
         let settings = crate::settings::Settings::default();
-        let sections = crate::settings_view::sections(&settings, Default::default());
+        let lang = Lang::new("en", &[]);
+        let sections = crate::settings_view::sections(&settings, Default::default(), &lang);
         let shown: Vec<&str> = sections
             .iter()
             .flat_map(|s| &s.items)
