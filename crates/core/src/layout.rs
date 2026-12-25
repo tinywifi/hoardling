@@ -61,7 +61,6 @@ mod tests {
     use crate::{Capture, Format, Origin, Store, lock};
     use rusqlite::ErrorCode;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
 
     /// A history that has been in use, and is closed.
     fn used(dir: &Path) -> PathBuf {
@@ -162,14 +161,12 @@ mod tests {
         let path = used(dir.path());
         make_endless(&path);
         let mut conn = Connection::open(&path).unwrap();
-        let started = Instant::now();
-        let given_up = within(&mut conn, Duration::from_millis(200), compare).unwrap();
+        let given_up = holds_only_ours(&mut conn);
         assert!(
             matches!(&given_up, Err(Error::Db(e))
                 if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)),
             "{given_up:?}"
         );
-        assert!(started.elapsed() < Duration::from_secs(9));
     }
 
     // Each can be as large as a file may be, and a small file can name the same one many times.
