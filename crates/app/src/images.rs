@@ -1,7 +1,7 @@
 //! "Read text in this image" and "Save image as a file", without the window.
 
 use hoardling_core::transform::timestamp;
-use hoardling_core::{Capture, ClipId, Format, Incoming};
+use hoardling_core::{Capture, ClipId, Format, Incoming, Origin};
 use hoardling_sys::ocr::OcrError;
 use std::fmt;
 use std::fs::File;
@@ -141,6 +141,7 @@ impl Finished {
                         }],
                         source_app: None,
                         at,
+                        origin: Origin::default(),
                     },
                     group: Vec::new(),
                     keep: false,

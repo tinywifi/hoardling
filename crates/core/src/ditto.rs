@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 use crate::archive::{MAX_FORMATS, MAX_GROUP_LEVELS};
 use crate::limit::{LIMIT, within};
-use crate::{Capture, Format};
+use crate::{Capture, Format, Origin};
 pub use crate::{Incoming, Skipped};
 
 // The largest clip the store accepts by default.
@@ -475,6 +475,7 @@ impl DittoDb {
                     .filter(|s| *s > 0)
                     .and_then(|s| s.checked_mul(1000))
                     .unwrap_or(self.file_date),
+                origin: Origin::default(),
             };
             let title = if is_automatic(&label, &capture, &stored) {
                 text(row, 5)?

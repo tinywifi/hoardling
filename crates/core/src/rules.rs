@@ -9,7 +9,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::bounded::{self, Clock, Exceeded, Replacer};
 use crate::markup::{self, NoText};
-use crate::{Capture, Format, address, clip};
+use crate::{Capture, Format, Origin, address, clip};
 
 const SCAN_LIMIT: usize = 256 * 1024;
 // Where patterns look for text. The others count only without plain text.
@@ -1261,6 +1261,7 @@ impl Rules {
             }],
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         };
         let s = Source {
             program: app.program.clone(),
@@ -1396,6 +1397,7 @@ mod tests {
             }],
             source_app: app.map(String::from),
             at: 0,
+            origin: Origin::default(),
         }
     }
 
@@ -2074,6 +2076,7 @@ mod tests {
             }],
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         };
         let r = rules(RuleSpec {
             skip_patterns: vec![pat(".", None)],
@@ -2090,6 +2093,7 @@ mod tests {
             }],
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         }
     }
 
@@ -2808,6 +2812,7 @@ mod tests {
             formats: formats.collect(),
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         }
     }
 

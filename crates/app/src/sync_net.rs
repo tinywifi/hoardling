@@ -1,7 +1,7 @@
 use crate::peers::{
     Kinds, Outgoing, PeerId, Peers, Switches, WhyNot, allowed, may_go, plain_name, private_folder,
 };
-use hoardling_core::{Capture, Format, Kind};
+use hoardling_core::{Capture, Format, Kind, Origin};
 use hoardling_sync::{Announced, MAX_FORMATS, Peer, SyncError, accept_pairing, offer_pairing};
 use hoardling_sys::network::{self, Address};
 use hoardling_sys::volume::NotPrivate;
@@ -503,6 +503,7 @@ fn incoming(
         formats,
         source_app: None,
         at: since_1970().as_millis() as i64,
+        origin: Origin::default(),
     };
     let files = clip.formats.iter().any(|f| f.name.starts_with(FILE));
     let kind = if files { Kind::Files } else { clip.kind() };
@@ -1471,6 +1472,7 @@ mod tests {
                 formats: formats.to_vec(),
                 source_app: None,
                 at: 0,
+                origin: Origin::default(),
             },
             apps: vec![app_in_history(Some("notes.exe"))],
             wipe: false,

@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use hoardling_core::clean::{Action, Cleaner, Rule};
 use hoardling_core::{
-    App, AppFormats, Capture, FileRule, Format, Kind, PatternSpec, Problem, Reason, RuleEffect,
-    RuleList, RulePart, RuleSpec, Rules, Seen, Source, Verdict, Wanted,
+    App, AppFormats, Capture, FileRule, Format, Kind, Origin, PatternSpec, Problem, Reason,
+    RuleEffect, RuleList, RulePart, RuleSpec, Rules, Seen, Source, Verdict, Wanted,
 };
 
 use crate::lang::Lang;
@@ -354,6 +354,7 @@ impl Compiled {
             formats: Vec::new(),
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         };
         let outcome = Outcome::LeftOut {
             rule: String::new(),
@@ -440,6 +441,7 @@ impl Compiled {
             }],
             source_app: app.program.clone(),
             at: 0,
+            origin: Origin::default(),
         };
         if !self.rules.allows_text(text, app) {
             return self.held_back(&capture, app);
@@ -743,6 +745,7 @@ mod tests {
             }],
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         }
     }
 

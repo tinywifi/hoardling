@@ -750,7 +750,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::io::ErrorKind;
 
-    use hoardling_core::{Capture, Format, Store, lock};
+    use hoardling_core::{Capture, Format, Origin, Store, lock};
 
     use super::*;
     use crate::data_folder::tests::{give_away, of};
@@ -1666,6 +1666,7 @@ mod tests {
             }],
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         };
         store.add(&clip).unwrap();
         drop(store);

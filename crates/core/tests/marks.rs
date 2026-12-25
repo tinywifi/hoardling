@@ -1,7 +1,7 @@
 // Many texts here have one match.
 #![allow(clippy::single_range_in_vec_init)]
 
-use hoardling_core::{Added, Capture, ClipId, Format, Marker, Marks, Match, Query, Store};
+use hoardling_core::{Added, Capture, ClipId, Format, Marker, Marks, Match, Origin, Query, Store};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -39,6 +39,7 @@ fn store_with<'t>(texts: impl IntoIterator<Item = &'t str>) -> (Store, Vec<ClipI
             }],
             source_app: None,
             at: NOW,
+            origin: Origin::default(),
         };
         match store.add(&clip).unwrap() {
             Added::New(id) | Added::Moved(id) => id,
@@ -265,6 +266,7 @@ fn files_are_marked_in_the_names_they_are_shown_with() {
         }],
         source_app: None,
         at: NOW,
+        origin: Origin::default(),
     };
     store.add(&files).unwrap();
     for (input, name, place) in [

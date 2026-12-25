@@ -51,7 +51,7 @@ fn entries(conn: &Connection) -> rusqlite::Result<Vec<[String; 4]>> {
 mod tests {
     use super::*;
     use crate::limit::tests::make_endless;
-    use crate::{Capture, Format, Store, lock};
+    use crate::{Capture, Format, Origin, Store, lock};
     use rusqlite::ErrorCode;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -69,6 +69,7 @@ mod tests {
                 formats,
                 source_app: None,
                 at: 1000,
+                origin: Origin::default(),
             };
             store.add(&capture).unwrap();
         }
