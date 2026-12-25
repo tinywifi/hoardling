@@ -1041,6 +1041,10 @@ note-app-only = "Der Pfad der App und die App im Vordergrund sind nicht bekannt,
 
 # Die Seite mit den Tasten und der Aufnahme.
 [say.keys]
+no-key-since = "Ohne Tastenkürzel, seit {keys} an „{command}“ ging."
+window-other = "Öffnen Sie Hoardling über das Symbol im Infobereich, oder starten Sie es erneut."
+window-other-mac = "Öffnen Sie Hoardling über das Symbol in der Menüleiste, oder starten Sie es erneut."
+used-here = "{keys} ist für {holder} vergeben und bewirkt hier daher nichts."
 replace = "Ersetzen"
 clips = "Clips und Gruppen"
 list = "Tasten"
@@ -1060,7 +1064,31 @@ how = "Zum Übernehmen loslassen. Esc lässt alles, wie es ist."
 both-sides = "Ein Tastenkürzel wirkt mit der linken und der rechten Strg-, Alt-, Umschalt- und Windows-Taste, außer AltGr."
 both-sides-mac = "Ein Tastenkürzel wirkt mit der linken und der rechten Control-, Wahl-, Umschalt- und Befehlstaste."
 
+[say.keys.name]
+ctrl = "Strg"
+shift = "Umschalt"
+page-up = "Bild auf"
+page-down = "Bild ab"
+home = "Pos1"
+end = "Ende"
+delete = "Entf"
+insert = "Einfg"
+enter = "Eingabe"
+space = "Leertaste"
+up = "Pfeil auf"
+down = "Pfeil ab"
+left = "Pfeil links"
+right = "Pfeil rechts"
+backspace = "Rücktaste"
+print-screen = "Druck"
+scroll-lock = "Rollen"
+num-lock = "Num"
+caps-lock = "Feststelltaste"
+number-pad = "Ziffernblock"
+
 [say.keys.holder]
+clip-named = "den Clip „{name}“"
+group-named = "die Gruppe „{name}“"
 window = "das Öffnen des Fensters"
 clip = "einen Clip"
 group = "eine Gruppe"
@@ -1068,7 +1096,8 @@ command = "den Befehl „{name}“"
 unknown = "einen Befehl"
 
 [say.keys.refused]
-used-replace = "{keys} ist schon für {holder} vergeben. Drücken Sie es noch einmal, um es zu ersetzen, oder wählen Sie eine andere Taste."
+used-replace = "{keys} ist schon für {holder} vergeben. Drücken Sie es noch einmal, um es zu ersetzen, oder wählen Sie eine andere Taste. Dann ist für {holder} kein Tastenkürzel mehr festgelegt."
+altgr = "AltGr kann nicht Teil eines Tastenkürzels sein. Verwenden Sie Strg, Alt, Umschalt oder die Windows-Taste."
 used = "{keys} wird schon für {holder} verwendet. Wählen Sie eine andere Taste, oder entfernen Sie zuerst jene."
 media = "Medien- und Lautstärketasten lassen sich nicht als Tastenkürzel verwenden. Drücken Sie eine andere Taste."
 number-pad-enter = "Windows kann die Eingabetaste des Ziffernblocks nicht von der anderen unterscheiden. Drücken Sie eine andere Taste."

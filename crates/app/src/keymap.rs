@@ -53,6 +53,11 @@ impl Keymap {
         self.commands_on(&normalize(chord)?).first().copied()
     }
 
+    /// The command of a key press in the window.
+    pub fn on_press(&self, press: hotkeys::Press) -> Option<&str> {
+        self.command(&hotkeys::window_chord(press)?)
+    }
+
     /// Empty when the command has no key.
     pub fn chord(&self, id: &str) -> &str {
         self.bindings.get(id).map_or("", String::as_str)

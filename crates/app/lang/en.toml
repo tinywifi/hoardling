@@ -416,6 +416,10 @@ note-app-only = "The path of the app and the app in front are not known, so rule
 
 # The screen with the keys and its recorder.
 [say.keys]
+no-key-since = "Has no key since {keys} went to “{command}”."
+window-other = "Open Hoardling with its icon in the tray, or start it again."
+window-other-mac = "Open Hoardling with its icon in the menu bar, or start it again."
+used-here = "{keys} is used for {holder}, so it does nothing here."
 replace = "Replace"
 clips = "Clips and groups"
 list = "Keys"
@@ -435,7 +439,31 @@ how = "Let go to take the keys. Esc leaves them as they are."
 both-sides = "A hotkey works with the left and the right Ctrl, Alt, Shift and Windows key alike, except AltGr."
 both-sides-mac = "A hotkey works with the left and the right Control, Option, Shift and Command key alike."
 
+[say.keys.name]
+ctrl = "Ctrl"
+shift = "Shift"
+page-up = "Page Up"
+page-down = "Page Down"
+home = "Home"
+end = "End"
+delete = "Delete"
+insert = "Insert"
+enter = "Enter"
+space = "Space"
+up = "Up"
+down = "Down"
+left = "Left"
+right = "Right"
+backspace = "Backspace"
+print-screen = "Print Screen"
+scroll-lock = "Scroll Lock"
+num-lock = "Num Lock"
+caps-lock = "Caps Lock"
+number-pad = "Number pad"
+
 [say.keys.holder]
+clip-named = "the clip “{name}”"
+group-named = "the group “{name}”"
 window = "opening the window"
 clip = "a clip"
 group = "a group"
@@ -443,7 +471,8 @@ command = "the command “{name}”"
 unknown = "a command"
 
 [say.keys.refused]
-used-replace = "{keys} is already used for {holder}. Press it again to replace it, or choose another key."
+used-replace = "{keys} is already used for {holder}. Press it again to replace it, or choose another key. Then {holder} has no key."
+altgr = "AltGr cannot be part of a hotkey. Use Ctrl, Alt, Shift or the Windows key."
 used = "{keys} is already used for {holder}. Choose another key, or remove that one first."
 media = "Media and volume keys cannot be used as a hotkey. Press another key."
 number-pad-enter = "Windows cannot tell Number pad Enter from Enter. Press another key."

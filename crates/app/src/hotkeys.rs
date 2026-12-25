@@ -93,20 +93,25 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The sentence that offers to take the keys over, if Hoardling itself has them.
-    pub fn offer(&self, lang: &Lang) -> Option<String> {
+    /// The sentence that offers to take the keys over, if Hoardling itself has them. `title`
+    /// gives the title of a clip or the name of a group.
+    pub fn offer(&self, lang: &Lang, title: &dyn Fn(&Target) -> Option<String>) -> Option<String> {
         let Refusal::Used { keys, holder: has } = self else {
             return None;
         };
-        let holder = holder(has, lang);
+        let holder = holder_name(has, lang, title);
         Some(lang.say(
             "keys.refused.used-replace",
-            &[("keys", keys), ("holder", &holder)],
+            &[("keys", &localized(keys, lang)), ("holder", &holder)],
         ))
     }
 
     pub fn sentence(&self, lang: &Lang) -> String {
-        let say = |key: &str, keys: &str| lang.say(key, &[("keys", keys)]);
+        self.sentence_with(lang, &|_| None)
+    }
+
+    pub fn sentence_with(&self, lang: &Lang, title: &dyn Fn(&Target) -> Option<String>) -> String {
+        let say = |key: &str, keys: &str| lang.say(key, &[("keys", &localized(keys, lang))]);
         match self {
             // Those of `Refused` come without a full stop.
             Refusal::Key(why) => format!("{}.", settings_view::hotkey_refusal(why, lang)),
@@ -117,10 +122,14 @@ impl Refusal {
             Refusal::EnterOnly { keys } => say("keys.refused.enter", keys),
             Refusal::Used { keys, holder: has } => lang.say(
                 "keys.refused.used",
-                &[("keys", keys), ("holder", &holder(has, lang))],
+                &[
+                    ("keys", &localized(keys, lang)),
+                    ("holder", &holder_name(has, lang, title)),
+                ],
             ),
             Refusal::Twice { target } => {
-                lang.say("keys.refused.twice", &[("holder", &holder(target, lang))])
+                let holder = holder_name(target, lang, title);
+                lang.say("keys.refused.twice", &[("holder", &holder)])
             }
             Refusal::OtherProgram { keys } => say("keys.refused.program", keys),
             Refusal::Reserved { keys } => say("keys.refused.reserved", keys),
@@ -128,7 +137,8 @@ impl Refusal {
             Refusal::System { keys } => say("keys.refused.system", keys),
             Refusal::StillHeld { keys } => say("keys.refused.still-held", keys),
             Refusal::Lost { new, old } => {
-                lang.say("keys.refused.lost", &[("new", new), ("old", old)])
+                let (new, old) = (localized(new, lang), localized(old, lang));
+                lang.say("keys.refused.lost", &[("new", &new), ("old", &old)])
             }
             Refusal::NotReleased { keys } => say("keys.refused.not-released", keys),
         }
@@ -361,11 +371,12 @@ impl Hotkeys {
         if let Some(target) = &hotkey
             && let Some(at) = self.entries.iter().position(|e| e.target == *target)
         {
-            let entry = &self.entries[at];
-            if !self.off && system.clear_hotkey(entry.id).is_err() {
-                return Err(Refusal::NotReleased {
-                    keys: self.names.of(&entry.keys),
-                });
+            let entry = &mut self.entries[at];
+            if !self.off
+                && let Some(failed) = release(system, &self.names, &mut self.stuck, entry)
+            {
+                entry.problem = Some(failed.why.clone());
+                return Err(failed.why);
             }
             held = Some((at, self.entries.remove(at)));
         }
@@ -440,6 +451,13 @@ impl Hotkeys {
     pub fn target(&self, id: u32) -> Option<&Target> {
         let entry = self.entries.iter().find(|e| e.id == id);
         entry.map(|e| &e.target)
+    }
+
+    /// Which hotkey has the keys of this chord.
+    pub fn holder(&self, chord: &str) -> Option<&Target> {
+        let chord = global_hotkey(chord).ok()?.chord;
+        let found = self.entries.iter().find(|e| e.keys == chord);
+        found.map(|e| &e.target)
     }
 
     pub fn keys(&self, target: &Target) -> Option<&str> {
@@ -592,11 +610,20 @@ fn refused_by_system(keys: String, error: &Error) -> Refusal {
     }
 }
 
-fn holder(target: &Target, lang: &Lang) -> String {
+/// What has a key, as it stands in a sentence after "used for".
+pub fn holder_name(
+    target: &Target,
+    lang: &Lang,
+    title: &dyn Fn(&Target) -> Option<String>,
+) -> String {
+    let named = |plain: &str, with: &str| match title(target) {
+        Some(name) => lang.say(with, &[("name", &name)]),
+        None => lang.say(plain, &[]),
+    };
     match target {
         Target::Window => lang.say("keys.holder.window", &[]),
-        Target::Clip(_) => lang.say("keys.holder.clip", &[]),
-        Target::Group(_) => lang.say("keys.holder.group", &[]),
+        Target::Clip(_) => named("keys.holder.clip", "keys.holder.clip-named"),
+        Target::Group(_) => named("keys.holder.group", "keys.holder.group-named"),
         Target::Command(id) => match command_name(id, lang) {
             Some(name) => lang.say("keys.holder.command", &[("name", &name)]),
             None => lang.say("keys.holder.unknown", &[]),
@@ -609,13 +636,11 @@ pub fn wanted(
     settings: &Settings,
     stored: impl IntoIterator<Item = (Target, String)>,
 ) -> Vec<(Target, String)> {
-    let window = (Target::Window, settings.hotkey.clone());
+    // Empty means that the window has no hotkey.
+    let window = (!settings.hotkey.is_empty()).then(|| (Target::Window, settings.hotkey.clone()));
     let commands = settings.command_hotkeys.iter();
     let commands = commands.map(|h| (Target::Command(h.command.clone()), h.keys.clone()));
-    std::iter::once(window)
-        .chain(commands)
-        .chain(stored)
-        .collect()
+    window.into_iter().chain(commands).chain(stored).collect()
 }
 
 /// Whether the app in front has to be watched at all.
@@ -670,8 +695,7 @@ pub fn record_window(id: &str, press: Press) -> Option<Result<Recorded, Refusal>
     if is_modifier(press.code) {
         return None;
     }
-    Some(chord_of(press).and_then(|chord| {
-        let chord = keymap::normalize(&chord).ok_or(Refusal::Unsupported)?;
+    Some(window_chord_of(press).and_then(|chord| {
         let name = name_of(&chord, press.typed);
         match keymap::bar(id, &chord) {
             Some(Bar::Typing) => Err(Refusal::Typing { keys: name }),
@@ -683,6 +707,61 @@ pub fn record_window(id: &str, press: Press) -> Option<Result<Recorded, Refusal>
             }),
         }
     }))
+}
+
+fn window_chord_of(mut press: Press) -> Result<String, Refusal> {
+    // In the window it does what Enter does, so it cannot be told apart there.
+    if press.code == "NumpadEnter" {
+        press.code = "Enter";
+    }
+    let chord = chord_of(press)?;
+    keymap::normalize(&chord).ok_or(Refusal::Unsupported)
+}
+
+/// The chord of a press, as a [`Keymap`] holds it. The window has to find its commands with this,
+/// so that it knows every key that [`record_window`] takes.
+pub fn window_chord(press: Press) -> Option<String> {
+    window_chord_of(press).ok()
+}
+
+/// A name from [`name`], in the words of the language.
+pub fn localized(name: &str, lang: &Lang) -> String {
+    let word = |key: &str| lang.say(&format!("keys.name.{key}"), &[]);
+    // "Number pad +" comes apart into two parts and is put together again as it was.
+    let parts = name.split('+').map(|part| {
+        if let Some(rest) = part.strip_prefix("Number pad ") {
+            let rest = if rest == "Enter" {
+                word("enter")
+            } else {
+                rest.to_string()
+            };
+            return format!("{} {rest}", word("number-pad"));
+        }
+        let key = match part {
+            "Ctrl" => "ctrl",
+            "Shift" => "shift",
+            "Page Up" => "page-up",
+            "Page Down" => "page-down",
+            "Home" => "home",
+            "End" => "end",
+            "Delete" => "delete",
+            "Insert" => "insert",
+            "Enter" => "enter",
+            "Space" => "space",
+            "Up" => "up",
+            "Down" => "down",
+            "Left" => "left",
+            "Right" => "right",
+            "Backspace" => "backspace",
+            "Print Screen" => "print-screen",
+            "Scroll Lock" => "scroll-lock",
+            "Num Lock" => "num-lock",
+            "Caps Lock" => "caps-lock",
+            other => return other.to_string(),
+        };
+        word(key)
+    });
+    parts.collect::<Vec<_>>().join("+")
 }
 
 fn is_modifier(code: &str) -> bool {
@@ -789,6 +868,8 @@ pub fn name(chord: &str, printed: impl Fn(&str) -> Option<char>) -> String {
         "Pageup" | "PageUp" => "Page Up".to_string(),
         "Pagedown" | "PageDown" => "Page Down".to_string(),
         "Printscreen" => "Print Screen".to_string(),
+        "Numlock" | "NumLock" => "Num Lock".to_string(),
+        "Capslock" | "CapsLock" => "Caps Lock".to_string(),
         "Scrolllock" => "Scroll Lock".to_string(),
         other => match other.strip_prefix("Num") {
             Some(digit) => format!("Number pad {digit}"),
@@ -1046,6 +1127,82 @@ mod tests {
             (keep.as_str(), None)
         );
         assert!(system.holds().is_empty());
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_released_is_not_shown_as_working() {
+        let (system, mut keymap) = (Fake::default(), Keymap::default());
+        let mut table = Hotkeys::default();
+        let (pause, skip) = (command("pause"), command("skip-next"));
+        table.set(&system, pause.clone(), "Ctrl+Alt+J").unwrap();
+        system.stuck.set(true);
+        let refused = table.assign(
+            &system,
+            &mut keymap,
+            &Slot::Hotkey(skip.clone()),
+            "Ctrl+Alt+J",
+            true,
+        );
+        assert!(matches!(refused, Err(Refusal::NotReleased { .. })));
+        assert_eq!(table.keys(&skip), None);
+        let problems = table.problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].target, pause);
+    }
+
+    #[test]
+    fn every_key_that_the_recorder_takes_is_found_by_the_window() {
+        let held = |code, ctrl, shift| Press {
+            code,
+            ctrl,
+            shift,
+            ..Press::default()
+        };
+        let presses = [
+            held("Enter", false, true),
+            held("ArrowUp", false, false),
+            held("NumpadEnter", false, false),
+            held("Numpad5", true, false),
+            held("Digit1", true, true),
+            held("Period", true, true),
+            held("CapsLock", true, false),
+            held("NumLock", true, false),
+            held("PrintScreen", true, false),
+            held("ContextMenu", true, false),
+            held("IntlRo", true, false),
+            held("IntlYen", true, false),
+            held("BrowserBack", true, false),
+            Press {
+                typed: "a",
+                ..held("KeyQ", true, false)
+            },
+        ];
+        let mut taken = 0;
+        for press in presses {
+            let Some(Ok(recorded)) = record_window("copy-only", press) else {
+                continue;
+            };
+            let mut keymap = Keymap::default();
+            keymap.take_over("copy-only", &recorded.chord).unwrap();
+            assert_eq!(keymap.on_press(press), Some("copy-only"), "{}", press.code);
+            taken += 1;
+        }
+        assert!(taken >= 8, "{taken}");
+    }
+
+    #[test]
+    fn keys_have_german_names_in_german() {
+        let german = Lang::new("de", &[]);
+        for (name_of, said) in [
+            ("Ctrl+Shift+V", "Strg+Umschalt+V"),
+            ("Alt+Page Up", "Alt+Bild auf"),
+            ("Ctrl+Number pad +", "Strg+Ziffernblock +"),
+            ("Ctrl+Number pad 5", "Strg+Ziffernblock 5"),
+        ] {
+            assert_eq!(localized(name_of, &german), said);
+            assert_eq!(localized(name_of, &Lang::new("en", &[])), name_of);
+        }
+        assert_eq!(name("Ctrl+Numlock", |_| None), "Ctrl+Num Lock");
     }
 
     fn list(items: &[(Target, &str)]) -> Vec<(Target, String)> {
@@ -1518,7 +1675,7 @@ mod tests {
             keys: "Ctrl+J".into(),
             holder: Target::Window,
         };
-        let offer = |language| used.offer(&Lang::new(language, &[])).unwrap();
+        let offer = |language| used.offer(&Lang::new(language, &[]), &|_| None).unwrap();
         assert_ne!(offer("en"), offer("de"));
         assert!(offer("de").ends_with('.'), "{}", offer("de"));
         let keys = || String::from("Ctrl+F5");

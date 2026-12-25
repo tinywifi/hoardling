@@ -1,11 +1,13 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Chord, Keys, Label, QuietLabel, Word } from "parts.slint";
+import { Calm, Chord, Keys, Label, QuietLabel, Word } from "parts.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
 export struct KeyRow {
     // Stays with the command, clip or group, such as "global/pause" or "window/delete".
     id: string,
+    // The name of its section. Commands stand in two of them under the same words.
+    area: string,
     // A heading above this row. Empty for all but the first row of a section.
     section: string,
     // The label says what the key does.
@@ -65,6 +67,8 @@ component Line inherits VerticalLayout {
     in property <bool> recording;
     callback picked();
     callback recorded();
+    // A word was clicked that moves what stands under the pointer.
+    callback changing();
 
     property <bool> selected: root.current && !root.recording;
     property <color> ink: root.selected ? Theme.on-accent : Theme.text;
@@ -89,7 +93,7 @@ component Line inherits VerticalLayout {
         head: Theme.row;
 
         accessible-role: list-item;
-        accessible-label: root.data.help.label + ", " + (root.data.key.is-empty ? KeyList.words.none : root.data.key) + (root.recording ? ", " + KeyList.words.press : "");
+        accessible-label: root.data.help.label + ", " + root.data.area + ", " + (root.data.key.is-empty ? KeyList.words.none : root.data.key) + (root.recording ? ", " + KeyList.words.press : "");
         accessible-description: row.spoken + (root.data.note.is-empty ? "" : " " + root.data.note);
         accessible-item-selectable: true;
         accessible-item-selected: root.current;
@@ -126,13 +130,19 @@ component Line inherits VerticalLayout {
                             text: KeyList.words.remove;
                             marked: root.selected;
                             subject: root.data.id;
-                            chosen => { KeyList.remove(root.data.id, root.data.key); }
+                            chosen => {
+                                root.changing();
+                                KeyList.remove(root.data.id, root.data.key);
+                            }
                         }
                         if row.pointed && !root.recording && root.data.changed: Word {
                             text: KeyList.words.standard;
                             marked: root.selected;
                             subject: root.data.id;
-                            chosen => { KeyList.reset(root.data.id); }
+                            chosen => {
+                                root.changing();
+                                KeyList.reset(root.data.id);
+                            }
                         }
 
                         if !root.recording: TouchArea {
@@ -210,11 +220,15 @@ component Line inherits VerticalLayout {
 export component KeysScreen inherits Rectangle {
     public function open() { scope.focus(); }
 
+    // A change of a key was made just now, so nothing is confirmed yet. The frame reads it for
+    // the keys that it takes itself.
+    out property <bool> fresh: calm.fresh;
+
     // For the footer of the frame.
     out property <bool> recording: !KeyList.recording.is-empty;
     out property <bool> can-record: !root.recording && KeyList.rows.length > 0;
     property <KeyRow> marked: KeyList.rows[KeyList.current];
-    out property <bool> can-remove: root.can-record && !root.marked.key.is-empty;
+    out property <bool> can-remove: root.can-record && (!root.marked.key.is-empty || root.marked.broken);
     out property <bool> can-reset: root.can-record && root.marked.changed;
 
     background: Theme.surface;
@@ -228,6 +242,20 @@ export component KeysScreen inherits Rectangle {
         KeyList.current = 0;
         clips.content-y = 0;
         KeyList.search(root.typed);
+    }
+
+    // The row that records grows by what it says, which must not lie below the edge.
+    property <string> says: KeyList.recording + "\n" + KeyList.message;
+    changed says => { later.running = true; }
+    later := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.recording {
+                clips.ensure-row-visible(KeyList.current, ScrollBehavior.instant);
+            }
+        }
     }
 
     function go(to: int) {
@@ -266,12 +294,14 @@ export component KeysScreen inherits Rectangle {
             root.go(0);
         } else if Keys.alone(event) && event.text == Key.End {
             root.go(root.count - 1);
-        } else if Keys.remove(event) && !row.key.is-empty {
+        } else if Keys.remove(event) && root.can-remove {
             if !event.repeat {
+                calm.restart();
                 KeyList.remove(row.id, row.key);
             }
         } else if event.text == "r" && event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && row.changed {
             if !event.repeat {
+                calm.restart();
                 KeyList.reset(row.id);
             }
         } else {
@@ -280,6 +310,9 @@ export component KeysScreen inherits Rectangle {
         Describe.close();
         return accept;
     }
+
+    calm := Calm {
+        page: root.says;
 
     scope := FocusScope {
         focus-on-click: false;
@@ -314,8 +347,13 @@ export component KeysScreen inherits Rectangle {
                 current: index == KeyList.current;
                 focused: scope.has-focus;
                 recording: item.id == KeyList.recording;
+                changing => { calm.restart(); }
                 picked => {
                     scope.focus();
+                    // The recorder does not go on beside the mark.
+                    if root.recording && item.id != KeyList.recording {
+                        KeyList.cancel();
+                    }
                     KeyList.current = index;
                             }
                 recorded => {
@@ -349,5 +387,6 @@ export component KeysScreen inherits Rectangle {
             content: clips.content-height;
             offset <=> clips.content-y;
         }
+    }
     }
 }

@@ -670,6 +670,8 @@ impl Settings {
                     };
                 }
             }
+            // Empty means no hotkey, so that taking it away outlasts a restart.
+            Some(Control::Key) if value.as_str() == Some("") => {}
             Some(Control::Key) => match global_hotkey(value.as_str().unwrap_or("")) {
                 Ok(hotkey) => value = Value::from(hotkey.chord),
                 Err(why) => {
@@ -2056,6 +2058,18 @@ mod tests {
             to.set(&id, from.get(&id).unwrap()).unwrap();
         }
         assert_eq!(to, from);
+    }
+
+    #[test]
+    fn a_window_without_a_hotkey_stays_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        change(dir.path(), |s| s.hotkey.clear());
+        for _ in 0..2 {
+            let mut loaded = Settings::load(dir.path());
+            assert_eq!(loaded.problem, None);
+            assert_eq!(loaded.settings.hotkey, "");
+            loaded.save(dir.path()).unwrap();
+        }
     }
 
     #[test]

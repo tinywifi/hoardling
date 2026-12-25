@@ -45,7 +45,8 @@ export component Calm inherits FocusScope {
     // Whatever has to be read before it is answered, for example the page and the text of its question.
     in property <string> page;
 
-    property <bool> fresh: true;
+    // Also for a frame that takes keys before Slint sees them.
+    out property <bool> fresh: true;
     // The page that the key went down on, or none.
     property <int> began: -1;
 
