@@ -397,6 +397,50 @@ fn starting_again_copies_only_the_rest() {
     assert_eq!(clips(&store), before);
 }
 
+#[test]
+fn a_copy_that_was_cut_short_is_told_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let told = || Store::open(&path).unwrap().recovered_from;
+    let mut store = open(&path);
+    for i in 0..300 {
+        add(&mut store, &text(&format!("clip {i}"), i));
+    }
+    drop(store);
+    let first = Store::set_aside(&path).unwrap();
+    let mut store = open(&path);
+    let mut rescue = Rescue::open(&first, &store).unwrap();
+    while rescue.copied == 0 {
+        assert!(rescue.step(&mut store).unwrap());
+    }
+    drop((rescue, store));
+    assert_eq!(told(), Some(first.clone()));
+
+    // This one gets set aside as well, before the rest is copied.
+    let second = Store::set_aside(&path).unwrap();
+    let mut store = open(&path);
+    let (copied, _) = rescue_all(&second, &mut store);
+    assert!((1..300).contains(&copied), "{copied}");
+    drop(store);
+    assert_eq!(told(), Some(first.clone()));
+    assert_eq!(rescue_all(&first, &mut open(&path)), (300, 0));
+    assert_eq!(told(), None);
+}
+
+#[test]
+fn a_person_can_do_without_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(open(&path));
+    let kept = Store::set_aside(&path).unwrap();
+    let store = open(&path);
+    Rescue::open(&kept, &store).unwrap();
+    store.forget_recovered().unwrap();
+    drop(store);
+    assert_eq!(Store::open(&path).unwrap().recovered_from, None);
+    assert!(kept.exists());
+}
+
 // Its room on the disk would only be free after the program has ended.
 #[cfg(target_os = "linux")]
 #[test]

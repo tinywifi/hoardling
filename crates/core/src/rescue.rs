@@ -2,8 +2,8 @@ use crate::expire::UNPROTECTED;
 use crate::organise::hotkey_owner;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
-    BRING_BACK, add_in, format_from, index_clip, is_damage, is_plain, now_ms, row_from, schema_version,
-    total_size,
+    BRING_BACK, add_in, format_from, index_clip, is_damage, is_plain, now_ms, recovered, row_from,
+    schema_version, set_recovered, total_size,
 };
 use crate::{Capture, ClipId, Format, HotkeyTarget, Origin};
 use rusqlite::types::Value;
@@ -47,9 +47,10 @@ const NOT_COPIED: [&str; 9] = [
 /// offer to delete them all afterwards.
 ///
 /// Call [`Rescue::step`] until it returns false, with a pause of 5 ms between
-/// two steps. Dropping this cancels the rest, and what was copied stays. To go
-/// on with it later, also after a restart, open the same history again: only
-/// the rest is copied then.
+/// two steps. Dropping this stops it, and what was copied stays. To go on with it
+/// later, open the same history again: only the rest is copied then. Until the
+/// last step was done, [`Store::open`] returns its name at every start. Call
+/// [`Store::forget_recovered`] if the person does not want the rest.
 pub struct Rescue {
     old: Connection,
     /// Clips that are now whole in the new history, or were there before.
@@ -117,6 +118,7 @@ impl Rescue {
             "0"
         };
         let next_seq = "SELECT COALESCE(MIN(seq), 1) - 1 FROM clips";
+        into.write(|tx| Ok(set_recovered(tx, Some(kept))?))?;
         Ok(Rescue {
             copied: 0,
             unreadable: 0,
@@ -149,12 +151,19 @@ impl Rescue {
                     self.copy(store, id)?;
                     self.clips.pop();
                 } else {
+                    self.end(store)?;
                     return Ok(false);
                 }
             }
             Ok(true)
         })?;
         Ok(more.unwrap_or(true))
+    }
+
+    fn end(&self, store: &Store) -> Result<(), Error> {
+        // The old history can itself have been waiting for the rest of another.
+        let next = readable(recovered(&self.old))?.flatten();
+        store.write(|tx| Ok(set_recovered(tx, next.as_deref().map(Path::new))?))
     }
 
     // Goes through a table by the ids of its rows and without any index, which

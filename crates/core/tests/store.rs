@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Origin, Query, Store,
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Origin, Query, Rescue, Store,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -241,25 +241,64 @@ fn damaged_file_is_kept_aside() {
 }
 
 #[test]
-fn a_crash_after_setting_a_damaged_history_aside_is_still_told() {
+fn a_damaged_history_is_told_at_every_start_until_it_is_copied() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     let file = |name: &str| {
-        fs::write(dir.path().join(name), "SQLite format 3\0").unwrap();
-        dir.path().join(name)
+        let from = dir.path().join(name);
+        drop(Store::open(&from).unwrap());
+        from
     };
     file("clips.db.damaged-900");
     let newest = file("clips.db.damaged-1000");
-    file("clips.db.damaged-1000-wal");
+    fs::write(dir.path().join("clips.db.damaged-1000-wal"), "").unwrap();
     file("clips.db.kept-950");
     file("other.db.damaged-2000");
-    let told = |path: &Path| Store::open(path).unwrap().recovered_from;
-    assert_eq!(told(&path), Some(newest));
-    assert_eq!(told(&path), None, "told twice");
+    let told = || Store::open(&path).unwrap().recovered_from;
+    // The first start ended before it had made a new history.
+    assert_eq!(told(), Some(newest.clone()));
+    assert_eq!(told(), Some(newest.clone()));
+    // It ended when SQLite had made the file and nothing in it.
+    for ending in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(dir.path().join(format!("clips.db{ending}")));
+    }
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL")
+        .unwrap();
+    drop(side);
+    assert!(fs::metadata(&path).unwrap().len() > 0);
+    assert_eq!(told(), Some(newest.clone()));
+
+    let mut store = Store::open(&path).unwrap().store;
+    let mut rescue = Rescue::open(&newest, &store).unwrap();
+    while rescue.step(&mut store).unwrap() {}
+    drop(store);
+    assert_eq!(told(), None);
 
     // The person asked for this one.
     Store::set_aside(&path).unwrap();
-    assert_eq!(told(&path), None);
+    assert_eq!(told(), None);
+}
+
+#[test]
+fn a_damaged_history_is_told_until_its_files_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(Store::open(&path).unwrap());
+    let mut damaged = fs::read(&path).unwrap();
+    damaged[100..4096].fill(0xa5);
+    fs::write(&path, &damaged).unwrap();
+    // Set aside by a clock that was ahead, and done with.
+    fs::write(dir.path().join("clips.db.damaged-99999999999999"), "").unwrap();
+
+    let kept = Store::open(&path).unwrap().recovered_from.unwrap();
+    assert!(fs::read(&kept).unwrap() == damaged);
+    assert_eq!(
+        Store::open(&path).unwrap().recovered_from,
+        Some(kept.clone())
+    );
+    Store::delete_set_aside(&kept).unwrap();
+    assert_eq!(Store::open(&path).unwrap().recovered_from, None);
 }
 
 #[test]
