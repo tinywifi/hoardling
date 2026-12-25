@@ -47,8 +47,15 @@ pub enum Done {
     TooLateToPaste,
     NotPasted(Error, Instant),
     NotRead(Error),
-    /// A rule kept a copy from being read. With what to say.
-    LeftOut(String),
+    /// A change was looked at, and no copy came out of it.
+    NoCopy {
+        /// Its number, from before the read.
+        change: i64,
+        /// It is what we wrote ourselves.
+        own: bool,
+        /// What to say if a rule kept the copy from being read.
+        rule: Option<String>,
+    },
 }
 
 /// The thread that reads and writes the system clipboard. It is apart from the history, so that
@@ -252,9 +259,11 @@ impl<F: Fn(Done)> Turn<F> {
             }
             Ok(None) => {
                 self.looked_at = number;
-                if let Some(why) = refused.take() {
-                    (self.done)(Done::LeftOut(why));
-                }
+                (self.done)(Done::NoCopy {
+                    change: number,
+                    own: self.clipboard.holds_own_copy(),
+                    rule: refused.take(),
+                });
             }
             Err(e) => {
                 self.looked_at = number;
@@ -478,10 +487,27 @@ mod tests {
         let desk = desk();
         copy(&desk.fake, "secret", "Vault");
         assert_eq!(desk.read(), None);
-        let Done::LeftOut(why) = desk.next() else {
+        let Done::NoCopy { rule, .. } = desk.next() else {
             panic!("something else was said");
         };
-        assert_eq!(why, "A copy was left out by the rule \"Vault\".");
+        let why = "A copy was left out by the rule \"Vault\".";
+        assert_eq!(rule.as_deref(), Some(why));
+    }
+
+    #[test]
+    fn a_read_without_a_copy_is_told_with_its_change() {
+        let desk = desk();
+        // Emptied by another program, as after a password.
+        for formats in [&[][..], &clip("ours")] {
+            desk.fake.write(formats).unwrap();
+            assert_eq!(desk.read(), None);
+            let Done::NoCopy { change, own, rule } = desk.next() else {
+                panic!("something else was said");
+            };
+            assert_eq!(change, desk.fake.number());
+            assert_eq!(own, !formats.is_empty());
+            assert_eq!(rule, None);
+        }
     }
 
     #[test]
@@ -497,7 +523,7 @@ mod tests {
         assert_eq!(desk.fake.reads(), reads);
         copy(&desk.fake, "secret", "Vault");
         assert_eq!(desk.read(), None);
-        assert!(matches!(desk.next(), Done::LeftOut(_)));
+        assert!(matches!(desk.next(), Done::NoCopy { .. }));
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.fake.reads(), reads + 1);
         desk.requests.pause();

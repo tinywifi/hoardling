@@ -6,6 +6,7 @@ use desk::*;
 use hoardling::PreviewKind;
 use hoardling::cli::Command;
 use hoardling::commands;
+use hoardling::health::{self, Action};
 use hoardling::instance::Answer;
 use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
@@ -1457,6 +1458,29 @@ fn nothing_is_recorded_while_paused() {
     });
     app.copy("two");
     app.until("the next copy", |app| app.lines() == ["two", "one"]);
+}
+
+#[test]
+fn a_read_without_a_copy_leaves_no_copy_missed() {
+    use hoardling_sys::Clipboard;
+
+    let app = App::open_with(&["one"]);
+    let shown = |app: &App| {
+        let change = app.fake.number();
+        let shown = health::Event::Shown { change };
+        app.view.health.borrow_mut().handle(shown)
+    };
+    assert_eq!(shown(&app), Action::Nothing);
+    // Somebody empties the clipboard, and then our own paste is on it.
+    for formats in [&[][..], &[format("text/plain", "ours")]] {
+        app.fake.write(formats).unwrap();
+        app.view.on_event(Event::ClipboardChanged);
+        app.wait();
+        assert_eq!(shown(&app), Action::Nothing);
+    }
+    // Without an event it is one.
+    app.fake.write(&[]).unwrap();
+    assert_eq!(shown(&app), Action::RestartListener);
 }
 
 #[test]

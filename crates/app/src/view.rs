@@ -249,7 +249,8 @@ pub struct View {
     saying: Timer,
     /// What to say when the window opens.
     notice: RefCell<String>,
-    health: RefCell<Health>,
+    /// What the status screen shows.
+    pub health: RefCell<Health>,
     /// The hotkeys that are not there, for example because another program has them.
     missing_keys: RefCell<Vec<u32>>,
     /// What the person knows about them.
@@ -1212,7 +1213,16 @@ impl View {
             Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
             Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen, false),
             Done::NotRead(e) => self.tell(&not_read(&e)),
-            Done::LeftOut(why) => self.tell(&why),
+            Done::NoCopy { change, own, rule } => {
+                self.health.borrow_mut().handle(if own {
+                    health::Event::Seen { change }
+                } else {
+                    health::Event::Copied { change }
+                });
+                if let Some(rule) = rule {
+                    self.tell(&rule);
+                }
+            }
         }
     }
 
