@@ -36,13 +36,14 @@ latest one and gets no manifest.
 
 ## Update key
 
-Set the repository variable `HOARDLING_UPDATE_KEY` to the public key from
-[updates.md](updates.md). It is a variable and not a secret, because it is in
-every copy of the program anyway. The secret key never goes to GitHub.
+Before the first release, make the key pair as [updates.md](updates.md) says and
+commit the public half, the file `minisign.pub`, as `packaging/update.pub`. It is
+in the source and not in a setting of the repository, so that a change of it
+shows as a commit. The secret key never goes to GitHub.
 
-While the variable is empty, the workflow still builds but shows a warning. Such
-a build has no update check, and people who install it can never be told about a
-newer version.
+Without that file the workflow stops. A build of your own still works, but it has
+no update check, and people who install it can never be told about a newer
+version.
 
 If an antivirus program flags a build, report it to the maker as a false
 positive. Microsoft takes reports at
