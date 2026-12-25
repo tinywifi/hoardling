@@ -62,7 +62,7 @@ fn place(hwnd: HWND, place: HWND) -> Result<(), Error> {
 
 // Windows often refuses this to a program in the background, even after its own
 // hotkey. The program with the latest input may do it, and this event moves
-// nothing.
+// nothing. That an empty event counts is not documented, only seen in tests.
 fn take_the_keyboard(hwnd: HWND) -> bool {
     let nothing = INPUT {
         r#type: INPUT_MOUSE,

@@ -24,6 +24,8 @@ pub struct Opened<U> {
     wanted: Size<Logical>,
     moved: bool,
     monitors: Vec<Monitor<U>>,
+    // The name of the monitor it was last seen on.
+    on: String,
 }
 
 impl<U: Unit> Opened<U> {
@@ -111,14 +113,21 @@ impl Places {
             unless_changed(size.width, was.width, wanted.width),
             unless_changed(size.height, was.height, wanted.height),
         );
-        if opened.monitors != monitors {
-            *opened = Opened {
-                rect: now,
-                size,
-                wanted,
-                moved: false,
-                monitors: monitors.to_vec(),
+        // The system has a reason to move the window only if the monitor it was on or the one it
+        // is on now came, went or changed. Nobody tells about that before the window moves.
+        let unchanged = |name: &str| {
+            let find = |all: &[Monitor<U>]| {
+                let found = all.iter().find(|m| m.name == name);
+                found.map(|m| (m.area, m.scale))
             };
+            find(monitors).is_some() && find(monitors) == find(&opened.monitors)
+        };
+        let by_the_person = unchanged(&opened.on) && unchanged(&last.monitor);
+        opened.monitors = monitors.to_vec();
+        opened.on = last.monitor.clone();
+        if !by_the_person {
+            (opened.rect, opened.size, opened.wanted) = (now, size, wanted);
+            opened.moved = false;
             return false;
         }
         opened.moved |= !(same(now.x, opened.rect.x)
@@ -176,13 +185,14 @@ fn fit<U: Unit>(
     wanted: Size<Logical>,
 ) -> Option<Opened<U>> {
     let rect = open_at(monitors, anchor, wanted, least())?;
-    let (_, size) = measure(monitors, rect)?;
+    let (on, size) = measure(monitors, rect)?;
     Some(Opened {
         rect,
         size,
         wanted,
         moved: false,
         monitors: monitors.to_vec(),
+        on: on.monitor,
     })
 }
 
@@ -399,6 +409,49 @@ mod tests {
         let moved = Rect::new(300.0, 100.0, 900.0, 600.0);
         assert!(places.keep(&only_main, &mut opened, moved));
         assert_eq!(open(&places, OpenAt::Last, ON_MAIN).rect, moved);
+    }
+
+    #[test]
+    fn a_change_of_other_monitors_or_of_the_taskbar_does_not_lose_the_next_move() {
+        let main = [two_monitors().remove(0)];
+        let mut taskbar_hidden = two_monitors();
+        taskbar_hidden[0].work = taskbar_hidden[0].area;
+        for (before, after) in [
+            (&main[..], &two_monitors()[..]),
+            (&two_monitors(), &main),
+            (&two_monitors(), &taskbar_hidden),
+        ] {
+            let mut places = Places::default();
+            let opened = places.open(OpenAt::Centre, before, || None, point(ON_MAIN));
+            let moved = Rect::new(50.0, 60.0, 720.0, 440.0);
+            assert!(places.keep(after, &mut opened.unwrap(), moved));
+            assert_eq!(open(&places, OpenAt::Last, ON_MAIN).rect, moved);
+        }
+    }
+
+    #[test]
+    fn a_new_scaling_of_its_monitor_does_not_count_as_a_move() {
+        let mut places = Places::default();
+        let caret = || Some(Rect::new(100.0, 500.0, 1.0, 20.0));
+        put(&mut places, ON_MAIN, Rect::new(0.0, 0.0, 800.0, 700.0));
+        let kept = places.clone();
+        // There was no room for the whole height.
+        let mut opened = places
+            .open(OpenAt::Caret, &two_monitors(), caret, point(ON_MAIN))
+            .unwrap();
+        assert_eq!(opened.rect.height, 520.0);
+
+        let mut scaled = two_monitors();
+        scaled[0].scale = 1.25;
+        let by_windows = Rect::new(100.0, 390.0, 1000.0, 650.0);
+        assert!(!places.keep(&scaled, &mut opened, by_windows));
+        assert_eq!(places, kept);
+
+        // A move by a person then stores the place and still the size they once chose.
+        let moved = Rect::new(125.0, 250.0, 1000.0, 650.0);
+        assert!(places.keep(&scaled, &mut opened, moved));
+        assert_eq!(places.0[0].size, Size::new(800.0, 700.0));
+        assert_eq!(places.0[0].last.corner, Point::new(100.0, 200.0));
     }
 
     // As macOS and winit do it: the place is worked out from the height at that moment, and a new
