@@ -146,8 +146,8 @@ fn spawn_with(
     thread::Builder::new()
         .name("history".into())
         .spawn(move || {
-            // What earlier runs deleted is not brought back. If this fails, so does the purge that
-            // comes next, and that one tells.
+            // What earlier runs deleted is not brought back. If this fails, the purge that comes next
+            // leaves the newest of it, and another one follows.
             let _ = store.end_undo();
             worker.go_on_with(store);
             worker.run(&queue);
@@ -534,6 +534,12 @@ impl<F: Fn(Reply)> Worker<F> {
         match step {
             Ok(step) => {
                 self.tidy.step_done(step, Instant::now());
+                if chore == Chore::Purge
+                    && step == CleanUp::Done
+                    && store.deleted_waiting().is_ok_and(|left| left > 0)
+                {
+                    self.tidy.purge_again(Instant::now());
+                }
                 // It does not say whether it removed any.
                 if chore == Chore::Expire && step == CleanUp::Done {
                     (self.reply)(Reply::Changed);
@@ -593,7 +599,7 @@ mod tests {
     use crate::lang::Lang;
     use hoardling_core::{Origin, Source};
     use hoardling_sys::TooLarge;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn copy(text: &str) -> Job {
         let loaded = Settings::load(Path::new("no such folder"));
@@ -915,6 +921,50 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(20), "still there");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn store_with(texts: &[&str]) -> (tempfile::TempDir, PathBuf, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        for text in texts {
+            let Job::Capture(copied, _) = copy(text) else {
+                panic!("no copy");
+            };
+            store.add(&copied.capture).unwrap();
+        }
+        (dir, path, store)
+    }
+
+    fn until_empty(path: &Path) {
+        let other = rusqlite::Connection::open(path).unwrap();
+        let clips = "SELECT count(*) FROM clips";
+        let start = Instant::now();
+        while other
+            .query_row(clips, [], |row| row.get::<_, u32>(0))
+            .unwrap()
+            > 0
+        {
+            assert!(start.elapsed() < Duration::from_secs(20), "still there");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // The clock went back by some seconds between the delete and its purge.
+    #[test]
+    fn a_purge_that_came_too_early_is_made_again() {
+        let (_dir, path, store) = store_with(&["one"]);
+        let pace = Pace {
+            undo: Duration::from_secs(1),
+            ..Pace::default()
+        };
+        let jobs = spawn_with(store, &Settings::default(), pace, |_| {}).unwrap();
+        jobs.send(Job::Delete(vec![ClipId(1)])).unwrap();
+        thread::sleep(Duration::from_millis(1500));
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let long_ago = "UPDATE clips SET deleted_at = 1";
+        assert_eq!(other.execute(long_ago, []).unwrap(), 1, "already gone");
+        until_empty(&path);
     }
 
     #[test]

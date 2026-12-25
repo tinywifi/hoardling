@@ -152,6 +152,12 @@ impl Tidy {
         }
     }
 
+    /// The last one has left some. They were too new for it by the clock, which may have been set
+    /// back, or they cannot be removed.
+    pub fn purge_again(&mut self, now: Instant) {
+        self.purge_at.get_or_insert(now + self.undo);
+    }
+
     /// The history is in use, so what has not begun can wait.
     pub fn disturbed(&mut self, now: Instant) {
         for at in [&mut self.expire_at, &mut self.compact_at] {
@@ -298,6 +304,17 @@ mod tests {
         tidy.compact_now(start + IDLE);
         tidy.step_done(Done, start + IDLE);
         assert_eq!(next(&tidy, start), Some((Chore::Compact, IDLE)));
+    }
+
+    #[test]
+    fn deleted_clips_that_a_purge_has_left_get_another_one() {
+        let (mut tidy, start) = tidy(false);
+        step(&mut tidy, start + IDLE, Done);
+        tidy.purge_again(start + MINUTE);
+        assert_eq!(next(&tidy, start), Some((Chore::Purge, UNDO + MINUTE)));
+        // Not later because somebody looks again.
+        tidy.purge_again(start + 2 * MINUTE);
+        assert_eq!(next(&tidy, start), Some((Chore::Purge, UNDO + MINUTE)));
     }
 
     #[test]
