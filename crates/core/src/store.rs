@@ -191,6 +191,12 @@ pub enum Error {
         /// has to be told.
         plain_copy: Option<PathBuf>,
     },
+    /// Anybody can read this history, although there is a key file beside it: it is
+    /// a backup that was put back, or a change was cut short. It was not opened, so
+    /// that nothing is recorded in it before the person has decided. Next is
+    /// [`encrypt`](crate::lock::encrypt) and then [`Store::open_with`], or
+    /// [`stay_readable`](crate::lock::stay_readable) and then [`Store::open`].
+    NotEncrypted,
     /// What went wrong with the key or the encryption, or while a history was
     /// opened. Nothing was changed. Only `Damaged` and `KeyDoesNotFit` say
     /// something about the history itself, so only then offer to start a new one.
@@ -219,6 +225,7 @@ impl fmt::Display for Error {
             ),
             Error::NotSetAside => write!(f, "that is not a history that was set aside"),
             Error::NeedsPassword { .. } => write!(f, "the history needs its password"),
+            Error::NotEncrypted => write!(f, "the history is not encrypted any more"),
             Error::Lock(e) => write!(f, "{e}"),
         }
     }
@@ -319,11 +326,6 @@ pub struct Opened {
     /// A readable copy of an encrypted history that could not be deleted. The
     /// person has to be told. The next opening tries again.
     pub plain_copy: Option<PathBuf>,
-    /// Anybody can read this history, although there is a key file beside it: it is
-    /// a backup that was put back, or a change was cut short. Tell the person before
-    /// the first clip is added, and then call [`Store::encrypt`], or
-    /// [`stay_readable`](crate::lock::stay_readable) if they want it so.
-    pub not_encrypted: bool,
 }
 
 /// What became of [`Store::encrypt`] or [`Store::decrypt`].
@@ -406,7 +408,8 @@ impl Store {
     /// then delete the log, and with it the clips that are only in there.
     ///
     /// An encrypted history, or a key file whose history is gone, gives
-    /// [`Error::NeedsPassword`]. All that SQLite or the drive have to say comes as
+    /// [`Error::NeedsPassword`], and a readable one with a key file beside it
+    /// [`Error::NotEncrypted`]. All that SQLite or the drive have to say comes as
     /// [`Error::Lock`], here and from the other calls that open a history. `InUse`
     /// means that another Hoardling is changing the encryption: try again after a
     /// moment.
@@ -427,7 +430,9 @@ impl Store {
                 plain_copy: lock::plain_copy(path),
             });
         }
-        let not_encrypted = with_ending(path, ".key").try_exists()?;
+        if with_ending(path, ".key").try_exists()? {
+            return Err(Error::NotEncrypted);
+        }
         if !is_plain(path)? {
             return Err(Error::NotPlain);
         }
@@ -443,10 +448,10 @@ impl Store {
             }
             store => store?,
         };
-        store.opened(path, not_encrypted)
+        store.opened(path)
     }
 
-    fn opened(self, path: &Path, not_encrypted: bool) -> Result<Opened, Error> {
+    fn opened(self, path: &Path) -> Result<Opened, Error> {
         // Damage to the notes is for `is_damaged` to say.
         let noted = self.conn.run(|conn| Ok(recovered(conn)?));
         let recovered_from = past(|_| true, noted)?
@@ -456,7 +461,6 @@ impl Store {
         Ok(Opened {
             recovered_from,
             plain_copy: self.conn.key().and_then(|_| lock::plain_copy(path)),
-            not_encrypted,
             store: self,
         })
     }
@@ -473,7 +477,7 @@ impl Store {
     /// file or choose [`Store::start_anew`].
     ///
     /// Looks again at what is there, so it can be called after a backup was put
-    /// back. If anybody can read that one, `not_encrypted` says so.
+    /// back. If anybody can read that one, this is [`Error::NotEncrypted`] as well.
     pub fn open_with(path: &Path, key: &DbKey) -> Result<Opened, Error> {
         Self::open_locked(path, key, false).map_err(by_kind)
     }
@@ -508,7 +512,7 @@ impl Store {
                     "damaged"
                 }
                 Err(Error::Lock(LockError::KeyDoesNotFit)) if give_up => "kept",
-                store => return store?.opened(path, false),
+                store => return store?.opened(path),
             }
         } else {
             "damaged"
@@ -517,7 +521,7 @@ impl Store {
         let kept = set_aside_with_key(path, why)?;
         let damaged = || last_aside(path).filter(|last| last.damaged);
         let aside = kept.or_else(|| Some(damaged()?.path));
-        Self::open_file(path, Some(key), true, aside)?.opened(path, false)
+        Self::open_file(path, Some(key), true, aside)?.opened(path)
     }
 
     /// Turns the encryption on: closes the history, encrypts it and opens it again.
@@ -1402,7 +1406,9 @@ fn by_kind(e: Error) -> Error {
     }
 }
 
-// Two that start at the same moment wait for each other.
+// Two that start at the same moment wait for each other. Every opening begins
+// here, so this is the place to finish a restore that was cut short, before
+// anything looks at the history: `transfer::finish_restore`.
 fn clean_up(path: &Path) -> Result<(Found, impl Sized), LockError> {
     let mut tries = 0;
     loop {
@@ -2202,6 +2208,10 @@ mod tests {
                 let key = lock::unlock(path, PASSWORD).unwrap();
                 Store::open_with(path, &key).unwrap().store
             }
+            Err(Error::NotEncrypted) => {
+                lock::stay_readable(path).unwrap();
+                Store::open(path).unwrap().store
+            }
             opened => opened.unwrap().store,
         }
     }
@@ -2222,12 +2232,15 @@ mod tests {
                 let encrypted = store.key().is_some();
                 drop(store);
                 let left: Vec<String> = files_in(dir.path()).into_keys().collect();
-                // A key file that was not used yet is replaced the next time.
-                let known = left == ["clips.db"] || left == ["clips.db", "clips.db.key"];
-                assert!(
-                    known && (!encrypted || left.len() == 2),
-                    "{step:?}: {left:?}"
-                );
+                // A key file that was not used yet has another name now.
+                let (history, key) = left.split_first().unwrap();
+                assert_eq!(history, "clips.db");
+                let known = match key {
+                    [] => !encrypted,
+                    [key] => key == "clips.db.key" || !encrypted && key.contains(".key.old-"),
+                    _ => false,
+                };
+                assert!(known, "{step:?}: {left:?}");
                 let Some(step) = step else {
                     assert_eq!(encrypted, on);
                     break;

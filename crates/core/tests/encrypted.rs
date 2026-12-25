@@ -122,7 +122,6 @@ fn open(path: &Path) -> Store {
     let opened = Store::open_with(path, &key(path)).unwrap();
     assert_eq!(opened.recovered_from, None);
     assert_eq!(opened.plain_copy, None);
-    assert!(!opened.not_encrypted);
     opened.store
 }
 
@@ -668,6 +667,54 @@ fn a_clip_with_a_damaged_page_is_never_given_out() {
     }
 }
 
+// `Store::set_aside` renames the history first, then its log and then the key file.
+#[test]
+fn a_crash_while_a_history_is_set_aside_leaves_a_key_for_the_old_and_the_new_one() {
+    for moved in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crashed(dir.path());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let kept = format!("clips.db.kept-{}", now.unwrap().as_millis() + 1);
+        for ending in ["", "-wal"].iter().take(moved) {
+            let file = |name: &str| dir.path().join(format!("{name}{ending}"));
+            fs::rename(file("clips.db"), file(&kept)).unwrap();
+        }
+        assert_eq!(found(Store::open(&path)), Found::KeyOnly);
+        let of_the_old = ["", "-wal", ".key"].map(|ending| format!("{kept}{ending}"));
+        let mut wanted = vec!["clips.db.key".to_string()];
+        wanted.extend(of_the_old);
+        wanted.sort();
+        assert_eq!(names(dir.path()), wanted, "{moved} moved");
+
+        let mut store = open(&path);
+        assert!(store.key().unwrap().bytes() == &sample().key);
+        let kept = dir.path().join(kept);
+        let done = rescue_all(Rescue::open(&kept, &store), &mut store);
+        assert_eq!(done, (CLIPS as u64 + 1, 0), "{moved} moved");
+        assert_eq!(previews(&store, 1), ["only in the log"]);
+        assert!(lock::unlock(&kept, PASSWORD).is_ok());
+    }
+}
+
+// Two letters are too short for the index, so this reads one clip after the other.
+#[test]
+fn a_search_goes_on_behind_a_clip_that_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let pages = pages(&path, "leaf")["formats"].clone();
+    damage(&path, pages[pages.len() / 2]);
+    let mut store = open(&path);
+    store.set_search_budget(Duration::from_secs(60));
+    let q = Query::parse("fi", 0, 0).unwrap();
+    let found = store.search_report(&q, 1000).unwrap();
+    assert!(found.cut_short);
+    let found: BTreeSet<i64> = found.rows.iter().map(|row| row.id.0).collect();
+    let mut readable = readable_clips(&store);
+    readable.retain(|id| *id > BIG);
+    assert!((1..20).contains(&(CLIPS - BIG - readable.len() as i64)));
+    assert_eq!(found, readable);
+}
+
 fn decrypt_page(page: &mut [u8], salt: usize) {
     // It ends with its start value and its checksum.
     let (text, end) = page.split_at_mut(4016);
@@ -802,16 +849,29 @@ fn a_backup_that_is_put_back_never_gets_the_log_of_the_old_history() {
         fs::write(&path, backup).unwrap();
         if readable {
             let key = key(&path);
-            // Told each time until the person has decided.
-            for opened in [Store::open(&path), Store::open_with(&path, &key)] {
-                let opened = opened.unwrap();
-                assert!(opened.not_encrypted, "{what}");
+            // It stays closed until the person has decided.
+            let before = files_in(dir.path());
+            for opened in [
+                Store::open(&path),
+                Store::open_with(&path, &key),
+                Store::start_anew(&path, &key),
+            ] {
+                let refused = opened.err();
+                assert!(matches!(refused, Some(Error::NotEncrypted)), "{refused:?}");
+            }
+            assert!(files_in(dir.path()) == before, "{what}");
+            if gone {
+                let key = lock::encrypt(&path, "another").unwrap();
+                let store = Store::open_with(&path, &key).unwrap().store;
+                assert!(everything(&store) == wanted, "{what}");
+            } else {
+                lock::stay_readable(&path).unwrap();
+                let opened = Store::open(&path).unwrap();
                 assert_eq!(opened.recovered_from, None, "{what}");
                 assert!(everything(&opened.store) == wanted, "{what}");
+                drop(opened);
+                assert_sound(&path);
             }
-            assert_sound(&path);
-            lock::stay_readable(&path).unwrap();
-            assert!(!Store::open(&path).unwrap().not_encrypted);
             let kept = files_in(dir.path());
             let kept = kept
                 .iter()
@@ -875,7 +935,7 @@ fn the_encryption_can_be_ended_without_the_key_file() {
         let store = changed(refused.store.unwrap().decrypt());
         assert!(everything(&store) == before);
         drop(store);
-        assert!(!Store::open(&path).unwrap().not_encrypted);
+        drop(Store::open(&path).unwrap());
         assert_sound(&path);
         assert_eq!(names(dir.path()), ["clips.db"]);
     }
