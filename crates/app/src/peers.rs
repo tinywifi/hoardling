@@ -275,29 +275,33 @@ pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<AppCheck
 
 /// Whether one of the apps is on the list, or `None` if that cannot be told.
 fn is_from(apps: &[App], sw: &Switches) -> Option<bool> {
+    let entries = sw.never_send.iter().map(|entry| {
+        // A program counts by its name, because it may have been moved, and the history keeps no
+        // path.
+        let name = entry.trim().trim_matches('"').rsplit(['\\', '/']).next();
+        name.filter(|name| {
+            name.to_ascii_lowercase().ends_with(".exe") && !name.contains(['*', '?'])
+        })
+        .unwrap_or(entry)
+        .to_string()
+    });
+    let entries: Vec<String> = entries.collect();
+    let has_folder = |text: &String| text.contains(['\\', '/']);
+    let needs_folder = entries.iter().any(has_folder);
+    let (list, unusable) = AppList::new(&entries);
     let judge = |app: &App| {
         let known = |name: &Option<String>| name.clone().filter(|name| !name.trim().is_empty());
         let app = App {
             program: known(&app.program),
             path: known(&app.path),
         };
-        let has_folder = app.path.as_ref().is_some_and(|p| p.contains(['\\', '/']));
-        let entries = sw.never_send.iter().map(|entry| {
-            // Without a folder to compare, a program on the list counts wherever it is.
-            let name = entry.trim().trim_matches('"').rsplit(['\\', '/']).next();
-            name.filter(|name| {
-                !has_folder
-                    && name.to_ascii_lowercase().ends_with(".exe")
-                    && !name.contains(['*', '?'])
-            })
-            .unwrap_or(entry)
-            .to_string()
-        });
-        let (list, unusable) = AppList::new(&entries.collect::<Vec<_>>());
         if list.has(&app) {
             return Some(true);
         }
-        let unsure = sw.list_is_cut || !unusable.is_empty() || list.cannot_tell(&app);
+        let unsure = sw.list_is_cut
+            || !unusable.is_empty()
+            || list.cannot_tell(&app)
+            || needs_folder && !app.path.as_ref().is_some_and(has_folder);
         (!unsure).then_some(false)
     };
     let answers = match apps {
@@ -921,17 +925,18 @@ pub(crate) mod tests {
         } else {
             (LISTED, CLEAR)
         };
-        for entry in [
-            r"C:\Program Files\KeePass",
-            r"C:\Program Files\KeePass\*",
-            r"C:\Program Files\KeePass\KeePass.exe",
-        ] {
+        for entry in [r"C:\Program Files\KeePass", r"C:\Program Files\KeePass\*"] {
             assert_eq!(judged(Some(&[entry]), &program), inside, "{entry}");
             assert_eq!(judged(Some(&[entry]), &other), outside, "{entry}");
         }
-        // The same program in another folder.
-        let entry = r"D:\Old\KeePass.exe";
-        assert_eq!(judged(Some(&[entry]), &program), outside);
+        // A portable program can be in another place than when it was put on the list.
+        for entry in [
+            r"C:\Program Files\KeePass\KeePass.exe",
+            r"E:\Old\KeePass.exe",
+        ] {
+            assert_eq!(judged(Some(&[entry]), &program), LISTED, "{entry}");
+            assert_eq!(judged(Some(&[entry]), &other), CLEAR, "{entry}");
+        }
     }
 
     #[test]
@@ -986,6 +991,12 @@ pub(crate) mod tests {
             "D:\\",
         ] {
             assert_eq!(judged(Some(&[entry]), &other), UNSURE, "{entry}");
+        }
+
+        // Not every program ends in `.exe`.
+        let setup = app_in_history(Some("setup.tmp"));
+        for entry in [r"C:\Setup", r"C:\Setup\setup.tmp"] {
+            assert_eq!(judged(Some(&[entry]), &setup), UNSURE, "{entry}");
         }
 
         for nobody in [None, Some("")] {
