@@ -619,8 +619,10 @@ impl AppName {
         if rule.is_empty() {
             return Ok(None);
         }
-        // Explorer's "Copy as path" puts quotes around it.
-        let name = rule.trim_matches('"').trim();
+        // Explorer's "Copy as path" puts quotes around it, and the properties of a
+        // file have an invisible letter in front of the path.
+        let name: String = rule.chars().filter(|c| !markup::is_invisible(*c)).collect();
+        let name = name.trim().trim_matches('"').trim();
         if name.is_empty() {
             return Err(Reason::NamesNoApp);
         }
@@ -1481,7 +1483,8 @@ mod tests {
         let quotes = problem(RuleList::OnlyApps, 0, Reason::NamesNoApp);
         for (entry, problems) in [
             (" ", vec![whole.clone()]),
-            ("\"\"", vec![quotes, whole.clone()]),
+            ("\"\"", vec![quotes.clone(), whole.clone()]),
+            ("\u{202a}", vec![quotes, whole.clone()]),
         ] {
             let (r, found) = compile(RuleSpec {
                 only_apps: strs(&[entry]),
@@ -2224,6 +2227,8 @@ mod tests {
         assert!(skips(r"*\keepass.exe", path));
         assert!(skips(r"\\server\apps\*", r"\\server\apps\KeePass.exe"));
         assert!(skips(&format!("\"{path}\""), path));
+        // As copied from the properties of a file.
+        assert!(skips(&format!("\u{202a}{path}"), path));
         assert!(!skips(r"D:\Program Files\KeePass\KeePass.exe", path));
         assert!(!skips(r"C:\Program Files\KeePass\KeePas", path));
         assert!(skips("keepass", path));
