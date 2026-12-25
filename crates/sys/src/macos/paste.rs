@@ -320,7 +320,7 @@ fn chord_steps(keystrokes: &[Keystroke], layout: Option<&Layout>) -> Result<Vec<
         steps.push(Step { code, up, flags });
     }
     if steps.is_empty() {
-        return Err(Error::Os("there is no keystroke to send".into()));
+        return Err(Error::Keys("there is no keystroke to send".into()));
     }
     Ok(steps)
 }
@@ -344,7 +344,7 @@ fn key_code(key: Key, layout: Option<&Layout>) -> Result<u16, Error> {
         Key::Char(c) => key_typing(c, layout).ok_or_else(|| no_key_types(c))?,
         Key::Function(number) => *FUNCTION_KEYS
             .get(usize::from(number) - 1)
-            .ok_or_else(|| Error::Os(format!("Macs have no F{number} key; use F1 to F20")))?,
+            .ok_or_else(|| Error::Keys(format!("Macs have no F{number} key; use F1 to F20")))?,
         Key::Enter => 0x24,
         Key::Escape => 0x35,
         Key::Tab => 0x30,
@@ -893,7 +893,8 @@ mod tests {
     fn an_unusable_keystroke_is_an_error_before_anything_happens() {
         let fake = Fake::new();
         for texts in [&["Cmd+V", "F21"][..], &["Cmd+?"], &[]] {
-            assert!(paste_into(&fake, Some(&remembered()), &keys(texts)).is_err());
+            let result = paste_into(&fake, Some(&remembered()), &keys(texts));
+            assert!(matches!(result, Err(Error::Keys(_))));
         }
         assert!(fake.log().is_empty());
     }

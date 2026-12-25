@@ -409,7 +409,7 @@ fn sentence(keys: &str, error: &Error) -> String {
         Error::Hotkey(_, HotkeyProblem::NotAKey) => {
             format!("{keys} cannot be used as a hotkey. Choose another key.")
         }
-        Error::Busy | Error::Os(_) => {
+        Error::Busy | Error::Keys(_) | Error::Os(_) => {
             format!("The system could not set {keys}. Try again or choose another key.")
         }
     }

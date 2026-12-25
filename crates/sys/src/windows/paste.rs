@@ -493,7 +493,7 @@ fn chord_steps(keystrokes: &[Keystroke], layout: HKL) -> Result<Vec<Step>, Error
         steps.push((virtual_key(key, layout)?, up));
     }
     if steps.is_empty() {
-        return Err(Error::Os("there is no keystroke to send".into()));
+        return Err(Error::Keys("there is no keystroke to send".into()));
     }
     Ok(steps)
 }
@@ -1019,6 +1019,7 @@ mod tests {
         for text in ["Ctrl+?", "Ctrl+\u{416}", "Ctrl+\u{1F600}"] {
             let error = chord_steps(&keys(&[text]), layout).unwrap_err();
             assert!(error.to_string().contains("no key"), "{error}");
+            assert!(matches!(error, Error::Keys(_)));
         }
     }
 
@@ -1042,7 +1043,8 @@ mod tests {
 
     #[test]
     fn an_empty_list_is_an_error() {
-        assert!(chord_steps(&[], us_layout()).is_err());
+        let error = chord_steps(&[], us_layout()).unwrap_err();
+        assert!(matches!(error, Error::Keys(_)));
     }
 
     #[test]
@@ -1065,7 +1067,8 @@ mod tests {
                     sent.len()
                 }
             });
-            assert!(result.is_err());
+            // Not `Error::Keys`, after which nothing can have been sent.
+            assert!(matches!(result, Err(Error::Os(_))));
             calls.into_inner().split_off(1)
         };
         assert!(ups_after(0).is_empty());

@@ -226,7 +226,7 @@ pub(crate) fn wait_for_copy(arrived: impl Fn() -> bool, pause: impl Fn(Duration)
 }
 
 pub(crate) fn no_key_types(c: char) -> Error {
-    Error::Os(format!(
+    Error::Keys(format!(
         "no key on this keyboard layout types \"{c}\" without Shift or AltGr; \
          use Shift and the key it is printed on, or another key"
     ))
