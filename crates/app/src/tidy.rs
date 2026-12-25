@@ -34,7 +34,7 @@ struct UnderWay {
 }
 
 /// Which clean-up step the history needs next, and when. A chore that has begun is finished before
-/// the next one begins.
+/// the next one begins, except that a clip's own time does not wait for `Compact`.
 pub struct Tidy {
     idle: Duration,
     undo: Duration,
@@ -78,7 +78,13 @@ impl Tidy {
             return None;
         }
         if let Some(at_work) = &self.under_way {
-            return Some((at_work.chore, at_work.step_at));
+            // The expiry starts it again.
+            return match self.own_time {
+                Some(at) if at_work.chore == Chore::Compact && at <= at_work.step_at => {
+                    Some((Chore::Expire, at))
+                }
+                _ => Some((at_work.chore, at_work.step_at)),
+            };
         }
         let expire_at = self.expire_at.into_iter().chain(self.own_time).min();
         [
@@ -94,7 +100,7 @@ impl Tidy {
     /// The chore whose step has to be done now. `step_done` or `try_later` follows.
     pub fn start_step(&mut self, now: Instant) -> Option<Chore> {
         let (chore, _) = self.due()?;
-        if self.under_way.is_none() {
+        if self.under_way.as_ref().is_none_or(|w| w.chore != chore) {
             self.begin(chore, now);
         }
         Some(chore)
@@ -134,13 +140,24 @@ impl Tidy {
     /// and corrects right away removes nothing.
     pub fn limits_changed(&mut self, has_age_limit: bool, now: Instant) {
         self.has_age_limit = has_age_limit;
-        self.under_way.take_if(|work| work.chore == Chore::Expire);
+        let stopped = self.under_way.take_if(|work| work.chore == Chore::Expire);
+        if stopped.is_some_and(|work| work.urgent) {
+            // It may have removed the clip already.
+            self.begin(Chore::Compact, now);
+        }
         self.apply_limits(now + self.idle);
     }
 
-    /// When the next clip expires on its own, if there is one. Nothing puts that off.
-    pub fn expires_next(&mut self, at: Option<Instant>) {
-        self.own_time = at.map(|at| at.max(self.own_time_from));
+    /// When the next clip expires on its own, if there is one. Nothing puts that off. `tried` for one
+    /// whose time had come at the last expiry: it cannot be removed, so it has to wait.
+    pub fn expires_next(&mut self, at: Option<Instant>, tried: bool) {
+        self.own_time = at.map(|at| {
+            if tried {
+                at.max(self.own_time_from)
+            } else {
+                at
+            }
+        });
     }
 
     /// Something is gone for good that may be a secret, so it leaves the file at once.
@@ -198,7 +215,8 @@ impl Tidy {
                 }
                 self.begin(Chore::Compact, now);
             }
-            Chore::Expire if urgent => {
+            // The time can also have come while it was put off.
+            Chore::Expire if urgent || self.own_time.is_some_and(|at| at <= now) => {
                 // One that cannot be removed would come up again at once.
                 self.own_time_from = now + PATIENCE;
                 self.own_time = None;
@@ -349,7 +367,7 @@ mod tests {
     fn a_clip_with_its_own_time_leaves_the_file_when_that_comes() {
         let (mut tidy, start) = tidy(false);
         step(&mut tidy, start + IDLE, Done);
-        tidy.expires_next(Some(start + MINUTE));
+        tidy.expires_next(Some(start + MINUTE), false);
         tidy.disturbed(start + MINUTE);
         assert_eq!(next(&tidy, start), Some((Chore::Expire, MINUTE)));
         step(&mut tidy, start + MINUTE, More);
@@ -360,8 +378,53 @@ mod tests {
         step(&mut tidy, start + done, Done);
 
         // It lies on a damaged page and is still there.
-        tidy.expires_next(Some(start + MINUTE));
+        tidy.expires_next(Some(start + MINUTE), true);
         assert_eq!(next(&tidy, start), Some((Chore::Expire, done + PATIENCE)));
+        // The next clip does not wait for that.
+        let second = done + 5 * PAUSE;
+        tidy.expires_next(Some(start + second), false);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, second)));
+    }
+
+    #[test]
+    fn a_clips_own_time_does_not_wait_for_a_long_clean_up() {
+        let start = Instant::now();
+        let mut tidy = Tidy::new(IDLE, UNDO, false, start);
+        step(&mut tidy, start, Done);
+        // Another program reads the file.
+        step(&mut tidy, start, Locked);
+        tidy.expires_next(Some(start + MINUTE), false);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, LOCKED_PAUSE)));
+        step(&mut tidy, start + MINUTE, Locked);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, MINUTE)));
+        step(&mut tidy, start + MINUTE, Done);
+        tidy.expires_next(None, false);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, MINUTE)));
+    }
+
+    #[test]
+    fn a_time_that_comes_while_the_expiry_is_put_off_is_urgent() {
+        let (mut tidy, start) = tidy(false);
+        step(&mut tidy, start + IDLE, Locked);
+        tidy.expires_next(Some(start + 2 * MINUTE), false);
+        step(&mut tidy, start + IDLE + PATIENCE, Locked);
+        let at = IDLE + PATIENCE + LATER;
+        step(&mut tidy, start + at, Done);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, at)));
+    }
+
+    #[test]
+    fn new_limits_during_an_urgent_expiry_leave_it_urgent() {
+        let (mut tidy, start) = tidy(false);
+        step(&mut tidy, start + IDLE, Done);
+        tidy.expires_next(Some(start + MINUTE), false);
+        step(&mut tidy, start + MINUTE, More);
+        // The clip has gone with that step, so there is no next time.
+        tidy.limits_changed(false, start + MINUTE);
+        tidy.expires_next(None, false);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, MINUTE)));
+        step(&mut tidy, start + MINUTE, Done);
+        assert_eq!(next(&tidy, start), Some((Chore::Expire, MINUTE + IDLE)));
     }
 
     #[test]

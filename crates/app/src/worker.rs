@@ -136,6 +136,7 @@ fn spawn_with(
         reply,
         tidy: new_tidy(&pace, settings),
         told_of_damage: false,
+        expired_until: i64::MIN,
         unsaved: VecDeque::new(),
         not_kept: 0,
         try_at: None,
@@ -174,6 +175,8 @@ struct Worker<F> {
     reply: F,
     tidy: Tidy,
     told_of_damage: bool,
+    /// The time of the last expiry by the clock.
+    expired_until: i64,
     /// The copies that are not in the history yet.
     unsaved: VecDeque<Unsaved>,
     /// How many there was no room for while the history was closed.
@@ -497,11 +500,13 @@ impl<F: Fn(Reply)> Worker<F> {
     // Asked anew before every wait, since any job can have given a clip a time, or taken it away.
     fn look_for_own_times(&mut self) {
         let Some(store) = &self.store else { return };
-        let next = store.next_expiry().unwrap_or_default().map(|at| {
+        let at = store.next_expiry().unwrap_or_default();
+        let tried = at.is_some_and(|at| at <= self.expired_until);
+        let next = at.map(|at| {
             let left = at.saturating_sub(now_ms()).max(0);
             Instant::now() + Duration::from_millis(left as u64)
         });
-        self.tidy.expires_next(next);
+        self.tidy.expires_next(next, tried);
     }
 
     fn look_for_deleted(&mut self) {
@@ -527,7 +532,8 @@ impl<F: Fn(Reply)> Worker<F> {
                     max_clips: self.settings.max_clips,
                     max_age_days: self.settings.max_age_days,
                 };
-                store.expire(&limits, now_ms()).map(more)
+                self.expired_until = now_ms();
+                store.expire(&limits, self.expired_until).map(more)
             }
             Chore::Compact => store.compact(PAGES_AT_ONCE),
         };
@@ -964,6 +970,31 @@ mod tests {
         let other = rusqlite::Connection::open(&path).unwrap();
         let long_ago = "UPDATE clips SET deleted_at = 1";
         assert_eq!(other.execute(long_ago, []).unwrap(), 1, "already gone");
+        until_empty(&path);
+    }
+
+    #[test]
+    fn two_clips_with_their_own_time_both_go_on_time() {
+        let (_dir, path, mut store) = store_with(&["one", "two"]);
+        for (id, after) in [(1, 300), (2, 1500)] {
+            let at = Some(now_ms() + after);
+            store.set_expires_at(&[ClipId(id)], at).unwrap();
+        }
+        let _jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
+        until_empty(&path);
+    }
+
+    // Any program that reads the file keeps the clean-up of an earlier delete from its end.
+    #[test]
+    fn a_reader_does_not_keep_a_clip_past_its_own_time() {
+        let (_dir, path, mut store) = store_with(&["one", "two"]);
+        store.delete_now(&[ClipId(1)]).unwrap();
+        let at = Some(now_ms() + 1000);
+        store.set_expires_at(&[ClipId(2)], at).unwrap();
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        let read = "BEGIN; SELECT count(*) FROM clips";
+        reader.execute_batch(read).unwrap();
+        let _jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
         until_empty(&path);
     }
 
