@@ -284,6 +284,10 @@ pub(super) fn with_copy<T: Send + 'static>(
         if !owner_answers(sequence) {
             return Err(Stuck);
         }
+        // Opening it for a copy that is gone could only make the next one fail.
+        if !is_same_copy(sequence) {
+            return Ok(Ok(None));
+        }
         let work = work.clone();
         run_with_deadline("clipboard-read", move |cancelled| {
             let _open = OpenedClipboard::acquire()?;

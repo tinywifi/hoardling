@@ -921,6 +921,30 @@ fn a_private_copy_that_comes_while_the_rules_are_asked_is_not_read() {
 }
 
 #[test]
+fn a_copy_that_is_gone_does_not_open_the_clipboard() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("first"))]);
+    let held = RefCell::new(None);
+    let between = Cell::new(None);
+    let want = |_: &_| {
+        match held.take() {
+            None => {
+                raw_set(&[(CF_UNICODETEXT, utf16z("second"))]);
+                let (release, _) = hold_clipboard(Duration::from_secs(20));
+                held.replace(Some((release, Instant::now())));
+            }
+            Some((_release, since)) => between.set(Some(since.elapsed())),
+        }
+        Wanted::All
+    };
+    let copied = clipboard::read(&want, Fields::default()).unwrap().unwrap();
+    assert_eq!(copied.capture.text(), Some("second"));
+    // Trying to open it takes 180 ms.
+    let between = between.get().expect("it asks about both");
+    assert!(between < Duration::from_millis(150), "took {between:?}");
+}
+
+#[test]
 fn source_is_the_one_at_the_moment_of_the_copy() {
     let _turn = serial();
     let count = Rc::new(Cell::new(0u32));
