@@ -21,7 +21,7 @@ Type any part of what you remember. It does not have to be a whole word. The wor
 | this means | you type | finds | does not find |
 |---|---|---|---|
 | Capital and small letters are the same | `tea` | `TEA`, `Tea` | `ten` |
-| This is so in every alphabet | `привет` | `ПРИВЕТ` | `пока` |
+| This is so in other alphabets too, all but a few rare letters | `привет` | `ПРИВЕТ` | `пока` |
 | A letter with an accent is another letter | `cafe` | `CAFE` | `café` |
 | The other way round too | `café` | `CAFÉ` | `cafe` |
 | Some programs store the accent as a sign of its own, which makes no difference | `café` | `café` | `cafe` |
