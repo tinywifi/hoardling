@@ -298,7 +298,7 @@ impl Import {
             Import::Running { stopping: true, .. } => vec![lang.say("transfer.stopping", &[])],
             Import::Running { done, total, .. } => vec![match total {
                 Some(total) => {
-                    let done = lang.number(*done as u64);
+                    let done = lang.number(*done);
                     lang.count("transfer.read-of", *total, &[("done", &done)])
                 }
                 None => lang.count("transfer.read", *done, &[]),
