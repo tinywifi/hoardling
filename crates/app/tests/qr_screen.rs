@@ -17,10 +17,10 @@ use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Help } from "../ui/describe.slint";
-    import { Keys } from "../ui/parts.slint";
-    import { Qr, QrScreen } from "../ui/qr.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Help } from "../../ui/ui/describe.slint";
+    import { Keys } from "../../ui/ui/parts.slint";
+    import { Qr, QrScreen } from "../../ui/ui/qr.slint";
     import { Around, FooterKey, Frame } from "clip_screens/frame.slint";
 
     export { Around, Describe, FooterKey, Help, Keys, Qr, Theme }

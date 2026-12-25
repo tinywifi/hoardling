@@ -24,10 +24,10 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { Keys, QuietLabel } from "../ui/parts.slint";
-    import { NamePart, TextScreen, TextTools, ToolRow, ToolText } from "../ui/text.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { Keys, QuietLabel } from "../../ui/ui/parts.slint";
+    import { NamePart, TextScreen, TextTools, ToolRow, ToolText } from "../../ui/ui/text.slint";
 
     export { Describe, Help, Keys, NamePart, TextTools, Theme, ToolRow, ToolText }
 

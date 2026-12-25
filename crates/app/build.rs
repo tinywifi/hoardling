@@ -1,15 +1,8 @@
-use std::{env, fs, io, path::Path, process};
+use std::{env, fs, io, path::Path};
 
 fn main() {
-    // The tests find elements through Slint's debug info, which a release build has no use for.
-    let debug = env::var("PROFILE").is_ok_and(|profile| profile == "debug");
-    let config = slint_build::CompilerConfiguration::new().with_debug_info(debug);
-    if let Err(error) = slint_build::compile_with_config("ui/main.slint", config) {
-        eprintln!("{error}");
-        process::exit(1);
-    }
-    // The tests that draw their own window need it too.
-    if debug {
+    // The tests that draw their own window find elements through Slint's debug info.
+    if env::var("PROFILE").is_ok_and(|profile| profile == "debug") {
         println!("cargo:rustc-env=SLINT_EMIT_DEBUG_INFO=1");
     }
     write_update_key();

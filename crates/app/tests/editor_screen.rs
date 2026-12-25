@@ -19,10 +19,10 @@ use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Help } from "../ui/describe.slint";
-    import { Keys } from "../ui/parts.slint";
-    import { Editor, EditorAct, EditorPart, EditorScreen, EditorWords } from "../ui/editor.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Help } from "../../ui/ui/describe.slint";
+    import { Keys } from "../../ui/ui/parts.slint";
+    import { Editor, EditorAct, EditorPart, EditorScreen, EditorWords } from "../../ui/ui/editor.slint";
     import { Around, FooterKey, Frame } from "clip_screens/frame.slint";
 
     export { Around, Describe, Editor, EditorAct, EditorPart, EditorWords, FooterKey, Help, Keys, Theme }

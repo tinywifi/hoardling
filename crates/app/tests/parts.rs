@@ -19,10 +19,10 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Described, Descriptions, Help } from "../ui/describe.slint";
-    import { Fade, ScrollMark } from "../ui/list.slint";
-    import { Button, Calm, Choice, Chord, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine, Word } from "../ui/parts.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Described, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { Fade, ScrollMark } from "../../ui/ui/list.slint";
+    import { Button, Calm, Choice, Chord, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine, Word } from "../../ui/ui/parts.slint";
 
     export { Describe, Help, Keys, Theme }
 

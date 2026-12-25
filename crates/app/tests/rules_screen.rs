@@ -24,10 +24,10 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { Keys, QuietLabel } from "../ui/parts.slint";
-    import { ReadyRule, RuleField, RuleKind, RuleList, RuleRow, RuleSpot, RuleStep, RuleSwitch, Rules, RulesScreen } from "../ui/rules.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { Keys, QuietLabel } from "../../ui/ui/parts.slint";
+    import { ReadyRule, RuleField, RuleKind, RuleList, RuleRow, RuleSpot, RuleStep, RuleSwitch, Rules, RulesScreen } from "../../ui/ui/rules.slint";
 
     export { Describe, Help, Keys, ReadyRule, RuleField, RuleKind, RuleList, RuleRow, RuleStep, RuleSwitch, Rules, Theme }
 

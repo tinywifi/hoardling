@@ -25,10 +25,10 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Descriptions, Help } from "../ui/describe.slint";
-    import { ScriptChange, ScriptList, ScriptRow, ScriptWords, ScriptsScreen } from "../ui/scripts.slint";
-    import { ChangeKind, ChangeLine, ChangeRow } from "../ui/changes.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { ScriptChange, ScriptList, ScriptRow, ScriptWords, ScriptsScreen } from "../../ui/ui/scripts.slint";
+    import { ChangeKind, ChangeLine, ChangeRow } from "../../ui/ui/changes.slint";
 
     export { ChangeKind, ChangeLine, ChangeRow, Help, ScriptChange, ScriptList, ScriptRow, ScriptWords, Theme }
 

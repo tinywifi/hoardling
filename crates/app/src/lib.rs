@@ -46,4 +46,4 @@ pub mod view;
 pub mod worker;
 pub mod wrap;
 
-slint::include_modules!();
+pub use hoardling_ui::*;

@@ -19,11 +19,11 @@ use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Help } from "../ui/describe.slint";
-    import { Keys } from "../ui/parts.slint";
-    import { ChangeKind, ChangeLine, ChangeRow, Changes } from "../ui/changes.slint";
-    import { Compare, CompareScreen } from "../ui/compare.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Help } from "../../ui/ui/describe.slint";
+    import { Keys } from "../../ui/ui/parts.slint";
+    import { ChangeKind, ChangeLine, ChangeRow, Changes } from "../../ui/ui/changes.slint";
+    import { Compare, CompareScreen } from "../../ui/ui/compare.slint";
     import { Around, FooterKey, Frame } from "clip_screens/frame.slint";
 
     export { Around, ChangeKind, ChangeLine, ChangeRow, Compare, Describe, FooterKey, Help, Keys, Theme }

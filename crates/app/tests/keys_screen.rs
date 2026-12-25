@@ -25,9 +25,9 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { KeyList, KeyRow, KeyWords, KeysScreen } from "../ui/keys.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { KeyList, KeyRow, KeyWords, KeysScreen } from "../../ui/ui/keys.slint";
 
     export { Describe, Help, KeyList, KeyRow, KeyWords, Theme }
 

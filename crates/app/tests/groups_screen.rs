@@ -22,11 +22,11 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { QuietLabel } from "../ui/parts.slint";
-    import { Hit, PickRow } from "../ui/commands.slint";
-    import { GroupAction, Groups, GroupsScreen, GroupStep } from "../ui/groups.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { QuietLabel } from "../../ui/ui/parts.slint";
+    import { Hit, PickRow } from "../../ui/ui/commands.slint";
+    import { GroupAction, Groups, GroupsScreen, GroupStep } from "../../ui/ui/groups.slint";
 
     export { Describe, GroupAction, Groups, GroupStep, Help, Hit, PickRow, Theme }
 

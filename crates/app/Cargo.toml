@@ -18,6 +18,7 @@ blake3.workspace = true
 hoardling-core = { workspace = true, features = ["scripts", "store"] }
 hoardling-sync.workspace = true
 hoardling-sys.workspace = true
+hoardling-ui.workspace = true
 minisign-verify.workspace = true
 png.workspace = true
 regex.workspace = true
@@ -52,9 +53,6 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[build-dependencies]
-slint-build.workspace = true
 
 [dev-dependencies]
 global-hotkey.workspace = true

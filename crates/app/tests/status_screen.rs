@@ -28,10 +28,10 @@ use slint::{
 };
 
 slint::slint! {
-    import { Theme } from "../ui/theme.slint";
-    import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { QuietLabel } from "../ui/parts.slint";
-    import { Condition, StatusFact, StatusPoint, StatusScreen } from "../ui/status.slint";
+    import { Theme } from "../../ui/ui/theme.slint";
+    import { Describe, Descriptions, Help } from "../../ui/ui/describe.slint";
+    import { QuietLabel } from "../../ui/ui/parts.slint";
+    import { Condition, StatusFact, StatusPoint, StatusScreen } from "../../ui/ui/status.slint";
 
     export { Condition, Describe, Help, StatusFact, StatusPoint, Theme }
 
