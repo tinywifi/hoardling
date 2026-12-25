@@ -319,10 +319,10 @@ impl Store {
     pub fn set_hotkey(&mut self, target: HotkeyTarget, keys: Option<&str>) -> Result<(), Error> {
         let keys = keys.filter(|k| !k.trim().is_empty());
         let tx = self.begin()?;
-        if let Some(keys) = keys {
-            if let Some(owner) = hotkey_owner(&tx, keys)?.filter(|owner| *owner != target) {
-                return Err(Error::HotkeyTaken(owner));
-            }
+        if let Some(keys) = keys
+            && let Some(owner) = hotkey_owner(&tx, keys)?.filter(|owner| *owner != target)
+        {
+            return Err(Error::HotkeyTaken(owner));
         }
         let (sql, id) = match target {
             HotkeyTarget::Clip(id) => (
