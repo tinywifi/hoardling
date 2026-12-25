@@ -1,4 +1,4 @@
-use hoardling_core::{Added, Capture, ClipId, Error, Format, Origin, Query, Rescue, Store};
+use hoardling_core::{Added, Capture, ClipId, Error, Format, Origin, Pin, Query, Rescue, Store};
 use rusqlite::Connection;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
@@ -373,6 +373,41 @@ fn a_locked_history_only_delays_the_copy() {
 }
 
 #[test]
+fn a_clip_that_is_there_already_follows_the_rules_for_two_that_become_one() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    add(&mut store, &text("own", 0));
+    let ids: Vec<ClipId> = ["plain", "pinned"]
+        .iter()
+        .map(|name| match store.add_received(&text(name, 1), "laptop") {
+            Ok(Added::New(id)) => id,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    store.set_expires_at(&ids, Some(50)).unwrap();
+    store.set_wipe_after_paste(&ids, true).unwrap();
+    drop(store);
+
+    let mut store = open(&new);
+    let [plain, pinned] = ["plain", "pinned"].map(|name| add(&mut store, &text(name, 2)));
+    // This one arrived here, and was copied on this computer before.
+    let own = store.add_received(&text("own", 3), "laptop").unwrap();
+    store.set_pin(&[pinned], Some(Pin::Top)).unwrap();
+    assert_eq!(rescue_all(&old, &mut store), (3, 0));
+    let marks = |id| {
+        let details = store.details(id).unwrap().unwrap();
+        assert_eq!(details.received_from, None);
+        (details.expires_at, details.wipe_after_paste)
+    };
+    assert_eq!(marks(plain), (Some(50), true));
+    assert_eq!(marks(pinned), (None, false));
+    let Added::New(own) = own else {
+        panic!("{own:?}")
+    };
+    assert_eq!(marks(own), (None, false));
+}
+
+#[test]
 fn only_a_plain_history_can_be_copied_from() {
     let (_dir, old, new) = two_histories();
     let store = open(&new);
@@ -396,9 +431,7 @@ fn the_original_of_a_changed_clip_comes_back() {
     store.set_title(id, Some("mine")).unwrap();
     let work = store.group_at(&["work".into(), "mail".into()]).unwrap();
     store.set_group(&[id], work).unwrap();
-    store
-        .set_pin(&[id], Some(hoardling_core::Pin::Top))
-        .unwrap();
+    store.set_pin(&[id], Some(Pin::Top)).unwrap();
     let gone = add(&mut store, &text("deleted", 2));
     store.delete(&[gone]).unwrap();
     drop(store);

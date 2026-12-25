@@ -1,3 +1,4 @@
+use crate::expire::UNPROTECTED;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
     add_in, format_from, index_clip, is_damage, is_plain, row_from, schema_version, total_size,
@@ -352,12 +353,26 @@ impl Rescue {
     }
 }
 
-// A clip that is in the new history already gains only what it lacks.
+// A clip that is in the new history already gains only what it lacks. The marks
+// that remove a clip follow the same rule as when two clips become one.
 fn assign(column: &str, value: usize, known: bool) -> String {
     match column {
         _ if !known => format!("{column} = ?{value}"),
         "created_at" => format!("{column} = MIN({column}, ?{value})"),
-        "keep" => format!("{column} = MAX({column}, ?{value})"),
+        "keep" | "template" => format!("{column} = MAX({column}, ?{value})"),
+        "expires_at" => format!(
+            "{column} = CASE WHEN {UNPROTECTED}
+                THEN MIN(COALESCE({column}, ?{value}), COALESCE(?{value}, {column}))
+                ELSE {column} END"
+        ),
+        "wipe_after_paste" => format!(
+            "{column} = CASE WHEN {UNPROTECTED}
+                THEN MAX({column}, ?{value}) ELSE {column} END"
+        ),
+        // As with `add`, a copy that was made on this computer clears it.
+        "received_from" => {
+            format!("{column} = CASE WHEN ?{value} IS NOT NULL THEN {column} END")
+        }
         _ => format!("{column} = COALESCE({column}, ?{value})"),
     }
 }
