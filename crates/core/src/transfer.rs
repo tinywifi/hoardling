@@ -5,7 +5,7 @@ use crate::archive::{Entry, MAX_GROUP_LEVELS, Writer, check_entry};
 use crate::lock::{self, DbKey, Found};
 use crate::store::{
     self, ENDINGS, Error, Store, add_formats, format_set, index_clip, keep_leftovers, last_aside,
-    move_history, total_size, with_ending,
+    move_history, rename, total_size, with_ending,
 };
 use crate::{
     Capture, ClipId, GroupId, Incoming, Skipped, count_clips, holds_only_ours, organise,
@@ -561,9 +561,9 @@ fn fetch(backup: &Path, password: Option<&str>, history: &Path) -> Result<(), Er
     copy(backup, &new)?;
     check_backup(&new, key.as_ref())?;
     if key.is_some() {
-        fs::rename(new_key, with_ending(history, READY_KEY))?;
+        rename(&new_key, &with_ending(history, READY_KEY))?;
     }
-    fs::rename(new, with_ending(history, READY))?;
+    rename(&new, &with_ending(history, READY))?;
     lock::settle_folder(history);
     Ok(())
 }
@@ -585,7 +585,7 @@ pub(crate) fn finish_restore(history: &Path) -> io::Result<()> {
         if key.try_exists()? {
             copy(&key, &with_ending(history, ".key"))?;
         }
-        fs::rename(ready, history)?;
+        rename(&ready, history)?;
         lock::settle_folder(history);
     }
     forget_copies(history);

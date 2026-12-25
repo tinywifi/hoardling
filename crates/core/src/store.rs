@@ -1,3 +1,4 @@
+use crate::limit::retry;
 use crate::lock::LockError;
 use crate::search::{StopAt, one_i, read_head};
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
@@ -1793,18 +1794,23 @@ pub(crate) fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io:
     let mut moved = Vec::new();
     for ending in endings {
         let (old, new) = (with_ending(from, ending), with_ending(to, ending));
-        match std::fs::rename(&old, &new) {
+        match rename(&old, &new) {
             Ok(()) => moved.push((old, new)),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => {
                 for (old, new) in moved {
-                    let _ = std::fs::rename(new, old);
+                    let _ = rename(&new, &old);
                 }
                 return Err(e);
             }
         }
     }
     Ok(moved.len())
+}
+
+// On Windows a virus scanner, for one, can hold a file for a moment.
+pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    retry(|| std::fs::rename(from, to).map(Some))
 }
 
 pub(crate) fn with_ending(path: &Path, ending: &str) -> PathBuf {
@@ -1835,6 +1841,25 @@ mod tests {
             assert_eq!(there.unwrap(), ending);
         }
         assert!(!to.exists() && !with_ending(&to, "-wal").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_history_that_somebody_holds_for_a_moment_is_still_moved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(Store::open(&path).unwrap());
+        // Others can read it meanwhile, but not give it another name.
+        let mut hold = std::fs::OpenOptions::new();
+        let held = hold.read(true).share_mode(1).open(&path).unwrap();
+        let letting_go = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let kept = Store::set_aside(&path).unwrap();
+        letting_go.join().unwrap();
+        assert!(kept.exists() && !path.exists());
     }
 
     #[test]

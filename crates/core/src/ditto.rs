@@ -8,7 +8,6 @@ use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::thread;
 use std::time::{Duration, SystemTime};
 
 use rusqlite::types::ValueRef;
@@ -16,7 +15,7 @@ use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags, Row};
 use tempfile::TempDir;
 
 use crate::archive::{MAX_FORMATS, MAX_GROUP_LEVELS};
-use crate::limit::{LIMIT, within};
+use crate::limit::{LIMIT, retry, within};
 use crate::{Capture, Format, Origin};
 pub use crate::{Incoming, Skipped};
 
@@ -29,9 +28,6 @@ const LABEL_CHARS: usize = 60;
 
 // Bytes of a database that the slowest disk reads in a second.
 const SLOWEST: u64 = 16 << 20;
-
-const TRIES: u32 = 5;
-const PAUSE: Duration = Duration::from_millis(200);
 
 const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
 // The files a SQLite database can consist of, as endings of its path.
@@ -357,27 +353,6 @@ fn settle<T: PartialEq>(
     })
 }
 
-// For a file that somebody may be writing: nothing means it moved, and on Windows
-// an error can be a lock held for a moment.
-fn retry<T>(mut attempt: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
-    let mut last = io::Error::new(
-        io::ErrorKind::ResourceBusy,
-        "another program is saving clips there right now, close it and try again",
-    );
-    for tries in 0..TRIES {
-        if tries > 0 {
-            thread::sleep(PAUSE);
-        }
-        match attempt() {
-            Ok(Some(done)) => return Ok(done),
-            Ok(None) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
-}
-
 // Empty unless there is an ordinary table of that name.
 fn columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
     conn.prepare(
@@ -633,27 +608,6 @@ mod tests {
     }
 
     #[test]
-    fn waits_out_a_lock_but_not_a_missing_file() {
-        let mut tries = 0;
-        let done = retry(|| {
-            tries += 1;
-            match tries {
-                1 => Err(io::Error::other("locked")),
-                _ => Ok(Some(tries)),
-            }
-        });
-        assert_eq!(done.unwrap(), 2);
-
-        let mut tries = 0;
-        let gone = retry(|| {
-            tries += 1;
-            Err::<Option<()>, _>(io::ErrorKind::NotFound.into())
-        });
-        assert!(gone.is_err());
-        assert_eq!(tries, 1);
-    }
-
-    #[test]
     fn gives_up_on_a_file_that_never_rests() {
         let mut looks = 0;
         let mut copies = 0;
@@ -669,7 +623,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
-        assert_eq!(copies, TRIES);
+        assert_eq!(copies, crate::limit::TRIES);
     }
 
     #[test]
