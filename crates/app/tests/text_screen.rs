@@ -1328,10 +1328,12 @@ fn an_old_result_does_not_pass_for_the_new_one() {
 #[test]
 fn a_mac_removes_with_its_own_key() {
     let fixture = Fixture::with(Some(LIST), vec![own("Tidy", &["trim", "upper"])]);
+    let keys = fixture.frame.global::<Keys>();
+    keys.set_is_mac(false);
     fixture.press(Key::DownArrow);
     fixture.press(Key::Backspace);
     assert_eq!(fixture.bench.borrow().chains.len(), 1);
-    fixture.frame.global::<Keys>().set_is_mac(true);
+    keys.set_is_mac(true);
     fixture.with_control(Key::Return);
     fixture.press(Key::DownArrow);
     // The steps come first, whatever is picked.
@@ -1459,9 +1461,17 @@ fn many_steps_leave_room_for_the_buttons() {
         inside("failed");
         let from = fixture.screen().get_failed_from() as usize;
         assert!(fixture.screen().get_line()[from..].starts_with("33\u{a0}"));
-        // It stands after 32 of 60.
-        let middle = line().absolute_position().y + line().size().height * 32.5 / 60.0;
-        assert!((top - 8.0..top + tall + 8.0).contains(&middle), "{middle}");
+        // The line that it ends in is in sight. Which one that is depends on the font, so the steps
+        // up to there are measured by themselves.
+        let at = line().absolute_position().y;
+        let screen = fixture.screen();
+        let all = screen.get_line();
+        screen.set_line(screen.get_failed_line());
+        turns();
+        let end = at + line().size().height;
+        screen.set_line(all);
+        turns();
+        assert!((top + 14.0..=top + tall).contains(&end), "{end} {top}");
         // And the whole sentence can be read.
         let failure = fixture.screen().get_failure();
         let sentence = || fixture.part(AccessibleRole::Text, &failure);
@@ -1642,7 +1652,10 @@ fn a_screen_reader_gets_the_list_and_both_texts() {
 fn a_long_text_is_scrolled_by_keyboard() {
     let text: String = (0..3_000).map(|n| format!("line {n}\n")).collect();
     let fixture = Fixture::new(Some(&text));
-    assert!(fixture.says("3000 lines, 28890 characters, only the start is shown"));
+    let lang = Lang::new("en", &[]);
+    let count = |key: &str, count| lang.count(&format!("text-tools.{key}"), count, &[]);
+    let (lines, letters) = (count("lines", 3_000), count("characters", 28_890));
+    assert!(fixture.says(&format!("{lines}, {letters}, only the start is shown")));
     fixture.write("upper");
     let result = fixture.screen().get_result().text;
     assert_eq!(result.chars().count(), SHOWN);
