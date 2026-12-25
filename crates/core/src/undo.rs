@@ -47,26 +47,27 @@ impl Store {
 
     /// How many clips there are, without the deleted ones.
     pub fn clips(&self) -> Result<u64, Error> {
-        self.count("deleted_at IS NULL")
+        self.count("clips WHERE deleted_at IS NULL")
     }
 
     /// How many clips `clear_history` would delete.
     pub fn clearable(&self) -> Result<u64, Error> {
-        self.count(UNPROTECTED)
+        self.count(&format!("clips WHERE {UNPROTECTED}"))
     }
 
-    /// How many deleted clips are still in the file, also those that no undo can
+    /// How many deleted clips and groups are still in the file, also those that no undo can
     /// bring back any more. `end_undo` and then `purge_deleted` remove them all.
     pub fn deleted_waiting(&self) -> Result<u64, Error> {
-        self.count("deleted_at IS NOT NULL")
+        let clips = self.count("clips WHERE deleted_at IS NOT NULL")?;
+        Ok(clips + self.count("clip_groups WHERE deleted_at IS NOT NULL")?)
     }
 
-    fn count(&self, which: &str) -> Result<u64, Error> {
-        let clips: i64 = self
+    fn count(&self, what: &str) -> Result<u64, Error> {
+        let found: i64 = self
             .conn
-            .prepare_cached(&format!("SELECT COUNT(*) FROM clips WHERE {which}"))?
+            .prepare_cached(&format!("SELECT COUNT(*) FROM {what}"))?
             .query_row([], |r| r.get(0))?;
-        Ok(clips.max(0) as u64)
+        Ok(found.max(0) as u64)
     }
 
     /// Brings back what the last delete removed and returns how many clips that

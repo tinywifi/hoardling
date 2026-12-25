@@ -1027,12 +1027,12 @@ mod tests {
         (dir, path, store)
     }
 
-    fn until_empty(path: &Path) {
+    fn until_empty(path: &Path, table: &str) {
         let other = rusqlite::Connection::open(path).unwrap();
-        let clips = "SELECT count(*) FROM clips";
+        let rows = format!("SELECT count(*) FROM {table}");
         let start = Instant::now();
         while other
-            .query_row(clips, [], |row| row.get::<_, u32>(0))
+            .query_row(&rows, [], |row| row.get::<_, u32>(0))
             .unwrap()
             > 0
         {
@@ -1055,7 +1055,23 @@ mod tests {
         let other = rusqlite::Connection::open(&path).unwrap();
         let long_ago = "UPDATE clips SET deleted_at = 1";
         assert_eq!(other.execute(long_ago, []).unwrap(), 1, "already gone");
-        until_empty(&path);
+        until_empty(&path, "clips");
+    }
+
+    #[test]
+    fn a_deleted_group_without_clips_leaves_the_file_too() {
+        let (_dir, path, mut store) = store_with(&[]);
+        let group = store.add_group(None, "Divorce").unwrap();
+        let pace = Pace {
+            undo: Duration::from_secs(1),
+            ..Pace::default()
+        };
+        let jobs = spawn_with(store, &Settings::default(), pace, |_| {}).unwrap();
+        with(&jobs, move |store| store.remove_group(group, true).unwrap());
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let long_ago = "UPDATE clip_groups SET deleted_at = 1";
+        assert_eq!(other.execute(long_ago, []).unwrap(), 1, "already gone");
+        until_empty(&path, "clip_groups");
     }
 
     #[test]
@@ -1066,7 +1082,7 @@ mod tests {
             store.set_expires_at(&[ClipId(id)], at).unwrap();
         }
         let _jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
-        until_empty(&path);
+        until_empty(&path, "clips");
     }
 
     // Any program that reads the file keeps the clean-up of an earlier delete from its end.
@@ -1080,7 +1096,7 @@ mod tests {
         let read = "BEGIN; SELECT count(*) FROM clips";
         reader.execute_batch(read).unwrap();
         let _jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
-        until_empty(&path);
+        until_empty(&path, "clips");
     }
 
     /// What the work gives once the worker has done it.
