@@ -829,7 +829,9 @@ export component EditorScreen inherits Rectangle {
                 // What no field and no button wanted.
                 key-pressed(event) => {
                     if event.text == Key.Escape && root.finding {
-                        root.close-find();
+                        // Without a pause, because an Enter after it is meant for the text.
+                        paper.focus();
+                        Editor.finding = false;
                         return accept;
                     }
                     if event.text == Key.F3 {

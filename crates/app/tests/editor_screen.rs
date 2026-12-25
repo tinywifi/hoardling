@@ -529,6 +529,11 @@ fn escape_closes_the_search_and_then_leaves() {
     assert!(fixture.calls().is_empty());
     stage.write("three");
     assert_eq!(fixture.text(), "one three");
+    // An Enter after it is meant for the text.
+    stage.invoke_find();
+    stage.press(Key::Escape);
+    stage.press(Key::Return);
+    assert_eq!(fixture.text(), "one three\n");
     stage.press(Key::Escape);
     assert_eq!(fixture.calls(), ["left"]);
 }
