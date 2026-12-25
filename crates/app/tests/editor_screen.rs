@@ -818,6 +818,7 @@ fn pictures() {
     let german = Lang::new("de", &[]);
     let program = [("program", "Visual Studio Code")];
     type Prepare<'a> = &'a dyn Fn(&Fixture, &Lang);
+    type State<'a> = (&'a str, &'a str, bool, (u32, u32), &'a Lang, Prepare<'a>);
     let search: Prepare = &|fixture, _| {
         fixture.stage.invoke_find();
         fixture.stage.write("word");
@@ -827,7 +828,7 @@ fn pictures() {
         fixture.stage.press(Key::Return);
     };
     let log = server_log();
-    let states: [(&str, &str, bool, (u32, u32), &Lang, Prepare); 15] = [
+    let states: [State; 15] = [
         (
             "prose",
             LETTER,

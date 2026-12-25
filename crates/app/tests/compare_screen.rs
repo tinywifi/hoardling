@@ -393,7 +393,16 @@ fn pictures() {
         .replace("LIMIT 500", "LIMIT 5000")
         .replace("title, ", "");
     type Prepare<'a> = &'a dyn Fn(&Stage);
-    let states: [(&str, &str, &str, bool, (u32, u32), &str, Prepare); 11] = [
+    type State<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        bool,
+        (u32, u32),
+        &'static str,
+        Prepare<'a>,
+    );
+    let states: [State; 11] = [
         (
             "prose",
             OLD_LETTER,
