@@ -20,8 +20,8 @@ const LOCKED: Range<u64> = 1 << 30..(1 << 30) + 512;
 
 /// Copies the history as it is, byte for byte, so an encrypted one stays that and
 /// opens with the key file beside the copy. The caller holds the write lock, and
-/// under that the file and its log belong together.
-pub(crate) fn copy(history: &Path) -> io::Result<()> {
+/// under that the file and its log belong together. Returns how many files it has.
+pub(crate) fn copy(history: &Path) -> io::Result<usize> {
     let unfinished = with_ending(history, UNFINISHED);
     let _ = remove(&unfinished);
     let copied = copy_files(history, &unfinished);
@@ -31,12 +31,16 @@ pub(crate) fn copy(history: &Path) -> io::Result<()> {
     copied
 }
 
-/// Gives the copy its name, right before the change counts.
-pub(crate) fn keep(history: &Path) -> io::Result<PathBuf> {
+/// Gives the copy its name, right before the change counts. An error if it does not
+/// have all its files any more: a virus scanner may have taken one away.
+pub(crate) fn keep(history: &Path, files: usize) -> io::Result<PathBuf> {
     let copy = free_name(history, WHY);
     // The history comes last, so a copy that has it has everything.
     let unfinished = with_ending(history, UNFINISHED);
-    move_history(&unfinished, &copy, &[".key", "-wal", ""])?;
+    if move_history(&unfinished, &copy, &[".key", "-wal", ""])? < files {
+        let _ = remove(&copy);
+        return Err(io::ErrorKind::NotFound.into());
+    }
     settle_folder(&copy);
     Ok(copy)
 }
@@ -49,7 +53,8 @@ pub(crate) fn take_back(history: &Path, copy: Option<&Path>) {
     }
 }
 
-fn copy_files(history: &Path, copy: &Path) -> io::Result<()> {
+fn copy_files(history: &Path, copy: &Path) -> io::Result<usize> {
+    let mut files = 0;
     for ending in ["", "-wal", ".key"] {
         let from = match File::open(with_ending(history, ending)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound && !ending.is_empty() => continue,
@@ -64,8 +69,9 @@ fn copy_files(history: &Path, copy: &Path) -> io::Result<()> {
         #[cfg(unix)]
         std::mem::forget(from);
         copied?;
+        files += 1;
     }
-    Ok(())
+    Ok(files)
 }
 
 // Leaves out what lies in the gap. The files have to be new or at their start.

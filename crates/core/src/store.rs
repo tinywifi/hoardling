@@ -1260,10 +1260,11 @@ fn migrate(
         return Ok((false, None));
     }
     let history = path_of(conn).filter(|_| found > 0);
+    let mut files = 0;
     if found > 0 {
         let no_text = std::io::Error::from(ErrorKind::InvalidFilename);
         let copied = history.ok_or(no_text).and_then(before_update::copy);
-        copied.map_err(Error::NotCopied)?;
+        files = copied.map_err(Error::NotCopied)?;
     }
     let mut copy = None;
     let change = || {
@@ -1274,8 +1275,8 @@ fn migrate(
         if found == 0 && aside.is_some() {
             set_recovered(&tx, aside)?;
         }
-        let kept = history.map(before_update::keep).transpose();
-        copy = kept.map_err(Error::NotCopied)?;
+        let kept = history.map(|history| before_update::keep(history, files));
+        copy = kept.transpose().map_err(Error::NotCopied)?;
         Ok(tx.commit()?)
     };
     if let Err(e) = change() {
@@ -1870,6 +1871,33 @@ mod tests {
         // The other is the journal, which this history has in place of a log.
         assert_eq!(seen.matches("before-update").count(), 1, "{seen}");
         assert!(seen.contains("before-update-new"), "{seen}");
+    }
+
+    // As a virus scanner does.
+    #[test]
+    fn a_copy_of_which_a_file_was_taken_away_stops_the_update() {
+        for taken in ["", "-wal", ".key"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("clips.db");
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            std::fs::write(with_ending(&path, ".key"), "").unwrap();
+            let file = with_ending(&path, &format!(".before-update-new{taken}"));
+            conn.create_scalar_function("take_away", 0, FunctionFlags::empty(), move |_| {
+                std::fs::remove_file(&file).unwrap();
+                Ok(0)
+            })
+            .unwrap();
+            let changes = [
+                "CREATE TABLE seen (files)",
+                "INSERT INTO seen SELECT take_away()",
+            ];
+            migrate(&conn, &changes[..1], None).unwrap();
+            let changed = migrate(&conn, &changes, None);
+            assert!(matches!(changed, Err(Error::NotCopied(_))), "{taken}");
+            assert_eq!(schema_version(&conn, &changes).unwrap(), 1);
+            assert!(before_update::asides(&path).unwrap().is_empty(), "{taken}");
+        }
     }
 
     #[test]
