@@ -1026,8 +1026,64 @@ fn two_backups_to_one_name_do_not_spoil_each_other() {
     }
 }
 
+// The history at `path` gets damaged and is set aside at the next start, which is
+// returned.
+fn damage(path: &Path) -> PathBuf {
+    let mut bytes = fs::read(path).unwrap();
+    bytes[100..200].fill(0xff);
+    fs::write(path, bytes).unwrap();
+    Store::open(path).unwrap().recovered_from.unwrap()
+}
+
 fn to_rescue(path: &Path) -> Option<PathBuf> {
     Store::open(path).unwrap().recovered_from
+}
+
+#[test]
+fn a_restore_does_not_end_the_rescue_of_a_damaged_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = (dir.path().join("clips.db"), dir.path().join("backup.db"));
+    let mut store = open(&path);
+    add(&mut store, "yesterday", 1);
+    store.backup(&to).unwrap();
+    add(&mut store, "today", 2);
+    drop(store);
+    let first = damage(&path);
+    let kept = restore(&to, None, &path).unwrap().unwrap();
+    assert_eq!(to_rescue(&path), Some(first.clone()));
+    assert_eq!(previews(&open(&path)), ["yesterday"]);
+    // One that was in use, and not written by `backup`, takes the note as well.
+    restore(&kept, None, &path).unwrap();
+    assert_eq!(to_rescue(&path), Some(first.clone()));
+
+    // This backup waits for the first one itself. The one that the present history
+    // waits for wins, and it names the first one in turn.
+    let store = open(&path);
+    fs::remove_file(&to).unwrap();
+    store.backup(&to).unwrap();
+    drop(store);
+    let second = damage(&path);
+    restore(&to, None, &path).unwrap();
+    assert_eq!(to_rescue(&path), Some(second));
+    // Nothing is left to wait for in the present one, so the backup's own note counts.
+    let store = open(&path);
+    store.forget_recovered().unwrap();
+    store.forget_recovered().unwrap();
+    drop(store);
+    assert_eq!(to_rescue(&path), None);
+    restore(&to, None, &path).unwrap();
+    assert_eq!(to_rescue(&path), Some(first));
+}
+
+#[test]
+fn a_history_that_was_only_just_set_aside_is_rescued_after_a_restore_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    let damaged = dir.path().join("clips.db.damaged-1");
+    // As if the program had ended before it could start a new history.
+    fs::rename(&path, &damaged).unwrap();
+    assert_eq!(restore(&to, None, &path).unwrap(), None);
+    assert_eq!(to_rescue(&path), Some(damaged));
 }
 
 #[test]

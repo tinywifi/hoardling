@@ -5,7 +5,7 @@ use crate::archive::{Entry, MAX_GROUP_LEVELS, Writer, check_entry};
 use crate::lock::{self, DbKey, Found, LockError};
 use crate::store::{
     self, ENDINGS, Error, Store, add_formats, format_set, index_clip, keep_leftovers, last_aside,
-    move_history, rename, total_size, with_ending,
+    move_history, recovered, rename, set_recovered, total_size, with_ending,
 };
 use crate::{
     Capture, ClipId, GroupId, Incoming, Skipped, count_clips, holds_only_ours, organise,
@@ -489,8 +489,16 @@ const READY: &str = ".restore";
 const READY_KEY: &str = ".restore.key";
 const UNFINISHED: &str = ".restore-new";
 const UNFINISHED_KEY: &str = ".restore-new.key";
-// The one that counts comes first, before its key.
-const COPIES: [&str; 4] = [READY, READY_KEY, UNFINISHED, UNFINISHED_KEY];
+// The one that counts comes first, before its key. The last two are what SQLite can
+// leave beside the unfinished one.
+const COPIES: [&str; 6] = [
+    READY,
+    READY_KEY,
+    UNFINISHED,
+    UNFINISHED_KEY,
+    ".restore-new-wal",
+    ".restore-new-shm",
+];
 
 /// What opens an encrypted backup.
 pub enum Unlock<'a> {
@@ -523,6 +531,12 @@ pub enum Unlock<'a> {
 /// Whoever opens the history before this returns gets [`LockError::InUse`], and so
 /// does this if another restore is running or the encryption is changing. An
 /// encrypted history that is open already is not always noticed.
+///
+/// If the history was waiting for the rest of a damaged one, the restored one is
+/// waiting for it as well, and [`Store::open`] still says `recovered_from`. Only if the
+/// history is encrypted with another key than the backup can nobody tell here. So
+/// keep the `recovered_from` of before, and if it is not named any more, open the
+/// [`Rescue`](crate::Rescue) from it again.
 pub fn restore(
     backup: &Path,
     unlock: Option<Unlock<'_>>,
@@ -615,12 +629,52 @@ fn fetch(backup: &Path, unlock: Option<Unlock<'_>>, history: &Path) -> Result<()
     };
     copy(backup, &new)?;
     check_backup(&new, key.as_ref())?;
+    if let Some(damaged) = still_to_rescue(history, key.as_ref())? {
+        note(&new, key.as_ref(), &damaged)?;
+    }
     if key.is_some() {
         rename(&new_key, &with_ending(history, READY_KEY))?;
     }
     rename(&new, &with_ending(history, READY))?;
     lock::settle_folder(history);
     Ok(())
+}
+
+// The history whose clips `Store::open` would say are still to come into the present
+// one.
+fn still_to_rescue(history: &Path, key: Option<&DbKey>) -> io::Result<Option<PathBuf>> {
+    let there = fs::metadata(history).is_ok_and(|file| file.len() > 0);
+    let from = if there {
+        let noted = || {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let conn = Connection::open_with_flags(history, flags)?;
+            if let Some(key) = key.filter(|_| lock::is_encrypted(history).unwrap_or(false)) {
+                key.apply(&conn)?;
+            }
+            Ok::<_, Error>(recovered(&conn)?)
+        };
+        // Damage must not stop the restore that is there to mend it.
+        let noted = noted().ok().flatten();
+        noted.map(|name| history.with_file_name(name))
+    } else {
+        last_aside(history)?
+            .filter(|last| last.damaged)
+            .map(|last| last.path)
+    };
+    Ok(from.filter(|from| from.exists()))
+}
+
+fn note(copy: &Path, key: Option<&DbKey>, damaged: &Path) -> Result<(), Error> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(copy, flags)?;
+    if let Some(key) = key {
+        key.apply(&conn)?;
+    }
+    // Without a file beside the copy, which would be left out when it is renamed.
+    // After a crash in here the copy is not used.
+    conn.pragma_update(None, "journal_mode", "MEMORY")?;
+    set_recovered(&conn, Some(damaged))?;
+    Ok(conn.close().map_err(|(_, e)| e)?)
 }
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
@@ -892,6 +946,23 @@ mod tests {
         let key = lock::unlock(&path, "secret").unwrap();
         assert_eq!(list(&open_encrypted(&path, &key)), ["MARKERWORD"]);
         assert_eq!(list(&open_encrypted(&kept, &key)), ["later", "MARKERWORD"]);
+    }
+
+    #[test]
+    fn a_restore_does_not_end_the_rescue_of_an_encrypted_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(open(&path));
+        let key = lock::encrypt(&path, "secret").unwrap();
+        let to = dir.path().join("backup.db");
+        open_encrypted(&path, &key).backup(&to).unwrap();
+        fs::copy(with_ending(&path, ".key"), with_ending(&to, ".key")).unwrap();
+        let damaged = with_ending(&path, ".damaged-1");
+        fs::write(&damaged, "").unwrap();
+        set_recovered(&open_encrypted(&path, &key).conn, Some(&damaged)).unwrap();
+        restore(&to, Some(Unlock::Key(&key)), &path).unwrap();
+        let noted = recovered(&open_encrypted(&path, &key).conn).unwrap();
+        assert_eq!(noted.as_deref(), Some("clips.db.damaged-1"));
     }
 
     // The history "present", and a copy of the history "past" that is ready to

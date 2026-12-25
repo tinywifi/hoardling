@@ -1756,8 +1756,8 @@ fn is_history(path: &Path) -> std::io::Result<bool> {
 
 pub(crate) struct Aside {
     ms: u128,
-    damaged: bool,
-    path: PathBuf,
+    pub(crate) damaged: bool,
+    pub(crate) path: PathBuf,
 }
 
 // Of the histories that were at `path`, the one that was set aside last. One with
