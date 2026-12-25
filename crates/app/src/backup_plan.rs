@@ -466,10 +466,18 @@ fn prune(
         .filter_map(|b| Some((b, check(&at(b), Look::Quick)?)))
         .collect();
     // A history that lost most of its clips by mistake must not push out the last backup that
-    // still has them.
-    let before_the_loss = good
-        .iter()
-        .position(|&(_, held)| held > clips.saturating_mul(2) && held >= clips.saturating_add(20));
+    // still has them. Damage in the clips shows only when it is read whole. If all are damaged, the
+    // newest stays, since the drive can be the reason too.
+    let from_before = || {
+        let more = |held| held > clips.saturating_mul(2) && held >= clips.saturating_add(20);
+        good.iter()
+            .enumerate()
+            .filter(move |(_, (_, held))| more(*held))
+    };
+    let before_the_loss = from_before()
+        .find(|(_, (b, _))| check(&at(b), Look::Whole).is_some())
+        .or_else(|| from_before().next())
+        .map(|(place, _)| place);
     let mut removed = Vec::new();
     for (place, (old, _)) in good.iter().enumerate().skip(keep as usize - 1) {
         // One that stays now is tried again after the next backup.
@@ -823,14 +831,17 @@ mod tests {
         Duration::from_secs(n * DAY)
     }
 
-    /// A good file says `ours`, and may say how many clips it holds after that.
+    /// A good file says `ours`, and may say how many clips it holds after that. If it says `hurt` at
+    /// its end, only a whole look finds that out.
     fn held(path: &Path) -> Option<u64> {
         let text = fs::read_to_string(path).ok()?;
-        Some(text.strip_prefix(GOOD)?.trim().parse().unwrap_or(0))
+        let clips = text.strip_prefix(GOOD)?.split_whitespace().next();
+        Some(clips.and_then(|n| n.parse().ok()).unwrap_or(0))
     }
 
-    fn check(path: &Path, _: Look) -> Option<u64> {
-        held(path)
+    fn check(path: &Path, look: Look) -> Option<u64> {
+        let hurt = fs::read_to_string(path).ok()?.ends_with("hurt");
+        held(path).filter(|_| look == Look::Quick || !hurt)
     }
 
     fn write(path: &Path) -> io::Result<()> {
@@ -1222,6 +1233,22 @@ mod tests {
         let small: Vec<_> = (2..5).map(|day| s.holding(day, 1)).collect();
         assert!(!older.exists() && newest_big.exists());
         assert!(!small[0].exists() && !small[1].exists() && small[2].exists());
+        assert_eq!(s.names().len(), 2);
+    }
+
+    #[test]
+    fn a_damaged_backup_from_before_a_loss_takes_no_place_of_a_good_one() {
+        let mut s = Setup::new(5);
+        let good = s.holding(0, 100);
+        let damaged = s.holding(1, 90);
+        fs::write(&damaged, "ours 90 hurt").unwrap();
+        s.settings.keep = 1;
+        s.holding(2, 1);
+        assert!(good.exists() && !damaged.exists());
+        // A look can also fail because of the drive, and this one is all there is.
+        fs::write(&good, "ours 100 hurt").unwrap();
+        s.holding(3, 1);
+        assert!(good.exists());
         assert_eq!(s.names().len(), 2);
     }
 
