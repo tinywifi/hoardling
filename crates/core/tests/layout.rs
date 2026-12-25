@@ -1,4 +1,6 @@
-use hoardling_core::{Added, Capture, ClipId, Expiry, Format, Origin, Pin, Query, Store};
+use hoardling_core::{
+    Added, Capture, ClipId, Expiry, Format, Origin, Pin, Query, Store, holds_only_ours,
+};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -38,6 +40,9 @@ fn a_database_of_the_first_layout_opens() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     old_file(&path);
+    // Fails if a new SQLite words its own tables in another way.
+    let ours = holds_only_ours(&mut Connection::open(&path).unwrap());
+    assert!(ours.unwrap());
     let opened = Store::open(&path).unwrap();
     assert!(opened.recovered_from.is_none());
     let mut store = opened.store;
