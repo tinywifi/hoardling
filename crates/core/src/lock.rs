@@ -1,5 +1,6 @@
 //! Encrypting the history file. The database has a random key, and `<history>.key` beside it
-//! holds that key wrapped with the password, and with the login if the user wants that too.
+//! holds that key wrapped with the password, and with the login or with what sees the person
+//! (Touch ID, Windows Hello) if the user wants that too.
 //!
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
@@ -23,6 +24,8 @@ const KEY_FILE_HEADER: &str = "hoardling-key 1";
 // The file has a few hundred bytes. Anything much larger was not written here.
 const KEY_FILE_MAX_BYTES: u64 = 64 * 1024;
 const LOGIN_MAX_BYTES: usize = 16 * 1024;
+// In the file a byte takes two, so both lines at their longest still leave room for the rest.
+const PRESENCE_MAX_BYTES: usize = 8 * 1024;
 
 // Argon2id with the memory in KiB, the passes and the lanes.
 const MEMORY: u32 = 64 * 1024;
@@ -38,7 +41,8 @@ pub enum LockError {
     Db(rusqlite::Error),
     Io(io::Error),
     WrongPassword,
-    /// The key from the login belongs to another history, or to an earlier encryption of this one.
+    /// The key from the login, or from `presence`, belongs to another history, or to an earlier
+    /// encryption of this one.
     WrongKey,
     /// The key belongs to the key file, but not to the history, for example after one of them came
     /// back from a backup. Damage at the beginning of the history looks the same, so only the user
@@ -67,7 +71,7 @@ impl fmt::Display for LockError {
             LockError::Db(e) => write!(f, "database error: {e}"),
             LockError::Io(e) => write!(f, "file error: {e}"),
             LockError::WrongPassword => write!(f, "the password is wrong"),
-            LockError::WrongKey => write!(f, "the login has no key that fits this history"),
+            LockError::WrongKey => write!(f, "the kept key does not fit this history"),
             LockError::KeyDoesNotFit => write!(
                 f,
                 "the key does not fit the history, or the beginning of the history is damaged"
@@ -145,7 +149,7 @@ impl DbKey {
         Some(key)
     }
 
-    /// Only for `guard` in hoardling-sys, which hands it to the login.
+    /// Only for the two `guard` in hoardling-sys, which hand it to the login or to `presence`.
     pub fn bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -256,28 +260,57 @@ pub fn unlock(db: &Path, password: &str) -> Result<DbKey, LockError> {
     )
 }
 
-/// `key` is what `unguard` in hoardling-sys made of `login_blob`.
+/// `key` is what `unguard` in hoardling-sys made of `login_blob` or `presence_blob`.
 pub fn unlock_with_login(db: &Path, key: &[u8]) -> Result<DbKey, LockError> {
     let key = DbKey::from_bytes(key).ok_or(LockError::WrongKey)?;
     KeyFile::read(db)?.confirm(&key)?;
     Ok(key)
 }
 
-/// What `guard` in hoardling-sys returned, if the history can be unlocked with the login.
+/// What `guard::guard` in hoardling-sys returned, if the history can be unlocked with the login.
 pub fn login_blob(db: &Path) -> Result<Option<Vec<u8>>, LockError> {
+    blob(db, "login")
+}
+
+pub fn set_login_blob(db: &Path, blob: Option<&[u8]>) -> Result<(), LockError> {
+    set_blob(db, "login", blob, LOGIN_MAX_BYTES)
+}
+
+/// What `presence::guard` in hoardling-sys returned, if the history can be unlocked with Touch ID
+/// or Windows Hello.
+pub fn presence_blob(db: &Path) -> Result<Option<Vec<u8>>, LockError> {
+    blob(db, "presence")
+}
+
+pub fn set_presence_blob(db: &Path, blob: Option<&[u8]>) -> Result<(), LockError> {
+    set_blob(db, "presence", blob, PRESENCE_MAX_BYTES)
+}
+
+fn blob(db: &Path, name: &str) -> Result<Option<Vec<u8>>, LockError> {
     let file = KeyFile::read(db)?;
-    file.find("login")
+    file.find(name)
         .map(|blob| unhex(blob).ok_or(LockError::KeyFileDamaged))
         .transpose()
 }
 
-pub fn set_login_blob(db: &Path, blob: Option<&[u8]>) -> Result<(), LockError> {
-    if blob.is_some_and(|b| b.is_empty() || b.len() > LOGIN_MAX_BYTES) {
+/// Whether the password in the key file is undamaged, also if only the login was used to unlock.
+/// `change_password` repairs it.
+pub fn check_key_file(db: &Path) -> Result<(), LockError> {
+    let file = KeyFile::read(db)?;
+    let sound = file
+        .find("password")
+        .and_then(|line| line.rsplit_once(' '))
+        .is_some_and(|(line, sum)| sum == checksum(line));
+    sound.then_some(()).ok_or(LockError::KeyFileDamaged)
+}
+
+fn set_blob(db: &Path, name: &str, blob: Option<&[u8]>, max: usize) -> Result<(), LockError> {
+    if blob.is_some_and(|b| b.is_empty() || b.len() > max) {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
     let _alone = alone(db)?;
     let mut file = KeyFile::read(db)?;
-    file.set("login", blob.map(hex));
+    file.set(name, blob.map(hex));
     file.write(db)
 }
 
@@ -602,7 +635,8 @@ impl KeyFile {
         if bytes.len() as u64 > KEY_FILE_MAX_BYTES {
             return Err(LockError::KeyFileDamaged);
         }
-        let text = String::from_utf8(bytes).map_err(|_| LockError::KeyFileDamaged)?;
+        // A damaged byte must not stop the ways to unlock that are in the other lines.
+        let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<String> = text.lines().map(Into::into).collect();
         if lines.first().is_none_or(|l| l != KEY_FILE_HEADER) {
             return Err(LockError::KeyFileDamaged);

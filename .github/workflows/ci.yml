@@ -27,6 +27,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Clipboard and focus are shared by the whole desktop session.
       - run: cargo test --workspace --no-fail-fast -- --test-threads=1
+        env:
+          # Some tests hand a file to another account, which only root may do.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
       - run: cargo test -p hoardling-sys --test https -- --ignored --nocapture
         if: ${{ !cancelled() && runner.os == 'Windows' }}
       # The ARM program is built on request only, so this is where a change that
