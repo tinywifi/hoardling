@@ -153,6 +153,7 @@ export global Groups {
     public function choose(id: string) {
         if !self.too-soon && !id.is-empty {
             self.notice = "";
+            self.wait();
             self.chosen(id);
         }
     }
@@ -160,12 +161,14 @@ export global Groups {
     public function do(action: string) {
         if !self.too-soon && !self.marked-id.is-empty {
             self.notice = "";
+            self.wait();
             self.act(action, self.marked-id);
         }
     }
 
     public function answer(with-clips: bool) {
         if !self.too-soon {
+            self.wait();
             self.answered(self.asked-id, with-clips);
         }
     }
@@ -175,6 +178,11 @@ export global Groups {
         self.by-hand = true;
         self.marked = row;
         self.name-mark(false);
+    }
+
+    // The store may take a while, and until it answers nothing on the screen has changed.
+    function wait() {
+        self.turn += 1;
     }
 
     // A person did something that only makes sense for what stands there now, so they have seen it.

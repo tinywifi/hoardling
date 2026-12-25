@@ -654,6 +654,8 @@ struct State {
     rows: Rc<VecModel<PickRow>>,
     actions: Rc<VecModel<GroupAction>>,
     calls: Vec<String>,
+    /// What the store was asked and has not answered yet. Without it the store answers at once.
+    jobs: Option<Vec<Box<dyn FnOnce()>>>,
 }
 
 impl State {
@@ -671,6 +673,7 @@ impl State {
             rows: Rc::default(),
             actions: Rc::default(),
             calls: Vec::new(),
+            jobs: None,
         }
     }
 
@@ -1255,6 +1258,15 @@ fn refresh(frame: &Frame, state: &RefCell<State>) {
     }
 }
 
+/// The store has a thread of its own. Until it answers, nothing on the screen changes.
+fn ask_store(state: &RefCell<State>, job: impl FnOnce() + 'static) {
+    if let Some(jobs) = &mut state.borrow_mut().jobs {
+        jobs.push(Box::new(job));
+        return;
+    }
+    job();
+}
+
 fn connect(frame: &Frame, state: &Rc<RefCell<State>>) {
     let screen = frame.global::<Groups>();
     let hold = || (frame.as_weak(), state.clone());
@@ -1299,8 +1311,12 @@ fn connect(frame: &Frame, state: &Rc<RefCell<State>>) {
     });
     let (weak, now) = hold();
     screen.on_chosen(move |id: SharedString| {
-        let step = now.borrow().picked(now.borrow().pick, &target(&now, &id));
-        go_on(&weak.unwrap(), &now, step);
+        let (pick, target) = (now.borrow().pick, target(&now, &id));
+        let (frame, state) = (weak.unwrap(), now.clone());
+        ask_store(&now, move || {
+            let step = state.borrow().picked(pick, &target);
+            go_on(&frame, &state, step);
+        });
     });
     let (weak, now) = hold();
     screen.on_act(move |action: SharedString, id: SharedString| {
@@ -1318,8 +1334,11 @@ fn connect(frame: &Frame, state: &Rc<RefCell<State>>) {
             (_, "move-group") => Pick::MoveWhich,
             _ => Pick::Delete,
         };
-        let step = now.borrow().picked(pick, &target(&now, &id));
-        go_on(&frame, &now, step);
+        let (target, state) = (target(&now, &id), now.clone());
+        ask_store(&now, move || {
+            let step = state.borrow().picked(pick, &target);
+            go_on(&frame, &state, step);
+        });
     });
     let (weak, now) = hold();
     screen.on_named(move |name| {
@@ -1343,12 +1362,14 @@ fn connect(frame: &Frame, state: &Rc<RefCell<State>>) {
     });
     let (weak, now) = hold();
     screen.on_answered(move |id: SharedString, with_clips| {
-        let frame = weak.unwrap();
-        let step = now.borrow().answered(id.parse().unwrap(), with_clips);
-        if step.is_err() {
-            leave(&frame, &now);
-        }
-        go_on(&frame, &now, step);
+        let (frame, state) = (weak.unwrap(), now.clone());
+        ask_store(&now, move || {
+            let step = state.borrow().answered(id.parse().unwrap(), with_clips);
+            if step.is_err() {
+                leave(&frame, &state);
+            }
+            go_on(&frame, &state, step);
+        });
     });
 }
 
@@ -1567,6 +1588,17 @@ impl Fixture {
 
     fn calls(&self) -> Vec<String> {
         std::mem::take(&mut self.state.borrow_mut().calls)
+    }
+
+    /// The store answers all that it was asked. Returns how much that was.
+    fn store_answers(&self) -> usize {
+        let jobs = self.state.borrow_mut().jobs.replace(Vec::new()).unwrap();
+        let asked = jobs.len();
+        for job in jobs {
+            job();
+        }
+        wait(1);
+        asked
     }
 }
 
@@ -2459,6 +2491,42 @@ fn a_held_key_or_tab_does_not_end_the_pause() {
     assert_eq!(fixture.described(), "Back");
     fixture.press_at_once(Key::Return);
     assert_eq!(fixture.screen().get_step(), GroupStep::Name);
+}
+
+/// The step has not changed yet when the second one comes.
+#[test]
+fn a_second_click_or_enter_asks_a_slow_store_nothing() {
+    let fixture = Fixture::with(|state| state.jobs = Some(Vec::new()));
+    let enter_twice = || {
+        fixture.press(Key::Return);
+        wait(100);
+        fixture.press_at_once(Key::Return);
+        assert_eq!(fixture.store_answers(), 1);
+    };
+    let click_twice = |label: &str| {
+        let at = fixture.point_on(&fixture.button(label));
+        wait(PAUSE);
+        fixture.click_at(at);
+        wait(100);
+        fixture.click_at(at);
+        assert_eq!(fixture.store_answers(), 1, "{label}");
+    };
+    fixture.go_to(8);
+    fixture.tab_to("Delete group");
+    enter_twice();
+    assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
+    assert!(fixture.calls().is_empty());
+    click_twice("Keep the clips");
+    assert_eq!(fixture.calls(), ["deleted 8, clips false"]);
+    // Nothing says that the group is gone, which the second answer would have found.
+    assert_eq!(fixture.screen().get_notice(), "");
+
+    fixture.go_to(9);
+    click_twice("Move group");
+    fixture.go_to(1);
+    enter_twice();
+    assert_eq!(fixture.calls(), ["group 9 into 1"]);
+    assert_eq!(fixture.screen().get_notice(), "");
 }
 
 #[test]
