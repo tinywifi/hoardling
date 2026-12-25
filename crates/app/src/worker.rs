@@ -340,11 +340,23 @@ impl<F: Fn(Reply)> Worker<F> {
                 return self.unsaved.push_front(next);
             }
             self.tidy.clip_added(Instant::now());
-            if let Ok(Added::New(id)) = added {
-                let now = next.made.at;
-                self.fresh
-                    .retain(|(_, made)| now.saturating_duration_since(made.at) <= MARK_WAIT);
-                self.fresh.push((id, next.made));
+            match added {
+                Ok(Added::New(id)) => {
+                    let now = next.made.at;
+                    self.fresh
+                        .retain(|(_, made)| now.saturating_duration_since(made.at) <= MARK_WAIT);
+                    self.fresh.push((id, next.made));
+                }
+                Ok(Added::Moved(id)) => {
+                    // A program can take several steps for one copy.
+                    let Made { by, at } = &next.made;
+                    for (_, made) in self.fresh.iter_mut().filter(|(one, _)| *one == id) {
+                        if by.iter().any(|source| made.is_right_before(source, *at)) {
+                            made.at = *at;
+                        }
+                    }
+                }
+                _ => {}
             }
             (self.reply)(match added {
                 Ok(Added::New(_) | Added::Moved(_)) => {

@@ -602,3 +602,29 @@ fn a_list_does_not_wait_while_a_private_clip_cannot_be_removed() {
     assert!(matches!(worker.next(), Reply::Changed));
     assert!(worker.list("").is_empty());
 }
+
+#[test]
+fn the_time_for_the_mark_counts_from_the_last_step_of_a_copy() {
+    let worker = Worker::new(&Settings::default());
+    let (start, ms) = (Instant::now(), Duration::from_millis);
+    let text: (&str, &[u8]) = ("text/plain", b"secret");
+    let both = [text, ("text/html", b"<b>secret</b>")];
+    worker.send(copy_by(&["Vault"], &[text], start));
+    worker.send(copy_by(&["Vault"], &both, start + ms(400)));
+    // The same text of another program is not a step of it.
+    worker.send(copy_by(&["Mail"], &[text], start + ms(800)));
+    worker.send(marked_by("Vault", start + ms(900)));
+    // Three copies and one removal.
+    for _ in 0..4 {
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    assert!(worker.list("").is_empty());
+
+    worker.send(copy_by(&["Vault"], &[text], start));
+    worker.send(copy_by(&["Mail"], &[text], start + ms(400)));
+    worker.send(marked_by("Vault", start + ms(900)));
+    for _ in 0..2 {
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    assert_eq!(worker.lines(""), ["secret"]);
+}
