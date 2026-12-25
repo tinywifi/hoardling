@@ -148,6 +148,8 @@ pub struct State<'a> {
     pub history: Option<(&'a Path, &'a str)>,
     /// What `rules_view::compile` found wrong with the rules.
     pub problems: &'a [RuleProblem],
+    /// The last text of the person's own between clips, from `own_separator`.
+    pub separator: &'a str,
 }
 
 #[derive(Clone, PartialEq)]
@@ -191,7 +193,7 @@ pub struct Item {
 /// One of the values of a choice: `name` goes to `change`, `label` is shown.
 #[derive(Clone, PartialEq)]
 pub struct Named {
-    pub name: &'static str,
+    pub name: String,
     pub label: String,
 }
 
@@ -200,6 +202,8 @@ pub struct Named {
 pub struct Field {
     pub name: String,
     pub label: String,
+    /// A description, where the label alone would mislead.
+    pub text: String,
     pub part: Part,
 }
 
@@ -223,8 +227,13 @@ pub enum Widget {
     },
     /// A table with a fixed set of names, which are its fields.
     Table,
-    /// The keys as a person reads them. The recorder changes them.
-    Key(String),
+    /// The recorder changes it.
+    Key {
+        /// As a person reads them, or empty.
+        keys: String,
+        /// What stands there without keys.
+        none: String,
+    },
     /// Another screen changes this setting.
     Screen {
         id: &'static str,
@@ -395,7 +404,7 @@ fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -
     match entry.id {
         "language" => return language(&text(), lang),
         "paste-separator" => {
-            let (choices, chosen) = separator(&text(), lang);
+            let (choices, chosen) = separator(&text(), state.separator, lang);
             return Widget::Choice { choices, chosen };
         }
         _ => {}
@@ -415,7 +424,10 @@ fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -
             choices: named(entry.id, names, lang),
             chosen: position(names, &text()),
         },
-        Control::Key => Widget::Key(hotkeys::name(&text(), |_| None)),
+        Control::Key => Widget::Key {
+            keys: hotkeys::name(&text(), |_| None),
+            none: lang.say("settings.no-key", &[]),
+        },
         Control::List => match &value {
             Some(Value::InlineTable(_)) => Widget::Table,
             _ => Widget::List {
@@ -487,31 +499,39 @@ fn set_there(settings: &Settings, id: &str, lang: &Lang) -> String {
     lang.count(key, count as u64, &[])
 }
 
+const SEPARATORS: [(&str, &str); 3] = [
+    ("\n", "choice.paste-separator.line"),
+    ("\t", "choice.paste-separator.tab"),
+    (",", "choice.paste-separator.comma"),
+];
+
+/// The text between clips if it is one of the person's own. The screen remembers the last one before
+/// every change, so that nothing is lost by a look at the other choices.
+pub fn own_separator(settings: &Settings) -> Option<&str> {
+    let text = settings.paste_separator.as_str();
+    (!SEPARATORS.iter().any(|(name, _)| *name == text)).then_some(text)
+}
+
 // The last one is a text of the person's own, which stands in a field beneath.
-fn separator(written: &str, lang: &Lang) -> (Vec<Named>, usize) {
-    let choices = [
-        ("\n", "choice.paste-separator.line"),
-        ("\t", "choice.paste-separator.tab"),
-        (",", "choice.paste-separator.comma"),
-        ("", "choice.paste-separator.own"),
-    ];
-    let chosen = choices.iter().position(|(name, _)| *name == written);
-    let named = |(name, key)| Named {
-        name,
+fn separator(written: &str, own: &str, lang: &Lang) -> (Vec<Named>, usize) {
+    let chosen = SEPARATORS.iter().position(|(name, _)| *name == written);
+    let own = (own, "choice.paste-separator.own");
+    let named = |(name, key): (&str, &str)| Named {
+        name: name.to_string(),
         label: lang.say(key, &[]),
     };
-    let own = choices.len() - 1;
-    (choices.map(named).into(), chosen.unwrap_or(own))
+    let choices = SEPARATORS.into_iter().chain([own]).map(named);
+    (choices.collect(), chosen.unwrap_or(SEPARATORS.len()))
 }
 
 // A code that no file has shows what is in force. The settings keep it until the person picks.
 fn language(written: &str, lang: &Lang) -> Widget {
     let system = Named {
-        name: "system",
+        name: "system".to_string(),
         label: lang.say("choice.language.system", &[]),
     };
     let shipped = Lang::languages().map(|(name, own)| Named {
-        name,
+        name: name.to_string(),
         label: own.to_string(),
     });
     let choices: Vec<Named> = std::iter::once(system).chain(shipped).collect();
@@ -528,8 +548,8 @@ fn language(written: &str, lang: &Lang) -> Widget {
 
 /// `of` is the setting, or the part of a table, whose values these are.
 fn named(of: &str, names: &'static [&'static str], lang: &Lang) -> Vec<Named> {
-    let named = |&name: &&'static str| Named {
-        name,
+    let named = |name: &&'static str| Named {
+        name: name.to_string(),
         label: lang.say(&format!("choice.{of}.{name}"), &[]),
     };
     names.iter().map(named).collect()
@@ -540,13 +560,13 @@ fn fields(settings: &Settings, entry: &help::Entry, lang: &Lang) -> Vec<Field> {
         Some(Value::InlineTable(table)) if screen(entry.id).is_none() => parts(&table, lang),
         Some(Value::String(text)) if entry.id == "paste-separator" => {
             let text = text.into_value();
-            let (mut choices, chosen) = separator(&text, lang);
-            if chosen + 1 < choices.len() {
+            if own_separator(settings).is_none() {
                 return Vec::new();
             }
             vec![Field {
                 name: String::new(),
-                label: choices.remove(chosen).label,
+                label: lang.say("choice.paste-separator.own", &[]),
+                text: String::new(),
                 part: Part::Text {
                     text,
                     hint: lang.say("settings.nothing", &[]),
@@ -580,6 +600,10 @@ fn parts(table: &InlineTable, lang: &Lang) -> Vec<Field> {
         Field {
             name: name.to_string(),
             label,
+            text: match name {
+                "other" => lang.say("settings.other-clips", &[]),
+                _ => String::new(),
+            },
             part,
         }
     };
@@ -840,6 +864,7 @@ pub fn change(settings: &Settings, id: &str, new: New, lang: &Lang) -> Result<Se
     check_range(entry.control, &new, label, lang)?;
     if entry.control == Control::Key
         && let New::Text(text) = &new
+        && !text.is_empty()
         && let Err(why) = global_hotkey(text)
     {
         return Err(format!("{label}: {}.", hotkey_refusal(&why, lang)));
@@ -1031,8 +1056,8 @@ mod tests {
         }
     }
 
-    fn names(choices: &[Named]) -> Vec<&'static str> {
-        choices.iter().map(|c| c.name).collect()
+    fn names(choices: &[Named]) -> Vec<&str> {
+        choices.iter().map(|c| c.name.as_str()).collect()
     }
 
     fn hits(list: &[Section], typed: &str) -> Vec<Section> {
@@ -1092,7 +1117,7 @@ mod tests {
                     | (Widget::Choice { .. }, Control::Choice(_) | Control::Text)
                     | (Widget::Text { .. }, Control::Text)
                     | (Widget::List { .. } | Widget::Table, Control::List)
-                    | (Widget::Key(_), Control::Key)
+                    | (Widget::Key { .. }, Control::Key)
                     | (Widget::Button { .. }, Control::None)
             );
             assert!(fits, "{}", entry.id);
@@ -1155,6 +1180,9 @@ mod tests {
         };
         assert_eq!((images.value, images.unit.as_str()), (90, "days"));
         assert_eq!(images.none.as_deref(), Some("like all clips"));
+        let texts = fields(&list, "kind-limits").iter().map(|f| f.text.as_str());
+        let other = "Clips of other kinds, neither text, image nor files.";
+        assert_eq!(texts.collect::<Vec<_>>(), ["", "", other]);
         assert_eq!(
             images.refusal,
             "Images must be a whole number from 1 to 10000000, or 0 to follow \"Keep history for\"."
@@ -1207,6 +1235,20 @@ mod tests {
         }
         let own = changed_to(&set(","), "paste-separator", New::Text(String::new())).unwrap();
         assert_eq!(fields(&all(&own), "paste-separator").len(), 1);
+
+        // It comes back after a look at the other choices.
+        assert_eq!(own_separator(&set(" / ")), Some(" / "));
+        assert_eq!(own_separator(&set("\t")), None);
+        let state = State {
+            separator: " / ",
+            ..State::default()
+        };
+        let list = sections(&set(","), state, &english());
+        let Widget::Choice { choices, chosen } = &item(&list, "paste-separator").unwrap().widget
+        else {
+            panic!("no choice");
+        };
+        assert_eq!((names(choices)[3], *chosen), (" / ", 2));
     }
 
     #[test]
@@ -1295,6 +1337,22 @@ mod tests {
         );
         assert_eq!(held("skip-patterns"), Some("This pattern cannot be read."));
         assert_eq!(held("only-apps"), None);
+    }
+
+    #[test]
+    fn a_hotkey_reads_as_its_keys_or_as_none() {
+        let shown = |hotkey: &str| {
+            let settings = Settings {
+                hotkey: hotkey.to_string(),
+                ..Settings::default()
+            };
+            match &item(&all(&settings), "hotkey").unwrap().widget {
+                Widget::Key { keys, none } => (keys.clone(), none.clone()),
+                _ => panic!("no key"),
+            }
+        };
+        assert_eq!(shown("F9"), ("F9".to_string(), "no key".to_string()));
+        assert_eq!(shown("").0, "");
     }
 
     #[test]
@@ -1435,7 +1493,7 @@ mod tests {
             Widget::Text { text, .. } => New::Text(format!("{text}x")),
             Widget::List { .. } => New::Added("x".to_string()),
             Widget::Table => another_part(item.fields.last()?),
-            Widget::Key(_) => New::Text("Ctrl+Alt+H".to_string()),
+            Widget::Key { .. } => New::Text("Ctrl+Alt+H".to_string()),
             Widget::Screen { .. } | Widget::Button { .. } => return None,
         })
     }
