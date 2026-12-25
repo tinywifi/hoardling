@@ -3128,6 +3128,40 @@ fn the_result_shows_where_the_text_changed() {
     assert!(result.starts_with('\u{2026}') && result.ends_with('\u{2026}'));
 }
 
+/// When something moves next without anybody touching it.
+fn due() -> Option<Duration> {
+    wait(3_000);
+    wait(1);
+    slint::platform::duration_until_next_timer_update()
+}
+
+#[test]
+fn a_screen_at_rest_runs_no_timer() {
+    let fixture = Fixture::new(lived_in());
+    fixture.test(typed("Card 4111 1111 1111 1111"), from("Slack.exe"));
+    assert_eq!(fixture.rules().get_steps().row_count(), 1);
+    assert_eq!(due(), None);
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.write("Signal");
+    fixture.press(Key::Return);
+    fixture.press(Key::Delete);
+    assert_eq!(due(), None);
+}
+
+#[test]
+fn an_excerpt_is_written_as_it_is() {
+    let fixture = Fixture::new(lived_in());
+    let text = "# 4111 1111 1111 1111\n\n* a\n<b>\u{a0}\\_x_ [y](z)";
+    let height = |text: &str| {
+        fixture.test(typed(text), from("Slack.exe"));
+        fixture.part(AccessibleRole::Text, text).size().height
+    };
+    // Four lines, whose heights are rounded together.
+    let one = height("4111 1111 1111 1111");
+    assert_eq!((height(text) / one).round(), 4.0);
+}
+
 /// How many pixels of the page on the right have a colour.
 fn count(picture: &[Rgb8Pixel], colour: slint::Color) -> usize {
     let colour = Rgb8Pixel::new(colour.red(), colour.green(), colour.blue());
@@ -3512,6 +3546,16 @@ fn pictures() {
                     typed("2 onions, 400 g chickpeas, coconut milk"),
                     from("Signal.exe"),
                 );
+            }),
+        ),
+        (
+            "test-signs",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(|f| {
+                let text = "# **4111** 4111 1111 1111 1111\n\n* a\n<b>\u{a0}\\_x_ [y](z)";
+                f.test(typed(text), from("Slack.exe"));
             }),
         ),
         (

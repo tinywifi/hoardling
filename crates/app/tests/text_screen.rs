@@ -478,7 +478,8 @@ impl Bench {
             places.push(from..line.len());
         }
         let several = all.len() > 1 || !self.steps.is_empty() || self.own().is_some();
-        screen.set_line(if several { line.into() } else { "".into() });
+        let line = if several { line } else { String::new() };
+        screen.set_line(line.as_str().into());
         screen.set_steps(self.steps.len() as i32);
         let kept = self.chains.iter().any(|chain| {
             let ids = all.iter().map(|tool| tool.id());
@@ -526,6 +527,7 @@ impl Bench {
         screen.set_nameable(all.len() > 1 && !kept && failure.is_empty());
         screen.set_failed_from(failed.start as i32);
         screen.set_failed_to(failed.end as i32);
+        screen.set_failed_line(line[..failed.end].into());
         screen.set_result(result);
         screen.set_failure(failure.into());
         screen.set_ready(true);
@@ -1420,6 +1422,19 @@ fn a_text_that_scrolls_has_a_name() {
         .match_accessible_role(AccessibleRole::Text);
     let inside = inside.find_all();
     assert_eq!(inside[0].accessible_label().unwrap(), text);
+}
+
+#[test]
+fn a_window_without_the_focus_runs_no_timer() {
+    let fixture = Fixture::new(Some("[1, 2]"));
+    fixture.write("upper");
+    fixture.with_control(Key::Return);
+    fixture.write("decode base64");
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    wait(3_000);
+    wait(1);
+    let due = slint::platform::duration_until_next_timer_update();
+    assert_eq!(due, None);
 }
 
 #[test]

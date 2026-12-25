@@ -51,6 +51,8 @@ export global TextTools {
     // The step that failed, in bytes of `line`.
     in property <int> failed-from;
     in property <int> failed-to;
+    // `line` up to there.
+    in property <string> failed-line;
 
     in property <ToolText> original;
     in property <ToolText> result;
@@ -469,7 +471,10 @@ export component TextScreen inherits Rectangle {
         list.content-y = 0;
     }
 
+    // `Calm` does the same around a page, but the keys of this one come from the search field.
     function change() {
+        // For a press that has begun already.
+        Describe.turn-page();
         root.settling = true;
         moment.restart();
     }
@@ -650,6 +655,17 @@ export component TextScreen inherits Rectangle {
 
                         // However many there are, the buttons below stay in the window.
                         trail := Scrolled {
+                            property <string> line: TextTools.line;
+                            // The last step is the one that people work on.
+                            property <length> goal: TextTools.failed-to > 0 ? to-failed.preferred-height : steps.height;
+
+                            function follow() {
+                                self.show(self.goal - Theme.body - 4px, Theme.body + 4px);
+                            }
+
+                            init => { self.follow(); }
+                            changed line => { self.follow(); }
+                            changed goal => { self.follow(); }
                             height: min(steps.preferred-height + 4px, root.roomy ? 72px : 40px);
                             help: { label: TextTools.line-label };
                             content: steps.height;
@@ -659,18 +675,21 @@ export component TextScreen inherits Rectangle {
                                 y: 0;
                                 width: trail.free;
                                 height: self.preferred-height;
-                                text: TextTools.line;
+                                plain: TextTools.line;
                                 from: TextTools.failed-from;
                                 to: TextTools.failed-to;
                                 selection-background-color: Theme.refused;
-                                // The last step is the one that people work on.
-                                cursor-position-changed(at) => {
-                                    if self.to > 0 {
-                                        trail.show(at.y, Theme.body + 4px);
-                                    } else {
-                                        trail.scroll-to(self.height);
-                                    }
-                                }
+                            }
+
+                            // Slint does not say where a letter of a text stands, only how high it is.
+                            to-failed := Marked {
+                                x: 0;
+                                y: 0;
+                                width: trail.free;
+                                height: self.preferred-height;
+                                visible: false;
+                                accessible-role: none;
+                                plain: TextTools.failed-line;
                             }
                         }
                     }

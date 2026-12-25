@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Dot, Keys, Label, Link, Notice, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Button, Calm, Dot, Keys, Label, Link, Notice, QuietLabel, Switch, Table, TextLine } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 // A line on the left: one of the kinds of rules, or the test of all of them.
@@ -161,9 +161,7 @@ global State {
     // What was typed into the field in focus.
     in-out property <int> field;
     in-out property <string> draft;
-    // Something else stands under the pointer or the keys than a moment ago. The next click or Enter
-    // may still be meant for how it was before.
-    in-out property <bool> settling;
+    // Goes up when something else stands under the pointer or the keys than a moment ago.
     out property <int> changes;
     // Open this one as soon as its list is there.
     in-out property <int> sought;
@@ -183,33 +181,31 @@ global State {
     }
 
     public function change() {
-        self.settling = true;
         self.changes += 1;
     }
 }
 
-// A text with a part of it marked. Only a text field can draw something behind a few letters of a
-// text that wraps: its selection.
-export component Marked inherits TextInput {
+// A text with a part of it marked. Only a selection can be drawn behind a few letters of a text that
+// wraps. In a text field it would start the timer of the blinking caret, which then never stops.
+export component Marked inherits StyledText {
+    in property <string> plain;
     in property <int> from;
     in property <int> to;
 
-    enabled: false;
-    single-line: false;
-    wrap: word-wrap;
-    color: Theme.text;
-    font-size: Theme.body;
+    text: @markdown("\{root.plain}");
+    default-color: Theme.text;
+    default-font-size: Theme.body;
     selection-background-color: Theme.marked;
     selection-foreground-color: Theme.text;
     accessible-role: text;
-    accessible-label: root.text;
+    accessible-label: root.plain;
 
     function mark() {
         self.set-selection-offsets(root.from, root.to);
     }
 
     init => { root.mark(); }
-    changed text => { root.mark(); }
+    changed plain => { root.mark(); }
     changed from => { root.mark(); }
     changed to => { root.mark(); }
 }
@@ -316,15 +312,17 @@ component Face inherits TouchArea {
     callback chosen();
 
     property <string> began-on;
+    property <int> began-at;
 
     pointer-event(event) => {
         if event.kind == PointerEventKind.down {
             Describe.close();
             self.began-on = self.subject;
+            self.began-at = Describe.turns;
         }
     }
     clicked => {
-        if self.began-on == self.subject && !State.settling {
+        if self.began-on == self.subject && self.began-at == Describe.turns {
             self.chosen();
         }
     }
@@ -523,12 +521,6 @@ component RuleRows inherits Described {
         }
     }
 
-    function put-back() {
-        if !State.settling {
-            root.plan(Then.undo, 0);
-        }
-    }
-
     pure function is-seen(y: length, height: length) -> bool {
         let top = lines.y + y;
         return top + height > root.view-top - Theme.row && top < root.view-top + root.view-height + Theme.row;
@@ -563,7 +555,7 @@ component RuleRows inherits Described {
         }
         key-pressed(event) => {
             if Keys.press(event) {
-                if !event.repeat && !State.settling {
+                if !event.repeat {
                     root.choose(root.current);
                 }
             } else if event.text == Key.UpArrow && Keys.alone(event) && root.current > 0 {
@@ -614,7 +606,7 @@ component RuleRows inherits Described {
 
         if root.list.gone-at == 0: Undo {
             text: root.list.gone;
-            opened => { root.put-back(); }
+            opened => { root.plan(Then.undo, 0); }
         }
 
         for rule[index] in root.list.rules: row := VerticalLayout {
@@ -747,11 +739,7 @@ component RuleRows inherits Described {
                             root.turn = -1;
                         }
                     }
-                    edited(on) => {
-                        if !State.settling {
-                            Rules.part-switched(rule.id, part.id, on);
-                        }
-                    }
+                    edited(on) => { Rules.part-switched(rule.id, part.id, on); }
                 }
 
                 HorizontalLayout {
@@ -763,11 +751,7 @@ component RuleRows inherits Described {
 
                         changed at => { State.stand("remove", self.at); }
                         help: Rules.remove;
-                        chosen => {
-                            if !State.settling {
-                                root.plan(Then.remove, rule.id);
-                            }
-                        }
+                        chosen => { root.plan(Then.remove, rule.id); }
                     }
                 }
             }
@@ -779,7 +763,7 @@ component RuleRows inherits Described {
 
             if root.list.gone-at == row.place: Undo {
                 text: root.list.gone;
-                opened => { root.put-back(); }
+                opened => { root.plan(Then.undo, 0); }
             }
         }
 
@@ -879,11 +863,7 @@ component TestPage inherits VerticalLayout {
                         self.focus();
                     }
                 }
-                opened => {
-                    if !State.settling {
-                        root.followed(step);
-                    }
-                }
+                opened => { root.followed(step); }
             }
 
             if !step.excerpt.is-empty: HorizontalLayout {
@@ -891,7 +871,7 @@ component TestPage inherits VerticalLayout {
                 padding-top: 4px;
 
                 Marked {
-                    text: step.excerpt;
+                    plain: step.excerpt;
                     from: step.from;
                     to: step.to;
                     horizontal-alignment: step.rtl ? right : left;
@@ -1004,13 +984,7 @@ export component RulesScreen inherits Rectangle {
         }
     }
 
-    changed changes => { moment.restart(); }
-
-    moment := Timer {
-        interval: 500ms;
-        running: State.settling;
-        triggered => { State.settling = false; }
-    }
+    changed changes => { calm.restart(); }
 
     changed moves => { root.show-focus(); }
 
@@ -1191,7 +1165,8 @@ export component RulesScreen inherits Rectangle {
             background: Theme.line;
         }
 
-        Rectangle {
+        // The names on the left only lead here, and do that at once.
+        calm := Calm {
             x: line.x + line.width;
             width: parent.width - self.x;
 
@@ -1201,9 +1176,11 @@ export component RulesScreen inherits Rectangle {
                 width: parent.width - self.x;
                 mouse-drag-pan-enabled: false;
                 content-height: page.preferred-height;
-                // A sentence came or went, and what stands below it moved.
+                // A sentence came or went, and what stands below it moved. Whoever writes goes on.
                 changed content-height => {
-                    State.change();
+                    if State.spot != RuleSpot.draft {
+                        State.change();
+                    }
                     moved.running = true;
                 }
 
@@ -1224,10 +1201,8 @@ export component RulesScreen inherits Rectangle {
                         fresh: true;
                         changed at => { State.stand("notice", self.at); }
                         opened => {
-                            if !State.settling {
-                                kinds.focus();
-                                Rules.went-on();
-                            }
+                            kinds.focus();
+                            Rules.went-on();
                         }
                     }
 
@@ -1246,11 +1221,7 @@ export component RulesScreen inherits Rectangle {
                                     self.focus();
                                 }
                             }
-                            edited(on) => {
-                                if !State.settling {
-                                    Rules.switched(switch.id, on);
-                                }
-                            }
+                            edited(on) => { Rules.switched(switch.id, on); }
                         }
                     }
 
