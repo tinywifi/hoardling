@@ -1,17 +1,21 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Choice, EntryList, Keys, Label, Link, Number, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Button, Calm, Choice, Chord, Dot, EntryList, Keys, Label, Link, Notice, Number, QuietLabel, Switch, Table, TextLine, Word } from "parts.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
 // The app puts Describe.in-place on while this screen is shown.
 
-export enum SettingKind { nothing, sections, switch, number, choice, text, list, table, link, button }
+// The last two are no settings: one of the two answers beneath a limit, and the bar above the rows.
+export enum SettingKind { nothing, sections, switch, number, choice, text, list, table, link, key, button, answer, notice }
 
 export struct SettingsSection {
     id: string,
     label: string,
     // It holds a hit of the search.
     found: bool,
+    // Where the arrow keys lead from here, or empty. A search passes over sections without a hit.
+    up: string,
+    down: string,
 }
 
 // One control. Only what its kind needs is filled in.
@@ -24,6 +28,8 @@ export struct SettingLine {
     // The description as a screen reader says it. The one in `help` leaves out what the note says.
     whole: string,
     held: string,
+    // What is wrong. It stands beneath the control, in red.
+    problem: string,
     locked: bool,
     on: bool,
     value: int,
@@ -34,12 +40,17 @@ export struct SettingLine {
     unit: string,
     // Said when a number is not taken.
     limits: string,
+    // The number is not in force yet, because it would delete clips. Empty if nothing is asked.
+    question: string,
+    delete: string,
+    keep: string,
     // What each option is called in the settings.
     names: [string],
     options: [string],
     chosen: int,
-    // Of a text field, or a few words beside a link or a button.
+    // Of a text field, a few words beside a link or a button, or a hotkey.
     text: string,
+    // Stands there while there is no text.
     hint: string,
     entries: [string],
     // The last line of a list, "Add an app".
@@ -54,7 +65,7 @@ export struct SettingRow {
     // Holds for several rows of the group and stands once beneath the heading.
     note: string,
     line: SettingLine,
-    // Stand set in beneath it. Their descriptions are empty, or that of the row would show again.
+    // Stand set in beneath it. They have no description, or one of their own, but not that of the row.
     parts: [SettingLine],
     // Goes on from the row above, so only the parts and the description show.
     joined: bool,
@@ -64,6 +75,15 @@ export struct SettingInFocus {
     kind: SettingKind,
     id: string,
     part: string,
+    // Esc works on the control first: it puts back what was typed, closes an entry of a list or keeps
+    // the old limit. Only the next one leaves.
+    open: bool,
+}
+
+export struct SettingsNotice {
+    text: string,
+    // What stands at its end if it leads somewhere.
+    word: string,
 }
 
 struct SettingPlace {
@@ -82,17 +102,24 @@ export global Settings {
 
     in property <string> sections-label;
     in property <string> no-hits;
+    // How many settings a search has found, for a screen reader. Empty without a search or a hit.
+    in property <string> hits;
     in property <string> remove;
     // Why the last text was not taken. To be set before the callback returns false.
     in property <string> refusal;
 
+    // Stays in sight above the rows. Without a text there is none.
+    in property <SettingsNotice> notice;
+
     // For the keys in the footer.
     out property <SettingInFocus> focused: { kind: SettingKind.nothing };
 
-    // Also ends a search.
+    // Also ends a search, and every question without a yes.
     callback picked(section: string);
     callback switched(id: string, on: bool);
-    callback numbered(id: string, part: string, value: int);
+    // False means that the line now asks a question.
+    callback numbered(id: string, part: string, value: int) -> bool;
+    callback answered(id: string, part: string, delete: bool);
     callback chosen(id: string, part: string, name: string);
     callback written(id: string, part: string, text: string) -> bool;
     callback added(id: string, text: string) -> bool;
@@ -100,6 +127,10 @@ export global Settings {
     callback removed(id: string, index: int, was: string);
     callback opened(id: string, screen: string);
     callback run(command: string);
+    // The notice leads somewhere, and somebody goes there.
+    callback noticed();
+    // Everything typed is handed over or dropped. No question is open any more, and none got a yes.
+    callback left();
 
     // The rest is between the components below.
     // The line that the keys work on in the list in focus.
@@ -111,10 +142,19 @@ export global Settings {
     in-out property <int> calls;
     // Where the wanted one is in the window.
     in-out property <SettingPlace> arrived;
+    // Goes up when something typed was not taken, and when it was answered with a question.
+    in-out property <int> refusals;
+    // Where the sentence about that stands by now.
+    in-out property <SettingPlace> refused;
+    // Goes up when rows moved under the pointer, and when something was started that must not start twice.
+    in-out property <int> shifts;
+    // Asks the control in focus to say so again.
+    in-out property <int> roll;
 
     pure public function spoken(line: SettingLine) -> string {
         let help = { label: line.help.label, description: line.whole, cost: line.help.cost };
-        return Describe.text(help) + (line.held.is-empty ? "" : " " + line.held);
+        let notes = (line.held.is-empty ? "" : " " + line.held) + (line.problem.is-empty ? "" : " " + line.problem);
+        return Describe.text(help) + notes + (line.question.is-empty ? "" : " " + line.question);
     }
 
     public function enter(what: SettingInFocus) {
@@ -123,9 +163,199 @@ export global Settings {
 
     public function leave(what: SettingInFocus) {
         // The next control may have said so first.
-        if self.focused == what {
+        let now = self.focused;
+        if now.kind == what.kind && now.id == what.id && now.part == what.part {
             self.focused = { kind: SettingKind.nothing };
         }
+    }
+
+    // Slint does not say it when a control that has the focus goes away.
+    public function call-the-roll() {
+        if self.focused.kind != SettingKind.sections {
+            self.focused = { kind: SettingKind.nothing };
+            self.roll += 1;
+        }
+    }
+}
+
+component Paragraph inherits VerticalLayout {
+    in property <string> text;
+
+    padding: Theme.gap;
+    padding-top: 0;
+
+    QuietLabel {
+        text: root.text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
+
+// Something is wrong. A screen reader gets it with the control too, and says it when it appears.
+component Problem inherits HorizontalLayout {
+    in property <string> text;
+
+    padding: Theme.gap;
+    padding-top: 0;
+    spacing: 4px;
+
+    VerticalLayout {
+        alignment: start;
+
+        Dot { height: words.first-line; }
+    }
+
+    words := QuietLabel {
+        // Of one line, however many there are.
+        property <length> first-line: 15px;
+
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.wrong;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+}
+
+component Answer inherits Described {
+    in property <string> text;
+    in property <string> question;
+    callback chosen();
+
+    names-itself: true;
+    describes-itself: Describe.in-place;
+    focused: scope.has-focus;
+    forward-focus: scope;
+    vertical-stretch: 0;
+
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: root.focused ? 2px : 0;
+        border-color: Theme.accent;
+    }
+
+    Word {
+        text: root.text;
+        room: Theme.gap;
+        went-down => { scope.focus(); }
+        chosen => { root.chosen(); }
+        accessible-description: root.question;
+
+        scope := FocusScope {
+            focus-on-click: false;
+            key-pressed(event) => {
+                if !Keys.press(event) {
+                    return reject;
+                }
+                if !event.repeat {
+                    root.chosen();
+                }
+                return accept;
+            }
+        }
+    }
+}
+
+// Like a link, with its state in the pill that every hotkey has.
+component KeyLine inherits Described {
+    in property <SettingLine> line;
+    callback opened();
+
+    property <string> state: root.line.text.is-empty ? root.line.hint : root.line.text;
+
+    help: root.line.help;
+    held: root.line.held;
+    names-itself: true;
+    describes-itself: Describe.in-place;
+    focused: scope.has-focus;
+    forward-focus: scope;
+
+    accessible-role: button;
+    accessible-label: root.line.help.label + ", " + root.state;
+    accessible-description: root.spoken;
+    accessible-enabled: !root.line.locked;
+    accessible-action-default => { root.open(); }
+
+    function open() {
+        if !root.line.locked {
+            root.opened();
+        }
+    }
+
+    Rectangle {
+        y: 0;
+        height: parent.height - Theme.gap;
+        border-radius: Theme.radius;
+        border-width: root.focused ? 2px : 0;
+        border-color: Theme.accent;
+        background: root.pointed ? Theme.hover : Theme.surface;
+    }
+
+    press := Word {
+        height: label.height + 4px;
+        y: 0;
+        accessible-role: none;
+        went-down => { scope.focus(); }
+        chosen => {
+            // Between the label and the keys, a click may only be there to leave a field.
+            if self.pressed-x < label.x + min(label.width, label.preferred-width) + Theme.gap || self.pressed-x > scope.x - Theme.gap {
+                root.open();
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding-bottom: Theme.gap;
+
+        HorizontalLayout {
+            min-height: Theme.row - 4px;
+            padding-top: 4px;
+            padding-left: Theme.gap;
+            padding-right: Theme.gap;
+            spacing: 2 * Theme.gap;
+
+            label := Label {
+                accessible-role: none;
+                horizontal-stretch: 1;
+                text: root.line.help.label;
+                wrap: word-wrap;
+            }
+
+            scope := FocusScope {
+                focus-on-click: false;
+                key-pressed(event) => {
+                    if !Keys.press(event) {
+                        return reject;
+                    }
+                    if !event.repeat {
+                        root.open();
+                    }
+                    return accept;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.gap;
+
+                    if !root.line.text.is-empty: Chord { text: root.state; }
+
+                    if root.line.text.is-empty: Label {
+                        accessible-role: none;
+                        text: root.state;
+                        color: Theme.quiet;
+                    }
+
+                    Label {
+                        accessible-role: none;
+                        text: "\u{203a}";
+                        color: root.line.locked ? Theme.mark : Theme.text;
+                    }
+                }
+            }
+        }
+
+        Paragraph { text: Describe.text(root.help); }
+
+        if !root.held.is-empty: Paragraph { text: root.held; }
     }
 }
 
@@ -140,6 +370,15 @@ component Control inherits VerticalLayout {
     // Nothing outside can reach what stands behind an `if`, so each control takes the focus itself.
     property <int> calls: root.wanted ? Settings.calls : 0;
 
+    property <bool> asks: !root.line.question.is-empty;
+    // The one with the focus, and whether Esc works on it first.
+    property <bool> focused;
+    property <bool> open;
+    property <SettingInFocus> here: { kind: root.line.kind, id: root.id, part: root.part, open: root.open || root.asks };
+    property <int> roll: Settings.roll;
+    // The sentence about it is still to come.
+    property <bool> refused;
+
     // It cannot take the focus while it is being made, so it asks to be called.
     function built() {
         if root.wanted {
@@ -148,13 +387,33 @@ component Control inherits VerticalLayout {
     }
 
     function tell(focused: bool) {
-        let what = { kind: root.line.kind, id: root.id, part: root.part };
+        root.focused = focused;
         if focused {
-            Settings.enter(what);
+            root.refused = false;
+            Settings.enter(root.here);
         } else {
-            Settings.leave(what);
+            Settings.leave(root.here);
         }
     }
+
+    function refuse() {
+        Settings.refusals += 1;
+        root.refused = true;
+    }
+
+    // Now the sentence has its place.
+    property <length> tall: root.height;
+    changed tall => {
+        if root.refused {
+            root.refused = false;
+            Settings.refused = { y: root.absolute-position.y, height: root.tall };
+        }
+    }
+
+    changed here => { if root.focused { Settings.enter(root.here); } }
+    changed roll => { if root.focused { Settings.enter(root.here); } }
+    property <string> question: root.line.question;
+    changed question => { Settings.shifts += 1; }
 
     if root.line.kind == SettingKind.switch: Switch {
         property <int> calls: root.calls;
@@ -170,23 +429,98 @@ component Control inherits VerticalLayout {
         changed focused => { root.tell(self.focused); }
     }
 
-    if root.line.kind == SettingKind.number: Number {
-        property <int> calls: root.calls;
+    if root.line.kind == SettingKind.number: FocusScope {
+        // The answer in focus.
+        property <int> at;
 
-        help: root.line.help;
-        held: root.line.held;
-        locked: root.line.locked;
-        value: root.line.value;
-        minimum: root.line.minimum;
-        maximum: root.line.maximum;
-        no-limit: root.line.no-limit;
-        unit: root.line.unit;
-        limits: root.line.limits;
-        edited(value) => { Settings.numbered(root.id, root.part, value); }
-        accessible-description: Settings.spoken(root.line);
-        init => { root.built(); }
-        changed calls => { if self.calls > 0 { self.focus(); } }
-        changed focused => { root.tell(self.focused); }
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if !root.asks || event.text != Key.Escape {
+                return reject;
+            }
+            self.answer(false);
+            return accept;
+        }
+
+        function answer(delete: bool) {
+            // The answer that has it goes away.
+            number.focus();
+            root.refused = false;
+            Settings.answered(root.id, root.part, delete);
+        }
+
+        VerticalLayout {
+            number := Number {
+                property <int> calls: root.calls;
+                property <string> usual: self.value == 0 && !self.no-limit.is-empty ? self.no-limit : self.value;
+                property <bool> open: self.focused && self.accessible-value != self.usual;
+
+                help: root.line.help;
+                held: root.line.held;
+                locked: root.line.locked;
+                value: root.line.value;
+                minimum: root.line.minimum;
+                maximum: root.line.maximum;
+                no-limit: root.line.no-limit;
+                unit: root.line.unit;
+                limits: root.line.limits;
+                edited(value) => {
+                    if !Settings.numbered(root.id, root.part, value) {
+                        root.refuse();
+                    }
+                }
+                accessible-description: Settings.spoken(root.line);
+                init => { root.built(); }
+                changed calls => { if self.calls > 0 { self.focus(); } }
+                changed focused => {
+                    if !self.focused && !self.is-fit(self.accessible-value) {
+                        root.refuse();
+                    }
+                    root.tell(self.focused);
+                }
+                changed open => { root.open = self.open; }
+                changed height => { Settings.shifts += 1; }
+
+                // It does not say when it drops a number.
+                pure function is-fit(text: string) -> bool {
+                    let number = text.to-float();
+                    let whole = text.is-float() && number == floor(number);
+                    let in-range = number >= self.minimum && number <= self.maximum;
+                    return text == self.usual || (whole && in-range) || (!self.no-limit.is-empty && (text == self.no-limit || (whole && number == 0)));
+                }
+            }
+
+            if root.asks: HorizontalLayout {
+                Problem {
+                    // On one line with the words of the answers.
+                    padding-top: 4px;
+                    padding-right: 0;
+                    text: root.line.question;
+                }
+
+                for delete[index] in [true, false]: VerticalLayout {
+                    alignment: start;
+
+                    Answer {
+                        property <SettingInFocus> here: { kind: SettingKind.answer, id: root.id, part: root.part, open: true };
+
+                        height: 23px;
+                        text: delete ? root.line.delete : root.line.keep;
+                        question: root.line.question;
+                        chosen => { answer(delete); }
+                        changed focused => {
+                            if self.focused {
+                                at = index;
+                                Settings.enter(self.here);
+                            } else if at == index {
+                                Settings.leave(self.here);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if root.line.kind == SettingKind.choice: Choice {
@@ -213,16 +547,30 @@ component Control inherits VerticalLayout {
         value: root.line.text;
         hint: root.line.hint;
         refusal: Settings.refusal;
-        edited(text) => { return Settings.written(root.id, root.part, text); }
+        edited(text) => {
+            let taken = Settings.written(root.id, root.part, text);
+            if !taken {
+                root.refuse();
+            }
+            return taken;
+        }
         accessible-description: Settings.spoken(root.line);
         init => { root.built(); }
         changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
+        changed open => { root.open = self.open; }
+        changed height => { Settings.shifts += 1; }
+
+        property <bool> open: self.focused && self.accessible-value != self.value;
     }
 
     if root.line.kind == SettingKind.list: EntryList {
         property <int> calls: root.calls;
         property <int> entry: self.accessible-delegate-focus;
+        property <int> count: self.entries.length;
+        property <int> last-count: self.count;
+        // It has a field only while an entry is written.
+        property <bool> open: self.focused && TextInputInterface.text-input-focused;
 
         help: root.line.help;
         held: root.line.held;
@@ -231,8 +579,20 @@ component Control inherits VerticalLayout {
         add: root.line.add;
         remove: Settings.remove;
         refusal: Settings.refusal;
-        added(text) => { return Settings.added(root.id, text); }
-        edited(index, was, text) => { return Settings.rewritten(root.id, index, was, text); }
+        added(text) => {
+            let taken = Settings.added(root.id, text);
+            if !taken {
+                root.refuse();
+            }
+            return taken;
+        }
+        edited(index, was, text) => {
+            let taken = Settings.rewritten(root.id, index, was, text);
+            if !taken {
+                root.refuse();
+            }
+            return taken;
+        }
         removed(index, was) => { Settings.removed(root.id, index, was); }
         accessible-description: Settings.spoken(root.line);
         init => { root.built(); }
@@ -242,6 +602,14 @@ component Control inherits VerticalLayout {
             self.tell-entry();
         }
         changed entry => { self.tell-entry(); }
+        changed open => { root.open = self.open; }
+        changed height => {
+            // Enter goes on with the next new entry, so a longer list is no reason to pause.
+            if self.count == self.last-count {
+                Settings.shifts += 1;
+            }
+            self.last-count = self.count;
+        }
 
         function tell-entry() {
             if self.focused {
@@ -264,6 +632,17 @@ component Control inherits VerticalLayout {
         changed focused => { root.tell(self.focused); }
     }
 
+    if root.line.kind == SettingKind.key: KeyLine {
+        property <int> calls: root.calls;
+
+        line: root.line;
+        opened => { Settings.opened(root.id, root.line.screen); }
+        accessible-description: Settings.spoken(root.line);
+        init => { root.built(); }
+        changed calls => { if self.calls > 0 { self.focus(); } }
+        changed focused => { root.tell(self.focused); }
+    }
+
     if root.line.kind == SettingKind.button: HorizontalLayout {
         padding: Theme.gap;
         spacing: 2 * Theme.gap;
@@ -275,7 +654,10 @@ component Control inherits VerticalLayout {
             help: root.line.help;
             held: root.line.held;
             locked: root.line.locked;
-            chosen => { Settings.run(root.id); }
+            chosen => {
+                Settings.run(root.id);
+                Settings.shifts += 1;
+            }
             accessible-description: Settings.spoken(root.line);
             init => { root.built(); }
             changed calls => { if self.calls > 0 { self.focus(); } }
@@ -377,6 +759,8 @@ component Row inherits VerticalLayout {
 
     if !root.is-table: Control { line: root.setting.line; }
 
+    if !root.setting.line.problem.is-empty: Problem { text: root.setting.line.problem; }
+
     if !root.is-table && root.parts > 0: VerticalLayout {
         padding-left: 2 * Theme.gap;
         padding-bottom: Theme.gap;
@@ -391,6 +775,9 @@ component Row inherits VerticalLayout {
 component Sections inherits Described {
     property <bool> searching: !Settings.typed.is-empty;
     property <string> wanted;
+    // The setting to go to in there, or empty.
+    property <string> then;
+    property <int> refusals;
 
     // As wide as the longest label asks for.
     out property <length> wide: Theme.edge + names.preferred-width + 2 * Theme.gap;
@@ -408,7 +795,7 @@ component Sections inherits Described {
     accessible-delegate-focus: Settings.section;
 
     changed focused => {
-        let what = { kind: SettingKind.sections, id: "", part: "" };
+        let what = { kind: SettingKind.sections, id: "", part: "", open: false };
         if self.focused {
             Settings.enter(what);
         } else {
@@ -416,10 +803,21 @@ component Sections inherits Described {
         }
     }
 
-    // A field in the rows hands over what was typed only after the focus has left it.
-    function pick(id: string) {
+    // A field in the rows hands over what was typed only after the focus has left it. If that is
+    // refused or needs an answer, the page stays, or nobody would see the sentence.
+    public function pick(id: string, then: string) {
+        root.come();
+        root.pick-from-here(id, then);
+    }
+
+    function come() {
+        root.refusals = Settings.refusals;
         scope.focus();
+    }
+
+    function pick-from-here(id: string, then: string) {
         root.wanted = id;
+        root.then = then;
         later.running = true;
     }
 
@@ -436,7 +834,14 @@ component Sections inherits Described {
         running: false;
         triggered => {
             self.running = false;
+            if Settings.refusals != root.refusals {
+                return;
+            }
             Settings.picked(root.wanted);
+            if !root.then.is-empty {
+                Settings.wanted = root.then;
+                Settings.asks += 1;
+            }
         }
     }
 
@@ -452,13 +857,13 @@ component Sections inherits Described {
     scope := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
-            let by = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1 : 0;
-            if by == 0 || !Keys.alone(event) {
+            if (event.text != Key.UpArrow && event.text != Key.DownArrow) || !Keys.alone(event) {
                 return reject;
             }
-            let next = Settings.section + by;
-            if next >= 0 && next < Settings.sections.length {
-                Settings.picked(Settings.sections[next].id);
+            let here = Settings.sections[Settings.section];
+            let next = event.text == Key.UpArrow ? here.up : here.down;
+            if !next.is-empty {
+                Settings.picked(next);
             }
             return accept;
         }
@@ -466,6 +871,8 @@ component Sections inherits Described {
         left := ListView {
             for section[index] in Settings.sections: VerticalLayout {
                 property <bool> shown: index == Settings.section && !root.searching;
+                // The arrow keys go on from the last one that was shown.
+                property <bool> here: index == Settings.section && root.searching && root.focused;
 
                 width: left.width;
                 padding-top: index == 0 ? Theme.gap : 0;
@@ -475,15 +882,15 @@ component Sections inherits Described {
                 accessible-label: section.label;
                 accessible-item-index: index;
                 accessible-item-selectable: true;
-                accessible-item-selected: self.shown;
-                accessible-action-default => { root.pick(section.id); }
+                accessible-item-selected: self.shown || self.here;
+                accessible-action-default => { root.pick(section.id, ""); }
 
                 touch := TouchArea {
                     height: Theme.row;
-                    clicked => { root.pick(section.id); }
+                    clicked => { root.pick-from-here(section.id, ""); }
                     pointer-event(event) => {
                         if event.kind == PointerEventKind.down {
-                            scope.focus();
+                            root.come();
                         }
                     }
 
@@ -492,6 +899,8 @@ component Sections inherits Described {
                         width: parent.width - 2 * Theme.gap;
                         height: parent.height - 2px;
                         border-radius: Theme.radius;
+                        border-width: here ? 2px : 0;
+                        border-color: Theme.accent;
                         // As in the list of clips, except that the focus may be elsewhere.
                         background: shown && root.focused ? Theme.accent : shown ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
                     }
@@ -536,11 +945,27 @@ export component SettingsScreen inherits Rectangle {
         sections.focus();
     }
 
-    // Puts the focus on a setting and scrolls to it. The rows have to be those of its section by now.
-    public function open-at(setting: string) {
-        root.open();
-        Settings.wanted = setting;
-        Settings.asks += 1;
+    // Puts the focus on a setting and scrolls to it. Asks for the section with `picked` as soon as what
+    // was typed elsewhere is handed over.
+    public function open-at(section: string, setting: string) {
+        Settings.wanted = "";
+        sections.pick(section, setting);
+    }
+
+    // Before the window hides and before another screen comes. What was typed is handed over if it can
+    // be taken as it is, and dropped if not. `Settings.left` says when that is done.
+    public function leave() {
+        sections.focus();
+        leaving.running = true;
+    }
+
+    leaving := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            Settings.left();
+        }
     }
 
     // The control in focus, which also has the last word of the pointer on keys.
@@ -550,6 +975,7 @@ export component SettingsScreen inherits Rectangle {
     property <int> entry: Settings.entry;
     property <int> asks: Settings.asks;
     property <SettingPlace> arrived: Settings.arrived;
+    property <SettingPlace> refused: Settings.refused;
     property <string> typed: Settings.typed;
     property <int> section: Settings.section;
 
@@ -575,10 +1001,34 @@ export component SettingsScreen inherits Rectangle {
 
     function reveal-focus() {
         let control = Describe.subject;
-        if Settings.focused.kind == SettingKind.list && control.height > page.height {
-            root.reveal(control.y + control.head + Settings.entry * Theme.row, Theme.row);
-        } else {
+        let line = control.y + control.head;
+        if Settings.focused.kind != SettingKind.list || control.height <= page.height {
             root.reveal(control.y, control.height);
+        } else if Settings.entry == 0 {
+            root.reveal(line, Theme.row);
+        } else {
+            // The list itself keeps the entry in sight among the others, which stand below the first line.
+            root.reveal(line + Theme.row, control.height - control.head - Theme.row);
+        }
+    }
+
+    // Says why something typed was not taken, or asks. The control in focus stays in view with it if there
+    // is room for both. If not, the next key brings it back.
+    function reveal-refusal(place: SettingPlace) {
+        let control = Describe.subject;
+        let top = min(place.y, control.y);
+        let bottom = max(place.y + place.height, control.y + control.height);
+        if root.holds-focus() && bottom - top <= page.height {
+            root.reveal-hidden(top, bottom - top);
+        } else {
+            root.reveal-hidden(place.y, place.height);
+        }
+    }
+
+    function reveal-hidden(y: length, height: length) {
+        let top = page.absolute-position.y;
+        if y < top || y + height > top + page.height {
+            root.reveal(y, height);
         }
     }
 
@@ -598,6 +1048,12 @@ export component SettingsScreen inherits Rectangle {
             Settings.wanted = "";
         }
     }
+    changed refused => {
+        if root.refused.height > 0 {
+            root.reveal-refusal(root.refused);
+            Settings.refused = { height: 0px };
+        }
+    }
     changed entry => {
         if root.holds-focus() {
             root.reveal-focus();
@@ -610,16 +1066,38 @@ export component SettingsScreen inherits Rectangle {
         }
         root.last-id = root.spot.id;
     }
-    changed typed => { root.scroll(0px); }
-    changed section => { root.scroll(0px); }
+    // A notice above it, or the window, took some of its height. The control in focus says only one turn
+    // later where it stands now.
+    property <length> room: page.height;
+    property <length> last-room;
+    changed room => { root.last-room = root.room; }
+    changed last-room => {
+        if root.holds-focus() {
+            root.reveal-focus();
+        }
+    }
+    changed typed => { root.turn-over(); }
+    changed section => { root.turn-over(); }
 
-    sections := Sections {
+    function turn-over() {
+        root.scroll(0px);
+        Settings.call-the-roll();
+    }
+
+    // The second half of a double click must not leave the page with a question that just came up.
+    left := Calm {
         x: 0;
-        width: round(min(self.wide, 0.4 * root.width) / 1phx) * 1phx;
+        width: round(min(sections.wide, 0.4 * root.width) / 1phx) * 1phx;
+        page: Settings.refusals;
+
+        sections := Sections {
+            x: 0;
+            width: parent.width;
+        }
     }
 
     line := Rectangle {
-        x: sections.width;
+        x: left.width;
         width: 1px;
         background: Theme.line;
     }
@@ -638,51 +1116,92 @@ export component SettingsScreen inherits Rectangle {
             return reject;
         }
 
-        page := Flickable {
-            mouse-drag-pan-enabled: false;
-            content-width: self.width;
-            content-height: rows.preferred-height;
+        Calm {
+            page: Settings.section + "\n" + Settings.shifts + "\n" + Settings.typed + "\n" + Settings.notice.text;
 
-            rows := VerticalLayout {
-                x: Theme.gap;
-                // Wider, a value would be too far from its label.
-                width: min(page.width - self.x - root.free, 80 * Theme.gap);
-                height: self.preferred-height;
-                alignment: start;
-                padding-top: Theme.gap;
-                padding-bottom: 2 * Theme.gap;
+            VerticalLayout {
+                if !Settings.notice.text.is-empty: HorizontalLayout {
+                    padding: Theme.gap;
+                    padding-right: root.free;
+                    padding-bottom: 0;
 
-                for row[index] in Settings.rows: shown := Row {
-                    setting: row;
-                    first: index == 0;
+                    Notice {
+                        max-width: 80 * Theme.gap;
+                        text: Settings.notice.text;
+                        word: Settings.notice.word;
+                        fresh: true;
+                        opened => { Settings.noticed(); }
+                        changed focused => {
+                            let what = { kind: SettingKind.notice, id: "", part: "", open: false };
+                            if self.focused {
+                                Settings.enter(what);
+                            } else {
+                                Settings.leave(what);
+                            }
+                        }
+                    }
+                }
+
+                view := Rectangle {
+                    page := Flickable {
+                        mouse-drag-pan-enabled: false;
+                        content-width: self.width;
+                        content-height: rows.preferred-height;
+
+                        rows := VerticalLayout {
+                            x: Theme.gap;
+                            // Wider, a value would be too far from its label.
+                            width: min(page.width - self.x - root.free, 80 * Theme.gap);
+                            height: self.preferred-height;
+                            alignment: start;
+                            padding-top: Theme.gap;
+                            padding-bottom: 2 * Theme.gap;
+
+                            for row[index] in Settings.rows: shown := Row {
+                                setting: row;
+                                first: index == 0;
+                            }
+                        }
+                    }
+
+                    if Settings.rows.length == 0: Label {
+                        x: 2 * Theme.gap;
+                        y: Theme.gap;
+                        width: parent.width - self.x - Theme.gap - root.free;
+                        min-height: Theme.row;
+                        text: Settings.no-hits;
+                        color: Theme.quiet;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+
+                    // The header says it to those who see it.
+                    if !Settings.hits.is-empty: Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: 1px;
+                        height: 1px;
+                        accessible-role: text;
+                        accessible-label: Settings.hits;
+                        accessible-live-region: polite;
+                    }
+
+                    Fade {
+                        spare: 2 * Theme.gap;
+                        content: page.content-height;
+                        offset: page.content-y;
+                    }
+
+                    ScrollMark {
+                        height: parent.height - 2 * Theme.gap;
+                        inset: 4px;
+                        spare: 2 * Theme.gap;
+                        view: page.height;
+                        content: page.content-height;
+                        offset <=> page.content-y;
+                    }
                 }
             }
-        }
-
-        if Settings.rows.length == 0: Label {
-            x: 2 * Theme.gap;
-            y: Theme.gap;
-            width: parent.width - self.x - Theme.gap - root.free;
-            min-height: Theme.row;
-            text: Settings.no-hits;
-            color: Theme.quiet;
-            wrap: word-wrap;
-            accessible-live-region: polite;
-        }
-
-        Fade {
-            spare: 2 * Theme.gap;
-            content: page.content-height;
-            offset: page.content-y;
-        }
-
-        ScrollMark {
-            height: parent.height - 2 * Theme.gap;
-            inset: 4px;
-            spare: 2 * Theme.gap;
-            view: page.height;
-            content: page.content-height;
-            offset <=> page.content-y;
         }
     }
 }

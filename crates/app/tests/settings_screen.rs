@@ -2,16 +2,18 @@
 // about that with a deprecated constant.
 #![allow(deprecated)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use hoardling::help;
 use hoardling::lang::Lang;
+use hoardling::rules_view::{RuleProblem, compile};
 use hoardling::settings as stored;
 use hoardling::settings_view::{
-    Field, Item, Named, New, Number, Part, Section, State, Widget, change, place, search,
+    Changed, Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, Widget,
+    change, change_or_ask, entry_problem, notice, only, own_separator, part_of, place, search,
     section_of, sections,
 };
 use i_slint_backend_testing::{
@@ -22,7 +24,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, PhysicalSize, PlatformError,
-    Rgb8Pixel, SharedString, VecModel,
+    Rgb8Pixel, SharedString, Timer, TimerMode, VecModel,
 };
 
 slint::slint! {
@@ -47,7 +49,8 @@ slint::slint! {
         callback escaped();
 
         public function open() { screen.open(); }
-        public function open-at(setting: string) { screen.open-at(setting); }
+        public function open-at(section: string, setting: string) { screen.open-at(section, setting); }
+        public function leave() { screen.leave(); }
 
         preferred-width: 720px;
         preferred-height: 440px;
@@ -175,6 +178,7 @@ fn text_model(texts: impl IntoIterator<Item = String>) -> ModelRc<SharedString> 
 }
 
 fn number_line(number: &Number) -> SettingLine {
+    let asks = number.asks.as_ref();
     SettingLine {
         kind: SettingKind::Number,
         value: number.value as i32,
@@ -183,6 +187,9 @@ fn number_line(number: &Number) -> SettingLine {
         no_limit: number.none.as_deref().unwrap_or_default().into(),
         unit: number.unit.as_str().into(),
         limits: number.refusal.as_str().into(),
+        question: asks.map(|a| a.question.as_str()).unwrap_or_default().into(),
+        delete: asks.map(|a| a.delete.as_str()).unwrap_or_default().into(),
+        keep: asks.map(|a| a.keep.as_str()).unwrap_or_default().into(),
         ..SettingLine::default()
     }
 }
@@ -225,9 +232,10 @@ fn widget_line(widget: &Widget) -> SettingLine {
             ..SettingLine::default()
         },
         Widget::Table => text_line(SettingKind::Table, ""),
-        Widget::Key(keys) => SettingLine {
+        Widget::Key { keys, none } => SettingLine {
             screen: "recorder".into(),
-            ..text_line(SettingKind::Link, keys)
+            hint: none.as_str().into(),
+            ..text_line(SettingKind::Key, keys)
         },
         Widget::Screen { id, state } => SettingLine {
             screen: (*id).into(),
@@ -251,8 +259,10 @@ fn field_line(id: &str, field: &Field) -> SettingLine {
         part: field.name.as_str().into(),
         help: Help {
             label: field.label.as_str().into(),
+            description: field.text.as_str().into(),
             ..Help::default()
         },
+        whole: field.text.as_str().into(),
         ..line
     }
 }
@@ -272,6 +282,7 @@ fn row(heading: &str, note: &str, item: &Item) -> SettingRow {
             },
             whole: item.text.as_str().into(),
             held: item.held.as_deref().unwrap_or_default().into(),
+            problem: item.problem.as_deref().unwrap_or_default().into(),
             locked: item.locked,
             ..widget_line(&item.widget)
         },
@@ -298,6 +309,21 @@ fn rows(shown: &[Section], searching: bool, lang: &Lang) -> Vec<SettingRow> {
         }
     }
     rows
+}
+
+/// The list on the left. In a search the arrow keys pass over the sections without a hit.
+fn left(all: &[Section], hits: &[Section], searching: bool) -> Vec<SettingsSection> {
+    let found = |section: &Section| hits.iter().any(|s| s.id == section.id);
+    let stops = |section: &&Section| !searching || found(section);
+    let id = |section: Option<&Section>| section.map(|s| s.id).unwrap_or_default().into();
+    let row = |(at, section): (usize, &Section)| SettingsSection {
+        id: section.id.into(),
+        label: section.label.as_str().into(),
+        found: searching && found(section),
+        up: id(all[..at].iter().rev().find(stops)),
+        down: id(all[at + 1..].iter().find(stops)),
+    };
+    all.iter().enumerate().map(row).collect()
 }
 
 /// Changes what differs and leaves everything else as it is, so that no control is built anew.
@@ -353,11 +379,21 @@ const HISTORY: &str = "/Users/mira/Library/Application Support/Hoardling/history
 
 /// What the app keeps while the screen is open.
 struct Keeper {
-    settings: stored::Settings,
+    loaded: stored::Loaded,
     lang: Lang,
     macos: bool,
     section: String,
     typed: String,
+    /// What was found when it was typed.
+    hits: Vec<&'static str>,
+    questions: Vec<Question>,
+    /// The last one of the person's own.
+    separator: String,
+    problems: Vec<RuleProblem>,
+    faults: Vec<Fault>,
+    unsaved: bool,
+    /// How many clips a clean-up with these limits would delete.
+    clips: fn(&stored::Settings) -> Option<u64>,
     shown: Rc<VecModel<SettingRow>>,
     left: Rc<VecModel<SettingsSection>>,
     calls: Vec<String>,
@@ -368,31 +404,40 @@ struct Keeper {
 }
 
 impl Keeper {
-    fn all(&self) -> Vec<Section> {
-        let state = State {
+    fn state(&self) -> State<'_> {
+        State {
+            // `Copier::elevated` in the app.
+            elevated: false,
             macos: self.macos,
             history: Some((Path::new(HISTORY), "14.2 MB")),
-            ..State::default()
-        };
-        sections(&self.settings, state, &self.lang)
+            problems: &self.problems,
+            unread: self.loaded.problem.is_some(),
+            paused: self.loaded.pause_recording,
+            never_send_is_cut: self.loaded.never_send_is_cut,
+            unsaved: self.unsaved,
+            faults: &self.faults,
+            questions: &self.questions,
+            separator: &self.separator,
+        }
+    }
+
+    fn all(&self) -> Vec<Section> {
+        sections(&self.loaded.settings, self.state(), &self.lang)
     }
 
     fn show(&self, frame: &Frame) {
         let all = self.all();
         let searching = !self.typed.is_empty();
-        let mut shown = search(&all, &self.typed);
-        let left = all.iter().map(|section| SettingsSection {
-            id: section.id.into(),
-            label: section.label.as_str().into(),
-            found: searching && shown.iter().any(|s| s.id == section.id),
-        });
+        let hits = only(&all, &self.hits);
         let same = |old: &SettingsSection, new: &SettingsSection| old.id == new.id;
-        update(&self.left, left.collect(), same, |_, _| ());
-        let at = all.iter().position(|s| s.id == self.section).unwrap();
-        if !searching {
-            shown = vec![all[at].clone()];
-        }
-        let mut rows = rows(&shown, searching, &self.lang);
+        update(&self.left, left(&all, &hits, searching), same, |_, _| ());
+        // Another version may have called the remembered one something else.
+        let at = all.iter().position(|s| s.id == self.section).unwrap_or(0);
+        let shown = match searching {
+            true => &hits[..],
+            false => &all[at..=at],
+        };
+        let mut rows = rows(shown, searching, &self.lang);
         if let Some(stretch) = self.stretch {
             rows.iter_mut().for_each(stretch);
         }
@@ -405,34 +450,100 @@ impl Keeper {
         global.set_sections_label(say("settings.sections"));
         global.set_no_hits(say("settings.no-hits"));
         global.set_remove(say("settings.remove"));
+        let count = self.hits.len() as u64;
+        global.set_hits(match count {
+            0 => SharedString::new(),
+            count => self.lang.count("settings.hits", count, &[]).into(),
+        });
+        let notice = notice(self.state(), &self.lang);
+        global.set_notice(
+            notice.map_or_else(SettingsNotice::default, |notice| SettingsNotice {
+                text: notice.text.into(),
+                word: notice.word.into(),
+            }),
+        );
+    }
+
+    fn pick(&mut self, frame: &Frame, section: &str) {
+        self.section = section.to_string();
+        self.typed.clear();
+        self.hits.clear();
+        self.questions.clear();
+        frame.set_query("".into());
+        self.show(frame);
+    }
+
+    fn search(&mut self, frame: &Frame) {
+        self.typed = frame.get_query().into();
+        self.questions.clear();
+        self.hits = match self.typed.is_empty() {
+            true => Vec::new(),
+            false => search(&self.all(), &self.typed),
+        };
+        self.show(frame);
     }
 
     fn change(&mut self, frame: &Frame, id: &str, new: New) -> bool {
         if let Some(settings) = self.intruder.take() {
-            self.settings = settings;
+            self.loaded.settings = settings;
         }
-        match change(&self.settings, id, new, &self.lang) {
-            Ok(settings) => {
-                self.settings = settings;
+        let part = new.part().to_string();
+        let old = &self.loaded.settings;
+        let taken = match change_or_ask(old, id, new.clone(), &self.lang, self.clips) {
+            Ok(Changed::Taken(settings)) => self.take(id, &new, settings),
+            Ok(Changed::Asks(question)) => {
+                self.questions.retain(|q| !q.is(id, &part));
+                self.questions.push(question);
                 self.show(frame);
-                true
+                return false;
             }
-            Err(why) => {
-                frame.global::<Settings>().set_refusal(why.into());
-                self.show(frame);
-                false
-            }
+            Err(why) => Err(why),
+        };
+        match &taken {
+            Ok(()) => self.questions.retain(|q| !q.is(id, &part)),
+            Err(why) => frame.global::<Settings>().set_refusal(why.into()),
         }
+        self.show(frame);
+        taken.is_ok()
+    }
+
+    /// Unless it is an entry that would stop all recording. The app saves the settings here.
+    fn take(&mut self, id: &str, new: &New, settings: stored::Settings) -> Result<(), String> {
+        let before = std::mem::replace(&mut self.loaded.settings, settings);
+        let problems = compile(&self.loaded, &self.lang).problems;
+        if let Some(why) = entry_problem(&problems, id, new, &self.loaded.settings) {
+            self.loaded.settings = before;
+            return Err(why);
+        }
+        if let Some(own) = own_separator(&before) {
+            self.separator = own.to_string();
+        }
+        self.problems = problems;
+        Ok(())
+    }
+
+    fn answer(&mut self, frame: &Frame, id: &str, part: &str, delete: bool) {
+        let asked = self.questions.iter().position(|q| q.is(id, part));
+        let Some(question) = asked.map(|at| self.questions.remove(at)) else {
+            return;
+        };
+        let new = question.new_value();
+        if delete
+            && let Ok(settings) = change(&self.loaded.settings, id, new.clone(), &self.lang)
+            && let Err(why) = self.take(id, &new, settings)
+        {
+            frame.global::<Settings>().set_refusal(why.into());
+        }
+        self.show(frame);
     }
 }
 
-/// A part has a name, except for the text that belongs to a choice.
-fn new(part: &str, new: New) -> New {
-    if part.is_empty() {
-        new
-    } else {
-        New::Part(part.to_string(), Box::new(new))
+fn open_at(frame: &Frame, all: &[Section], id: &str) -> bool {
+    let section = section_of(all, id);
+    if let Some(section) = section {
+        frame.invoke_open_at(section.into(), id.into());
     }
+    section.is_some()
 }
 
 struct Fixture {
@@ -453,12 +564,23 @@ impl Fixture {
 
     fn on_this_platform(settings: stored::Settings, lang: &str) -> Self {
         let frame = Frame::new().unwrap();
+        let nothing = tempfile::tempdir().unwrap();
+        let mut loaded = stored::Settings::load(nothing.path());
+        loaded.settings = settings;
+        let lang = Lang::new(lang, &[]);
         let keeper = Keeper {
-            settings,
-            lang: Lang::new(lang, &[]),
+            problems: compile(&loaded, &lang).problems,
+            loaded,
+            lang,
             macos: false,
             section: "history".to_string(),
             typed: String::new(),
+            hits: Vec::new(),
+            questions: Vec::new(),
+            separator: String::new(),
+            faults: Vec::new(),
+            unsaved: false,
+            clips: |_| Some(0),
             shown: Rc::default(),
             left: Rc::default(),
             calls: Vec::new(),
@@ -472,7 +594,7 @@ impl Fixture {
         let keeper = Rc::new(RefCell::new(keeper));
 
         macro_rules! on {
-            ($callback:ident, |$keeper:ident, $frame:ident, $($arg:ident),*| $body:expr) => {{
+            ($callback:ident, |$keeper:ident, $frame:ident $(, $arg:ident)*| $body:expr) => {{
                 let (weak, shared) = (frame.as_weak(), keeper.clone());
                 global.$callback(move |$($arg),*| {
                     let $frame = weak.unwrap();
@@ -482,22 +604,22 @@ impl Fixture {
             }};
         }
         on!(on_picked, |keeper, frame, id| {
-            keeper.section = id.into();
-            keeper.typed.clear();
-            frame.set_query("".into());
-            keeper.show(&frame);
+            keeper.pick(&frame, &id);
         });
         on!(on_switched, |keeper, frame, id, on| {
             keeper.change(&frame, &id, New::Switch(on));
         });
         on!(on_numbered, |keeper, frame, id, part, value| {
-            keeper.change(&frame, &id, new(&part, New::Number(value.into())));
+            keeper.change(&frame, &id, part_of(&part, New::Number(value.into())))
+        });
+        on!(on_answered, |keeper, frame, id, part, delete| {
+            keeper.answer(&frame, &id, &part, delete);
         });
         on!(on_chosen, |keeper, frame, id, part, name| {
-            keeper.change(&frame, &id, new(&part, New::Text(name.into())));
+            keeper.change(&frame, &id, part_of(&part, New::Text(name.into())));
         });
         on!(on_written, |keeper, frame, id, part, text| {
-            keeper.change(&frame, &id, new(&part, New::Text(text.into())))
+            keeper.change(&frame, &id, part_of(&part, New::Text(text.into())))
         });
         on!(on_added, |keeper, frame, id, text| {
             keeper.change(&frame, &id, New::Added(text.into()))
@@ -516,11 +638,29 @@ impl Fixture {
         on!(on_run, |keeper, _frame, id| {
             keeper.calls.push(format!("run {id}"));
         });
+        on!(on_noticed, |keeper, frame| {
+            match notice(keeper.state(), &keeper.lang).map(|notice| notice.leads) {
+                Some(Leads::Setting(id)) => {
+                    open_at(&frame, &keeper.all(), id);
+                }
+                Some(Leads::Status) => keeper.calls.push("open status".to_string()),
+                _ => (),
+            }
+        });
+        on!(on_left, |keeper, frame| {
+            keeper.questions.clear();
+            keeper.show(&frame);
+            keeper.calls.push("left".to_string());
+        });
         let (weak, shared) = (frame.as_weak(), keeper.clone());
-        frame.on_searched(move |typed| {
-            let mut keeper = shared.borrow_mut();
-            keeper.typed = typed.into();
-            keeper.show(&weak.unwrap());
+        // A search that finds nearly everything takes a fifth of a second.
+        let pause = Timer::default();
+        frame.on_searched(move |_| {
+            let (weak, shared) = (weak.clone(), shared.clone());
+            let wait = Duration::from_millis(100);
+            pause.start(TimerMode::SingleShot, wait, move || {
+                shared.borrow_mut().search(&weak.unwrap());
+            });
         });
         let shared = keeper.clone();
         frame.on_escaped(move || shared.borrow_mut().calls.push("escaped".into()));
@@ -530,12 +670,12 @@ impl Fixture {
         frame.show().unwrap();
         send(&frame, WindowEvent::WindowActiveChanged(true));
         frame.invoke_open();
-        wait(1);
+        settle();
         Self { frame, keeper }
     }
 
     fn settings(&self) -> stored::Settings {
-        self.keeper.borrow().settings.clone()
+        self.keeper.borrow().loaded.settings.clone()
     }
 
     fn calls(&self) -> Vec<String> {
@@ -544,9 +684,16 @@ impl Fixture {
 
     /// Changes the settings from elsewhere, for example by hand in the file.
     fn set(&self, change: impl FnOnce(&mut stored::Settings)) {
-        change(&mut self.keeper.borrow_mut().settings);
+        let mut keeper = self.keeper.borrow_mut();
+        change(&mut keeper.loaded.settings);
+        keeper.problems = compile(&keeper.loaded, &keeper.lang).problems;
+        drop(keeper);
+        self.show();
+    }
+
+    fn show(&self) {
         self.keeper.borrow().show(&self.frame);
-        wait(1);
+        settle();
     }
 
     fn resize(&self, width: f32, height: f32) {
@@ -567,6 +714,15 @@ impl Fixture {
         }
     }
 
+    /// Replaces a number and presses Enter.
+    fn enter(&self, text: &str) {
+        for _ in 0..8 {
+            self.press(Key::Backspace);
+        }
+        self.type_text(text);
+        self.press(Key::Return);
+    }
+
     fn click(&self, x: f32, y: f32) {
         let position = LogicalPosition::new(x, y);
         let button = PointerEventButton::Left;
@@ -583,8 +739,9 @@ impl Fixture {
     }
 
     fn scroll(&self, by: f32) {
-        let size = self.frame.window().size();
-        let position = LogicalPosition::new(size.width as f32 - 60.0, 80.0);
+        let window = self.frame.window();
+        let size = window.size().to_logical(window.scale_factor());
+        let position = LogicalPosition::new(size.width - 60.0, size.height / 2.0);
         let event = WindowEvent::PointerScrolled {
             position,
             delta_x: 0.0,
@@ -600,22 +757,15 @@ impl Fixture {
             .invoke_picked(section.into());
         wait(1);
         self.frame.invoke_open();
-        wait(1);
+        settle();
     }
 
     /// What the app does when something elsewhere names a setting.
     fn open_at(&self, id: &str) -> bool {
         let all = self.keeper.borrow().all();
-        let Some(section) = section_of(&all, id) else {
-            return false;
-        };
-        self.frame
-            .global::<Settings>()
-            .invoke_picked(section.into());
-        self.frame.invoke_open_at(id.into());
-        wait(1);
-        wait(1);
-        true
+        let found = open_at(&self.frame, &all, id);
+        settle();
+        found
     }
 
     /// Goes to a control of the section with Tab.
@@ -667,6 +817,21 @@ impl Fixture {
             .unwrap_or_else(|| panic!("no {role:?} {label}"))
     }
 
+    fn has(&self, role: AccessibleRole, label: &str) -> bool {
+        let mut found = by_role(&self.frame, role).into_iter();
+        found.any(|e| e.accessible_label().is_some_and(|name| name == label))
+    }
+
+    fn click_on(&self, role: AccessibleRole, label: &str) {
+        let at = area(&self.part(role, label));
+        self.click(at.x + 30.0, at.y + 12.0);
+    }
+
+    /// Whether Esc works on the control in focus before it leaves the screen.
+    fn is_open(&self) -> bool {
+        self.frame.global::<Settings>().get_focused().open
+    }
+
     fn headings(&self) -> Vec<String> {
         let shown = self.keeper.borrow().shown.clone();
         let headings = shown.iter().map(|row| String::from(row.heading));
@@ -679,9 +844,11 @@ impl Fixture {
     }
 
     fn search(&self, typed: &str) {
+        self.click(200.0, 24.0);
         self.frame.set_query(typed.into());
         self.frame.invoke_searched(typed.into());
-        wait(1);
+        wait(100);
+        settle();
     }
 }
 
@@ -714,8 +881,22 @@ fn by_role(root: &impl ElementRoot, role: AccessibleRole) -> Vec<ElementHandle> 
     found.find_all()
 }
 
+thread_local! {
+    /// How long the test has waited so far.
+    static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
 fn wait(millis: u64) {
-    mock_elapsed_time(Duration::from_millis(millis));
+    let time = Duration::from_millis(millis);
+    WAITED.set(WAITED.get() + time);
+    mock_elapsed_time(time);
+}
+
+/// Until the timers have run and the pause after a new page is over.
+fn settle() {
+    for millis in [1, 2, 2, 600] {
+        wait(millis);
+    }
 }
 
 fn send(window: &impl ComponentHandle, event: WindowEvent) {
@@ -845,6 +1026,7 @@ fn every_kind_of_control_is_worked_by_keyboard_and_keeps_the_focus() {
     fixture.tab_to("compact", "");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["run compact"]);
+    settle();
     fixture.tab_to("scheduled-backup", "every");
     fixture.press(Key::RightArrow);
     fixture.press(Key::RightArrow);
@@ -868,7 +1050,8 @@ fn every_kind_of_control_is_worked_by_keyboard_and_keeps_the_focus() {
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().skip_apps, ["KeePassXC.exe", "mstsc.exe"]);
     stays("skip-apps", "");
-    fixture.press(Key::UpArrow);
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::DownArrow);
     fixture.press(Key::Delete);
     assert_eq!(fixture.settings().skip_apps, ["KeePassXC.exe"]);
     stays("skip-apps", "");
@@ -948,6 +1131,13 @@ fn a_text_of_their_own_gets_a_field_and_the_focus_is_never_lost() {
     assert_eq!(fixture.kind(), SettingKind::Choice);
     fixture.press(Key::LeftArrow);
     assert_eq!(fixture.settings().paste_separator, "\t");
+
+    // The text of their own comes back after a look at the other choices.
+    fixture.set(|settings| settings.paste_separator = " / ".into());
+    fixture.press(Key::LeftArrow);
+    assert_eq!(fixture.settings().paste_separator, ",");
+    fixture.press(Key::RightArrow);
+    assert_eq!(fixture.settings().paste_separator, " / ");
 }
 
 #[test]
