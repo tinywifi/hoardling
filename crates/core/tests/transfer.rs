@@ -333,8 +333,10 @@ fn cancelled_import_changes_nothing() {
     let id = add(&mut store, "here", 100);
     store.add_group(None, "mine").unwrap();
     let before = everything(&store);
+    // More than fits into memory, so that the log is in use before the end.
+    let rest = "-".repeat(20_000);
     let clips: Vec<Incoming> = (0..50)
-        .map(|i| organised(&format!("SECRETWORD {i}"), i, &["g"], "t"))
+        .map(|i| organised(&format!("SECRETWORD {i} {rest}"), i, &["g"], "t"))
         .chain([organised("here", 900, &["g"], "SECRETWORD")])
         .collect();
     for stop_after in [0, 30, 51] {
