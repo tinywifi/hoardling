@@ -1603,8 +1603,8 @@ fn the_same_file_list_again_asks_for_no_clean_up() {
     let list = ("text/uri-list", "file:///home/me/a.txt\r\n");
     let side = rusqlite::Connection::open(&path).unwrap();
     let asked = || -> bool {
-        side.query_row("SELECT EXISTS (SELECT 1 FROM meta)", [], |r| r.get(0))
-            .unwrap()
+        let work = "SELECT EXISTS (SELECT 1 FROM meta WHERE key <> 'marks')";
+        side.query_row(work, [], |r| r.get(0)).unwrap()
     };
     store.add(&files(&[list, ("text/plain", "one")])).unwrap();
     store.add(&files(&[list, ("text/plain", "one")])).unwrap();

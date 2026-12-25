@@ -591,6 +591,8 @@ fn deleting_gives_space_back_in_steps() {
             .unwrap()
     };
 
+    // The first step sees that nothing of it is in the search index.
+    assert_eq!(store.compact(200).unwrap(), CleanUp::More);
     // 4,096 pages, 200 at a time.
     let before = free();
     assert_eq!(store.compact(200).unwrap(), CleanUp::More);
@@ -700,6 +702,100 @@ fn deleted_text_leaves_the_disk_after_compact() {
         let shown = String::from_utf8_lossy(p).into_owned();
         assert!(!contains(&after, p), "{shown} is still on disk");
     }
+}
+
+#[test]
+fn a_clip_that_moved_before_it_was_deleted_leaves_the_disk_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 300);
+    let id = new_id(store.add(&text("жщъэюя", 1000)).unwrap());
+    for i in 0..3 {
+        store.add(&text(&filler(1000 + i), 1001)).unwrap();
+        store.touch(id, 1002).unwrap();
+        store.add(&text(&filler(2000 + i), 1003)).unwrap();
+        store.add(&text("жщъэюя", 1004)).unwrap();
+    }
+    assert_eq!(hits(&store, "жщъэюя"), 1);
+    store.delete_now(&[id]).unwrap();
+    compact_all(&mut store);
+    assert!(!contains(&disk_bytes(&path), "жщъ".as_bytes()));
+}
+
+#[test]
+fn clips_that_move_during_the_clean_up_do_not_keep_it_going() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 600);
+    let doomed = new_id(store.add(&text("жщъэюя", 1000)).unwrap());
+    let ids: Vec<ClipId> = store
+        .recent(600, Some(500))
+        .unwrap()
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    store.delete_now(&[doomed]).unwrap();
+    let mut steps = 0;
+    while store.compact(200).unwrap() != CleanUp::Done {
+        store.touch(ids[steps % ids.len()], 2000).unwrap();
+        assert_eq!(index_state(&path), None, "a whole index was taken apart");
+        steps += 1;
+        assert!(steps < 1000, "the clean-up never ends");
+    }
+    assert!(steps > 10, "the index was rewritten in {steps} steps");
+    assert!(!contains(&disk_bytes(&path), "жщъ".as_bytes()));
+    assert_index_is_whole(&path, "filler", 600);
+}
+
+#[test]
+fn an_index_that_many_clips_have_moved_in_is_merged_when_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 600);
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { side.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let marks = || count("SELECT count(*) FROM clip_text_data WHERE id >= 1 << 53");
+    let ids: Vec<ClipId> = (1..=600).map(ClipId).collect();
+    for id in &ids[..300] {
+        store.touch(*id, 1000).unwrap();
+    }
+    assert!(compact_all(&mut store) <= 2, "merged for a few marks");
+    assert!(marks() > 0);
+    for id in &ids[300..] {
+        store.touch(*id, 1000).unwrap();
+    }
+    assert!(compact_all(&mut store) > 10);
+    assert_eq!(marks(), 0);
+    let segments = count("SELECT count(DISTINCT segid) FROM clip_text_idx");
+    assert_eq!(segments, 1);
+    assert_index_is_whole(&path, "filler", 600);
+    assert_eq!(store.compact(200).unwrap(), CleanUp::Done);
+}
+
+#[test]
+fn a_place_taken_again_during_the_rebuild_is_indexed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 20);
+    break_index(&path, BROKEN_INDEX[0]);
+    assert_eq!(hits(&store, "filler"), 20);
+    while index_state(&path) != Some(21) {
+        assert_eq!(store.compact(200).unwrap(), CleanUp::More);
+    }
+    // Now the index is empty and nothing is back in it.
+    let newest = store.recent(1, None).unwrap().remove(0);
+    store.delete_now(&[newest.id]).unwrap();
+    let id = new_id(store.add(&text("filler жщъэюя", 100)).unwrap());
+    assert_eq!(store.recent(1, None).unwrap()[0].seq, newest.seq);
+    compact_all(&mut store);
+    assert_index_is_whole(&path, "filler", 20);
+
+    // A second copy in the index would outlive the clip.
+    store.delete_now(&[id]).unwrap();
+    assert_eq!(hits(&store, "жщъэюя"), 0);
+    compact_all(&mut store);
+    assert_index_is_whole(&path, "filler", 19);
+    assert!(!contains(&disk_bytes(&path), "жщъ".as_bytes()));
 }
 
 #[test]
@@ -1029,7 +1125,67 @@ fn assert_index_is_whole(path: &Path, word: &str, clips: i64) {
         "SELECT count(*) FROM clip_text WHERE clip_text MATCH '{word}'"
     ));
     assert_eq!(found, clips, "clips the index finds");
-    assert_eq!(count("SELECT count(*) FROM meta"), 0, "work left");
+    let work = "SELECT count(*) FROM meta WHERE key <> 'marks'";
+    assert_eq!(count(work), 0, "work left");
+    assert_index_follows_the_list(path);
+}
+
+// Each clip with text has its place in the list as its number in the index.
+fn assert_index_follows_the_list(path: &Path) {
+    let side = rusqlite::Connection::open(path).unwrap();
+    let list = |sql: &str| -> Vec<i64> {
+        let mut stmt = side.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    let indexed = list("SELECT id FROM clip_text_docsize ORDER BY id");
+    assert_eq!(indexed, list("SELECT seq FROM clips ORDER BY seq"));
+}
+
+#[test]
+fn whatever_moves_a_clip_moves_its_text_in_the_index() {
+    type Work = fn(&mut Store, [ClipId; 3]);
+    let moves: [(&str, Work); 6] = [
+        ("paste", |s, [old, ..]| s.touch(old, 50).unwrap()),
+        ("copy again", |s, _| {
+            let copied = s.add(&text("old words", 51)).unwrap();
+            assert!(matches!(copied, Added::Moved(_)));
+        }),
+        ("received again", |s, _| {
+            let copied = s.add_received(&text("old words", 51), "far").unwrap();
+            assert!(matches!(copied, Added::Moved(_)));
+        }),
+        ("copy a deleted one", |s, [old, ..]| {
+            s.delete(&[old]).unwrap();
+            s.add(&text("old words", 51)).unwrap();
+        }),
+        ("one text for two", |s, [old, _, new]| {
+            assert_eq!(s.set_text(new, "old words").unwrap(), old);
+            s.add(&text("new words", 51)).unwrap();
+        }),
+        ("one cleaned text for two", |s, [old, _, new]| {
+            s.set_title(new, Some("a name")).unwrap();
+            assert_eq!(s.set_text(new, "old words").unwrap(), old);
+            s.add(&text("new words", 51)).unwrap();
+            assert_eq!(hits(s, "a name"), 1);
+        }),
+    ];
+    for (name, work) in moves {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        let ids = ["old words", "middle words", "new words"]
+            .map(|words| new_id(store.add(&text(words, 1)).unwrap()));
+        work(&mut store, ids);
+        assert_index_follows_the_list(&path);
+        assert_eq!(hits(&store, "words"), 3, "{name}");
+        for words in ["old words", "middle words", "new words"] {
+            let q = Query::parse(words, 0, 0).unwrap();
+            let found = store.search(&q, 10).unwrap();
+            assert_eq!(found.len(), 1, "{name}: {words}");
+            assert_eq!(found[0].preview, words, "{name}");
+        }
+    }
 }
 
 #[test]
@@ -1069,7 +1225,8 @@ fn a_damaged_index_loses_no_clip_and_is_rebuilt() {
 #[test]
 fn whatever_meets_a_damaged_index_first_has_it_rebuilt() {
     type Work = fn(&mut Store, ClipId);
-    let first: [(&str, Work); 9] = [
+    let first: [(&str, Work); 10] = [
+        ("paste", |s, id| s.touch(id, 60).unwrap()),
         ("delete", |s, id| {
             assert_eq!(s.delete_now(&[id]).unwrap(), 1)
         }),
@@ -1544,7 +1701,10 @@ fn a_repeated_copy_does_not_have_the_index_rewritten() {
     }
     // Only the log is left to empty.
     assert!(compact_all(&mut store) <= 2);
-    assert!(before == index(), "the index was written again");
+    // Up to 10 are records that change with every clip.
+    let after: BTreeMap<i64, Vec<u8>> = index().into_iter().collect();
+    let same = |(id, block): &(i64, Vec<u8>)| *id <= 10 || after.get(id) == Some(block);
+    assert!(before.iter().all(same), "the index was written again");
 }
 
 fn percentile(sorted: &[Duration], p: usize) -> Duration {

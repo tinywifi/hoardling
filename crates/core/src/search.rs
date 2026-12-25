@@ -7,9 +7,8 @@ use regex::{Regex, RegexBuilder};
 use regex_automata::{Input, meta, util::syntax};
 use rusqlite::blob::Blob;
 use rusqlite::functions::FunctionFlags;
-use rusqlite::params_from_iter;
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, ErrorCode, MAIN_DB};
+use rusqlite::{Connection, ErrorCode, MAIN_DB, OptionalExtension, params, params_from_iter};
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -30,6 +29,13 @@ const REGEX_CACHE_LIMIT: usize = 2 * 1024 * 1024;
 // SQLite runs this many of its own steps between two looks at the clock, which
 // is some tens of clips.
 const STEPS_PER_LOOK: i32 = 1000;
+// Hits that fill fewer lists than this are all read. For a rare text that is
+// quicker, because FTS5 goes down through its index more slowly than up.
+const FEW_LISTS: u32 = 5;
+const HITS: &str = "clip_text t CROSS JOIN clips c ON c.seq = t.rowid";
+// The first and the last `seq` that a search looks at.
+type Places = (i64, i64);
+const ALL_PLACES: Places = (i64::MIN, i64::MAX);
 pub(crate) const DEFAULT_SEARCH_BUDGET: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone)]
@@ -162,7 +168,13 @@ impl Store {
             Match::All if q.app.is_some() || q.window.is_some() || q.page.is_some() => {
                 self.scan(q, limit, None)
             }
-            Match::All => Ok(indexed(self.run_indexed(Sql::new(q), limit)?)),
+            Match::All => {
+                let mut sql = Sql::new(q);
+                sql.within("c.seq", self.places(q)?);
+                let mut rows = Vec::new();
+                self.list("clips c", "c.seq", sql, limit, &mut rows)?;
+                Ok(indexed(rows))
+            }
             Match::Plain(text) => {
                 // FTS5 reads a phrase only up to a NUL, and then reports an error.
                 let fits = text.chars().count() >= 3 && !text.contains('\0');
@@ -189,20 +201,50 @@ impl Store {
 
     #[doc(hidden)]
     pub fn explain_scan(&self, q: &Query) -> Result<Vec<String>, Error> {
-        let (sql, values) = scan_sql(q, i64::MIN, i64::MAX);
+        let (sql, values) = scan_sql(q, ALL_PLACES);
         let mut stmt = self.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
         let rows = stmt.query_map(params_from_iter(values), |r| r.get(3))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn run_indexed(&self, sql: Sql, limit: u32) -> rusqlite::Result<Vec<Row>> {
-        let text = format!(
-            "SELECT {ROW_COLUMNS} FROM clips c {} ORDER BY c.seq DESC LIMIT {limit}",
-            sql.where_clause()
-        );
-        let mut stmt = self.conn.prepare_cached(&text)?;
-        let rows = stmt.query_map(params_from_iter(sql.values), row_from)?;
-        rows.collect()
+    // What was read before an error is in `rows` all the same.
+    fn list(
+        &self,
+        from: &str,
+        place: &str,
+        sql: Sql,
+        limit: u32,
+        rows: &mut Vec<Row>,
+    ) -> rusqlite::Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(&list_sql(from, place, &sql, limit))?;
+        for row in stmt.query_map(params_from_iter(sql.values), row_from)? {
+            rows.push(row?);
+        }
+        Ok(())
+    }
+
+    // Where in the list the clips of the asked time are. Others can lie between
+    // them, because the clock may have been set back.
+    fn places(&self, q: &Query) -> rusqlite::Result<Places> {
+        let edge = |last: &str, over: &str, time: Option<i64>, all: i64, none: i64| {
+            let Some(time) = time else { return Ok(all) };
+            let sql = format!(
+                "SELECT {last}(+seq) FROM clips INDEXED BY clips_used
+                 WHERE deleted_at IS NULL AND used_at {over} ?1"
+            );
+            let found = self
+                .conn
+                .prepare_cached(&sql)?
+                .query_row([time], |r| r.get::<_, Option<i64>>(0));
+            let found = self.past(is_damage, found)?;
+            Ok::<_, rusqlite::Error>(found.map_or(all, |seq| seq.unwrap_or(none)))
+        };
+        Ok((
+            edge("min", ">=", q.after, i64::MIN, i64::MAX)?,
+            edge("max", "<", q.before, i64::MAX, i64::MIN)?,
+        ))
     }
 
     // After a search by the index has failed on something damaged: finds out
@@ -220,13 +262,62 @@ impl Store {
         }
     }
 
+    // The index gives its hits in the order of the list, so for a text that is in
+    // very many clips only those that fill the list are read.
     fn search_index(&self, q: &Query, text: &str, limit: u32) -> rusqlite::Result<Found> {
-        let mut sql = Sql::new(q);
-        sql.trigram(text);
-        let rows = self.run_indexed(sql, limit)?;
-        let cut_short =
-            self.index_has_gaps()? || self.long_text_missed(Sql::new(q), limit, &rows)?;
+        let places = self.places(q)?;
+        // One view of the history for all steps, or a clip that another
+        // connection moves in between is missed.
+        let _view = self.conn.unchecked_transaction()?;
+        let phrase = phrase(text);
+        let few = limit.saturating_mul(FEW_LISTS);
+        let hits: Vec<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT rowid FROM clip_text
+                 WHERE clip_text MATCH ?1 AND rowid BETWEEN ?2 AND ?3 ORDER BY rowid LIMIT ?4",
+            )?
+            .query_map(params![phrase, places.0, places.1, few], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut rows = Vec::new();
+        let mut cut_short = false;
+        if hits.len() < few as usize {
+            rows = self.clips_at(q, &hits, limit)?;
+        } else {
+            // With a filter that hardly any clip passes this can go through all
+            // of the hits.
+            self.stop_at
+                .set(Instant::now().checked_add(self.search_budget));
+            let sql = hits_sql(q, phrase, places);
+            let listed = self.list(HITS, "t.rowid", sql, limit, &mut rows);
+            self.stop_at.set(None);
+            cut_short = self.past(is_interrupted, listed)?.is_none();
+        }
+        cut_short = cut_short
+            || self.index_has_gaps()?
+            || self.long_text_missed(Sql::new(q), limit, &rows)?;
         Ok(Found { rows, cut_short })
+    }
+
+    // The clips at these places that pass the filters. `seqs` goes upwards.
+    fn clips_at(&self, q: &Query, seqs: &[i64], limit: u32) -> rusqlite::Result<Vec<Row>> {
+        let mut sql = Sql::new(q);
+        let n = sql.bind(Value::Null);
+        sql.conds.push(format!("c.seq = ?{n}"));
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ROW_COLUMNS} FROM clips c {}",
+            sql.where_clause()
+        ))?;
+        let mut rows = Vec::new();
+        for seq in seqs.iter().rev() {
+            if rows.len() == limit as usize {
+                break;
+            }
+            sql.values[n - 1] = (*seq).into();
+            let row = stmt.query_row(params_from_iter(&sql.values), row_from);
+            rows.extend(row.optional()?);
+        }
+        Ok(rows)
     }
 
     // Whether the search passed over a clip with more text than the index holds.
@@ -281,7 +372,8 @@ impl Store {
     }
 
     fn scan_all(&self, q: &Query, scan: &mut Scan<'_>) -> rusqlite::Result<()> {
-        let all = self.scan_between(q, i64::MIN, i64::MAX, scan);
+        let places = self.places(q)?;
+        let all = self.scan_between(q, places, scan);
         if self.past(is_damage, all)?.is_some() {
             return Ok(());
         }
@@ -299,21 +391,15 @@ impl Store {
                 break;
             };
             scan.below = seq;
-            let one = self.scan_between(q, seq, seq, scan);
+            let one = self.scan_between(q, (seq, seq), scan);
             self.past(is_damage, one)?;
         }
         Ok(())
     }
 
-    // Looks at the clips from `newest` down to `oldest`.
-    fn scan_between(
-        &self,
-        q: &Query,
-        oldest: i64,
-        newest: i64,
-        scan: &mut Scan<'_>,
-    ) -> rusqlite::Result<()> {
-        let (sql, values) = scan_sql(q, oldest, newest);
+    // Looks at the clips between two places, the newest first.
+    fn scan_between(&self, q: &Query, places: Places, scan: &mut Scan<'_>) -> rusqlite::Result<()> {
+        let (sql, values) = scan_sql(q, places);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(params_from_iter(values))?;
         let mut head = Vec::new();
@@ -402,10 +488,24 @@ pub(crate) fn read_head<'c>(
     Ok(())
 }
 
-fn scan_sql(q: &Query, oldest: i64, newest: i64) -> (String, Vec<Value>) {
+fn list_sql(from: &str, place: &str, sql: &Sql, limit: u32) -> String {
+    format!(
+        "SELECT {ROW_COLUMNS} FROM {from} {} ORDER BY {place} DESC LIMIT {limit}",
+        sql.where_clause()
+    )
+}
+
+fn hits_sql(q: &Query, phrase: String, places: Places) -> Sql {
     let mut sql = Sql::new(q);
-    let (from, to) = (sql.bind(oldest.into()), sql.bind(newest.into()));
-    sql.conds.push(format!("c.seq BETWEEN ?{from} AND ?{to}"));
+    let n = sql.bind(phrase.into());
+    sql.conds.push(format!("t.clip_text MATCH ?{n}"));
+    sql.within("t.rowid", places);
+    sql
+}
+
+fn scan_sql(q: &Query, places: Places) -> (String, Vec<Value>) {
+    let mut sql = Sql::new(q);
+    sql.within("c.seq", places);
     let text = format!(
         "SELECT {ROW_COLUMNS}, p.id, u.id FROM clips c
          LEFT JOIN formats p ON p.clip_id = c.id AND p.original = 0 AND p.name = 'text/plain'
@@ -525,11 +625,10 @@ impl Sql {
         ));
     }
 
-    fn trigram(&mut self, text: &str) {
-        let n = self.bind(phrase(text).into());
-        self.conds.push(format!(
-            "c.id IN (SELECT rowid FROM clip_text WHERE clip_text MATCH ?{n})"
-        ));
+    fn within(&mut self, place: &str, (first, last): Places) {
+        let (first, last) = (self.bind(first.into()), self.bind(last.into()));
+        self.conds
+            .push(format!("{place} BETWEEN ?{first} AND ?{last}"));
     }
 
     fn where_clause(&self) -> String {
@@ -538,13 +637,7 @@ impl Sql {
 }
 
 fn phrase(text: &str) -> String {
-    let quoted = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
-    let phrase = quoted(&one_i(text));
-    // Clips from before version 2 of the layout are indexed with their İ and ı.
-    if one_i(text) != text {
-        return format!("{phrase} OR {}", quoted(text));
-    }
-    phrase
+    format!("\"{}\"", one_i(text).replace('"', "\"\""))
 }
 
 // When to stop the statement that is running, if at all.
@@ -861,4 +954,25 @@ pub(crate) fn scan_regex(
                 None => regex::Error::Syntax(e.to_string()),
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hits_come_out_of_the_index_newest_first() {
+        let store = Store::in_memory().unwrap();
+        for input in ["abc", "kind:text since:1d app:x abc"] {
+            let q = Query::parse(input, 0, 0).unwrap();
+            let sql = hits_sql(&q, "abc".into(), ALL_PLACES);
+            let text = format!("EXPLAIN QUERY PLAN {}", list_sql(HITS, "t.rowid", &sql, 10));
+            let mut stmt = store.conn.prepare(&text).unwrap();
+            let rows = stmt.query_map(params_from_iter(sql.values), |r| r.get::<_, String>(3));
+            let plan: Vec<String> = rows.unwrap().map(|r| r.unwrap()).collect();
+            assert_eq!(plan.len(), 2, "{plan:?}");
+            assert!(plan[0].starts_with("SCAN t VIRTUAL TABLE"), "{plan:?}");
+            assert!(plan[1].contains("clips_seq (seq=?)"), "{plan:?}");
+        }
+    }
 }

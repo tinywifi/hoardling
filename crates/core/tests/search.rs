@@ -1,5 +1,6 @@
 use hoardling_core::{
-    Added, Capture, Expiry, Format, Kind, Match, Origin, Pin, Query, QueryError, Store,
+    Added, Capture, CleanUp, Expiry, Format, Kind, Match, Origin, Pin, Query, QueryError, Row,
+    Store,
 };
 
 use std::time::{Duration, Instant};
@@ -233,6 +234,103 @@ fn copying_again_keeps_one_hit() {
     let mut store = store_with(&["same text"]);
     store.add(&clip("same text", None, NOW)).unwrap();
     assert_eq!(find(&store, "same").len(), 1);
+}
+
+#[test]
+fn a_changing_history_is_searched_like_its_list() {
+    const WORDS: [&str; 4] = ["apple", "pear", "green pear", "fig"];
+    const FILTERS: [&str; 5] = ["", "app:mail ", "is:kept ", "since:5h ", "until:5h "];
+    let mut store = Store::in_memory().unwrap();
+    store.set_search_budget(Duration::from_secs(600));
+    let mut seed = 7u64;
+    let mut below = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % n
+    };
+    for step in 0..600 {
+        let list = store.recent(1000, None).unwrap();
+        // The clock goes back now and then, so the times do not follow the list.
+        let at = NOW - (below(10) * 3_600_000) as i64 - step as i64;
+        match below(12) {
+            0..=5 => {
+                let text = format!("{} and {} {step}", WORDS[below(4)], WORDS[below(4)]);
+                let app = ["mail", "browser"][below(2)];
+                store.add(&clip(&text, Some(app), at)).unwrap();
+            }
+            _ if list.is_empty() => {}
+            6 | 7 => {
+                let again = &list[below(list.len())].preview;
+                store.add(&clip(again, Some("mail"), at)).unwrap();
+            }
+            8 => store.touch(list[below(list.len())].id, at).unwrap(),
+            9 => store.set_keep(&[list[below(list.len())].id], true).unwrap(),
+            10 => {
+                store.delete(&[list[below(list.len())].id]).unwrap();
+            }
+            _ => {
+                store.delete_now(&[list[below(list.len())].id]).unwrap();
+                while below(3) > 0 && store.compact(10).unwrap() != CleanUp::Done {}
+            }
+        }
+        if step % 7 > 0 {
+            continue;
+        }
+        let list = store.recent(1000, None).unwrap();
+        for word in WORDS.into_iter().chain(["ea", "", "p*ar"]) {
+            for filter in FILTERS {
+                let q = Query::parse(&format!("{filter}{word}"), NOW, 0).unwrap();
+                let fits = |r: &&Row| {
+                    let kept = !filter.starts_with("is") || r.keep;
+                    let of_app = !filter.starts_with("app")
+                        || r.source_app.as_ref().unwrap().contains("mail");
+                    let in_time = q.after.is_none_or(|after| r.used_at >= after)
+                        && q.before.is_none_or(|before| r.used_at < before);
+                    let has_word = match word {
+                        "p*ar" => r.preview.contains("pear"),
+                        word => r.preview.contains(word),
+                    };
+                    kept && of_app && in_time && has_word
+                };
+                // From a list that a few hits fill to one that takes all of them.
+                for limit in [1, 3, 20, 1000] {
+                    let expected: Vec<Row> =
+                        list.iter().filter(fits).take(limit).cloned().collect();
+                    let found = store.search_report(&q, limit as u32).unwrap();
+                    assert!(!found.cut_short);
+                    let what = format!("step {step}, {filter}{word}, {limit} rows");
+                    assert_eq!(found.rows, expected, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_common_word_with_a_rare_filter_keeps_to_the_time_budget() {
+    let mut store = Store::in_memory().unwrap();
+    for i in 0..3000 {
+        store
+            .add(&clip(&format!("word {i}"), Some("mail"), NOW + i))
+            .unwrap();
+    }
+    let q = Query::parse("word app:none", NOW, 0).unwrap();
+    store.set_search_budget(Duration::from_secs(600));
+    let all = store.search_report(&q, 10).unwrap();
+    assert!(all.rows.is_empty() && !all.cut_short);
+    store.set_search_budget(Duration::ZERO);
+    assert!(store.search_report(&q, 10).unwrap().cut_short);
+    // What was found by then is shown.
+    let q = Query::parse("word", NOW, 0).unwrap();
+    let some = store.search_report(&q, 500).unwrap();
+    assert!(some.cut_short && some.rows.len() < 500);
+    assert!(
+        some.rows
+            .iter()
+            .zip(store.recent(500, None).unwrap())
+            .all(|(a, b)| *a == b)
+    );
+    // The limit is only for that search.
+    assert_eq!(store.recent(3000, None).unwrap().len(), 3000);
 }
 
 #[test]

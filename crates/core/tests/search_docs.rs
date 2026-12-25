@@ -219,7 +219,7 @@ fn example_clips(table: &Table) -> (Store, BTreeMap<i64, String>) {
         }
         match marked.as_str() {
             "" => {}
-            "kept" => store.set_keep(id, true).unwrap(),
+            "kept" => store.set_keep(&[id], true).unwrap(),
             "pinned" => store.set_pin(&[id], Some(Pin::Top)).unwrap(),
             other => panic!("line {line}: unknown mark {other}"),
         }
@@ -253,11 +253,11 @@ fn run_text_limit(row: &[String], line: usize) {
     add(&mut store, &copy("text/plain", text.into_bytes(), 0));
     // Long words, short words and patterns take different ways through the search.
     for input in ["needle", "ne", "need*e", "/needle/"] {
-        assert_eq!(
-            !found(&store, input, line).is_empty(),
-            yes(&row[1], line),
-            "line {line}: {input}"
-        );
+        let q = Query::parse(input, now(), 0).unwrap();
+        let report = store.search_report(&q, 100).unwrap();
+        let found = yes(&row[1], line);
+        assert_eq!(!report.rows.is_empty(), found, "line {line}: {input}");
+        assert_eq!(report.cut_short, !found, "line {line}: {input}");
     }
 }
 

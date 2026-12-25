@@ -3,6 +3,7 @@ use crate::organise::hotkey_owner;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
     add_in, format_from, index_clip, is_damage, is_plain, row_from, schema_version, total_size,
+    unindex,
 };
 use crate::{Capture, ClipId, Format, HotkeyTarget, Origin};
 use rusqlite::types::Value;
@@ -344,6 +345,9 @@ impl Rescue {
             set.push(assign(column, i + 5, known.is_some()));
         }
         let first = [id.into(), self.next_seq.into(), group.into(), hotkey.into()];
+        // Its place in the list, its title or both can change here.
+        let place = "SELECT seq FROM clips WHERE id = ?1";
+        unindex(tx, tx.query_row(place, [id], |r| r.get(0))?)?;
         tx.prepare_cached(&format!(
             "UPDATE clips SET {} WHERE id = ?1",
             set.join(", ")
@@ -354,11 +358,7 @@ impl Rescue {
             tx.prepare_cached("UPDATE clips SET keep = 1 WHERE id = ?1 AND hotkey IS NULL")?
                 .execute([id])?;
         }
-        let mut set = self.columns.iter().zip(&rest.values);
-        if set.any(|(column, value)| column == "title" && *value != Value::Null) {
-            // It went into the search index before it had a title.
-            index_clip(tx, id)?;
-        }
+        index_clip(tx, id)?;
         // One row that cannot be read would spoil every list of the new history.
         tx.prepare_cached(&format!(
             "SELECT {ROW_COLUMNS} FROM clips c WHERE c.id = ?1"
