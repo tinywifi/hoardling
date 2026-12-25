@@ -719,7 +719,7 @@ fn a_problem_during_a_paste_is_not_the_one_of_the_paste() {
     app.view.open();
     app.until("the rows", |app| app.lines() == ["one"]);
     let held = app.fake.hold_reads();
-    app.copy(&"a".repeat(1 << 20));
+    app.copy(&"a".repeat((1 << 20) + 1));
     app.until("the slow copy", |app| app.fake.reads() == 2);
     app.press(Key::Return);
     drop(held);
@@ -740,7 +740,7 @@ fn a_problem_does_not_forget_the_key_that_waits() {
     app.copy("apple");
     app.view.open();
     app.until("the rows", |app| app.lines() == ["apple"]);
-    app.copy(&"a".repeat(1 << 20));
+    app.copy(&"a".repeat((1 << 20) + 1));
     let problem = app.calls.recv_timeout(PATIENCE).unwrap();
     app.type_text("apple");
     app.press(Key::Return);
@@ -929,6 +929,34 @@ fn a_rule_that_cannot_be_used_pauses_recording() {
 }
 
 #[test]
+fn the_end_of_the_session_waits_for_the_last_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let app = App::with(Store::open(&path).unwrap().store, Settings::default());
+    app.copy("last");
+    // Nothing that they send is handled here.
+    app.view.finish();
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.recent(10, None).unwrap()[0].preview, "last");
+}
+
+#[test]
+fn a_slow_program_does_not_hold_up_the_end_of_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let app = App::with(Store::open(&path).unwrap().store, Settings::default());
+    app.view.open();
+    app.copy("one");
+    app.until("the copy", |app| app.lines() == ["one"]);
+    let _held = app.fake.hold_reads();
+    app.copy("slow");
+    let start = Instant::now();
+    app.view.finish();
+    // Waiting twice in vain would take this long.
+    assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
 fn nothing_is_recorded_while_paused() {
     let app = App::open_with(&["one"]);
     app.view.on_event(Event::TrayPause);
@@ -1061,7 +1089,7 @@ fn problems_wait_for_the_window() {
         ..Settings::default()
     };
     let app = App::with(Store::in_memory().unwrap(), settings);
-    app.copy(&"a".repeat(1 << 20));
+    app.copy(&"a".repeat((1 << 20) + 1));
     let call = app.calls.recv_timeout(PATIENCE).unwrap();
     call(&app.view);
     assert!(!app.view.is_open());

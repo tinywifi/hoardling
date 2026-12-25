@@ -182,7 +182,10 @@ impl<F: Fn(Done)> Turn<F> {
                     let pasted = self.paste(&formats, &aim);
                     (self.done)(pasted.unwrap_or_else(|e| Done::NotPasted(e, aim.at)));
                 }
-                Request::Stop => break,
+                Request::Stop => {
+                    self.read_what_nobody_has();
+                    break;
+                }
             }
         }
         let _ = self.jobs.send(Job::Stop);
@@ -464,6 +467,15 @@ mod tests {
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.fake.reads(), reads + 1);
         assert_eq!(desk.saved(), None);
+    }
+
+    #[test]
+    fn a_copy_without_its_event_is_saved_before_the_end() {
+        let desk = desk();
+        copy(&desk.fake, "one", "Mail");
+        desk.requests.stop();
+        assert_eq!(desk.saved().as_deref(), Some("one"));
+        assert!(matches!(desk.jobs.recv(), Ok(Job::Stop)));
     }
 
     #[test]

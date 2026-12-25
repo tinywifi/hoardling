@@ -102,6 +102,7 @@ fn start(dir: &Path, hidden: bool) -> Result<bool, String> {
         ));
     }
     view.install();
+    view.watch_the_session();
     // What stands in for settings that cannot be read is not what the person wants.
     if !paused {
         // It can wait for a server that does not answer.

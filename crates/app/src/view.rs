@@ -12,7 +12,9 @@ use crate::worker::{self, Job, Reply, now_ms};
 use crate::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
 use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
-use hoardling_sys::{Blocked, Error, Event, Pasted, Platform, utc_offset_minutes};
+use hoardling_sys::{
+    Blocked, Error, Event, Pasted, Platform, session_end, utc_offset_minutes, wake,
+};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
@@ -22,7 +24,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 /// The hotkeys that open and close the window.
@@ -50,6 +52,9 @@ const TOO_LATE_TO_PASTE: &str =
     "The last clip was ready too late to be pasted, so it was only copied.";
 /// An import or a program that holds the clipboard does not keep Hoardling from ending.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
+/// Windows ends a program that keeps the end of the session waiting for 5 seconds, and `finish`
+/// waits up to twice as long as this.
+const FINISH_WAIT: Duration = Duration::from_secs(2);
 
 /// Something to do on the UI thread, in turn with everything else there.
 pub type Call = Box<dyn FnOnce(&Rc<View>) + Send>;
@@ -116,6 +121,9 @@ pub struct View {
     lang: Arc<Lang>,
     jobs: Sender<Job>,
     clipboard: Requests,
+    /// Gets something once the history is closed.
+    ended: Receiver<()>,
+    watches: RefCell<Option<(session_end::Watch, wake::Watch)>>,
     /// Only there while it is open.
     window: RefCell<Option<MainWindow>>,
     size: Cell<Option<PhysicalSize>>,
@@ -169,7 +177,11 @@ impl View {
         let recording = Arc::new(Recording::new(&loaded, lang.clone()));
         let problem = recording.problem();
         let (answer, later) = (post.clone(), post.clone());
+        let (end, ended) = mpsc::channel();
         let jobs = worker::spawn(store, &loaded.settings, move |reply| {
+            if matches!(reply, Reply::Stopped) {
+                let _ = end.send(());
+            }
             answer(Box::new(move |view| view.on_reply(reply)));
         })?;
         let done = move |done| post(Box::new(move |view| view.on_clipboard(done)));
@@ -181,6 +193,8 @@ impl View {
             lang,
             jobs,
             clipboard,
+            ended,
+            watches: RefCell::default(),
             window: RefCell::default(),
             size: Cell::default(),
             rows: RefCell::default(),
@@ -229,6 +243,27 @@ impl View {
         }
         if settings.win_v {
             self.take_win_v();
+        }
+    }
+
+    /// Asks the system to tell when the session ends. Belongs to the main thread, and nothing is
+    /// told any more once the view is gone.
+    pub fn watch_the_session(self: &Rc<Self>) {
+        let view = Rc::downgrade(self);
+        let finish = move || {
+            if let Some(view) = view.upgrade() {
+                view.finish();
+            }
+        };
+        let watches = wake::watch(Box::new(|| {})).and_then(|wake| {
+            let end = session_end::watch(&wake, Box::new(finish))?;
+            Ok((end, wake))
+        });
+        match watches {
+            Ok(watches) => drop(self.watches.replace(Some(watches))),
+            Err(e) => self.tell(&sentence(&format!(
+                "Hoardling cannot tell when you sign out or shut down, so a copy made right before that can be lost: {e}"
+            ))),
         }
     }
 
@@ -427,6 +462,19 @@ impl View {
         Timer::single_shot(QUIT_WAIT, || {
             let _ = slint::quit_event_loop();
         });
+    }
+
+    /// `quit` for the end of the session, when the event loop does not go on and the system waits
+    /// for this to return. It can come in the middle of anything else here, so it borrows nothing.
+    pub fn finish(&self) {
+        self.clipboard.stop();
+        if self.ended.recv_timeout(FINISH_WAIT).is_err() {
+            // The program that the last copy comes from may be slow. The ones before it are safe.
+            self.send(Job::Stop);
+            let _ = self.ended.recv_timeout(FINISH_WAIT);
+        }
+        // An installer that wants to replace us waits until we end by ourselves.
+        let _ = slint::quit_event_loop();
     }
 
     /// Says one sentence in the footer, now or when the window opens the next time.
