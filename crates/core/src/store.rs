@@ -2387,6 +2387,51 @@ mod tests {
         }
     }
 
+    // How often others have changed the history is counted anew by each connection, so after a
+    // damaged page the two numbers can be the same by chance.
+    #[test]
+    fn a_text_that_changes_while_the_index_is_filled_is_not_put_back() {
+        for changes_before in 0..4 {
+            let dir = tempfile::tempdir().unwrap();
+            let store = with_a_damaged_page(dir.path());
+            let path = dir.path().join("clips.db");
+            let mut other = Store::open_with(&path, store.conn.key().unwrap())
+                .unwrap()
+                .store;
+            store.reset_index().unwrap();
+            for i in 0..changes_before {
+                other.touch(ClipId(6), 100 + i).unwrap();
+                store.meta(REINDEX_KEY).unwrap();
+            }
+            // When this one opens the history again after clip 1.
+            let other = Cell::new(Some(other));
+            lock::MEANWHILE.set(Box::new(move |_| {
+                if let Some(mut other) = other.take() {
+                    // The ones before lie beside the damage.
+                    for id in 5..CLIPS as i64 {
+                        other
+                            .set_text(ClipId(id), &format!("another {id}"))
+                            .unwrap();
+                    }
+                }
+            }));
+            while let Some(from) = store.meta(REINDEX_KEY).unwrap() {
+                if from == INDEX_FILLED {
+                    break;
+                }
+                store.refill_index(from).unwrap();
+            }
+            lock::MEANWHILE.set(Box::new(|_| {}));
+            let found = |text: &str| {
+                let sql = "SELECT count(*) FROM clip_text WHERE clip_text MATCH ?1";
+                let count = |conn: &Connection| Ok(conn.query_row(sql, [text], |r| r.get(0))?);
+                store.conn.run(count).unwrap()
+            };
+            let hits: [i64; 2] = [found("xxx"), found("another")];
+            assert_eq!(hits, [3, CLIPS as i64 - 5], "{changes_before}");
+        }
+    }
+
     // Windows does not let anybody take the file away while it is open.
     #[cfg(unix)]
     #[test]
