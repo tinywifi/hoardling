@@ -49,6 +49,9 @@ export global Describe {
     // a text field about both in the same way.
     out property <int> moves;
 
+    // Goes up when a page or its question changes. A press that began before is no answer to it.
+    out property <int> turns;
+
     // With the id 0 there is none.
     property <Subject> pointed;
     property <Subject> focused;
@@ -62,6 +65,10 @@ export global Describe {
     public function new-id() -> int {
         self.last-id += 1;
         return self.last-id;
+    }
+
+    public function turn-page() {
+        self.turns += 1;
     }
 
     public function point-at(control: Subject) {
@@ -213,9 +220,16 @@ export component Described inherits Rectangle {
 
     // Not the root, whose `enabled` would be open to a screen and would stop only half of a control.
     area := TouchArea {
-        clicked => { root.clicked(); }
+        property <int> began;
+
+        clicked => {
+            if self.began == Describe.turns {
+                root.clicked();
+            }
+        }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
+                self.began = Describe.turns;
                 Describe.close();
             }
         }
