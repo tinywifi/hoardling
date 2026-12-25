@@ -6,7 +6,7 @@ use objc2_foundation::NSURL;
 use std::io::Write;
 
 const TEXT: &str = "public.utf8-plain-text";
-const OWN: &str = "app.hoardling.own";
+const OWN: &str = "cc.tinywifi.hoardling.own";
 const CONCEALED: &str = "org.nspasteboard.ConcealedType";
 const TRANSIENT: &str = "org.nspasteboard.TransientType";
 const LIMIT: usize = 128 << 20;
@@ -239,7 +239,7 @@ fn a_clip_of_types_that_are_never_read_is_not_written() {
     let number = clipboard::change_number();
     let unwanted = [
         "mac:org.nspasteboard.TransientType",
-        "mac:app.hoardling.own",
+        "mac:cc.tinywifi.hoardling.own",
         "mac:public.file-url",
         "mac:NSFilenamesPboardType#2",
         "win:Something",

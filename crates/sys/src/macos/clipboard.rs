@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Duration;
 
-pub(super) const OWN_TYPE: &str = "app.hoardling.own";
+pub(super) const OWN_TYPE: &str = "cc.tinywifi.hoardling.own";
 const SOURCE_TYPE: &str = "org.nspasteboard.source";
 /// On what was copied on the user's iPhone, iPad or another Mac.
 const REMOTE_TYPE: &str = "com.apple.is-remote-clipboard";

@@ -359,7 +359,7 @@ fn own_write_is_ignored() {
     }])
     .expect("write");
     assert_eq!(read().expect("read"), None);
-    assert!(first_item_types().contains(&"app.hoardling.own".to_string()));
+    assert!(first_item_types().contains(&"cc.tinywifi.hoardling.own".to_string()));
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn own_copy_is_known_from_a_private_one() {
     assert!(!clipboard::holds_own_copy());
 
     // Our mark alone, on what another app has put back.
-    let marked: &[(&str, &[u8])] = &[("app.hoardling.own", b"1")];
+    let marked: &[(&str, &[u8])] = &[("cc.tinywifi.hoardling.own", b"1")];
     copy_elsewhere(&[marked]);
     assert!(!clipboard::holds_own_copy());
 }

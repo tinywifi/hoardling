@@ -54,7 +54,7 @@ const NEVER_TAKEN: [&str; 38] = [
     "mac:public.utf16-external-plain-text",
     "mac:public.utf16-plain-text",
     "mac:com.apple.traditional-mac-plain-text",
-    "mac:app.hoardling.own",
+    "mac:cc.tinywifi.hoardling.own",
 ];
 // Windows may take `#15` for the number of a standard format.
 const NEVER_TAKEN_STARTS: [&str; 6] = [
@@ -663,7 +663,7 @@ mod tests {
             "mac:public.file-url",
             "mac:public.tiff",
             "mac:org.nspasteboard.source",
-            "mac:app.hoardling.own",
+            "mac:cc.tinywifi.hoardling.own",
             "win:DataObject",
             "win:link source",
             "win:Embedded Object",
