@@ -12,6 +12,8 @@ use hoardling_sys::volume::{self, Access, Links};
 use tempfile::TempPath;
 
 use crate::data_folder::HISTORY;
+#[cfg(windows)]
+use crate::images::verbatim;
 use crate::lang::Lang;
 use crate::settings::{Every, ScheduledBackup, new_private_file};
 
@@ -746,6 +748,8 @@ trait Disk {
 
     /// An error if there is a file at `to`. The one at `from` stays then.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(windows)]
+        let (from, to) = (&verbatim(from), &verbatim(to));
         let mut temporary = TempPath::try_from_path(from)?;
         temporary.disable_cleanup(true);
         temporary.persist_noclobber(to).or_else(|failed| {
@@ -1681,6 +1685,45 @@ mod tests {
         }
         use Look::*;
         assert_eq!(looks.into_inner(), [Whole, Quick, Whole, Quick]);
+    }
+
+    /// Two backups, the second of which pushes out the first.
+    fn has_room_for_backups(folder: &Path) {
+        let mut s = Setup::new(1);
+        s.settings.folder = folder.to_str().unwrap().to_string();
+        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        for day in 0..2 {
+            let ran = s.plan.run(&s.settings, at(day), noise, |_, _| Some(1));
+            assert!(matches!(ran.step, Step::Made { .. }), "{ran:?}");
+            assert_eq!(ran.foreign, None);
+        }
+        assert_eq!(RealDisk.list(folder).unwrap().len(), 2);
+    }
+
+    /// So long that Windows takes the name of a backup in it only in the form that Rust gives it.
+    fn long_folder(within: &Path) -> PathBuf {
+        let rest = 229 - within.as_os_str().len();
+        let folder = within.join("x".repeat(rest));
+        fs::create_dir(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_folder_with_a_long_path_gets_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        has_room_for_backups(&long_folder(dir.path()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs the share of the drive with the temporary files, such as \\\\localhost\\C$"]
+    fn a_folder_on_a_network_drive_gets_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().to_str().unwrap().replacen(':', "$", 1);
+        let shared = PathBuf::from(format!(r"\\localhost\{local}"));
+        assert!(volume::is_remote(&shared).unwrap());
+        has_room_for_backups(&shared);
+        has_room_for_backups(&long_folder(&shared));
     }
 
     /// Writes down what happens, and can make either flush fail.
