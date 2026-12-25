@@ -54,6 +54,7 @@ struct State {
     front: Option<u32>,
     target: Option<Target>,
     reads: u32,
+    unfinished: bool,
     blocked: Option<Blocked>,
     busy: u32,
     refused: Option<&'static str>,
@@ -99,6 +100,11 @@ impl Fake {
     /// How many reads have begun.
     pub fn reads(&self) -> u32 {
         self.state().reads
+    }
+
+    /// Stands in for a program that has not put its whole copy there yet.
+    pub fn set_unfinished(&self, on: bool) {
+        self.state().unfinished = on;
     }
 
     /// Makes every paste end like this.
@@ -305,6 +311,10 @@ impl Clipboard for Fake {
     ) -> Result<Option<Copied>, Error> {
         self.note("read_last");
         self.read(want, with)
+    }
+
+    fn may_be_unfinished(&self) -> bool {
+        self.state().unfinished
     }
 
     fn write(&self, formats: &[Format]) -> Result<(), Error> {

@@ -12,9 +12,9 @@ use std::{io, thread};
 
 const TRIES: u32 = 5;
 const PAUSE: Duration = Duration::from_millis(10);
-// Many programs put one copy on the clipboard twice, and the copy fails for them if somebody reads
-// it in between. Of 40 copies made one right after the other on Windows, 28 failed without a wait,
-// 23 with 20 ms and none with 50.
+// The longest wait for a copy that may be unfinished: .NET on Windows promises it first and delivers
+// it 1 to 15 ms later, or after about 90 ms if it is a large picture or the first one. A read after
+// that still waits until the program answers before it opens the clipboard.
 const SETTLE: Duration = Duration::from_millis(50);
 // A call that took this long has waited for the other program itself.
 const LONG: Duration = Duration::from_secs(1);
@@ -190,7 +190,7 @@ impl<F: Fn(Done)> Turn<F> {
         for request in queue {
             match request {
                 Request::Read(pauses) => {
-                    thread::sleep(SETTLE);
+                    self.settle();
                     self.shared.read_waits.store(false, Ordering::SeqCst);
                     self.read(pauses, false);
                 }
@@ -205,6 +205,13 @@ impl<F: Fn(Done)> Turn<F> {
             }
         }
         let _ = self.jobs.send(Job::Stop);
+    }
+
+    fn settle(&self) {
+        let start = Instant::now();
+        while self.clipboard.may_be_unfinished() && start.elapsed() < SETTLE {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// `pauses` is `Shared::pauses` when the read was asked for.
@@ -274,7 +281,7 @@ impl<F: Fn(Done)> Turn<F> {
             return;
         }
         if pauses.is_multiple_of(2) && is_new(self.clipboard.number()) {
-            thread::sleep(SETTLE);
+            self.settle();
             self.read(pauses, main_waits);
         }
     }
@@ -445,8 +452,44 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_has_a_moment_to_settle() {
+    fn a_finished_copy_is_read_at_once() {
         let desk = desk();
+        // The machine can be busy with something else now and then.
+        let mut tries = 0..10;
+        assert!(tries.any(|_| {
+            copy(&desk.fake, "one", "Mail");
+            let start = Instant::now();
+            assert_eq!(desk.read().as_deref(), Some("one"));
+            start.elapsed() < SETTLE
+        }));
+        assert!(tries.any(|_| {
+            copy(&desk.fake, "two", "Mail");
+            let start = Instant::now();
+            assert!(matches!(desk.paste_from(0), Done::Pasted(..)));
+            assert_eq!(desk.saved().as_deref(), Some("two"));
+            start.elapsed() < SETTLE
+        }));
+    }
+
+    #[test]
+    fn a_copy_that_gets_finished_is_read_at_once_and_as_a_whole() {
+        let desk = desk();
+        assert!((0..10).any(|_| {
+            desk.fake.set_unfinished(true);
+            copy(&desk.fake, "half", "Mail");
+            let start = Instant::now();
+            desk.requests.read();
+            thread::sleep(Duration::from_millis(5));
+            copy(&desk.fake, "whole", "Mail");
+            desk.fake.set_unfinished(false);
+            desk.saved().as_deref() == Some("whole") && start.elapsed() < SETTLE
+        }));
+    }
+
+    #[test]
+    fn an_unfinished_copy_has_a_moment_to_settle() {
+        let desk = desk();
+        desk.fake.set_unfinished(true);
         let start = Instant::now();
         for text in ["one", "two"] {
             copy(&desk.fake, text, "Mail");
@@ -455,6 +498,11 @@ mod tests {
         assert_eq!(desk.saved().as_deref(), Some("two"));
         assert!(start.elapsed() >= SETTLE);
         assert_eq!(desk.saved(), None);
+        copy(&desk.fake, "three", "Mail");
+        let start = Instant::now();
+        assert!(matches!(desk.paste_from(0), Done::Pasted(..)));
+        assert!(start.elapsed() >= SETTLE);
+        assert_eq!(desk.saved().as_deref(), Some("three"));
     }
 
     #[test]

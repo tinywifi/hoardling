@@ -180,6 +180,11 @@ pub trait Clipboard: Send {
     ) -> Result<Option<Copied>, Error> {
         self.read(want, with)
     }
+    /// Whether the program that copies may still be about to put more there, so that it is better
+    /// to wait a moment before reading. In doubt it says yes.
+    fn may_be_unfinished(&self) -> bool {
+        true
+    }
     /// Without any formats it empties the clipboard.
     fn write(&self, formats: &[Format]) -> Result<(), Error>;
     /// The system's count of clipboard changes, or 0 if it cannot be asked. It

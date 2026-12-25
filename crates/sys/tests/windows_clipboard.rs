@@ -945,6 +945,61 @@ fn a_copy_that_is_gone_does_not_open_the_clipboard() {
 }
 
 #[test]
+fn a_copy_is_unfinished_until_its_text_or_picture_is_there() {
+    let _turn = serial();
+    let html = || (format_id("HTML Format"), page("hi"));
+    raw_set(&[html()]);
+    assert!(clipboard::may_be_unfinished());
+    raw_set(&[html(), (CF_UNICODETEXT, utf16z("hi"))]);
+    assert!(!clipboard::may_be_unfinished());
+    raw_set(&[(CF_DIB, vec![0; 44])]);
+    assert!(!clipboard::may_be_unfinished());
+}
+
+/// OLE tells whether the data is there in a way that nobody promises to keep.
+#[test]
+fn a_copy_is_unfinished_until_ole_has_delivered_it() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("before"))]);
+    assert!(!clipboard::may_be_unfinished());
+    // It goes on when one of these is deleted.
+    let (promised, delivered) = (
+        tempfile::NamedTempFile::new().unwrap(),
+        tempfile::NamedTempFile::new().unwrap(),
+    );
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         Add-Type -Namespace Test -Name Ole -MemberDefinition \
+         '[DllImport(\"ole32.dll\")] public static extern int OleFlushClipboard();'; \
+         [Windows.Forms.Clipboard]::SetDataObject('late', $false); \
+         while (Test-Path '{}') {{ Start-Sleep -Milliseconds 20 }}; \
+         [Test.Ole]::OleFlushClipboard(); \
+         while (Test-Path '{}') {{ Start-Sleep -Milliseconds 20 }}",
+        promised.path().display(),
+        delivered.path().display(),
+    );
+    let program = thread::spawn(move || powershell(&script));
+    let wait_until = |is_unfinished: bool| {
+        let start = Instant::now();
+        while clipboard::may_be_unfinished() != is_unfinished {
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(60), "not {is_unfinished}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Long enough for the clipboard not to be in the middle of a change.
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(clipboard::may_be_unfinished(), is_unfinished);
+        assert!(unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok());
+    };
+    wait_until(true);
+    promised.close().unwrap();
+    wait_until(false);
+    delivered.close().unwrap();
+    assert_eq!(program.join().unwrap(), "0");
+    assert_eq!(read_capture().text(), Some("late"));
+}
+
+#[test]
 fn source_is_the_one_at_the_moment_of_the_copy() {
     let _turn = serial();
     let count = Rc::new(Cell::new(0u32));

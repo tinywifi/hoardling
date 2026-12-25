@@ -22,9 +22,9 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_MESSAGE,
-    IsHungAppWindow, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW,
-    WM_CLIPBOARDUPDATE, WM_NULL, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetPropW, GetWindowLongPtrW,
+    HWND_MESSAGE, IsHungAppWindow, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetWindowLongPtrW, WM_CLIPBOARDUPDATE, WM_NULL, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -181,6 +181,22 @@ pub(super) fn look_at_copy(title: bool) -> Look {
     let last = lock(&LAST).clone();
     let same = last.filter(|look| is_same_copy(look.sequence));
     same.unwrap_or_else(|| look(title))
+}
+
+/// Whether the copy is only promised so far, or has no text, picture or file yet. Some programs put
+/// the formats there one after the other, and what has only HTML then would be a clip of its own.
+///
+/// OLE keeps the promised data in a property of the owner's window, which Microsoft does not
+/// document. Without it `read` still waits until the owner answers.
+pub fn may_be_unfinished() -> bool {
+    // SAFETY: plain queries, and a stale window is allowed.
+    let is_promised = unsafe {
+        GetClipboardOwner()
+            .is_ok_and(|owner| !GetPropW(owner, w!("ClipboardDataObjectInterface")).is_invalid())
+    };
+    // SAFETY: plain query.
+    let has = |id: &u32| unsafe { IsClipboardFormatAvailable(*id) }.is_ok();
+    is_promised || ![CF_UNICODETEXT, CF_DIB, CF_HDROP].iter().any(has)
 }
 
 /// Meant for the worker thread: blocks for up to a few seconds (more if it
