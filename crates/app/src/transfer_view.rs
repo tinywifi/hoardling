@@ -412,6 +412,11 @@ pub fn restore_question(lang: &Lang, row: &BackupRow, present: u64) -> Vec<Strin
 
 /// Whether a line of a list of files stays on this computer. What is not plainly local does not.
 fn is_local(line: &str) -> bool {
+    // The writers split a `file:` line at `/` only, so a backslash can end up in the host.
+    let scheme = line.get(..5);
+    if scheme.is_some_and(|s| s.eq_ignore_ascii_case("file:")) && line.contains('\\') {
+        return false;
+    }
     let line = line.replace('\\', "/");
     let path = match line.get(..5) {
         Some(scheme) if scheme.eq_ignore_ascii_case("file:") => {
@@ -611,6 +616,8 @@ mod tests {
     fn server_names_are_found_however_they_are_written() {
         for list in [
             r"\\server\share",
+            r"file://\server/share",
+            r"file://\server\share/a",
             "//server/share",
             r"\/server\share",
             "file://server/share/a.txt",
