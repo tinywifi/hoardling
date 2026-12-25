@@ -540,6 +540,8 @@ pub(crate) mod tests {
             let refused = prepare(&data).unwrap_err().to_string();
             assert!(refused.contains("a.rhai"), "{refused}");
             assert!(refused.contains("belongs to another account"), "{refused}");
+            // It could be the history of the person, from another computer.
+            assert!(refused.contains("move it out"), "{refused}");
             assert_eq!(of(&data), Access::Private);
         }
         fs::remove_file(script).unwrap();
@@ -658,8 +660,7 @@ pub(crate) mod tests {
     fn nobody_is_told_to_delete_their_history() {
         let history = Path::new("/data").join(HISTORY);
         let locked = not_closed(&history, io::ErrorKind::PermissionDenied.into());
-        let theirs = foreign(HISTORY, "move it out of the data folder");
-        for told in [locked, theirs, foreign_folder()].map(|error| error.to_string()) {
+        for told in [locked, foreign_folder()].map(|error| error.to_string()) {
             assert!(!told.contains("delete"), "{told}");
             assert!(told.contains("Make your account") || told.contains("make your account"));
         }
