@@ -33,6 +33,8 @@ Without a command it starts, or shows the window if it is already running.
   --hidden        Start without showing the window
   --help          Show this help
   --version       Show the version
+
+Other programs can see the words of a command, so give a secret to add as input.
 ";
 
 const NAMES: [&str; 15] = [

@@ -694,7 +694,7 @@ text = "Legt den Clip an dieser Stelle der Liste in die Zwischenablage."
 [help.cli-paste]
 text = "Fügt den Clip an dieser Stelle der Liste ein."
 [help.cli-add]
-text = "Speichert Text als neuen Clip, hinter dem Befehl getippt oder von einem anderen Programm gesendet."
+text = "Speichert Text als neuen Clip, hinter dem Befehl getippt oder von einem anderen Programm gesendet. Andere Programme können die Wörter eines Befehls sehen, schicken Sie ein Geheimnis deshalb über die Eingabe."
 [help.cli-export]
 text = "Schreibt den Verlauf oder mit --id einen Clip in eine Datei. Die Datei ist nicht verschlüsselt."
 [help.cli-import]
