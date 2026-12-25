@@ -23,6 +23,8 @@ fn clip(text: &str, app: Option<&str>, at: i64) -> Capture {
 
 fn store_with(texts: &[&str]) -> Store {
     let mut store = Store::in_memory().unwrap();
+    // How long a search takes is up to the machine, and most tests are not about that.
+    store.set_search_budget(Duration::from_secs(600));
     for (i, t) in texts.iter().enumerate() {
         store.add(&clip(t, None, NOW - 1000 + i as i64)).unwrap();
     }

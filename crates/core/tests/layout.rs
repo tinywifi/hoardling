@@ -1,6 +1,7 @@
 use hoardling_core::{Added, Capture, CleanUp, ClipId, Expiry, Format, Origin, Pin, Query, Store};
 use rusqlite::Connection;
 use std::path::Path;
+use std::time::Duration;
 
 fn old_file(path: &Path) {
     let conn = Connection::open(path).unwrap();
@@ -16,6 +17,14 @@ fn file_of_layout_2(path: &Path) -> Connection {
     conn.execute_batch(include_str!("fixtures/layout-2.sql"))
         .unwrap();
     conn
+}
+
+// Until its index is whole, a search reads every clip, and how long that takes is up
+// to the machine.
+fn open_without_hurry(path: &Path) -> Store {
+    let mut store = Store::open(path).unwrap().store;
+    store.set_search_budget(Duration::from_secs(600));
+    store
 }
 
 fn text(s: &str) -> Capture {
@@ -129,7 +138,7 @@ fn a_database_of_the_second_layout_finds_everything_while_its_index_is_made_agai
     )
     .unwrap();
     drop(conn);
-    let mut store = Store::open(&path).unwrap().store;
+    let mut store = open_without_hurry(&path);
     let everything_is_found = |store: &Store| {
         assert_eq!(list(store), ["first words", "ısı ölçer", "budget.xlsx"]);
         for (input, expected) in [
@@ -206,7 +215,7 @@ fn a_new_index_that_is_interrupted_at_any_step_costs_no_clip() {
     let before = count(&conn, formats);
     drop(conn);
 
-    let mut store = Store::open(&path).unwrap().store;
+    let mut store = open_without_hurry(&path);
     let mut steps = 0;
     loop {
         let copy = dir.path().join(format!("{steps}.db"));
