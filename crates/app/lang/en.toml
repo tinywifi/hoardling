@@ -73,6 +73,7 @@ admin-programs = "Hoardling is running as administrator, so scripts cannot start
 admin-backup = "Scheduled backups do not run while Hoardling runs as administrator. Make a backup by hand, or quit it and start it without administrator rights."
 admin-scripts = "Hoardling runs as administrator, so your scripts do not run on a paste into an administrator window. The clip goes there unchanged."
 admin-keys = "Hoardling is running as administrator, so it does not use these keys in windows of other administrator programs."
+admin-sync = "Sync is off while Hoardling runs as administrator. Quit it and start it without administrator rights to use sync."
 scripts-off = "Does nothing while \"Scripts\" is off."
 programs-off = "Does nothing while \"Let scripts start programs\" is off."
 sync-off = "Does nothing while \"Sync with your other computers\" is off."
@@ -110,6 +111,22 @@ add-app = "Add an app"
 add-title = "Add a window title"
 add-page = "Add an address"
 remove = "Remove"
+on = "on"
+off = "off"
+no-key = "no key"
+other-clips = "Clips of other kinds, neither text, image nor files."
+lost-uncounted = "Clips could be deleted for good."
+keep = "Keep {value}"
+keep-all = "Keep them"
+paused = "Recording is paused because of “{setting}”."
+paused-until = "Recording is paused until you correct it."
+all-paused = "Recording is paused, because the settings could not be read whole."
+unread = "Some settings could not be read, so the usual ones are used instead."
+unsaved = "The settings could not be saved, so the last changes are lost when Hoardling quits."
+change = "Change"
+details = "Details"
+no-backup-folder = "No backup is made until you give the whole path of a folder."
+never-send-cut = "This list could not be read whole, so nothing is sent automatically."
 
 [say.settings.section]
 history = "History"
@@ -143,6 +160,18 @@ copying = "on every copy"
 programs = "scripts and command line"
 settings = "settings file"
 more = "more"
+
+[say.settings.lost]
+one = "{count} clip would be deleted for good."
+other = "{count} clips would be deleted for good."
+
+[say.settings.delete]
+one = "Delete it"
+other = "Delete them"
+
+[say.settings.hits]
+one = "{count} setting matches."
+other = "{count} settings match."
 
 [say.settings.rules]
 one = "{count} rule"

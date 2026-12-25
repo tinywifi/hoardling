@@ -93,6 +93,7 @@ admin-programs = "Hoardling läuft als Administrator. Deshalb können Skripte ke
 admin-backup = "Regelmäßige Sicherungen laufen nicht, solange Hoardling als Administrator läuft. Sichern Sie von Hand, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
 admin-scripts = "Hoardling läuft als Administrator, deshalb laufen Ihre Skripte nicht beim Einfügen in ein Administratorfenster. Der Clip kommt dort unverändert an."
 admin-keys = "Hoardling läuft als Administrator und verwendet diese Tasten deshalb nicht in Fenstern anderer Programme, die als Administrator laufen."
+admin-sync = "Die Synchronisierung ist ausgeschaltet, solange Hoardling als Administrator läuft. Beenden Sie Hoardling und starten Sie es ohne Administratorrechte, um sie zu verwenden."
 scripts-off = "Wirkt nicht, solange „Skripte“ ausgeschaltet ist."
 programs-off = "Wirkt nicht, solange „Skripte dürfen Programme starten“ ausgeschaltet ist."
 sync-off = "Wirkt nicht, solange „Clips synchronisieren“ ausgeschaltet ist."
@@ -130,6 +131,22 @@ add-app = "App hinzufügen"
 add-title = "Fenstertitel hinzufügen"
 add-page = "Adresse hinzufügen"
 remove = "Entfernen"
+on = "ein"
+off = "aus"
+no-key = "keine Taste"
+other-clips = "Clips anderer Art, also weder Text noch Bilder noch Dateien."
+lost-uncounted = "Clips könnten endgültig gelöscht werden."
+keep = "{value} behalten"
+keep-all = "Behalten"
+paused = "Die Aufzeichnung ist angehalten. Der Grund ist „{setting}“."
+paused-until = "Die Aufzeichnung ist angehalten, bis Sie das korrigieren."
+all-paused = "Die Aufzeichnung ist angehalten, weil die Einstellungen nicht vollständig gelesen werden konnten."
+unread = "Einige Einstellungen konnten nicht gelesen werden, deshalb gelten dafür die üblichen."
+unsaved = "Die Einstellungen konnten nicht gespeichert werden. Die letzten Änderungen gehen verloren, wenn Hoardling beendet wird."
+change = "Ändern"
+details = "Einzelheiten"
+no-backup-folder = "Es entsteht keine Sicherung, bis Sie den vollständigen Pfad eines Ordners angeben."
+never-send-cut = "Diese Liste konnte nicht vollständig gelesen werden, deshalb wird nichts automatisch gesendet."
 
 [say.settings.section]
 history = "Verlauf"
@@ -163,6 +180,18 @@ copying = "Bei jeder Kopie"
 programs = "Skripte und Befehlszeile"
 settings = "Einstellungsdatei"
 more = "Weiteres"
+
+[say.settings.lost]
+one = "{count} Clip würde endgültig gelöscht."
+other = "{count} Clips würden endgültig gelöscht."
+
+[say.settings.delete]
+one = "Löschen"
+other = "Löschen"
+
+[say.settings.hits]
+one = "{count} Einstellung passt."
+other = "{count} Einstellungen passen."
 
 [say.settings.rules]
 one = "{count} Regel"
