@@ -53,6 +53,7 @@ slint::slint! {
         in-out property <int> separator;
         in-out property <string> own;
         in property <string> refusal: "That is not a name.";
+        in property <bool> preselected;
 
         callback edited(what: string);
         callback take(text: string) -> bool;
@@ -63,6 +64,10 @@ slint::slint! {
 
         public function focus-number() {
             number-line.focus();
+        }
+
+        public function focus-text() {
+            text-line.focus();
         }
 
         preferred-width: 480px;
@@ -134,8 +139,9 @@ slint::slint! {
                             }
                         }
 
-                        TextLine {
+                        text-line := TextLine {
                             help: root.helps[3];
+                            preselected: root.preselected;
                             held: root.held;
                             locked: root.locked;
                             value: root.text;
@@ -1753,6 +1759,45 @@ fn text_that_is_refused_goes_back() {
     fixture.press(Key::Tab);
     assert_eq!(fixture.calls(), ["text bad"]);
     assert!(refused());
+}
+
+#[test]
+fn an_old_text_can_be_there_to_be_typed_over() {
+    i_slint_backend_testing::init_no_event_loop();
+    let opened = |preselected| {
+        let fixture = Fixture::on_this_platform();
+        fixture.sheet.set_preselected(preselected);
+        fixture.sheet.invoke_focus_text();
+        wait(1);
+        fixture
+    };
+    let value = |fixture: &Fixture| {
+        let line = fixture.find("Program for editing");
+        line.accessible_value().unwrap()
+    };
+    let fixture = opened(false);
+    fixture.type_text("x");
+    assert!(value(&fixture).contains("winword.exe"));
+
+    let fixture = opened(true);
+    fixture.type_text("x");
+    assert_eq!(value(&fixture), "x");
+    fixture.type_text("y");
+    assert_eq!(value(&fixture), "xy");
+    // Another window in front for a moment selects nothing.
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.type_text("z");
+    assert_eq!(value(&fixture), "xyz");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text xyz", "accepted"]);
+
+    // A click into a text that is already open only moves the caret.
+    let fixture = opened(true);
+    let line = area_of(&fixture.find("Program for editing"));
+    fixture.click(line.x + line.width - 20.0, line.y + 14.0);
+    fixture.type_text("x");
+    assert_eq!(value(&fixture), "winword.exex");
 }
 
 #[test]
