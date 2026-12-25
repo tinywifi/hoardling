@@ -220,13 +220,15 @@ impl<F: Fn(Done)> Turn<F> {
         if paused_since() {
             return;
         }
+        // The program may take its time to answer, and the mark was there before that.
+        let began = Instant::now();
         let recording = lock(&self.shared.recording).clone();
         let refused = RefCell::new(None);
         // A read goes on to a newer copy if there is one, so this can be about another copy than at
         // first, and one that was made during a pause.
         let want = |source: &Source| {
             if source.private {
-                let marked = Job::MarkedPrivate(Box::new(source.clone()), Instant::now());
+                let marked = Job::MarkedPrivate(Box::new(source.clone()), began);
                 let _ = self.jobs.send(marked);
                 let rule = String::new();
                 return Wanted::Nothing { rule };
@@ -722,5 +724,30 @@ mod tests {
         assert!(matches!(wanted, Wanted::Nothing { rule } if rule.is_empty()));
         assert_eq!(desk.saved(), None);
         assert!(desk.done.try_recv().is_err());
+    }
+
+    fn safe() -> Vec<Source> {
+        vec![Source {
+            program: Some("Safe".into()),
+            ..Source::default()
+        }]
+    }
+
+    /// Its program does not answer for a moment.
+    #[test]
+    fn a_mark_counts_from_when_its_read_began() {
+        let desk = desk();
+        copy(&desk.fake, "secret", "Safe");
+        assert_eq!(desk.read().as_deref(), Some("secret"));
+        let held = desk.fake.hold_reads();
+        desk.fake.mark_private(safe());
+        let asked = Instant::now();
+        desk.requests.read();
+        thread::sleep(Duration::from_millis(700));
+        drop(held);
+        let Ok(Job::MarkedPrivate(_, at)) = desk.jobs.recv() else {
+            panic!("no mark");
+        };
+        assert!(at.saturating_duration_since(asked) < Duration::from_millis(500));
     }
 }
