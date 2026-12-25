@@ -31,4 +31,5 @@ pub mod sync_view;
 pub mod themes;
 pub mod timers;
 pub mod transfer_view;
+pub mod unlock_view;
 pub mod update;
