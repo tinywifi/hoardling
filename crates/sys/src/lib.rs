@@ -20,6 +20,7 @@ pub mod language;
 pub mod machine;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod network;
 pub mod notice;
 pub mod ocr;
 mod origin;
