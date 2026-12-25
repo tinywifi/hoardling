@@ -754,6 +754,21 @@ fn a_readable_copy_stays_beside_a_history_that_was_set_aside_later() {
 }
 
 #[test]
+fn a_readable_history_that_was_set_aside_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let aside = dir.path().join("h.db.damaged-2");
+    fs::copy(&db, &aside).unwrap();
+    assert_eq!(plain_copy(&db), None);
+    encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(plain_copy(&db), Some(aside.clone()));
+
+    // One that was encrypted already is not readable.
+    fs::copy(&db, &aside).unwrap();
+    assert_eq!(plain_copy(&db), None);
+}
+
+#[test]
 fn a_readable_copy_stays_while_clips_are_copied_back_from_it() {
     let dir = tempfile::tempdir().unwrap();
     let db = plain(dir.path());

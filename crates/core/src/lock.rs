@@ -353,16 +353,20 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
 /// after every `clean_up` that does not say `Plain`, which has tried again to delete it. One from
 /// before an update goes only when the store has opened the history with its key.
 ///
+/// It can also be a readable history that was set aside. That one goes only with
+/// `Store::delete_set_aside`.
+///
 /// Does not open the history itself, see `is_encrypted`, so that may be open.
 pub fn plain_copy(db: &Path) -> Option<PathBuf> {
     // Without a key file the history was never encrypted, and its beginning is damaged.
     let encrypted = KeyFile::read(db).is_ok();
-    let mut copies = before_update::asides(db).unwrap_or_default();
-    copies.retain(|aside| aside.is_copy && encrypted);
+    // This leaves out a log that was found without its history, `*.left-*-wal`. It can be readable.
+    let mut asides = before_update::asides(db).unwrap_or_default();
+    asides.retain(|_| encrypted);
     [".old", ".new"]
         .map(|suffix| beside(db, suffix))
         .into_iter()
-        .chain(copies.into_iter().map(|copy| copy.path))
+        .chain(asides.into_iter().map(|aside| aside.path))
         .find(|copy| is_plain(copy).unwrap_or(true))
 }
 
