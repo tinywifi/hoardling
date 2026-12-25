@@ -92,6 +92,8 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Do the same while you keep the keys of the hotkey held a little too long.
   **Expected:** the same.
 - [ ] Paste into the remote desktop session. **Expected:** the right text arrives.
+- [ ] Press Tab and Enter for the settings, close them with the mouse, click into Notepad and press the
+  hotkey, with its keys held a little. **Expected:** the window stays open, and nothing is pasted.
 - [ ] Set a wait before pasting of 3 seconds. Paste, and switch to another window
   during the wait. **Expected:** nothing is pasted there, and Hoardling says so.
 - [ ] Paste again with the wait, and copy a password in the password manager

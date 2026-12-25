@@ -728,6 +728,7 @@ impl View {
         };
         self.size.set(Some(window.window().size()));
         let _ = window.hide();
+        self.forget_press();
         // Also makes the list follow the selection again, if the person has scrolled it.
         window.invoke_run("first".into());
         window.set_rows(ModelRc::default());
@@ -1278,6 +1279,12 @@ impl View {
         let recorded = self.record(Stroke::Down { press, repeat });
         self.pressed.replace((!recorded).then(|| press.into()));
         recorded
+    }
+
+    /// The window has got all that belongs to the press. What did not come to `on_key` by now, such as
+    /// Enter in a field of a screen, must not count for a key that comes later.
+    pub(crate) fn forget_press(&self) {
+        self.pressed.take();
     }
 
     pub fn on_release(self: &Rc<Self>, code: &str) -> bool {

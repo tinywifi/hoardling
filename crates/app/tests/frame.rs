@@ -100,6 +100,13 @@ impl App {
         settle();
     }
 
+    /// As winit reports a key before Slint gets it.
+    fn strike(&self, code: &str, key: Key) {
+        assert!(!self.view.on_press(plain(code), false));
+        self.press(key);
+        self.view.on_release(code);
+    }
+
     fn pastes(&self) -> usize {
         let calls = self.fake.calls();
         calls.iter().filter(|call| **call == "write").count()
@@ -197,6 +204,40 @@ fn the_first_enter_after_the_hotkey_pastes_also_after_a_screen() {
         app.press(Key::Return);
         app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
         assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+    }
+}
+
+// When the window gets the focus, winit makes up a press of every key that is down, and Slint takes those
+// of the modifiers. After a hotkey they are nearly always down.
+#[test]
+fn a_hotkey_pastes_nothing_because_of_an_older_enter() {
+    let settings_button = |app: &App| {
+        app.press(Key::Tab);
+        app.strike("Enter", Key::Return);
+        app.view.close();
+    };
+    let field_of_a_screen = |app: &App| {
+        app.go(Screen::Settings);
+        with_a_name(app);
+        settle();
+        app.press(Key::Tab);
+        app.type_text("ok");
+        app.strike("Enter", Key::Return);
+        app.go(Screen::Clips);
+        app.activate(false);
+        app.until("the window is closed", |app| !app.view.is_open());
+    };
+    let nothing = |app: &App| app.view.close();
+    let ways: [fn(&App); 3] = [settings_button, field_of_a_screen, nothing];
+    for (at, before) in ways.into_iter().enumerate() {
+        let app = App::open_with(&["one"]);
+        before(&app);
+        app.wait();
+        app.view.on_event(HOTKEY);
+        app.hold(Key::Control);
+        app.wait();
+        assert_eq!((app.view.is_open(), app.pastes()), (true, 0), "{at}");
+        assert_eq!(app.lines(), ["one"]);
     }
 }
 
