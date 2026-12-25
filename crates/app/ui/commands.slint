@@ -426,23 +426,16 @@ export global Commands {
     in-out property <length> text-y;
     in property <length> text-view;
     in property <length> text-height;
-    // A person moved the mark, and did not only type.
-    property <bool> by-hand;
 
     // The mark went to another command, by a person or by `settle`. The footer depends on it.
     callback moved(id: string);
     callback chosen(id: string);
 
     // Belongs after every change of the rows. `row` is where the one with `marked-id` stands now, or
-    // -1, also when the list opens. `best` is the one to mark if there is no reason for another.
+    // -1, also when the list opens. `best` is the one to mark instead, and for whoever types.
     public function settle(row: int, best: int, typing: bool) {
-        if row < 0 || (typing && !self.by-hand) {
-            self.by-hand = false;
-            self.marked = best;
-        } else {
-            self.marked = row;
-        }
-        if typing {
+        self.marked = typing || row < 0 ? best : row;
+        if typing || row < 0 {
             self.keys += 1;
         }
         self.name-mark(row < 0);
@@ -469,7 +462,6 @@ export global Commands {
     }
 
     public function go-to(row: int) {
-        self.by-hand = true;
         self.marked = row;
         self.name-mark(false);
     }

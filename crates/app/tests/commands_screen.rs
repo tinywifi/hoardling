@@ -692,16 +692,30 @@ fn the_mark_stays_on_its_command_when_the_list_changes() {
     assert_eq!(fixture.ids()[1], kept);
     let label = fixture.selected().accessible_label().unwrap();
     assert_eq!(label, fixture.row(&kept).spoken);
-
-    // It stays also while the person types on, as long as it is there.
-    fixture.type_text("t");
-    assert_eq!(fixture.marked(), kept);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), std::slice::from_ref(&kept));
 
-    // Gone itself, the best one takes its place, and typing goes on from there.
+    // Gone itself, the best one takes its place.
     fixture.change(|id| if id == kept { Applies::No } else { applies(id) });
     assert_eq!(fixture.marked(), fixture.ids()[0]);
+}
+
+#[test]
+fn typing_marks_the_best_command_wherever_the_mark_was() {
+    let fixture = Fixture::new();
+    fixture.type_text(">");
+    while fixture.row(&fixture.marked()).label != "Forget deleted clips now" {
+        fixture.press(Key::DownArrow);
+    }
+    // It has the word in its label too, and takes away the way back for deleted clips.
+    let marked = fixture.marked();
+    fixture.type_text("delete");
+    fixture.row(&marked);
+    assert_eq!(fixture.marked(), "delete");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["delete"]);
+    // The same when letters are taken away.
+    fixture.press(Key::DownArrow);
     fixture.press(Key::Backspace);
     assert_eq!(fixture.marked(), fixture.ids()[0]);
 }
