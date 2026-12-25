@@ -196,6 +196,8 @@ pub struct View {
     /// The moves and the paste since the search began. They are meant for its rows, not for the
     /// ones that happen to be there still.
     waiting: RefCell<Vec<SharedString>>,
+    /// The person has clicked a row since the search began, so the keys are for the rows they see.
+    clicked: Cell<bool>,
     /// What to say when the window opens.
     notice: RefCell<String>,
     health: RefCell<Health>,
@@ -276,6 +278,7 @@ impl View {
             ticket: Cell::default(),
             search: Cell::default(),
             waiting: RefCell::default(),
+            clicked: Cell::default(),
             notice: RefCell::default(),
             health: RefCell::default(),
             missing_keys: RefCell::default(),
@@ -545,6 +548,7 @@ impl View {
             self.look_after_keys();
             // The search runs while the window is being built.
             self.search.set(Search::UnderWay);
+            self.clicked.set(false);
             self.list("");
             if self.window.borrow().is_none() {
                 // Without a window there is nothing to say it in.
@@ -583,7 +587,7 @@ impl View {
         let view = with.clone();
         window.on_search(move |_| view(&|view| view.on_search()));
         let view = with.clone();
-        window.on_moved(move |_, _| view(&|view| view.preview()));
+        window.on_moved(move |_, _| view(&|view| view.on_moved()));
         let view = with.clone();
         window.on_preview_resized(move || view(&|view| view.on_resized()));
         let view = with.clone();
@@ -808,15 +812,24 @@ impl View {
             return false;
         };
         let pastes = matches!(id, "paste" | "paste-plain");
+        let clicked = self.clicked.get();
         let waits = pastes || MOVES.contains(&id) && !id.starts_with("scroll");
-        if waits && self.search.get() == Search::UnderWay {
+        if waits && !clicked && self.search.get() == Search::UnderWay {
             self.waiting.borrow_mut().push(id.into());
         }
         // What removes or changes clips is for the rows that the person sees, so it never waits.
-        if pastes && self.search.get() != Search::Done {
+        if pastes && !clicked && self.search.get() != Search::Done {
             return true;
         }
-        window.invoke_run(id.into())
+        let known = window.invoke_run(id.into());
+        // The window reports a move by key like a click.
+        self.clicked.set(clicked);
+        known
+    }
+
+    fn on_moved(&self) {
+        self.clicked.set(true);
+        self.preview();
     }
 
     fn show_keys(&self, window: &MainWindow) {
@@ -825,6 +838,7 @@ impl View {
 
     fn on_search(&self) {
         self.search.set(Search::UnderWay);
+        self.clicked.set(false);
         self.waiting.take();
         self.refresh();
         if let Some(window) = self.window() {

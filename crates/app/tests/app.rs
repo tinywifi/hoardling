@@ -667,6 +667,25 @@ fn a_click_during_a_search_is_for_the_clip_that_was_clicked() {
 }
 
 #[test]
+fn keys_after_a_click_during_a_search_are_for_the_rows_that_are_there() {
+    let paste = |moves, clip| {
+        let app = App::open_with(&["apple", "plum", "pear"]);
+        app.type_text("apple");
+        app.press(Key::DownArrow);
+        app.select(0);
+        for _ in 0..moves {
+            app.press(Key::DownArrow);
+        }
+        app.press(Key::Return);
+        app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+        assert_eq!(app.fake.written()[0], format("text/plain", clip));
+    };
+    // A thread has one app at most.
+    thread::spawn(move || paste(0, "pear")).join().unwrap();
+    paste(1, "plum");
+}
+
+#[test]
 fn keys_come_from_the_settings() {
     // Slint says Control for Cmd on macOS.
     let chord = if cfg!(target_os = "macos") {
