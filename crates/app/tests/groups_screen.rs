@@ -2493,6 +2493,22 @@ fn a_held_key_or_tab_does_not_end_the_pause() {
     assert_eq!(fixture.screen().get_step(), GroupStep::Name);
 }
 
+/// Every step has the whole pause, also one that comes in the middle of another pause.
+#[test]
+fn the_pause_starts_anew_with_every_step() {
+    let fixture = Fixture::new();
+    fixture.go_to(8);
+    fixture.press(Key::Delete);
+    wait(300);
+    fixture.press_at_once(Key::Escape);
+    wait(300);
+    fixture.press_at_once(Key::Return);
+    assert!(fixture.calls().is_empty());
+    wait(200);
+    fixture.press_at_once(Key::Return);
+    assert_eq!(fixture.calls(), ["open 8"]);
+}
+
 #[test]
 fn the_pause_is_as_long_as_a_double_click_may_take() {
     let fixture = Fixture::new();
@@ -2829,6 +2845,11 @@ fn a_click_in_the_list_gives_the_keys_back_to_it() {
     assert_eq!(fixture.calls(), ["open nowhere"]);
     // These two have the same lines.
     fixture.click_row("8");
+    fixture.tab_to("Rename group");
+    fixture.click_row("12");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["open 12"]);
+    // Nothing changes with a click on the marked one, and the keys go back all the same.
     fixture.tab_to("Rename group");
     fixture.click_row("12");
     fixture.press(Key::Return);
