@@ -262,7 +262,7 @@ fn copy_from(
 }
 
 // Makes sure keys sent now go to the remembered app and nowhere else.
-pub(super) fn reach(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
+fn reach(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
     let pid = may_be_typed_into(desktop, target)?;
     if !wait_for_front(desktop, pid) {
         // Hiding our app usually did it already; ask directly only if it did not.
@@ -274,7 +274,7 @@ pub(super) fn reach(desktop: &dyn Desktop, target: Option<&Target>) -> Result<()
     Ok(())
 }
 
-fn in_front(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
+pub(super) fn in_front(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
     let pid = may_be_typed_into(desktop, target)?;
     if desktop.frontmost() != Some(pid) {
         return Err(Blocked::NotInFront);
@@ -615,6 +615,7 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::macos::type_text::window_to_type_into;
     use objc2_app_kit::NSPasteboard;
     use std::cell::{Cell, RefCell};
 
@@ -777,6 +778,19 @@ mod tests {
         fake.trusted = false;
         let untrusted = send(&fake, Some(&remembered()));
         assert_eq!(untrusted, Pasted::OnlyCopied(Blocked::NeedsPermission));
+    }
+
+    #[test]
+    fn typing_moves_no_app_either() {
+        let refusal = |fake: &Fake| {
+            let window = window_to_type_into(fake, &remembered());
+            window.err().unwrap().to_string()
+        };
+        let mut fake = Fake::new();
+        assert!(refusal(&fake).contains("not in front"));
+        fake.trusted = false;
+        assert!(refusal(&fake).contains("Accessibility"));
+        assert!(fake.log().is_empty());
     }
 
     #[test]

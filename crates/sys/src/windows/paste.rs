@@ -292,7 +292,7 @@ pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     Ok(())
 }
 
-fn in_front(target: &Target, own_pid: u32) -> Result<(), Blocked> {
+pub(super) fn in_front(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     may_be_typed_into(target, own_pid)?;
     // SAFETY: plain query.
     if unsafe { GetForegroundWindow() } != target.handle() {

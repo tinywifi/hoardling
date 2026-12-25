@@ -190,7 +190,7 @@ pub(crate) fn refused(blocked: Blocked) -> Error {
                 "the other program runs with more rights, so nothing was typed"
             }
             Blocked::NoTarget => "there is no window to type into",
-            Blocked::NotInFront => "the window could not be brought to the front",
+            Blocked::NotInFront => "the window is not in front, so nothing was typed",
         }
         .into(),
     )
@@ -315,6 +315,12 @@ mod tests {
         let error = drive("a\tsecret", Duration::ZERO, &stop, &mut composing).unwrap_err();
         assert!(error.to_string().contains("part of"), "{error}");
         assert_eq!(composing.pressed.len(), 2);
+    }
+
+    #[test]
+    fn a_refusal_gives_the_state_of_the_window() {
+        let error = refused(Blocked::NotInFront);
+        assert!(error.to_string().contains("not in front"), "{error}");
     }
 
     #[test]
