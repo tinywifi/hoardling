@@ -309,10 +309,37 @@ impl Store {
             Ok(done)
         };
         let done = match run(false) {
-            Err(e) if may_be_the_index(&e) && index_works(&self.conn)? => run(true),
+            Err(e) if self.go_on_after(&e, may_be_the_index) && index_works(&self.conn)? => {
+                run(true)
+            }
             done => done,
         };
         Ok(done?)
+    }
+
+    // Whether an error is of a kind that the caller can go on after. Everything
+    // that goes on comes through here first, and has no statement and no
+    // transaction open then. An encrypted history has to be opened again at this
+    // point: once SQLCipher has met a damaged page, it refuses everything else
+    // on that connection.
+    pub(crate) fn go_on_after(
+        &self,
+        e: &rusqlite::Error,
+        known: fn(&rusqlite::Error) -> bool,
+    ) -> bool {
+        known(e)
+    }
+
+    // None stands for an error that the caller can go on after.
+    pub(crate) fn past<T>(
+        &self,
+        known: fn(&rusqlite::Error) -> bool,
+        done: rusqlite::Result<T>,
+    ) -> rusqlite::Result<Option<T>> {
+        match done {
+            Err(e) if self.go_on_after(&e, known) => Ok(None),
+            done => done.map(Some),
+        }
     }
 
     // FTS5's automatic merging is off in the schema. It would do up to 64 pages
@@ -341,7 +368,7 @@ impl Store {
     // index out of use until `compact` has rebuilt it. Any error that damage
     // does not explain is given back.
     pub(crate) fn note_index_damage(&self, e: rusqlite::Error) -> Result<(), Error> {
-        if !may_be_the_index(&e) || !index_works(&self.conn)? {
+        if !self.go_on_after(&e, may_be_the_index) || !index_works(&self.conn)? {
             return Err(e.into());
         }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
@@ -558,12 +585,9 @@ impl Store {
                 .query_row([rows], |r| r.get::<_, i64>(0))?;
             Ok(count >= rows)
         };
-        let few = match at_least("clips", deleted / DELETED_PER_CLIP) {
-            Err(e) if is_damage(&e) => false,
-            enough => !enough?,
-        };
+        let enough = self.past(is_damage, at_least("clips", deleted / DELETED_PER_CLIP))?;
         // Taking a small index apart is no faster than merging it.
-        Ok(few && at_least("clip_text_idx", EMPTIED_PER_STEP.into())?)
+        Ok(enough == Some(false) && at_least("clip_text_idx", EMPTIED_PER_STEP.into())?)
     }
 
     // Empties a damaged index a little in each step, and then resets it. The
@@ -584,19 +608,15 @@ impl Store {
                     "DELETE FROM {table} WHERE ({key}) IN
                      (SELECT {key} FROM {rows} ORDER BY {by} {order} LIMIT {EMPTIED_PER_STEP})"
                 );
-                match self.conn.execute(&sql, []) {
-                    Ok(0) => break,
-                    Ok(_) => return Ok(()),
-                    Err(e) if is_damage(&e) => {}
-                    Err(e) => return Err(e),
+                match self.past(is_damage, self.conn.execute(&sql, []))? {
+                    Some(0) => break,
+                    Some(_) => return Ok(()),
+                    None => {}
                 }
             }
         }
-        if state == INDEX_DAMAGED {
-            match self.reset_index() {
-                Err(e) if may_be_the_index(&e) => {}
-                done => return done,
-            }
+        if state == INDEX_DAMAGED && self.past(may_be_the_index, self.reset_index())?.is_some() {
+            return Ok(());
         }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         set_meta(&tx, REINDEX_KEY, INDEX_GIVEN_UP)?;
@@ -639,24 +659,22 @@ impl Store {
                 // fails for the last clip before a damaged page.
                 .prepare_cached("SELECT MAX(id) FROM clips WHERE id <= ?1")?
                 .query_row([from - 1], |r| r.get::<_, Option<i64>>(0));
-            from = match next {
+            let Some(next) = self.past(is_damage, next)? else {
                 // Every id on a damaged page fails. No list shows those clips.
-                Err(e) if is_damage(&e) => {
-                    from -= 1;
-                    left_out = true;
-                    continue;
-                }
-                next => next?.unwrap_or(INDEX_FILLED),
+                from -= 1;
+                left_out = true;
+                continue;
             };
+            from = next.unwrap_or(INDEX_FILLED);
             if from == INDEX_FILLED {
                 break;
             }
-            match self.text_heads(from) {
-                Ok(text) => {
-                    bytes += text.iter().map(|f| f.data.len()).sum::<usize>();
-                    texts.push((from, text));
-                }
-                Err(_) => left_out = true,
+            // Damage can also look like a name that is no text.
+            if let Some(text) = self.past(|_| true, self.text_heads(from))? {
+                bytes += text.iter().map(|f| f.data.len()).sum::<usize>();
+                texts.push((from, text));
+            } else {
+                left_out = true;
             }
         }
 
@@ -783,10 +801,10 @@ impl Store {
         // Damage undoes the whole statement, so go up to it in smaller ones.
         let mut pages = pages;
         while pages > 0 {
-            match self.vacuum(pages) {
-                Err(e) if is_damage(&e) => pages /= 2,
-                done => return Ok(done.map(|()| true)?),
+            if self.past(is_damage, self.vacuum(pages))?.is_some() {
+                return Ok(true);
             }
+            pages /= 2;
         }
         set_meta(&self.conn, DAMAGED_KEY, 1)?;
         Ok(false)

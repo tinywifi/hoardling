@@ -78,9 +78,8 @@ impl Store {
             Ok(left.len() == 0)
         };
         let full = doomed.len() == CLIPS_PER_STEP as usize;
-        match all_at_once() {
-            Err(e) if may_be_the_index(&e) => {}
-            in_time => return Ok(!in_time? || full),
+        if let Some(in_time) = self.past(may_be_the_index, all_at_once())? {
+            return Ok(!in_time || full);
         }
         // One of them lies on a damaged page and cannot be removed. The others
         // can, each on its own. The first step that removes none is the last.
@@ -89,7 +88,7 @@ impl Store {
         let mut stuck = 0;
         for clip in doomed {
             match self.write(|tx| remove_unchanged(tx, *clip)) {
-                Err(Error::Db(e)) if is_damage(&e) => stuck += 1,
+                Err(Error::Db(e)) if self.go_on_after(&e, is_damage) => stuck += 1,
                 done => done?,
             }
         }

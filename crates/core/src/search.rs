@@ -137,10 +137,11 @@ impl Store {
                 // FTS5 reads a phrase only up to a NUL, and then reports an error.
                 let fits = text.chars().count() >= 3 && !text.contains('\0');
                 if fits && self.index_is_whole()? {
-                    match self.search_index(q, text, limit) {
-                        Err(e) if may_be_the_index(&e) => self.check_index(text),
-                        found => return Ok(found?),
+                    let found = self.search_index(q, text, limit);
+                    if let Some(found) = self.past(may_be_the_index, found)? {
+                        return Ok(found);
                     }
+                    self.check_index(text);
                 }
                 let re = scan_regex(&regex::escape(text), false)?;
                 self.scan(q, limit, &re)
@@ -235,33 +236,27 @@ impl Store {
                 cut_short: false,
             },
         };
-        let mut done = self.scan_between(q, i64::MIN, i64::MAX, &mut scan);
+        let all = self.scan_between(q, i64::MIN, i64::MAX, &mut scan);
+        if self.past(is_damage, all)?.is_some() {
+            return Ok(scan.found);
+        }
         // A statement ends at a row that cannot be read, so from there on each
         // clip gets one of its own. The next `seq` comes from an index.
         // shortcut: that is slower, so fewer clips fit into the budget. Worth
         // more work if people keep using damaged histories.
-        while matches!(&done, Err(e) if is_damage(e)) {
-            scan.found.cut_short = true;
+        scan.found.cut_short = true;
+        while scan.found.rows.len() < scan.limit && scan.started.elapsed() <= self.search_budget {
             let next = self
                 .conn
                 .prepare_cached("SELECT MAX(seq) FROM clips WHERE seq < ?1")?
                 .query_row([scan.below], |r| r.get::<_, Option<i64>>(0));
-            match next {
-                Ok(Some(seq))
-                    if scan.found.rows.len() < scan.limit
-                        && scan.started.elapsed() <= self.search_budget =>
-                {
-                    scan.below = seq;
-                    let one = self.scan_between(q, seq, seq, &mut scan);
-                    if one.as_ref().is_err_and(|e| !is_damage(e)) {
-                        done = one;
-                    }
-                }
-                Err(e) if !is_damage(&e) => done = Err(e),
-                _ => done = Ok(()),
-            }
+            let Some(Some(seq)) = self.past(is_damage, next)? else {
+                break;
+            };
+            scan.below = seq;
+            let one = self.scan_between(q, seq, seq, &mut scan);
+            self.past(is_damage, one)?;
         }
-        done?;
         Ok(scan.found)
     }
 
