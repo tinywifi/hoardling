@@ -214,9 +214,10 @@ const READY: [Ready; 10] = [
     ),
     leave_out(
         "keys",
-        // The digit or capital sets them apart from names such as sk-estimator-html-doc-link.
+        // The digit or capital sets them apart from names such as sk-estimator-html.
         concat!(
-            r"\b(?:(?:sk-|[rs]k_live_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_",
+            r"\b(?:(?:sk-|[rs]k_live_|gh[pousr]_|github",
+            r"_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_",
             r"|GOCSPX-|AIza)[0-9A-Za-z_-]*[0-9A-Z][0-9A-Za-z_-]{15}",
             r"|A[KS]IA[0-9A-Z]{16}\b|SG\.[0-9A-Za-z_-]{22}\.|eyJ[0-9A-Za-z_-]{8,}\.eyJ)",
         ),
@@ -228,7 +229,7 @@ const READY: [Ready; 10] = [
             r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
             r"|PuTTY-User-Key-File-|---- BEGIN SSH2 ENCRYPTED PRIVATE KEY",
         ),
-        concat!("-----", "BEGIN PRIVATE KEY-----"),
+        concat!("-----BEGIN ", "PRIVATE KEY-----"),
     ),
     leave_out(
         "accounts",
@@ -1772,7 +1773,8 @@ fn a_ready_made_rule_needs_one_key() {
     assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 6);
 }
 
-/// Invented texts in the shapes that a ready-made rule is for.
+/// Invented texts in the shapes that a ready-made rule is for. Those that look like keys are in two
+/// pieces, because the file would be refused wherever somebody searches for leaked keys.
 const FOUND: [(&str, &[&str]); 9] = [
     (
         "cards",
@@ -1812,29 +1814,35 @@ const FOUND: [(&str, &[&str]); 9] = [
     (
         "keys",
         &[
-            concat!("sk-p", "roj-Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0123456789"),
-            concat!("sk_l", "ive_51HxAbCdEfGhIjKlMnOpQrSt"),
+            concat!("sk-proj-", "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0123456789"),
+            concat!("sk_live_", "51HxAbCdEfGhIjKlMnOpQrSt"),
             concat!("ghp_", "16C7e42F292c6912E7710c838347Ae178B4a"),
-            concat!("gith", "ub_pat_11ABCDEFG0aBcDeFgHiJkLmNoPqRsTuVwXyZ"),
-            concat!("glpa", "t-Ab3dEf6hIj9kLmNoPqRs"),
-            concat!("xoxb", "-123456789012-1234567890123-AbCdEfGhIjKl"),
+            concat!("github", "_pat_11ABCDEFG0aBcDeFgHiJkLmNoPqRsTuVwXyZ"),
+            concat!("glpat-", "Ab3dEf6hIj9kLmNoPqRs"),
+            concat!("xoxb-", "123456789012-1234567890123-AbCdEfGhIjKl"),
             concat!("export AWS_ACCESS_KEY_ID=ASIA", "IOSFODNN7EXAMPLE"),
             concat!("npm_", "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ012345678"),
-            concat!("hf_A", "bCdEfGhIjKlMnOpQrStUvWxYz01234567"),
-            concat!("SG.A", "b3dEf6hIj9kLmNoPqRsTu.VwXyZ0123456789AbCdEfGhIjKlMnOpQrStUvWxYz01"),
-            concat!("GOCS", "PX-Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0"),
+            concat!("hf_", "AbCdEfGhIjKlMnOpQrStUvWxYz01234567"),
+            concat!(
+                "SG.",
+                "Ab3dEf6hIj9kLmNoPqRsTu.VwXyZ0123456789AbCdEfGhIjKlMnOpQrStUvWxYz01"
+            ),
+            concat!("GOCSPX-", "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0"),
             concat!("AIza", "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"),
-            concat!("Bearer eyJh", "bGciOiJIUzI1NiJ9.eyJzdWIiOiJtaXJhIn0.c2lnbmF0dXJl"),
+            concat!(
+                "Bearer eyJ",
+                "hbGciOiJIUzI1NiJ9.eyJzdWIiOiJtaXJhIn0.c2lnbmF0dXJl"
+            ),
         ],
     ),
     (
         "private-keys",
         &[
-            concat!("-----", "BEGIN RSA PRIVATE KEY-----"),
-            concat!("-----", "BEGIN OPENSSH PRIVATE KEY-----"),
-            concat!("-----", "BEGIN PGP PRIVATE KEY BLOCK-----"),
+            concat!("-----BEGIN ", "RSA PRIVATE KEY-----"),
+            concat!("-----BEGIN ", "OPENSSH PRIVATE KEY-----"),
+            concat!("-----BEGIN ", "PGP PRIVATE KEY BLOCK-----"),
             "PuTTY-User-Key-File-3: ssh-ed25519",
-            concat!("----", " BEGIN SSH2 ENCRYPTED PRIVATE KEY ----"),
+            concat!("---- BEGIN ", "SSH2 ENCRYPTED PRIVATE KEY ----"),
         ],
     ),
     (
@@ -1880,7 +1888,7 @@ const LEFT_ALONE: [&str; 32] = [
     "Pin: 3 (GPIO 17)",
     "const int LED_PIN = 13;",
     "Spin: 4500 rpm",
-    "sk-estimator-html-doc-link",
+    concat!("sk-", "estimator-html-doc-link"),
     "npm_config_user_agent_is_set",
     "hf_text_generation_pipeline",
     "ASIA-PACIFIC-REGION-2026.xlsx",
