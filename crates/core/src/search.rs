@@ -1,13 +1,14 @@
-use crate::Kind;
 use crate::store::{Error, ROW_COLUMNS, ROW_WIDTH, Row, Store, TITLE_COLUMN, row_from};
+use crate::{GroupId, Kind};
 use regex::{Regex, RegexBuilder};
 use rusqlite::blob::Blob;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::params_from_iter;
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, MAIN_DB};
+use rusqlite::{Connection, ErrorCode, MAIN_DB};
 use std::fmt;
 use std::io::Read;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const DAY_MS: i64 = 86_400_000;
@@ -22,6 +23,9 @@ const WINDOW_BYTES: usize = 64 * 1024;
 const WINDOW_OVERLAP: usize = 4 * 1024;
 const REGEX_SIZE_LIMIT: usize = 256 * 1024;
 const REGEX_CACHE_LIMIT: usize = 2 * 1024 * 1024;
+// SQLite runs this many of its own steps between two looks at the clock, which
+// is some tens of clips.
+const STEPS_PER_LOOK: i32 = 1000;
 pub(crate) const DEFAULT_SEARCH_BUDGET: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone)]
@@ -46,6 +50,8 @@ pub struct Query {
     pub app: Option<String>,
     /// The name of a group. Clips in the groups inside it are found as well.
     pub group: Option<String>,
+    /// The same for one group, whatever other groups are called.
+    pub group_id: Option<GroupId>,
     /// Only clips that are marked "keep" or pinned.
     pub kept: bool,
     pub window: Option<String>,
@@ -91,12 +97,18 @@ impl Query {
             kind: None,
             app: None,
             group: None,
+            group_id: None,
             kept: false,
             window: None,
             page: None,
             after: None,
             before: None,
         };
+        // What looks like a filter between the slashes is part of the pattern.
+        if pattern_in(input).is_some() {
+            q.matching = parse_match(input)?;
+            return Ok(q);
+        }
         let mut rest = String::new();
         let mut prev_end = 0;
         for (start, end) in token_spans(input) {
@@ -123,7 +135,9 @@ impl Store {
         self.search_budget = budget;
     }
 
-    /// Like `search`, but says when the time budget cut a scan short.
+    /// Like `search`, but says when the time budget cut it short. The budget is
+    /// for searches that look at every clip: patterns, texts of one or two
+    /// letters, and `app:`, `window:` or `page:` on their own.
     pub fn search_report(&self, q: &Query, limit: u32) -> Result<Found, Error> {
         let indexed = |rows| Found {
             rows,
@@ -134,10 +148,13 @@ impl Store {
         }
         let mut sql = Sql::new(q);
         match &q.matching {
+            Match::All if q.app.is_some() || q.window.is_some() || q.page.is_some() => {
+                self.scan(sql, limit, None)
+            }
             Match::All => Ok(indexed(self.run_indexed(sql, limit)?)),
             Match::Plain(text) if text.chars().count() < 3 => {
                 let re = literal_regex(text)?;
-                self.scan(sql, limit, &re)
+                self.scan(sql, limit, Some(&re))
             }
             Match::Plain(text) => {
                 sql.trigram(text);
@@ -145,9 +162,9 @@ impl Store {
             }
             Match::Wildcard(pattern) => {
                 let re = wildcard_regex(pattern)?;
-                self.scan(sql, limit, &re)
+                self.scan(sql, limit, Some(&re))
             }
-            Match::Regex(re) => self.scan(sql, limit, re),
+            Match::Regex(re) => self.scan(sql, limit, Some(re)),
         }
     }
 
@@ -169,14 +186,37 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn scan(&self, sql: Sql, limit: u32, re: &Regex) -> Result<Found, Error> {
+    // Without a pattern every clip that passes the filters is a hit.
+    fn scan(&self, sql: Sql, limit: u32, re: Option<&Regex>) -> Result<Found, Error> {
         let started = Instant::now();
-        let mut stmt = self.conn.prepare_cached(&scan_sql(&sql))?;
-        let mut rows = stmt.query(params_from_iter(sql.values))?;
         let mut found = Found {
             rows: Vec::new(),
             cut_short: false,
         };
+        // SQLite passes over all clips that a filter leaves out before it comes
+        // back here, so it has to be stopped from within.
+        self.stop_at.set(started.checked_add(self.search_budget));
+        let scanned = self.scan_into(&mut found, sql, limit, re, started);
+        self.stop_at.set(None);
+        match scanned {
+            Err(Error::Db(e)) if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => {
+                found.cut_short = true;
+            }
+            scanned => scanned?,
+        }
+        Ok(found)
+    }
+
+    fn scan_into(
+        &self,
+        found: &mut Found,
+        sql: Sql,
+        limit: u32,
+        re: Option<&Regex>,
+        started: Instant,
+    ) -> Result<(), Error> {
+        let mut stmt = self.conn.prepare_cached(&scan_sql(&sql))?;
+        let mut rows = stmt.query(params_from_iter(sql.values))?;
         let mut head = Vec::new();
         let mut blob = None;
         while found.rows.len() < limit as usize {
@@ -185,6 +225,10 @@ impl Store {
                 found.cut_short = true;
                 break;
             }
+            let Some(re) = re else {
+                found.rows.push(row_from(r)?);
+                continue;
+            };
             let mut hit = false;
             for column in [TITLE_COLUMN, ROW_WIDTH, ROW_WIDTH + 1] {
                 let text = match r.get_ref(column)? {
@@ -203,7 +247,7 @@ impl Store {
                     Some(false) => {}
                     None => {
                         found.cut_short = true;
-                        return Ok(found);
+                        return Ok(());
                     }
                 }
             }
@@ -211,7 +255,7 @@ impl Store {
                 found.rows.push(row_from(r)?);
             }
         }
-        Ok(found)
+        Ok(())
     }
 }
 
@@ -298,12 +342,13 @@ impl Sql {
         }
         if let Some(name) = &q.group {
             let n = sql.bind(fold(name).into());
-            sql.conds.push(format!(
-                "c.group_id IN (WITH RECURSIVE named(id) AS (
-                     SELECT id FROM clip_groups WHERE fold(name) = ?{n} AND deleted_at IS NULL
-                     UNION SELECT g.id FROM clip_groups g JOIN named ON g.parent = named.id
-                 ) SELECT id FROM named)"
+            sql.in_groups(&format!(
+                "SELECT id FROM clip_groups WHERE fold(name) = ?{n} AND deleted_at IS NULL"
             ));
+        }
+        if let Some(group) = q.group_id {
+            let n = sql.bind(group.0.into());
+            sql.in_groups(&format!("SELECT ?{n}"));
         }
         if let Some(after) = q.after {
             let n = sql.bind(after.into());
@@ -321,8 +366,22 @@ impl Sql {
         self.values.len()
     }
 
+    // The clips in the groups that a query selects, and in all groups below them.
+    fn in_groups(&mut self, top: &str) {
+        self.conds.push(format!(
+            "c.group_id IN (WITH RECURSIVE tree(id) AS (
+                 {top} UNION SELECT g.id FROM clip_groups g JOIN tree ON g.parent = tree.id
+             ) SELECT id FROM tree)"
+        ));
+    }
+
     fn trigram(&mut self, text: &str) {
-        let phrase = format!("\"{}\"", one_i(text).replace('"', "\"\""));
+        let quoted = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
+        let mut phrase = quoted(&one_i(text));
+        // Clips from before version 2 of the layout are indexed with their İ and ı.
+        if one_i(text) != text {
+            phrase = format!("{phrase} OR {}", quoted(text));
+        }
         let n = self.bind(phrase.into());
         self.conds.push(format!(
             "c.id IN (SELECT rowid FROM clip_text WHERE clip_text MATCH ?{n})"
@@ -331,6 +390,28 @@ impl Sql {
 
     fn where_clause(&self) -> String {
         format!("WHERE {}", self.conds.join(" AND "))
+    }
+}
+
+// When to stop the statement that is running, if at all.
+#[derive(Clone, Default)]
+pub(crate) struct StopAt(Arc<Mutex<Option<Instant>>>);
+
+impl StopAt {
+    // A connection that is in use takes no new handler, so this one always stays.
+    pub(crate) fn watch(&self, conn: &mut Connection) -> rusqlite::Result<()> {
+        let at = self.0.clone();
+        let passed = move || {
+            let at = at.lock().ok().and_then(|at| *at);
+            at.is_some_and(|at| Instant::now() > at)
+        };
+        conn.progress_handler(STEPS_PER_LOOK, Some(passed))
+    }
+
+    fn set(&self, at: Option<Instant>) {
+        if let Ok(mut current) = self.0.lock() {
+            *current = at;
+        }
     }
 }
 
@@ -363,6 +444,8 @@ fn holds(text: &[u8], part: &[u8]) -> bool {
 
 // Upper case comes first, so that letters with two lower-case forms, like σ and
 // ς or i and ı, end up the same. İ on its own would keep a separate dot.
+// Two rare cases are left: ẞ does not match ß in a filter, and an i with a
+// separate dot (U+0307) does not match İ anywhere.
 pub(crate) fn fold(s: &str) -> String {
     if s.is_ascii() {
         return s.to_ascii_lowercase();
@@ -540,8 +623,8 @@ fn parse_match(rest: &str) -> Result<Match, QueryError> {
     if rest.is_empty() {
         return Ok(Match::All);
     }
-    if rest.len() > 2 && rest.starts_with('/') && rest.ends_with('/') {
-        let re = RegexBuilder::new(&rest[1..rest.len() - 1])
+    if let Some(pattern) = pattern_in(rest) {
+        let re = RegexBuilder::new(pattern)
             .case_insensitive(true)
             .size_limit(REGEX_SIZE_LIMIT)
             .dfa_size_limit(REGEX_CACHE_LIMIT)
@@ -555,6 +638,12 @@ fn parse_match(rest: &str) -> Result<Match, QueryError> {
         return Ok(Match::Wildcard(text));
     }
     Ok(Match::Plain(text.replace("\\*", "*").replace("\\?", "?")))
+}
+
+// The regex, if the whole input is one between slashes.
+fn pattern_in(input: &str) -> Option<&str> {
+    let inside = input.trim().strip_prefix('/')?.strip_suffix('/')?;
+    (!inside.is_empty()).then_some(inside)
 }
 
 // A bare `*` or `?` has nothing around it to stand in for, so it stays literal.

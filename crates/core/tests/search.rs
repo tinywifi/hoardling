@@ -535,3 +535,67 @@ fn an_empty_filter_does_not_panic() {
     q.app = Some(String::new());
     assert_eq!(store.search(&q, 10).unwrap().len(), 1);
 }
+
+#[test]
+fn filters_inside_a_pattern_belong_to_it() {
+    let store = store_with(&["/x in:y z", "see in:y/ app:q", "other"]);
+    assert_eq!(find(&store, "/x in:y/"), ["/x in:y z"]);
+    assert_eq!(find(&store, "  /in:y. app:q/ "), ["see in:y/ app:q"]);
+    let q = Query::parse("/x in:y window:z/", NOW, 0).unwrap();
+    assert_eq!((q.group, q.window), (None, None));
+    // Outside the slashes they are filters as before.
+    assert_eq!(find(&store, "/x/ kind:text"), ["/x in:y z"]);
+    assert!(find(&store, "kind:image /x/").is_empty());
+}
+
+#[test]
+fn a_filter_alone_keeps_to_the_time_budget() {
+    let mut store = Store::in_memory().unwrap();
+    for i in 0..2000 {
+        store
+            .add(&clip_from(&format!("clip {i}"), "a", "b"))
+            .unwrap();
+    }
+    let filters = ["app:none", "window:none", "page:none", "window:none /x/"];
+    store.set_search_budget(std::time::Duration::from_secs(60));
+    for input in filters {
+        let q = Query::parse(input, NOW, 0).unwrap();
+        let found = store.search_report(&q, 10).unwrap();
+        assert!(found.rows.is_empty() && !found.cut_short, "{input}");
+    }
+    assert_eq!(find(&store, "window:A page:B").len(), 100);
+
+    store.set_search_budget(std::time::Duration::ZERO);
+    for input in filters {
+        let q = Query::parse(input, NOW, 0).unwrap();
+        assert!(store.search_report(&q, 10).unwrap().cut_short, "{input}");
+    }
+    // The limit is only for that search. What follows has all the time it needs.
+    assert_eq!(store.recent(2000, None).unwrap().len(), 2000);
+    assert_eq!(find(&store, "clip 1999").len(), 1);
+}
+
+#[test]
+fn kept_clips_are_found_through_their_own_index() {
+    let store = store_with(&["a"]);
+    let q = Query::parse("is:kept", NOW, 0).unwrap();
+    let plan = store.explain_scan(&q).unwrap().join("\n");
+    assert!(plan.contains("clips_kept"), "{plan}");
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+}
+
+#[test]
+fn debug_output_hides_where_a_clip_came_from() {
+    let mut store = Store::in_memory().unwrap();
+    let copied = clip_from("one", "Inbox", "https://a.example/");
+    let Added::New(id) = store.add(&copied).unwrap() else {
+        panic!("not new")
+    };
+    let details = store.details(id).unwrap().unwrap();
+    assert_eq!(details.origin, copied.origin);
+    for shown in [format!("{details:?}"), format!("{copied:?}")] {
+        assert!(shown.contains("Origin"), "{shown}");
+        assert!(!shown.contains("Inbox"), "{shown}");
+        assert!(!shown.contains("a.example"), "{shown}");
+    }
+}

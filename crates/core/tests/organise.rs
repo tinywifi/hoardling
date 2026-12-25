@@ -1,11 +1,11 @@
 use hoardling_core::{
     Added, Capture, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Origin, Pin, Query, Row,
-    Store, UNDO_MS,
+    Store,
 };
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const DAY: i64 = 86_400_000;
 const NOW: i64 = 1_800_000_000_000;
@@ -460,6 +460,7 @@ fn a_title_stays_when_the_clip_is_copied_again() {
 #[test]
 fn a_title_takes_no_room_from_the_text() {
     let mut store = Store::in_memory().unwrap();
+    store.set_search_budget(Duration::from_secs(60));
     let end = 256 * 1024;
     let id = add(&mut store, &format!("{} last", "x".repeat(end - 5)));
     store.set_title(id, Some(&"title ".repeat(50))).unwrap();
@@ -474,6 +475,12 @@ fn file_holds(path: &Path, needle: &str) -> bool {
     let mut bytes = fs::read(path).unwrap();
     bytes.extend(fs::read(wal).unwrap_or_default());
     bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+// Removes everything that waits for an undo.
+fn purge(store: &mut Store) {
+    store.end_undo().unwrap();
+    while store.purge_deleted(i64::MAX).unwrap() {}
 }
 
 fn clean_up(store: &mut Store) {
@@ -669,7 +676,7 @@ fn deleted_clips_leave_every_list_at_once() {
     ));
     assert_eq!(store.delete(&[a]).unwrap(), 0);
     assert_eq!(list(&store), ["word c", "word b"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["word c", "word b", "word a"]);
     let back = row(&store, a);
     assert_eq!((back.keep, back.group), (false, Some(group)));
@@ -690,7 +697,7 @@ fn undo_brings_back_everything_about_a_clip() {
 
     assert_eq!(store.delete(&[b, c]).unwrap(), 2);
     assert_eq!(pins(&store), ["^word a", "^word d"]);
-    assert_eq!(store.undo_delete().unwrap(), 2);
+    assert_eq!(store.undo_delete().unwrap(), Some(2));
     assert_eq!(store.recent(10, None).unwrap(), before);
     assert_eq!(pins(&store), ["^word a", "^word b", "^word c", "^word d"]);
     assert_eq!(find(&store, "titled"), ["word b"]);
@@ -706,12 +713,12 @@ fn each_delete_is_one_undo_step() {
     store.delete(&[b, d]).unwrap();
     store.delete(&[c]).unwrap();
     assert!(list(&store).is_empty());
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["c"]);
-    assert_eq!(store.undo_delete().unwrap(), 2);
+    assert_eq!(store.undo_delete().unwrap(), Some(2));
     assert_eq!(list(&store), ["d", "c", "b"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
-    assert_eq!(store.undo_delete().unwrap(), 0);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
+    assert_eq!(store.undo_delete().unwrap(), None);
     assert_eq!(list(&store), ["d", "c", "b", "a"]);
 }
 
@@ -720,7 +727,7 @@ fn a_clip_copied_after_a_delete_stays_on_top_after_the_undo() {
     let (mut store, [_, b]) = store_with(["a", "b"]);
     store.delete(&[b]).unwrap();
     add(&mut store, "c");
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["c", "b", "a"]);
 }
 
@@ -743,9 +750,9 @@ fn copying_a_deleted_clip_again_brings_it_back() {
     assert_eq!(store.add(&text("a")).unwrap(), Added::Moved(a));
     assert_eq!(list(&store), ["a", "c"]);
     assert_eq!(find(&store, "titled"), ["a"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["a", "c", "b"]);
-    store.purge_deleted(i64::MAX).unwrap();
+    purge(&mut store);
     assert_eq!(list(&store), ["a", "c", "b"]);
 }
 
@@ -757,7 +764,7 @@ fn a_clip_copied_again_does_not_return_to_a_removed_group() {
     store.remove_group(group, true).unwrap();
     store.add(&text("a")).unwrap();
     assert_eq!(row(&store, a).group, None);
-    assert_eq!(store.purge_deleted(i64::MAX).unwrap(), 0);
+    purge(&mut store);
     assert_eq!(list(&store), ["a"]);
 }
 
@@ -787,9 +794,9 @@ fn undo_brings_back_a_group_removed_with_its_clips() {
     assert_ne!(fresh, top);
     store.remove_group(fresh, false).unwrap();
 
-    assert_eq!(store.undo_delete().unwrap(), 2);
+    assert_eq!(store.undo_delete().unwrap(), Some(2));
     assert_eq!(find(&store, "in:top"), ["b", "a"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(store.groups().unwrap(), before);
 }
 
@@ -811,43 +818,8 @@ fn editing_into_a_deleted_clip_keeps_the_edited_one() {
     store.delete(&[b]).unwrap();
     assert_eq!(store.set_text(a, "b").unwrap(), a);
     assert_eq!(list(&store), ["b"]);
-    assert_eq!(store.undo_delete().unwrap(), 0);
+    assert_eq!(store.undo_delete().unwrap(), None);
     assert_eq!(find(&store, "b"), ["b"]);
-}
-
-fn real_now() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    since.as_millis() as i64
-}
-
-#[test]
-fn purging_goes_by_the_time_of_the_delete() {
-    let (mut store, [a, _]) = store_with(["a", "b"]);
-    store.delete(&[a]).unwrap();
-    let now = real_now();
-    assert_eq!(store.purge_deleted(now - UNDO_MS).unwrap(), 0);
-    assert_eq!(store.undo_delete().unwrap(), 1);
-    store.delete(&[a]).unwrap();
-    assert_eq!(store.purge_deleted(now + UNDO_MS).unwrap(), 1);
-    assert_eq!(store.undo_delete().unwrap(), 0);
-    assert_eq!(list(&store), ["b"]);
-}
-
-#[test]
-fn opening_the_store_purges_deleted_clips() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("clips.db");
-    let mut store = Store::open(&path).unwrap().store;
-    let a = add(&mut store, "a");
-    add(&mut store, "b");
-    let group = store.add_group(None, "one").unwrap();
-    store.set_group(&[a], Some(group)).unwrap();
-    store.remove_group(group, true).unwrap();
-    drop(store);
-    let mut store = Store::open(&path).unwrap().store;
-    assert_eq!(store.undo_delete().unwrap(), 0);
-    assert_eq!(list(&store), ["b"]);
-    assert!(store.groups().unwrap().is_empty());
 }
 
 #[test]
@@ -855,7 +827,7 @@ fn deleted_now_cannot_be_undone() {
     let (mut store, [a, b, c]) = store_with(["a", "b", "c"]);
     store.delete(&[a, c]).unwrap();
     assert_eq!(store.delete_now(&[a, b]).unwrap(), 2);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["c"]);
 }
 
@@ -885,7 +857,7 @@ fn purged_text_is_not_in_the_file() {
         assert!(file_holds(&path, part), "{part}");
     }
     store.delete(&[id]).unwrap();
-    assert_eq!(store.purge_deleted(i64::MAX).unwrap(), 1);
+    purge(&mut store);
     clean_up(&mut store);
     for part in secrets {
         assert!(!file_holds(&path, part), "{part} is still in the file");
@@ -950,9 +922,7 @@ fn list_and_search_agree_after_every_change() {
             (8, Some(id)) => {
                 store.restore_original(id).unwrap();
             }
-            _ => {
-                store.purge_deleted(i64::MAX).unwrap();
-            }
+            _ => purge(&mut store),
         }
         check_list_and_search_agree(&store, &words);
     }
@@ -1093,7 +1063,7 @@ fn own_expiry_beats_keep() {
     assert_eq!(store.expire(&NO_LIMITS, NOW + 10).unwrap(), 5);
     assert_eq!(list(&store), ["e"]);
     // Such a clip has to be gone, so an undo does not bring it back.
-    assert_eq!(store.undo_delete().unwrap(), 0);
+    assert_eq!(store.undo_delete().unwrap(), None);
 }
 
 #[test]
@@ -1346,9 +1316,9 @@ fn clear_is_one_undo_step() {
     store.delete(&[before[0].id]).unwrap();
     assert_eq!(store.clear_history().unwrap(), 1);
     assert_eq!(store.clear_history().unwrap(), 0);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(find(&store, "titled"), ["e"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(store.recent(10, None).unwrap(), before);
 }
 
@@ -1406,7 +1376,7 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
             }
         }
     }
-    store.purge_deleted(i64::MAX).unwrap();
+    purge(&mut store);
     clean_up(&mut store);
 
     let mut stored = BTreeSet::new();
@@ -1432,4 +1402,275 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
         left.len(),
         left[0]
     );
+}
+
+fn is_in_the_file(path: &Path, secrets: &[&str]) -> Vec<String> {
+    let left = secrets.iter().filter(|part| file_holds(path, part));
+    left.map(|part| part.to_string()).collect()
+}
+
+#[test]
+fn what_a_new_copy_replaces_is_not_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let mut copied = from_page(
+        "the word is kzvwqyjx",
+        "Vault zqvjwxky",
+        "https://x.example/wqzjvkyx",
+    );
+    copied.formats.push(format("text/html", "<b>yxqkwzjv</b>"));
+    copied.source_app = Some("vxkqzwjy".into());
+    store.add_cleaned(&copied, "the word").unwrap();
+    let files = |plain: &str| Capture {
+        formats: vec![
+            format("text/uri-list", "file:///home/me/a.txt\r\n"),
+            format("text/plain", plain),
+        ],
+        ..text("")
+    };
+    store.add(&files("jwqkxzvy")).unwrap();
+    let secrets = [
+        "kzvwqyjx", "zqvjwxky", "wqzjvkyx", "yxqkwzjv", "vxkqzwjy", "jwqkxzvy", "qkx",
+    ];
+    assert_eq!(is_in_the_file(&path, &secrets), secrets);
+
+    // Nothing is deleted here, which would ask for the clean-up as well.
+    let again = store.add(&text("the word")).unwrap();
+    assert!(matches!(again, Added::Moved(_)));
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &secrets), ["jwqkxzvy", "qkx"]);
+    let again = store.add(&files("other")).unwrap();
+    assert!(matches!(again, Added::Moved(_)));
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &secrets), [""; 0]);
+    assert_eq!(find(&store, "other"), ["a.txt"]);
+}
+
+#[test]
+fn the_same_file_list_again_asks_for_no_clean_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let files = |formats: &[(&str, &str)]| Capture {
+        formats: formats.iter().map(|(n, d)| format(n, d)).collect(),
+        ..text("")
+    };
+    let list = ("text/uri-list", "file:///home/me/a.txt\r\n");
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let asked = || -> bool {
+        side.query_row("SELECT EXISTS (SELECT 1 FROM meta)", [], |r| r.get(0))
+            .unwrap()
+    };
+    store.add(&files(&[list, ("text/plain", "one")])).unwrap();
+    store.add(&files(&[list, ("text/plain", "one")])).unwrap();
+    assert!(!asked());
+    assert_eq!(find(&store, "one"), ["a.txt"]);
+    for formats in [
+        &[list, ("text/plain", "two")][..],
+        &[list],
+        &[list, ("text/plain", "three")],
+    ] {
+        store.add(&files(formats)).unwrap();
+        assert!(asked(), "{formats:?}");
+        clean_up(&mut store);
+        assert!(!asked());
+    }
+    assert_eq!(find(&store, "three"), ["a.txt"]);
+    assert!(find(&store, "two").is_empty());
+}
+
+#[test]
+fn old_group_names_are_not_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let renamed = store.add_group(None, "kzvwqyjx").unwrap();
+    store.rename_group(renamed, "fine").unwrap();
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &["kzvwqyjx"]), [""; 0]);
+
+    let removed = store.add_group(None, "zqvjwxky").unwrap();
+    store.remove_group(removed, false).unwrap();
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &["zqvjwxky"]), [""; 0]);
+
+    let purged = store.add_group(None, "wqzjvkyx").unwrap();
+    store.remove_group(purged, true).unwrap();
+    purge(&mut store);
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &["wqzjvkyx"]), [""; 0]);
+}
+
+fn marks(store: &Store, id: ClipId) -> (Option<i64>, bool) {
+    let details = store.details(id).unwrap().unwrap();
+    (details.expires_at, details.wipe_after_paste)
+}
+
+#[test]
+fn an_edit_brings_no_expiry_to_a_protected_clip() {
+    let (mut store, ids) = store_with(["a", "b", "c", "d", "e"]);
+    let [kept, pinned, grouped, with_keys, own] = ids;
+    let group = store.add_group(None, "one").unwrap();
+    store.set_keep(kept, true).unwrap();
+    store.set_pin(&[pinned], Some(Pin::Top)).unwrap();
+    store.set_group(&[grouped], Some(group)).unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Clip(with_keys), Some("Ctrl+1"))
+        .unwrap();
+    store.set_keep(own, true).unwrap();
+    store.set_expires_at(&[own], Some(NOW + 50)).unwrap();
+    for (id, name, expected) in [
+        (kept, "a", None),
+        (pinned, "b", None),
+        (grouped, "c", None),
+        (with_keys, "d", None),
+        (own, "e", Some(NOW + 50)),
+    ] {
+        // The edited clip is protected as well, which does not count.
+        let edited = add(&mut store, "edited");
+        store.set_keep(edited, true).unwrap();
+        store.set_expires_at(&[edited], Some(NOW + 10)).unwrap();
+        store.set_wipe_after_paste(&[edited], true).unwrap();
+        assert_eq!(store.set_text(edited, name).unwrap(), id);
+        assert_eq!(marks(&store, id), (expected, false), "{name}");
+    }
+}
+
+#[test]
+fn an_expiry_that_only_one_clip_has_survives_a_merge() {
+    for marked in [0, 1] {
+        let (mut store, ids) = store_with(["a", "b"]);
+        store
+            .set_expires_at(&[ids[marked]], Some(NOW + 10))
+            .unwrap();
+        store.set_wipe_after_paste(&[ids[marked]], true).unwrap();
+        store.set_text(ids[1], "a").unwrap();
+        assert_eq!(marks(&store, ids[0]), (Some(NOW + 10), true), "{marked}");
+    }
+}
+
+#[test]
+fn a_merge_takes_the_newer_place_and_time() {
+    for edited in [0, 2] {
+        let mut store = Store::in_memory().unwrap();
+        let mut ids = Vec::new();
+        for (i, word) in ["a", "b", "c"].iter().enumerate() {
+            let mut copied = text(word);
+            copied.at = NOW + i as i64;
+            let Added::New(id) = store.add(&copied).unwrap() else {
+                panic!("not new")
+            };
+            ids.push(id);
+        }
+        let other = ["c", "b", "a"][edited];
+        let merged = store.set_text(ids[edited], other).unwrap();
+        assert_eq!(merged, ids[2 - edited]);
+        assert_eq!(list(&store), [other, "b"], "{edited}");
+        assert_eq!(row(&store, merged).used_at, NOW + 2, "{edited}");
+    }
+}
+
+#[test]
+fn an_edit_into_an_existing_clip_leaves_that_clip_its_formats() {
+    let mut store = Store::in_memory().unwrap();
+    let mut rich = text("rich words");
+    rich.formats.push(format("text/html", "<b>rich words</b>"));
+    let Added::New(first) = store.add(&rich).unwrap() else {
+        panic!("not new")
+    };
+    let Added::New(cleaned) = store.add_cleaned(&rich_link(), CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    let sizes = [row(&store, first).size, row(&store, cleaned).size];
+    let edited = add(&mut store, "edited");
+    store.set_title(edited, Some("name")).unwrap();
+    assert_eq!(store.set_text(edited, "rich words").unwrap(), first);
+    assert_eq!(store.formats(first).unwrap(), rich.formats);
+    assert_eq!(find(&store, "name"), ["rich words"]);
+
+    let edited = add(&mut store, "edited");
+    assert_eq!(store.set_text(edited, CLEAN).unwrap(), cleaned);
+    assert_eq!(store.original(cleaned).unwrap(), rich_link().formats);
+    assert_eq!([row(&store, first).size, row(&store, cleaned).size], sizes);
+    assert!(find(&store, "edited").is_empty());
+
+    // An original brings nothing new to a clip that has all of it and more.
+    let Added::New(plain) = store.add_cleaned(&text("rich words"), "rich").unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(store.restore_original(plain).unwrap(), first);
+    assert_eq!(store.formats(first).unwrap(), rich.formats);
+}
+
+#[test]
+fn a_clip_cannot_be_edited_down_to_nothing() {
+    let (mut store, [a]) = store_with(["a"]);
+    assert!(matches!(store.set_text(a, ""), Err(Error::EmptyText)));
+    assert_eq!(list(&store), ["a"]);
+    // Blanks can be meant, for example a tab to paste.
+    assert_eq!(store.set_text(a, "\t").unwrap(), a);
+}
+
+#[test]
+fn an_empty_hotkey_is_none() {
+    let (mut store, [a, b]) = store_with(["a", "b"]);
+    for (id, keys) in [(a, ""), (b, " ")] {
+        let target = HotkeyTarget::Clip(id);
+        store.set_hotkey(target, Some("Ctrl+1")).unwrap();
+        store.set_hotkey(target, Some(keys)).unwrap();
+        assert_eq!(row(&store, id).hotkey, None);
+    }
+    assert_eq!(expire_all(&mut store), 2);
+}
+
+#[test]
+fn a_hotkey_of_a_deleted_group_is_free() {
+    let (mut store, [a]) = store_with(["a"]);
+    let group = store.add_group(None, "one").unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Group(group), Some("Ctrl+1"))
+        .unwrap();
+    store.remove_group(group, true).unwrap();
+    let clip = HotkeyTarget::Clip(a);
+    store.set_hotkey(clip, Some("Ctrl+1")).unwrap();
+    store.undo_delete().unwrap();
+    assert_eq!(store.hotkeys().unwrap(), [("Ctrl+1".into(), clip)]);
+    assert_eq!(store.groups().unwrap()[0].hotkey, None);
+}
+
+#[test]
+fn a_deleted_clip_stays_protected_when_its_group_goes() {
+    let (mut store, [a, _]) = store_with(["a", "b"]);
+    let group = store.add_group(None, "one").unwrap();
+    store.set_group(&[a], Some(group)).unwrap();
+    store.delete(&[a]).unwrap();
+    store.remove_group(group, false).unwrap();
+    store.undo_delete().unwrap();
+    assert_eq!(expire_all(&mut store), 1);
+    assert_eq!(list(&store), ["a"]);
+}
+
+#[test]
+fn a_group_is_searched_by_its_id() {
+    let (mut store, [a, b, _]) = store_with(["word a", "word b", "word c"]);
+    let one = store.add_group(None, "same").unwrap();
+    let two = store.add_group(None, "same").unwrap();
+    let inner = store.add_group(Some(two), "inner").unwrap();
+    store.set_group(&[a], Some(one)).unwrap();
+    store.set_group(&[b], Some(inner)).unwrap();
+    assert_eq!(find(&store, "in:same"), ["word b", "word a"]);
+    for (group, input, expected) in [
+        (one, "", &["word a"][..]),
+        (two, "", &["word b"]),
+        (inner, "wo", &["word b"]),
+        (one, "word", &["word a"]),
+        (one, "in:inner", &[]),
+        (GroupId(999), "", &[]),
+    ] {
+        let mut q = query(input);
+        q.group_id = Some(group);
+        let found = previews(store.search(&q, 10).unwrap());
+        assert_eq!(found, expected, "{group:?} {input}");
+    }
 }
