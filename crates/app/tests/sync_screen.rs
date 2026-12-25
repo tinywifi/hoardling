@@ -791,10 +791,35 @@ fn the_page_follows_the_mark() {
         let height = fixture.sheet.window().size().height as f32;
         top >= 0.0 && top + row.size().height <= height
     };
+    // The page holds its top for a moment after it appeared.
+    wait(600);
     fixture.press(Key::End);
+    wait(600);
     assert!(in_view("Computer 19"));
     fixture.press(Key::Home);
+    wait(600);
     assert!(in_view("Mira's MacBook Air"));
+}
+
+#[test]
+fn a_low_window_shows_the_offer_and_a_notice_from_the_top() {
+    let fixture = Fixture::new();
+    offer(&fixture);
+    fixture
+        .sheet
+        .window()
+        .set_size(slint::LogicalSize::new(480.0, 178.0));
+    fixture.show(SyncPage::Offering);
+    wait(50);
+    let code = fixture.part(AccessibleRole::Text, "Code 4827 1930");
+    assert!(code.absolute_position().y >= 0.0, "{:?}", code.absolute_position());
+
+    let notice = "STUDY-PC did not answer.";
+    fixture.sheet.global::<Syncing>().set_notice(notice.into());
+    fixture.show(SyncPage::List);
+    wait(50);
+    let top = fixture.part(AccessibleRole::Switch, "Sync with your other computers");
+    assert!(top.absolute_position().y >= 0.0, "{:?}", top.absolute_position());
 }
 
 #[test]
@@ -908,19 +933,19 @@ type Variant = (ColorScheme, &'static str, f32, (f32, f32), bool);
 
 /// Theme, the end of the file name, the scale, the logical size and whether names are right to left.
 const VARIANTS: [Variant; 7] = [
-    (ColorScheme::Light, "light-100", 1.0, (720.0, 360.0), false),
-    (ColorScheme::Light, "light-200", 2.0, (720.0, 360.0), false),
-    (ColorScheme::Dark, "dark-100", 1.0, (720.0, 360.0), false),
-    (ColorScheme::Dark, "dark-200", 2.0, (720.0, 360.0), false),
-    (ColorScheme::Light, "light-150", 1.5, (720.0, 360.0), false),
+    (ColorScheme::Light, "light-100", 1.0, (720.0, 358.0), false),
+    (ColorScheme::Light, "light-200", 2.0, (720.0, 358.0), false),
+    (ColorScheme::Dark, "dark-100", 1.0, (720.0, 358.0), false),
+    (ColorScheme::Dark, "dark-200", 2.0, (720.0, 358.0), false),
+    (ColorScheme::Light, "light-150", 1.5, (720.0, 358.0), false),
     (
         ColorScheme::Light,
         "smallest-100",
         1.0,
-        (480.0, 260.0),
+        (480.0, 178.0),
         false,
     ),
-    (ColorScheme::Light, "rtl-100", 1.0, (720.0, 360.0), true),
+    (ColorScheme::Light, "rtl-100", 1.0, (720.0, 358.0), true),
 ];
 
 /// PICTURES=<folder> cargo test -p hoardling --test sync_screen -- --ignored
@@ -1012,6 +1037,8 @@ fn pictures() {
                 }
                 "send-to" => data.set_targets(model(targets(lang, peers, &selection()))),
                 "warning" => {
+                    let name = [("name", "Mira's MacBook Air")];
+                    data.set_warning_to(lang.say("sync.screen.send-to", &name).into());
                     data.set_warning(lang.say("sync.target.unsure-clip", &[]).into());
                 }
                 "sending" => {

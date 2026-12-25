@@ -481,12 +481,15 @@ component Backups inherits Described {
 
                     Label {
                         accessible-role: none;
+                        min-width: self.preferred-width;
                         text: backup.age;
                         color: line.lit ? Theme.on-accent : backup.opens ? Theme.text : Theme.quiet;
                     }
 
-                    QuietLabel {
+                    // In a narrow window the sentence of one that cannot be restored needs the room.
+                    if root.width >= 560px || backup.opens: QuietLabel {
                         accessible-role: none;
+                        min-width: self.preferred-width;
                         text: backup.when;
                         color: line.lit ? Theme.on-accent : Theme.quiet;
                     }
@@ -501,6 +504,7 @@ component Backups inherits Described {
 
                     QuietLabel {
                         accessible-role: none;
+                        min-width: 0;
                         text: backup.note;
                         color: line.lit ? Theme.on-accent : Theme.quiet;
                     }

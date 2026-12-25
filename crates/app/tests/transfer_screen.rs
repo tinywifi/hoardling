@@ -120,7 +120,7 @@ fn backups(
 ) -> (Vec<BackupLine>, i32, String) {
     let restore = transfer_view::restore_list(lang, files, now);
     let proposed = restore.proposed;
-    let lines = restore
+    let lines: Vec<BackupLine> = restore
         .rows
         .iter()
         .enumerate()
@@ -164,6 +164,9 @@ fn backups(
     } else {
         restore.why
     };
+    // One that cannot be restored is not marked for the person.
+    let first = || lines.iter().position(|line: &BackupLine| line.opens);
+    let proposed = proposed.filter(|&at| lines[at].opens).or_else(first);
     (lines, proposed.map_or(-1, |at| at as i32), why)
 }
 
@@ -800,19 +803,19 @@ type Variant = (ColorScheme, &'static str, f32, (f32, f32), bool);
 
 /// Theme, the end of the file name, the scale, the logical size and whether names are right to left.
 const VARIANTS: [Variant; 7] = [
-    (ColorScheme::Light, "light-100", 1.0, (720.0, 360.0), false),
-    (ColorScheme::Light, "light-200", 2.0, (720.0, 360.0), false),
-    (ColorScheme::Dark, "dark-100", 1.0, (720.0, 360.0), false),
-    (ColorScheme::Dark, "dark-200", 2.0, (720.0, 360.0), false),
-    (ColorScheme::Light, "light-150", 1.5, (720.0, 360.0), false),
+    (ColorScheme::Light, "light-100", 1.0, (720.0, 358.0), false),
+    (ColorScheme::Light, "light-200", 2.0, (720.0, 358.0), false),
+    (ColorScheme::Dark, "dark-100", 1.0, (720.0, 358.0), false),
+    (ColorScheme::Dark, "dark-200", 2.0, (720.0, 358.0), false),
+    (ColorScheme::Light, "light-150", 1.5, (720.0, 358.0), false),
     (
         ColorScheme::Light,
         "smallest-100",
         1.0,
-        (480.0, 260.0),
+        (480.0, 178.0),
         false,
     ),
-    (ColorScheme::Light, "rtl-100", 1.0, (720.0, 360.0), true),
+    (ColorScheme::Light, "rtl-100", 1.0, (720.0, 358.0), true),
 ];
 
 /// PICTURES=<folder> cargo test -p hoardling --test transfer_screen -- --ignored
@@ -834,6 +837,7 @@ fn pictures() {
             ("export", TransferPage::Export),
             ("restore", TransferPage::Restore),
             ("restore-long", TransferPage::Restore),
+            ("restore-keys", TransferPage::Restore),
             ("confirm", TransferPage::Confirm),
             ("confirm-password", TransferPage::Confirm),
             ("regular", TransferPage::Regular),
@@ -868,6 +872,17 @@ fn pictures() {
                     data.set_back_help(words(lang, "done", ""));
                 }
                 "export" => export(&fixture, Form::Hoard),
+                // One with an earlier password, one that is not encrypted.
+                "restore-keys" => {
+                    let now = SystemTime::now();
+                    let mut all = files(now);
+                    all[1].clips = None;
+                    let locked = |path: &Path| path.ends_with("hoardling-27.db");
+                    let (lines, proposed, why) = backups(lang, all, now, locked, true);
+                    fixture.lines.set_vec(lines);
+                    data.set_proposed(proposed);
+                    data.set_why(why.into());
+                }
                 "restore-long" => {
                     let first = fixture.lines.row_data(1).unwrap();
                     for days in 9..40 {
@@ -890,7 +905,11 @@ fn pictures() {
                     )));
                     data.set_password_needed(state == "confirm-password");
                 }
-                "regular" | "german" => regular(&fixture, true),
+                "regular" | "german" => {
+                    regular(&fixture, true);
+                    data.set_folder("\\\\nas\\family\\Mira\\computer backups\\Hoardling".into());
+                    data.set_open_warning(lang.say("transfer.screen.readable", &[]).into());
+                }
                 _ => {}
             }
             if rtl {

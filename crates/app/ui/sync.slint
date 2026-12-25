@@ -70,8 +70,20 @@ export component Page inherits Rectangle {
         root.reveal(Describe.subject.y, Describe.subject.height);
     }
 
+    settling := Timer {
+        interval: 500ms;
+        running: root.from-top;
+        triggered => { self.running = false; }
+    }
+
     view := Flickable {
         mouse-drag-pan-enabled: false;
+        // Slint scrolls to what gets the focus, smoothly, so this has to take it back for a moment.
+        changed content-y => {
+            if settling.running {
+                self.content-y = 0;
+            }
+        }
         content-width: self.width;
         content-height: max(self.height, body.preferred-height);
 
@@ -494,6 +506,9 @@ component Off inherits Page {
 }
 
 component List inherits Page {
+    // A notice stands at the top.
+    from-top: true;
+
     Begin {
         ask: Syncing.opens;
         empty: Syncing.computers.length == 0;
