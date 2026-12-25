@@ -285,6 +285,43 @@ fn everything_copied_before_the_end_is_kept() {
     assert_eq!(store.recent(100, None).unwrap().len(), 20);
 }
 
+#[test]
+fn a_copy_waits_for_a_locked_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for text in ["one", "two"] {
+        worker.send(Job::Capture(capture(&[("text/plain", text.as_bytes())])));
+    }
+    // Everything else goes on meanwhile.
+    let start = Instant::now();
+    assert!(worker.list("").is_empty());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    other.execute_batch("COMMIT").unwrap();
+    for _ in 0..2 {
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    assert_eq!(worker.lines(""), ["two", "one"]);
+}
+
+#[test]
+fn the_end_waits_a_moment_for_a_locked_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    worker.send(Job::Capture(capture(&[("text/plain", b"last")])));
+    worker.send(Job::Stop);
+    thread::sleep(Duration::from_millis(500));
+    other.execute_batch("COMMIT").unwrap();
+    assert!(matches!(worker.next(), Reply::Stopped));
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
+}
+
 const SECRET: &str = "correct horse battery staple";
 
 fn holds_secret(dir: &Path) -> bool {

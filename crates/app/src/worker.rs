@@ -1,4 +1,5 @@
 use crate::clipboard::Aim;
+use crate::log;
 use crate::preview::Preview;
 use crate::settings::Settings;
 use crate::tidy::{Chore, Tidy};
@@ -12,6 +13,11 @@ use std::{io, thread};
 const IDLE: Duration = Duration::from_secs(30);
 // The most that one step of the store gives back.
 const PAGES_AT_ONCE: u32 = 256;
+/// A copy is kept this long while another program locks the history.
+const KEEP_TRYING: Duration = Duration::from_secs(60);
+const TRY_AGAIN: Duration = Duration::from_millis(250);
+/// What may be kept meanwhile, which is as much as the largest copy that Windows hands over.
+const MOST_UNSAVED: usize = 128 << 20;
 
 pub enum Job {
     Capture(Capture),
@@ -70,13 +76,14 @@ pub fn spawn(
     settings: &Settings,
     reply: impl Fn(Reply) + Send + 'static,
 ) -> io::Result<Sender<Job>> {
-    spawn_with(store, settings, IDLE, reply)
+    spawn_with(store, settings, IDLE, KEEP_TRYING, reply)
 }
 
 fn spawn_with(
     mut store: Store,
     settings: &Settings,
     idle: Duration,
+    keep_trying: Duration,
     reply: impl Fn(Reply) + Send + 'static,
 ) -> io::Result<Sender<Job>> {
     store.set_max_clip_bytes(u64::from(settings.max_clip_mb) << 20);
@@ -84,6 +91,9 @@ fn spawn_with(
         store,
         reply,
         tidy: Tidy::new(idle, settings.max_age_days.is_some(), Instant::now()),
+        unsaved: VecDeque::new(),
+        try_at: None,
+        keep_trying,
         max_clip_mb: settings.max_clip_mb,
         paste_moves_up: settings.paste_moves_up,
         limits: Expiry {
@@ -102,6 +112,10 @@ struct Worker<F> {
     store: Store,
     reply: F,
     tidy: Tidy,
+    /// The copies that are not in the history yet, and until when they are tried.
+    unsaved: VecDeque<(Capture, Instant)>,
+    try_at: Option<Instant>,
+    keep_trying: Duration,
     max_clip_mb: u32,
     paste_moves_up: bool,
     limits: Expiry,
@@ -113,9 +127,12 @@ impl<F: Fn(Reply)> Worker<F> {
         loop {
             waiting.extend(queue.try_iter());
             let Some(job) = waiting.pop_front() else {
-                match next(queue, self.tidy.due()) {
+                match next(queue, self.try_at.into_iter().chain(self.tidy.due()).min()) {
                     Ok(job) => waiting.push_back(job),
-                    Err(RecvTimeoutError::Timeout) => self.tidy_up(),
+                    Err(RecvTimeoutError::Timeout) => match self.try_at {
+                        Some(at) if at <= Instant::now() => self.save(),
+                        _ => self.tidy_up(),
+                    },
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
                 continue;
@@ -126,7 +143,6 @@ impl<F: Fn(Reply)> Worker<F> {
             let now = Instant::now();
             match job {
                 Job::Stop => break,
-                Job::Capture(_) => self.tidy.clip_added(now),
                 Job::Delete(_) => self.tidy.clips_deleted(now),
                 Job::Expire => self.tidy.apply_limits(now),
                 _ => self.tidy.disturbed(now),
@@ -135,13 +151,17 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Problem(e.to_string()));
             }
         }
+        self.save_the_rest();
         drop(self.store);
         (self.reply)(Reply::Stopped);
     }
 
     fn work(&mut self, job: Job) -> Result<(), Error> {
         match job {
-            Job::Capture(clip) => self.capture(&clip),
+            Job::Capture(clip) => {
+                self.capture(clip);
+                Ok(())
+            }
             Job::List {
                 input,
                 limit,
@@ -177,16 +197,48 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    fn capture(&mut self, clip: &Capture) -> Result<(), Error> {
-        let reply = match self.store.add(clip)? {
-            Added::New(_) | Added::Moved(_) => Reply::Changed,
-            Added::TooLarge => Reply::Problem(format!(
-                "The last copy was larger than {} MB, so it was not saved.",
-                self.max_clip_mb
-            )),
-        };
-        (self.reply)(reply);
-        Ok(())
+    fn capture(&mut self, clip: Capture) {
+        let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
+        let unsaved: usize = self.unsaved.iter().map(|(clip, _)| size(clip)).sum();
+        if unsaved > 0 && unsaved + size(&clip) > MOST_UNSAVED {
+            let problem = "The last copy was not saved: another program locks the history, and too much is waiting for it";
+            return (self.reply)(Reply::Problem(problem.into()));
+        }
+        let until = Instant::now() + self.keep_trying;
+        self.unsaved.push_back((clip, until));
+        self.save();
+    }
+
+    // Goes in order, so that the last copy ends up on top.
+    fn save(&mut self) {
+        self.try_at = None;
+        while let Some((clip, until)) = self.unsaved.front() {
+            let added = self.store.try_add(clip);
+            if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < *until {
+                self.try_at = Some(Instant::now() + TRY_AGAIN);
+                return;
+            }
+            self.unsaved.pop_front();
+            self.tidy.clip_added(Instant::now());
+            (self.reply)(match added {
+                Ok(Added::New(_) | Added::Moved(_)) => Reply::Changed,
+                Ok(Added::TooLarge) => Reply::Problem(format!(
+                    "The last copy was larger than {} MB, so it was not saved.",
+                    self.max_clip_mb
+                )),
+                Err(e) => Reply::Problem(format!("The last copy was not saved: {e}")),
+            });
+        }
+    }
+
+    // Nobody can be told any more.
+    fn save_the_rest(&mut self) {
+        for (clip, _) in &self.unsaved {
+            if let Err(e) = self.store.add(clip) {
+                let left = "the last copies were not saved before the end";
+                return log::note("history", &format!("{left}: {e}"));
+            }
+        }
     }
 
     fn search(&self, input: &str, limit: u32) -> Result<Found, Error> {
@@ -264,6 +316,66 @@ pub(crate) fn now_ms() -> i64 {
 mod tests {
     use super::*;
 
+    fn copy(text: &str) -> Job {
+        Job::Capture(Capture {
+            formats: vec![Format {
+                name: "text/plain".into(),
+                data: text.into(),
+            }],
+            source_app: None,
+            at: now_ms(),
+        })
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_saved_in_time_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let store = Store::open(&path).unwrap().store;
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let keep_trying = 2 * TRY_AGAIN;
+        let jobs = spawn_with(store, &Settings::default(), IDLE, keep_trying, reply).unwrap();
+        let start = Instant::now();
+        jobs.send(copy("one")).unwrap();
+        match replies.recv_timeout(Duration::from_secs(20)) {
+            Ok(Reply::Problem(why)) => {
+                assert!(why.starts_with("The last copy was not saved: "), "{why}");
+            }
+            _ => panic!("nothing was said"),
+        }
+        assert!(start.elapsed() >= keep_trying);
+    }
+
+    #[test]
+    fn only_one_large_copy_is_kept_for_a_locked_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let store = Store::open(&path).unwrap().store;
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let jobs = spawn_with(store, &Settings::default(), IDLE, KEEP_TRYING, reply).unwrap();
+        // Most of it stays below the limit for a single clip.
+        for letter in ["a", "b", "c"] {
+            jobs.send(copy(&letter.repeat(MOST_UNSAVED / 5 * 2)))
+                .unwrap();
+        }
+        let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(next(), Reply::Problem(why) if why.contains("too much is waiting")));
+        other.execute_batch("COMMIT").unwrap();
+        for _ in 0..2 {
+            assert!(matches!(next(), Reply::Changed));
+        }
+    }
+
     #[test]
     fn limits_are_applied_when_idle() {
         let (send, replies) = mpsc::channel();
@@ -275,18 +387,10 @@ mod tests {
             ..Settings::default()
         };
         let store = Store::in_memory().unwrap();
-        let jobs = spawn_with(store, &settings, Duration::from_millis(50), reply).unwrap();
+        let idle = Duration::from_millis(50);
+        let jobs = spawn_with(store, &settings, idle, KEEP_TRYING, reply).unwrap();
         for text in ["one", "two"] {
-            let formats = vec![Format {
-                name: "text/plain".into(),
-                data: text.into(),
-            }];
-            jobs.send(Job::Capture(Capture {
-                formats,
-                source_app: None,
-                at: now_ms(),
-            }))
-            .unwrap();
+            jobs.send(copy(text)).unwrap();
         }
         for _ in 0..3 {
             let reply = replies.recv_timeout(Duration::from_secs(20));
