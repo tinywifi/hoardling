@@ -32,7 +32,7 @@ const TIFF: &str = "public.tiff";
 const TEXT: &str = "public.utf8-plain-text";
 const MAX_ITEMS: usize = 1024;
 const PNG: &str = "public.png";
-const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
+
 // The same picture once more, for programs that know no PNG or TIFF.
 const PICTURES: [&str; 6] = [
     "public.jpeg",
@@ -432,7 +432,7 @@ fn read_offer(
     let is_png = offer.ty == PNG;
     if !is_png || item.types().iter().any(|ty| ty.to_string() == PNG) {
         match read_data(item, &offer.ty, limit, reads) {
-            Ok(data) if is_png && !data.starts_with(PNG_START) => {}
+            Ok(data) if is_png && !hoardling_core::is_png(&data) => {}
             Err(NoData::Missing) => {}
             // The TIFF is the same picture and no smaller.
             other => return other,
