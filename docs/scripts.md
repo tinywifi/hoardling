@@ -93,6 +93,9 @@ the settings, so a script cannot change them. Without the switch, `run` is an er
 A listed program can do anything you can, including reading files and using the network, so list
 only what you trust.
 
+A script that you run on demand starts its programs at once. Hoardling asks only before it changes
+or drops the clip.
+
 - There is no shell. Each argument reaches the program as it is written, so `*`, `$HOME`, `%PATH%`,
   `|` and `>` have no special meaning. A Windows batch file is the exception, since Windows runs it
   with `cmd.exe`: its arguments are escaped, and one that cannot be is an error.

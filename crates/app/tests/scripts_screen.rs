@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use hoardling::lang::Lang;
-use hoardling::scripts::{Listed, Scripts, Switches, Use};
+use hoardling::scripts::{Listed, Report, Said, Scripts, Switches, Use};
 use hoardling_core::script::{Outcome, ScriptClip};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::language::ColorScheme;
@@ -67,8 +67,8 @@ struct App {
     switches: Switches,
     /// The selected clip.
     clip: ScriptClip,
-    /// How the last run of a script ended, and what it said.
-    last: HashMap<String, (String, String)>,
+    /// How the last run of a script ended, and what it told.
+    last: HashMap<String, (String, Option<Report>)>,
     /// A run that waits for a yes.
     pending: Option<(String, ScriptClip)>,
 }
@@ -109,21 +109,23 @@ impl App {
             Some(Use::Demand) => "demand",
             None => "unknown",
         };
-        let on = self.switches.scripts && listed.problem.is_none();
+        let problem = listed.problem.map(|fault| fault.sentence(&self.lang));
         let (result, said) = self.last.get(&listed.name).cloned().unwrap_or_default();
+        let said = said.map_or_else(String::new, |report| report.sentence(&self.lang));
+        let cannot_run = problem.is_some().then(|| self.say("scripts.cannot-run"));
         ScriptRow {
             help: help(listed.name, self.say(&format!("scripts.runs.{used}"))),
             used: self.say(&format!("scripts.use.{used}")).into(),
-            state: self
-                .say(if on { "scripts.on" } else { "scripts.is-off" })
-                .into(),
+            state: cannot_run.unwrap_or_default().into(),
             result: result.into(),
-            can_run: on && listed.used == Some(Use::Demand),
-            problem: listed.problem.unwrap_or(said).into(),
+            can_run: self.switches.scripts
+                && problem.is_none()
+                && listed.used == Some(Use::Demand),
+            problem: problem.unwrap_or(said).into(),
         }
     }
 
-    fn rows(&mut self) -> Result<Vec<ScriptRow>, String> {
+    fn rows(&mut self) -> Result<Vec<ScriptRow>, Said> {
         let listed = self.scripts.list(Instant::now())?;
         Ok(listed.into_iter().map(|listed| self.row(listed)).collect())
     }
@@ -157,7 +159,7 @@ fn refill(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
             model.set_vec(rows);
             list.set_current(current.map_or(0, |at| at as i32));
         }
-        Err(sentence) => list.set_message(sentence.into()),
+        Err(why) => list.set_message(why.sentence(&app.lang).into()),
     }
 }
 
@@ -216,8 +218,7 @@ fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
         }
     }
     let result = app.say(&format!("scripts.result.{result}"));
-    let said = ran.error.unwrap_or_default();
-    app.last.insert(name.into(), (result, said));
+    app.last.insert(name.into(), (result, ran.error));
     refill(frame, app, model);
     list.set_message(message.into());
     list.set_changes(ModelRc::new(VecModel::from(changes)));
@@ -497,7 +498,7 @@ fn a_failed_run_is_said_with_its_line_on_the_row() {
 
     // A file that cannot run says why, and cannot be run.
     fixture.go_to("tidy code");
-    assert_eq!(fixture.marked().state, "off");
+    assert_eq!(fixture.marked().state, "cannot run");
     assert!(fixture.marked().problem.contains("mistake"));
     assert!(!fixture.frame.get_can_run());
 }
@@ -555,7 +556,7 @@ fn switched_off_scripts_say_so_and_offer_the_switch() {
         fixture
             .model
             .iter()
-            .all(|row| row.state == "off" && !row.can_run)
+            .all(|row| !row.can_run)
     );
     let off = words(&fixture.app.borrow().lang).off;
     assert!(fixture.find(&off).is_some());
@@ -567,7 +568,7 @@ fn switched_off_scripts_say_so_and_offer_the_switch() {
     switch.invoke_accessible_default_action();
     wait(2);
     assert!(fixture.find(&off).is_none());
-    assert_eq!(fixture.marked().state, "on");
+    assert!(fixture.marked().can_run || fixture.marked().state.is_empty());
     assert!(
         fixture
             .list()
@@ -588,7 +589,7 @@ fn a_screen_reader_gets_names_states_and_descriptions() {
     let rows = fixture.rows_in_view();
     assert_eq!(
         rows[0].accessible_label().unwrap(),
-        "10-drop-passwords, on copy, on"
+        "10-drop-passwords, on copy"
     );
     assert_eq!(
         rows[0].accessible_description().unwrap(),

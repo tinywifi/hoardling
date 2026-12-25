@@ -7,7 +7,7 @@ export struct ScriptRow {
     // The label is the name of the script, the description says when it runs.
     help: Help,
     used: string,
-    // Whether it runs, in a word.
+    // A word if it cannot run, empty otherwise.
     state: string,
     // How the last run of it ended. Empty if there was none.
     result: string,
@@ -94,7 +94,7 @@ component Line inherits Described {
     head: Theme.row;
 
     accessible-role: list-item;
-    accessible-label: root.data.help.label + ", " + root.data.used + ", " + root.data.state + (root.data.result.is-empty ? "" : ", " + root.data.result);
+    accessible-label: root.data.help.label + ", " + root.data.used + (root.data.state.is-empty ? "" : ", " + root.data.state) + (root.data.result.is-empty ? "" : ", " + root.data.result);
     accessible-description: root.spoken + (root.data.problem.is-empty ? "" : " " + root.data.problem);
     accessible-item-selectable: true;
     accessible-item-selected: root.current;
@@ -142,15 +142,14 @@ component Line inherits Described {
                         text: root.data.used;
                         color: root.faint;
                     }
-                    QuietLabel {
+                    if !root.data.state.is-empty: QuietLabel {
                         accessible-role: none;
-                        width: root.width * 0.08;
                         text: root.data.state;
                         color: root.faint;
                     }
                     QuietLabel {
                         accessible-role: none;
-                        width: root.width * 0.24;
+                        width: root.width * 0.18;
                         horizontal-alignment: right;
                         text: root.data.result;
                         color: root.faint;

@@ -11,14 +11,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use hoardling_core::script::{Outcome, Runner, Script, ScriptClip, ScriptError};
 
+use crate::lang::Lang;
+
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 pub const MAX_SCRIPTS: usize = 32;
 /// For all the scripts of one copy or paste. A script that has started is not
 /// stopped, so the last one can go past this by its own limits.
 pub const TOTAL_TIME: Duration = Duration::from_secs(10);
 pub const IDLE: Duration = Duration::from_secs(2 * 60);
-
-const LEFT: &str = "The clip was left unchanged.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Use {
@@ -33,7 +33,190 @@ pub struct Listed {
     pub name: String,
     /// `None` if the first line does not say it.
     pub used: Option<Use>,
-    pub problem: Option<String>,
+    pub problem: Option<Fault>,
+}
+
+/// Why a file cannot run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// Its name ends in `.rhai.txt`.
+    Rename,
+    /// With what the system says.
+    Unreadable(String),
+    TooMany,
+    TooLarge,
+    NotUtf8,
+    NoUse,
+    Mistake {
+        line: Option<usize>,
+        /// The engine's own words. They quote the script, which may hold a
+        /// secret, so only the list has them.
+        engine: Option<String>,
+    },
+}
+
+/// Why a script stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// What the runner said, as it said it.
+    Program(String),
+    Elevated,
+    ProgramsOff,
+    OutOfTime,
+    Operations,
+    Milliseconds(String),
+    OperationLimit(String),
+    ClipTooLarge,
+    TextTooLong,
+    PatternTooLong,
+    TooManyGroups,
+    ReplacementTooLong,
+    ResultTooLong,
+    AnswerTooLong,
+    BadPattern,
+    ProgramsSlow,
+    NoFunction,
+    NoVariable,
+    WrongType,
+    DivisionByZero,
+    PastList,
+    PastText,
+    Unknown,
+}
+
+/// One thing to tell about a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    Off,
+    NoneToRun,
+    /// With what the system says.
+    Folder(String),
+    DidNotRun {
+        name: String,
+        fault: Fault,
+    },
+    /// The time was up before this one.
+    Late(String),
+    Failed {
+        name: String,
+        line: Option<usize>,
+        why: Why,
+    },
+    Left,
+}
+
+/// What a run has to tell, for the log and the person. It never holds clip text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report(pub Vec<Said>);
+
+impl Report {
+    pub fn sentence(&self, lang: &Lang) -> String {
+        let all: Vec<String> = self.0.iter().map(|said| said.sentence(lang)).collect();
+        all.join(" ")
+    }
+}
+
+impl Fault {
+    pub fn sentence(&self, lang: &Lang) -> String {
+        let say = |key: &str, values: &[(&str, &str)]| {
+            lang.say(&format!("scripts.fault.{key}"), values)
+        };
+        match self {
+            Fault::Rename => say("rename", &[]),
+            Fault::Unreadable(error) => say("unreadable", &[("error", error)]),
+            Fault::TooMany => say("too-many", &[("most", &MAX_SCRIPTS.to_string())]),
+            Fault::TooLarge => say(
+                "too-large",
+                &[("most", &(MAX_FILE_BYTES / 1024).to_string())],
+            ),
+            Fault::NotUtf8 => say("not-utf8", &[]),
+            Fault::NoUse => say("no-use", &[]),
+            Fault::Mistake {
+                engine: Some(error),
+                ..
+            } => say("mistake-quoted", &[("error", error)]),
+            Fault::Mistake {
+                line: Some(line), ..
+            } => say("mistake-at", &[("line", &line.to_string())]),
+            Fault::Mistake { .. } => say("mistake", &[]),
+        }
+    }
+}
+
+impl Why {
+    pub fn sentence(&self, lang: &Lang) -> String {
+        let say = |key: &str| lang.say(&format!("scripts.why.{key}"), &[]);
+        let count = |key: &str, number: &str| {
+            lang.say(&format!("scripts.why.{key}"), &[("number", number)])
+        };
+        match self {
+            Why::Program(said) => said.clone(),
+            Why::Elevated => say("elevated"),
+            Why::ProgramsOff => say("programs-off"),
+            Why::OutOfTime => say("out-of-time"),
+            Why::Operations => say("operations"),
+            Why::Milliseconds(number) => count("time-limit", number),
+            Why::OperationLimit(number) => count("operation-limit", number),
+            Why::ClipTooLarge => say("clip-too-large"),
+            Why::TextTooLong => say("text-too-long"),
+            Why::PatternTooLong => say("pattern-too-long"),
+            Why::TooManyGroups => say("too-many-groups"),
+            Why::ReplacementTooLong => say("replacement-too-long"),
+            Why::ResultTooLong => say("result-too-long"),
+            Why::AnswerTooLong => say("answer-too-long"),
+            Why::BadPattern => say("bad-pattern"),
+            Why::ProgramsSlow => say("programs-slow"),
+            Why::NoFunction => say("no-function"),
+            Why::NoVariable => say("no-variable"),
+            Why::WrongType => say("wrong-type"),
+            Why::DivisionByZero => say("division-by-zero"),
+            Why::PastList => say("past-list"),
+            Why::PastText => say("past-text"),
+            Why::Unknown => say("unknown"),
+        }
+    }
+}
+
+impl Said {
+    pub fn sentence(&self, lang: &Lang) -> String {
+        let say = |key: &str, values: &[(&str, &str)]| {
+            lang.say(&format!("scripts.said.{key}"), values)
+        };
+        match self {
+            Said::Off => say("off", &[]),
+            Said::NoneToRun => say("none-to-run", &[]),
+            Said::Folder(error) => say("folder", &[("error", error)]),
+            Said::DidNotRun { name, fault } => say(
+                "did-not-run",
+                &[("name", name), ("why", &fault.sentence(lang))],
+            ),
+            Said::Late(name) => say(
+                "late",
+                &[
+                    ("name", name),
+                    ("seconds", &TOTAL_TIME.as_secs().to_string()),
+                ],
+            ),
+            Said::Failed {
+                name,
+                line: Some(line),
+                why,
+            } => say(
+                "failed-at",
+                &[
+                    ("name", name),
+                    ("line", &line.to_string()),
+                    ("why", &why.sentence(lang)),
+                ],
+            ),
+            Said::Failed {
+                name,
+                line: None,
+                why,
+            } => say("failed", &[("name", name), ("why", &why.sentence(lang))]),
+            Said::Left => say("left", &[]),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,8 +230,7 @@ pub struct Switches {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     pub outcome: Outcome,
-    /// For the log and the person. It never holds clip text.
-    pub error: Option<String>,
+    pub error: Option<Report>,
     /// A script for this use failed or could not run, so no change was kept.
     pub failed: bool,
 }
@@ -77,29 +259,16 @@ struct Seen {
 struct Item {
     name: String,
     used: Option<Use>,
-    script: Result<Script, Problem>,
+    script: Result<Script, Fault>,
     /// Whether the log was told that this one has no use.
     told: bool,
     /// The file was there and could not be read, so it is read again next time.
     unread: bool,
 }
 
-struct Problem {
-    said: String,
-    /// The engine's own words. They quote the script, which may hold a secret,
-    /// so only the list shows them.
-    detail: Option<String>,
-}
-
 impl Item {
-    fn said(&self) -> Option<&str> {
-        self.script.as_ref().err().map(|p| p.said.as_str())
-    }
-}
-
-impl From<String> for Problem {
-    fn from(said: String) -> Problem {
-        Problem { said, detail: None }
+    fn fault(&self) -> Option<&Fault> {
+        self.script.as_ref().err()
     }
 }
 
@@ -114,7 +283,7 @@ impl Scripts {
     }
 
     /// Reads the files now and gives them in the order in which they run.
-    pub fn list(&mut self, now: Instant) -> Result<Vec<Listed>, String> {
+    pub fn list(&mut self, now: Instant) -> Result<Vec<Listed>, Said> {
         self.loaded = None;
         self.last_used = Some(now);
         Ok(self
@@ -123,11 +292,7 @@ impl Scripts {
             .map(|s| Listed {
                 name: s.name.clone(),
                 used: s.used,
-                problem: s
-                    .script
-                    .as_ref()
-                    .err()
-                    .map(|p| p.detail.clone().unwrap_or_else(|| p.said.clone())),
+                problem: s.fault().cloned(),
             })
             .collect())
     }
@@ -186,7 +351,7 @@ impl Scripts {
     ) -> Ran {
         if !switches.scripts {
             self.loaded = None;
-            let error = only.map(|_| "Scripts are off. Turn them on in the settings.".to_owned());
+            let error = only.map(|_| Report(vec![Said::Off]));
             return unchanged(clip, error);
         }
         let start = clock();
@@ -194,7 +359,7 @@ impl Scripts {
         let items = match self.load() {
             Ok(items) => items,
             Err(e) => {
-                let ran = unchanged(clip, Some(format!("{e} {LEFT}")));
+                let ran = unchanged(clip, Some(Report(vec![e, Said::Left])));
                 return Ran {
                     failed: true,
                     ..ran
@@ -212,9 +377,12 @@ impl Scripts {
             // It may be meant for this copy or paste, so it is named. It is not
             // known to be, so it does not undo what the others change.
             if item.used.is_none() && used != Use::Demand {
-                if let (false, Err(p)) = (item.told, &item.script) {
+                if let (false, Err(fault)) = (item.told, &item.script) {
                     item.told = true;
-                    said.push(format!("Script \"{name}\" did not run. {}", p.said));
+                    said.push(Said::DidNotRun {
+                        name: name.clone(),
+                        fault: fault.unquoted(),
+                    });
                 }
                 continue;
             }
@@ -224,17 +392,16 @@ impl Scripts {
             found = true;
             if !was_late && late() {
                 (failed, was_late) = (true, true);
-                said.push(format!(
-                    "The scripts took more than {} seconds together, so \"{name}\" and those after \
-                     it may not start programs. Make them faster or use fewer.",
-                    TOTAL_TIME.as_secs()
-                ));
+                said.push(Said::Late(name.clone()));
             }
             let script = match &item.script {
                 Ok(script) => script,
-                Err(p) => {
+                Err(fault) => {
                     failed = true;
-                    said.push(format!("Script \"{name}\" did not run. {}", p.said));
+                    said.push(Said::DidNotRun {
+                        name: name.clone(),
+                        fault: fault.unquoted(),
+                    });
                     continue;
                 }
             };
@@ -242,7 +409,7 @@ impl Scripts {
             let refused = RefCell::new(None);
             let watched = |program: &str, input: &str| {
                 let answer = if late() {
-                    Err("the scripts ran out of time".to_owned())
+                    Err(OUT_OF_TIME.to_owned())
                 } else {
                     runner(program, input)
                 };
@@ -264,7 +431,7 @@ impl Scripts {
                 Ok(Outcome::Skip) => {
                     return Ran {
                         outcome: Outcome::Skip,
-                        error: (!said.is_empty()).then(|| said.join(" ")),
+                        error: (!said.is_empty()).then(|| Report(said)),
                         failed,
                     };
                 }
@@ -281,15 +448,15 @@ impl Scripts {
         }
         self.last_used = Some(clock());
         if only.is_some() && !found {
-            let error =
-                "There is no script with this name to run on demand. Choose one from the list.";
-            return unchanged(clip, Some(error.to_owned()));
+            return unchanged(clip, Some(Report(vec![Said::NoneToRun])));
         }
-        let mut error = (!said.is_empty()).then(|| said.join(" "));
         if failed {
-            error = error.map(|e| format!("{e} {LEFT}"));
+            if !said.is_empty() {
+                said.push(Said::Left);
+            }
             current = clip;
         }
+        let error = (!said.is_empty()).then(|| Report(said));
         Ran {
             outcome: Outcome::Keep(current),
             error,
@@ -298,10 +465,8 @@ impl Scripts {
     }
 
     /// Looks at the folder, and reads the files again if anything in it differs.
-    fn load(&mut self) -> Result<&mut [Item], String> {
-        let seen = look(&self.folder).map_err(|e| {
-            format!("The scripts folder could not be read ({e}). Check that you may open it.")
-        })?;
+    fn load(&mut self) -> Result<&mut [Item], Said> {
+        let seen = look(&self.folder).map_err(|e| Said::Folder(e.to_string()))?;
         if self.loaded.as_ref().is_none_or(|l| l.seen != seen) {
             let items = seen
                 .iter()
@@ -314,7 +479,7 @@ impl Scripts {
             for (at, (entry, item)) in loaded.seen.iter().zip(&mut loaded.items).enumerate() {
                 if item.unread {
                     let mut again = read_script(entry, at < MAX_SCRIPTS);
-                    again.told = item.told && again.said() == item.said();
+                    again.told = item.told && again.fault() == item.fault();
                     *item = again;
                 }
             }
@@ -323,7 +488,7 @@ impl Scripts {
     }
 }
 
-fn unchanged(clip: ScriptClip, error: Option<String>) -> Ran {
+fn unchanged(clip: ScriptClip, error: Option<Report>) -> Ran {
     Ran {
         outcome: Outcome::Keep(clip),
         error,
@@ -372,11 +537,10 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
         .extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("txt"))
     {
-        let said = "Rename the file so that its name ends in .rhai, not .rhai.txt.";
         return Item {
             name: entry.name.clone(),
             used: None,
-            script: Err(said.to_owned().into()),
+            script: Err(Fault::Rename),
             told: false,
             unread: false,
         };
@@ -401,26 +565,19 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
     let used = use_of(text);
     let unread = entry.file && read.is_err();
     let script = if let Err(e) = read {
-        Err(format!("The file could not be read ({e}). Check that you may open it.").into())
+        Err(Fault::Unreadable(e.to_string()))
     } else if !within_count {
-        Err(format!("Only the first {MAX_SCRIPTS} scripts run. Remove some.").into())
+        Err(Fault::TooMany)
     } else if bytes.len() > MAX_FILE_BYTES {
-        let most = MAX_FILE_BYTES / 1024;
-        Err(format!("The file is larger than {most} KiB. Make it shorter.").into())
+        Err(Fault::TooLarge)
     } else if std::str::from_utf8(&bytes).is_err() {
-        Err("The file is not UTF-8 text. Save it as UTF-8."
-            .to_owned()
-            .into())
+        Err(Fault::NotUtf8)
     } else if used.is_none() {
-        let said = "The first line has to be // use: copy, // use: paste or // use: demand.";
-        Err(said.to_owned().into())
+        Err(Fault::NoUse)
     } else {
-        Script::compile(text).map_err(|e| {
-            let at = e.line.map(|line| format!(" at line {line}"));
-            Problem {
-                said: format!("It has a mistake{}.", at.unwrap_or_default()),
-                detail: Some(format!("It has a mistake: {e}.")),
-            }
+        Script::compile(text).map_err(|e| Fault::Mistake {
+            line: e.line,
+            engine: Some(e.to_string()),
         })
     };
     Item {
@@ -442,14 +599,29 @@ fn use_of(text: &str) -> Option<Use> {
     }
 }
 
+impl Fault {
+    /// Without the engine's words, for what goes to the log.
+    fn unquoted(&self) -> Fault {
+        match self {
+            Fault::Mistake { line, .. } => Fault::Mistake {
+                line: *line,
+                engine: None,
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+const OUT_OF_TIME: &str = "the scripts ran out of time";
+
 /// The engine's messages can quote values from the clip, so none is passed on.
-/// Each known one becomes a sentence of our own.
+/// Each known one becomes a reason of our own.
 fn describe(
     name: &str,
     error: &ScriptError,
     program_failed: Option<&str>,
     switches: Switches,
-) -> String {
+) -> Said {
     let message = error.message.as_str();
     let runtime = message.strip_prefix("Runtime error: ").unwrap_or(message);
     // From inside a function of the script, rhai adds where it was.
@@ -457,56 +629,52 @@ fn describe(
         Some((inner, _)) => inner.rfind(" (line ").map_or(inner, |at| &inner[..at]),
         None => runtime,
     };
+    // Core's two limits come with their number.
+    let number = || runtime.chars().filter(char::is_ascii_digit).collect();
     let why = if let Some(failed) = program_failed.filter(|f| *f == runtime) {
-        failed.to_owned()
+        if failed == OUT_OF_TIME {
+            Why::OutOfTime
+        } else {
+            Why::Program(failed.to_owned())
+        }
     } else if runtime == "scripts may not start programs" {
         if switches.elevated {
-            "programs cannot be started while Hoardling runs as administrator".to_owned()
+            Why::Elevated
         } else {
-            "it starts a program, and \"Let scripts start programs\" is off".to_owned()
+            Why::ProgramsOff
         }
-    } else if message.starts_with("time limit")
-        || message.starts_with("limit of")
-        || [
-            "clip is too large for scripts",
-            "text is too long for a pattern search",
-            "pattern is too long",
-            "pattern has too many groups",
-            "replacement is too long",
-            "result is too long",
-            "the program's answer is too long",
-        ]
-        .contains(&runtime)
-    {
-        runtime.to_owned()
+    } else if message.starts_with("time limit") {
+        Why::Milliseconds(number())
+    } else if message.starts_with("limit of") {
+        Why::OperationLimit(number())
     } else {
         [
-            ("bad pattern", "a pattern is not valid"),
-            ("programs took more than", "its programs took too long"),
-            (
-                "Too many operations",
-                "it goes over the limit of operations",
-            ),
-            (
-                "Function not found",
-                "it calls a function that does not exist, or with the wrong kind of value",
-            ),
-            ("Variable not found", "it uses a name that was never set"),
-            ("Data type incorrect", "a value has the wrong type"),
-            ("Division by zero", "it divides by zero"),
-            ("Array index", "it reads past the end of a list"),
-            ("String index", "it reads past the end of a text"),
+            ("clip is too large for scripts", Why::ClipTooLarge),
+            ("text is too long for a pattern search", Why::TextTooLong),
+            ("pattern is too long", Why::PatternTooLong),
+            ("pattern has too many groups", Why::TooManyGroups),
+            ("replacement is too long", Why::ReplacementTooLong),
+            ("result is too long", Why::ResultTooLong),
+            ("the program's answer is too long", Why::AnswerTooLong),
+            ("bad pattern", Why::BadPattern),
+            ("programs took more than", Why::ProgramsSlow),
+            ("Too many operations", Why::Operations),
+            ("Function not found", Why::NoFunction),
+            ("Variable not found", Why::NoVariable),
+            ("Data type incorrect", Why::WrongType),
+            ("Division by zero", Why::DivisionByZero),
+            ("Array index", Why::PastList),
+            ("String index", Why::PastText),
         ]
-        .iter()
+        .into_iter()
         .find(|(start, _)| runtime.starts_with(start))
-        .map_or("this step cannot be done", |(_, why)| why)
-        .to_owned()
+        .map_or(Why::Unknown, |(_, why)| why)
     };
-    let at = error
-        .line
-        .map(|line| format!(" at line {line}"))
-        .unwrap_or_default();
-    format!("Script \"{name}\" failed{at}: {why}.")
+    Said::Failed {
+        name: name.to_owned(),
+        line: error.line,
+        why,
+    }
 }
 
 #[cfg(test)]
@@ -543,6 +711,18 @@ mod tests {
         panic!("no program was expected")
     }
 
+    fn en() -> Lang {
+        Lang::new("en", &[])
+    }
+
+    fn told(ran: Ran) -> Option<String> {
+        ran.error.map(|report| report.sentence(&en()))
+    }
+
+    fn problem(listed: &Listed) -> String {
+        listed.problem.as_ref().unwrap().sentence(&en())
+    }
+
     fn text(ran: &Ran) -> &str {
         match &ran.outcome {
             Outcome::Keep(clip) => clip.text.as_deref().unwrap(),
@@ -567,9 +747,9 @@ mod tests {
         let pasted = s.on_paste(clip(""), ON, &no_programs, &Instant::now);
         assert_eq!(text(&pasted), "p");
         let asked = s.on_demand("30-d", clip(""), ON, &no_programs, &Instant::now);
-        assert_eq!((text(&asked), asked.error.as_deref()), ("d", None));
+        assert_eq!((text(&asked), asked.error.as_ref()), ("d", None));
         let asked = s.on_demand("10-A", clip(""), ON, &no_programs, &Instant::now);
-        assert!(asked.error.unwrap().contains("no script with this name"));
+        assert!(told(asked).unwrap().contains("no script with this name"));
         let names: Vec<String> = s
             .list(Instant::now())
             .unwrap()
@@ -587,10 +767,10 @@ mod tests {
             ..ON
         };
         let ran = s.on_copy(clip("kept"), off, &no_programs, &Instant::now);
-        assert_eq!((text(&ran), ran.error.as_deref()), ("kept", None));
+        assert_eq!((text(&ran), ran.error.as_ref()), ("kept", None));
         assert!(s.loaded.is_none());
         let ran = s.on_demand("a", clip("kept"), off, &no_programs, &Instant::now);
-        assert!(ran.error.unwrap().contains("Scripts are off"));
+        assert!(told(ran).unwrap().contains("Scripts are off"));
     }
 
     #[test]
@@ -611,7 +791,7 @@ mod tests {
         ]);
         let ran = copy(&mut s, "secret");
         assert_eq!(text(&ran), "secret");
-        let error = ran.error.unwrap();
+        let error = told(ran).unwrap();
         assert!(error.contains("\"2 bad\" failed at line 3"), "{error}");
         assert!(!error.contains("secret"), "{error}");
     }
@@ -632,7 +812,7 @@ mod tests {
             let (_dir, mut s) = folder(&[("a.rhai", &format!("// use: copy\n{body}"))]);
             let fails = |_: &str, _: &str| Ok(String::new());
             let ran = s.on_copy(clip("hunter2"), ON, &fails, &Instant::now);
-            let error = ran.error.expect(body);
+            let error = told(ran).expect(body);
             assert!(!error.contains("hunter2"), "{body}: {error}");
         }
     }
@@ -650,7 +830,7 @@ mod tests {
             ("matches(\"a\", \"(\");", "pattern is not valid"),
         ] {
             let (_dir, mut s) = folder(&[("a.rhai", &format!("// use: copy\n{body}"))]);
-            let error = copy(&mut s, "a").error.expect(body);
+            let error = told(copy(&mut s, "a")).expect(body);
             assert!(error.contains(why), "{body}: {error}");
         }
     }
@@ -666,7 +846,7 @@ mod tests {
         ]);
         let ran = copy(&mut s, "secret");
         assert_eq!(ran.outcome, Outcome::Skip);
-        assert!(ran.error.unwrap().contains("\"1\""));
+        assert!(told(ran).unwrap().contains("\"1\""));
     }
 
     #[test]
@@ -684,9 +864,9 @@ mod tests {
         .unwrap();
         fs::create_dir(dir.path().join("scripts/folder.rhai")).unwrap();
         let listed = s.list(Instant::now()).unwrap();
-        let problems: Vec<(&str, Option<Use>, &str)> = listed
+        let problems: Vec<(&str, Option<Use>, String)> = listed
             .iter()
-            .map(|l| (l.name.as_str(), l.used, l.problem.as_deref().unwrap()))
+            .map(|l| (l.name.as_str(), l.used, problem(l)))
             .collect();
         assert_eq!(problems.len(), 4);
         assert!(problems[0].2.contains("line 2"), "{problems:?}");
@@ -695,7 +875,7 @@ mod tests {
         assert!(problems[2].2.contains("UTF-8"));
         assert!(problems[3].2.contains("first line"));
         assert_eq!(problems[3].1, None);
-        assert!(copy(&mut s, "a").error.unwrap().contains("\"large\""));
+        assert!(told(copy(&mut s, "a")).unwrap().contains("\"large\""));
     }
 
     #[test]
@@ -708,7 +888,7 @@ mod tests {
         let (_dir, mut s) = folder(&files);
         let listed = s.list(Instant::now()).unwrap();
         assert_eq!(listed.iter().filter(|l| l.problem.is_none()).count(), 32);
-        assert!(listed[32].problem.as_deref().unwrap().contains("first 32"));
+        assert!(problem(&listed[32]).contains("first 32"));
         assert!(copy(&mut s, "a").error.is_some());
     }
 
@@ -726,7 +906,7 @@ mod tests {
         for (switches, why) in [(off, "is off"), (elevated, "as administrator")] {
             let ran = s.on_copy(clip("a"), switches, &no_programs, &Instant::now);
             assert_eq!(text(&ran), "a");
-            let error = ran.error.unwrap();
+            let error = told(ran).unwrap();
             assert!(error.contains(why), "{error}");
         }
     }
@@ -736,7 +916,7 @@ mod tests {
         let (_dir, mut s) = folder(&[("a.rhai", "// use: copy\nrun(\"x\", clip.text);")]);
         let fails = |_: &str, _: &str| Err("the program failed with exit code 3".to_owned());
         let ran = s.on_copy(clip("a"), ON, &fails, &Instant::now);
-        assert!(ran.error.unwrap().contains("exit code 3"));
+        assert!(told(ran).unwrap().contains("exit code 3"));
     }
 
     #[test]
@@ -780,7 +960,7 @@ mod tests {
         fs::create_dir(dir.path().join("scripts/folder.rhai")).unwrap();
         let first = copy(&mut s, "a");
         assert_eq!(text(&first), "changed");
-        let error = first.error.unwrap();
+        let error = told(first).unwrap();
         assert!(error.contains("\"typo\" did not run"), "{error}");
         assert!(!error.contains("unchanged"), "{error}");
         assert!(error.contains("\"wide\" did not run"), "{error}");
@@ -790,11 +970,11 @@ mod tests {
         );
         // The log keeps every line, so each sentence is given once.
         let pasted = s.on_paste(clip("a"), ON, &no_programs, &Instant::now);
-        assert_eq!((text(&pasted), pasted.error.as_deref()), ("a", None));
+        assert_eq!((text(&pasted), pasted.error.as_ref()), ("a", None));
         let second = copy(&mut s, "a");
-        assert_eq!((text(&second), second.error.as_deref()), ("changed", None));
+        assert_eq!((text(&second), second.error.as_ref()), ("changed", None));
         fs::write(dir.path().join("scripts/typo.rhai"), "// use: cpy\n").unwrap();
-        assert!(copy(&mut s, "a").error.unwrap().contains("\"typo\""));
+        assert!(told(copy(&mut s, "a")).unwrap().contains("\"typo\""));
     }
 
     #[cfg(unix)]
@@ -811,7 +991,7 @@ mod tests {
         link(&dir.path().join("gone"), "dead.rhai");
         let _socket =
             std::os::unix::net::UnixListener::bind(dir.path().join("scripts/socket.rhai")).unwrap();
-        let error = copy(&mut s, "a").error.unwrap();
+        let error = told(copy(&mut s, "a")).unwrap();
         assert!(error.contains("\"dead\" did not run"), "{error}");
         assert!(error.contains("\"socket\" did not run"), "{error}");
     }
@@ -823,7 +1003,7 @@ mod tests {
             ("2.rhai", "// use: copy\nlet = ;"),
             ("3.rhai", "// use: copy\n1 / 0;"),
         ]);
-        let error = copy(&mut s, "a").error.unwrap();
+        let error = told(copy(&mut s, "a")).unwrap();
         for name in ["\"1\"", "\"2\"", "\"3\""] {
             assert!(error.contains(name), "{error}");
         }
@@ -836,11 +1016,11 @@ mod tests {
             "a.rhai",
             "// use: copy\nlet x = #{ hunter2: 1, hunter2: 2 };",
         )]);
-        let error = copy(&mut s, "a").error.unwrap();
+        let error = told(copy(&mut s, "a")).unwrap();
         assert!(error.contains("It has a mistake at line 2."), "{error}");
         assert!(!error.contains("hunter2"), "{error}");
         let listed = s.list(Instant::now()).unwrap();
-        assert!(listed[0].problem.as_deref().unwrap().contains("hunter2"));
+        assert!(problem(&listed[0]).contains("hunter2"));
     }
 
     #[test]
@@ -863,7 +1043,7 @@ mod tests {
         let ran = s.on_copy(clip("a"), ON, &slow, &|| now.get());
         assert_eq!(ran.outcome, Outcome::Skip);
         assert_eq!(asked.get(), 1);
-        let error = ran.error.unwrap();
+        let error = told(ran).unwrap();
         assert_eq!(error.matches("10 seconds").count(), 1, "{error}");
     }
 
@@ -874,19 +1054,13 @@ mod tests {
             "// use: copy\nfn inner() { run(\"x\", \"\") }\nfn twice() { inner() }\ntwice();",
         )]);
         let fails = |_: &str, _: &str| Err("the program failed with exit code 3".to_owned());
-        let error = s
-            .on_copy(clip("a"), ON, &fails, &Instant::now)
-            .error
-            .unwrap();
+        let error = told(s.on_copy(clip("a"), ON, &fails, &Instant::now)).unwrap();
         assert!(error.contains("exit code 3"), "{error}");
         let off = Switches {
             outside_programs: false,
             ..ON
         };
-        let error = s
-            .on_copy(clip("a"), off, &fails, &Instant::now)
-            .error
-            .unwrap();
+        let error = told(s.on_copy(clip("a"), off, &fails, &Instant::now)).unwrap();
         assert!(error.contains("is off"), "{error}");
     }
 
@@ -940,16 +1114,11 @@ mod tests {
                 }
             };
             let input = "a".repeat(40 * 1024);
-            let error = s
-                .on_copy(clip(&input), ON, &runner, &Instant::now)
-                .error
-                .expect(why);
+            let error = told(s.on_copy(clip(&input), ON, &runner, &Instant::now)).expect(why);
             assert!(error.contains(why), "{why}: {error}");
         }
         let (_dir, mut s) = folder(&[("a.rhai", "// use: copy\n")]);
-        let error = copy(&mut s, &"a".repeat(4 * 1024 * 1024 + 1))
-            .error
-            .unwrap();
+        let error = told(copy(&mut s, &"a".repeat(4 * 1024 * 1024 + 1))).unwrap();
         assert!(error.contains("clip is too large for scripts"), "{error}");
     }
 
@@ -958,7 +1127,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("scripts"), "").unwrap();
         let mut s = Scripts::new(dir.path());
-        let error = copy(&mut s, "a").error.unwrap();
+        let error = told(copy(&mut s, "a")).unwrap();
         assert!(error.contains("The clip was left unchanged."), "{error}");
     }
 
@@ -970,9 +1139,7 @@ mod tests {
         // Opens, but cannot be read, and root cannot either.
         std::os::unix::fs::symlink("/proc/self/mem", &file).unwrap();
         assert!(
-            copy(&mut s, "a")
-                .error
-                .unwrap()
+            told(copy(&mut s, "a")).unwrap()
                 .contains("could not be read")
         );
         assert_eq!(copy(&mut s, "a").error, None);
@@ -992,7 +1159,7 @@ mod tests {
         ]);
         let ran = copy(&mut s, "a");
         assert_eq!(text(&ran), "changed");
-        assert!(ran.error.unwrap().contains("ends in .rhai, not .rhai.txt"));
+        assert!(told(ran).unwrap().contains("ends in .rhai, not .rhai.txt"));
         let listed = s.list(Instant::now()).unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!((listed[1].used, listed[1].problem.is_some()), (None, true));
@@ -1018,7 +1185,7 @@ mod tests {
             "a.rhai",
             "// use: copy\nfn inner(t) { throw t; }\nfn outer(t) { inner(t) }\nouter(clip.text);",
         )]);
-        let error = copy(&mut s, "hunter2").error.unwrap();
+        let error = told(copy(&mut s, "hunter2")).unwrap();
         assert!(!error.contains("hunter2"), "{error}");
     }
 
@@ -1125,5 +1292,142 @@ mod tests {
                 "a\nb",
             ]
         );
+    }
+
+    #[test]
+    fn every_reason_has_a_sentence_in_both_languages() {
+        let line = Some(3);
+        let faults = [
+            Fault::Rename,
+            Fault::Unreadable("denied".into()),
+            Fault::TooMany,
+            Fault::TooLarge,
+            Fault::NotUtf8,
+            Fault::NoUse,
+            Fault::Mistake {
+                line: None,
+                engine: None,
+            },
+            Fault::Mistake { line, engine: None },
+            Fault::Mistake {
+                line,
+                engine: Some("Expecting ';'".into()),
+            },
+        ];
+        let whys = [
+            Why::Elevated,
+            Why::ProgramsOff,
+            Why::OutOfTime,
+            Why::Operations,
+            Why::Milliseconds("250".into()),
+            Why::OperationLimit("1000".into()),
+            Why::ClipTooLarge,
+            Why::TextTooLong,
+            Why::PatternTooLong,
+            Why::TooManyGroups,
+            Why::ReplacementTooLong,
+            Why::ResultTooLong,
+            Why::AnswerTooLong,
+            Why::BadPattern,
+            Why::ProgramsSlow,
+            Why::NoFunction,
+            Why::NoVariable,
+            Why::WrongType,
+            Why::DivisionByZero,
+            Why::PastList,
+            Why::PastText,
+            Why::Unknown,
+        ];
+        let name = || String::from("a");
+        let failed = |line| Said::Failed {
+            name: name(),
+            line,
+            why: Why::Unknown,
+        };
+        let said = [
+            Said::Off,
+            Said::NoneToRun,
+            Said::Folder("denied".into()),
+            Said::DidNotRun {
+                name: name(),
+                fault: Fault::NoUse,
+            },
+            Said::Late(name()),
+            failed(None),
+            failed(line),
+            Said::Left,
+        ];
+        // A new reason does not compile here until it has been put in a list above.
+        for fault in &faults {
+            match fault {
+                Fault::Rename
+                | Fault::Unreadable(_)
+                | Fault::TooMany
+                | Fault::TooLarge
+                | Fault::NotUtf8
+                | Fault::NoUse
+                | Fault::Mistake { .. } => {}
+            }
+        }
+        for why in &whys {
+            match why {
+                Why::Program(_)
+                | Why::Elevated
+                | Why::ProgramsOff
+                | Why::OutOfTime
+                | Why::Operations
+                | Why::Milliseconds(_)
+                | Why::OperationLimit(_)
+                | Why::ClipTooLarge
+                | Why::TextTooLong
+                | Why::PatternTooLong
+                | Why::TooManyGroups
+                | Why::ReplacementTooLong
+                | Why::ResultTooLong
+                | Why::AnswerTooLong
+                | Why::BadPattern
+                | Why::ProgramsSlow
+                | Why::NoFunction
+                | Why::NoVariable
+                | Why::WrongType
+                | Why::DivisionByZero
+                | Why::PastList
+                | Why::PastText
+                | Why::Unknown => {}
+            }
+        }
+        for said in &said {
+            match said {
+                Said::Off
+                | Said::NoneToRun
+                | Said::Folder(_)
+                | Said::DidNotRun { .. }
+                | Said::Late(_)
+                | Said::Failed { .. }
+                | Said::Left => {}
+            }
+        }
+        let german = Lang::new("de", &[]);
+        let in_both = |say: &dyn Fn(&Lang) -> String| {
+            let (english, german) = (say(&en()), say(&german));
+            for sentence in [&english, &german] {
+                assert!(!sentence.contains(['{', '}']), "{sentence}");
+                assert!(!sentence.contains("scripts."), "{sentence}");
+            }
+            // A German key that is missing gives the English sentence.
+            assert_ne!(english, german);
+        };
+        for fault in &faults {
+            in_both(&|lang| fault.sentence(lang));
+        }
+        for why in &whys {
+            in_both(&|lang| why.sentence(lang));
+        }
+        for said in &said {
+            in_both(&|lang| said.sentence(lang));
+        }
+        // What the engine says is quoted as it is.
+        let quoted = faults[8].sentence(&german);
+        assert!(quoted.contains("Expecting ';'"), "{quoted}");
     }
 }
