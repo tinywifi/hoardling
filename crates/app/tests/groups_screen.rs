@@ -1021,10 +1021,11 @@ fn clips_move_with_a_part_of_the_name_and_enter() {
 
     // One key up from there is the new one. It stays marked while its name gets longer.
     fixture.press(Key::UpArrow);
-    fixture.type_text("ps");
+    fixture.type_text("e");
+    assert_eq!(fixture.rows().len(), 6);
     assert_eq!(fixture.marked(), "new");
     fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), ["clips into new clips"]);
+    assert_eq!(fixture.calls(), ["clips into new clie"]);
 }
 
 #[test]
@@ -1249,18 +1250,24 @@ fn deleting_asks_about_the_clips_and_starts_on_no() {
 }
 
 #[test]
-fn a_held_key_does_not_answer_the_question() {
+fn a_held_key_acts_once() {
     let fixture = Fixture::new();
+    let hold = |key: Key| {
+        let text: SharedString = key.into();
+        fixture.send(WindowEvent::KeyPressed { text: text.clone() });
+        for _ in 0..3 {
+            fixture.send(WindowEvent::KeyPressRepeated { text: text.clone() });
+        }
+        fixture.send(WindowEvent::KeyReleased { text });
+    };
     fixture.go_to(2);
+    hold(Key::Return);
+    assert_eq!(fixture.calls(), ["open 2"]);
+    // It opens the question, and does not answer it as well.
     for _ in 0..5 {
         fixture.press(Key::Tab);
     }
-    let text: SharedString = Key::Return.into();
-    fixture.send(WindowEvent::KeyPressed { text: text.clone() });
-    for _ in 0..3 {
-        fixture.send(WindowEvent::KeyPressRepeated { text: text.clone() });
-    }
-    fixture.send(WindowEvent::KeyReleased { text });
+    hold(Key::Return);
     assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
     assert!(fixture.calls().is_empty());
 }
@@ -1440,7 +1447,7 @@ fn names_of_any_length_leave_room_for_the_rest() {
 fn a_small_window_shows_the_answer_in_focus() {
     let fixture = Fixture::with(long_names);
     fixture.resize(480.0, 260.0);
-    fixture.go_to(6);
+    fixture.go_to(2);
     fixture.press(Key::Delete);
     wait(10);
     let no = area_of(&fixture.button("No"));
