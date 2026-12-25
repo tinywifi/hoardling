@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use hoardling::cues::{hints, row_keys};
 use hoardling::keymap::Keymap;
+use hoardling::wrap;
 use hoardling::{
     ClipRow, KeyHint, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme,
 };
@@ -40,6 +41,7 @@ impl Fixture {
         let window = MainWindow::new().unwrap();
         window.set_rows(ModelRc::new(VecModel::from(rows)));
         window.set_row_keys(row_keys(&keys));
+        window.on_wrap_code(|text, columns| wrap::code(&text, columns as usize).into());
 
         let weak = window.as_weak();
         let map = keys.clone();
@@ -1222,6 +1224,53 @@ fn keys_scroll_the_preview() {
         assert_eq!(fixture.top_of(label), top);
     }
     assert_eq!(fixture.window.get_selected(), 0);
+}
+
+#[test]
+fn code_goes_on_below_where_its_words_end() {
+    let fixture = Fixture::new(clips(1));
+    let text = "    let shown = first_of_all(&words, columns) + second(1, 2);\n".repeat(3);
+    let show = |kind, text: &str| {
+        fixture.window.set_preview(PreviewData {
+            kind,
+            text: text.into(),
+            ..Default::default()
+        });
+        let mut found = ElementHandle::find_by_accessible_label(&fixture.window, text);
+        found.next().unwrap().size()
+    };
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let log = asked.clone();
+    fixture.window.on_wrap_code(move |text, columns| {
+        log.borrow_mut().push(columns);
+        wrap::code(&text, columns as usize).into()
+    });
+
+    let mut last = 0;
+    for width in [480.0, 720.0, 1100.0] {
+        fixture.send(WindowEvent::Resized {
+            size: LogicalSize::new(width, 440.0),
+        });
+        let one = show(PreviewKind::Code, "a").height;
+        asked.take();
+        let size = show(PreviewKind::Code, &text);
+        let columns = asked.borrow()[0];
+        assert!(columns > last, "{columns} columns after {last}");
+        last = columns;
+        // Slint found no line that it had to break once more, and one more letter has no room.
+        let rows = wrap::code(&text, columns as usize).split('\n').count();
+        assert_eq!((size.height / one).round() as usize, rows);
+        assert_eq!(
+            show(PreviewKind::Code, &"a".repeat(columns as usize)).height,
+            one
+        );
+        let more = show(PreviewKind::Code, &"a".repeat(columns as usize + 1));
+        assert!(more.height > one);
+    }
+
+    asked.take();
+    show(PreviewKind::Prose, "Not code");
+    assert_eq!(asked.take(), []);
 }
 
 /// Counts how often each row is asked for.

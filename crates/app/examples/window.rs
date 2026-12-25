@@ -9,6 +9,7 @@ use std::time::Duration;
 use hoardling::cues::{hints, is_code, row_keys, set_age, several_files};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
+use hoardling::wrap;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
@@ -44,6 +45,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.global::<Theme>().set_wanted(theme);
     window.set_notice(notice.into());
     window.set_row_keys(row_keys(&Keymap::default()));
+    window.on_wrap_code(|text, columns| wrap::code(&text, columns as usize).into());
     let mut clips = sample_clips(count);
     for (id, clip) in clips.iter_mut().enumerate() {
         clip.id = id;

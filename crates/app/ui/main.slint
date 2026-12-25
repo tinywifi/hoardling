@@ -325,6 +325,8 @@ component Preview inherits Rectangle {
     out property <length> image-width: root.measure - 2 * root.edge;
     out property <length> image-height: body.height - 2 * Theme.gap - 2 * root.edge;
 
+    pure callback wrap-code(text: string, columns: int) -> string;
+
     property <bool> is-text: root.data.kind == PreviewKind.prose || root.data.kind == PreviewKind.code;
     // Of the text or the files, whichever is there.
     property <length> content-y;
@@ -363,6 +365,14 @@ component Preview inherits Rectangle {
         if root.is-text: Rectangle {
             property <bool> code: root.data.kind == PreviewKind.code;
 
+            // A hundred of them, because Slint rounds the width.
+            digits := Text {
+                visible: false;
+                text: "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+                font-family: Theme.code-font;
+                font-size: Theme.code;
+            }
+
             scroll := Flickable {
                 mouse-drag-pan-enabled: false;
                 content-y <=> root.content-y;
@@ -374,13 +384,14 @@ component Preview inherits Rectangle {
                     x: 0;
                     y: 0;
                     width: root.measure;
-                    text: root.data.text;
+                    text: code ? root.wrap-code(root.data.text, floor(root.measure * 100 / digits.preferred-width)) : root.data.text;
+                    accessible-label: root.data.text;
                     color: Theme.text;
                     font-family: code ? Theme.code-font : "";
                     font-size: code ? Theme.code : Theme.body;
                     horizontal-alignment: root.data.rtl ? right : left;
                     line-height-factor: code ? 1.3 : 1.2;
-                    // As in a terminal. Between words, Slint would also break after the "-" of a flag.
+                    // Lines of code come broken. This is for the letters of a font that are wider.
                     wrap: code ? char-wrap : word-wrap;
                 }
             }
@@ -572,6 +583,8 @@ export component MainWindow inherits Window {
     // add to it. It also comes when the row stays the same, and never for a change by the app.
     callback moved(index: int, modifiers: KeyboardModifiers);
     callback preview-resized();
+    // Breaks the lines of a preview of code. The app answers with wrap::code.
+    pure callback wrap-code(text: string, columns: int) -> string;
     callback dismissed();
 
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
@@ -1004,6 +1017,7 @@ export component MainWindow inherits Window {
                     width: parent.width - self.x - 4px;
                     height: parent.height - self.y;
                     data: root.preview;
+                    wrap-code(text, columns) => { return root.wrap-code(text, columns); }
                 }
             }
         }
