@@ -803,6 +803,7 @@ export component MainWindow inherits Window {
                 width: self.preferred-width;
                 text: root.count;
                 visible: !self.text.is-empty;
+                accessible-description: root.query.is-empty ? @tr("How many clips there are") : @tr("How many clips match, and how many there are");
             }
 
             hint := QuietLabel {
