@@ -16,6 +16,7 @@ blake3.workspace = true
 getrandom.workspace = true
 qrcode.workspace = true
 regex.workspace = true
+regex-automata.workspace = true
 rhai = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 serde.workspace = true

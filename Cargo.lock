@@ -649,6 +649,7 @@ dependencies = [
  "getrandom 0.4.4",
  "qrcode",
  "regex",
+ "regex-automata",
  "rhai",
  "rusqlite",
  "serde",

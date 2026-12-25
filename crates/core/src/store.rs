@@ -1,20 +1,42 @@
 use crate::search::{StopAt, one_i, read_head};
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use std::fmt;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-// Longer text is indexed only up to this point; short queries and regexes still
-// see more.
-const INDEXED_TEXT_BYTES: usize = 256 * 1024;
+// How much of a clip's text can be found, by the index and by the scans in
+// search.rs alike. The formats_long index in the schema repeats the number.
+pub(crate) const INDEXED_TEXT_BYTES: usize = 256 * 1024;
 const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const WAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
 const SCRUB_KEY: &str = "scrub";
-pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
+// Set while the search index is not to be trusted: INDEX_DAMAGED until it has
+// been emptied, then the lowest clip id that is back in it.
+const REINDEX_KEY: &str = "reindex";
+const INDEX_DAMAGED: i64 = i64::MAX;
+const FREE_PAGES_PER_DELETE: u32 = 256;
+// How long a step that goes clip by clip holds the write lock before it stops.
 pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
-const AUTOMERGE_DEFAULT: i64 = 4;
+// Whichever commit takes the log past its limit copies it into the database.
+// The limit is lower during a step, so that `add` is not the one to do it.
+const LOG_PAGES: u32 = 1000;
+const LOG_PAGES_IN_STEPS: u32 = 256;
+const LOCK_POLL: Duration = Duration::from_millis(2);
+const LOCK_POLLS: i32 = 1000;
+// Index pages one step of `compact` writes. A step can go over, because FTS5
+// only stops between two trigrams.
+const MERGE_PAGES: i32 = 8;
+const EMPTIED_PER_STEP: u32 = 64;
+const MERGE_PAGES_PER_ADD: i32 = 32;
+// In an FTS5 data table the rowids from here on hold the marks of deleted rows.
+// This is part of its file format: segment ids from 1 << 16 up, shifted by 37.
+const FIRST_TOMBSTONE_ROWID: i64 = 1 << 53;
 
 // One entry per schema version. Databases made with version 1 are in use, so an
 // entry is never edited; changes go in a new one.
@@ -87,8 +109,11 @@ const MIGRATIONS: &[&str] = &[
         name TEXT NOT NULL,
         data BLOB NOT NULL
     );
-    CREATE UNIQUE INDEX buffers_slot ON buffers(slot, name);",
+    CREATE UNIQUE INDEX buffers_slot ON buffers(slot, name);
+    INSERT INTO clip_text (clip_text, rank) VALUES ('automerge', 0);",
 ];
+
+const PLAIN_START: &[u8] = b"SQLite format 3\0";
 
 #[derive(Debug)]
 pub enum Error {
@@ -110,6 +135,8 @@ pub enum Error {
     NoSuchBuffer(u8),
     /// A clip cannot be edited down to nothing.
     EmptyText,
+    /// The file does not start like a plain SQLite file. Nothing was changed.
+    NotPlain,
 }
 
 impl fmt::Display for Error {
@@ -129,6 +156,9 @@ impl fmt::Display for Error {
             Error::TooLarge => write!(f, "the clip would be too large"),
             Error::NoSuchBuffer(slot) => write!(f, "there is no copy buffer {slot}"),
             Error::EmptyText => write!(f, "a clip needs some text"),
+            Error::NotPlain => f.write_str(
+                "the history is encrypted or was changed by something else, and was left alone",
+            ),
         }
     }
 }
@@ -250,14 +280,26 @@ fn kind_from(n: i64) -> Kind {
 }
 
 impl Store {
+    /// Opens the history at `path`, or starts one if the file is missing or empty.
+    ///
+    /// A damaged history is set aside and a new one is started. A file that does
+    /// not start like a plain SQLite file is not touched, and neither is anything
+    /// beside it: that is [`Error::NotPlain`], and [`Store::set_aside`] is there
+    /// for a person who wants to start with an empty history.
+    ///
+    /// Open a history once per process. On macOS and Linux, opening it again
+    /// drops the locks that keep other processes out.
     pub fn open(path: &Path) -> Result<Opened, Error> {
+        if !is_plain(path)? {
+            return Err(Error::NotPlain);
+        }
         match Self::open_file(path) {
             Ok(store) => Ok(Opened {
                 store,
                 recovered_from: None,
             }),
             Err(Error::Db(e)) if is_damage(&e) => {
-                let kept = set_aside(path)?;
+                let kept = set_aside(path, "damaged")?;
                 Ok(Opened {
                     store: Self::open_file(path)?,
                     recovered_from: Some(kept),
@@ -265,6 +307,13 @@ impl Store {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Renames the history at `path`, together with its log and its key file, so
+    /// that the next [`Store::open`] starts an empty one. Returns the new name.
+    /// No store may be open on it. Only for when the person asked for it.
+    pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
+        set_aside(path, "kept")
     }
 
     pub fn in_memory() -> Result<Store, Error> {
@@ -307,6 +356,26 @@ impl Store {
         if size > self.max_clip_bytes {
             return Ok(Added::TooLarge);
         }
+        let added = self.past_index_damage(|store| store.try_add(c, original, size))?;
+        self.merge_a_little();
+        Ok(added)
+    }
+
+    // FTS5's own merging is off in the schema. It would do up to 64 pages for
+    // every level of the index inside the commit of one clip, which can take a
+    // second. While a clean-up is pending, `compact` does all the merging. The
+    // clip is saved by now, so an error here is not the caller's: damage is
+    // noted, and anything else is met again by the next merge.
+    pub(crate) fn merge_a_little(&self) {
+        if !matches!(meta(&self.conn, SCRUB_KEY), Ok(None)) {
+            return;
+        }
+        if let Err(e) = self.merge(MERGE_PAGES_PER_ADD) {
+            let _ = self.note_index_damage(e);
+        }
+    }
+
+    fn try_add(&mut self, c: &Capture, original: &[Format], size: u64) -> Result<Added, Error> {
         let hash = c.hash();
         let kind = c.kind() as u8;
         let preview = c.preview();
@@ -348,7 +417,7 @@ impl Store {
                 // A file list is indexed again if its text has changed, and then
                 // `compact` rewrites the whole index. Without that, spare it.
                 if !files || !same_text {
-                    ask_for_scrub(&tx)?;
+                    count_delete(&tx)?;
                 }
                 (id, true, same_text)
             }
@@ -476,94 +545,282 @@ impl Store {
         if ids.is_empty() {
             return Ok(0);
         }
+        let removed = self.past_index_damage(|store| store.try_delete(ids))?;
+        if removed > 0 {
+            // The clips are gone by now, so an error here is not the caller's.
+            let _ = self.release_pages(FREE_PAGES_PER_DELETE);
+        }
+        Ok(removed)
+    }
+
+    fn try_delete(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let removed = delete_in(&tx, ids)?;
         tx.commit()?;
-        if removed > 0 {
-            self.release_pages(FREE_PAGES_PER_DELETE)?;
-        }
         Ok(removed)
     }
 
-    /// Finishes the clean-up that `delete_now`, `purge_deleted` and `expire` leave
-    /// for idle time and returns how many free pages are still in the file.
+    /// Does one short step of the clean-up that `delete_now`, `purge_deleted`,
+    /// `expire` and a change of a stored clip leave for idle time. Returns whether
+    /// work is left; call it again until it is not.
     ///
-    /// Right after those the clip is gone from every query, its rows are
-    /// zeroed on their pages, and up to 256 free pages go back to the file
-    /// system. Two copies can remain on disk until this runs: older page
-    /// images in the write-ahead log, and the clip's trigrams in the search
-    /// index. This rebuilds the index, truncates the log and releases up to
-    /// `pages` more free pages. Zero pages skips only that last step. Safe to
-    /// call at any time; it does nothing when no clean-up is pending.
-    pub fn compact(&mut self, pages: u32) -> Result<u32, Error> {
-        let pending = self.scrub_pending()?;
-        if pending {
-            self.conn
-                .execute("INSERT INTO clip_text (clip_text) VALUES ('optimize')", [])?;
+    /// Right after `delete_now` the clip is gone from every query. Three copies can
+    /// remain on disk until this returns false: on free pages of the file, in
+    /// the write-ahead log, and as trigrams in the search index. What is pending is
+    /// noted in the file, so the clean-up carries on when this is next called,
+    /// also after a restart. A search index that was found damaged is rebuilt
+    /// here as well.
+    ///
+    /// When to call it, each time until it returns false:
+    /// - After every start, once the window can be used, even if nothing is
+    ///   deleted in that session.
+    /// - After `delete_now`, and after the last step of `purge_deleted`.
+    /// - After `expire` at once if a clip had a time of its own, because those are
+    ///   often secrets. For the usual limits at most once an hour, because
+    ///   removing one clip rewrites the whole search index. Do not call `expire`
+    ///   until it is finished.
+    /// - When idle after `add` returned `Moved`. That is quick: a copy of a text
+    ///   that is already stored leaves nothing to do in the search index.
+    ///
+    /// Pause 5 ms between calls, so that a waiting `add` on another connection
+    /// gets its turn. If it still returns true after a minute, something else
+    /// keeps the file in use: try again every few minutes. Quitting need not
+    /// wait for it.
+    ///
+    /// A step never waits for a lock: if another connection holds it, nothing
+    /// is done and work is left. A step releases up to `pages` free pages, at
+    /// most 256, and with zero pages it gets no further than the index.
+    pub fn compact(&mut self, pages: u32) -> Result<bool, Error> {
+        let pending = meta(&self.conn, SCRUB_KEY)?;
+        let free = self.free_pages()?;
+        if pending.is_none() && free == 0 {
+            return Ok(false);
         }
-        let left = self.release_pages(pages)?;
-        if pending {
-            let busy: i64 = self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            // A reader held the log open; try again on the next call.
-            if busy == 0 {
-                self.conn
-                    .execute("DELETE FROM meta WHERE key = ?1", [SCRUB_KEY])?;
+        self.background_step(|store| store.compact_step(pending, free, pages))
+    }
+
+    // Runs one step of work that nobody waits for. It returns whether work is
+    // left, which is also the answer when another connection holds the lock.
+    pub(crate) fn background_step(
+        &mut self,
+        step: impl FnOnce(&mut Store) -> Result<bool, Error>,
+    ) -> Result<bool, Error> {
+        self.conn.busy_timeout(Duration::ZERO)?;
+        let left = self
+            .checkpoint_after(LOG_PAGES_IN_STEPS)
+            .and_then(|()| step(self))
+            .or_else(|e| self.note_index_damage(e).map(|()| true));
+        let restored = self.checkpoint_after(LOG_PAGES);
+        // Without this every later `add` would fail at once on a locked file,
+        // so no error above may return before it.
+        self.conn.busy_handler(Some(wait_for_lock))?;
+        match left {
+            Err(Error::Db(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(true),
+            left => restored.and(left),
+        }
+    }
+
+    fn checkpoint_after(&self, pages: u32) -> Result<(), Error> {
+        Ok(self.conn.pragma_update(None, "wal_autocheckpoint", pages)?)
+    }
+
+    fn compact_step(&mut self, pending: Option<i64>, free: u32, pages: u32) -> Result<bool, Error> {
+        if let Some(from) = meta(&self.conn, REINDEX_KEY)? {
+            self.rebuild_index(from)?;
+            return Ok(true);
+        }
+        if pending.is_some() && self.index_has_deleted_text()? {
+            self.merge_index()?;
+            return Ok(true);
+        }
+        if free > 0 {
+            let left = self.release_pages(pages.min(FREE_PAGES_PER_DELETE))?;
+            return Ok(pending.is_some() || left > 0);
+        }
+        let Some(deletes) = pending else {
+            return Ok(false);
+        };
+        if !self.empty_log()? {
+            return Ok(true);
+        }
+        // A delete since the start of this step has changed the count.
+        let cleared = self.conn.execute(
+            "DELETE FROM meta WHERE key = ?1 AND value = ?2",
+            params![SCRUB_KEY, deletes],
+        )?;
+        Ok(cleared == 0)
+    }
+
+    // For everything that writes to the search index. If that turns out to be
+    // damaged, the work is done again and leaves it alone.
+    pub(crate) fn past_index_damage<T>(
+        &mut self,
+        mut work: impl FnMut(&mut Store) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        work(self).or_else(|e| {
+            self.note_index_damage(e)?;
+            work(self)
+        })
+    }
+
+    // If `e` comes from a damaged search index, puts the index out of use until
+    // `compact` has rebuilt it, so that the caller can go on without it. Any
+    // other error is given back.
+    pub(crate) fn note_index_damage(&self, e: Error) -> Result<(), Error> {
+        let suspect = matches!(&e, Error::Db(e) if may_be_index_damage(e));
+        if !suspect || self.index_is_damaged()? {
+            return Err(e);
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        count_delete(&tx)?;
+        set_meta(&tx, REINDEX_KEY, INDEX_DAMAGED)?;
+        Ok(tx.commit()?)
+    }
+
+    fn index_is_damaged(&self) -> Result<bool, Error> {
+        Ok(meta(&self.conn, REINDEX_KEY)? == Some(INDEX_DAMAGED))
+    }
+
+    pub(crate) fn index_is_whole(&self) -> Result<bool, Error> {
+        Ok(meta(&self.conn, REINDEX_KEY)?.is_none())
+    }
+
+    // Empties a damaged index, then fills it from the stored text with the
+    // newest clips first, a little of either in each step.
+    fn rebuild_index(&self, from: i64) -> Result<(), Error> {
+        // Each step adds a segment, so they are merged before there are many.
+        if from != INDEX_DAMAGED && self.merge(MERGE_PAGES)? {
+            return Ok(());
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if from == INDEX_DAMAGED {
+            // Rows up to 10 are FTS5's own records, which `delete-all` resets.
+            let emptied = tx.execute(
+                "DELETE FROM clip_text_data WHERE id IN
+                 (SELECT id FROM clip_text_data WHERE id > 10 LIMIT ?1)",
+                [EMPTIED_PER_STEP],
+            )?;
+            if emptied < EMPTIED_PER_STEP as usize {
+                tx.execute(
+                    "INSERT INTO clip_text (clip_text) VALUES ('delete-all')",
+                    [],
+                )?;
+                let end = "SELECT COALESCE(MAX(id), 0) + 1 FROM clips";
+                set_meta(&tx, REINDEX_KEY, tx.query_row(end, [], |r| r.get(0))?)?;
             }
+            return Ok(tx.commit()?);
         }
-        Ok(left)
+        let started = Instant::now();
+        let mut from = from;
+        while started.elapsed() < STEP_TIME {
+            let next: Option<i64> = tx
+                .prepare_cached("SELECT MAX(id) FROM clips WHERE id < ?1")?
+                .query_row([from], |r| r.get(0))?;
+            let Some(id) = next else {
+                tx.execute("DELETE FROM meta WHERE key = ?1", [REINDEX_KEY])?;
+                return Ok(tx.commit()?);
+            };
+            index_text(&tx, id)?;
+            from = id;
+        }
+        set_meta(&tx, REINDEX_KEY, from)?;
+        Ok(tx.commit()?)
     }
 
-    fn scrub_pending(&self) -> Result<bool, Error> {
-        let found: Option<i64> = self
+    // A delete only marks the clip in the index. FTS5 keeps those marks beside
+    // the segment that holds the text and drops both once the segment has been
+    // merged into another.
+    fn index_has_deleted_text(&self) -> Result<bool, Error> {
+        Ok(self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [SCRUB_KEY], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        Ok(found.is_some())
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM clip_text_data WHERE id >= ?1)")?
+            .query_row([FIRST_TOMBSTONE_ROWID], |r| r.get(0))?)
     }
 
-    pub(crate) fn release_pages(&mut self, pages: u32) -> Result<u32, Error> {
+    fn merge_index(&self) -> Result<(), Error> {
+        // A negative count starts a rewrite of the whole index. Only do that
+        // when no merge is under way, or every `add` would start it again.
+        if !self.merge(MERGE_PAGES)? {
+            self.add_passing_segment()?;
+            self.merge(-MERGE_PAGES)?;
+        }
+        Ok(())
+    }
+
+    // Returns whether there was anything to merge.
+    fn merge(&self, pages: i32) -> Result<bool, Error> {
+        let before = self.conn.total_changes();
+        self.conn
+            .prepare_cached("INSERT INTO clip_text (clip_text, rank) VALUES ('merge', ?1)")?
+            .execute([pages])?;
+        // FTS5 documents one change as "found nothing to merge".
+        Ok(self.conn.total_changes() - before > 1)
+    }
+
+    // Rewriting an index of one segment puts it one level higher each time, and
+    // FTS5 calls an index of more than 2,000 levels corrupt. With a second
+    // segment at the bottom it starts again from level 64 at most. No clip has
+    // this id, and the rewrite drops the row.
+    fn add_passing_segment(&self) -> Result<(), Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute("INSERT INTO clip_text (rowid, text) VALUES (-1, 'aaa')", [])?;
+        tx.execute("DELETE FROM clip_text WHERE rowid = -1", [])?;
+        Ok(tx.commit()?)
+    }
+
+    // Copying the log does not block writers when passive, so what is left for
+    // the truncating run, which does, is short.
+    fn empty_log(&self) -> Result<bool, Error> {
+        let mut busy = 0;
+        for mode in ["PASSIVE", "TRUNCATE"] {
+            busy = self
+                .conn
+                .query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+                    r.get::<_, i64>(0)
+                })?;
+        }
+        Ok(busy == 0)
+    }
+
+    fn release_pages(&mut self, pages: u32) -> Result<u32, Error> {
         // incremental_vacuum(0) would free everything at once.
         if pages > 0 {
-            self.conn
-                .execute_batch(&format!("PRAGMA incremental_vacuum({pages})"))?;
+            // The pragma frees one page each time a row is read from it.
+            let mut stmt = self
+                .conn
+                .prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+            let mut rows = stmt.query([])?;
+            while rows.next()?.is_some() {}
         }
-        let left: i64 = self
+        self.free_pages()
+    }
+
+    fn free_pages(&self) -> Result<u32, Error> {
+        let free: i64 = self
             .conn
-            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-        Ok(left.max(0) as u32)
+            .prepare_cached("PRAGMA freelist_count")?
+            .query_row([], |r| r.get(0))?;
+        Ok(free.max(0) as u32)
     }
 
     fn open_file(path: &Path) -> Result<Store, Error> {
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_millis(2000))?;
+        let mut conn = Connection::open(path)?;
+        conn.busy_handler(Some(wait_for_lock))?;
+        Self::setup(conn)
+    }
+
+    fn setup(mut conn: Connection) -> Result<Store, Error> {
         // Has to come before anything is written; it cannot be changed later.
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
-        let mut store = Self::setup(conn)?;
-        store.finish_pending()?;
-        Ok(store)
-    }
-
-    fn finish_pending(&mut self) -> Result<(), Error> {
-        let free: i64 = self
-            .conn
-            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-        if free > 0 || self.scrub_pending()? {
-            self.compact(FREE_PAGES_PER_DELETE)?;
-        }
-        Ok(())
-    }
-
-    fn setup(mut conn: Connection) -> Result<Store, Error> {
-        conn.pragma_update(None, "secure_delete", true)?;
+        // Zeroes what is deleted inside a page, but not pages that become free,
+        // or deleting a large image would write it out once more. `compact`
+        // gives those back to the file system.
+        conn.pragma_update(None, "secure_delete", "FAST")?;
         conn.pragma_update(None, "cache_size", -256)?;
         conn.pragma_update(None, "mmap_size", 0)?;
         conn.pragma_update(None, "foreign_keys", true)?;
@@ -582,6 +839,13 @@ impl Store {
             undo_ended: i64::MIN,
         })
     }
+}
+
+// SQLite's own busy timeout sleeps up to 100 ms between tries, which can miss
+// the pauses between the steps of `compact` many times in a row.
+fn wait_for_lock(tries: i32) -> bool {
+    std::thread::sleep(LOCK_POLL);
+    tries < LOCK_POLLS
 }
 
 fn migrate(conn: &Connection, migrations: &[&str]) -> Result<(), Error> {
@@ -649,40 +913,43 @@ pub(crate) fn add_formats(
 }
 
 pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<usize> {
+    let index_works = meta(conn, REINDEX_KEY)? != Some(INDEX_DAMAGED);
     let mut stmt = conn.prepare_cached("DELETE FROM clips WHERE id = ?1")?;
     let mut unindex = conn.prepare_cached("DELETE FROM clip_text WHERE rowid = ?1")?;
     let mut removed = 0;
     for id in ids {
         removed += stmt.execute([id.0])?;
-        unindex.execute([id.0])?;
+        if index_works {
+            unindex.execute([id.0])?;
+        }
     }
     if removed > 0 {
-        ask_for_scrub(conn)?;
+        count_delete(conn)?;
     }
     Ok(removed)
 }
 
-pub(crate) fn set_automerge(conn: &Connection, on: bool) -> rusqlite::Result<()> {
-    let wanted = if on { AUTOMERGE_DEFAULT } else { 0 };
-    let current: Option<i64> = conn
-        .prepare_cached("SELECT v FROM clip_text_config WHERE k = 'automerge'")?
-        .query_row([], |r| r.get(0))
-        .optional()?;
-    if current.unwrap_or(AUTOMERGE_DEFAULT) != wanted {
-        conn.execute(
-            "INSERT INTO clip_text (clip_text, rank) VALUES ('automerge', ?1)",
-            [wanted],
-        )?;
-    }
+// Tells `compact` that there is something to clean up. That is also so after a
+// change: what was replaced is still in the log, and in the index if it was there.
+pub(crate) fn count_delete(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, 1)
+         ON CONFLICT (key) DO UPDATE SET value = value + 1",
+        [SCRUB_KEY],
+    )?;
     Ok(())
 }
 
-// Text that was replaced or removed is still in the index and the log until
-// `compact` has run.
-pub(crate) fn ask_for_scrub(conn: &Connection) -> rusqlite::Result<()> {
+fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    conn.prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([key], |r| r.get(0))
+        .optional()
+}
+
+fn set_meta(conn: &Connection, key: &str, value: i64) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 1)",
-        [SCRUB_KEY],
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+        params![key, value],
     )?;
     Ok(())
 }
@@ -690,6 +957,9 @@ pub(crate) fn ask_for_scrub(conn: &Connection) -> rusqlite::Result<()> {
 // Reads the clip back from the tables, so that the index always holds what is
 // stored. The title comes first and leaves the text its full length.
 pub(crate) fn index_text(conn: &Connection, id: i64) -> Result<(), Error> {
+    if meta(conn, REINDEX_KEY)? == Some(INDEX_DAMAGED) {
+        return Ok(());
+    }
     conn.prepare_cached("DELETE FROM clip_text WHERE rowid = ?1")?
         .execute([id])?;
     let title: Option<String> = conn
@@ -720,8 +990,21 @@ pub(crate) fn index_text(conn: &Connection, id: i64) -> Result<(), Error> {
         return Ok(());
     }
     conn.prepare_cached("INSERT INTO clip_text (rowid, text) VALUES (?1, ?2)")?
-        .execute(params![id, one_i(&text)])?;
+        .execute(params![id, one_i(&shorten_gaps(&text))])?;
     Ok(())
+}
+
+// Cuts runs of whitespace to two characters. A query has at most one in a row,
+// so it finds the same clips, but three spaces would be by far the most common
+// trigram in source code, and `compact` cannot stop inside a trigram.
+fn shorten_gaps(text: &str) -> String {
+    let mut run = 0;
+    text.chars()
+        .filter(|c| {
+            run = if c.is_whitespace() { run + 1 } else { 0 };
+            run <= 2
+        })
+        .collect()
 }
 
 fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {
@@ -741,6 +1024,16 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+// FTS5 reports some damage as a failed constraint in its own tables. SQLite
+// passes that on without saying which one, unlike a constraint of ours.
+fn may_be_index_damage(e: &rusqlite::Error) -> bool {
+    match e.sqlite_error_code() {
+        Some(ErrorCode::DatabaseCorrupt) => true,
+        Some(ErrorCode::ConstraintViolation) => e.to_string() == "constraint failed",
+        _ => false,
+    }
+}
+
 fn is_damage(e: &rusqlite::Error) -> bool {
     matches!(
         e.sqlite_error_code(),
@@ -748,27 +1041,76 @@ fn is_damage(e: &rusqlite::Error) -> bool {
     )
 }
 
-// The -wal and -shm files go with the main file, or the new database would
-// replay a log that belongs to the old one.
-fn set_aside(path: &Path) -> Result<PathBuf, Error> {
+// Looks at the file without SQLite, which would copy a log it finds beside the
+// file into it.
+fn is_plain(path: &Path) -> std::io::Result<bool> {
+    let file = match File::open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+        file => file?,
+    };
+    let mut start = Vec::new();
+    file.take(PLAIN_START.len() as u64)
+        .read_to_end(&mut start)?;
+    Ok(start.is_empty() || start == PLAIN_START)
+}
+
+fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
     let ms = now_ms();
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let kept = path.with_file_name(format!("{name}.damaged-{ms}"));
-    std::fs::rename(path, &kept)?;
-    for suffix in ["-wal", "-shm"] {
-        let side = path.with_file_name(format!("{name}{suffix}"));
-        let to = path.with_file_name(format!("{name}.damaged-{ms}{suffix}"));
-        match std::fs::rename(&side, &to) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+    let kept = with_ending(path, &format!(".{why}-{ms}"));
+    move_history(path, &kept)?;
+    Ok(kept)
+}
+
+// The files beside the history go with it. The new database would throw away or
+// replay a log that belongs to the old one, and without its key file an encrypted
+// history is lost.
+fn move_history(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut moved = Vec::new();
+    for ending in ["", "-wal", "-shm", "-journal", ".key"] {
+        let (old, new) = (with_ending(from, ending), with_ending(to, ending));
+        match std::fs::rename(&old, &new) {
+            Ok(()) => moved.push((old, new)),
+            Err(e) if e.kind() == ErrorKind::NotFound && !ending.is_empty() => {}
+            Err(e) => {
+                for (old, new) in moved {
+                    let _ = std::fs::rename(new, old);
+                }
+                return Err(e);
+            }
         }
     }
-    Ok(kept)
+    Ok(())
+}
+
+fn with_ending(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::thread;
+
+    #[test]
+    fn a_history_that_cannot_be_moved_whole_stays_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("clips.db"), dir.path().join("kept"));
+        for ending in ["", "-wal", ".key"] {
+            std::fs::write(with_ending(&from, ending), ending).unwrap();
+        }
+        // The key file is the last to go, and its new name is taken by a folder.
+        std::fs::create_dir(with_ending(&to, ".key")).unwrap();
+
+        assert!(move_history(&from, &to).is_err());
+        for ending in ["", "-wal", ".key"] {
+            let there = std::fs::read_to_string(with_ending(&from, ending));
+            assert_eq!(there.unwrap(), ending);
+        }
+        assert!(!to.exists() && !with_ending(&to, "-wal").exists());
+    }
 
     #[test]
     fn a_build_that_knows_only_the_first_layout_refuses_a_newer_file() {
@@ -781,5 +1123,87 @@ mod tests {
             matches!(err, Error::NewerSchema { found, supported: 1 } if found > 1),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_failed_step_leaves_the_wait_for_locks_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        for allowed in [0, 1] {
+            let mut store = Store::open(&path).unwrap().store;
+            count_delete(&store.conn).unwrap();
+            let mut seen = 0;
+            let fail_later = move |ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Pragma {
+                    pragma_name: "wal_autocheckpoint",
+                    ..
+                } => {
+                    seen += 1;
+                    if seen > allowed {
+                        Authorization::Deny
+                    } else {
+                        Authorization::Allow
+                    }
+                }
+                _ => Authorization::Allow,
+            };
+            store.conn.authorizer(Some(fail_later)).unwrap();
+            assert!(store.compact(10).is_err());
+            store
+                .conn
+                .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+                .unwrap();
+
+            let other = Connection::open(&path).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let writer = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                other.execute_batch("COMMIT").unwrap();
+            });
+            let waited = store.touch(ClipId(1), 1);
+            writer.join().unwrap();
+            assert!(waited.is_ok(), "after {allowed}: {waited:?}");
+        }
+    }
+
+    #[test]
+    fn only_damage_to_the_index_puts_it_out_of_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        let group = store.add_group(None, "a").unwrap().0;
+        for sql in [
+            "INSERT INTO formats (clip_id, name, data) VALUES (99, 'a', '')".to_string(),
+            format!("INSERT INTO clip_groups (id, name) VALUES ({group}, 'b')"),
+            "INSERT INTO clip_groups (name) VALUES (NULL)".to_string(),
+        ] {
+            let e = store.conn.execute(&sql, []).unwrap_err();
+            assert_eq!(e.sqlite_error_code(), Some(ErrorCode::ConstraintViolation));
+            assert!(store.note_index_damage(e.into()).is_err(), "{sql}");
+            assert!(store.index_is_whole().unwrap(), "{sql}");
+        }
+
+        let mut add = |text: &str| {
+            let formats = vec![plain_text(text)];
+            let copied = Capture {
+                formats,
+                source_app: None,
+                at: 1,
+                origin: Origin::default(),
+            };
+            store.add(&copied).unwrap();
+            store.index_is_whole().unwrap()
+        };
+        // With an old list of its segments the index takes one number twice.
+        let side = Connection::open(&path).unwrap();
+        let list = "FROM clip_text_data WHERE id = 10";
+        let old: Vec<u8> = side
+            .query_row(&format!("SELECT block {list}"), [], |r| r.get(0))
+            .unwrap();
+        assert!(add("one"));
+        side.execute("UPDATE clip_text_data SET block = ?1 WHERE id = 10", [old])
+            .unwrap();
+        assert!(!add("two"));
+        assert_eq!(store.recent(10, None).unwrap().len(), 2);
     }
 }

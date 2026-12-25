@@ -56,12 +56,19 @@ fn row(store: &Store, id: ClipId) -> Row {
     rows.into_iter().find(|r| r.id == id).unwrap()
 }
 
+fn expire(store: &mut Store, rule: &Expiry, now: i64) {
+    while store.expire(rule, now).unwrap() {}
+}
+
+// How many clips went.
 fn expire_all(store: &mut Store) -> usize {
     let rule = Expiry {
         max_clips: Some(0),
         max_age_days: Some(1),
     };
-    store.expire(&rule, NOW + 400 * DAY).unwrap()
+    let before = list(store).len();
+    expire(store, &rule, NOW + 400 * DAY);
+    before - list(store).len()
 }
 
 fn group_names(store: &Store) -> Vec<String> {
@@ -484,7 +491,7 @@ fn purge(store: &mut Store) {
 }
 
 fn clean_up(store: &mut Store) {
-    while store.compact(1000).unwrap() > 0 {}
+    while store.compact(1000).unwrap() {}
 }
 
 #[test]
@@ -1059,8 +1066,9 @@ fn own_expiry_beats_keep() {
     store.set_expires_at(&[e], None).unwrap();
     store.delete(&[a]).unwrap();
 
-    assert_eq!(store.expire(&NO_LIMITS, NOW + 9).unwrap(), 0);
-    assert_eq!(store.expire(&NO_LIMITS, NOW + 10).unwrap(), 5);
+    expire(&mut store, &NO_LIMITS, NOW + 9);
+    assert_eq!(list(&store), ["f", "e", "d", "c", "b"]);
+    expire(&mut store, &NO_LIMITS, NOW + 10);
     assert_eq!(list(&store), ["e"]);
     // Such a clip has to be gone, so an undo does not bring it back.
     assert_eq!(store.undo_delete().unwrap(), None);
@@ -1074,7 +1082,7 @@ fn an_expired_clip_does_not_count_toward_the_limit() {
         max_clips: Some(2),
         max_age_days: None,
     };
-    assert_eq!(store.expire(&rule, NOW).unwrap(), 1);
+    expire(&mut store, &rule, NOW);
     assert_eq!(list(&store), ["b", "a"]);
 }
 
@@ -1087,7 +1095,7 @@ fn next_expiry_is_none_without_one() {
     assert_eq!(store.next_expiry().unwrap(), Some(NOW + 10));
     store.set_expires_at(&[b], None).unwrap();
     assert_eq!(store.next_expiry().unwrap(), Some(NOW + 20));
-    store.expire(&NO_LIMITS, NOW + 20).unwrap();
+    expire(&mut store, &NO_LIMITS, NOW + 20);
     assert_eq!(store.next_expiry().unwrap(), None);
 }
 

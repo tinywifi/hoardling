@@ -1,7 +1,7 @@
 use crate::expire::UNPROTECTED;
 use crate::search::fold;
 use crate::store::{
-    Error, ROW_COLUMNS, Row, Store, add_formats, ask_for_scrub, delete_in, format_set, index_text,
+    Error, ROW_COLUMNS, Row, Store, add_formats, count_delete, delete_in, format_set, index_text,
     plain_text, row_from, total_size,
 };
 use crate::{Capture, ClipId, Format, Origin};
@@ -112,7 +112,7 @@ impl Store {
         need_group(&tx, id)?;
         tx.prepare_cached("UPDATE clip_groups SET name = ?2 WHERE id = ?1")?
             .execute(params![id.0, name])?;
-        ask_for_scrub(&tx)?;
+        count_delete(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -164,7 +164,7 @@ impl Store {
                 tx.prepare_cached(&format!("{BRANCH} {change} IN (SELECT id FROM branch)"))?
                     .execute([id.0])?;
             }
-            ask_for_scrub(&tx)?;
+            count_delete(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -246,6 +246,12 @@ impl Store {
     /// A title is found by every search, beside the text of the clip.
     pub fn set_title(&mut self, id: ClipId, title: Option<&str>) -> Result<(), Error> {
         let title = title.map(str::trim).filter(|t| !t.is_empty());
+        self.past_index_damage(|store| store.try_set_title(id, title))?;
+        self.merge_a_little();
+        Ok(())
+    }
+
+    fn try_set_title(&mut self, id: ClipId, title: Option<&str>) -> Result<(), Error> {
         let tx = self.begin()?;
         let old: Option<String> = tx
             .prepare_cached("SELECT title FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
@@ -256,7 +262,7 @@ impl Store {
             .execute(params![id.0, title])?;
         index_text(&tx, id.0)?;
         if old.is_some() {
-            ask_for_scrub(&tx)?;
+            count_delete(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -272,24 +278,34 @@ impl Store {
         if text.len() as u64 > self.max_clip_bytes {
             return Err(Error::TooLarge);
         }
-        let tx = self.begin()?;
-        need_clip(&tx, id)?;
-        let kept = replace_formats(&tx, id, vec![plain_text(text)])?;
-        tx.commit()?;
-        Ok(kept)
+        self.change_formats(id, |_| Ok(vec![plain_text(text)]))
     }
 
     /// Undoes the cleaning of a text. Like `set_text`, this can end in another
     /// clip that already has the same text. Without an original nothing changes.
     pub fn restore_original(&mut self, id: ClipId) -> Result<ClipId, Error> {
-        let tx = self.begin()?;
-        need_clip(&tx, id)?;
-        let formats = format_set(&tx, id, true)?;
-        if formats.is_empty() {
-            return Ok(id);
-        }
-        let kept = replace_formats(&tx, id, formats)?;
-        tx.commit()?;
+        self.change_formats(id, |tx| format_set(tx, id, true))
+    }
+
+    // `new` reads with the lock held, so nothing can change in between. If it
+    // finds no formats, the clip stays as it is.
+    fn change_formats(
+        &mut self,
+        id: ClipId,
+        new: impl Fn(&Connection) -> rusqlite::Result<Vec<Format>>,
+    ) -> Result<ClipId, Error> {
+        let kept = self.past_index_damage(|store| {
+            let tx = store.begin()?;
+            need_clip(&tx, id)?;
+            let formats = new(&tx)?;
+            if formats.is_empty() {
+                return Ok(id);
+            }
+            let kept = replace_formats(&tx, id, formats)?;
+            tx.commit()?;
+            Ok(kept)
+        })?;
+        self.merge_a_little();
         Ok(kept)
     }
 
@@ -441,7 +457,7 @@ fn replace_formats(conn: &Connection, id: ClipId, formats: Vec<Format>) -> Resul
         .execute([target.0])?;
     add_formats(conn, target.0, &c.formats, false)?;
     index_text(conn, target.0)?;
-    ask_for_scrub(conn)?;
+    count_delete(conn)?;
     Ok(target)
 }
 
