@@ -12,7 +12,9 @@ use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardAccessBehavior,
     NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardWriting,
 };
-use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSTimer};
+use objc2_foundation::{
+    NSArray, NSData, NSDictionary, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+};
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -96,10 +98,12 @@ impl Listener {
         });
         // SAFETY: the block is only run by the run loop of this thread, so it
         // never has to be Send even though the signature asks for it.
-        let timer = unsafe {
-            NSTimer::scheduledTimerWithTimeInterval_repeats_block(POLL_SECONDS, true, &tick)
-        };
+        let timer =
+            unsafe { NSTimer::timerWithTimeInterval_repeats_block(POLL_SECONDS, true, &tick) };
         timer.setTolerance(POLL_TOLERANCE_SECONDS);
+        // SAFETY: the mode is a constant. It stands for all the usual ones, since in the
+        // default mode alone the timer rests while a menu is open.
+        unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
         Ok(Listener {
             timer,
             _fronts: fronts,
