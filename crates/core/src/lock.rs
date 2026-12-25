@@ -321,7 +321,7 @@ pub fn plain_copy(db: &Path) -> Option<PathBuf> {
 }
 
 fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockError> {
-    if let Err(e) = copy(db, from, to).and_then(|()| swap(db)) {
+    if let Err(e) = copy(db, from, to).and_then(|conn| swap(db, conn)) {
         // The first error is the one that says what went wrong.
         let _ = finish_or_undo(db);
         if let Some(key) = to
@@ -448,8 +448,8 @@ fn is_ordinary(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
 }
 
-// Writes a complete copy as `.new` and checks it.
-fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockError> {
+// Writes a complete copy as `.new` and checks it. Returns the old history, which is still locked.
+fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connection, LockError> {
     let new = beside(db, ".new");
     let new_name = new
         .to_str()
@@ -501,14 +501,16 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockE
     }
     settle(&new)?;
     step(3);
-    // Windows does not rename an open file, so the lock ends just before the swap.
-    conn.close().map_err(|(_, e)| e)?;
-    Ok(())
+    Ok(conn)
 }
 
 // The second rename is the only step that counts. Before it the old history is in use, after it
 // the new one.
-fn swap(db: &Path) -> Result<(), LockError> {
+fn swap(db: &Path, conn: Connection) -> Result<(), LockError> {
+    // Windows does not rename an open file, so there the lock ends here. A clip that another
+    // program adds between this and the last rename is lost.
+    #[cfg(windows)]
+    conn.close().map_err(|(_, e)| e)?;
     let old = beside(db, ".old");
     // A second name, so that the old file can still be overwritten after the swap. exFAT has no
     // hard links. There the history has no name for a moment, and `clean_up` gives it back.
@@ -516,7 +518,10 @@ fn swap(db: &Path) -> Result<(), LockError> {
         fs::rename(db, &old)?;
     }
     step(4);
-    Ok(fs::rename(beside(db, ".new"), db)?)
+    fs::rename(beside(db, ".new"), db)?;
+    #[cfg(not(windows))]
+    drop(conn);
+    Ok(())
 }
 
 fn open(db: &Path, key: Option<&DbKey>) -> Result<Connection, LockError> {
@@ -1027,6 +1032,9 @@ mod tests {
         }
     }
 
+    // Windows needs the old history closed before the last two renames.
+    const LOCKED_UNTIL: u8 = if cfg!(windows) { 3 } else { 4 };
+
     // It would be missing from the new history, or readable in a log beside it.
     #[test]
     fn nobody_adds_a_clip_during_a_change() {
@@ -1045,7 +1053,7 @@ mod tests {
             let tries = Rc::new(Cell::new(0));
             let counted = tries.clone();
             let add = move |at| {
-                if at > 3 {
+                if at > LOCKED_UNTIL {
                     return;
                 }
                 let refused = open(&path, old.as_ref()).and_then(|conn| {
@@ -1055,7 +1063,13 @@ mod tests {
                 let Err(LockError::Db(e)) = refused else {
                     panic!("on: {on}, no links: {no_links}, step {at}: {refused:?}")
                 };
-                assert_eq!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+                // Without hard links, the history has no name just before the swap.
+                let wanted = if at == 4 && no_links {
+                    ErrorCode::CannotOpen
+                } else {
+                    ErrorCode::DatabaseBusy
+                };
+                assert_eq!(e.sqlite_error_code(), Some(wanted));
                 counted.set(counted.get() + 1);
                 // What a crash would leave, with the locked history still open.
                 if at == 3 {
@@ -1073,10 +1087,19 @@ mod tests {
             with(faults, || {
                 meanwhile(add, || switch(&db, from, to).unwrap());
             });
-            assert_eq!(tries.get(), 3);
+            assert_eq!(tries.get(), LOCKED_UNTIL);
             assert_whole(&db, to);
             let wanted: &[&str] = if on { &["h.db", "h.db.key"] } else { &["h.db"] };
             assert_eq!(files(dir.path()), wanted);
+
+            // Between the swap and the closing, the emptied journal of the old one is still there.
+            let journal = beside(&db, "-journal");
+            fs::copy(crashed.path().join("h.db-journal"), &journal).unwrap();
+            assert_whole(&db, to);
+            let conn = open(&db, to).unwrap();
+            conn.execute_batch("PRAGMA journal_mode = WAL").unwrap();
+            assert!(!journal.exists());
+            drop(conn);
 
             let db = crashed.path().join("h.db");
             finish_or_undo(&db).unwrap();
