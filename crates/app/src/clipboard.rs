@@ -421,6 +421,19 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_has_a_moment_to_settle() {
+        let desk = desk();
+        let start = Instant::now();
+        for text in ["one", "two"] {
+            copy(&desk.fake, text, "Mail");
+            desk.requests.read();
+        }
+        assert_eq!(desk.saved().as_deref(), Some("two"));
+        assert!(start.elapsed() >= SETTLE);
+        assert_eq!(desk.saved(), None);
+    }
+
+    #[test]
     fn a_copy_that_is_read_twice_counts_once() {
         let desk = desk();
         copy(&desk.fake, "one", "Mail");

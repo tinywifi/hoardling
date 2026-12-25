@@ -327,7 +327,8 @@ fn own_paste_is_not_recorded_again() {
     app.select(1);
     app.press(Key::Return);
     app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
-    // The system reports our own write like any other.
+    // The system reports our own write like any other. The mark on it that the real reader goes by
+    // is tested in hoardling-sys, since the Fake only forgets the copy from before.
     app.view.on_event(Event::ClipboardChanged);
     app.view.on_event(HOTKEY);
     app.until("the rows", |app| app.lines() == ["one", "two"]);
@@ -732,7 +733,8 @@ fn a_problem_during_a_paste_is_not_the_one_of_the_paste() {
     app.wait();
     assert!(!app.view.is_open());
     app.view.open();
-    assert!(app.window().get_notice().contains("larger than 1 MB"));
+    let why = "The text of the last copy is larger than 1 MB, so it was not saved.";
+    assert_eq!(app.window().get_notice(), why);
 }
 
 #[test]
@@ -1104,6 +1106,19 @@ fn a_hotkey_that_is_free_again_is_not_told_of() {
     assert_eq!(app.window().get_notice(), "");
     app.view.on_event(Event::Hotkey(2));
     assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_clipboard_that_cannot_be_read_is_told() {
+    let app = App::open_with(&["one"]);
+    app.fake.refuse("read");
+    app.copy("two");
+    app.until("the reason", |app| !app.window().get_notice().is_empty());
+    let why = "The last copy was not saved: refused for a test.";
+    assert_eq!(app.window().get_notice(), why);
+    app.fake.refuse_nothing();
+    app.copy("three");
+    app.until("the next copy", |app| app.lines() == ["three", "one"]);
 }
 
 #[test]

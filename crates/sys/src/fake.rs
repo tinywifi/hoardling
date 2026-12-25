@@ -215,6 +215,9 @@ impl Clipboard for Fake {
         self.state().reads += 1;
         let _slow = self.hold_reads();
         let state = self.state();
+        if state.refused == Some("read") {
+            return Err(Error::Os("refused for a test".into()));
+        }
         let (copied, number) = (state.copied.clone(), state.number);
         // `want` may ask us something.
         drop(state);
