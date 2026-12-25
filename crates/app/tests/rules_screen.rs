@@ -205,7 +205,7 @@ const READY: [Ready; 10] = [
     leave_out(
         "passwords",
         concat!(
-            r"(?i)(?:\b|_)(?:password|passwort|kennwort|passphrase|passcode|passwd|pwd|pw)",
+            r"(?i)(?:password|passwort|kennwort|passphrase|passcode|passwd|(?:\b|_)(?:pwd|pw))",
             r#"["']?\s*[:=]\s*\S"#,
             // Pins of a circuit have numbers too, but short ones.
             r#"|\bpin["']?\s*[:=]\s*["']?\d{4}"#,
@@ -1803,6 +1803,9 @@ const FOUND: [(&str, &[&str]); 9] = [
             "\"password\": \"tulip-49\"",
             "PIN: 4711",
             "{\"pin\": \"471100\"}",
+            "PGPASSWORD=tulip",
+            "dbPassword: tulip",
+            "\"dbPassword\": \"tulip\"",
             "user: mira\npwd: tulip",
         ],
     ),
@@ -1891,10 +1894,11 @@ const LEFT_ALONE: [&str; 32] = [
 
 /// Ordinary texts that one takes all the same. A pattern that spares them would miss more of what it
 /// is for, or nobody could read it.
-const KNOWN: [(&str, &str); 5] = [
+const KNOWN: [(&str, &str); 6] = [
     ("120000", "codes"),
     ("251225", "codes"),
     ("password: string", "passwords"),
+    ("showPassword: boolean", "passwords"),
     ("5000 6000 7000 8000", "cards"),
     ("JD01 1600 0061 2345 6789", "accounts"),
 ];
