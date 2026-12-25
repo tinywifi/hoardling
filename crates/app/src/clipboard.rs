@@ -67,6 +67,9 @@ struct Shared {
     /// The number of the last copy that is done with. Two reads can find the same one, and only the
     /// first of them counts.
     handled: Mutex<i64>,
+    /// No event has come since the pause. What is on the clipboard can then be from the pause, even if
+    /// its number is a new one: on Windows it may rise when a program delivers what it has promised.
+    quiet_since_pause: AtomicBool,
 }
 
 impl Requests {
@@ -74,7 +77,11 @@ impl Requests {
     /// it does nothing.
     pub fn read(&self) {
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
-        if pauses.is_multiple_of(2) && !self.shared.read_waits.swap(true, Ordering::SeqCst) {
+        if !pauses.is_multiple_of(2) {
+            return;
+        }
+        self.shared.quiet_since_pause.store(false, Ordering::SeqCst);
+        if !self.shared.read_waits.swap(true, Ordering::SeqCst) {
             let _ = self.queue.send(Request::Read(pauses));
         }
     }
@@ -96,6 +103,7 @@ impl Requests {
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
         if pauses % 2 == 1 {
             *handled = number;
+            self.shared.quiet_since_pause.store(true, Ordering::SeqCst);
             self.shared.pauses.store(pauses + 1, Ordering::SeqCst);
         }
     }
@@ -144,6 +152,7 @@ pub fn spawn(
         openings: AtomicU64::default(),
         recording: Mutex::new(recording),
         handled: Mutex::default(),
+        quiet_since_pause: AtomicBool::default(),
     });
     let turn = Turn {
         clipboard,
@@ -254,6 +263,10 @@ impl<F: Fn(Done)> Turn<F> {
         let is_new = |number| {
             number != 0 && number != self.looked_at && number != *lock(&self.shared.handled)
         };
+        // A copy made right after the pause waits for its event, and is lost if a paste is faster.
+        if self.shared.quiet_since_pause.load(Ordering::SeqCst) {
+            return;
+        }
         if pauses.is_multiple_of(2) && is_new(self.clipboard.number()) {
             thread::sleep(SETTLE);
             self.read(pauses);
@@ -485,6 +498,25 @@ mod tests {
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
         assert_eq!(desk.fake.reads(), reads + 1);
         assert_eq!(desk.saved(), None);
+    }
+
+    #[test]
+    fn a_copy_from_a_pause_stays_out_when_its_number_rises_after_it() {
+        let desk = desk();
+        desk.requests.pause();
+        copy(&desk.fake, "secret", "Mail");
+        let number = desk.fake.number();
+        desk.requests.resume(number, recording());
+        // Its program delivers it to another one.
+        desk.fake.set_clipboard_number(number + 1);
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved(), None);
+
+        copy(&desk.fake, "one", "Mail");
+        assert_eq!(desk.read().as_deref(), Some("one"));
+        copy(&desk.fake, "two", "Mail");
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert_eq!(desk.saved().as_deref(), Some("two"));
     }
 
     #[test]
