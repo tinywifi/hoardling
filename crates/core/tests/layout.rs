@@ -1,4 +1,6 @@
-use hoardling_core::{Added, Capture, ClipId, Format, Limits, Origin, Pin, Query, Store};
+use hoardling_core::{
+    Added, Capture, ClipId, Format, Limits, Origin, Pin, Query, Store, count_clips, holds_only_ours,
+};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -38,6 +40,11 @@ fn a_database_of_the_first_layout_opens() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     old_file(&path);
+    // Fails if a new SQLite words its own tables in another way.
+    let ours = holds_only_ours(&mut Connection::open(&path).unwrap());
+    assert!(ours.unwrap());
+    // Only a new history can still have to get clips from this one.
+    std::fs::write(dir.path().join("clips.db.damaged-1"), "").unwrap();
     let opened = Store::open(&path).unwrap();
     assert!(opened.recovered_from.is_none());
     let mut store = opened.store;
@@ -109,6 +116,26 @@ fn layout(path: &Path) -> Vec<String> {
             words.join(" ")
         })
         .collect()
+}
+
+// As in a backup from before and after an update.
+#[test]
+fn a_file_of_either_layout_is_ours_and_deleted_clips_do_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    old_file(&path);
+    let look = || {
+        let mut conn = Connection::open(&path).unwrap();
+        (
+            holds_only_ours(&mut conn).unwrap(),
+            count_clips(&conn).unwrap(),
+        )
+    };
+    assert_eq!(look(), (true, 3));
+    let mut store = Store::open(&path).unwrap().store;
+    store.delete(&[ClipId(1)]).unwrap();
+    drop(store);
+    assert_eq!(look(), (true, 2));
 }
 
 #[test]

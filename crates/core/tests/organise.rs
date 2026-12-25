@@ -1800,6 +1800,40 @@ fn a_deleted_clip_stays_protected_when_its_group_goes() {
 }
 
 #[test]
+fn a_group_that_waits_for_an_undo_outlives_the_one_around_it() {
+    let (mut store, [a, b]) = store_with(["a", "b"]);
+    let outer = store.add_group(None, "outer").unwrap();
+    let inner = store.add_group(Some(outer), "inner").unwrap();
+    let innermost = store.add_group(Some(inner), "innermost").unwrap();
+    store.set_group(&[a], Some(inner)).unwrap();
+    store.set_group(&[b], Some(outer)).unwrap();
+    store.remove_group(inner, true).unwrap();
+    store.remove_group(outer, false).unwrap();
+    assert!(row(&store, b).keep && row(&store, b).group.is_none());
+
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
+    assert_eq!(row(&store, a).group, Some(inner));
+    assert_eq!(group_names(&store), ["inner", "innermost"]);
+    assert_eq!(parent_of(&store, inner), None);
+    assert_eq!(parent_of(&store, innermost), Some(inner));
+}
+
+#[test]
+fn an_undone_clip_that_has_lost_its_hotkey_is_kept_instead() {
+    let (mut store, [a, b]) = store_with(["a", "b"]);
+    store
+        .set_hotkey(HotkeyTarget::Clip(a), Some("Ctrl+1"))
+        .unwrap();
+    store.delete(&[a]).unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Clip(b), Some("Ctrl+1"))
+        .unwrap();
+    store.undo_delete().unwrap();
+    assert_eq!(expire_all(&mut store), 0);
+    assert_eq!(list(&store), ["b", "a"]);
+}
+
+#[test]
 fn a_group_is_searched_by_its_id() {
     let (mut store, [a, b, _]) = store_with(["word a", "word b", "word c"]);
     let one = store.add_group(None, "same").unwrap();

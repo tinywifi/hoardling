@@ -18,7 +18,13 @@ pub mod ditto;
 mod expire;
 mod incoming;
 #[cfg(feature = "store")]
+mod layout;
+#[cfg(feature = "sqlite")]
+mod limit;
+#[cfg(feature = "store")]
 pub mod lock;
+#[cfg(feature = "store")]
+mod marks;
 mod markup;
 #[cfg(feature = "store")]
 mod organise;
@@ -48,6 +54,10 @@ pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, png_size};
 #[cfg(feature = "store")]
 pub use expire::Limits;
 pub use incoming::{Incoming, Skipped};
+#[cfg(feature = "store")]
+pub use layout::{count_clips, holds_only_ours, read_only_address};
+#[cfg(feature = "store")]
+pub use marks::{Marker, Marks};
 #[cfg(feature = "store")]
 pub use organise::{Group, GroupId, HotkeyTarget, Pin};
 #[cfg(feature = "store")]

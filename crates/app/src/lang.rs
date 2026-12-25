@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use hoardling_core::transform::timestamp;
 use toml_edit::{DocumentMut, TableLike};
 
 use crate::help::{Area, Entry};
@@ -95,10 +96,48 @@ impl Lang {
         let template = self
             .translated(&key_for(self.code))
             .or_else(|| self.english.get(&key_for("en")).map(String::as_str));
-        let number = count.to_string();
+        let number = self.number(count);
         let mut values = values.to_vec();
         values.push(("count", &number));
         fill(template.unwrap_or(key), &values)
+    }
+
+    /// Such as 2,098 in English and 2.098 in German.
+    pub fn number(&self, number: u64) -> String {
+        let digits = number.to_string();
+        let mark = self.say("write.thousands", &[]);
+        let mut written = String::new();
+        for (at, digit) in digits.chars().enumerate() {
+            if at > 0 && (digits.len() - at).is_multiple_of(3) {
+                written.push_str(&mark);
+            }
+            written.push(digit);
+        }
+        written
+    }
+
+    /// A day and time, such as 25 Dec 2026, 14:30 in English and 25.12.2026, 14:30 in German.
+    pub fn moment(&self, unix_ms: i64, offset_minutes: i32) -> String {
+        let stamp = timestamp(unix_ms, offset_minutes);
+        let parts = || {
+            let (date, time) = stamp.split_once(' ')?;
+            let (rest, day) = date.rsplit_once('-')?;
+            let (year, month) = rest.rsplit_once('-')?;
+            Some((year, month.parse::<usize>().ok()?, day, time))
+        };
+        let months = self.say("write.months", &[]);
+        let written = parts().and_then(|(year, month, day, time)| {
+            let month = months.split_whitespace().nth(month.checked_sub(1)?)?;
+            let day = day.trim_start_matches('0');
+            let values = [
+                ("year", year),
+                ("month", month),
+                ("day", day),
+                ("time", time),
+            ];
+            Some(self.say("write.moment", &values))
+        });
+        written.unwrap_or(stamp)
     }
 
     fn translated(&self, key: &str) -> Option<&str> {
@@ -344,6 +383,46 @@ mod tests {
         assert_eq!(lang.label(paste), paste.label);
         assert_eq!(lang.text(paste), paste.text);
         assert_eq!(lang.area(Area::Clips), "Clips");
+    }
+
+    #[test]
+    fn numbers_and_moments_are_written_as_in_the_language() {
+        let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
+        for (number, english, german) in [
+            (0, "0", "0"),
+            (999, "999", "999"),
+            (2_098, "2,098", "2.098"),
+            (100_000, "100,000", "100.000"),
+            (1_234_567, "1,234,567", "1.234.567"),
+        ] {
+            assert_eq!(en.number(number), english);
+            assert_eq!(de.number(number), german);
+        }
+        assert_eq!(en.count("clips", 2_098, &[]), "2,098 clips");
+        assert_eq!(en.moment(1_798_209_000_000, 0), "25 Dec 2026, 14:30");
+        assert_eq!(de.moment(1_798_209_000_000, 60), "25.12.2026, 15:30");
+        assert_eq!(de.moment(0, 0), "1.1.1970, 00:00");
+        for (code, ..) in LANGUAGES {
+            let months = Lang::new(code, &[]).say("write.months", &[]);
+            assert_eq!(months.split_whitespace().count(), 12, "{code}");
+        }
+        en.moment(i64::MIN, i32::MIN);
+        en.moment(i64::MAX, i32::MAX);
+    }
+
+    /// The settings screen says this sentence once above these settings and takes it off each.
+    #[test]
+    fn settings_that_spare_clips_end_with_the_same_sentence() {
+        let translated = LANGUAGES.iter().map(|(code, ..)| *code);
+        for code in translated.chain(["en"]) {
+            let lang = Lang::new(code, &[]);
+            let spared = lang.say("note.spared", &[]);
+            let ids = ["max-age-days", "kind-limits", "max-clips"];
+            for id in ids.into_iter().chain(["max-history-mb", "clear-on-quit"]) {
+                let text = lang.text(help::entry(id).unwrap());
+                assert!(text.ends_with(&format!(". {spared}")), "{code}: {id}");
+            }
+        }
     }
 
     #[test]

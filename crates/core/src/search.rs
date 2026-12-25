@@ -627,7 +627,7 @@ pub(crate) fn one_i(text: &str) -> String {
 }
 
 // The same for a regex. No escape sequence in it may hold an i.
-fn any_i(pattern: &str) -> String {
+pub(crate) fn any_i(pattern: &str) -> String {
     pattern.replace(['i', 'I', 'İ', 'ı'], "[iİı]")
 }
 
@@ -828,7 +828,7 @@ fn is_wildcard_word(word: &str) -> bool {
     has_wildcard && has_other
 }
 
-fn wildcard_pattern(pattern: &str) -> String {
+pub(crate) fn wildcard_pattern(pattern: &str) -> String {
     let mut re = String::new();
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
@@ -851,7 +851,10 @@ fn wildcard_pattern(pattern: &str) -> String {
     any_i(&re)
 }
 
-fn scan_regex(pattern: &str, dot_matches_newline: bool) -> Result<meta::Regex, QueryError> {
+pub(crate) fn scan_regex(
+    pattern: &str,
+    dot_matches_newline: bool,
+) -> Result<meta::Regex, QueryError> {
     let syntax = syntax::Config::new()
         .case_insensitive(true)
         .dot_matches_new_line(dot_matches_newline);

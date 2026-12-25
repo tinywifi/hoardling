@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(lock::plain_copy(&path), Some(readable));
         let conn = Connection::open(&path).unwrap();
         key.apply(&conn).unwrap();
-        drop(Store::setup(conn).unwrap());
+        drop(Store::setup(conn, None).unwrap());
         assert_eq!(lock::plain_copy(&path), None);
         assert!(deletable(&path).unwrap().is_empty());
     }
@@ -234,7 +234,7 @@ mod tests {
         )
         .unwrap();
 
-        let opened = Store::setup(open(&path, &key)).unwrap();
+        let opened = Store::setup(open(&path, &key), None).unwrap();
         let copy = opened.saved_before_update.unwrap();
         assert!(lock::is_encrypted(&copy).unwrap());
         for ending in ["", "-wal"] {

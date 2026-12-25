@@ -100,6 +100,13 @@ function Run([string] $program, [string[]] $options) {
     $process.ExitCode
 }
 
+# A program that does nothing also ends with 0, so what it says counts.
+function VersionOf([string] $program) {
+    $process = Start-Process $program '--version' -PassThru -RedirectStandardOutput "$work\said.txt"
+    if (-not $process.WaitForExit(180000)) { throw "$program did not finish" }
+    "$(Get-Content "$work\said.txt")"
+}
+
 function Install([string[]] $more = @()) {
     Run $setup (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$work\setup.log`"") + $more)
 }
@@ -204,7 +211,7 @@ Check 'it says how to remove it silently' ($entry[0].GetValue('QuietUninstallStr
 Check 'nothing is registered for the whole machine' (-not (Get-ChildItem "HKLM:\$entries", "HKLM:\$($entries -replace 'Software', 'Software\WOW6432Node')" | Where-Object { $_.GetValue('DisplayName') -like 'Hoardling*' }))
 Check 'the program has its version details' ((Get-Item $exe).VersionInfo.ProductVersion -eq $Version)
 Check 'the program needs no separate C runtime' (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).ToLower().Contains('vcruntime140'))
-Check 'the program runs' ((Run $exe '--version') -eq 0)
+Check 'the program says its version' ((VersionOf $exe) -eq "hoardling $Version")
 $packaged = (Get-FileHash $exe).Hash
 
 '== updating a running copy'
@@ -331,6 +338,6 @@ Expand-Archive "target\dist\Hoardling-$Version-$Arch-portable.zip" "$work\bärba
 $files = (Get-ChildItem -Recurse -File "$work\bärbar\Hoardling").Name | Sort-Object
 Check 'it has the program, both licence files and the marker' (($files -join ' ') -eq 'hoardling.exe LICENSE.txt portable THIRD-PARTY-NOTICES.txt')
 Check "its program is the $Arch one" ((BuiltFor "$work\bärbar\Hoardling\hoardling.exe") -eq $Arch)
-Check 'its program runs' ((Run "$work\bärbar\Hoardling\hoardling.exe" '--version') -eq 0)
+Check 'its program says its version' ((VersionOf "$work\bärbar\Hoardling\hoardling.exe") -eq "hoardling $Version")
 
 if ($failed) { throw "$failed checks failed" }

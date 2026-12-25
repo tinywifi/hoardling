@@ -2,10 +2,10 @@
 
 ## What can be translated today
 
-The names and descriptions of the commands and settings, the headings of the settings screen,
-its choices and notes, and one counted sentence. All other sentences of the program are still English and cannot be
-translated yet. The program does not show any translation until the new text module is
-connected to the window. The translations have not been checked by native speakers.
+The names and descriptions of the commands and settings, and what the screens and notices say.
+A few sentences are still in English until the screen that shows them is finished. The log,
+the answers of the command line, and what the system or another program reports stay as they
+are. The translations have not been checked by native speakers.
 
 ## For translators
 
@@ -34,14 +34,16 @@ In the file:
   `hoardling show` and the other commands. The command line entries have no `label` for this
   reason.
 - Where a text names another command, use the name you gave that command.
+- The first word after `say` names the screen or the part of the program, such as
+  `[say.rules]` or `[say.sync.pair]`.
 - `[say.choice.open-at]` holds the values of the setting `open-at` as the screen lists them, and
   so on. `[say.choice.every]` holds how often backups are made. `[say.part]` holds the names of
   the fields of a setting with several of them, and `[say.note]` the short remarks under a
   setting.
 - Where a note names a setting in quotes, use the name you gave that setting.
 - Write a backslash as `\\` and a double quote as `\"`.
-- `[say.clips]` holds one line for each plural form, such as `one` for one clip and `other`
-  for several. If your language has more forms, say so in the issue.
+- Some headings, such as `[say.clips]`, hold one line for each plural form: `one` for one clip
+  and `other` for several. If your language has more forms, say so in the issue.
 
 ## For the maintainer
 
@@ -55,7 +57,9 @@ In the file:
    [Unicode plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html).
    A form that stands for more than one number must not leave out `{count}`; the check allows
    that for `zero`, `one` and `two`, so change it if your rule needs that.
-4. Run the check.
+4. Look at `[say.write]`, which says how numbers and times are written. `months` has to have
+   twelve parts with spaces between them.
+5. Run the check.
 
 ### The check
 

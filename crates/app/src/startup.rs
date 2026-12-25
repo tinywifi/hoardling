@@ -322,14 +322,19 @@ pub fn after_prompt(prompt: Prompt, turned_on: bool) -> AfterPrompt {
 /// - takes no keys from `app_keystrokes`, to paste or to copy, in an
 ///   administrator window (the built-in suggestions still count)
 /// - runs no script on a paste into an administrator window
+///
+/// Two more things are off only while `volume::lends_rights()` is true. Where Windows never asks, an
+/// administrator is always elevated, and could not start Hoardling in any other way to have them. It:
 /// - runs no scheduled backup
+/// - does not start sync, so it listens for no computer, sends nothing, also not by hand, and
+///   pairs with none (whoever can write `peers.toml` would get files read and written)
 ///
 /// The command channel is limited by `instance` itself.
 pub fn acts_elevated(windows_says: bool, restarted: bool) -> bool {
     windows_says || restarted
 }
 
-/// For the status screen of an elevated copy with scheduled backups on.
+/// For the status screen while `volume::lends_rights()` is true and scheduled backups are on.
 pub const NO_SCHEDULED_BACKUP: &str = "Scheduled backups do not run while Hoardling runs as administrator. Make a backup by hand, or quit it and start it without administrator rights.";
 
 /// For the status screen of an elevated copy with paste scripts, and before such
