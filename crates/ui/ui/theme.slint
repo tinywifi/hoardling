@@ -1,38 +1,94 @@
 import { Palette } from "std-widgets.slint";
 
+export enum LookName { sheet, menu, workbench }
+
+export struct FileColours {
+    active: bool, dark: bool,
+    surface: color, text: color, quiet: color, line: color, mark: color,
+    hover: color, marked: color, found: color, found-on-marked: color,
+    accent: color, on-accent: color, control-line: color, focus: color, danger: color,
+}
+
 export global Theme {
+    in property <LookName> look: LookName.sheet;
+    in property <FileColours> file;
+    in property <bool> hc;
+    in property <float> scale: 1;
+    in property <color> window-ground: #000;
+    in property <color> window-ink: #fff;
+    in property <color> highlight: #ffff00;
+    in property <color> highlight-ink: #000;
+    in property <color> ring: #00ffff;
+    property <bool> custom: file.active && !hc;
+    property <bool> menu: look == LookName.menu;
+    property <bool> workbench: look == LookName.workbench;
+
     // Unknown follows the system. Setting it on Palette instead would cut that off for good.
     in property <ColorScheme> wanted: ColorScheme.unknown;
-    property <bool> dark: (root.wanted == ColorScheme.unknown ? Palette.color-scheme : root.wanted) == ColorScheme.dark;
+    property <bool> dark: custom ? file.dark : (root.wanted == ColorScheme.unknown ? Palette.color-scheme : root.wanted) == ColorScheme.dark;
 
-    out property <color> surface: dark ? #1c1c1a : #f6f5f2;
-    out property <color> text: dark ? #e9e7e1 : #1f1e1c;
-    out property <color> quiet: dark ? #98948b : #6b6862;
-    out property <color> line: dark ? #34332f : #e0dcd4;
-    out property <color> mark: dark ? #6b6962 : #8f8b82;
-    out property <color> hover: dark ? #262624 : #eceae4;
-    out property <color> marked: dark ? #543b29 : #ecd8cb;
-    // Behind what a search found, always with `text` on it. In a row that is marked it has to stand out
-    // from `marked`.
-    out property <color> found: dark ? #543b29 : #ebb088;
-    out property <color> found-on-marked: dark ? #825a3b : #dd9a6c;
-    // Behind text that a field does not accept.
-    out property <color> refused: dark ? #6b2a30 : #f4c3c3;
-    // Ink for what went wrong, on the surface, under the pointer and on on-accent. A word says it too.
-    out property <color> wrong: dark ? #ff8a8a : #b01830;
-    // White on the light one is 5.8:1. Small text looks washed out on it below 5.5:1, and thin strokes
-    // still do.
-    out property <color> accent: dark ? #e58a4e : #a84813;
-    out property <color> on-accent: dark ? #1c1c1a : #ffffff;
-    // Behind a match in the selected row. Always away from the text on it, so that it stays legible.
-    out property <color> found-on-accent: accent.mix(on-accent.to-hsv().value > 0.5 ? #000000 : #ffffff, 70%);
-    out property <int> on-accent-weight: dark ? 400 : 600;
+    out property <color> list: hc ? window-ground : custom ? file.surface
+        : menu ? (dark ? #2e3d35 : #d5decf) : workbench ? (dark ? #221d2a : #e2d8dc) : dark ? #171d25 : #f0f3f6;
+    out property <color> sheet: hc ? window-ground : custom ? file.surface
+        : menu ? (dark ? #222e28 : #e9eee4) : workbench ? (dark ? #26313f : #faf9fa) : dark ? #28313c : #ffffff;
+    out property <color> text: hc ? window-ink : custom ? file.text
+        : menu ? (dark ? #e6ece3 : #1d241f) : workbench ? (dark ? #f3eddf : #14202b) : dark ? #f4f8fc : #16283a;
+    out property <color> quiet: hc ? window-ink : custom ? file.quiet
+        : menu ? (dark ? #aebbb0 : #515d54) : workbench ? (dark ? #abb3c0 : #5a5560) : dark ? #c1cfdd : #44576a;
+    out property <color> line: hc ? window-ink : custom ? file.line
+        : menu ? (dark ? #a2baa7 : #647063) : workbench ? (dark ? #a3b6cc : #627388) : dark ? #9eb2c6 : #687b8c;
+    out property <color> hover: hc ? window-ground : custom ? file.hover
+        : menu ? (dark ? #3a4a42 : #d6e1d6) : workbench ? (dark ? #394456 : #dae6f2) : dark ? #303b49 : #dae3ec;
+    out property <color> marked: hc ? window-ground : custom ? file.marked
+        : menu ? (dark ? #2e3d35 : #d5decf) : workbench ? (dark ? #34485e : #d6e1ed) : dark ? #202c38 : #e2e9f0;
+    out property <color> accent: hc ? highlight : custom ? file.accent
+        : menu ? (dark ? #a01a57 : #96134f) : workbench ? (dark ? #3f6080 : #48698a) : dark ? #8ed0ff : #00569f;
+    out property <color> on-accent: hc ? highlight-ink : custom ? file.on-accent
+        : menu ? #fff : workbench ? (dark ? #f6f1e6 : #ffffff) : dark ? #000000 : #ffffff;
+    out property <color> match: hc ? window-ink : custom ? file.found
+        : menu ? (dark ? #435c30 : #bfd0a8) : workbench ? #ffd369 : dark ? #185178 : #ffe298;
+    out property <color> native-danger: menu ? (dark ? #ffb8a8 : #8b1a10) : workbench ? (dark ? #ffb3ae : #9d1e38) : dark ? #ffaaa9 : #a1172b;
+    out property <color> danger: hc ? window-ink : custom ? file.danger
+        : native-danger;
+    out property <color> control-line: custom ? file.control-line : line;
+    out property <color> mark: custom ? file.mark : control-line;
+    out property <color> focus: hc ? ring : custom ? file.focus
+        : menu && dark ? #f7acc9 : workbench ? (dark ? match : #285a8b) : accent;
+    out property <bool> bookmark: !custom && !hc && look == LookName.sheet;
+    out property <bool> outline: !custom && !hc && dark && (menu || workbench);
+    out property <color> selected: bookmark ? sheet : accent;
+    out property <color> on-selected: bookmark ? text : on-accent;
+    out property <color> on-match: hc ? window-ground : !custom && workbench ? #14202b : text;
+    out property <color> caret: bookmark ? accent : text;
+    out property <color> digit: menu ? focus : text;
+    out property <color> knot: menu ? digit : text;
 
-    out property <length> body: 13px;
-    out property <length> small: 11px;
-    out property <length> row: 28px;
-    out property <length> gap: 8px;
-    out property <length> radius: 6px;
+    // Older rows draw matches with their existing ink.
+    out property <color> surface: sheet;
+    out property <color> wrong: danger;
+    out property <color> refused: hc || custom ? marked : dark ? #6b2a30 : #f4c3c3;
+    out property <color> found: hc ? sheet : !custom && workbench && dark ? #365473 : match;
+    out property <color> found-on-marked: custom ? file.found-on-marked : found;
+    out property <color> found-on-accent: hc || custom ? accent
+        : accent.mix(on-accent.to-hsv().value > 0.5 ? #000000 : #ffffff, 70%);
+    out property <int> on-accent-weight: dark && !menu && !workbench ? 400 : 600;
+
+    // Existing layouts use one space and reserve rail for the scroll mark.
+    out property <length> gap: space;
+    out property <length> radius: field-radius;
+    out property <length> space: (menu ? 7px : workbench ? 6px : 8px);
+    out property <length> row: (workbench ? 30px : 36px) * scale;
+    out property <length> row-radius: (menu ? 0px : workbench ? 5px : 8px);
+    out property <length> field-radius: (menu ? 2px : workbench ? 3px : 5px);
+    out property <length> small: (workbench ? 12.5px : 13px) * scale;
+    out property <length> body: (workbench ? 13px : 14px) * scale;
+    out property <length> title: (menu || workbench ? 20px : 24px) * scale;
+    out property <length> double-gap: 2 * space;
+    out property <length> inset: 3 * space;
+    out property <length> margin: 4 * space;
+    out property <length> section-rail: 14 * body;
+    out property <length> short-field: 8 * body;
+    out property <length> stroke: 1px;
 
     // The strip at the right of the list that the scroll mark has to itself.
     out property <length> rail: 14px;

@@ -1697,6 +1697,7 @@ fn dress(window: &MainWindow, settings: &Settings) {
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
+    crate::themes::apply(window, settings);
     let pause = settling_time().as_millis();
     let describe = window.global::<Describe>();
     describe.set_pause(pause.try_into().unwrap_or(i64::MAX));

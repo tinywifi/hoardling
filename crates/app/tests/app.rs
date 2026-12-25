@@ -1052,6 +1052,7 @@ fn changed_settings_count_at_once() {
         max_clip_mb: 1,
         fixed_width: true,
         command_line: true,
+        look: hoardling::settings::Look::Workbench,
         theme: Theme::Dark,
         ..Settings::default()
     };
@@ -1071,7 +1072,10 @@ fn changed_settings_count_at_once() {
     assert_eq!(app.window().get_row_keys().row_data(1).unwrap(), "");
     assert!(gate.control_on.load(Ordering::SeqCst));
     assert_eq!(app.fake.hotkeys()[&1], "Ctrl+Alt+H");
-    let wanted = app.window().global::<hoardling::Theme>().get_wanted();
+    let window = app.window();
+    let theme = window.global::<hoardling::Theme>();
+    assert_eq!(theme.get_look(), hoardling::LookName::Workbench);
+    let wanted = theme.get_wanted();
     assert_eq!(wanted, ColorScheme::Dark);
     let hints: Vec<_> = app.window().get_keys().iter().collect();
     assert!(hints.iter().any(|h| h.key == "F8"));

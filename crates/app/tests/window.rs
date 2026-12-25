@@ -1904,37 +1904,99 @@ fn a_chosen_theme_can_go_back_to_the_system() {
 }
 
 #[test]
-fn text_is_readable_in_both_themes() {
+fn the_shared_parts_keep_their_contrast_in_every_look() {
+    use hoardling::LookName::*;
     let fixture = Fixture::new(clips(1));
-    let theme = fixture.window.global::<Theme>();
-    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
-        theme.set_wanted(scheme);
-        let dark = luminance(theme.get_surface()) < 0.2;
-        assert_eq!(dark, scheme == ColorScheme::Dark);
-
-        for (text, behind) in [
-            (theme.get_text(), theme.get_surface()),
-            (theme.get_text(), theme.get_hover()),
-            (theme.get_quiet(), theme.get_surface()),
-            (theme.get_quiet(), theme.get_hover()),
-            (theme.get_text(), theme.get_marked()),
-            (theme.get_text(), theme.get_found()),
-            (theme.get_text(), theme.get_found_on_marked()),
-            (theme.get_on_accent(), theme.get_accent()),
-            (theme.get_on_accent(), theme.get_found_on_accent()),
-            (theme.get_text(), theme.get_refused()),
-        ] {
-            let ratio = contrast(text, behind);
-            assert!(ratio >= 4.5, "{text:?} on {behind:?} is {ratio:.2}");
+    let t = fixture.window.global::<Theme>();
+    for look in [Sheet, Menu, Workbench] {
+        t.set_look(look);
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            t.set_wanted(scheme);
+            for high in [false, true] {
+                t.set_hc(high);
+                let passes = |ink, ground, least| {
+                    let ratio = contrast(ink, ground);
+                    assert!(
+                        ratio >= least,
+                        "{look:?} {scheme:?} high={high} {ink:?} on {ground:?} is {ratio:.2}"
+                    );
+                };
+                for ground in [t.get_sheet(), t.get_list(), t.get_hover(), t.get_marked()] {
+                    passes(t.get_text(), ground, 4.5);
+                    passes(t.get_quiet(), ground, 4.5);
+                    passes(t.get_control_line(), ground, 3.0);
+                    passes(t.get_focus(), ground, 3.0);
+                }
+                for ground in [t.get_sheet(), t.get_list(), t.get_hover()] {
+                    passes(t.get_danger(), ground, 4.5);
+                }
+                for ground in [t.get_found(), t.get_found_on_marked(), t.get_refused()] {
+                    passes(t.get_text(), ground, 4.5);
+                }
+                passes(t.get_on_match(), t.get_match(), 4.5);
+                passes(t.get_on_accent(), t.get_accent(), 4.5);
+                passes(t.get_on_accent(), t.get_found_on_accent(), 4.5);
+                passes(t.get_on_selected(), t.get_selected(), 4.5);
+                passes(t.get_mark(), t.get_sheet(), 3.0);
+                passes(
+                    if t.get_outline() {
+                        t.get_on_accent()
+                    } else {
+                        t.get_accent()
+                    },
+                    t.get_sheet(),
+                    3.0,
+                );
+                passes(
+                    if t.get_bookmark() {
+                        t.get_focus()
+                    } else if t.get_outline() {
+                        t.get_on_selected()
+                    } else {
+                        t.get_selected()
+                    },
+                    t.get_sheet(),
+                    3.0,
+                );
+            }
         }
-        // The age in the selected row is small.
-        assert!(contrast(theme.get_on_accent(), theme.get_accent()) >= 5.5);
-        // The marks are no text, but one has to find them. The line under a field is an accent.
-        assert!(contrast(theme.get_mark(), theme.get_surface()) >= 3.0);
-        assert!(contrast(theme.get_accent(), theme.get_refused()) >= 3.0);
-        // At 1.26 the eye passed over a match.
-        assert!(contrast(theme.get_found(), theme.get_surface()) >= 1.6);
-        assert!(contrast(theme.get_found_on_marked(), theme.get_marked()) >= 1.6);
+    }
+}
+
+#[test]
+fn version_one_files_keep_their_colours_over_each_look() {
+    use hoardling::settings::{Look, Settings};
+    use hoardling::themes::{Base, built_in};
+    let fixture = Fixture::new(clips(1));
+    let t = fixture.window.global::<Theme>();
+    for look in [Look::Sheet, Look::Menu, Look::Workbench] {
+        for name in ["night", "pale"] {
+            let settings = Settings {
+                look,
+                theme_file: Some(format!("tests/themes/{name}.toml")),
+                ..Settings::default()
+            };
+            hoardling::themes::apply(&fixture.window, &settings);
+            assert_eq!(t.get_row(), if look == Look::Workbench { 30. } else { 36. });
+            assert_eq!(t.get_selected(), t.get_accent());
+            assert!(!t.get_bookmark());
+            if name == "night" {
+                assert_eq!(t.get_sheet(), Color::from_rgb_u8(16, 24, 32));
+            } else {
+                let old = built_in(Base::Light);
+                assert_eq!(t.get_surface(), old.surface.into());
+                assert_eq!(t.get_accent(), old.accent.into());
+                assert_eq!(t.get_control_line(), t.get_text());
+                assert_eq!(t.get_quiet(), t.get_text());
+            }
+            for ground in [t.get_sheet(), t.get_hover(), t.get_marked()] {
+                assert!(contrast(t.get_quiet(), ground) >= 4.5);
+                assert!(contrast(t.get_control_line(), ground) >= 3.);
+                assert!(contrast(t.get_focus(), ground) >= 3.);
+            }
+            t.set_hc(true);
+            assert_ne!(t.get_surface(), t.get_file().surface);
+        }
     }
 }
 

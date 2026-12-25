@@ -1,4 +1,7 @@
-use std::io;
+use crate::settings::{Look, Settings};
+use crate::{FileColours, LookName, MainWindow};
+use slint::{Color, ComponentHandle};
+use std::io::{self, Read};
 use toml_edit::{Document, Item};
 
 const VERSION: i64 = 1;
@@ -51,7 +54,7 @@ const fn solid(rgb: u32) -> Colour {
     }
 }
 
-/// The same values as in `ui/theme.slint`.
+/// Version 1 defaults are frozen. Partial files must keep their original colours.
 pub const fn built_in(base: Base) -> Theme {
     match base {
         Base::Light => Theme {
@@ -243,8 +246,7 @@ fn check(theme: &Theme) -> Result<(), String> {
     let surface = [theme.surface.red, theme.surface.green, theme.surface.blue].map(f64::from);
     for (least, ink_name, ink, back_name, back) in pairs {
         let back = over(back, surface);
-        let (a, b) = (luminance(over(ink, back)), luminance(back));
-        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        let ratio = contrast(ink, back);
         if ratio < least {
             // Rounded down, so that 4.497 is not shown as 4.5.
             let shown = (ratio * 10.0).floor() / 10.0;
@@ -255,6 +257,11 @@ fn check(theme: &Theme) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn contrast(ink: Colour, back: [f64; 3]) -> f64 {
+    let (a, b) = (luminance(over(ink, back)), luminance(back));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 fn over(colour: Colour, under: [f64; 3]) -> [f64; 3] {
@@ -287,6 +294,113 @@ pub fn load(read: impl FnOnce(u64) -> io::Result<Vec<u8>>) -> Result<Theme, Stri
     let text = String::from_utf8(bytes)
         .map_err(|_| "The theme file is not UTF-8 text; save it as UTF-8.")?;
     parse(&text)
+}
+
+impl From<Colour> for Color {
+    fn from(c: Colour) -> Self {
+        Color::from_argb_u8(c.alpha, c.red, c.green, c.blue)
+    }
+}
+
+impl Theme {
+    fn colours(self, danger: Color) -> FileColours {
+        let surface = [self.surface.red, self.surface.green, self.surface.blue].map(f64::from);
+        let opaque = |c| {
+            let [r, g, b] = over(c, surface).map(|v| v as u8);
+            Color::from_rgb_u8(r, g, b)
+        };
+        let grounds = [
+            surface,
+            over(self.hover, surface),
+            over(self.marked, surface),
+        ];
+        let edge = |c: &Colour| grounds.iter().all(|&g| contrast(*c, g) >= STATE_CONTRAST);
+        let control = [self.line, self.mark]
+            .into_iter()
+            .find(edge)
+            .unwrap_or(self.text);
+        let quiet = if contrast(self.quiet, grounds[2]) >= TEXT_CONTRAST {
+            self.quiet
+        } else {
+            self.text
+        };
+        let warning = solid(danger.as_argb_encoded());
+        FileColours {
+            active: true,
+            dark: self.base == Base::Dark,
+            surface: self.surface.into(),
+            text: self.text.into(),
+            quiet: quiet.into(),
+            line: self.line.into(),
+            mark: self.mark.into(),
+            control_line: control.into(),
+            focus: if edge(&self.accent) {
+                self.accent
+            } else {
+                self.text
+            }
+            .into(),
+            danger: if grounds[..2]
+                .iter()
+                .all(|&g| contrast(warning, g) >= TEXT_CONTRAST)
+            {
+                danger
+            } else {
+                self.text.into()
+            },
+            hover: opaque(self.hover),
+            marked: opaque(self.marked),
+            found: opaque(self.found),
+            found_on_marked: opaque(self.found_on_marked),
+            accent: opaque(self.accent),
+            on_accent: self.on_accent.into(),
+        }
+    }
+}
+
+pub fn apply(window: &MainWindow, settings: &Settings) {
+    let t = window.global::<crate::Theme>();
+    t.set_look(match settings.look {
+        Look::Sheet => LookName::Sheet,
+        Look::Menu => LookName::Menu,
+        Look::Workbench => LookName::Workbench,
+    });
+    let system = hoardling_sys::contrast::read();
+    t.set_scale(system.text_scale);
+    t.set_hc(system.high);
+    t.set_file(FileColours::default());
+    if system.high {
+        if let Some(c) = system.colours {
+            let rgb = |[r, g, b]| Color::from_rgb_u8(r, g, b);
+            t.set_window_ground(rgb(c.window));
+            t.set_window_ink(rgb(c.window_text));
+            t.set_highlight(rgb(c.highlight));
+            t.set_highlight_ink(rgb(c.highlight_text));
+            t.set_ring(rgb(c.window_text));
+        }
+        return;
+    }
+    let Some(path) = settings.theme_file.as_deref().filter(|p| !p.is_empty()) else {
+        return;
+    };
+    match load(|limit| {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(limit)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }) {
+        Ok(theme) => {
+            // The file's base determines the danger ink even if the system is in the other mode.
+            t.set_file(FileColours {
+                active: true,
+                dark: theme.base == Base::Dark,
+                ..Default::default()
+            });
+            t.set_file(theme.colours(t.get_native_danger()));
+        }
+        Err(why) => window.set_notice(why.into()),
+    }
 }
 
 #[cfg(test)]
