@@ -427,8 +427,8 @@ pub struct BackupFile {
 }
 
 impl BackupFile {
-    /// Asks the drive. `check` is the one that `BackupPlan::run` takes, and it is not called for a
-    /// file of somebody else.
+    /// Asks the drive. `check` is the one that `BackupPlan::run` takes, with `Look::Quick`, since a
+    /// backup is read whole when it is restored. It is not called for a file of somebody else.
     pub fn look(
         path: PathBuf,
         made: SystemTime,

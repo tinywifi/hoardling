@@ -119,6 +119,16 @@ pub enum Step {
     Failed { tell: Option<Trouble> },
 }
 
+/// How closely a backup is looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// It is new, so all of it is read.
+    Whole,
+    /// It was read whole when it was new, and each backup would be read again for every new one. Only
+    /// whether it is ours and how many clips it holds.
+    Quick,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     pub step: Step,
@@ -193,7 +203,7 @@ impl BackupPlan {
         settings: &ScheduledBackup,
         now: SystemTime,
         write: impl FnMut(&Path) -> io::Result<()>,
-        check: impl Fn(&Path) -> Option<u64>,
+        check: impl Fn(&Path, Look) -> Option<u64>,
     ) -> Ran {
         self.run_on(&RealDisk, settings, now, write, check)
     }
@@ -204,7 +214,7 @@ impl BackupPlan {
         settings: &ScheduledBackup,
         now: SystemTime,
         mut write: impl FnMut(&Path) -> io::Result<()>,
-        check: impl Fn(&Path) -> Option<u64>,
+        check: impl Fn(&Path, Look) -> Option<u64>,
     ) -> Ran {
         let Some(interval) = interval(settings.every) else {
             self.failure = None;
@@ -277,7 +287,7 @@ impl BackupPlan {
         interval: Duration,
         now: SystemTime,
         write: &mut impl FnMut(&Path) -> io::Result<()>,
-        check: &impl Fn(&Path) -> Option<u64>,
+        check: &impl Fn(&Path, Look) -> Option<u64>,
     ) -> Result<(Step, Duration), Trouble> {
         // Locked until the end of this function, or until the process dies.
         let Some((id_file, tag, listed)) =
@@ -321,7 +331,8 @@ impl BackupPlan {
 
         let at = |backup: &Backup| folder.join(backup.name(&prefix));
         let holds_back = |b: &&Backup| {
-            due_in(b.made(), settings.every, now) > Some(Duration::ZERO) && check(&at(b)).is_some()
+            due_in(b.made(), settings.every, now) > Some(Duration::ZERO)
+                && check(&at(b), Look::Quick).is_some()
         };
         let recent = ours.iter().filter(holds_back).filter_map(Backup::made);
         if let Some(wait) = due_in(recent, settings.every, now).filter(|d| !d.is_zero()) {
@@ -368,7 +379,7 @@ impl BackupPlan {
                 }
             }
             file.rename(&path).map_err(|e| trouble(&e))?;
-            let clips = check(&path);
+            let clips = check(&path, Look::Whole);
             stays = clips.is_some() || disk.remove(&path).is_err();
             if let Some(key) = key.filter(|_| stays) {
                 key.keep();
@@ -410,7 +421,7 @@ fn prune(
     at: impl Fn(&Backup) -> PathBuf,
     clips: u64,
     keep: u32,
-    check: &impl Fn(&Path) -> Option<u64>,
+    check: &impl Fn(&Path, Look) -> Option<u64>,
 ) -> Vec<Backup> {
     let keep = match keep {
         n @ 1..=MOST_KEPT => n,
@@ -418,7 +429,7 @@ fn prune(
     };
     let good: Vec<(&Backup, u64)> = ours
         .iter()
-        .filter_map(|b| Some((b, check(&at(b))?)))
+        .filter_map(|b| Some((b, check(&at(b), Look::Quick)?)))
         .collect();
     // A history that lost most of its clips by mistake must not push out the last backup that
     // still has them.
@@ -766,9 +777,13 @@ mod tests {
     }
 
     /// A good file says `ours`, and may say how many clips it holds after that.
-    fn check(path: &Path) -> Option<u64> {
+    fn held(path: &Path) -> Option<u64> {
         let text = fs::read_to_string(path).ok()?;
         Some(text.strip_prefix(GOOD)?.trim().parse().unwrap_or(0))
+    }
+
+    fn check(path: &Path, _: Look) -> Option<u64> {
+        held(path)
     }
 
     fn write(path: &Path) -> io::Result<()> {
@@ -1293,7 +1308,7 @@ mod tests {
         let log = planted(&s, &log, 0);
         let second = s.made(1);
         let third = s.made(2);
-        assert!(theirs.iter().all(|path| check(path) == Some(7)));
+        assert!(theirs.iter().all(|path| held(path) == Some(7)));
         assert!(!theirs.contains(&second));
         let name = second.file_name().unwrap().to_str().unwrap();
         assert!(!log.to_str().unwrap().contains(name));
@@ -1480,7 +1495,7 @@ mod tests {
         let mut s = Setup::new(1);
         fs::write(key_file(&s.data.path().join(HISTORY)), "key").unwrap();
         for day in 0..3 {
-            let ran = (s.plan).run_on(&Theirs(&[""]), &s.settings, at(day), noise, |_| Some(1));
+            let ran = (s.plan).run_on(&Theirs(&[""]), &s.settings, at(day), noise, |_, _| Some(1));
             let tell = (day == 0).then_some(Trouble::Replaced);
             assert_eq!(ran.step, Step::Failed { tell });
             assert!(s.names().is_empty() && s.listed().is_empty());
@@ -1525,6 +1540,22 @@ mod tests {
         assert!(!new.exists());
     }
 
+    // For a large history on a network drive that would be gigabytes every day.
+    #[test]
+    fn only_a_new_backup_is_read_whole() {
+        let mut s = Setup::new(1);
+        let looks = RefCell::new(Vec::new());
+        for day in [0, 0, 1] {
+            let check = |path: &Path, look| {
+                looks.borrow_mut().push(look);
+                check(path, look)
+            };
+            s.plan.run(&s.settings, at(day), write, check);
+        }
+        use Look::*;
+        assert_eq!(looks.into_inner(), [Whole, Quick, Whole, Quick]);
+    }
+
     /// Writes down what happens, and can make either flush fail.
     #[derive(Default)]
     struct Recording {
@@ -1544,9 +1575,9 @@ mod tests {
                 self.note("write", None)?;
                 write(path)
             };
-            let checks = |path: &Path| {
+            let checks = |path: &Path, look| {
                 self.log.borrow_mut().push("check");
-                check(path)
+                check(path, look)
             };
             s.plan
                 .run_on(self, &s.settings, at(day), writes, checks)
@@ -1679,7 +1710,7 @@ mod tests {
         let mut s = Setup::new(1);
         let (history, key) = encrypted(&s);
         let write = |path: &Path| fs::copy(&history, path).map(|_| ());
-        let check = |path: &Path| {
+        let check = |path: &Path, _| {
             // Whoever finds the backup under its name finds its key file too.
             let fits = lock::unlock_with_login(path, key.bytes()).is_ok();
             fits.then_some(1)
@@ -1712,7 +1743,7 @@ mod tests {
         let (history, _) = encrypted(&s);
         fs::remove_file(key_file(&history)).unwrap();
         let write = |path: &Path| fs::copy(&history, path).map(|_| ());
-        let ran = s.plan.run(&s.settings, at(0), write, |_| Some(1));
+        let ran = s.plan.run(&s.settings, at(0), write, |_, _| Some(1));
         let tell = Some(Trouble::NoKey);
         assert_eq!(ran.step, Step::Failed { tell });
         assert!(s.names().is_empty() && s.listed().is_empty());
@@ -1743,11 +1774,11 @@ mod tests {
         for (act, trouble) in cases {
             let mut s = Setup::new(1);
             fs::write(key_file(&s.data.path().join(HISTORY)), "key").unwrap();
-            s.plan.run(&s.settings, at(0), noise, |_| Some(1));
+            s.plan.run(&s.settings, at(0), noise, |_, _| Some(1));
             let before = s.names();
             assert_eq!(before.len(), 2);
             let disk = AtKey(s.folder.path().to_path_buf(), act);
-            let ran = (s.plan).run_on(&disk, &s.settings, at(1), noise, |_| Some(1));
+            let ran = (s.plan).run_on(&disk, &s.settings, at(1), noise, |_, _| Some(1));
             let tell = Some(trouble);
             assert_eq!(ran.step, Step::Failed { tell });
             // What somebody put there goes at the next run.
@@ -1756,7 +1787,7 @@ mod tests {
                 2 + usize::from(trouble == Trouble::Replaced)
             );
             s.plan.failure = None;
-            s.plan.run(&s.settings, at(0), noise, |_| Some(1));
+            s.plan.run(&s.settings, at(0), noise, |_, _| Some(1));
             assert_eq!(s.names(), before);
             assert_eq!(s.listed().len(), 1);
         }
@@ -1841,14 +1872,14 @@ mod tests {
                     disk.step()?;
                     write(path)
                 };
-                let checks = |path: &Path| disk.step().ok().and_then(|()| check(path));
+                let checks = |path: &Path, _| disk.step().ok().and_then(|()| held(path));
                 let ran = s.plan.run_on(&disk, &s.settings, at(1), writes, checks);
                 let new = match &ran.step {
                     Step::Made { path, .. } => Some(path.clone()),
                     _ => None,
                 };
                 assert!(
-                    new.as_deref().and_then(check).is_some() || check(&old).is_some(),
+                    new.as_deref().and_then(held).is_some() || held(&old).is_some(),
                     "{nth} {dead}"
                 );
                 // The next good run tidies up and leaves exactly the newest one.
