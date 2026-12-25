@@ -143,8 +143,9 @@ fn os_error(what: &str, err: windows::core::Error) -> Error {
 /// What the listener saw at the last change, for a read that gets to it later.
 static LAST: Mutex<Option<Look>> = Mutex::new(None);
 /// Whether the last read wanted a title. Then the listener takes the next one at
-/// the moment of the copy, and otherwise it leaves titles alone.
-static TITLES: AtomicBool = AtomicBool::new(false);
+/// the moment of the copy, and otherwise it leaves titles alone. Before the first
+/// read nobody knows, and asking later could give the title of another page.
+static TITLES: AtomicBool = AtomicBool::new(true);
 /// The change number after our own last write, or 0 if that did not work out.
 static OWN: AtomicU32 = AtomicU32::new(0);
 
