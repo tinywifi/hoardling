@@ -1945,8 +1945,24 @@ fn a_control_acts_only_on_a_press_of_its_own() {
     let button = PointerEventButton::Left;
     let position = LogicalPosition::new(20.0, 14.0);
 
-    // The button goes while the pointer is down on it, and the link moves up into its place.
+    // The button goes while the pointer is down on it, and the link moves up into its place. It has
+    // had a click before.
     let (window, calls) = shifting();
+    let below = LogicalPosition::new(20.0, 42.0);
+    for event in [
+        WindowEvent::PointerMoved { position: below },
+        WindowEvent::PointerPressed {
+            position: below,
+            button,
+        },
+        WindowEvent::PointerReleased {
+            position: below,
+            button,
+        },
+    ] {
+        send(&window, event);
+    }
+    assert_eq!(calls.take(), ["work"]);
     send(&window, WindowEvent::PointerMoved { position });
     send(&window, WindowEvent::PointerPressed { position, button });
     window.set_asks(false);
@@ -1979,14 +1995,21 @@ fn a_control_acts_only_on_a_press_of_its_own() {
     fixture.move_to(entry.x + 20.0, entry.y + 10.0);
     let remove = area_of(&fixture.find("Remove"));
     for x in [entry.x + 20.0, remove.x + 20.0] {
-        let position = LogicalPosition::new(x, entry.y + 10.0);
-        fixture.sheet.set_entries(names(&["one", "two"]));
-        fixture.send(WindowEvent::PointerMoved { position });
-        fixture.send(WindowEvent::PointerPressed { position, button });
-        fixture.sheet.set_entries(names(&["three", "four"]));
-        fixture.send(WindowEvent::PointerReleased { position, button });
-        assert_eq!(fixture.calls(), [""; 0], "at {x}");
-        assert!(!fixture.is_writing(), "at {x}");
+        for anew in [false, true] {
+            let position = LogicalPosition::new(x, entry.y + 10.0);
+            fixture.entries.set_row_data(0, "one".into());
+            fixture.sheet.set_entries(fixture.entries.clone().into());
+            fixture.send(WindowEvent::PointerMoved { position });
+            fixture.send(WindowEvent::PointerPressed { position, button });
+            if anew {
+                fixture.sheet.set_entries(names(&["two", "three"]));
+            } else {
+                fixture.entries.set_row_data(0, "two".into());
+            }
+            fixture.send(WindowEvent::PointerReleased { position, button });
+            assert_eq!(fixture.calls(), [""; 0], "at {x}, {anew}");
+            assert!(!fixture.is_writing(), "at {x}, {anew}");
+        }
     }
 }
 
@@ -3852,6 +3875,17 @@ fn the_filled_button_can_be_read_in_every_state() {
         let hovered = fill();
         drawn.pointer(&button, Some(true));
         let pressed = fill();
+        // The label is written in the ink that belongs on it.
+        let area = area_of(&button);
+        let picture = draw(&drawn.screen);
+        let label = (area.y as usize + 8..area.y as usize + 20).flat_map(|y| {
+            let row = &picture[y * 480..(y + 1) * 480];
+            row[area.x as usize + 12..(area.x + area.width) as usize - 12].iter()
+        });
+        let best = label
+            .map(|pixel| contrast(*pixel, pressed))
+            .fold(1.0, f32::max);
+        assert!(best >= 4.5, "{best} in {scheme:?}");
         assert!(hovered != accent && pressed != hovered && pressed != accent);
         for fill in [accent, hovered, pressed] {
             assert!(contrast(fill, ink) >= 4.5, "{fill:?} in {scheme:?}");

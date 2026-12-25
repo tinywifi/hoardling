@@ -1259,7 +1259,6 @@ export component EntryList inherits Part {
                 // out of sight only comes back into it.
                 if !event.repeat && !(event.text == Key.Backspace && root.lately == Lately.closed) && !root.show(root.current) {
                     root.drop(root.current, root.entries[root.current]);
-                    root.show(min(root.current, root.entries.length - 1));
                 }
             } else {
                 return reject;
@@ -1347,7 +1346,6 @@ export component EntryList inherits Part {
             width: root.wide;
             height: root.adds ? Theme.row : place.height;
             content-height: self.height;
-            interactive: false;
             visible: root.writing;
 
             Rectangle {
