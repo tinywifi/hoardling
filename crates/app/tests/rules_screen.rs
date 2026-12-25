@@ -571,7 +571,7 @@ impl Desk {
         for list in every_list() {
             let old = self.rules.remove(list).unwrap_or_default();
             let (waiting, mut old): (Vec<_>, Vec<_>) =
-                old.into_iter().partition(|kept| self.waits(list, kept));
+                old.into_iter().partition(|kept| self.waits(kept));
             let mut rules = Vec::new();
             for rule in rules_of(&self.loaded.settings, list) {
                 let same = old.iter().position(|kept| kept.rule == rule);
@@ -595,15 +595,16 @@ impl Desk {
     }
 
     /// A new rule without a text is none yet. One for clean-up would remove what it finds until its
-    /// replacement is written, so it waits until it is closed.
-    fn waits(&self, list: &str, kept: &Kept) -> bool {
-        self.new == Some(kept.id) && (kept.rule.is_blank() || list == "clean-replace")
+    /// replacement is written, so it waits for that or until it is closed.
+    fn waits(&self, kept: &Kept) -> bool {
+        let removes = matches!(&kept.rule, Rule::Clean(rule) if rule.replace.is_empty());
+        self.new == Some(kept.id) && (removes || kept.rule.is_blank())
     }
 
     /// Those of the settings, at the places that `compiled` gives them.
     fn in_force(&self, list: &str) -> impl Iterator<Item = &Kept> {
         let all = self.all(list).iter();
-        all.filter(move |kept| !self.waits(list, kept))
+        all.filter(move |kept| !self.waits(kept))
     }
 
     /// The list and the row of a rule. It may be gone.
@@ -789,7 +790,7 @@ impl Desk {
                 name,
                 code,
                 detail: self.detail(&kept.rule).into(),
-                problem: match self.waits(list, kept) {
+                problem: match self.waits(kept) {
                     true => self.new_problem.clone(),
                     false => problem(&self.compiled, list, places.next()),
                 },
@@ -3161,7 +3162,7 @@ fn spaces_belong_to_a_pattern_and_not_to_a_name() {
 }
 
 #[test]
-fn a_new_clean_up_rule_waits_until_it_is_closed() {
+fn a_new_clean_up_rule_waits_for_its_replacement() {
     let fixture = Fixture::new(Settings::default());
     fixture.enter("clean");
     fixture.times(CLEAN_SWITCHES.len(), Key::Tab);
@@ -3190,13 +3191,18 @@ fn a_new_clean_up_rule_waits_until_it_is_closed() {
             _ => panic!("no rule leaves it out"),
         }
     };
-    // Without its replacement it would only remove.
+    // Without it the rule would only remove.
     assert_eq!(cleaned(&fixture), None);
     fixture.write("the");
     fixture.press(Key::Return);
-    assert_eq!(cleaned(&fixture), None);
-    fixture.press(Key::Escape);
     assert_eq!(cleaned(&fixture).as_deref(), Some("the cat"));
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Backspace);
+    fixture.press(Key::Return);
+    assert_eq!(cleaned(&fixture), None);
+    // Whoever closes it means it like this.
+    fixture.press(Key::Escape);
+    assert_eq!(cleaned(&fixture).as_deref(), Some(" cat"));
 }
 
 #[test]
