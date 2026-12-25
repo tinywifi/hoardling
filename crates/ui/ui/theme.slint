@@ -12,6 +12,7 @@ export struct FileColours {
 struct LookStyle {
     list: color, sheet: color, text: color, quiet: color, line: color,
     hover: color, marked: color, accent: color, on-accent: color, match: color, danger: color,
+    tint: color, tint-ink: color, match-ink: color, fine: color,
     space: length, row: length, row-radius: length, field-radius: length,
     small: length, body: length, title: length,
 }
@@ -42,6 +43,7 @@ export global Theme {
             marked: dark ? #202c38 : #e2e9f0, accent: dark ? #8ed0ff : #00569f,
             on-accent: dark ? #000000 : #ffffff, match: dark ? #185178 : #ffe298,
             danger: dark ? #ffaaa9 : #a1172b,
+            tint: transparent, tint-ink: transparent, match-ink: transparent, fine: transparent,
             space: 8px, row: 36px, row-radius: 8px, field-radius: 5px,
             small: 13px, body: 14px, title: 24px,
         } :
@@ -52,6 +54,7 @@ export global Theme {
             marked: dark ? #2e3d35 : #d5decf, accent: dark ? #a01a57 : #96134f,
             on-accent: #ffffff, match: dark ? #435c30 : #bfd0a8,
             danger: dark ? #ffb8a8 : #8b1a10,
+            tint: transparent, tint-ink: transparent, match-ink: transparent, fine: dark ? #f7acc9 : transparent,
             space: 7px, row: 36px, row-radius: 0px, field-radius: 2px,
             small: 13px, body: 14px, title: 20px,
         } :
@@ -62,38 +65,43 @@ export global Theme {
             marked: dark ? #34485e : #d6e1ed, accent: dark ? #3f6080 : #48698a,
             on-accent: dark ? #f6f1e6 : #ffffff, match: #ffd369,
             danger: dark ? #ffb3ae : #9d1e38,
+            tint: transparent, tint-ink: transparent, match-ink: #14202b, fine: dark ? #ffd369 : #285a8b,
             space: 6px, row: 30px, row-radius: 5px, field-radius: 3px,
             small: 12.5px, body: 13px, title: 20px,
         } :
         look == LookName.glide ? {
-            list: dark ? #171d25 : #f0f3f6, sheet: dark ? #202731 : #ffffff,
-            text: dark ? #eff4fb : #182538, quiet: dark ? #b4c4d7 : #4d5e72,
-            line: dark ? #9eb2c6 : #687b8c, hover: dark ? #303b49 : #dae3ec,
-            marked: dark ? #304969 : #e1eeff, accent: dark ? #aed2ff : #1756a7,
-            on-accent: dark ? #000000 : #ffffff, match: dark ? #185178 : #ffe298,
+            list: dark ? #29323e : #f3f6fa, sheet: dark ? #202731 : #ffffff,
+            text: dark ? #eff4fb : #182538, quiet: dark ? #adbdcf : #536478,
+            line: dark ? #9eb2c6 : #66788c, hover: dark ? #354150 : #eaf0f7,
+            marked: dark ? #2e4057 : #e9f2ff, accent: dark ? #aed2ff : #1756a7,
+            on-accent: dark ? #172a43 : #ffffff, match: dark ? #aed2ff : #aacffe,
             danger: dark ? #ffaaa9 : #a1172b,
-            space: 8px, row: 39px, row-radius: 8px, field-radius: 5px,
-            small: 13px, body: 15px, title: 21px,
+            tint: dark ? #304969 : #e1eeff, tint-ink: dark ? #fff : #103768,
+            match-ink: dark ? #172a43 : #103768, fine: transparent,
+            space: 8px, row: 36px, row-radius: 8px, field-radius: 5px,
+            small: 13px, body: 14px, title: 24px,
         } :
         look == LookName.still ? {
-            list: dark ? #1e1a23 : #f2eef7, sheet: dark ? #242429 : #fcfbfe,
+            list: dark ? #313137 : #f2eff7, sheet: dark ? #242429 : #fcfbfe,
             text: dark ? #f8f6fa : #272334, quiet: dark ? #cdcad7 : #605b70,
-            line: dark ? #ac9dbb : #716880, hover: dark ? #3d3549 : #ece6f7,
-            marked: dark ? #503b72 : #ece2fc, accent: dark ? #e2d3ff : #64399d,
-            on-accent: dark ? #000000 : #ffffff, match: dark ? #503b72 : #ffe298,
-            danger: dark ? #ffaaa9 : #a1172b,
-            space: 7px, row: 33px, row-radius: 6px, field-radius: 4px,
-            small: 13px, body: 14px, title: 20px,
+            line: dark ? #91899f : #837992, hover: dark ? #3c3b43 : #eceaf0,
+            marked: dark ? #37353f : #eae7f0, accent: dark ? #e2d3ff : #64399d,
+            on-accent: dark ? #35244e : #ffffff, match: #ffe295,
+            danger: dark ? #ffada8 : #932333,
+            tint: dark ? #503b72 : #ece2fc, tint-ink: transparent, match-ink: #252318, fine: transparent,
+            space: 8px, row: 36px, row-radius: 9px, field-radius: 8px,
+            small: 13px, body: 14px, title: 22px,
         } :
         {
             list: dark ? #30332f : #eeefeb, sheet: dark ? #252725 : #fafaf8,
-            text: dark ? #f2f3ef : #252724, quiet: dark ? #b6bab3 : #60615d,
-            line: dark ? #9eb2a6 : #687068, hover: dark ? #343834 : #e3e6e0,
-            marked: dark ? #30332f : #eeefeb, accent: dark ? #dee2da : #30332f,
-            on-accent: dark ? #000000 : #ffffff, match: dark ? #30513a : #ffe298,
-            danger: dark ? #ffaaa9 : #a1172b,
-            space: 6px, row: 31px, row-radius: 4px, field-radius: 3px,
-            small: 12.5px, body: 13px, title: 20px,
+            text: dark ? #f2f3ef : #252724, quiet: dark ? #b6bab3 : #636460,
+            line: dark ? #969b92 : #73766f, hover: dark ? #393d38 : #e5e7e1,
+            marked: dark ? #363a35 : #e2e5df, accent: dark ? #dee2da : #30332f,
+            on-accent: dark ? #1f221e : #ffffff, match: dark ? #495146 : #d4d9cd,
+            danger: dark ? #ffb8a8 : #8b1a10,
+            tint: transparent, tint-ink: transparent, match-ink: transparent, fine: transparent,
+            space: 7px, row: 31px, row-radius: 5px, field-radius: 4px,
+            small: 12.5px, body: 14px, title: 20px,
         };
 
     out property <color> list: hc ? window-ground : custom ? file.surface : style.list;
@@ -111,12 +119,12 @@ export global Theme {
     out property <color> control-line: custom ? file.control-line : line;
     out property <color> mark: custom ? file.mark : control-line;
     out property <color> focus: hc ? ring : custom ? file.focus
-        : menu && dark ? #f7acc9 : workbench ? (dark ? match : #285a8b) : accent;
+        : style.fine == transparent ? accent : style.fine;
     out property <bool> bookmark: !custom && !hc && (look == LookName.sheet || look == LookName.glide || look == LookName.still);
     out property <bool> outline: !custom && !hc && dark && (menu || workbench);
-    out property <color> selected: bookmark ? (look == LookName.sheet ? sheet : marked) : accent;
-    out property <color> on-selected: bookmark ? text : on-accent;
-    out property <color> on-match: hc ? window-ground : !custom && workbench ? #14202b : text;
+    out property <color> selected: !bookmark ? accent : style.tint == transparent ? sheet : style.tint;
+    out property <color> on-selected: !bookmark ? on-accent : style.tint-ink == transparent ? text : style.tint-ink;
+    out property <color> on-match: hc ? window-ground : custom || style.match-ink == transparent ? text : style.match-ink;
     out property <color> caret: bookmark ? accent : text;
     out property <color> digit: menu ? focus : text;
     out property <color> knot: menu ? digit : text;
@@ -125,7 +133,7 @@ export global Theme {
     out property <color> surface: sheet;
     out property <color> wrong: danger;
     out property <color> refused: hc || custom ? marked : dark ? #6b2a30 : #f4c3c3;
-    out property <color> found: hc ? sheet : !custom && workbench && dark ? #365473 : match;
+    out property <color> found: hc ? sheet : !custom && dark && (workbench || look == LookName.glide || look == LookName.still) ? marked : match;
     out property <color> found-on-marked: custom ? file.found-on-marked : found;
     out property <color> found-on-accent: hc || custom ? accent
         : accent.mix(on-accent.to-hsv().value > 0.5 ? #000000 : #ffffff, 70%);
