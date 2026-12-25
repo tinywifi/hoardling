@@ -267,7 +267,7 @@ pub fn hotkey_warning(warning: Warning, lang: &Lang) -> String {
 }
 
 // No full stop, like the English of `Refused`.
-fn hotkey_refusal(why: &Refused, lang: &Lang) -> String {
+pub(crate) fn hotkey_refusal(why: &Refused, lang: &Lang) -> String {
     let mut shown = "";
     let key = match why {
         Refused::NotACombination => "note.hotkey-no-combination",

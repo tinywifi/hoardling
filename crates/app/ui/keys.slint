@@ -10,9 +10,9 @@ export struct KeyRow {
     section: string,
     // The label says what the key does.
     help: Help,
-    // As a person reads them, two at most.
-    keys: [string],
-    // The keys are not the standard ones, so there is something to go back to.
+    // As a person reads it. Empty if there is none.
+    key: string,
+    // It is not the standard one, so there is something to go back to.
     changed: bool,
     // A warning about the key, or why it does not work.
     note: string,
@@ -21,7 +21,6 @@ export struct KeyRow {
 export struct KeyWords {
     list: string,
     press: string,
-    add: string,
     remove: string,
     standard: string,
     cancel: string,
@@ -35,8 +34,6 @@ export global KeyList {
     // What stands in the search field of the frame.
     in property <string> typed;
     in-out property <int> current;
-    // Which of the two keys of the current row the keys work on.
-    in-out property <int> chosen;
 
     // The id of the row that records. Empty if none does.
     in property <string> recording;
@@ -47,9 +44,9 @@ export global KeyList {
     in property <bool> refused;
 
     callback search(text: string);
-    // Starts the recorder for the key at `slot`, which is one past the last for a new one.
-    callback record(id: string, slot: int);
-    callback remove(id: string, slot: int, was: string);
+    // Starts the recorder.
+    callback record(id: string);
+    callback remove(id: string, was: string);
     callback reset(id: string);
     // Leaves the recorder without setting a key.
     callback cancel();
@@ -82,13 +79,11 @@ component Line inherits VerticalLayout {
     in property <bool> focused;
     in property <bool> recording;
     callback picked();
-    callback recorded(slot: int);
+    callback recorded();
 
     property <bool> selected: root.current && !root.recording;
     property <color> ink: root.selected ? Theme.on-accent : Theme.text;
     property <color> faint: root.selected ? Theme.on-accent : Theme.quiet;
-
-    function count() -> int { return root.data.keys.length; }
 
     if !root.data.section.is-empty: Rectangle {
         height: Theme.row;
@@ -109,11 +104,11 @@ component Line inherits VerticalLayout {
         head: Theme.row;
 
         accessible-role: list-item;
-        accessible-label: root.data.help.label + ", " + (root.count() == 0 ? KeyList.words.none : root.data.keys[0] + (root.count() > 1 ? ", " + root.data.keys[1] : "")) + (root.recording ? ", " + KeyList.words.press : "");
+        accessible-label: root.data.help.label + ", " + (root.data.key.is-empty ? KeyList.words.none : root.data.key) + (root.recording ? ", " + KeyList.words.press : "");
         accessible-description: row.spoken + (root.data.note.is-empty ? "" : " " + root.data.note);
         accessible-item-selectable: true;
         accessible-item-selected: root.current;
-        accessible-action-default => { root.recorded(0); }
+        accessible-action-default => { root.recorded(); }
 
         area := VerticalLayout {
             padding-top: 1px;
@@ -142,17 +137,10 @@ component Line inherits VerticalLayout {
                             color: root.ink;
                         }
 
-                        if row.pointed && !root.recording && root.count() == 1: Word {
-                            text: KeyList.words.add;
-                            ink: root.faint;
-                            clicked => { root.recorded(1); }
-                        }
-                        if row.pointed && !root.recording && root.count() > 0: Word {
+                        if row.pointed && !root.recording && !root.data.key.is-empty: Word {
                             text: KeyList.words.remove;
                             ink: root.faint;
-                            clicked => {
-                                KeyList.remove(root.data.id, root.current && KeyList.chosen == 1 && root.count() > 1 ? 1 : 0, root.data.keys[root.current && KeyList.chosen == 1 && root.count() > 1 ? 1 : 0]);
-                            }
+                            clicked => { KeyList.remove(root.data.id, root.data.key); }
                         }
                         if row.pointed && !root.recording && root.data.changed: Word {
                             text: KeyList.words.standard;
@@ -160,35 +148,20 @@ component Line inherits VerticalLayout {
                             clicked => { KeyList.reset(root.data.id); }
                         }
 
-                        if !root.recording && root.count() == 0: unset := TouchArea {
-                            clicked => { root.recorded(0); }
+                        if !root.recording: TouchArea {
+                            horizontal-stretch: 0;
+                            clicked => { root.recorded(); }
 
-                            QuietLabel {
-                                accessible-role: none;
-                                height: parent.height;
-                                text: KeyList.words.none;
-                                color: root.faint;
-                            }
-                        }
-
-                        if !root.recording && root.count() > 0: HorizontalLayout {
-                            spacing: 2 * Theme.gap;
-
-                            for key[slot] in root.data.keys: TouchArea {
-                                clicked => { root.recorded(slot); }
-
-                                chord := Label {
+                            HorizontalLayout {
+                                if root.data.key.is-empty: QuietLabel {
                                     accessible-role: none;
-                                    height: parent.height;
-                                    text: key;
-                                    color: root.ink;
+                                    text: KeyList.words.none;
+                                    color: root.faint;
                                 }
-
-                                // Which of two the keys work on.
-                                if root.selected && root.count() > 1 && KeyList.chosen == slot: Rectangle {
-                                    y: parent.height - 5px;
-                                    height: 1px;
-                                    background: root.ink;
+                                if !root.data.key.is-empty: Label {
+                                    accessible-role: none;
+                                    text: root.data.key;
+                                    color: root.ink;
                                 }
                             }
                         }
@@ -249,8 +222,7 @@ export component KeysScreen inherits Rectangle {
     out property <bool> recording: !KeyList.recording.is-empty;
     out property <bool> can-record: !root.recording && KeyList.rows.length > 0;
     property <KeyRow> marked: KeyList.rows[KeyList.current];
-    out property <bool> can-add: root.can-record && root.marked.keys.length == 1;
-    out property <bool> can-remove: root.can-record && root.marked.keys.length > 0;
+    out property <bool> can-remove: root.can-record && !root.marked.key.is-empty;
     out property <bool> can-reset: root.can-record && root.marked.changed;
 
     background: Theme.surface;
@@ -262,7 +234,6 @@ export component KeysScreen inherits Rectangle {
     property <string> typed: KeyList.typed;
     changed typed => {
         KeyList.current = 0;
-        KeyList.chosen = 0;
         clips.content-y = 0;
         KeyList.search(root.typed);
     }
@@ -270,17 +241,16 @@ export component KeysScreen inherits Rectangle {
     function go(to: int) {
         if root.count > 0 {
             KeyList.current = to.clamp(0, root.count - 1);
-            KeyList.chosen = 0;
-            // The rows beside it stay in view too, clear of the fade at the lower edge.
+                // The rows beside it stay in view too, clear of the fade at the lower edge.
             clips.ensure-row-visible(max(KeyList.current - 1, 0), ScrollBehavior.instant);
             clips.ensure-row-visible(min(KeyList.current + 1, root.count - 1), ScrollBehavior.instant);
         }
     }
 
-    function start(slot: int) {
+    function start() {
         if root.count > 0 {
             Describe.close();
-            KeyList.record(root.marked.id, slot);
+            KeyList.record(root.marked.id);
         }
     }
 
@@ -290,11 +260,8 @@ export component KeysScreen inherits Rectangle {
 
     function handle(event: KeyEvent) -> EventResult {
         let row = root.marked;
-        let keys = row.keys.length;
-        let slot = min(KeyList.chosen, max(keys - 1, 0));
-        let only-shift = event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta;
-        if event.text == Key.Return && !event.repeat && (Keys.alone(event) || (only-shift && keys == 1)) {
-            root.start(only-shift ? 1 : slot);
+        if event.text == Key.Return && !event.repeat && Keys.alone(event) {
+            root.start();
         } else if Keys.alone(event) && event.text == Key.UpArrow {
             root.go(KeyList.current - 1);
         } else if Keys.alone(event) && event.text == Key.DownArrow {
@@ -307,11 +274,9 @@ export component KeysScreen inherits Rectangle {
             root.go(0);
         } else if Keys.alone(event) && event.text == Key.End {
             root.go(root.count - 1);
-        } else if Keys.alone(event) && (event.text == Key.LeftArrow || event.text == Key.RightArrow) && keys > 1 {
-            KeyList.chosen = event.text == Key.LeftArrow ? 0 : 1;
-        } else if Keys.remove(event) && keys > 0 {
+        } else if Keys.remove(event) && !row.key.is-empty {
             if !event.repeat {
-                KeyList.remove(row.id, slot, row.keys[slot]);
+                KeyList.remove(row.id, row.key);
             }
         } else if event.text == "r" && event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && row.changed {
             if !event.repeat {
@@ -360,14 +325,12 @@ export component KeysScreen inherits Rectangle {
                 picked => {
                     scope.focus();
                     KeyList.current = index;
-                    KeyList.chosen = 0;
-                }
-                recorded(slot) => {
+                            }
+                recorded => {
                     scope.focus();
                     KeyList.current = index;
-                    KeyList.chosen = slot;
                     Describe.close();
-                    KeyList.record(item.id, slot);
+                    KeyList.record(item.id);
                 }
             }
         }

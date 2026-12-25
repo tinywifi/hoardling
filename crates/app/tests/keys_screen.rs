@@ -8,10 +8,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use hoardling::help::{self, Control};
-use hoardling::hotkeys::{self, Hotkeys, Press, Target};
+use hoardling::hotkeys::{self, Hotkeys, Press, Refusal, Target};
 use hoardling::keymap::{self, Keymap};
 use hoardling::lang::Lang;
 use hoardling::settings::{CommandHotkey, Settings};
+use hoardling::settings_view;
 use hoardling_core::ClipId;
 use hoardling_sys::{Error, HotkeyProblem};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
@@ -19,8 +20,8 @@ use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
-    ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
-    SharedString, VecModel,
+    ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+    VecModel,
 };
 
 slint::slint! {
@@ -32,7 +33,6 @@ slint::slint! {
 
     export component Frame inherits Window {
         out property <bool> recording: screen.recording;
-        out property <bool> can-add: screen.can-add;
         out property <bool> can-remove: screen.can-remove;
         out property <bool> can-reset: screen.can-reset;
 
@@ -95,7 +95,6 @@ fn words(lang: &Lang) -> KeyWords {
     KeyWords {
         list: say("keys.list"),
         press: say("keys.press"),
-        add: say("keys.add"),
         remove: say("keys.remove"),
         standard: say("keys.standard"),
         cancel: say("keys.cancel"),
@@ -104,31 +103,15 @@ fn words(lang: &Lang) -> KeyWords {
     }
 }
 
-fn names(names: &[String]) -> ModelRc<SharedString> {
-    let names: Vec<SharedString> = names.iter().map(|name| name.as_str().into()).collect();
-    ModelRc::new(VecModel::from(names))
-}
-
 impl App {
     fn command_help(&self, id: &str) -> Help {
-        let (command, which) = id.split_once(':').unwrap_or((id, ""));
-        let Some(entry) = help::entry(command) else {
-            return Help {
-                label: id.into(),
-                ..Help::default()
-            };
-        };
-        let label = self.lang.label(entry);
-        let label = if which.is_empty() {
-            label.to_string()
-        } else {
-            label
-                .replace("1, 2 or 3", which)
-                .replace("1, 2 oder 3", which)
-        };
+        let command = id.split(':').next().unwrap_or(id);
+        let description = help::entry(command).map(|entry| self.lang.text(entry));
         Help {
-            label: label.into(),
-            description: self.lang.text(entry).into(),
+            label: hotkeys::command_name(id, &self.lang)
+                .unwrap_or_else(|| id.into())
+                .into(),
+            description: description.unwrap_or_default().into(),
             cost: "".into(),
         }
     }
@@ -140,47 +123,37 @@ impl App {
         }
     }
 
-    fn holder(&self, target: &Target) -> String {
-        let say = |key: &str| self.lang.say(key, &[]);
-        match target {
-            Target::Window => say("keys.holder.window"),
-            Target::Clip(_) => say("keys.holder.clip"),
-            Target::Group(_) => say("keys.holder.group"),
-            Target::Command(id) => {
-                let label = self.command_help(id).label;
-                self.lang
-                    .say("keys.holder.command", &[("name", label.as_str())])
-            }
-        }
-    }
-
     fn global_row(&self, id: String, help: Help, target: &Target) -> KeyRow {
         let keys = self.table.keys(target);
-        let shown = keys.map(|keys| vec![hotkeys::name(keys, |_| None)]);
-        let note = self.table.problems();
-        let note = note.iter().find(|problem| problem.target == *target);
+        let shown = keys.map(|keys| hotkeys::name(keys, |_| None));
+        let problems = self.table.problems();
+        let problem = problems.iter().find(|problem| problem.target == *target);
+        // A warning comes from the key itself, so it is still there after any change.
+        let warning = keys.and_then(|keys| keymap::global_hotkey(keys).ok()?.warning);
+        let note = match (problem, warning) {
+            (Some(problem), _) => problem.why.sentence(&self.lang),
+            (None, Some(warning)) => settings_view::hotkey_warning(warning, &self.lang),
+            (None, None) => String::new(),
+        };
         let standard = Settings::default().hotkey;
         KeyRow {
             id: id.into(),
             section: "".into(),
             help,
-            keys: names(&shown.unwrap_or_default()),
+            key: shown.unwrap_or_default().into(),
             changed: *target == Target::Window && keys != Some(standard.as_str()),
-            note: note.map_or("", |problem| &problem.sentence).into(),
+            note: note.into(),
         }
     }
 
     fn window_row(&self, id: &str) -> KeyRow {
         let chord = self.keymap.chord(id);
-        let shown: Vec<String> = (!chord.is_empty())
-            .then(|| hotkeys::name(chord, |_| None))
-            .into_iter()
-            .collect();
+        let shown = (!chord.is_empty()).then(|| hotkeys::name(chord, |_| None));
         KeyRow {
             id: format!("window/{id}").into(),
             section: "".into(),
             help: self.command_help(id),
-            keys: names(&shown),
+            key: shown.unwrap_or_default().into(),
             changed: chord != Keymap::default().chord(id),
             note: "".into(),
         }
@@ -248,10 +221,7 @@ impl App {
         let typed = typed.to_lowercase();
         let fits = |row: &KeyRow| {
             row.help.label.to_lowercase().contains(&typed)
-                || row
-                    .keys
-                    .iter()
-                    .any(|key| key.to_lowercase().contains(&typed))
+                || row.key.to_lowercase().contains(&typed)
         };
         let mut rows = Vec::new();
         for (heading, section) in [
@@ -287,42 +257,22 @@ impl App {
         }
     }
 
-    /// Sets the keys of a row. `Ok` is the warning to show with it.
-    fn take(&mut self, id: &str, chord: &str) -> Result<String, String> {
+    /// Sets the key of a row.
+    fn take(&mut self, id: &str, chord: &str) -> Result<(), String> {
         if let Some(target) = self.target(id) {
-            return match self.table.set(&self.system, target, chord) {
-                Ok(hotkey) => {
-                    let warning = hotkey.warning;
-                    let warning =
-                        warning.map(|w| hoardling::settings_view::hotkey_warning(w, &self.lang));
-                    Ok(warning.unwrap_or_default())
-                }
-                Err(refusal) => Err(match refusal.holder {
-                    Some(holder) => self.lang.say(
-                        "keys.refused.used",
-                        &[
-                            ("keys", &hotkeys::name(chord, |_| None)),
-                            ("holder", &self.holder(&holder)),
-                        ],
-                    ),
-                    None => refusal.sentence,
-                }),
-            };
+            let set = self.table.set(&self.system, target, chord);
+            return set.map(drop).map_err(|why| why.sentence(&self.lang));
         }
         let command = id.strip_prefix("window/").unwrap_or(id).to_string();
         let taken = self.keymap.command(chord).filter(|other| *other != command);
         if let Some(other) = taken {
-            let holder = self.holder(&Target::Command(other.into()));
-            return Err(self.lang.say(
-                "keys.refused.used",
-                &[
-                    ("keys", &hotkeys::name(chord, |_| None)),
-                    ("holder", &holder),
-                ],
-            ));
+            let why = Refusal::Used {
+                keys: hotkeys::name(chord, |_| None),
+                holder: Target::Command(other.into()),
+            };
+            return Err(why.sentence(&self.lang));
         }
-        self.keymap.bind(&command, Some(chord))?;
-        Ok(String::new())
+        self.keymap.bind(&command, Some(chord))
     }
 
     fn remove(&mut self, id: &str) {
@@ -401,11 +351,13 @@ fn press(frame: &Frame, app: &mut App, press: Press) {
         return stop(frame, app);
     }
     app.held = None;
-    let global = list.get_recording().starts_with("global/");
-    let modifier = ["Control", "Shift", "Alt", "Meta", "Super"]
-        .iter()
-        .any(|m| press.code.starts_with(m));
-    if modifier {
+    let id = list.get_recording();
+    let recorded = match id.strip_prefix("window/") {
+        Some(command) => hotkeys::record_window(command, press),
+        None => hotkeys::record(press),
+    };
+    // Only modifiers are down.
+    let Some(recorded) = recorded else {
         let held = [
             (press.ctrl, "Ctrl"),
             (press.alt, "Alt"),
@@ -415,11 +367,6 @@ fn press(frame: &Frame, app: &mut App, press: Press) {
         let held: Vec<_> = held.iter().filter(|h| h.0).map(|h| h.1).collect();
         list.set_pressed(hotkeys::name(&held.join("+"), |_| None).into());
         return;
-    }
-    let recorded = if global {
-        hotkeys::record(press).unwrap_or_else(|| Err(String::new()))
-    } else {
-        window_keys(press)
     };
     match recorded {
         Ok(recorded) => {
@@ -427,32 +374,11 @@ fn press(frame: &Frame, app: &mut App, press: Press) {
             list.set_refused(false);
             app.held = Some(recorded.chord);
         }
-        Err(sentence) => {
+        Err(why) => {
             list.set_pressed("".into());
-            say_refused(frame, &sentence);
+            say_refused(frame, &why.sentence(&app.lang));
         }
     }
-}
-
-// The logic records only hotkeys, which need a modifier. This is what it lacks for the window.
-fn window_keys(press: Press) -> Result<hotkeys::Recorded, String> {
-    let key = press.code.strip_prefix("Key");
-    let key = key.or_else(|| press.code.strip_prefix("Digit"));
-    let key = key.or_else(|| press.code.strip_prefix("Arrow"));
-    let held = [
-        (press.ctrl, "Ctrl+"),
-        (press.alt, "Alt+"),
-        (press.shift, "Shift+"),
-        (press.meta, "Cmd+"),
-    ];
-    let mut chord: String = held.iter().filter(|h| h.0).map(|h| h.1).collect();
-    chord.push_str(key.unwrap_or(press.code));
-    let name = hotkeys::name(&chord, |_| None);
-    Ok(hotkeys::Recorded {
-        chord,
-        name,
-        warning: None::<keymap::Warning>,
-    })
 }
 
 /// The key that was held is let go.
@@ -462,16 +388,9 @@ fn release(frame: &Frame, app: &mut App, model: &VecModel<KeyRow>) {
     };
     let id = frame.global::<KeyList>().get_recording();
     match app.take(&id, &chord) {
-        Ok(warning) => {
+        Ok(()) => {
             stop(frame, app);
             refill(frame, app, model);
-            let current = frame.global::<KeyList>().get_current() as usize;
-            if let Some(mut row) = model.row_data(current)
-                && !warning.is_empty()
-            {
-                row.note = warning.into();
-                model.set_row_data(current, row);
-            }
         }
         Err(sentence) => say_refused(frame, &sentence),
     }
@@ -486,11 +405,11 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<KeyRow>>) 
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
     list.on_search(move |_| refill(&weak.unwrap(), &a.borrow(), &m));
     let (weak, a) = (frame.as_weak(), app.clone());
-    list.on_record(move |id, _| start(&weak.unwrap(), &a.borrow(), &id));
+    list.on_record(move |id| start(&weak.unwrap(), &a.borrow(), &id));
     let (weak, a) = (frame.as_weak(), app.clone());
     list.on_cancel(move || stop(&weak.unwrap(), &mut a.borrow_mut()));
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
-    list.on_remove(move |id, _, _| {
+    list.on_remove(move |id, _| {
         a.borrow_mut().remove(&id);
         refill(&weak.unwrap(), &a.borrow(), &m);
     });
@@ -530,9 +449,9 @@ fn app(language: &str) -> App {
         clips: vec![(
             ClipId(7),
             "Best regards, Mira Holub".into(),
-            "Ctrl+Alt+M".into(),
+            "Ctrl+Shift+F5".into(),
         )],
-        groups: vec![(3, "Invoices".into(), "Ctrl+Alt+I".into())],
+        groups: vec![(3, "Invoices".into(), "Ctrl+Shift+F6".into())],
         held: None,
     };
     let wanted = app.wanted();
@@ -544,7 +463,7 @@ struct Fixture {
     frame: Frame,
     app: Rc<RefCell<App>>,
     model: Rc<VecModel<KeyRow>>,
-    removed: Rc<RefCell<Vec<(String, i32, String)>>>,
+    removed: Rc<RefCell<Vec<(String, String)>>>,
 }
 
 impl Fixture {
@@ -625,9 +544,9 @@ impl Fixture {
         assert_eq!(self.marked().id, id);
     }
 
-    fn keys(&self, id: &str) -> Vec<String> {
+    fn key(&self, id: &str) -> String {
         let row = self.model.iter().find(|row| row.id == id).unwrap();
-        row.keys.iter().map(String::from).collect()
+        row.key.into()
     }
 
     fn rows_in_view(&self) -> Vec<ElementHandle> {
@@ -638,8 +557,8 @@ impl Fixture {
 
     fn note_removals(&self) {
         let removed = self.removed.clone();
-        self.list().on_remove(move |id, slot, was| {
-            removed.borrow_mut().push((id.into(), slot, was.into()));
+        self.list().on_remove(move |id, was| {
+            removed.borrow_mut().push((id.into(), was.into()));
         });
     }
 }
@@ -663,22 +582,22 @@ fn the_keyboard_records_removes_and_goes_back() {
     fixture.press(Key::Delete);
     assert_eq!(fixture.list().get_recording(), "global/command/pause");
     assert_eq!(fixture.marked().id, "global/command/pause");
-    assert_eq!(fixture.keys("global/command/pause"), ["Ctrl+Alt+P"]);
+    assert_eq!(fixture.key("global/command/pause"), "Ctrl+Alt+P");
 
     fixture.press(Key::Escape);
     assert_eq!(fixture.list().get_recording(), "");
-    assert_eq!(fixture.keys("global/command/pause"), ["Ctrl+Alt+P"]);
+    assert_eq!(fixture.key("global/command/pause"), "Ctrl+Alt+P");
 
     fixture.press(Key::Delete);
-    assert!(fixture.keys("global/command/pause").is_empty());
+    assert_eq!(fixture.key("global/command/pause"), "");
     assert!(!fixture.frame.get_can_remove());
 
     fixture.go_to("window/paste");
     fixture.press(Key::Delete);
-    assert!(fixture.keys("window/paste").is_empty());
+    assert_eq!(fixture.key("window/paste"), "");
     assert!(fixture.frame.get_can_reset());
     fixture.with(Key::Control, "r");
-    assert_eq!(fixture.keys("window/paste"), ["Enter"]);
+    assert_eq!(fixture.key("window/paste"), "Enter");
     assert!(!fixture.frame.get_can_reset());
 
     fixture.press(Key::End);
@@ -688,39 +607,6 @@ fn the_keyboard_records_removes_and_goes_back() {
     );
     fixture.press(Key::Home);
     assert_eq!(fixture.marked().id, "global/window");
-}
-
-#[test]
-fn a_second_key_is_added_and_chosen_with_left_and_right() {
-    let fixture = Fixture::new();
-    let slots = Rc::new(RefCell::new(Vec::new()));
-    let seen = slots.clone();
-    fixture
-        .list()
-        .on_record(move |_, slot| seen.borrow_mut().push(slot));
-    fixture.note_removals();
-    assert!(fixture.frame.get_can_add());
-    fixture.with(Key::Shift, Key::Return);
-
-    // The logic keeps one key each, so the row with two is made here.
-    let mut row = fixture.marked();
-    row.keys = names(&["Alt+Shift+V".into(), "F9".into()]);
-    fixture.model.set_row_data(0, row);
-    wait(1);
-    assert!(!fixture.frame.get_can_add());
-    fixture.press(Key::RightArrow);
-    fixture.press(Key::Return);
-    fixture.press(Key::Delete);
-    fixture.press(Key::LeftArrow);
-    fixture.press(Key::Delete);
-    assert_eq!(*slots.borrow(), [1, 1]);
-    assert_eq!(
-        *fixture.removed.borrow(),
-        [
-            ("global/window".into(), 1, "F9".into()),
-            ("global/window".into(), 0, "Alt+Shift+V".into()),
-        ]
-    );
 }
 
 #[test]
@@ -738,13 +624,10 @@ fn the_recorder_shows_what_is_held_and_takes_it_on_release() {
         fixture.list().get_pressed(),
         hotkeys::name("Ctrl+Shift+F13", |_| None)
     );
-    assert_eq!(
-        fixture.keys("global/command/skip-next"),
-        Vec::<String>::new()
-    );
+    assert_eq!(fixture.key("global/command/skip-next"), "");
     fixture.release();
     assert_eq!(fixture.list().get_recording(), "");
-    assert_eq!(fixture.keys("global/command/skip-next").len(), 1);
+    assert_ne!(fixture.key("global/command/skip-next"), "");
     assert_eq!(fixture.marked().id, "global/command/skip-next");
 }
 
@@ -794,16 +677,20 @@ fn a_refused_key_says_why_and_the_recorder_stays() {
 }
 
 #[test]
-fn a_character_of_altgr_is_warned_about_on_the_row() {
+fn a_character_of_altgr_stays_warned_about_after_the_list_changes() {
     let fixture = Fixture::new();
     fixture.go_to("global/command/skip-next");
     fixture.press(Key::Return);
     fixture.record("KeyE", true, true, false);
     fixture.release();
-    assert_eq!(
-        fixture.marked().note.contains("AltGr"),
-        !cfg!(target_os = "macos")
-    );
+    let warned = !cfg!(target_os = "macos");
+    assert_eq!(fixture.marked().note.contains("AltGr"), warned);
+    fixture.list().set_typed("skip".into());
+    wait(1);
+    fixture.list().set_typed("".into());
+    wait(1);
+    fixture.go_to("global/command/skip-next");
+    assert_eq!(fixture.marked().note.contains("AltGr"), warned);
 }
 
 #[test]
@@ -813,10 +700,14 @@ fn keys_of_the_window_take_escape_with_a_modifier_and_name_the_holder() {
     fixture.press(Key::Return);
     fixture.record("Enter", false, false, false);
     fixture.release();
-    assert!(fixture.list().get_message().contains("Paste"));
+    // Enter pastes, so no other command can have it.
+    assert!(fixture.list().get_message().contains("Enter only pastes"));
+    fixture.record("K", true, false, false);
+    fixture.release();
+    assert!(fixture.list().get_message().contains("already used"));
     fixture.record("Escape", false, false, true);
     fixture.release();
-    assert_eq!(fixture.keys("window/preview"), ["Shift+Escape"]);
+    assert_eq!(fixture.key("window/preview"), "Shift+Escape");
 }
 
 #[test]
@@ -916,7 +807,9 @@ fn a_screen_reader_gets_names_states_and_descriptions() {
     assert_eq!(rows[0].accessible_item_selected(), Some(true));
     assert_eq!(rows[1].accessible_item_selected(), Some(false));
     let pause = help::entry("pause").unwrap().text;
-    assert_eq!(rows[1].accessible_description().unwrap(), pause);
+    // Outside macOS the key of pause is a character with AltGr, and the warning is read with it.
+    let described = rows[1].accessible_description().unwrap();
+    assert!(described.starts_with(&pause), "{described}");
     assert!(rows[2].accessible_label().unwrap().ends_with(", no key"));
     rows[1].invoke_accessible_default_action();
     wait(1);
@@ -926,7 +819,7 @@ fn a_screen_reader_gets_names_states_and_descriptions() {
 #[test]
 fn only_the_rows_in_view_are_built_and_long_words_keep_their_height() {
     let fixture = Fixture::new();
-    let row = fixture.model.row_data(1).unwrap();
+    let row = fixture.model.row_data(0).unwrap();
     let rows: Vec<KeyRow> = (0..10_000)
         .map(|at| {
             let mut row = row.clone();
@@ -979,7 +872,7 @@ fn pictures() {
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
 
     type Set = fn(&Fixture);
-    let states: [(&str, &str, u32, u32, Set); 11] = [
+    let states: [(&str, &str, u32, u32, Set); 10] = [
         ("rest", "en", 720, 360, |_| ()),
         ("window-keys", "en", 720, 360, |f| f.go_to("window/paste")),
         ("hover", "en", 720, 360, |f| {
@@ -1004,13 +897,6 @@ fn pictures() {
             f.press(Key::Return);
             f.record("KeyE", true, true, false);
             f.release();
-        }),
-        ("two-keys", "en", 720, 360, |f| {
-            let mut row = f.marked();
-            row.keys = names(&["Alt+Shift+V".into(), "F13".into()]);
-            f.model.set_row_data(0, row);
-            wait(1);
-            f.press(Key::RightArrow);
         }),
         ("searched", "en", 720, 360, |f| {
             f.list().set_typed("paste".into());

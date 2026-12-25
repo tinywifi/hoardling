@@ -66,13 +66,14 @@ impl Keymap {
             })?,
             None => String::new(),
         };
-        if is_typed(&chord) {
-            return Err(format!(
-                "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
-            ));
-        }
-        if ["Enter", "Numenter"].contains(&split_chord(&chord).1) && !suits_enter(id) {
-            return Err(format!("{chord} only pastes, copies or opens"));
+        match bar(id, &chord) {
+            Some(Bar::Typing) => {
+                return Err(format!(
+                    "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
+                ));
+            }
+            Some(Bar::Enter) => return Err(format!("{chord} only pastes, copies or opens")),
+            None => {}
         }
         if chord.is_empty() && default_chord(id).is_none() {
             self.bindings.remove(id);
@@ -267,6 +268,22 @@ fn can_be_registered(key: &str) -> bool {
                 || is_function_key(key)
                 || (key.strip_prefix("Num")).is_some_and(|rest| ON_NUMBER_PAD.contains(&rest))
         }
+    }
+}
+
+/// Why a chord cannot be a key of the window for one command.
+pub(crate) enum Bar {
+    Typing,
+    Enter,
+}
+
+pub(crate) fn bar(id: &str, chord: &str) -> Option<Bar> {
+    if is_typed(chord) {
+        Some(Bar::Typing)
+    } else if ["Enter", "Numenter"].contains(&split_chord(chord).1) && !suits_enter(id) {
+        Some(Bar::Enter)
+    } else {
+        None
     }
 }
 
