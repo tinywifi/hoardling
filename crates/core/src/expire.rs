@@ -108,3 +108,44 @@ fn remove_unchanged(conn: &Connection, (id, seq): Doomed) -> rusqlite::Result<()
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Capture, Format};
+
+    #[test]
+    fn a_clip_kept_or_used_after_it_was_picked_stays() {
+        let mut store = Store::in_memory().unwrap();
+        for i in 1..=5 {
+            let formats = vec![Format {
+                name: "text/plain".into(),
+                data: format!("clip {i}").into(),
+            }];
+            let clip = Capture {
+                formats,
+                source_app: None,
+                at: i,
+            };
+            store.add(&clip).unwrap();
+        }
+        let rule = Expiry {
+            max_clips: Some(1),
+            max_age_days: None,
+        };
+        let doomed = store.doomed(&rule, 0).unwrap();
+        assert_eq!(doomed.len(), 4);
+        // Another connection can do this before the lock is taken.
+        store.set_keep(ClipId(2), true).unwrap();
+        store.touch(ClipId(3), 6).unwrap();
+
+        assert!(!store.remove(&doomed).unwrap());
+        let left: Vec<i64> = store
+            .recent(10, None)
+            .unwrap()
+            .iter()
+            .map(|r| r.id.0)
+            .collect();
+        assert_eq!(left, [3, 5, 2]);
+    }
+}
