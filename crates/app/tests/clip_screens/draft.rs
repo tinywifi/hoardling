@@ -150,8 +150,12 @@ impl Draft {
             // A joined emoji is one letter of up to 25 bytes and more.
             let from = self.text.floor_char_boundary(at.saturating_sub(REACH.0));
             let to = self.text.ceil_char_boundary(at.saturating_add(REACH.0));
-            let letters = self.text[from..to].graphemes(true).count().max(1);
-            let reach = 2 * page.saturating_mul(to - from) / letters;
+            let near = &self.text[from..to];
+            let letters = near.graphemes(true).count().max(1);
+            // `page` takes them for narrow, and these are at least twice as wide. Slint also needs more
+            // time to lay them out.
+            let pages = if is_wide(near) { 1 } else { 2 };
+            let reach = pages * page.saturating_mul(to - from) / letters;
             let reach = reach.clamp(REACH.0, REACH.1);
             self.stop_before(at.saturating_sub(reach))..self.stop_after(at.saturating_add(reach))
         };
@@ -297,6 +301,12 @@ impl Draft {
             self.done.push(step);
         }
     }
+}
+
+/// Whether most of it is Chinese, Japanese, Korean or emoji.
+fn is_wide(text: &str) -> bool {
+    let wide = text.chars().filter(|&letter| letter >= '\u{2e80}').count();
+    wide * 2 > text.chars().count()
 }
 
 #[test]
@@ -561,10 +571,18 @@ fn a_save_from_another_program_is_one_step_with_its_line_ends() {
     assert_eq!(draft.done.len(), 5);
 }
 
-/// The view needs at least two pages on each side to roll, however many bytes a letter has.
+/// The view needs more than itself on each side to roll, however many bytes a letter has. A wide
+/// letter takes the place of two.
 #[test]
 fn a_part_has_enough_letters() {
-    for letter in ["a", "я", "日", "🇯🇵", "👨‍👩‍👧‍👦"] {
+    for (letter, pages) in [
+        ("a", 2),
+        ("я", 2),
+        ("ไ", 2),
+        ("日", 1),
+        ("🇯🇵", 1),
+        ("👨‍👩‍👧‍👦", 1),
+    ] {
         let text = format!("{}\n", letter.repeat(60)).repeat(1_500);
         let mut draft = Draft::new(&text);
         let middle = text.floor_char_boundary(text.len() / 2);
@@ -573,10 +591,11 @@ fn a_part_has_enough_letters() {
             let part = draft.part();
             for side in [part.start..middle, middle..part.end] {
                 let letters = text[side].graphemes(true).count();
-                assert!(letters > 2 * page * 9 / 10, "{letter} {page} {letters}");
+                assert!(letters > pages * page * 9 / 10, "{letter} {page} {letters}");
             }
+            // Each letter more costs time with every key.
+            let most = 2 * (pages * page * letter.len()).max(REACH.0) * 11 / 10;
+            assert!(part.len() < most + 2 * LINE, "{letter} {page} {part:?}");
         }
-        draft.show(middle, 1_500);
-        assert!(draft.part().len() < 6 * 1_500 * letter.len() + 40_000);
     }
 }
