@@ -9,6 +9,8 @@ export global Frame {
     in property <string> section;
     // Goes up when the screen that is there has to open once more: at another `at` or with other content.
     in property <int> asks;
+    // The question was asked by a screen, which it goes back to.
+    in property <bool> asked-by-screen;
     // Changes with every change of the screen: its name and a number that goes up.
     in property <string> turn;
     // Stands in the head in the place of the search field. Empty where the field searches.

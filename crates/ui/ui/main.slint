@@ -957,7 +957,7 @@ export component MainWindow inherits Window {
 
     property <bool> focused: input.has-focus || gear.has-focus;
     // Where a click elsewhere closes the window. On every other screen people look something up there.
-    property <bool> brief: Frame.shown == Screen.clips || Frame.shown == Screen.commands;
+    property <bool> brief: Frame.shown == Screen.clips || (Frame.shown == Screen.commands && !Frame.asked-by-screen);
     property <bool> searched: Frame.title.is-empty;
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;

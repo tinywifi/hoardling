@@ -775,6 +775,22 @@ fn losing_the_focus_closes_the_list_and_not_a_screen() {
 }
 
 #[test]
+fn losing_the_focus_closes_a_question_only_over_the_clips() {
+    for (asked_from, stays) in [(Screen::Clips, false), (Screen::Rules, true)] {
+        let app = App::open_with(&["one"]);
+        if asked_from != Screen::Clips {
+            app.go(asked_from);
+        }
+        let rows = |_: &str| vec![answer("yes", "Yes", "")];
+        app.view.choose("Really?", rows, |_, _, _| Ok(()));
+        app.arrived(Screen::Commands);
+        app.activate(false);
+        app.wait();
+        assert_eq!(app.view.is_open(), stays);
+    }
+}
+
+#[test]
 fn the_hotkey_brings_a_screen_to_the_front_that_is_behind() {
     let app = App::open_with(&["one"]);
     app.go(Screen::Settings);

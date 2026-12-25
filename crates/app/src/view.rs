@@ -990,6 +990,7 @@ impl View {
             // Nothing is built anew, so nothing else would take the focus back from the search field.
             frame.set_asks(frame.get_asks() + 1);
         }
+        frame.set_asked_by_screen(!self.way_back.borrow().is_empty());
         frame.set_shown(going.to);
         frame.set_turn(format!("{:?} {}", going.to, self.turns.get()).into());
         if self.is_open() {
