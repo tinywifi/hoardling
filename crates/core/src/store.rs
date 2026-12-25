@@ -4,7 +4,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // Longer text is indexed only up to this point; short queries and regexes still
 // see more.
@@ -13,6 +13,8 @@ const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const WAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
 const SCRUB_KEY: &str = "scrub";
 pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
+pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
+const AUTOMERGE_DEFAULT: i64 = 4;
 
 // One entry per schema version. Nothing has shipped yet, so version 1 is
 // still edited in place; once it ships, changes go in a new entry.
@@ -187,7 +189,9 @@ pub struct Opened {
 pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) max_clip_bytes: u64,
-    pub(crate) search_budget: std::time::Duration,
+    pub(crate) search_budget: Duration,
+    // The last delete that `end_undo` gave up.
+    pub(crate) undo_ended: i64,
 }
 
 pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey";
@@ -521,14 +525,13 @@ impl Store {
 
     fn open_file(path: &Path) -> Result<Store, Error> {
         let conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_millis(2000))?;
+        conn.busy_timeout(Duration::from_millis(2000))?;
         // Has to come before anything is written; it cannot be changed later.
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
         let mut store = Self::setup(conn)?;
-        store.purge_deleted(i64::MAX)?;
         store.finish_pending()?;
         Ok(store)
     }
@@ -557,6 +560,7 @@ impl Store {
             conn,
             max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
             search_budget: crate::search::DEFAULT_SEARCH_BUDGET,
+            undo_ended: i64::MIN,
         })
     }
 }
@@ -615,6 +619,21 @@ pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<u
         ask_for_scrub(conn)?;
     }
     Ok(removed)
+}
+
+pub(crate) fn set_automerge(conn: &Connection, on: bool) -> rusqlite::Result<()> {
+    let wanted = if on { AUTOMERGE_DEFAULT } else { 0 };
+    let current: Option<i64> = conn
+        .prepare_cached("SELECT v FROM clip_text_config WHERE k = 'automerge'")?
+        .query_row([], |r| r.get(0))
+        .optional()?;
+    if current.unwrap_or(AUTOMERGE_DEFAULT) != wanted {
+        conn.execute(
+            "INSERT INTO clip_text (clip_text, rank) VALUES ('automerge', ?1)",
+            [wanted],
+        )?;
+    }
+    Ok(())
 }
 
 // Text that was replaced or removed is still in the index and the log until

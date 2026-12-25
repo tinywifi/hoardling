@@ -149,7 +149,25 @@ fn list_and_search_speed() {
     let path = dir.path().join("speed.db");
     drop(store);
     let t = Instant::now();
-    let store = Store::open(&path).unwrap().store;
-    once("open and purge all", t);
+    let mut store = Store::open(&path).unwrap().store;
+    once("open, all deleted", t);
+    store.end_undo().unwrap();
+    let mut steps = Vec::new();
+    loop {
+        let t = Instant::now();
+        let more = store.purge_deleted(0).unwrap();
+        steps.push(t.elapsed());
+        if !more {
+            break;
+        }
+    }
+    steps.sort();
+    println!(
+        "purge all in {} steps: {:?}, middle {:?}, slowest {:?}",
+        steps.len(),
+        steps.iter().sum::<Duration>(),
+        steps[steps.len() / 2],
+        steps[steps.len() - 1]
+    );
     assert_eq!(store.recent(1000, None).unwrap().len(), 60);
 }

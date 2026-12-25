@@ -1,11 +1,11 @@
 use hoardling_core::{
     Added, Capture, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Origin, Pin, Query, Row,
-    Store, UNDO_MS,
+    Store,
 };
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const DAY: i64 = 86_400_000;
 const NOW: i64 = 1_800_000_000_000;
@@ -476,6 +476,12 @@ fn file_holds(path: &Path, needle: &str) -> bool {
     bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
+// Removes everything that waits for an undo.
+fn purge(store: &mut Store) {
+    store.end_undo().unwrap();
+    while store.purge_deleted(i64::MAX).unwrap() {}
+}
+
 fn clean_up(store: &mut Store) {
     while store.compact(1000).unwrap() > 0 {}
 }
@@ -669,7 +675,7 @@ fn deleted_clips_leave_every_list_at_once() {
     ));
     assert_eq!(store.delete(&[a]).unwrap(), 0);
     assert_eq!(list(&store), ["word c", "word b"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["word c", "word b", "word a"]);
     let back = row(&store, a);
     assert_eq!((back.keep, back.group), (false, Some(group)));
@@ -690,7 +696,7 @@ fn undo_brings_back_everything_about_a_clip() {
 
     assert_eq!(store.delete(&[b, c]).unwrap(), 2);
     assert_eq!(pins(&store), ["^word a", "^word d"]);
-    assert_eq!(store.undo_delete().unwrap(), 2);
+    assert_eq!(store.undo_delete().unwrap(), Some(2));
     assert_eq!(store.recent(10, None).unwrap(), before);
     assert_eq!(pins(&store), ["^word a", "^word b", "^word c", "^word d"]);
     assert_eq!(find(&store, "titled"), ["word b"]);
@@ -706,12 +712,12 @@ fn each_delete_is_one_undo_step() {
     store.delete(&[b, d]).unwrap();
     store.delete(&[c]).unwrap();
     assert!(list(&store).is_empty());
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["c"]);
-    assert_eq!(store.undo_delete().unwrap(), 2);
+    assert_eq!(store.undo_delete().unwrap(), Some(2));
     assert_eq!(list(&store), ["d", "c", "b"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
-    assert_eq!(store.undo_delete().unwrap(), 0);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
+    assert_eq!(store.undo_delete().unwrap(), None);
     assert_eq!(list(&store), ["d", "c", "b", "a"]);
 }
 
@@ -720,7 +726,7 @@ fn a_clip_copied_after_a_delete_stays_on_top_after_the_undo() {
     let (mut store, [_, b]) = store_with(["a", "b"]);
     store.delete(&[b]).unwrap();
     add(&mut store, "c");
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["c", "b", "a"]);
 }
 
@@ -743,9 +749,9 @@ fn copying_a_deleted_clip_again_brings_it_back() {
     assert_eq!(store.add(&text("a")).unwrap(), Added::Moved(a));
     assert_eq!(list(&store), ["a", "c"]);
     assert_eq!(find(&store, "titled"), ["a"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["a", "c", "b"]);
-    store.purge_deleted(i64::MAX).unwrap();
+    purge(&mut store);
     assert_eq!(list(&store), ["a", "c", "b"]);
 }
 
@@ -757,7 +763,7 @@ fn a_clip_copied_again_does_not_return_to_a_removed_group() {
     store.remove_group(group, true).unwrap();
     store.add(&text("a")).unwrap();
     assert_eq!(row(&store, a).group, None);
-    assert_eq!(store.purge_deleted(i64::MAX).unwrap(), 0);
+    purge(&mut store);
     assert_eq!(list(&store), ["a"]);
 }
 
@@ -787,9 +793,9 @@ fn undo_brings_back_a_group_removed_with_its_clips() {
     assert_ne!(fresh, top);
     store.remove_group(fresh, false).unwrap();
 
-    assert_eq!(store.undo_delete().unwrap(), 2);
+    assert_eq!(store.undo_delete().unwrap(), Some(2));
     assert_eq!(find(&store, "in:top"), ["b", "a"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(store.groups().unwrap(), before);
 }
 
@@ -811,43 +817,8 @@ fn editing_into_a_deleted_clip_keeps_the_edited_one() {
     store.delete(&[b]).unwrap();
     assert_eq!(store.set_text(a, "b").unwrap(), a);
     assert_eq!(list(&store), ["b"]);
-    assert_eq!(store.undo_delete().unwrap(), 0);
+    assert_eq!(store.undo_delete().unwrap(), None);
     assert_eq!(find(&store, "b"), ["b"]);
-}
-
-fn real_now() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    since.as_millis() as i64
-}
-
-#[test]
-fn purging_goes_by_the_time_of_the_delete() {
-    let (mut store, [a, _]) = store_with(["a", "b"]);
-    store.delete(&[a]).unwrap();
-    let now = real_now();
-    assert_eq!(store.purge_deleted(now - UNDO_MS).unwrap(), 0);
-    assert_eq!(store.undo_delete().unwrap(), 1);
-    store.delete(&[a]).unwrap();
-    assert_eq!(store.purge_deleted(now + UNDO_MS).unwrap(), 1);
-    assert_eq!(store.undo_delete().unwrap(), 0);
-    assert_eq!(list(&store), ["b"]);
-}
-
-#[test]
-fn opening_the_store_purges_deleted_clips() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("clips.db");
-    let mut store = Store::open(&path).unwrap().store;
-    let a = add(&mut store, "a");
-    add(&mut store, "b");
-    let group = store.add_group(None, "one").unwrap();
-    store.set_group(&[a], Some(group)).unwrap();
-    store.remove_group(group, true).unwrap();
-    drop(store);
-    let mut store = Store::open(&path).unwrap().store;
-    assert_eq!(store.undo_delete().unwrap(), 0);
-    assert_eq!(list(&store), ["b"]);
-    assert!(store.groups().unwrap().is_empty());
 }
 
 #[test]
@@ -855,7 +826,7 @@ fn deleted_now_cannot_be_undone() {
     let (mut store, [a, b, c]) = store_with(["a", "b", "c"]);
     store.delete(&[a, c]).unwrap();
     assert_eq!(store.delete_now(&[a, b]).unwrap(), 2);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(list(&store), ["c"]);
 }
 
@@ -885,7 +856,7 @@ fn purged_text_is_not_in_the_file() {
         assert!(file_holds(&path, part), "{part}");
     }
     store.delete(&[id]).unwrap();
-    assert_eq!(store.purge_deleted(i64::MAX).unwrap(), 1);
+    purge(&mut store);
     clean_up(&mut store);
     for part in secrets {
         assert!(!file_holds(&path, part), "{part} is still in the file");
@@ -950,9 +921,7 @@ fn list_and_search_agree_after_every_change() {
             (8, Some(id)) => {
                 store.restore_original(id).unwrap();
             }
-            _ => {
-                store.purge_deleted(i64::MAX).unwrap();
-            }
+            _ => purge(&mut store),
         }
         check_list_and_search_agree(&store, &words);
     }
@@ -1093,7 +1062,7 @@ fn own_expiry_beats_keep() {
     assert_eq!(store.expire(&NO_LIMITS, NOW + 10).unwrap(), 5);
     assert_eq!(list(&store), ["e"]);
     // Such a clip has to be gone, so an undo does not bring it back.
-    assert_eq!(store.undo_delete().unwrap(), 0);
+    assert_eq!(store.undo_delete().unwrap(), None);
 }
 
 #[test]
@@ -1346,9 +1315,9 @@ fn clear_is_one_undo_step() {
     store.delete(&[before[0].id]).unwrap();
     assert_eq!(store.clear_history().unwrap(), 1);
     assert_eq!(store.clear_history().unwrap(), 0);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(find(&store, "titled"), ["e"]);
-    assert_eq!(store.undo_delete().unwrap(), 1);
+    assert_eq!(store.undo_delete().unwrap(), Some(1));
     assert_eq!(store.recent(10, None).unwrap(), before);
 }
 
@@ -1406,7 +1375,7 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
             }
         }
     }
-    store.purge_deleted(i64::MAX).unwrap();
+    purge(&mut store);
     clean_up(&mut store);
 
     let mut stored = BTreeSet::new();
@@ -1432,4 +1401,31 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
         left.len(),
         left[0]
     );
+}
+
+#[test]
+fn a_hotkey_of_a_deleted_group_is_free() {
+    let (mut store, [a]) = store_with(["a"]);
+    let group = store.add_group(None, "one").unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Group(group), Some("Ctrl+1"))
+        .unwrap();
+    store.remove_group(group, true).unwrap();
+    let clip = HotkeyTarget::Clip(a);
+    store.set_hotkey(clip, Some("Ctrl+1")).unwrap();
+    store.undo_delete().unwrap();
+    assert_eq!(store.hotkeys().unwrap(), [("Ctrl+1".into(), clip)]);
+    assert_eq!(store.groups().unwrap()[0].hotkey, None);
+}
+
+#[test]
+fn a_deleted_clip_stays_protected_when_its_group_goes() {
+    let (mut store, [a, _]) = store_with(["a", "b"]);
+    let group = store.add_group(None, "one").unwrap();
+    store.set_group(&[a], Some(group)).unwrap();
+    store.delete(&[a]).unwrap();
+    store.remove_group(group, false).unwrap();
+    store.undo_delete().unwrap();
+    assert_eq!(expire_all(&mut store), 1);
+    assert_eq!(list(&store), ["a"]);
 }

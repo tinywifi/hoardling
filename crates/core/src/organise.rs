@@ -3,7 +3,6 @@ use crate::store::{
     Error, ROW_COLUMNS, Row, Store, add_formats, ask_for_scrub, delete_in, index_text, plain_text,
     row_from, total_size,
 };
-use crate::undo::next_step;
 use crate::{Capture, ClipId, Format, Origin};
 use rusqlite::types::Value;
 use rusqlite::{
@@ -142,14 +141,16 @@ impl Store {
     }
 
     /// Removes the group and the groups inside it. With `with_clips` their clips
-    /// are deleted too, and `undo_delete` brings back all of it. If not, the
+    /// are deleted too, and `undo_delete` brings back all of it.
+    ///
+    /// Without, there is no undo, so ask the user first: the groups are gone for
+    /// good, and `undo_delete` would bring back whatever was deleted before. The
     /// clips stay in the history and are marked "keep", or the next expiry would
     /// remove what the group protected so far.
     pub fn remove_group(&mut self, id: GroupId, with_clips: bool) -> Result<(), Error> {
-        let tx = self.begin()?;
+        let (tx, step) = self.begin_delete()?;
         need_group(&tx, id)?;
         if with_clips {
-            let step = next_step(&tx)?;
             for (table, group) in [("clips", "group_id"), ("clip_groups", "id")] {
                 tx.prepare_cached(&format!(
                     "{BRANCH} UPDATE {table} SET deleted_at = ?2
