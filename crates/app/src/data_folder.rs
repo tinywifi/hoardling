@@ -640,14 +640,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_claim_closes_the_folder() {
+    fn a_claim_closes_the_folder_and_says_so() {
         if lends_rights() {
             not_tested("it needs a start without administrator rights");
             return;
         }
         let (_dir, data) = open_folder();
-        drop(crate::instance::claim(&data).unwrap());
+        let (_first, notice) = crate::instance::claim(&data).unwrap();
+        assert_eq!(notice.as_deref(), Some(CLOSED));
         assert_eq!(of(&data), Access::Private);
+        let (_second, notice) = crate::instance::claim(&data).unwrap();
+        assert_eq!(notice, None);
     }
 
     // It is used all the same: a stick is what the portable copy is for.

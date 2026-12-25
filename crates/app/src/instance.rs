@@ -45,12 +45,23 @@ pub(crate) fn elevated() -> bool {
 /// takes its place if not. The place is free again when the server is dropped
 /// or the process ends. A folder has one instance even if its user is signed in
 /// twice, on the screen and over remote desktop.
-pub fn claim(dir: &Path) -> io::Result<Claim> {
-    crate::data_folder::prepare(dir)?;
+///
+/// This makes the data folder and closes it to other accounts, so call it before anything
+/// is read from there or written to it. An error means that nothing in it may be used. The
+/// text is for the person, also if another Hoardling is running or the start fails later:
+/// it may be told only this once. Do not call it for a folder that `history_place` refused.
+pub fn claim(dir: &Path) -> io::Result<(Claim, Option<String>)> {
+    let notice = crate::data_folder::prepare(dir)?;
     // The same folder can be written in many ways. Some Windows drives cannot
     // resolve their paths, and those have to do with the full one.
     let dir = dir.canonicalize().or_else(|_| std::path::absolute(dir))?;
-    os::claim(&dir)
+    match os::claim(&dir) {
+        Ok(claim) => Ok((claim, notice)),
+        Err(e) => Err(match notice {
+            Some(notice) => io::Error::new(e.kind(), format!("{e}. {notice}")),
+            None => e,
+        }),
+    }
 }
 
 impl Server {
@@ -298,14 +309,14 @@ mod tests {
     use std::sync::{Arc, Barrier, mpsc};
 
     pub fn first(dir: &Path) -> Server {
-        match claim(dir).unwrap() {
+        match claim(dir).unwrap().0 {
             Claim::First(server) => server,
             Claim::Running(_) => panic!("somebody else was first"),
         }
     }
 
     pub fn running(dir: &Path) -> Client {
-        match claim(dir).unwrap() {
+        match claim(dir).unwrap().0 {
             Claim::First(_) => panic!("nobody was first"),
             Claim::Running(client) => client,
         }
@@ -443,7 +454,7 @@ mod tests {
                     .map(|_| {
                         scope.spawn(|| {
                             gate.wait();
-                            claim(dir.path()).unwrap()
+                            claim(dir.path()).unwrap().0
                         })
                     })
                     .collect();

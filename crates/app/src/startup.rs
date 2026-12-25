@@ -138,9 +138,10 @@ pub fn history_place(volume: Volume) -> HistoryPlace {
 }
 
 /// Makes the folder if needed and writes a file in it. Do not call it for a
-/// folder that `history_place` refused.
+/// folder that `history_place` refused, nor before `instance::claim`, which
+/// closes the folder to other accounts.
 pub fn check_writable(dir: &Path) -> io::Result<()> {
-    crate::data_folder::prepare(dir)?;
+    fs::create_dir_all(dir)?;
     let probe = dir.join(format!("write-test-{}", std::process::id()));
     // A leftover or a link goes first. `create_new` then never writes through a
     // link that an elevated copy was given.
@@ -629,7 +630,7 @@ mod tests {
     #[test]
     fn a_link_in_the_way_is_not_emptied() {
         let dir = tempfile::tempdir().unwrap();
-        let kept = dir.path().join(crate::data_folder::HISTORY);
+        let kept = dir.path().join("kept");
         fs::write(&kept, "kept").unwrap();
         let probe = dir
             .path()
