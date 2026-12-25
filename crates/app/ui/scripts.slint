@@ -15,6 +15,8 @@ export struct ScriptRow {
     problem: string,
     // It can be run on the selected clip.
     can-run: bool,
+    // Its own switch.
+    on: bool,
 }
 
 // One thing a script would change.
@@ -57,6 +59,7 @@ export global ScriptList {
     callback open-folder();
     callback add-example();
     callback turn-on();
+    callback switch(name: string, on: bool);
     callback apply();
     callback discard();
 }
@@ -81,9 +84,62 @@ component Word inherits TouchArea {
     }
 }
 
+// The switch of `parts.slint` without its label, at the end of a row.
+component Toggle inherits TouchArea {
+    in property <string> label;
+    in property <bool> on;
+    in property <bool> locked;
+    in property <color> ground;
+    callback edited(on: bool);
+
+    property <color> ink: root.locked ? Theme.mark : root.on ? Theme.accent : Theme.quiet;
+
+    width: 30px;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-enabled: !root.locked;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.turn(); }
+    clicked => { root.turn(); }
+
+    function turn() {
+        if !root.locked {
+            root.edited(!root.on);
+        }
+    }
+
+    // It stays legible on the marked row.
+    Rectangle {
+        width: 30px;
+        height: 18px;
+        border-radius: self.height / 2;
+        background: root.ground;
+
+        Rectangle {
+            width: 26px;
+            height: 14px;
+            border-radius: self.height / 2;
+            border-width: 1px;
+            border-color: root.ink;
+            background: root.on ? root.ink : transparent;
+
+            Rectangle {
+                x: root.on ? parent.width - self.width - 3px : 3px;
+                width: 8px;
+                height: 8px;
+                border-radius: self.width / 2;
+                background: !root.on ? root.ink : root.locked ? Theme.surface : Theme.on-accent;
+            }
+        }
+    }
+}
+
 component Line inherits Described {
     in property <ScriptRow> data;
     in property <bool> current;
+    in property <bool> all-off;
+    callback switch(on: bool);
     callback edit();
     callback run();
 
@@ -118,10 +174,16 @@ component Line inherits Described {
 
                     name := Label {
                         accessible-role: none;
-                        horizontal-stretch: 1;
+                        horizontal-stretch: 0;
                         min-width: 40px;
                         text: root.data.help.label;
                         color: root.ink;
+                    }
+                    QuietLabel {
+                        accessible-role: none;
+                        horizontal-stretch: 1;
+                        text: root.data.used;
+                        color: root.faint;
                     }
 
                     if root.pointed && root.data.can-run: Word {
@@ -135,13 +197,6 @@ component Line inherits Described {
                         clicked => { root.edit(); }
                     }
 
-                    // Columns, so that the rows can be read downwards.
-                    QuietLabel {
-                        accessible-role: none;
-                        width: root.width * 0.2;
-                        text: root.data.used;
-                        color: root.faint;
-                    }
                     if !root.data.state.is-empty: QuietLabel {
                         accessible-role: none;
                         text: root.data.state;
@@ -149,10 +204,16 @@ component Line inherits Described {
                     }
                     QuietLabel {
                         accessible-role: none;
-                        width: root.width * 0.18;
                         horizontal-alignment: right;
                         text: root.data.result;
                         color: root.faint;
+                    }
+                    Toggle {
+                        label: root.data.help.label;
+                        on: root.data.on;
+                        locked: root.all-off;
+                        ground: root.current ? Theme.surface : transparent;
+                        edited(on) => { root.switch(on); }
                     }
                 }
 
@@ -224,6 +285,7 @@ export component ScriptsScreen inherits Rectangle {
     property <ScriptRow> marked: ScriptList.rows[ScriptList.current];
     out property <bool> can-run: !root.previewing && root.count > 0 && root.marked.can-run;
     out property <bool> can-edit: !root.previewing && root.count > 0;
+    out property <bool> can-switch: root.can-edit && !ScriptList.off;
 
     background: Theme.surface;
 
@@ -268,6 +330,10 @@ export component ScriptsScreen inherits Rectangle {
                 } else if root.marked.can-run {
                     ScriptList.run(root.marked.help.label);
                 }
+            }
+        } else if Keys.alone(event) && event.text == " " && root.can-switch {
+            if !event.repeat {
+                ScriptList.switch(root.marked.help.label, !root.marked.on);
             }
         } else if Keys.alone(event) && event.text == Key.UpArrow {
             root.go(ScriptList.current - 1);
@@ -337,6 +403,12 @@ export component ScriptsScreen inherits Rectangle {
                         data: item;
                         help: item.help;
                         current: index == ScriptList.current;
+                        all-off: ScriptList.off;
+                        switch(on) => {
+                            scope.focus();
+                            ScriptList.current = index;
+                            ScriptList.switch(item.help.label, on);
+                        }
                         focused: scope.has-focus && index == ScriptList.current;
                         clicked => {
                             scope.focus();

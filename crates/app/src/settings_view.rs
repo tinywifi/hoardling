@@ -455,7 +455,8 @@ mod tests {
     // Naming every field: a new one does not compile until it stands here.
     macro_rules! ids {
         ($($field:ident),* $(,)?) => {{
-            let Settings { $($field: _),* } = Settings::default();
+            // `scripts_off` is set beside each script, so it has no place on this screen.
+            let Settings { scripts_off: _, $($field: _),* } = Settings::default();
             [$(stringify!($field).replace('_', "-")),*]
         }};
     }

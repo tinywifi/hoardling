@@ -31,6 +31,7 @@ slint::slint! {
         out property <bool> previewing: screen.previewing;
         out property <bool> can-run: screen.can-run;
         out property <bool> can-edit: screen.can-edit;
+        out property <bool> can-switch: screen.can-switch;
         callback escaped();
 
         public function open() { screen.open(); }
@@ -64,7 +65,9 @@ struct App {
     lang: Lang,
     scripts: Scripts,
     folder: std::path::PathBuf,
-    switches: Switches,
+    /// What the settings allow. The names of the scripts that are off are in `off`.
+    switches: Switches<'static>,
+    off: Vec<String>,
     /// The selected clip.
     clip: ScriptClip,
     /// How the last run of a script ended, and what it told.
@@ -118,7 +121,9 @@ impl App {
             used: self.say(&format!("scripts.use.{used}")).into(),
             state: cannot_run.unwrap_or_default().into(),
             result: result.into(),
+            on: listed.on,
             can_run: self.switches.scripts
+                && listed.on
                 && problem.is_none()
                 && listed.used == Some(Use::Demand),
             problem: problem.unwrap_or(said).into(),
@@ -126,7 +131,7 @@ impl App {
     }
 
     fn rows(&mut self) -> Result<Vec<ScriptRow>, Said> {
-        let listed = self.scripts.list(Instant::now())?;
+        let listed = self.scripts.list(Instant::now(), &self.off)?;
         Ok(listed.into_iter().map(|listed| self.row(listed)).collect())
     }
 
@@ -176,9 +181,13 @@ fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
     let list = frame.global::<ScriptList>();
     let programs = |_: &str, _: &str| Err("the program could not be started".to_string());
     let clip = app.clip.clone();
+    let switches = Switches {
+        off: &app.off,
+        ..app.switches
+    };
     let ran = app
         .scripts
-        .on_demand(name, clip.clone(), app.switches, &programs, &Instant::now);
+        .on_demand(name, clip.clone(), switches, &programs, &Instant::now);
     let named = |key: &str| app.lang.say(key, &[("name", name)]);
     let mut changes = Vec::new();
     let mut heading = String::new();
@@ -275,6 +284,15 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>
         close_question(&weak.unwrap());
     });
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
+    list.on_switch(move |name, on| {
+        let mut app = a.borrow_mut();
+        app.off.retain(|off| off != name.as_str());
+        if !on {
+            app.off.push(name.into());
+        }
+        refill(&weak.unwrap(), &mut app, &m);
+    });
+    let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
     list.on_turn_on(move || {
         let mut app = a.borrow_mut();
         app.switches.scripts = true;
@@ -358,7 +376,9 @@ impl Fixture {
                 scripts: on,
                 outside_programs: false,
                 elevated: false,
+                off: &[],
             },
+            off: Vec::new(),
             clip: ScriptClip {
                 text: Some(CLIP.into()),
                 app: None,
@@ -420,6 +440,12 @@ impl Fixture {
         ElementHandle::find_by_accessible_label(&self.frame, label).next()
     }
 
+    fn switch(&self, name: &str) -> ElementHandle {
+        ElementHandle::find_by_accessible_label(&self.frame, name)
+            .find(|found| found.accessible_role() == Some(AccessibleRole::Switch))
+            .unwrap()
+    }
+
     fn rows_in_view(&self) -> Vec<ElementHandle> {
         ElementQuery::from_root(&self.frame)
             .match_accessible_role(AccessibleRole::ListItem)
@@ -444,6 +470,54 @@ impl Fixture {
 
 fn wait(millis: u64) {
     mock_elapsed_time(Duration::from_millis(millis));
+}
+
+#[test]
+fn a_script_is_switched_off_alone_and_keeps_that_while_all_are_off() {
+    let fixture = Fixture::new(&FILES);
+    fixture.go_to("quote for mail");
+    fixture.press(" ");
+    assert!(!fixture.marked().on && !fixture.marked().can_run);
+    assert_eq!(fixture.app.borrow().off, ["quote for mail"]);
+    fixture.press(Key::Return);
+    assert!(!fixture.frame.get_previewing());
+
+    fixture.app.borrow_mut().switches.scripts = false;
+    refill(
+        &fixture.frame,
+        &mut fixture.app.borrow_mut(),
+        &fixture.model,
+    );
+    wait(1);
+    assert!(!fixture.frame.get_can_switch());
+    fixture.press(" ");
+    let switch = fixture.switch("quote for mail");
+    switch.invoke_accessible_default_action();
+    wait(1);
+    assert_eq!(fixture.app.borrow().off, ["quote for mail"]);
+    assert_eq!(switch.accessible_enabled(), Some(false));
+
+    fixture.app.borrow_mut().switches.scripts = true;
+    refill(
+        &fixture.frame,
+        &mut fixture.app.borrow_mut(),
+        &fixture.model,
+    );
+    wait(1);
+    let switch = fixture.switch("quote for mail");
+    assert_eq!(switch.accessible_checked(), Some(false));
+    fixture.click(&switch);
+    assert!(fixture.marked().on);
+    assert!(fixture.app.borrow().off.is_empty());
+}
+
+#[test]
+fn a_script_that_cannot_be_read_still_has_a_switch() {
+    let fixture = Fixture::new(&FILES);
+    let switch = fixture.switch("tidy code");
+    fixture.click(&switch);
+    assert_eq!(fixture.app.borrow().off, ["tidy code"]);
+    assert_eq!(fixture.marked().state, "cannot run");
 }
 
 #[test]
@@ -552,12 +626,7 @@ fn an_empty_list_offers_the_example() {
 fn switched_off_scripts_say_so_and_offer_the_switch() {
     i_slint_backend_testing::init_no_event_loop();
     let fixture = Fixture::on_this_platform("en", &FILES, false);
-    assert!(
-        fixture
-            .model
-            .iter()
-            .all(|row| !row.can_run)
-    );
+    assert!(fixture.model.iter().all(|row| !row.can_run));
     let off = words(&fixture.app.borrow().lang).off;
     assert!(fixture.find(&off).is_some());
     let switch = ElementQuery::from_root(&fixture.frame)
