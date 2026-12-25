@@ -26,13 +26,6 @@ struct Spot {
     y: length,
 }
 
-struct Place {
-    x: length,
-    y: length,
-    width: length,
-    height: length,
-}
-
 export global Describe {
     // The control that got the focus last or that the pointer rests on. It stays when the pointer only
     // passes over others, so that a screen with a place of its own for descriptions does not flicker.
@@ -60,6 +53,11 @@ export global Describe {
     property <Subject> pointed;
     property <Subject> focused;
     property <int> last-id;
+
+    // The cost is the last sentence of a description.
+    pure public function text(help: Help) -> string {
+        return help.description + (help.cost.is-empty ? "" : " " + help.cost);
+    }
 
     public function new-id() -> int {
         self.last-id += 1;
@@ -176,7 +174,7 @@ export component Described inherits Rectangle {
     in property <length> head: root.height;
     in property <bool> pointed: area.has-hover;
     // For accessible-description.
-    out property <string> spoken: root.help.description + (root.help.cost.is-empty ? "" : " " + root.help.cost) + (root.held.is-empty ? "" : " " + root.held);
+    out property <string> spoken: Describe.text(root.help) + (root.held.is-empty ? "" : " " + root.held);
 
     out property <bool> pressed: area.pressed;
     out property <length> pressed-x: area.pressed-x;
@@ -230,8 +228,10 @@ export component Described inherits Rectangle {
 component Words inherits VerticalLayout {
     in property <Subject> control;
 
-    padding: Theme.gap;
-    spacing: 3px;
+    // So low that two lines lie on one of the rows beside the control, and not on the letters of the next.
+    padding: 2px;
+    padding-left: Theme.gap;
+    padding-right: Theme.gap;
 
     if !root.control.names-itself: label := Text {
         accessible-role: none;
@@ -241,21 +241,10 @@ component Words inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    description := Text {
+    Text {
         accessible-role: none;
-        min-height: 0;
-        vertical-stretch: 1;
-        text: root.control.help.description;
+        text: Describe.text(root.control.help);
         color: Theme.text;
-        font-size: Theme.body;
-        wrap: word-wrap;
-        overflow: elide;
-    }
-
-    if !root.control.help.cost.is-empty: cost := Text {
-        accessible-role: none;
-        text: root.control.help.cost;
-        color: Theme.quiet;
         font-size: Theme.small;
         wrap: word-wrap;
     }
@@ -313,16 +302,15 @@ export component Descriptions inherits FocusScope {
 
     box := Rectangle {
         property <Subject> control: Describe.subject;
-        // Two of them fit side by side with the arrow of the pointer in between.
-        property <length> slim: min(280px, (root.width - 4 * Theme.gap) / 2, narrow.preferred-width);
-        // For a text that finds no room in the slim one.
-        property <length> broad: min(560px, root.width - 2 * Theme.gap);
-        property <Place> place: self.find-place();
+        // Near enough to show what it belongs to.
+        property <length> apart: 4px;
+        property <Spot> place: self.find-place();
 
         x: self.place.x;
         y: self.place.y;
-        width: self.place.width;
-        height: self.place.height;
+        // Rather wide than high, so that it lies on as few rows as possible.
+        width: min(words.preferred-width, 640px, root.width - 2 * Theme.gap);
+        height: words.preferred-height;
         visible: root.boxed && Describe.shown && !self.control.describes-itself && !self.control.help.description.is-empty && self.is-in-sight() && self.place.x >= 0 && !self.is-under-the-pointer();
         border-radius: Theme.radius;
         background: Theme.hover;
@@ -341,113 +329,55 @@ export component Descriptions inherits FocusScope {
         }
 
         // Inside the window and clear of the arrow, which hangs down to the right of its tip.
-        pure function is-free(x: length, y: length, width: length, height: length) -> bool {
+        pure function is-free(x: length, y: length) -> bool {
             let tip = Describe.pointed-from;
-            let clear = tip.x >= x + width || tip.x + 12px <= x || tip.y >= y + height || tip.y + 20px <= y;
-            return clear && x >= 0 && y >= 0 && x + width <= root.width && y + height <= root.height;
+            let clear = tip.x >= x + self.width || tip.x + 12px <= x || tip.y >= y + self.height || tip.y + 20px <= y;
+            return clear && x >= 0 && y >= 0 && x + self.width <= root.width && y + self.height <= root.height;
         }
 
-        pure function find-level(y: length, width: length, height: length) -> Spot {
+        pure function find-level(y: length) -> Spot {
             let left = Theme.gap;
-            let right = root.width - Theme.gap - width;
+            let right = root.width - Theme.gap - self.width;
             let level = self.control.x.clamp(left, right);
-            if self.is-free(level, y, width, height) {
+            if self.is-free(level, y) {
                 return { x: level, y: y };
             }
-            if self.is-free(left, y, width, height) {
+            if self.is-free(left, y) {
                 return { x: left, y: y };
             }
-            if self.is-free(right, y, width, height) {
+            if self.is-free(right, y) {
                 return { x: right, y: y };
             }
             return { x: -1px, y: 0 };
         }
 
-        pure function find-beside(width: length, height: length) -> Spot {
-            let before = self.control.x - Theme.gap - width;
-            let after = self.control.x + self.control.width + Theme.gap;
-            let level = self.control.y.clamp(Theme.gap, root.height - Theme.gap - height);
-            if self.is-free(after, level, width, height) {
-                return { x: after, y: level };
+        // Of a high control only the head counts, so the box of a list stands at its heading.
+        pure function find-place() -> Spot {
+            let top = self.control.y - self.apart;
+            let bottom = max(self.control.y + self.control.head, 0) + self.apart;
+            // Above first, where the arrow of a pointer on the control never is.
+            let above = self.find-level(top - self.height);
+            if above.x >= 0 {
+                return above;
             }
-            if self.is-free(before, level, width, height) {
-                return { x: before, y: level };
+            let below = self.find-level(bottom);
+            if below.x >= 0 {
+                return below;
             }
-            return { x: -1px, y: 0 };
+            // Only the arrow can be in the way now, or there is no room at all.
+            let tip = Describe.pointed-from;
+            let below-arrow = self.find-level(max(bottom, tip.y + 20px));
+            if below-arrow.x >= 0 {
+                return below-arrow;
+            }
+            return self.find-level(min(top, tip.y) - self.height);
         }
 
-        // Clear of the control down to the height that is given.
-        pure function find-spot(width: length, height: length, down-to: length) -> Spot {
-            let under = self.find-level(self.control.y + down-to + Theme.gap, width, height);
-            let over = self.find-level(self.control.y - Theme.gap - height, width, height);
-            // Under the head it lies on the rest of the control.
-            if over.x >= 0 && (under.x < 0 || down-to < self.control.height) {
-                return over;
-            }
-            if under.x >= 0 {
-                return under;
-            }
-            return self.find-beside(width, height);
-        }
-
-        pure function room(down-to: length) -> length {
-            return max(self.control.y, root.height - self.control.y - down-to) - 2 * Theme.gap;
-        }
-
-        // To show the whole text matters most, then to leave the whole control free, then to be slim.
-        pure function find-place() -> Place {
-            let whole = self.control.height;
-            let head = self.control.head;
-            let slim = self.find-spot(self.slim, narrow.preferred-height, whole);
-            if slim.x >= 0 {
-                return { x: slim.x, y: slim.y, width: self.slim, height: narrow.preferred-height };
-            }
-            let broad = self.find-spot(self.broad, wide.preferred-height, whole);
-            if broad.x >= 0 {
-                return { x: broad.x, y: broad.y, width: self.broad, height: wide.preferred-height };
-            }
-            let slim-head = self.find-spot(self.slim, narrow.preferred-height, head);
-            if slim-head.x >= 0 {
-                return { x: slim-head.x, y: slim-head.y, width: self.slim, height: narrow.preferred-height };
-            }
-            let broad-head = self.find-spot(self.broad, wide.preferred-height, head);
-            if broad-head.x >= 0 {
-                return { x: broad-head.x, y: broad-head.y, width: self.broad, height: wide.preferred-height };
-            }
-            // Nothing holds all of it, so the end is cut.
-            let high = min(narrow.preferred-height, root.height - 2 * Theme.gap);
-            let beside = self.find-beside(self.slim, high);
-            if beside.x >= 0 {
-                return { x: beside.x, y: beside.y, width: self.slim, height: high };
-            }
-            let low = self.room(head);
-            // Room for two lines at least.
-            if low < 2 * Theme.row {
-                return { x: -1px, y: 0, width: self.slim, height: 0 };
-            }
-            let broad-cut = self.find-spot(self.broad, low, head);
-            if broad-cut.x >= 0 {
-                return { x: broad-cut.x, y: broad-cut.y, width: self.broad, height: low };
-            }
-            let slim-cut = self.find-spot(self.slim, low, head);
-            return { x: slim-cut.x, y: slim-cut.y, width: self.slim, height: low };
-        }
-
-        narrow := Words {
+        words := Words {
             x: 0;
             y: 0;
-            width: box.slim;
+            width: box.width;
             height: box.height;
-            visible: box.width == box.slim;
-            control: box.control;
-        }
-
-        wide := Words {
-            x: 0;
-            y: 0;
-            width: box.broad;
-            height: box.height;
-            visible: box.width != box.slim;
             control: box.control;
         }
     }
