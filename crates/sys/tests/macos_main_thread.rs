@@ -70,7 +70,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 15] = [
+        let tests: [(&str, Test); 16] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -103,6 +103,10 @@ mod macos {
             (
                 "a_mark_that_comes_during_the_read_counts",
                 a_mark_that_comes_during_the_read_counts,
+            ),
+            (
+                "a_mark_that_comes_right_after_the_read_is_reported",
+                a_mark_that_comes_right_after_the_read_is_reported,
             ),
             (
                 "every_app_in_front_since_the_last_poll_is_judged",
@@ -473,6 +477,46 @@ mod macos {
         // macOS answered with old names in 1 of 200 tries.
         let left_out = (0..5).filter(|_| is_left_out()).count();
         assert!(left_out >= 4, "{left_out} of 5 were left out");
+    }
+
+    fn a_mark_that_comes_right_after_the_read_is_reported(app: &NSApplication) {
+        let count = Rc::new(Cell::new(0));
+        let counter = count.clone();
+        let _listener = Listener::new(Box::new(move || counter.set(counter.get() + 1))).unwrap();
+        let is_reported = |times| {
+            let until = Instant::now() + Duration::from_secs(3);
+            while count.get() < times && Instant::now() < until {
+                run(app, Duration::from_millis(20));
+            }
+            count.get() == times
+        };
+        let mut heard_after = Vec::new();
+        for _ in 0..5 {
+            count.set(0);
+            let (mut child, mut stdin, mut stdout) = slow_copy();
+            assert!(is_reported(1));
+            let read = clipboard::read(&|_| Wanted::All, Fields::default()).unwrap();
+            assert_eq!(read.expect("the text").capture.text(), Some("late"));
+
+            let start = Instant::now();
+            stdin.write_all(b"\n").unwrap();
+            assert_eq!(next_line(&mut stdout), "marked");
+            let _ = child.wait();
+            let again = is_reported(2);
+            let is_private = Cell::new(false);
+            let want = |source: &Source| {
+                is_private.set(source.private);
+                Wanted::All
+            };
+            let read = clipboard::read(&want, Fields::default()).unwrap();
+            if again && read.is_none() && is_private.get() {
+                heard_after.push(start.elapsed());
+            }
+        }
+        println!("marks were heard of after {heard_after:?}");
+        // The app forgets a clip only until then.
+        let in_time = |took: &&Duration| **took <= Duration::from_millis(500);
+        assert!(heard_after.iter().filter(in_time).count() >= 3);
     }
 
     /// What is read of a copy that is only promised, and what was asked of its app.

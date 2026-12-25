@@ -64,6 +64,8 @@ const FILL_WAIT: Duration = Duration::from_millis(50);
 const REFUSED_WAIT: Duration = Duration::from_millis(100);
 const POLL_SECONDS: f64 = 0.25;
 const POLL_TOLERANCE_SECONDS: f64 = 0.1;
+/// How many polls after a copy still look if it is marked private by now.
+const LOOKS_FOR_A_MARK: u8 = 2;
 
 /// Change count after our own last write, so the poll can skip it.
 static OWN_COUNT: AtomicIsize = AtomicIsize::new(-1);
@@ -72,8 +74,9 @@ static OWN_COUNT: AtomicIsize = AtomicIsize::new(-1);
 static WRITING: AtomicBool = AtomicBool::new(false);
 
 /// Polls the pasteboard change count on the run loop of the thread that
-/// creates it, which is the main thread in the app. It never reads content. The
-/// callback may drop the listener.
+/// creates it, which is the main thread in the app. It never reads content. A mark
+/// that a program adds to its copy right after it counts as a change, as it does on
+/// Windows. The callback may drop the listener.
 pub struct Listener {
     timer: Retained<NSTimer>,
     _fronts: Option<Watch>,
@@ -83,6 +86,7 @@ impl Listener {
     pub fn new(on_change: Box<dyn Fn()>) -> Result<Listener, Error> {
         let fronts = origin::watch_fronts();
         let last = Cell::new(change_count());
+        let looks_left = Cell::new(0u8);
         let on_change = Rc::new(on_change);
         let tick = RcBlock::new(move |_timer: NonNull<NSTimer>| {
             autoreleasepool(|_| {
@@ -94,9 +98,16 @@ impl Listener {
                 }
                 if now == last.replace(now) || now == OWN_COUNT.load(Ordering::SeqCst) {
                     origin::forget_earlier_fronts();
-                    return;
+                    // It does not raise the number.
+                    let looks = looks_left.replace(looks_left.get().saturating_sub(1));
+                    if looks == 0 || !is_private_by_now(&NSPasteboard::generalPasteboard()) {
+                        return;
+                    }
+                    looks_left.set(0);
+                } else {
+                    looks_left.set(LOOKS_FOR_A_MARK);
+                    origin::remember_source();
                 }
-                origin::remember_source();
                 // Without the listener nobody else may hold it while it runs.
                 let on_change = Rc::clone(&on_change);
                 on_change();
