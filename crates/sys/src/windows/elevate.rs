@@ -97,10 +97,11 @@ fn wait_for_older(id: u32, than: Option<u64>, limit: Duration) -> Starter {
 }
 
 fn runs_our_program(id: u32) -> bool {
-    let (Some(its), Ok(ours)) = (executable(id), std::env::current_exe()) else {
+    // Both asked the same way, so that one file cannot show under two names.
+    let (Some(its), Some(ours)) = (executable(id), executable(std::process::id())) else {
         return false;
     };
-    its.to_lowercase() == ours.to_string_lossy().to_lowercase()
+    its.to_lowercase() == ours.to_lowercase()
 }
 
 // No when either cannot be asked.
