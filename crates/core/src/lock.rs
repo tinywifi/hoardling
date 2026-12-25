@@ -145,6 +145,11 @@ impl DbKey {
         Some(key)
     }
 
+    // Not `Clone`, so that no copy is made without a reason.
+    pub(crate) fn copy(&self) -> DbKey {
+        DbKey(self.0.clone())
+    }
+
     /// Only for `guard` in hoardling-sys, which hands it to the login.
     pub fn bytes(&self) -> &[u8; 32] {
         &self.0
@@ -220,9 +225,6 @@ pub enum Found {
 
 /// Reads this from the first bytes of the file, never from a setting. A file that is missing or
 /// starts with zeros, as after a power cut, does not count as encrypted.
-///
-/// Not while this program has the history open: on Linux and macOS, SQLite loses its locks on a
-/// file as soon as the program closes the file anywhere.
 pub fn is_encrypted(db: &Path) -> io::Result<bool> {
     Ok(header(db)?.is_some_and(|h| h != PLAIN_HEADER && h != [0; 16]))
 }
@@ -232,18 +234,54 @@ fn is_plain(db: &Path) -> io::Result<bool> {
 }
 
 fn header(db: &Path) -> io::Result<Option<[u8; 16]>> {
-    let mut head = [0; 16];
-    match File::open(db).and_then(|mut f| f.read_exact(&mut head)) {
-        Ok(()) => Ok(Some(head)),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof
-            ) =>
-        {
-            Ok(None)
+    Ok(start_of(db)?.try_into().ok())
+}
+
+/// Up to 16 bytes from the start of a file, and none if it is missing.
+///
+/// SQLite reads them and not this program, because on Linux and macOS a program loses all its locks
+/// on a file as soon as it closes that file anywhere. SQLite closes its own handle only when no
+/// store in this program has a lock on the file. It does not look at a log beside it.
+pub(crate) fn start_of(db: &Path) -> io::Result<Vec<u8>> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(db, flags) {
+        Ok(conn) => conn,
+        Err(e) => {
+            return match fs::metadata(db) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+                Err(e) => Err(e),
+                Ok(_) => Err(io::Error::other(e)),
+            };
         }
-        Err(e) => Err(e),
+    };
+    let mut start = [0u8; 16];
+    let mut size = 0;
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    // The file belongs to the connection, which is open until the end of this function.
+    let code = unsafe {
+        let asked = ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            (&raw mut file).cast(),
+        );
+        match file.as_ref().and_then(|f| f.pMethods.as_ref()) {
+            Some(ffi::sqlite3_io_methods {
+                xFileSize: Some(size_of),
+                xRead: Some(read),
+                ..
+            }) if asked == ffi::SQLITE_OK => match size_of(file, &mut size) {
+                ffi::SQLITE_OK => read(file, start.as_mut_ptr().cast(), start.len() as i32, 0),
+                failed => failed,
+            },
+            _ => ffi::SQLITE_MISUSE,
+        }
+    };
+    match code {
+        ffi::SQLITE_OK | ffi::SQLITE_IOERR_SHORT_READ => {
+            Ok(start[..start.len().min(size.max(0) as usize)].to_vec())
+        }
+        _ => Err(io::Error::other(ffi::Error::new(code))),
     }
 }
 
@@ -364,18 +402,25 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
 
 /// Finishes or undoes what an interrupted change left, and tells what there is to open. Has to
 /// run before every opening, or a history that lost its name on a drive without hard links would
-/// be taken for a new one. After an error, the history must not be opened. Never while this program
-/// has it open, see `is_encrypted`.
+/// be taken for a new one. After an error, the history must not be opened. If there is something to
+/// finish or undo, this program must not have it open.
 pub fn clean_up(db: &Path) -> Result<Found, LockError> {
-    let _alone = alone(db)?;
+    Ok(clean_up_alone(db)?.0)
+}
+
+/// `clean_up`, and other Hoardlings are kept away until the second value is dropped. So nothing
+/// changes between this and the opening.
+pub(crate) fn clean_up_alone(db: &Path) -> Result<(Found, impl Sized), LockError> {
+    let alone = alone(db)?;
     finish_or_undo(db)?;
-    Ok(if is_encrypted(db)? {
+    let found = if is_encrypted(db)? {
         Found::Encrypted
     } else if !is_plain(db)? && beside(db, ".key").try_exists()? {
         Found::KeyOnly
     } else {
         Found::Plain
-    })
+    };
+    Ok((found, alone))
 }
 
 // Keeps other Hoardlings away until the returned value is dropped. The file itself stays for
