@@ -347,7 +347,7 @@ export component Password inherits Rectangle {
                         height: self.preferred-height + 6px;
                         vertical-alignment: top;
                         text: root.why.is-empty ? root.busy : root.why;
-                        color: root.why.is-empty ? Theme.quiet : Theme.text;
+                        color: root.why.is-empty ? Theme.quiet : Theme.wrong;
                         wrap: word-wrap;
                         accessible-live-region: polite;
                     }
@@ -387,6 +387,8 @@ export global Unlock {
     in property <string> notice;
     // What the page says, one paragraph each.
     in property <[string]> lines;
+    // The first of them says what went wrong.
+    in property <bool> failed;
     in property <Help> back-help;
     in property <Help> show-help;
 
@@ -461,6 +463,7 @@ export global Unlock {
 
 component Words inherits VerticalLayout {
     in property <string> text;
+    in property <color> ink: Theme.text;
 
     vertical-stretch: 0;
     padding: Theme.gap;
@@ -469,6 +472,7 @@ component Words inherits VerticalLayout {
 
     Label {
         text: root.text;
+        color: root.ink;
         wrap: word-wrap;
     }
 }
@@ -483,7 +487,10 @@ component Lines inherits VerticalLayout {
         Notice { text: Unlock.notice; }
     }
 
-    for line in Unlock.lines: Words { text: line; }
+    for line[index] in Unlock.lines: Words {
+        text: line;
+        ink: Unlock.failed && index == 0 ? Theme.wrong : Theme.text;
+    }
 }
 
 // The way back at the left end, and what the page is for at the right.
@@ -501,11 +508,27 @@ component Gap inherits Rectangle {
 // A page that scrolls when the window is low, keeps the control in focus in sight, and says that it
 // goes on below.
 component Page inherits Rectangle {
-    // The height grows when the sentence about a wrong password appears. Both in one, or a change of both
-    // would scroll twice.
-    property <{ id: int, height: length }> at: { id: Describe.subject.id, height: Describe.subject.height };
+    // What can move the control in focus out of sight: another one has it, it grows by the sentence
+    // about a wrong password, or something appears above it.
+    property <{ id: int, height: length, all: length }> at: {
+        id: Describe.subject.id,
+        height: Describe.subject.height,
+        all: view.content-height,
+    };
 
-    changed at => {
+    // The place of the control is up to date only in the next turn.
+    changed at => { later.running = true; }
+
+    later := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.keep-in-sight();
+        }
+    }
+
+    function keep-in-sight() {
         if Describe.for-pointer || self.at.id == 0 {
             return;
         }

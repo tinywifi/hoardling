@@ -288,9 +288,11 @@ struct Speech {
 
 impl Speech {
     fn say(&self, key: &str) -> String {
-        let words = self
-            .lang
-            .say(&format!("unlock.{key}"), &[("file", KEY_FILE)]);
+        let file = match key {
+            "plain-copy" => "D:\\Hoardling\\history.db.old",
+            _ => KEY_FILE,
+        };
+        let words = self.lang.say(&format!("unlock.{key}"), &[("file", file)]);
         vec![words; self.times].join(" ")
     }
 
@@ -505,6 +507,7 @@ impl Fixture {
         data.set_notice("".into());
         data.set_more_help(Help::default());
         data.set_stop_help(Help::default());
+        data.set_failed(state.starts_with("failed"));
         data.set_progress(-1.0);
         data.set_stopping(false);
         data.set_old_needed(true);
