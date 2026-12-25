@@ -1579,6 +1579,273 @@ fn a_locked_setting_can_be_seen_but_not_changed() {
     assert!(said.ends_with("Windows only."), "{said}");
 }
 
+const LOST: &str = "4,995 clips would be deleted for good.";
+
+/// Somebody with 5000 clips, the oldest of them 5000 days old.
+fn hoarder() -> Fixture {
+    let fixture = Fixture::on_this_platform(
+        stored::Settings {
+            max_clips: Some(5000),
+            ..stored::Settings::default()
+        },
+        "en",
+    );
+    fixture.keeper.borrow_mut().clips = |limits| {
+        let kinds = &limits.kind_limits;
+        let limits = [
+            limits.max_clips,
+            limits.max_age_days,
+            limits.max_history_mb,
+            kinds.image,
+        ];
+        let kept = limits.into_iter().flatten().min().unwrap_or(5000);
+        Some(5000 - u64::from(kept.min(5000)))
+    };
+    fixture
+}
+
+#[test]
+fn a_limit_that_deletes_clips_waits_for_a_yes() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ways: [(&str, fn(&Fixture)); 8] = [
+        ("Enter", |f| f.press(Key::Return)),
+        ("Tab", |f| f.press(Key::Tab)),
+        ("Shift+Tab", |f| f.press(Key::Backtab)),
+        ("an arrow key and Tab", |f| {
+            f.press(Key::UpArrow);
+            f.press(Key::DownArrow);
+            f.press(Key::Tab);
+        }),
+        ("a click into the search field", |f| f.click(200.0, 24.0)),
+        ("a click on another setting", |f| {
+            f.click_on(AccessibleRole::Spinbox, "Other clips, days");
+        }),
+        ("a click on a section", |f| {
+            f.click_on(AccessibleRole::ListItem, "Privacy");
+        }),
+        ("a screen reader", |f| {
+            f.press(Key::Escape);
+            let limit = f.part(AccessibleRole::Spinbox, "Number of clips, clips");
+            limit.set_accessible_value("5");
+            wait(1);
+        }),
+    ];
+    for (way, leave) in ways {
+        for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
+            let fixture = hoarder();
+            fixture.resize(width, height);
+            settle();
+            fixture.tab_to("max-clips", "");
+            fixture.type_text("5");
+            assert_eq!(fixture.settings().max_clips, Some(5000));
+            leave(&fixture);
+            settle();
+            assert_eq!(fixture.settings().max_clips, Some(5000), "{way}");
+            assert_eq!(fixture.keeper.borrow().section, "history", "{way}");
+            let asks = fixture.has(AccessibleRole::Text, LOST);
+            assert!(asks, "{way} {width}");
+            let question = fixture.part(AccessibleRole::Text, LOST);
+            let polite = Some(slint::language::AccessibleLiveness::Polite);
+            assert_eq!(question.accessible_live_region(), polite);
+            assert!(fixture.page().holds(area(&question)), "{way} {width}");
+            let field = fixture.part(AccessibleRole::Spinbox, "Number of clips, clips");
+            assert_eq!(field.accessible_value().unwrap(), "5");
+            assert!(field.accessible_description().unwrap().ends_with(LOST));
+
+            // No is a click away, and yes is too.
+            fixture.click_on(AccessibleRole::Button, "Keep 5,000");
+            assert_eq!(fixture.settings().max_clips, Some(5000), "{way}");
+            assert!(!fixture.has(AccessibleRole::Text, LOST), "{way}");
+            let field = fixture.part(AccessibleRole::Spinbox, "Number of clips, clips");
+            assert_eq!(field.accessible_value().unwrap(), "5000");
+            assert_eq!(fixture.focus().0, "max-clips");
+            settle();
+            fixture.enter("5");
+            settle();
+            fixture.click_on(AccessibleRole::Button, "Delete them");
+            assert_eq!(fixture.settings().max_clips, Some(5), "{way}");
+            assert!(!fixture.has(AccessibleRole::Text, LOST), "{way}");
+        }
+    }
+}
+
+#[test]
+fn a_question_is_answered_by_keyboard_but_not_by_chance() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
+    fixture.type_text("5");
+    fixture.press(Key::Return);
+    assert!(fixture.is_open());
+    // Tab and Enter right after it were meant for something else.
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.kind(), SettingKind::Answer);
+    fixture.press(Key::Return);
+    fixture.press(" ");
+    let delete = area(&fixture.part(AccessibleRole::Button, "Delete them"));
+    fixture.click(delete.x + 10.0, delete.y + 10.0);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+    settle();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5));
+    // The answer is gone, and the keyboard is where it was.
+    assert_eq!(fixture.kind(), SettingKind::Number);
+    assert_eq!(fixture.focus().0, "max-clips");
+    assert!(!fixture.is_open());
+
+    // The second one keeps the old value, and so does Esc, also from the field.
+    let fixture = hoarder();
+    for keep in 0..3 {
+        fixture.tab_to("max-clips", "");
+        fixture.type_text("5");
+        fixture.press(Key::Return);
+        settle();
+        if keep < 2 {
+            fixture.press(Key::Tab);
+            fixture.press(Key::Tab);
+            assert_eq!(fixture.kind(), SettingKind::Answer);
+        }
+        match keep {
+            0 => fixture.press(Key::Return),
+            _ => fixture.press(Key::Escape),
+        }
+        assert_eq!(fixture.settings().max_clips, Some(5000));
+        assert!(!fixture.has(AccessibleRole::Text, LOST), "{keep}");
+        assert_eq!(fixture.focus().0, "max-clips");
+        assert_eq!(fixture.calls(), [""; 0]);
+        settle();
+    }
+    // Only the next Esc leaves.
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), ["escaped"]);
+
+    // Another number asks again, and one that deletes nothing asks for nothing.
+    fixture.enter("5");
+    settle();
+    fixture.enter("4999");
+    fixture.part(AccessibleRole::Text, "1 clip would be deleted for good.");
+    fixture.part(AccessibleRole::Button, "Delete it");
+    settle();
+    fixture.enter("6000");
+    assert_eq!(fixture.settings().max_clips, Some(6000));
+    assert!(!fixture.has(AccessibleRole::Button, "Delete it"));
+
+    // The same for one of the kinds, and without a number while the history is locked.
+    fixture.keeper.borrow_mut().clips = |_| None;
+    settle();
+    fixture.tab_to("kind-limits", "image");
+    fixture.type_text("7");
+    fixture.press(Key::Return);
+    settle();
+    fixture.part(AccessibleRole::Text, "Clips could be deleted for good.");
+    assert_eq!(fixture.settings().kind_limits.image, None);
+    fixture.click_on(AccessibleRole::Button, "Delete them");
+    assert_eq!(fixture.settings().kind_limits.image, Some(7));
+    assert_eq!(fixture.focus(), ("kind-limits".into(), "image".into()));
+}
+
+#[test]
+fn leaving_keeps_the_old_limit() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    let number = || fixture.part(AccessibleRole::Spinbox, "Number of clips, clips");
+    let is_old = || {
+        assert_eq!(fixture.settings().max_clips, Some(5000));
+        assert!(!fixture.has(AccessibleRole::Text, LOST));
+        assert_eq!(number().accessible_value().unwrap(), "5000");
+    };
+    // Typed only, and already asked about.
+    for enter in [false, true] {
+        fixture.tab_to("max-clips", "");
+        fixture.type_text("5");
+        if enter {
+            fixture.press(Key::Return);
+            fixture.part(AccessibleRole::Text, LOST);
+        }
+        fixture.frame.invoke_leave();
+        fixture.frame.hide().unwrap();
+        settle();
+        assert_eq!(fixture.calls(), ["left"]);
+        assert_eq!(fixture.settings().max_clips, Some(5000));
+        fixture.frame.show().unwrap();
+        fixture.frame.invoke_open();
+        settle();
+        is_old();
+        // And it does not come back with the next key.
+        fixture.press(Key::Tab);
+        settle();
+        is_old();
+        fixture.frame.invoke_open();
+        settle();
+    }
+
+    // Going to another section is no yes either.
+    fixture.tab_to("max-clips", "");
+    fixture.type_text("5");
+    fixture.click_on(AccessibleRole::ListItem, "Privacy");
+    fixture.click_on(AccessibleRole::ListItem, "Privacy");
+    assert_eq!(fixture.keeper.borrow().section, "history");
+    settle();
+    fixture.click_on(AccessibleRole::ListItem, "Privacy");
+    assert_eq!(fixture.keeper.borrow().section, "privacy");
+    fixture.go_to("history");
+    is_old();
+}
+
+#[test]
+fn leaving_hands_over_what_is_finished() {
+    i_slint_backend_testing::init_no_event_loop();
+    let typed = |section: &str, id: &str, enter: bool, text: &str| {
+        let fixture = Fixture::on_this_platform(stored::Settings::default(), "en");
+        fixture.go_to(section);
+        fixture.tab_to(id, "");
+        if enter {
+            fixture.press(Key::Return);
+        }
+        fixture.type_text(text);
+        assert!(fixture.is_open());
+        fixture.frame.invoke_leave();
+        fixture.frame.hide().unwrap();
+        settle();
+        let after = fixture.settings();
+        // Nothing of it is left to be handed over later.
+        fixture.frame.show().unwrap();
+        fixture.frame.invoke_open();
+        settle();
+        assert!(!fixture.is_open());
+        for _ in 0..12 {
+            fixture.press(Key::Tab);
+            assert!(!fixture.is_open());
+        }
+        assert!(fixture.settings() == after, "{id}");
+        after
+    };
+    let after = typed("privacy", "clear-clipboard-after", false, "30");
+    assert_eq!(after.clear_clipboard_after, Some(30));
+    let after = typed("privacy", "skip-apps", true, "KeePassXC.exe");
+    assert_eq!(after.skip_apps, ["KeePassXC.exe"]);
+    let after = typed("pasting", "timestamp-format", false, "x");
+    assert!(after.timestamp_format.contains('x'));
+    // These cannot be taken. The entry would stop all recording, and nobody would see it.
+    let usual = stored::Settings::default();
+    assert!(typed("privacy", "skip-apps", true, "tools/a.exe") == usual);
+    assert!(typed("look", "row-height", false, "99") == usual);
+}
+
+#[test]
+fn an_entry_that_would_stop_recording_is_refused() {
+    let fixture = Fixture::new();
+    fixture.go_to("privacy");
+    fixture.tab_to("skip-apps", "");
+    fixture.press(Key::Return);
+    fixture.type_text("tools/a.exe");
+    fixture.press(Key::Return);
+    assert!(fixture.settings().skip_apps.is_empty());
+    let why = "Give the whole path, or only the name of the program.";
+    fixture.part(AccessibleRole::Text, why);
+    assert_eq!(fixture.frame.global::<Settings>().get_notice().text, "");
+}
+
 struct Screen(Rc<MinimalSoftwareWindow>);
 
 impl Platform for Screen {
