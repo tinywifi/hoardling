@@ -1,3 +1,4 @@
+use super::owner::executable;
 use crate::Error;
 use std::iter::repeat_n;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -66,7 +67,8 @@ pub fn wait_for_starter(id: u32, limit: Duration) -> Starter {
 }
 
 // Windows hands the id of an ended process to a new one, which is younger than
-// the process that was started by the old one.
+// the process that was started by the old one. A clock that was set back makes
+// the old one look younger too, so it also has to be another program.
 fn wait_for_older(id: u32, than: Option<u64>, limit: Duration) -> Starter {
     let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
     // SAFETY: the handle is new and owned by nothing else.
@@ -77,7 +79,9 @@ fn wait_for_older(id: u32, than: Option<u64>, limit: Duration) -> Starter {
         Err(_) => return Starter::NotOurs,
     };
     let handle = HANDLE(process.as_raw_handle());
-    let reused = matches!((created(handle), than), (Some(its), Some(than)) if its > than);
+    let younger = matches!((created(handle), than), (Some(its), Some(than)) if its > than);
+    // The open handle keeps the id from going to another process meanwhile.
+    let reused = younger && !runs_our_program(id);
     let ended = |limit| wait(&process, limit).ok();
     if reused || ended(Duration::ZERO) == Some(true) {
         return Starter::Ended;
@@ -90,6 +94,13 @@ fn wait_for_older(id: u32, than: Option<u64>, limit: Duration) -> Starter {
         Some(false) if ours => Starter::StillRunning,
         _ => Starter::NotOurs,
     }
+}
+
+fn runs_our_program(id: u32) -> bool {
+    let (Some(its), Ok(ours)) = (executable(id), std::env::current_exe()) else {
+        return false;
+    };
+    its.to_lowercase() == ours.to_string_lossy().to_lowercase()
 }
 
 // No when either cannot be asked.
@@ -271,6 +282,7 @@ mod tests {
     use std::process::Command;
     use std::time::Instant;
     use std::{env, fs, thread};
+    use windows::Win32::Security::{CreateWellKnownSid, PSID, WinLocalSystemSid};
 
     const AWKWARD: [&str; 10] = [
         "plain",
@@ -342,9 +354,8 @@ mod tests {
             wait_for_older(id, Some(u64::MAX), short),
             Starter::StillRunning
         );
-        // Younger than us, so it cannot be what started us: the id was reused.
-        let minute = Duration::from_secs(60);
-        assert_eq!(wait_for_starter(id, minute), Starter::Ended);
+        // Younger than us but our own program, as after a clock was set back.
+        assert_eq!(wait_for_starter(id, short), Starter::StillRunning);
         assert_eq!(
             wait_for_older(id, None, Duration::ZERO),
             Starter::StillRunning
@@ -356,6 +367,38 @@ mod tests {
         assert_eq!(wait_for_older(id, None, limit), Starter::Ended);
         // Ids are multiples of four, so no process has this one.
         assert_eq!(wait_for_starter(u32::MAX - 2, short), Starter::Ended);
+    }
+
+    // Another program that is younger than us cannot be what started us.
+    #[test]
+    fn a_reused_id_is_not_waited_for() {
+        let mut other = Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let answer = wait_for_starter(other.id(), Duration::from_secs(60));
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert_eq!(answer, Starter::Ended);
+    }
+
+    #[test]
+    fn our_account_is_not_that_of_the_system() {
+        // SAFETY: the pseudo handle needs no closing.
+        let us = unsafe { GetCurrentProcess() };
+        assert!(of_same_account(us, us));
+        let ours = account(us).unwrap();
+        let mut system = [0u64; 9];
+        let mut size = size_of_val(&system) as u32;
+        let system = PSID(system.as_mut_ptr().cast());
+        // SAFETY: `system` has room for the largest SID, and `ours` begins with
+        // the `TOKEN_USER` that Windows wrote.
+        unsafe {
+            CreateWellKnownSid(WinLocalSystemSid, None, Some(system), &mut size).unwrap();
+            let ours = &*ours.as_ptr().cast::<TOKEN_USER>();
+            assert!(EqualSid(ours.User.Sid, system).is_err());
+        }
     }
 
     // Process 4 is the system itself, older than any other and not of our account.
