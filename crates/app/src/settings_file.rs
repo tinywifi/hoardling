@@ -663,8 +663,9 @@ mod tests {
         let body = body.replace("sync = true\n", "");
         let mut now = Settings::default();
         let plan = plan_of(&body, &now);
-        assert_eq!(ids(&plan), Vec::<&str>::new());
         let hotkey_warns = !cfg!(target_os = "macos");
+        let harmless: &[&str] = if hotkey_warns { &[] } else { &["hotkey"] };
+        assert_eq!(ids(&plan), harmless);
         assert_eq!(plan.left_out.len(), 27 - usize::from(!hotkey_warns));
         assert!(apply(&plan, &mut now).is_empty());
         if hotkey_warns {
