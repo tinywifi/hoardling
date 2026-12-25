@@ -2459,6 +2459,18 @@ fn a_screen_at_rest_runs_no_timer() {
     assert_eq!(due(), None);
 }
 
+/// Slint does it by itself, but not on a Mac. There it only moves the focus, as it is done here.
+#[test]
+fn tab_selects_the_old_text_on_every_system() {
+    let fixture = Fixture::new();
+    fixture.sheet.global::<Describe>().set_tab_down(true);
+    fixture.sheet.invoke_focus_text();
+    wait(1);
+    fixture.type_text("x");
+    let line = fixture.find("Program for editing");
+    assert_eq!(line.accessible_value().unwrap(), "x");
+}
+
 #[test]
 fn the_caret_stands_behind_an_old_text() {
     let fixture = Fixture::new();
