@@ -437,7 +437,7 @@ impl Scripts {
                 Ok(Outcome::Skip) => {
                     return Ran {
                         outcome: Outcome::Skip,
-                        error: (!said.is_empty()).then(|| Report(said)),
+                        error: (!said.is_empty()).then_some(Report(said)),
                         failed,
                     };
                 }
@@ -462,7 +462,7 @@ impl Scripts {
             }
             current = clip;
         }
-        let error = (!said.is_empty()).then(|| Report(said));
+        let error = (!said.is_empty()).then_some(Report(said));
         Ran {
             outcome: Outcome::Keep(current),
             error,

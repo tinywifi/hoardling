@@ -873,7 +873,7 @@ fn a_screen_reader_gets_names_states_and_descriptions() {
     let pause = help::entry("pause").unwrap().text;
     // Outside macOS the key of pause is a character with AltGr, and the warning is read with it.
     let described = rows[1].accessible_description().unwrap();
-    assert!(described.starts_with(&pause), "{described}");
+    assert!(described.starts_with(pause), "{described}");
     assert!(rows[2].accessible_label().unwrap().ends_with(", no key"));
     rows[1].invoke_accessible_default_action();
     wait(1);
@@ -936,7 +936,8 @@ fn pictures() {
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
 
     type Set = fn(&Fixture);
-    let states: [(&str, &str, u32, u32, Set); 10] = [
+    let states: [(&str, &str, u32, u32, Set); 11] = [
+        ("clips", "en", 720, 360, |f| f.go_to("global/group/3")),
         ("rest", "en", 720, 360, |_| ()),
         ("window-keys", "en", 720, 360, |f| f.go_to("window/paste")),
         ("hover", "en", 720, 360, |f| {

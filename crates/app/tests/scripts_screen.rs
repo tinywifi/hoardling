@@ -758,7 +758,11 @@ fn pictures() {
         bool,
         Set,
     );
-    let states: [State; 10] = [
+    let states: [State; 11] = [
+        ("switched", "en", 720, 360, &FILES, true, |f| {
+            f.go_to("quote for mail");
+            f.press(" ");
+        }),
         ("rest", "en", 720, 360, &FILES, true, |_| ()),
         ("failed", "en", 720, 360, &FILES, true, |f| {
             f.go_to("sort lines");
