@@ -42,6 +42,7 @@ mod macos {
     use std::time::{Duration, Instant};
 
     const PROMISE: &str = "HOARDLING_TEST_PROMISE";
+    const NEVER: &str = "never";
     const COPY_ALWAYS: &str = "HOARDLING_TEST_COPY_ALWAYS";
     const COPY_SLOWLY: &str = "HOARDLING_TEST_COPY_SLOWLY";
     const SHOW_TYPES: &str = "HOARDLING_TEST_SHOW_TYPES";
@@ -71,7 +72,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 11] = [
+        let tests: [(&str, Test); 12] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -88,6 +89,10 @@ mod macos {
             (
                 "a_write_that_somebody_gets_in_the_way_of_is_busy",
                 a_write_that_somebody_gets_in_the_way_of_is_busy,
+            ),
+            (
+                "a_program_that_never_delivers_is_given_up",
+                a_program_that_never_delivers_is_given_up,
             ),
             (
                 "a_copy_that_is_still_being_written_is_waited_for",
@@ -254,6 +259,9 @@ mod macos {
                 ty: &NSPasteboardType,
             ) {
                 println!("asked {ty}");
+                if std::env::var(PROMISE).is_ok_and(|how| how == NEVER) {
+                    thread::sleep(Duration::from_secs(60));
+                }
                 item.setData_forType(&NSData::with_bytes(b"hi"), ty);
             }
         }
@@ -366,6 +374,34 @@ mod macos {
         let mut line = String::new();
         from.read_line(&mut line).unwrap();
         line.trim().to_string()
+    }
+
+    fn a_program_that_never_delivers_is_given_up(_: &NSApplication) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .env(PROMISE, NEVER)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        assert_eq!(next_line(&mut stdout), "ready");
+        let read = || clipboard::read(&|_| Wanted::All, Fields::default());
+        let start = Instant::now();
+        let result = read();
+        println!("given up after {:?}: {result:?}", start.elapsed());
+
+        // The next copy is not held up by it.
+        let format = NSString::from_str(TEXT);
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        assert!(pasteboard.setString_forType(&NSString::from_str("next"), &format));
+        let next = read();
+        println!("the next one after {:?}", start.elapsed());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(matches!(result, Err(Error::Os(why)) if why.contains("did not answer")));
+        assert!(start.elapsed() < Duration::from_secs(40));
+        let next = next.unwrap().expect("the next copy");
+        assert_eq!(next.capture.text(), Some("next"));
     }
 
     fn a_copy_that_is_still_being_written_is_waited_for(_: &NSApplication) {
