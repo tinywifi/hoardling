@@ -591,9 +591,7 @@ impl View {
             Done::TooLate => self.tell(TOO_LATE),
             Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
             Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen, false),
-            Done::NotRead(e) => {
-                self.tell(&sentence(&format!("The last copy was not saved: {e}")));
-            }
+            Done::NotRead(e) => self.tell(&not_read(&e)),
             Done::LeftOut(why) => self.tell(&why),
         }
     }
@@ -815,6 +813,17 @@ fn selected(window: &MainWindow) -> usize {
 
 fn sentence(text: &str) -> String {
     format!("{}.", text.trim_end_matches('.'))
+}
+
+fn not_read(e: &Error) -> String {
+    let why = e.to_string();
+    // Most of them say it themselves, in words that fit the copy.
+    if !why.ends_with("not saved") {
+        return sentence(&format!("The last copy was not saved: {why}"));
+    }
+    let mut letters = why.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    sentence(&(first.unwrap_or_default() + letters.as_str()))
 }
 
 fn only_copied(why: Blocked) -> &'static str {
