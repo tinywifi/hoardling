@@ -412,7 +412,7 @@ label = "Größter Clip"
 text = "Kopien über dieser Größe werden nicht gespeichert. Sie werden benachrichtigt, wenn das passiert."
 [help.clear-on-quit]
 label = "Verlauf beim Beenden leeren"
-text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird, außer Clips, die nie ablaufen. Das lässt sich nicht rückgängig machen."
+text = "Löscht den Verlauf endgültig, wenn Hoardling beendet wird. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.history-size]
 label = "Größe auf dem Datenträger"
 text = "Zeigt, wo der Verlauf gespeichert ist, wie groß er ist und welche Clips den meisten Platz belegen."
