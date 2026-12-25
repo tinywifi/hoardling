@@ -256,7 +256,7 @@ not-readable = "The new backup could not be read back, so the older ones were ke
 failed = "The backup could not be made. Check the backup folder or choose another. It will be tried again."
 not-flushed = "The backup was made, but its folder could not be saved to disk, so older backups were not removed. Check the backup folder or choose another."
 replaced = "Another account put its own file in the place of the new backup and may have a copy of your history. Choose a folder in which other accounts cannot change anything."
-foreign = "The backup folder holds files that are named like your backups, but are links or belong to another account. Hoardling leaves them alone, so restore one only if you know where it comes from."
+foreign = "The backup folder holds files that are named like your backups, but are not on Hoardling's list of them or belong to another account. Hoardling neither counts nor removes them, so restore one only if you know where it comes from."
 own-folder = "The backup could not be made because Hoardling cannot write to its own data folder. It will be tried again."
 
 [say.transfer.ask]

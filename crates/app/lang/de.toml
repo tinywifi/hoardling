@@ -881,7 +881,7 @@ not-readable = "Die neue Sicherung ließ sich nicht wieder lesen, deshalb wurden
 failed = "Die Sicherung konnte nicht erstellt werden. Prüfen Sie den Sicherungsordner oder wählen Sie einen anderen. Es wird erneut versucht."
 not-flushed = "Die Sicherung wurde erstellt, aber ihr Ordner konnte nicht auf dem Datenträger gespeichert werden, deshalb wurden ältere Sicherungen nicht gelöscht. Prüfen Sie den Sicherungsordner oder wählen Sie einen anderen."
 replaced = "Ein anderes Konto hat die neue Sicherung durch eine eigene Datei ersetzt und hat möglicherweise eine Kopie Ihres Verlaufs. Wählen Sie einen Ordner, in dem andere Konten nichts ändern können."
-foreign = "Im Sicherungsordner liegen Dateien, die wie Ihre Sicherungen heißen, aber Verknüpfungen sind oder einem anderen Konto gehören. Hoardling lässt sie unberührt, stellen Sie eine davon also nur wieder her, wenn Sie wissen, woher sie stammt."
+foreign = "Im Sicherungsordner liegen Dateien, die wie Ihre Sicherungen heißen, aber nicht auf der Liste von Hoardling stehen oder einem anderen Konto gehören. Hoardling zählt und löscht sie nicht, stellen Sie eine davon also nur wieder her, wenn Sie wissen, woher sie stammt."
 own-folder = "Die Sicherung konnte nicht erstellt werden, weil Hoardling nicht in seinen eigenen Datenordner schreiben kann. Es wird erneut versucht."
 
 [say.transfer.ask]
