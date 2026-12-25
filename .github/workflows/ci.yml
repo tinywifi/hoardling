@@ -3,6 +3,7 @@ name: checks
 on:
   push:
     branches: [main, next, "work/win-*"]
+  pull_request:
 
 permissions:
   contents: read
