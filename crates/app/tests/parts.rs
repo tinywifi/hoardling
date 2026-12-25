@@ -437,6 +437,16 @@ slint::slint! {
                     text: root.name;
                     chosen => { root.did("word " + root.name); }
                 }
+
+                Switch {
+                    help: { label: root.name };
+                    edited => { root.did("switch " + root.name); }
+                }
+
+                Link {
+                    help: { label: root.name };
+                    opened => { root.did("link " + root.name); }
+                }
             }
         }
     }
@@ -2252,6 +2262,33 @@ fn a_locked_list_without_entries_shows_the_focus() {
 }
 
 #[test]
+fn a_key_with_another_one_acts_on_nothing() {
+    let fixture = Fixture::new();
+    for (label, call) in [
+        ("Read text in images", "switch"),
+        ("Compact the history file", "button"),
+        ("What is never saved", "link"),
+        ("Apps to leave out", ""),
+    ] {
+        fixture.tab_to(label);
+        for held in [Key::Control, Key::Shift, Key::Alt, Key::Meta] {
+            for key in [Key::Space, Key::Return] {
+                fixture.with(held, key);
+                assert_eq!(fixture.calls(), [""; 0], "{label}");
+                assert!(!fixture.is_writing(), "{label}");
+            }
+        }
+        fixture.press(Key::Return);
+        if call.is_empty() {
+            assert!(fixture.is_writing());
+            fixture.press(Key::Escape);
+        } else {
+            assert_eq!(fixture.calls(), [call]);
+        }
+    }
+}
+
+#[test]
 fn a_page_that_stays_costs_nothing() {
     i_slint_backend_testing::init_no_event_loop();
     let pages = Pages::second();
@@ -2414,7 +2451,12 @@ fn a_control_acts_only_on_a_press_of_its_own() {
     assert_eq!(calls.take(), ["work"]);
 
     // The same place, but it stands for something else by now.
-    for y in [14.0, 64.0] {
+    let places = |kind: &str| {
+        let (window, _calls) = shifting();
+        let found = ElementHandle::find_by_element_type_name(&window, kind);
+        found.last().map(|part| area_of(&part).y + 8.0).unwrap()
+    };
+    for y in ["Button", "Word", "Switch", "Link"].map(places) {
         let (window, calls) = shifting();
         let position = LogicalPosition::new(12.0, y);
         send(&window, WindowEvent::PointerMoved { position });
@@ -2817,6 +2859,18 @@ fn only_a_text_that_was_refused_has_the_colour_for_it() {
     assert!(!is_drawn());
     fixture.press(Key::Return);
     assert!(is_drawn());
+    // The reason is written in the red ink, below a number and in a list.
+    let is_red = |reason: &str| {
+        let area = area_of(&fixture.part(AccessibleRole::Text, reason));
+        let picture = draw(&screen);
+        let rows = area.y as usize..(area.y + area.height) as usize;
+        let mut inks = rows.flat_map(|y| {
+            let row = &picture[y * 480..(y + 1) * 480];
+            &row[area.x as usize..(area.x + area.width) as usize]
+        });
+        inks.any(|ink| ink.r > ink.g.saturating_add(80))
+    };
+    assert!(is_red("Takes 20 to 1000."));
     fixture.press(Key::Tab);
     assert!(!is_drawn());
     fixture.press(Key::Backtab);
@@ -2840,6 +2894,7 @@ fn only_a_text_that_was_refused_has_the_colour_for_it() {
     fixture.type_text("bad");
     fixture.press(Key::Return);
     assert!(is_drawn());
+    assert!(is_red("That is not a name."));
     click("mstsc.exe");
     assert!(fixture.is_writing());
     assert!(!is_drawn());

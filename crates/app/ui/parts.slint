@@ -5,7 +5,8 @@ import { Fade, ListView, ScrollMark } from "list.slint";
 // The parts show what they are given and never change it themselves. A screen sets the new value in
 // the callback. If it does not, the part goes on showing the old one.
 //
-// `held` says why a setting has no effect or cannot be changed, and `locked` stops every change of it.
+// `held` says why a setting has no effect or cannot be changed, and `locked` stops every change of it. A
+// text that is being typed at that moment is dropped without a word.
 
 export component Label inherits Text {
     color: Theme.text;
@@ -41,8 +42,13 @@ export global Keys {
 // Goes around the pages of a screen. After a change, nothing can be confirmed for half a second, so that
 // the second half of a double click or a second Enter answers no question that nobody has read. Arrow
 // keys, typing, Tab, Esc, the wheel and the actions of a screen reader stay free.
+//
+// The list of clips stays outside, because Enter right after the hotkey has to paste. Only for the first
+// half second after the history was unlocked does it need this too.
 export component Calm inherits FocusScope {
     // Whatever has to be read before it is answered, for example the page and the text of its question.
+    // The id of what is asked about belongs in it too. The same words about the next clip would be no
+    // change, and then there is no pause.
     in property <string> page;
 
     // Also for a frame that takes keys before Slint sees them.
@@ -1616,7 +1622,8 @@ export component Notice inherits Part {
     in property <string> text;
     // What stands at the end if there is something to open, for example "Change".
     in property <string> word;
-    // The whole bar opens it, with or without a word.
+    // The whole bar opens it, with or without a word. Before this ends or the notice goes, the screen moves
+    // the focus on. Otherwise it is lost with the notice, and no key reaches the screen any more.
     in property <bool> opens: !root.word.is-empty;
     // It appeared just now, so a screen reader says it at once.
     in property <bool> fresh;
