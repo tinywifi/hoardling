@@ -23,7 +23,7 @@ use windows::Win32::System::WinRT::IBufferByteAccess;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
 use windows::core::{
     Error, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Result as WinResult, RuntimeType,
-    factory, interface_decl, s, w,
+    factory, init_mta, interface_decl, s, w,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -72,8 +72,11 @@ impl From<Error> for PresenceError {
     }
 }
 
+// Each of these four starts with `init_mta`, which keeps COM alive until the program ends. Without
+// it this thread could borrow COM from another one, and lose it while the question is open.
 pub(crate) fn available() -> Option<Kind> {
-    KeyCredentialManager::IsSupportedAsync()
+    init_mta()
+        .and_then(|()| KeyCredentialManager::IsSupportedAsync())
         .and_then(|supported| supported.join())
         .unwrap_or(false)
         .then_some(Kind::WindowsHello)
@@ -85,6 +88,7 @@ pub(crate) fn guard(
     _reason: &str,
     window: Option<NonZeroIsize>,
 ) -> Result<Vec<u8>, PresenceError> {
+    init_mta()?;
     // Every program of this login shares the names.
     let name = format!("Hoardling history {name}");
     let mut challenge = [0; 32];
@@ -103,6 +107,7 @@ pub(crate) fn unguard(
     _reason: &str,
     window: Option<NonZeroIsize>,
 ) -> Result<Zeroizing<Vec<u8>>, PresenceError> {
+    init_mta()?;
     let [name, challenge, sealed] = split(MARK, blob)?;
     let name = HSTRING::from(&*String::from_utf8_lossy(name));
     let credential = credential(KeyCredentialManager::OpenAsync(&name)?.join()?)?;
@@ -111,6 +116,7 @@ pub(crate) fn unguard(
 }
 
 pub(crate) fn forget(blob: &[u8]) -> Result<(), PresenceError> {
+    init_mta()?;
     let [name, _, _] = split(MARK, blob)?;
     delete(&String::from_utf8_lossy(name))
 }
