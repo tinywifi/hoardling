@@ -362,6 +362,23 @@ fn the_command_list_works_with_the_clip_that_was_marked_when_it_opened() {
 }
 
 #[test]
+fn the_command_list_keeps_its_clip_when_its_key_is_pressed_again() {
+    let mut settings = Settings::default();
+    settings.keys.bind("commands", Some("F2")).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    app.copy("one");
+    app.until("the copy", |app| app.lines() == ["one"]);
+    app.select(0);
+    for _ in 0..2 {
+        pause();
+        app.press(Key::F2);
+        app.arrived(Screen::Commands);
+        assert!(app.offered().contains(&"paste".to_string()));
+    }
+}
+
+#[test]
 fn a_clip_command_does_nothing_on_a_screen() {
     let app = App::open_with(&["one", "two"]);
     for screen in SCREENS {
