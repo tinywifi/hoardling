@@ -817,6 +817,58 @@ fn a_number_pastes_the_clip_in_that_row() {
     }
 }
 
+/// Marks where the kept clips begin and end, as the app does.
+fn mark_sections(rows: &VecModel<ClipRow>) {
+    let mut kept = false;
+    for (at, mut row) in rows.iter().enumerate() {
+        let starts = row.pinned != kept;
+        kept = row.pinned;
+        if row.starts_section != starts {
+            row.starts_section = starts;
+            rows.set_row_data(at, row);
+        }
+    }
+}
+
+#[test]
+fn the_first_number_stands_at_the_first_whole_row() {
+    let settle = |ms| i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+    let fixture = Fixture::new(Vec::new());
+    let show = |count| {
+        let mut clips = clips(count);
+        clips[..3].iter_mut().for_each(|clip| clip.pinned = true);
+        let rows = Rc::new(VecModel::from(clips));
+        mark_sections(&rows);
+        fixture.window.set_rows(rows.clone().into());
+        fixture.window.set_selected(0);
+        settle(1);
+        rows
+    };
+    // The rows tell the window which of them is the first. Here one of them does so, and then the one
+    // that was it before takes that back.
+    show(30);
+    fixture.scroll(100.0, 100.0, -240.0);
+    show(18);
+    let rows = show(31);
+    rows.remove(0);
+    mark_sections(&rows);
+    settle(1);
+
+    let list = fixture.with_role(AccessibleRole::List)[0].absolute_position();
+    let tops = fixture.built_rows().into_iter();
+    let tops = tops.map(|row| row.absolute_position().y);
+    let tops = tops.filter(|y| *y > list.y - 1.0);
+    let first = tops.min_by(f32::total_cmp).unwrap();
+    fixture.key_down(Key::Control);
+    settle(250);
+    let numbers = fixture.numbers().into_iter();
+    let highest = numbers.min_by(f32::total_cmp).unwrap();
+    assert!(
+        (first..first + 28.0).contains(&highest),
+        "{highest}, not {first}"
+    );
+}
+
 #[test]
 fn numbers_follow_the_keys() {
     let main = if cfg!(target_os = "macos") {

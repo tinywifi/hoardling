@@ -565,6 +565,8 @@ export component MainWindow inherits Window {
     // How many rows the list has built so far, and the same once they have their place.
     property <int> built;
     property <int> placed;
+    // Goes up when the rows at both edges have to say again which they are.
+    property <int> asked;
     // A person is typing a search. The first match changes with every key, so a screen reader is told
     // `kept-news` until the app sets the status.
     property <bool> typing;
@@ -768,6 +770,7 @@ export component MainWindow inherits Window {
         if event.text == Key.Control || event.text == Key.ControlR {
             if !event.repeat {
                 root.numbered = false;
+                root.asked += 1;
                 root.control-held = !event.modifiers.alt && !event.modifiers.meta;
             }
         } else if event.text != Key.Shift && event.text != Key.ShiftR {
@@ -889,6 +892,9 @@ export component MainWindow inherits Window {
                         }
                         changed first => { root.note-edges(self.first, self.last); }
                         changed last => { root.note-edges(self.first, self.last); }
+                        // One that gives its place up later than the next one takes it leaves the old number.
+                        property <int> asked: root.asked;
+                        changed asked => { root.note-edges(self.first, self.last); }
 
                         // Inside the list, so that rows scroll out under the lines above and below it.
                         padding-top: index == 0 ? Theme.gap : 0;
