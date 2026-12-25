@@ -305,7 +305,7 @@ pub struct Opened {
     /// history. [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
     /// It goes by itself with the next such update, at the first start after 7
     /// days, and with [`Store::forget_deleted`], but not while a history that was
-    /// set aside later lies beside it.
+    /// set aside later lies beside it or a `Rescue` from it is not done.
     pub saved_before_update: Option<PathBuf>,
 }
 
@@ -1201,13 +1201,11 @@ impl Store {
         let stop_at = StopAt::default();
         stop_at.watch(&mut conn)?;
         let (created, saved_before_update) = migrate(&conn, MIGRATIONS, aside)?;
-        if let Some(path) = path_of(&conn) {
-            before_update::delete_old(path, saved_before_update.as_deref(), now_ms());
-            let has_key: String = conn.query_row("PRAGMA cipher_status", [], |r| r.get(0))?;
-            if has_key == "1" {
-                // What cannot be deleted is for `plain_copy` to tell.
-                let _ = delete_readable_copies(path);
-            }
+        before_update::delete_old(&conn, saved_before_update.as_deref(), now_ms());
+        let has_key: String = conn.query_row("PRAGMA cipher_status", [], |r| r.get(0))?;
+        if has_key == "1" {
+            // What cannot be deleted is for `plain_copy` to tell.
+            let _ = delete_readable_copies(&conn);
         }
         let store = Store {
             conn,

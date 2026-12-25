@@ -1,7 +1,7 @@
 use crate::ClipId;
 use crate::before_update;
 use crate::expire::UNPROTECTED;
-use crate::store::{Error, Store, count_deleted, is_damage, now_ms, path_of};
+use crate::store::{Error, Store, count_deleted, is_damage, now_ms};
 use rusqlite::{Connection, Params, Transaction};
 use std::ops::RangeInclusive;
 
@@ -54,14 +54,14 @@ impl Store {
 
     /// Ends the undo like `end_undo`, and deletes the copy from before an update,
     /// which still has the deleted clips. For a person who wants them gone now.
-    /// The copy stays if a history that was set aside later lies beside it. After
-    /// [`Error::Io`] the undo has ended, but the copy is still there.
+    /// The copy stays if a history that was set aside later lies beside it, or if a
+    /// [`Rescue`](crate::Rescue) from it is not done: call `forget_recovered` first
+    /// if the person does not want the rest. After [`Error::Io`] the undo has
+    /// ended, but the copy is still there.
     pub fn forget_deleted(&mut self) -> Result<(), Error> {
         self.end_undo()?;
-        if let Some(path) = path_of(&self.conn) {
-            for copy in before_update::deletable(path)? {
-                before_update::remove(&copy.path)?;
-            }
+        for copy in before_update::deletable(&self.conn)? {
+            before_update::remove(&copy.path)?;
         }
         Ok(())
     }

@@ -1,6 +1,9 @@
 //! The copy of a history that is made before an update changes its layout.
 use crate::lock::{create, settle_folder};
-use crate::store::{ENDINGS, aside_name, free_name, move_history, with_ending};
+use crate::store::{
+    ENDINGS, Error, aside_name, free_name, move_history, path_of, recovered, with_ending,
+};
+use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::fs::{File, remove_file};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -134,20 +137,26 @@ pub(crate) fn asides(history: &Path) -> io::Result<Vec<Aside>> {
 }
 
 /// The copies that may be deleted. One stays as long as a history that was set
-/// aside later lies beside it: what that one has lost may only be in the copy.
-pub(crate) fn deletable(history: &Path) -> io::Result<Vec<Aside>> {
+/// aside later lies beside it: what that one has lost may only be in the copy. So
+/// does the one from which a [`Rescue`](crate::Rescue) has not copied everything.
+pub(crate) fn deletable(conn: &Connection) -> Result<Vec<Aside>, Error> {
+    let Some(history) = path_of(conn) else {
+        return Ok(Vec::new());
+    };
+    let needed = recovered(conn)?.map(|name| history.with_file_name(name));
     let mut copies = asides(history)?;
     let others = copies.iter().filter(|aside| !aside.is_copy);
     let last = others.filter_map(|aside| aside.made).max();
-    copies.retain(|copy| copy.is_copy && (copy.made.is_none() || copy.made > last));
+    let free = |copy: &Aside| copy.made > last && Some(&copy.path) != needed.as_ref();
+    copies.retain(|copy| copy.is_copy && (copy.made.is_none() || free(copy)));
     Ok(copies)
 }
 
 /// Deletes the copies that have had their time, and all earlier ones once there
 /// is a new one.
-pub(crate) fn delete_old(history: &Path, new: Option<&Path>, now: i64) {
+pub(crate) fn delete_old(conn: &Connection, new: Option<&Path>, now: i64) {
     // What cannot be deleted now is tried again at the next start.
-    for copy in deletable(history).unwrap_or_default() {
+    for copy in deletable(conn).unwrap_or_default() {
         // One from the future has the time of a clock that was wrong.
         let old = |made| (now as u128).abs_diff(made) > KEPT_MS;
         if new.map_or(copy.made.is_none_or(old), |new| new != copy.path) {
@@ -160,7 +169,6 @@ pub(crate) fn delete_old(history: &Path, new: Option<&Path>, now: i64) {
 mod tests {
     use super::*;
     use crate::{Store, lock};
-    use rusqlite::Connection;
 
     #[test]
     fn the_locked_bytes_are_left_out() {
@@ -186,13 +194,14 @@ mod tests {
         const WEEK: i64 = 7 * 86_400_000;
         let dir = tempfile::tempdir().unwrap();
         let history = dir.path().join("clips.db");
+        let conn = Store::open(&history).unwrap().store.conn;
         // The last two are from a clock that was ahead.
         for age in [0, WEEK, WEEK + 1, 30 * WEEK, -WEEK, -WEEK - 1] {
             let made = NOW - age;
             std::fs::write(with_ending(&history, &format!(".{WHY}-{made}")), "").unwrap();
         }
-        delete_old(&history, None, NOW);
-        let mut ages: Vec<i64> = deletable(&history)
+        delete_old(&conn, None, NOW);
+        let mut ages: Vec<i64> = deletable(&conn)
             .unwrap()
             .into_iter()
             .map(|copy| NOW - copy.made.unwrap() as i64)
@@ -215,7 +224,7 @@ mod tests {
         key.apply(&conn).unwrap();
         drop(Store::setup(conn, None).unwrap());
         assert_eq!(lock::plain_copy(&path), None);
-        assert!(deletable(&path).unwrap().is_empty());
+        assert!(asides(&path).unwrap().is_empty());
     }
 
     #[test]

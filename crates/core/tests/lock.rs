@@ -710,6 +710,18 @@ fn a_readable_copy_stays_beside_a_history_that_was_set_aside_later() {
 }
 
 #[test]
+fn a_readable_copy_stays_while_clips_are_copied_back_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = dir.path().join("h.db.before-update-1");
+    fs::copy(&db, &copy).unwrap();
+    let note = "INSERT INTO meta VALUES ('recovered', 'h.db.before-update-1')";
+    open(&db, None).execute_batch(note).unwrap();
+    encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(plain_copy(&db), Some(copy));
+}
+
+#[test]
 fn encrypting_deletes_what_a_crash_has_left_of_a_copy_but_none_that_it_cannot_read() {
     let dir = tempfile::tempdir().unwrap();
     let db = plain(dir.path());

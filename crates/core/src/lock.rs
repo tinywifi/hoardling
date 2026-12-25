@@ -6,6 +6,7 @@
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
 use crate::before_update;
+use crate::store::Error;
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -381,7 +382,7 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
     // The new history is in place, so nothing from here on may count as a failure.
     let _ = finish_or_undo(db);
     if to.is_some() {
-        let _ = delete_readable_copies(db);
+        let _ = open(db, to).map(|conn| delete_readable_copies(&conn));
     }
     Ok(())
 }
@@ -486,8 +487,8 @@ fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
 /// Deletes the copies from before an update that are also from before the encryption. Only where a
 /// key has opened the history: without that its beginning may be damaged, and such a copy can be
 /// all that is left.
-pub(crate) fn delete_readable_copies(db: &Path) -> io::Result<()> {
-    for copy in before_update::deletable(db)? {
+pub(crate) fn delete_readable_copies(conn: &Connection) -> Result<(), Error> {
+    for copy in before_update::deletable(conn)? {
         if copy.made.is_none() || is_plain(&copy.path).unwrap_or(false) {
             discard(&copy.path, true)?;
             before_update::remove(&copy.path)?;

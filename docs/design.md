@@ -134,8 +134,8 @@ it is. The copy, `<history>.before-update-<time>`, is deleted with the next such
 change, at the first start after 7 days, or at once when the history is cleared
 without an undo or the deleted clips are forgotten. It stays as long as a history
 that was set aside later lies beside it, because what that one has lost may only be
-in the copy. Settings show where the database is, how large it is, and a button
-that compacts it.
+in the copy. It also stays while clips are being copied back from it. Settings show
+where the database is, how large it is, and a button that compacts it.
 
 ## Features
 

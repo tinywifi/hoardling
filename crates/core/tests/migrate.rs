@@ -325,6 +325,31 @@ fn a_copy_stays_while_a_history_that_was_set_aside_later_lies_beside_it() {
 }
 
 #[test]
+fn a_copy_stays_until_its_clips_are_all_copied_back() {
+    let (dir, path) = old_history();
+    let opened = Store::open(&path).unwrap();
+    let old = dir
+        .path()
+        .join(format!("clips.db.before-update-{}", now() - 8 * DAY));
+    fs::rename(opened.saved_before_update.unwrap(), &old).unwrap();
+    // Begun, and stopped by quitting.
+    drop(Rescue::open(&old, &opened.store).unwrap());
+    drop(opened.store);
+
+    let opened = Store::open(&path).unwrap();
+    assert_eq!(opened.recovered_from.as_ref(), Some(&old));
+    let mut store = opened.store;
+    store.clear_for_good().unwrap();
+    let mut rescue = Rescue::open(&old, &store).unwrap();
+    while rescue.step(&mut store).unwrap() {}
+    // The hashes in this old history are made up, so its clips do not count as whole.
+    assert_eq!(rescue.unreadable, 3);
+    drop((rescue, store));
+    assert_eq!(Store::open(&path).unwrap().recovered_from, None);
+    assert!(!old.exists());
+}
+
+#[test]
 fn what_a_crash_has_left_of_a_copy_goes_at_the_next_start() {
     let (dir, path) = old_history();
     let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
