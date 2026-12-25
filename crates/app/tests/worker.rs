@@ -2,8 +2,10 @@ use hoardling::preview::Content;
 use hoardling::settings::Settings;
 use hoardling::worker::{self, Job, Reply};
 use hoardling_core::{Capture, ClipId, Format, Row, Store};
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use std::{fs, thread};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 const ROOM: (u32, u32) = (800, 400);
@@ -15,11 +17,15 @@ struct Worker {
 
 impl Worker {
     fn new(settings: &Settings) -> Worker {
+        Worker::with(Store::in_memory().unwrap(), settings)
+    }
+
+    fn with(store: Store, settings: &Settings) -> Worker {
         let (send, replies) = mpsc::channel();
         let reply = move |reply| {
             let _ = send.send(reply);
         };
-        let jobs = worker::spawn(Store::in_memory().unwrap(), settings, reply).unwrap();
+        let jobs = worker::spawn(store, settings, reply).unwrap();
         Worker { jobs, replies }
     }
 
@@ -269,4 +275,57 @@ fn everything_copied_before_the_end_is_kept() {
 
     let store = Store::open(&path).unwrap().store;
     assert_eq!(store.recent(100, None).unwrap().len(), 20);
+}
+
+const SECRET: &str = "correct horse battery staple";
+
+fn holds_secret(dir: &Path) -> bool {
+    let files = fs::read_dir(dir).unwrap();
+    let mut contents = files.map(|file| fs::read(file.unwrap().path()).unwrap());
+    contents.any(|data| data.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()))
+}
+
+fn wait_until_gone(dir: &Path) {
+    let start = Instant::now();
+    while holds_secret(dir) {
+        assert!(start.elapsed() < PATIENCE, "the text is still in the file");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn deleted_text_soon_leaves_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("clips.db")).unwrap().store;
+    let worker = Worker::with(store, &Settings::default());
+    worker.store(&[("text/plain", SECRET.as_bytes())]);
+    assert!(holds_secret(dir.path()));
+    let id = worker.list("")[0].id;
+    worker.send(Job::Delete(vec![id]));
+    wait_until_gone(dir.path());
+}
+
+#[test]
+fn a_start_finishes_the_clean_up_of_the_last_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    for n in 0..20u8 {
+        let image = vec![n; 100_000];
+        store.add(&capture(&[("image/png", &image)])).unwrap();
+    }
+    let rows = store.recent(100, None).unwrap();
+    let ids: Vec<ClipId> = rows.iter().map(|row| row.id).collect();
+    store.delete(&ids).unwrap();
+    drop(store);
+    let size = || fs::metadata(&path).unwrap().len();
+    assert!(size() > 900_000, "{}", size());
+
+    let store = Store::open(&path).unwrap().store;
+    let _worker = Worker::with(store, &Settings::default());
+    let start = Instant::now();
+    while size() > 500_000 {
+        assert!(start.elapsed() < 3 * PATIENCE, "still {} bytes", size());
+        thread::sleep(Duration::from_millis(10));
+    }
 }

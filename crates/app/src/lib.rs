@@ -24,6 +24,7 @@ pub mod settings_file;
 pub mod settings_view;
 pub mod startup;
 pub mod themes;
+mod tidy;
 pub mod timers;
 pub mod update;
 pub mod view;

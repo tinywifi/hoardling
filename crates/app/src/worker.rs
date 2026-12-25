@@ -1,15 +1,14 @@
 use crate::preview::Preview;
 use crate::settings::Settings;
+use crate::tidy::{Chore, Tidy};
 use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, Query, Row, Store};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{io, thread};
 
 /// The worker tidies up after this long without a job.
 const IDLE: Duration = Duration::from_secs(30);
-/// How often it looks for clips that got too old while nothing else happens.
-const AGE_CHECK: Duration = Duration::from_secs(3600);
 // The most that one step of the store gives back.
 const PAGES_AT_ONCE: u32 = 256;
 
@@ -72,7 +71,7 @@ fn spawn_with(
     let worker = Worker {
         store,
         reply,
-        idle,
+        tidy: Tidy::new(idle, settings.max_age_days.is_some(), Instant::now()),
         max_clip_mb: settings.max_clip_mb,
         paste_moves_up: settings.paste_moves_up,
         limits: Expiry {
@@ -90,7 +89,7 @@ fn spawn_with(
 struct Worker<F> {
     store: Store,
     reply: F,
-    idle: Duration,
+    tidy: Tidy,
     max_clip_mb: u32,
     paste_moves_up: bool,
     limits: Expiry,
@@ -99,29 +98,28 @@ struct Worker<F> {
 impl<F: Fn(Reply)> Worker<F> {
     fn run(mut self, queue: &Receiver<Job>) {
         let mut waiting = VecDeque::new();
-        let mut patience = Some(self.idle);
         loop {
-            if waiting.is_empty() {
-                match next(queue, patience) {
-                    Ok(job) => waiting.push_back(job),
-                    Err(RecvTimeoutError::Timeout) => waiting.push_back(Job::Expire),
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
-            }
             waiting.extend(queue.try_iter());
             let Some(job) = waiting.pop_front() else {
+                match next(queue, self.tidy.due()) {
+                    Ok(job) => waiting.push_back(job),
+                    Err(RecvTimeoutError::Timeout) => self.tidy_up(),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
                 continue;
             };
             if is_outdated(&job, &waiting) {
                 continue;
             }
-            patience = match job {
+            let now = Instant::now();
+            match job {
                 Job::Stop => break,
-                // Without a limit on the age nothing is left to do until the next job.
-                Job::Expire => self.limits.max_age_days.map(|_| AGE_CHECK),
-                _ => Some(self.idle),
-            };
-            if let Err(e) = self.work(job, queue, &mut waiting) {
+                Job::Capture(_) => self.tidy.clip_added(now),
+                Job::Delete(_) => self.tidy.clips_deleted(now),
+                Job::Expire => self.tidy.apply_limits(now),
+                _ => self.tidy.disturbed(now),
+            }
+            if let Err(e) = self.work(job) {
                 (self.reply)(Reply::Problem(e.to_string()));
             }
         }
@@ -129,12 +127,7 @@ impl<F: Fn(Reply)> Worker<F> {
         (self.reply)(Reply::Stopped);
     }
 
-    fn work(
-        &mut self,
-        job: Job,
-        queue: &Receiver<Job>,
-        waiting: &mut VecDeque<Job>,
-    ) -> Result<(), Error> {
+    fn work(&mut self, job: Job) -> Result<(), Error> {
         match job {
             Job::Capture(clip) => self.capture(&clip),
             Job::List {
@@ -160,8 +153,8 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Changed);
                 deleted.map(drop)
             }
-            Job::Expire => self.tidy(queue, waiting),
-            Job::Stop => Ok(()),
+            // `run` has dealt with these.
+            Job::Expire | Job::Stop => Ok(()),
         }
     }
 
@@ -195,20 +188,32 @@ impl<F: Fn(Reply)> Worker<F> {
         Ok(())
     }
 
-    fn tidy(&mut self, queue: &Receiver<Job>, waiting: &mut VecDeque<Job>) -> Result<(), Error> {
-        if self.store.expire(&self.limits, now_ms())? > 0 {
-            (self.reply)(Reply::Changed);
+    // One short step. The jobs that came in the meantime go before the next one.
+    fn tidy_up(&mut self) {
+        let step = match self.tidy.chore() {
+            Chore::Expire => {
+                let expired = self.store.expire(&self.limits, now_ms());
+                if expired.as_ref().is_ok_and(|removed| *removed > 0) {
+                    (self.reply)(Reply::Changed);
+                }
+                expired.map(|removed| removed > 0)
+            }
+            Chore::Compact => self.store.compact(PAGES_AT_ONCE),
+        };
+        match step {
+            Ok(left) => self.tidy.step_done(left, Instant::now()),
+            Err(e) => {
+                self.tidy.give_up();
+                let problem = format!("The history could not be cleaned up: {e}");
+                (self.reply)(Reply::Problem(problem));
+            }
         }
-        while waiting.is_empty() && self.store.compact(PAGES_AT_ONCE)? {
-            waiting.extend(queue.try_iter());
-        }
-        Ok(())
     }
 }
 
-fn next(queue: &Receiver<Job>, patience: Option<Duration>) -> Result<Job, RecvTimeoutError> {
-    match patience {
-        Some(time) => queue.recv_timeout(time),
+fn next(queue: &Receiver<Job>, due: Option<Instant>) -> Result<Job, RecvTimeoutError> {
+    match due {
+        Some(due) => queue.recv_timeout(due.saturating_duration_since(Instant::now())),
         None => queue.recv().map_err(|_| RecvTimeoutError::Disconnected),
     }
 }
