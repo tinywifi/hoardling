@@ -11,6 +11,8 @@ pub mod ditto;
 #[cfg(feature = "store")]
 mod expire;
 mod incoming;
+#[cfg(feature = "store")]
+pub mod lock;
 mod markup;
 pub mod qr;
 mod rules;

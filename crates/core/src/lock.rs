@@ -1,0 +1,863 @@
+//! Encrypting the history file. The database has a random key, and `<history>.key` beside it
+//! holds that key wrapped with the password, and with the login if the user wants that too.
+//!
+//! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
+//! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
+//! change that was interrupted.
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use rusqlite::{Connection, OpenFlags, ffi};
+use std::ffi::CStr;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
+use zeroize::{Zeroize, Zeroizing};
+
+const PLAIN_HEADER: [u8; 16] = *b"SQLite format 3\0";
+const KEY_FILE_HEADER: &str = "hoardling-key 1";
+// The file has a few hundred bytes. Anything much larger was not written here.
+const KEY_FILE_MAX_BYTES: u64 = 64 * 1024;
+const LOGIN_MAX_BYTES: usize = 16 * 1024;
+
+// Argon2id with the memory in KiB, the passes and the lanes.
+const MEMORY: u32 = 64 * 1024;
+const PASSES: u32 = 3;
+const LANES: u32 = 1;
+// A key file from elsewhere must not make the program reserve gigabytes or run for minutes.
+const MEMORY_MAX: u32 = 256 * 1024;
+const PASSES_MAX: u32 = 16;
+const LANES_MAX: u32 = 4;
+
+#[derive(Debug)]
+pub enum LockError {
+    Db(rusqlite::Error),
+    Io(io::Error),
+    WrongPassword,
+    /// The key from the login belongs to another history, or to an earlier encryption of this one.
+    WrongKey,
+    KeyFileMissing,
+    KeyFileDamaged,
+    /// The new file is not a full copy of the history. The history was left as it is.
+    CopyFailed,
+}
+
+impl fmt::Display for LockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LockError::Db(e) => write!(f, "database error: {e}"),
+            LockError::Io(e) => write!(f, "file error: {e}"),
+            LockError::WrongPassword => write!(f, "the password is wrong"),
+            LockError::WrongKey => write!(f, "the login has no key that fits this history"),
+            LockError::KeyFileMissing => write!(f, "the key file of the history is missing"),
+            LockError::KeyFileDamaged => write!(f, "the key file of the history is damaged"),
+            LockError::CopyFailed => write!(f, "the history could not be copied completely"),
+        }
+    }
+}
+
+impl std::error::Error for LockError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            LockError::Db(e) => Some(e),
+            LockError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for LockError {
+    fn from(e: rusqlite::Error) -> Self {
+        LockError::Db(e)
+    }
+}
+
+impl From<io::Error> for LockError {
+    fn from(e: io::Error) -> Self {
+        LockError::Io(e)
+    }
+}
+
+/// The key of a database. It is wiped when dropped, and cannot be printed.
+pub struct DbKey([u8; 32]);
+
+impl Drop for DbKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl DbKey {
+    fn random() -> io::Result<DbKey> {
+        let mut key = DbKey([0; 32]);
+        random(&mut key.0)?;
+        Ok(key)
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Option<DbKey> {
+        let mut key = DbKey([0; 32]);
+        if bytes.len() != key.0.len() {
+            return None;
+        }
+        key.0.copy_from_slice(bytes);
+        Some(key)
+    }
+
+    /// Only for `guard` in hoardling-sys, which hands it to the login.
+    pub fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Has to be the first thing that happens on the connection. A key that does not fit shows
+    /// as `NotADatabase` at the first read.
+    pub fn apply(&self, conn: &Connection) -> Result<(), LockError> {
+        self.apply_to(conn, c"main")
+    }
+
+    // Not `PRAGMA key`, because its text would be part of an error message.
+    fn apply_to(&self, conn: &Connection, database: &CStr) -> Result<(), LockError> {
+        // Written this way, SQLCipher takes the 64 digits as the key and not as a password.
+        let mut literal = Zeroizing::new([0u8; 67]);
+        literal[..2].copy_from_slice(b"x'");
+        for (two, byte) in literal[2..66].as_chunks_mut().0.iter_mut().zip(&self.0) {
+            *two = [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]];
+        }
+        literal[66] = b'\'';
+        let code = unsafe {
+            ffi::sqlite3_key_v2(
+                conn.handle(),
+                database.as_ptr(),
+                literal.as_ptr().cast(),
+                literal.len() as i32,
+            )
+        };
+        if code != ffi::SQLITE_OK {
+            return Err(sqlite_error(code));
+        }
+        // SQLCipher 5 will write another format unless it is told otherwise.
+        let name = database.to_string_lossy();
+        Ok(conn.execute_batch(&format!("PRAGMA {name}.cipher_compatibility = 4"))?)
+    }
+
+    // Tells whether a key belongs to a key file, without telling anything about the key.
+    fn check(&self) -> String {
+        let mut mark = blake3::Hasher::new_derive_key("Hoardling 2025 history key check");
+        mark.update(&self.0);
+        hex(mark.finalize().as_bytes())
+    }
+}
+
+fn sqlite_error(code: i32) -> LockError {
+    rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into()
+}
+
+/// Reads this from the first bytes of the file, never from a setting. A file that is missing or
+/// starts with zeros, as after a power cut, does not count as encrypted.
+pub fn is_encrypted(db: &Path) -> io::Result<bool> {
+    Ok(header(db)?.is_some_and(|h| h != PLAIN_HEADER && h != [0; 16]))
+}
+
+fn is_plain(db: &Path) -> io::Result<bool> {
+    Ok(header(db)? == Some(PLAIN_HEADER))
+}
+
+fn header(db: &Path) -> io::Result<Option<[u8; 16]>> {
+    let mut head = [0; 16];
+    match File::open(db).and_then(|mut f| f.read_exact(&mut head)) {
+        Ok(()) => Ok(Some(head)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Takes about half a second and 64 MB, on purpose.
+pub fn unlock(db: &Path, password: &str) -> Result<DbKey, LockError> {
+    let file = KeyFile::read(db)?;
+    unwrap(
+        file.find("password").ok_or(LockError::KeyFileDamaged)?,
+        password,
+    )
+}
+
+/// `key` is what `unguard` in hoardling-sys made of `login_blob`.
+pub fn unlock_with_login(db: &Path, key: &[u8]) -> Result<DbKey, LockError> {
+    let key = DbKey::from_bytes(key).ok_or(LockError::WrongKey)?;
+    KeyFile::read(db)?.confirm(&key)?;
+    Ok(key)
+}
+
+/// What `guard` in hoardling-sys returned, if the history can be unlocked with the login.
+pub fn login_blob(db: &Path) -> Result<Option<Vec<u8>>, LockError> {
+    let file = KeyFile::read(db)?;
+    file.find("login")
+        .map(|blob| unhex(blob).ok_or(LockError::KeyFileDamaged))
+        .transpose()
+}
+
+pub fn set_login_blob(db: &Path, blob: Option<&[u8]>) -> Result<(), LockError> {
+    if blob.is_some_and(|b| b.is_empty() || b.len() > LOGIN_MAX_BYTES) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+    }
+    let mut file = KeyFile::read(db)?;
+    file.set("login", blob.map(hex));
+    file.write(db)
+}
+
+/// Rewrites the key file only. The key itself stays, so whoever has an old copy of the key file
+/// and the old password can still open the history.
+pub fn change_password(db: &Path, key: &DbKey, password: &str) -> Result<(), LockError> {
+    let mut file = KeyFile::read(db)?;
+    file.confirm(key)?;
+    file.set("password", Some(wrap(key, password)?));
+    file.write(db)
+}
+
+/// Needs a closed history and free space for a second one. If it fails, the old history is still
+/// there and the password was not set.
+///
+/// The plain file is overwritten and deleted at the end. `plain_copy` tells if that worked.
+pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
+    clean_up(db)?;
+    // Encrypting twice would replace the only key file that opens the history.
+    if !is_plain(db)? {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+    }
+    let key = DbKey::random()?;
+    let mut file = KeyFile(vec![KEY_FILE_HEADER.into()]);
+    file.set("check", Some(key.check()));
+    file.set("password", Some(wrap(&key, password)?));
+    file.write(db)?;
+    switch(db, None, Some(&key))?;
+    Ok(key)
+}
+
+/// Needs a closed history and free space for a second one. If it fails, the old history is still
+/// there.
+pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
+    clean_up(db)?;
+    switch(db, Some(key), None)
+}
+
+/// The old, readable history, if it could not be deleted after encrypting, for example because
+/// another program has it open. `clean_up` tries again.
+pub fn plain_copy(db: &Path) -> Option<PathBuf> {
+    let old = beside(db, ".old");
+    is_plain(&old).unwrap_or(true).then_some(old)
+}
+
+fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockError> {
+    if let Err(e) = copy(db, from, to).and_then(|()| swap(db)) {
+        // The first error is the one that says what went wrong.
+        let _ = clean_up(db);
+        if from.is_none() && is_plain(db).unwrap_or(false) {
+            let _ = remove(&beside(db, ".key"));
+        }
+        return Err(e);
+    }
+    step(5);
+    // The new history is in place, so nothing from here on may count as a failure.
+    let _ = clean_up(db);
+    Ok(())
+}
+
+/// Finishes or undoes what an interrupted change left. Has to run before every opening, or a
+/// history that lost its name on a drive without hard links would be taken for a new one.
+/// After an error, the history must not be opened.
+pub fn clean_up(db: &Path) -> Result<(), LockError> {
+    let old = beside(db, ".old");
+    let is_history = |path: &Path| Ok::<_, io::Error>(is_plain(path)? || is_encrypted(path)?);
+    if !is_history(db)? && is_history(&old)? {
+        fs::rename(&old, db)?;
+    }
+    // Files that cannot be deleted now are tried again the next time.
+    let _ = delete_leftovers(db, &old);
+    Ok(())
+}
+
+fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
+    let new = beside(db, ".new");
+    remove(&beside(db, ".key-new"))?;
+    if !new.try_exists()? && !old.try_exists()? {
+        return Ok(());
+    }
+    // The new history never went live, whatever state it is in.
+    remove(&new)?;
+    if is_plain(db)? {
+        settle(db)?;
+        remove(&beside(db, ".key"))?;
+    } else if is_encrypted(db)? {
+        settle(db)?;
+        // Before the swap, `.old` is the live file under a second name. But then it is as
+        // encrypted as the live one, so this never overwrites a history that is in use.
+        if is_plain(old)? {
+            overwrite(old)?;
+        }
+    }
+    remove(old)?;
+    settle_folder(db);
+    Ok(())
+}
+
+// Writes a complete copy as `.new` and checks it.
+fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockError> {
+    let new = beside(db, ".new");
+    let new_name = new
+        .to_str()
+        .ok_or(io::ErrorKind::InvalidInput)
+        .map_err(io::Error::from)?;
+    let conn = open(db, from)?;
+    // A log beside the new file would be replayed into it, so it has to be gone, not only empty.
+    let mode: String = conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
+    if mode != "delete" {
+        return Err(sqlite_error(ffi::SQLITE_BUSY));
+    }
+    step(1);
+    create(&new, db)?;
+    conn.execute("ATTACH ?1 AS new KEY ''", [new_name])?;
+    if let Some(key) = to {
+        key.apply_to(&conn, c"new")?;
+    }
+    // The copy is worthless until it is complete, so it needs no journal.
+    conn.execute_batch(
+        "PRAGMA new.journal_mode = OFF;
+         PRAGMA new.synchronous = OFF;
+         PRAGMA new.auto_vacuum = INCREMENTAL;",
+    )?;
+    #[cfg(test)]
+    if FAULTS.get().full_disk {
+        conn.execute_batch("PRAGMA new.max_page_count = 20")?;
+    }
+    conn.query_row("SELECT sqlcipher_export('new')", [], |_| Ok(()))?;
+    let version: i64 = conn.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
+    conn.execute_batch(&format!("PRAGMA new.user_version = {version}; DETACH new;"))?;
+    let wanted = contents(&conn)?;
+    conn.close().map_err(|(_, e)| e)?;
+    step(2);
+
+    // An earlier crash can leave a journal that SQLite no longer needs, with readable pages.
+    remove(&beside(db, "-journal"))?;
+    remove(&beside(db, "-wal"))?;
+
+    let conn = open(&new, to)?;
+    let state: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if state != "ok" || contents(&conn)? != wanted {
+        return Err(LockError::CopyFailed);
+    }
+    conn.close().map_err(|(_, e)| e)?;
+    // Encrypted without its key file, the history would be lost.
+    if let Some(key) = to {
+        KeyFile::read(db)?.confirm(key)?;
+    }
+    settle(&new)?;
+    step(3);
+    Ok(())
+}
+
+// The second rename is the only step that counts. Before it the old history is in use, after it
+// the new one.
+fn swap(db: &Path) -> Result<(), LockError> {
+    let old = beside(db, ".old");
+    // A second name, so that the old file can still be overwritten after the swap. exFAT has no
+    // hard links. There the history has no name for a moment, and `clean_up` gives it back.
+    if hard_link(db, &old).is_err() {
+        fs::rename(db, &old)?;
+    }
+    step(4);
+    Ok(fs::rename(beside(db, ".new"), db)?)
+}
+
+fn open(db: &Path, key: Option<&DbKey>) -> Result<Connection, LockError> {
+    // Without CREATE, so that a missing history is an error and not an empty one.
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(db, flags)?;
+    if let Some(key) = key {
+        key.apply(&conn)?;
+    }
+    Ok(conn)
+}
+
+type Entry = (String, String, i64);
+
+// Everything in the database by name, with its definition and the number of rows.
+fn contents(conn: &Connection) -> rusqlite::Result<Vec<Entry>> {
+    let mut entries: Vec<Entry> = conn
+        .prepare(
+            "SELECT name, coalesce(sql, ''), type = 'table' AND rootpage > 0
+             FROM main.sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (name, _, rows) in entries.iter_mut().filter(|e| e.2 == 1) {
+        let sql = format!(
+            "SELECT count(*) FROM main.\"{}\"",
+            name.replace('"', "\"\"")
+        );
+        *rows = conn.query_row(&sql, [], |r| r.get(0))?;
+    }
+    Ok(entries)
+}
+
+// One line for each way to unlock, and one that recognises the key.
+struct KeyFile(Vec<String>);
+
+impl KeyFile {
+    fn read(db: &Path) -> Result<KeyFile, LockError> {
+        let file = File::open(beside(db, ".key")).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => LockError::KeyFileMissing,
+            _ => LockError::Io(e),
+        })?;
+        let mut bytes = Vec::new();
+        file.take(KEY_FILE_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > KEY_FILE_MAX_BYTES {
+            return Err(LockError::KeyFileDamaged);
+        }
+        let text = String::from_utf8(bytes).map_err(|_| LockError::KeyFileDamaged)?;
+        let lines: Vec<String> = text.lines().map(Into::into).collect();
+        if lines.first().is_none_or(|l| l != KEY_FILE_HEADER) {
+            return Err(LockError::KeyFileDamaged);
+        }
+        Ok(KeyFile(lines))
+    }
+
+    fn find(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+    }
+
+    fn set(&mut self, name: &str, value: Option<String>) {
+        self.0.retain(|l| l.split(' ').next() != Some(name));
+        self.0.extend(value.map(|v| format!("{name} {v}")));
+    }
+
+    fn confirm(&self, key: &DbKey) -> Result<(), LockError> {
+        match self.find("check") {
+            Some(check) if check == key.check() => Ok(()),
+            _ => Err(LockError::WrongKey),
+        }
+    }
+
+    fn write(&self, db: &Path) -> Result<(), LockError> {
+        let (new, key) = (beside(db, ".key-new"), beside(db, ".key"));
+        let written = (|| {
+            create(&new, db)?.write_all(format!("{}\n", self.0.join("\n")).as_bytes())?;
+            settle(&new)?;
+            fs::rename(&new, &key)?;
+            settle(&key)
+        })();
+        if written.is_err() {
+            let _ = remove(&new);
+        }
+        Ok(written?)
+    }
+}
+
+// The settings, the salt, the nonce, the encrypted key and its tag. The tag covers the settings
+// too, and tells a wrong password from a damaged database, which SQLCipher cannot.
+fn wrap(key: &DbKey, password: &str) -> Result<String, LockError> {
+    let (mut salt, mut nonce) = ([0; 16], [0; 24]);
+    random(&mut salt)?;
+    random(&mut nonce)?;
+    let settings = format!("{MEMORY} {PASSES} {LANES} {}", hex(&salt));
+    let stretched = stretch(password, &salt, [MEMORY, PASSES, LANES])?;
+    let mut wrapped = key.0;
+    let tag = XChaCha20Poly1305::new((&*stretched).into())
+        .encrypt_inout_detached(
+            &XNonce::from(nonce),
+            settings.as_bytes(),
+            wrapped.as_mut_slice().into(),
+        )
+        .map_err(|_| io::Error::other("the key could not be wrapped"))?;
+    Ok(format!(
+        "{settings} {} {} {}",
+        hex(&nonce),
+        hex(&wrapped),
+        hex(&tag)
+    ))
+}
+
+fn unwrap(line: &str, password: &str) -> Result<DbKey, LockError> {
+    let parsed = || {
+        let [memory, passes, lanes, salt, nonce, wrapped, tag] =
+            line.split(' ').collect::<Vec<_>>()[..]
+        else {
+            return None;
+        };
+        let within = |text: &str, least: u32, most: u32| {
+            text.parse().ok().filter(|n| (least..=most).contains(n))
+        };
+        // Below what is written here, somebody has made the password easier to guess.
+        let cost = [
+            within(memory, MEMORY, MEMORY_MAX)?,
+            within(passes, PASSES, PASSES_MAX)?,
+            within(lanes, LANES, LANES_MAX)?,
+        ];
+        let settings = format!("{memory} {passes} {lanes} {salt}");
+        let key = DbKey(bytes(wrapped)?);
+        Some((
+            settings,
+            cost,
+            bytes::<16>(salt)?,
+            bytes::<24>(nonce)?,
+            key,
+            bytes::<16>(tag)?,
+        ))
+    };
+    let (settings, cost, salt, nonce, mut key, tag) = parsed().ok_or(LockError::KeyFileDamaged)?;
+    XChaCha20Poly1305::new((&*stretch(password, &salt, cost)?).into())
+        .decrypt_inout_detached(
+            &XNonce::from(nonce),
+            settings.as_bytes(),
+            key.0.as_mut_slice().into(),
+            &tag.into(),
+        )
+        .map_err(|_| LockError::WrongPassword)?;
+    Ok(key)
+}
+
+fn bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    unhex(text)?.try_into().ok()
+}
+
+fn stretch(
+    password: &str,
+    salt: &[u8],
+    [memory, passes, lanes]: [u32; 3],
+) -> Result<Zeroizing<[u8; 32]>, LockError> {
+    // An accented letter can be typed as one character or as two, depending on the system. The
+    // text can grow threefold, and must not leave copies behind while it does.
+    let mut composed = Zeroizing::new(String::with_capacity(password.len() * 3));
+    composed.extend(password.nfc());
+    let mut out = Zeroizing::new([0; 32]);
+    Params::new(memory, passes, lanes, Some(out.len()))
+        .and_then(|params| {
+            Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(
+                composed.as_bytes(),
+                salt,
+                &mut *out,
+            )
+        })
+        .map_err(io::Error::other)?;
+    Ok(out)
+}
+
+// Leaves the header for the deletion, so that `clean_up` still knows the file for a plain one
+// if it is interrupted here.
+fn overwrite(path: &Path) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    let zeros = vec![0; 1 << 20];
+    let mut left = file.metadata()?.len().saturating_sub(16);
+    file.seek(SeekFrom::Start(16))?;
+    while left > 0 {
+        let n = left.min(zeros.len() as u64);
+        file.write_all(&zeros[..n as usize])?;
+        left -= n;
+        step(6);
+    }
+    file.sync_all()
+}
+
+// Also makes the name of the file last: overwriting the old history before the swap is safely on
+// disk could lose both in a power cut.
+fn settle(path: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).open(path)?.sync_all()?;
+    settle_folder(path);
+    Ok(())
+}
+
+// Windows cannot flush a folder. Flushing the file has to do there.
+fn settle_folder(file: &Path) {
+    #[cfg(unix)]
+    if let Some(folder) = file.parent().and_then(|f| File::open(f).ok()) {
+        let _ = folder.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+}
+
+fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if FAULTS.get().no_links {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    fs::hard_link(from, to)
+}
+
+// With the permissions of the history, before anything is in it.
+fn create(path: &Path, db: &Path) -> io::Result<File> {
+    let file = File::create(path)?;
+    file.set_permissions(fs::metadata(db)?.permissions())?;
+    Ok(file)
+}
+
+fn beside(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn random(out: &mut [u8]) -> io::Result<()> {
+    getrandom::fill(out).map_err(|_| io::Error::other("the system gave no random numbers"))
+}
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+fn hex(bytes: &[u8]) -> String {
+    let digits = bytes.iter().flat_map(|b| [b >> 4, b & 15]);
+    digits.map(|d| char::from(HEX[usize::from(d)])).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digit = |c: &u8| char::from(*c).to_digit(16).map(|d| d as u8);
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    pairs
+        .iter()
+        .map(|[a, b]| Some(digit(a)? << 4 | digit(b)?))
+        .collect()
+}
+
+// What a test makes go wrong.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct Faults {
+    crash_at: u8,
+    no_links: bool,
+    full_disk: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAULTS: std::cell::Cell<Faults> = const {
+        std::cell::Cell::new(Faults { crash_at: 0, no_links: false, full_disk: false })
+    };
+}
+
+// A test unwinds from here, so that nothing after it runs, as in a crash.
+fn step(_at: u8) {
+    #[cfg(test)]
+    if FAULTS.get().crash_at == _at {
+        std::panic::resume_unwind(Box::new(_at));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    const CLIPS: i64 = 300;
+
+    fn with<T>(faults: Faults, run: impl FnOnce() -> T) -> T {
+        let before = FAULTS.replace(faults);
+        let result = run();
+        FAULTS.set(before);
+        result
+    }
+
+    const FINE: Faults = Faults {
+        crash_at: 0,
+        no_links: false,
+        full_disk: false,
+    };
+
+    fn history(folder: &Path) -> PathBuf {
+        let db = folder.join("h.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE clips (id INTEGER PRIMARY KEY, data BLOB);
+             CREATE VIRTUAL TABLE clip_text USING fts5(text, content='', tokenize='trigram');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {CLIPS})
+             INSERT INTO clips SELECT i, randomblob(2000) FROM n;
+             INSERT INTO clip_text (rowid, text) SELECT id, 'clip ' || id || ' text' FROM clips;"
+        ))
+        .unwrap();
+        db
+    }
+
+    fn encrypted(folder: &Path) -> (PathBuf, DbKey) {
+        let db = history(folder);
+        let key = DbKey::random().unwrap();
+        write_check(&db, &key);
+        switch(&db, None, Some(&key)).unwrap();
+        (db, key)
+    }
+
+    // A key file without a password, because stretching one takes half a second.
+    fn write_check(db: &Path, key: &DbKey) {
+        KeyFile(vec![
+            KEY_FILE_HEADER.into(),
+            format!("check {}", key.check()),
+        ])
+        .write(db)
+        .unwrap();
+    }
+
+    fn assert_whole(db: &Path, key: Option<&DbKey>) {
+        assert_eq!(is_encrypted(db).unwrap(), key.is_some());
+        let conn = open(db, key).unwrap();
+        let number = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(number("SELECT count(*) FROM clips"), CLIPS);
+        assert_eq!(
+            number("SELECT rowid FROM clip_text WHERE clip_text MATCH '\"clip 77 \"'"),
+            77
+        );
+    }
+
+    fn files(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn interrupted_change_keeps_a_working_file() {
+        for (on, no_links, crash_at) in [true, false]
+            .into_iter()
+            .flat_map(|on| [true, false].map(|links| (on, links)))
+            .flat_map(|(on, links)| (1..=6).map(move |at| (on, links, at)))
+        {
+            let case = format!("on: {on}, no links: {no_links}, step {crash_at}");
+            let dir = tempfile::tempdir().unwrap();
+            let (db, key) = if on {
+                let db = history(dir.path());
+                let key = DbKey::random().unwrap();
+                write_check(&db, &key);
+                (db, key)
+            } else {
+                encrypted(dir.path())
+            };
+            let (from, to) = if on {
+                (None, Some(&key))
+            } else {
+                (Some(&key), None)
+            };
+            let faults = Faults {
+                crash_at,
+                no_links,
+                ..FINE
+            };
+            let done = with(FINE, || {
+                FAULTS.set(faults);
+                catch_unwind(AssertUnwindSafe(|| switch(&db, from, to).unwrap()))
+            });
+            // Nothing is overwritten on the way back to a plain file.
+            assert_eq!(done.is_ok(), !on && crash_at == 6, "{case}");
+
+            clean_up(&db).unwrap();
+            let changed = crash_at >= 5;
+            let now = if on == changed { Some(&key) } else { None };
+            assert_whole(&db, now);
+            // A key file that was written before anything else is replaced the next time.
+            let stale = on && crash_at == 1;
+            let wanted: &[&str] = if now.is_some() || stale {
+                &["h.db", "h.db.key"]
+            } else {
+                &["h.db"]
+            };
+            assert_eq!(files(dir.path()), wanted, "{case}");
+        }
+    }
+
+    #[test]
+    fn works_without_hard_links() {
+        let dir = tempfile::tempdir().unwrap();
+        with(
+            Faults {
+                no_links: true,
+                ..FINE
+            },
+            || {
+                let (db, key) = encrypted(dir.path());
+                assert_whole(&db, Some(&key));
+                assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+                decrypt(&db, &key).unwrap();
+                assert_whole(&db, None);
+                assert_eq!(files(dir.path()), ["h.db"]);
+            },
+        );
+    }
+
+    #[test]
+    fn full_disk_leaves_the_old_history() {
+        // SQLCipher keeps the message and loses the code.
+        let full = |e: LockError| {
+            assert!(e.to_string().contains("disk is full"), "{e:?}");
+        };
+        let faults = Faults {
+            full_disk: true,
+            ..FINE
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let db = history(dir.path());
+        let key = DbKey::random().unwrap();
+        write_check(&db, &key);
+        full(with(faults, || switch(&db, None, Some(&key))).unwrap_err());
+        assert_whole(&db, None);
+        assert_eq!(files(dir.path()), ["h.db"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (db, key) = encrypted(dir.path());
+        full(with(faults, || decrypt(&db, &key)).unwrap_err());
+        assert_whole(&db, Some(&key));
+        assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+    }
+
+    #[test]
+    fn no_key_file_no_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = history(dir.path());
+        let key = DbKey::random().unwrap();
+        let refused = switch(&db, None, Some(&key));
+        assert!(matches!(refused, Err(LockError::KeyFileMissing)));
+        assert_whole(&db, None);
+        assert_eq!(files(dir.path()), ["h.db"]);
+
+        write_check(&db, &DbKey::random().unwrap());
+        assert!(matches!(
+            switch(&db, None, Some(&key)),
+            Err(LockError::WrongKey)
+        ));
+        assert_whole(&db, None);
+    }
+
+    // The old file is damaged in its search index, which copies without an error.
+    #[test]
+    fn a_broken_copy_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = history(dir.path());
+        let conn = open(&db, None).unwrap();
+        conn.execute_batch("UPDATE clip_text_data SET block = zeroblob(50) WHERE id > 100")
+            .unwrap();
+        drop(conn);
+        let key = DbKey::random().unwrap();
+        write_check(&db, &key);
+        assert!(matches!(
+            switch(&db, None, Some(&key)),
+            Err(LockError::CopyFailed)
+        ));
+        assert!(is_plain(&db).unwrap());
+        assert_eq!(files(dir.path()), ["h.db"]);
+    }
+}

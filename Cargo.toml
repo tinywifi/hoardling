@@ -15,6 +15,7 @@ hoardling-sys = { path = "crates/sys" }
 global-hotkey = { version = "0.11", default-features = false }
 tray-icon = { version = "0.29", default-features = false }
 aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 blake3 = { version = "1", features = ["pure"] }
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
@@ -63,6 +64,11 @@ zeroize = "1.9"
 curve25519-dalek.opt-level = 3
 spake2.opt-level = 3
 x25519-dalek.opt-level = 3
+# The same for a password and an encrypted history.
+aes.opt-level = 3
+argon2.opt-level = 3
+blake2.opt-level = 3
+sha2.opt-level = 3
 
 [profile.release]
 opt-level = "s"
@@ -71,9 +77,11 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# An encrypted history runs every page through these.
+# An encrypted history runs every page through these, and a password through argon2 and blake2.
 [profile.release.package]
 aes.opt-level = 3
+argon2.opt-level = 3
+blake2.opt-level = 3
 cbc.opt-level = 3
 hmac.opt-level = 3
 sha2.opt-level = 3

@@ -10,15 +10,17 @@ license.workspace = true
 default = ["store"]
 # SQLite, and the cipher it is built to use.
 sqlite = ["dep:rusqlite", "dep:aes", "dep:cbc", "dep:hmac", "dep:sha2", "dep:zeroize"]
-store = ["sqlite"]
+store = ["sqlite", "dep:argon2", "dep:chacha20poly1305"]
 scripts = ["dep:rhai"]
 ditto = ["sqlite", "dep:tempfile", "windows-formats"]
 windows-formats = ["dep:png"]
 
 [dependencies]
 aes = { workspace = true, optional = true }
+argon2 = { workspace = true, optional = true }
 blake3.workspace = true
 cbc = { workspace = true, optional = true }
+chacha20poly1305 = { workspace = true, optional = true }
 getrandom.workspace = true
 hmac = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
