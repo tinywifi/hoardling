@@ -582,7 +582,9 @@ component Paper inherits Described {
         if root.far && event.text != Key.Escape && event.text != Key.Tab && event.text != Key.Backtab {
             let back = event.text == Key.LeftArrow || event.text == Key.UpArrow || event.text == Key.PageUp;
             let on = event.text == Key.RightArrow || event.text == Key.DownArrow || event.text == Key.PageDown;
-            if (back || on) && !shift && root.part.anchor != root.part.cursor {
+            // Both of its ends may lie on the same side of the part.
+            let some = root.part.anchor != root.part.cursor || input.anchor-position-byte-offset != input.cursor-position-byte-offset;
+            if (back || on) && !shift && some {
                 root.run(back ? EditorAct.before : EditorAct.after);
                 return accept;
             }

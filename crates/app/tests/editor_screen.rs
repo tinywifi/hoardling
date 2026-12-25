@@ -809,6 +809,36 @@ fn an_arrow_leaves_a_far_selection_at_its_end() {
         stage.with(&[Key::Control], "z");
         assert_eq!(fixture.text(), text);
     }
+    // The same after Shift and a click far away, also when nothing of it is near the view any more.
+    stage.with(&[Key::Control], Key::Home);
+    let top = fixture.field().absolute_position().y + 4.0;
+    let bottom = 440.0 - 33.0 - 30.0;
+    let middle = (top + bottom) / 2.0;
+    for (key, at_start, further) in [
+        (Key::LeftArrow, true, false),
+        (Key::RightArrow, false, false),
+        (Key::LeftArrow, true, true),
+    ] {
+        stage.with(&[Key::Control], Key::Home);
+        stage.drag((712.0, top), (712.0, middle));
+        let shift = SharedString::from(Key::Shift);
+        stage.send(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        stage.click(300.0, 250.0);
+        stage.send(WindowEvent::KeyReleased { text: shift });
+        let selection = fixture.edited.borrow().draft.selection();
+        assert!(
+            selection.start == 0 && selection.end > 20_000,
+            "{selection:?}"
+        );
+        if further {
+            stage.drag((712.0, middle), (712.0, bottom));
+        }
+        stage.press(key);
+        let to = if at_start { 0 } else { selection.end };
+        assert_eq!(fixture.edited.borrow().draft.selection(), to..to, "{key:?}");
+    }
 }
 
 #[test]
