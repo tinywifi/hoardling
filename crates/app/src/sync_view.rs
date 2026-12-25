@@ -61,6 +61,7 @@ sentences!(why_key, why_keys, WhyNot {
     WhyNot::TooManyFiles => WhyNot::TooManyFiles => "sync.why.too-many-files",
     WhyNot::FileKind => WhyNot::FileKind => "sync.why.file-kind",
     WhyNot::Unreadable => WhyNot::Unreadable => "sync.why.unreadable",
+    WhyNot::Elevated => WhyNot::Elevated => "note.admin-sync",
 });
 
 sentences!(refusal_key, refusal_keys, Refusal {
@@ -825,6 +826,7 @@ mod tests {
         ("sync.why.too-many-files", "1,000", "1.000"),
         ("sync.why.file-kind", "never sent", "nie gesendet"),
         ("sync.why.unreadable", "is gone", "nicht mehr da"),
+        ("note.admin-sync", "as administrator", "als Administrator"),
         ("sync.refusal.kind-off-text", "A clip with text", "Ein Clip mit Text"),
         ("sync.refusal.kind-off-images", "Accepting images", "von Bildern"),
         ("sync.refusal.kind-off-files", "Accepting files", "von Dateien"),

@@ -211,6 +211,8 @@ pub enum WhyNot {
     FileKind,
     /// A copied file is gone, cannot be opened or is a folder.
     Unreadable,
+    /// Hoardling runs as administrator, and there is no sync then.
+    Elevated,
 }
 
 impl fmt::Display for WhyNot {
@@ -241,6 +243,7 @@ impl fmt::Display for WhyNot {
                 "one of the files is a shortcut, a theme or a settings file, and those are never sent"
             }
             WhyNot::Unreadable => "one of the files is gone, cannot be read or is a folder",
+            WhyNot::Elevated => "sync is off while Hoardling runs as administrator",
         })
     }
 }

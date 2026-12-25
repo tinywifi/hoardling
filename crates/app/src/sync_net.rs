@@ -5,6 +5,8 @@ use hoardling_core::{Capture, Format, Kind};
 use hoardling_sync::{Announced, MAX_FORMATS, Peer, SyncError, accept_pairing, offer_pairing};
 use hoardling_sys::network::{self, Address};
 use hoardling_sys::volume::NotPrivate;
+#[cfg(not(test))]
+use hoardling_sys::volume::lends_rights;
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -21,6 +23,8 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+#[cfg(test)]
+use tests::lends_rights;
 
 /// Where a machine listens for clips. Nothing is registered for this port, and it is below the
 /// range that Windows and macOS give out by themselves.
@@ -180,6 +184,15 @@ impl fmt::Display for Refusal {
     }
 }
 
+/// Nothing here works while this program has rights that other programs of the person lack. It could
+/// not keep received files from other accounts then, and everybody on the network could talk to it.
+fn not_elevated() -> Result<(), WhyNot> {
+    if lends_rights() {
+        return Err(WhyNot::Elevated);
+    }
+    Ok(())
+}
+
 /// Sends one clip on a thread of its own, where `done` is called too. Only if the system has no
 /// thread to give, it is called right here. `Ok` means that the other machine kept the clip.
 pub fn send(
@@ -189,8 +202,11 @@ pub fn send(
     cancel: Arc<AtomicBool>,
     done: impl FnOnce(Result<(), SendError>) + Send + 'static,
 ) {
-    let (peers, to) = (peers.clone(), *to);
-    let work = move || deliver(&peers, &to, c, &cancel);
+    let (peers, to, may) = (peers.clone(), *to, not_elevated());
+    let work = move || {
+        may.map_err(SendError::NotAllowed)?;
+        deliver(&peers, &to, c, &cancel)
+    };
     in_background(work, Err(SendError::CutOff), done);
 }
 
@@ -343,6 +359,9 @@ fn read_file(path: &Path, most: u64, stopped: &dyn Fn() -> bool) -> io::Result<V
 /// `on` is called on other threads, for one clip at a time. It has to return soon, because the
 /// sender waits for it, and so do `Listener::stop`, `Peers::remove` and `Peers::set_switches`.
 /// It may call these itself, but it must never wait for another thread that does.
+///
+/// While Hoardling runs as administrator this fails with `PermissionDenied`, and so does
+/// `offer_pair`. `send` and `join_pair` hand `WhyNot::Elevated` to `done` then.
 pub fn start(
     peers: Peers,
     folder: PathBuf,
@@ -891,7 +910,9 @@ pub fn join_pair(
     done: impl FnOnce(Result<PeerId, PairError>) + Send + 'static,
 ) {
     let (peers, my_name, code) = (peers.clone(), my_name.to_string(), code.to_string());
+    let may = not_elevated().map_err(SendError::NotAllowed);
     let work = move || {
+        may.map_err(PairError::Net)?;
         let stop = || cancel.load(Ordering::Relaxed);
         let wire = connect(to, &stop).map_err(PairError::Net)?;
         pair(wire, to.ip(), &peers, |s| {
@@ -1182,6 +1203,8 @@ fn open(
     peers: &Peers,
     accept: impl FnOnce(TcpListener, Arc<Shared>) + Send + 'static,
 ) -> io::Result<Listener> {
+    not_elevated()
+        .map_err(|why| io::Error::new(io::ErrorKind::PermissionDenied, why.to_string()))?;
     let socket = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
     let port = socket.local_addr()?.port();
     let shared = Arc::new(Shared::default());
@@ -1328,6 +1351,15 @@ mod tests {
     use tempfile::TempDir;
 
     const LONG: Duration = Duration::from_secs(40);
+
+    thread_local! {
+        static ELEVATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whatever rights the tests have, so that all others can run.
+    pub(super) fn lends_rights() -> bool {
+        ELEVATED.get()
+    }
 
     struct Machine {
         dir: TempDir,
@@ -2723,6 +2755,32 @@ mod tests {
             assert_eq!(found.peer().public, other.peers.identity().public());
             assert!(found.address == here(PORT));
         }
+    }
+
+    #[test]
+    fn nothing_works_as_administrator() {
+        let (desk, to_laptop, laptop, _, _listener, got) = pair_of();
+        let code = new_code();
+        let waiting = offer_pair(&desk.peers, "desk", &code, || {}, |_| {}).unwrap();
+
+        ELEVATED.set(true);
+        let elevated = SendError::NotAllowed(WhyNot::Elevated);
+        assert_eq!(desk.send(&to_laptop, text("x")), Err(elevated));
+        let (tell, joined) = mpsc::channel();
+        let done = move |r: Paired| tell.send(r).unwrap();
+        let to = here(waiting.port());
+        join_pair(&laptop.peers, "laptop", &code, to, Arc::default(), done);
+        let joined = joined.recv_timeout(LONG).unwrap();
+        assert!(matches!(joined, Err(PairError::Net(why)) if why == elevated));
+        let offered = offer_pair(&desk.peers, "desk", &code, || {}, |_| {});
+        let started = listen(0, desk.peers.clone(), desk.folder(), |_| {});
+        for refused in [offered.err(), started.err()] {
+            assert_eq!(refused.unwrap().kind(), io::ErrorKind::PermissionDenied);
+        }
+        assert!(got.try_recv().is_err());
+
+        ELEVATED.set(false);
+        assert_eq!(desk.send(&to_laptop, text("x")), Ok(()));
     }
 
     #[test]
