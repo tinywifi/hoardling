@@ -83,6 +83,22 @@ impl Keymap {
         Ok(())
     }
 
+    /// Binds `chord` and takes it from every other command, which are returned. Nothing changes
+    /// if it cannot be bound.
+    pub(crate) fn take_over(&mut self, id: &str, chord: &str) -> Result<Vec<String>, String> {
+        self.bind(id, Some(chord))?;
+        let others: Vec<String> = self
+            .commands_on(self.chord(id))
+            .into_iter()
+            .filter(|other| *other != id)
+            .map(str::to_string)
+            .collect();
+        for other in &others {
+            self.bind(other, None)?;
+        }
+        Ok(others)
+    }
+
     /// Keys with more than one command. The first command named is the one that runs: a key that
     /// someone chose goes before a default, also before one that a later version adds.
     pub fn conflicts(&self) -> Vec<(String, Vec<String>)> {

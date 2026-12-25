@@ -24,6 +24,7 @@ export struct KeyWords {
     remove: string,
     standard: string,
     cancel: string,
+    replace: string,
     none: string,
     empty: string,
 }
@@ -42,6 +43,8 @@ export global KeyList {
     // What the recorder says: how it works, or why a key was not taken.
     in property <string> message;
     in property <bool> refused;
+    // Another row of Hoardling has what was pressed, and it can be taken over.
+    in property <bool> replaceable;
 
     callback search(text: string);
     // Starts the recorder.
@@ -50,6 +53,7 @@ export global KeyList {
     callback reset(id: string);
     // Leaves the recorder without setting a key.
     callback cancel();
+    callback replace();
 }
 
 // A word to click on, for what the keys do without it.
@@ -171,6 +175,10 @@ component Line inherits VerticalLayout {
                             accessible-live-region: polite;
                             text: KeyList.pressed.is-empty ? KeyList.words.press : KeyList.pressed;
                             color: KeyList.pressed.is-empty ? Theme.quiet : Theme.text;
+                        }
+                        if root.recording && KeyList.replaceable: Word {
+                            text: KeyList.words.replace;
+                            clicked => { KeyList.replace(); }
                         }
                         if root.recording: Word {
                             text: KeyList.words.cancel;

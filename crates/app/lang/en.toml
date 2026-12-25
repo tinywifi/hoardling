@@ -410,6 +410,8 @@ note-app-only = "The path of the app and the app in front are not known, so rule
 
 # The screen with the keys and its recorder.
 [say.keys]
+replace = "Replace"
+clips = "Clips and groups"
 list = "Keys"
 everywhere = "In every app"
 in-window = "In this window"
@@ -435,6 +437,7 @@ command = "the command “{name}”"
 unknown = "a command"
 
 [say.keys.refused]
+used-replace = "{keys} is already used for {holder}. Press it again to replace it, or choose another key."
 used = "{keys} is already used for {holder}. Choose another key, or remove that one first."
 media = "Media and volume keys cannot be used as a hotkey. Press another key."
 number-pad-enter = "Windows cannot tell Number pad Enter from Enter. Press another key."

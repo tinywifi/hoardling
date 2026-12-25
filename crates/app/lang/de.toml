@@ -1036,6 +1036,8 @@ note-app-only = "Der Pfad der App und die App im Vordergrund sind nicht bekannt,
 
 # Die Seite mit den Tasten und der Aufnahme.
 [say.keys]
+replace = "Ersetzen"
+clips = "Clips und Gruppen"
 list = "Tasten"
 everywhere = "In jeder App"
 in-window = "In diesem Fenster"
@@ -1061,6 +1063,7 @@ command = "den Befehl „{name}“"
 unknown = "einen Befehl"
 
 [say.keys.refused]
+used-replace = "{keys} ist schon für {holder} vergeben. Drücken Sie es noch einmal, um es zu ersetzen, oder wählen Sie eine andere Taste."
 used = "{keys} wird schon für {holder} verwendet. Wählen Sie eine andere Taste, oder entfernen Sie zuerst jene."
 media = "Medien- und Lautstärketasten lassen sich nicht als Tastenkürzel verwenden. Drücken Sie eine andere Taste."
 number-pad-enter = "Windows kann die Eingabetaste des Ziffernblocks nicht von der anderen unterscheiden. Drücken Sie eine andere Taste."

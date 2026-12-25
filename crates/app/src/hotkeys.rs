@@ -1,5 +1,5 @@
 use crate::help;
-use crate::keymap::{self, Bar, GlobalHotkey, Warning, global_hotkey};
+use crate::keymap::{self, Bar, GlobalHotkey, Keymap, Warning, global_hotkey};
 use crate::lang::Lang;
 use crate::settings::Settings;
 use crate::settings_view;
@@ -30,6 +30,14 @@ impl System for hoardling_sys::shell::Shell {
     fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
         self.clear_hotkey(id)
     }
+}
+
+/// A row that can have a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Slot {
+    Hotkey(Target),
+    /// A key of the window, by command id.
+    Window(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +93,18 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// The sentence that offers to take the keys over, if Hoardling itself has them.
+    pub fn offer(&self, lang: &Lang) -> Option<String> {
+        let Refusal::Used { keys, holder: has } = self else {
+            return None;
+        };
+        let holder = holder(has, lang);
+        Some(lang.say(
+            "keys.refused.used-replace",
+            &[("keys", keys), ("holder", &holder)],
+        ))
+    }
+
     pub fn sentence(&self, lang: &Lang) -> String {
         let say = |key: &str, keys: &str| lang.say(key, &[("keys", keys)]);
         match self {
@@ -99,10 +119,9 @@ impl Refusal {
                 "keys.refused.used",
                 &[("keys", keys), ("holder", &holder(has, lang))],
             ),
-            Refusal::Twice { target } => lang.say(
-                "keys.refused.twice",
-                &[("holder", &holder(target, lang))],
-            ),
+            Refusal::Twice { target } => {
+                lang.say("keys.refused.twice", &[("holder", &holder(target, lang))])
+            }
             Refusal::OtherProgram { keys } => say("keys.refused.program", keys),
             Refusal::Reserved { keys } => say("keys.refused.reserved", keys),
             Refusal::NotAKey { keys } => say("keys.refused.not-a-key", keys),
@@ -277,6 +296,101 @@ impl Hotkeys {
         Ok(hotkey)
     }
 
+    /// Gives the keys to a row. If other rows of Hoardling have them, hotkeys or keys of the
+    /// window, they are refused, or with `replace` taken from those rows. All rows change or none
+    /// does. Returns the rows that lost the keys, so that the caller can save them too.
+    pub fn assign(
+        &mut self,
+        system: &dyn System,
+        keymap: &mut Keymap,
+        slot: &Slot,
+        text: &str,
+        replace: bool,
+    ) -> Result<Vec<Slot>, Refusal> {
+        let chord = match slot {
+            Slot::Hotkey(_) => global_hotkey(text).map_err(Refusal::Key)?.chord,
+            Slot::Window(id) => {
+                let keys = || text.to_string();
+                let chord =
+                    keymap::normalize(text).ok_or_else(|| Refusal::NotAKey { keys: keys() })?;
+                match keymap::bar(id, &chord) {
+                    Some(Bar::Typing) => return Err(Refusal::Typing { keys: keys() }),
+                    Some(Bar::Enter) => return Err(Refusal::EnterOnly { keys: keys() }),
+                    None => chord,
+                }
+            }
+        };
+        let hotkey = global_hotkey(&chord).ok().and_then(|hotkey| {
+            let mut entries = self.entries.iter();
+            let found =
+                entries.find(|e| e.keys == hotkey.chord && *slot != Slot::Hotkey(e.target.clone()));
+            found.map(|e| e.target.clone())
+        });
+        let mut next = keymap.clone();
+        let mut lost: Vec<Slot> = hotkey.iter().cloned().map(Slot::Hotkey).collect();
+        let window = match slot {
+            Slot::Window(id) => next.take_over(id, &chord).map_err(|_| Refusal::NotAKey {
+                keys: chord.clone(),
+            })?,
+            Slot::Hotkey(_) => {
+                let mut taken = Vec::new();
+                while let Some(id) = next.command(&chord).map(str::to_string) {
+                    next.bind(&id, None).map_err(|_| Refusal::NotAKey {
+                        keys: chord.clone(),
+                    })?;
+                    taken.push(id);
+                }
+                taken
+            }
+        };
+        let holder = hotkey
+            .clone()
+            .or_else(|| window.first().cloned().map(Target::Command));
+        if let Some(holder) = holder
+            && !replace
+        {
+            return Err(Refusal::Used {
+                keys: self.names.of(&chord),
+                holder,
+            });
+        }
+        lost.extend(window.into_iter().map(Slot::Window));
+
+        // The holder gives the keys up first, or the system would not hand them out.
+        let mut held = None;
+        if let Some(target) = &hotkey
+            && let Some(at) = self.entries.iter().position(|e| e.target == *target)
+        {
+            let entry = &self.entries[at];
+            if !self.off && system.clear_hotkey(entry.id).is_err() {
+                return Err(Refusal::NotReleased {
+                    keys: self.names.of(&entry.keys),
+                });
+            }
+            held = Some((at, self.entries.remove(at)));
+        }
+        if let Slot::Hotkey(target) = slot {
+            if let Err(why) = self.change(system, target, &chord) {
+                if let Some((at, mut entry)) = held {
+                    if !self.off && entry.problem.is_none() {
+                        let back = system.set_hotkey(entry.id, &entry.keys);
+                        entry.problem = back
+                            .err()
+                            .map(|e| refused_by_system(self.names.of(&entry.keys), &e));
+                    }
+                    self.entries.insert(at, entry);
+                }
+                return Err(why);
+            }
+            self.rejected.retain(|p| p.target != *target);
+        }
+        if let Some(target) = &hotkey {
+            self.rejected.retain(|p| p.target != *target);
+        }
+        *keymap = next;
+        Ok(lost)
+    }
+
     pub fn remove(&mut self, system: &dyn System, target: &Target) -> Option<Problem> {
         self.rejected.retain(|p| p.target != *target);
         let at = self.entries.iter().position(|e| e.target == *target)?;
@@ -353,12 +467,7 @@ impl Hotkeys {
         }
     }
 
-    fn change(
-        &mut self,
-        system: &dyn System,
-        target: &Target,
-        keys: &str,
-    ) -> Result<(), Refusal> {
+    fn change(&mut self, system: &dyn System, target: &Target, keys: &str) -> Result<(), Refusal> {
         let id = self.id(target);
         if !self.off {
             let old = self
@@ -724,6 +833,8 @@ mod tests {
         others: RefCell<BTreeMap<String, HotkeyProblem>>,
         /// The next release by the system fails.
         stuck: Cell<bool>,
+        /// The system refuses the next keys it is asked for, once.
+        once: Cell<Option<HotkeyProblem>>,
     }
 
     impl Fake {
@@ -741,6 +852,9 @@ mod tests {
         }
 
         fn register(&self, keys: &str) -> Result<(), Error> {
+            if let Some(why) = self.once.take() {
+                return Err(Error::Hotkey(keys.into(), why));
+            }
             if let Some(why) = self.others.borrow().get(keys) {
                 return Err(Error::Hotkey(keys.into(), *why));
             }
@@ -805,6 +919,133 @@ mod tests {
 
     fn command(id: &str) -> Target {
         Target::Command(id.into())
+    }
+
+    fn give(
+        table: &mut Hotkeys,
+        system: &Fake,
+        keymap: &mut Keymap,
+        slot: Slot,
+        keys: &str,
+        replace: bool,
+    ) -> Result<Vec<Slot>, Refusal> {
+        table.assign(system, keymap, &slot, keys, replace)
+    }
+
+    #[test]
+    fn taken_keys_move_to_the_new_row_only_when_asked() {
+        let (system, mut keymap) = (Fake::default(), Keymap::default());
+        let mut table = Hotkeys::default();
+        let (pause, skip) = (command("pause"), command("skip-next"));
+        table.set(&system, pause.clone(), "Ctrl+Alt+J").unwrap();
+        let slot = Slot::Hotkey(skip.clone());
+        let refused = give(
+            &mut table,
+            &system,
+            &mut keymap,
+            slot.clone(),
+            "Ctrl+Alt+J",
+            false,
+        );
+        assert!(matches!(refused, Err(Refusal::Used { holder, .. }) if holder == pause));
+        assert_eq!(
+            (table.keys(&pause), table.keys(&skip)),
+            (Some("Ctrl+Alt+J"), None)
+        );
+
+        let lost = give(&mut table, &system, &mut keymap, slot, "Ctrl+Alt+J", true);
+        assert_eq!(lost, Ok(vec![Slot::Hotkey(pause.clone())]));
+        assert_eq!(
+            (table.keys(&pause), table.keys(&skip)),
+            (None, Some("Ctrl+Alt+J"))
+        );
+        assert_eq!(system.holds(), ["Ctrl+Alt+J"]);
+    }
+
+    #[test]
+    fn the_holder_keeps_its_keys_if_the_system_refuses_them_at_the_new_place() {
+        let (system, mut keymap) = (Fake::default(), Keymap::default());
+        let mut table = Hotkeys::default();
+        let (pause, skip) = (command("pause"), command("skip-next"));
+        table.set(&system, pause.clone(), "Ctrl+Alt+J").unwrap();
+        table.set(&system, skip.clone(), "Ctrl+Alt+L").unwrap();
+        system.once.set(Some(HotkeyProblem::Reserved));
+        let slot = Slot::Hotkey(skip.clone());
+        let refused = give(&mut table, &system, &mut keymap, slot, "Ctrl+Alt+J", true);
+        assert!(
+            matches!(refused, Err(Refusal::Reserved { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(table.keys(&pause), Some("Ctrl+Alt+J"));
+        assert_eq!(table.keys(&skip), Some("Ctrl+Alt+L"));
+        assert_eq!(system.holds(), ["Ctrl+Alt+J", "Ctrl+Alt+L"]);
+        assert!(table.problems().is_empty());
+        assert_eq!(table.target(system.id_of("Ctrl+Alt+J")), Some(&pause));
+    }
+
+    #[test]
+    fn replacing_after_the_holder_was_removed_just_sets_the_keys() {
+        let (system, mut keymap) = (Fake::default(), Keymap::default());
+        let mut table = Hotkeys::default();
+        let (pause, skip) = (command("pause"), command("skip-next"));
+        table.set(&system, pause.clone(), "Ctrl+Alt+J").unwrap();
+        table.remove(&system, &pause);
+        let slot = Slot::Hotkey(skip.clone());
+        let lost = give(&mut table, &system, &mut keymap, slot, "Ctrl+Alt+J", true);
+        assert_eq!(lost, Ok(vec![]));
+        assert_eq!(table.keys(&skip), Some("Ctrl+Alt+J"));
+        assert_eq!(system.holds(), ["Ctrl+Alt+J"]);
+    }
+
+    #[test]
+    fn keys_move_between_a_hotkey_and_a_key_of_the_window() {
+        let (system, mut keymap) = (Fake::default(), Keymap::default());
+        let mut table = Hotkeys::default();
+        let pause = command("pause");
+        let keep = keymap.chord("keep").to_string();
+        let slot = Slot::Hotkey(pause.clone());
+
+        let refused = give(&mut table, &system, &mut keymap, slot.clone(), &keep, false);
+        assert!(matches!(refused, Err(Refusal::Used { holder, .. }) if holder == command("keep")));
+        assert_eq!(
+            (keymap.chord("keep"), table.keys(&pause)),
+            (keep.as_str(), None)
+        );
+
+        // The system refuses: the window keeps its key.
+        system.once.set(Some(HotkeyProblem::Taken));
+        assert!(give(&mut table, &system, &mut keymap, slot.clone(), &keep, true).is_err());
+        assert_eq!(
+            (keymap.chord("keep"), table.keys(&pause)),
+            (keep.as_str(), None)
+        );
+
+        let lost = give(&mut table, &system, &mut keymap, slot, &keep, true);
+        assert_eq!(lost, Ok(vec![Slot::Window("keep".into())]));
+        assert_eq!(
+            (keymap.chord("keep"), table.keys(&pause)),
+            ("", Some(keep.as_str()))
+        );
+
+        // And back again.
+        let window = Slot::Window("keep".into());
+        let refused = give(
+            &mut table,
+            &system,
+            &mut keymap,
+            window.clone(),
+            &keep,
+            false,
+        );
+        assert!(matches!(refused, Err(Refusal::Used { holder, .. }) if holder == pause));
+        assert_eq!(table.keys(&pause), Some(keep.as_str()));
+        let lost = give(&mut table, &system, &mut keymap, window, &keep, true);
+        assert_eq!(lost, Ok(vec![Slot::Hotkey(pause.clone())]));
+        assert_eq!(
+            (keymap.chord("keep"), table.keys(&pause)),
+            (keep.as_str(), None)
+        );
+        assert!(system.holds().is_empty());
     }
 
     fn list(items: &[(Target, &str)]) -> Vec<(Target, String)> {
@@ -1251,7 +1492,11 @@ mod tests {
         ] {
             let found = record_window("preview", bare(code)).unwrap().unwrap();
             assert_eq!(found.chord, chord, "{code}");
-            assert!(keymap::Keymap::default().bind("preview", Some(&found.chord)).is_ok());
+            assert!(
+                keymap::Keymap::default()
+                    .bind("preview", Some(&found.chord))
+                    .is_ok()
+            );
         }
         assert_eq!(
             record_window("preview", bare("KeyJ")).unwrap(),
@@ -1269,6 +1514,13 @@ mod tests {
 
     #[test]
     fn every_reason_has_a_sentence_in_both_languages() {
+        let used = Refusal::Used {
+            keys: "Ctrl+J".into(),
+            holder: Target::Window,
+        };
+        let offer = |language| used.offer(&Lang::new(language, &[])).unwrap();
+        assert_ne!(offer("en"), offer("de"));
+        assert!(offer("de").ends_with('.'), "{}", offer("de"));
         let keys = || String::from("Ctrl+F5");
         let holder = |target| Refusal::Used {
             keys: keys(),

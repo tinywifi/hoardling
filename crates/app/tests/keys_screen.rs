@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use hoardling::help::{self, Control};
-use hoardling::hotkeys::{self, Hotkeys, Press, Refusal, Target};
+use hoardling::hotkeys::{self, Hotkeys, Press, Refusal, Slot, Target};
 use hoardling::keymap::{self, Keymap};
 use hoardling::lang::Lang;
 use hoardling::settings::{CommandHotkey, Settings};
@@ -79,6 +79,8 @@ struct App {
     groups: Vec<(i64, String, String)>,
     /// The keys that would complete the press that is held.
     held: Option<String>,
+    /// The keys that another row has, and that were offered to be taken over.
+    offered: Option<String>,
 }
 
 const BUFFERS: [&str; 6] = [
@@ -98,6 +100,7 @@ fn words(lang: &Lang) -> KeyWords {
         remove: say("keys.remove"),
         standard: say("keys.standard"),
         cancel: say("keys.cancel"),
+        replace: say("keys.replace"),
         none: say("keys.none"),
         empty: say("keys.empty"),
     }
@@ -183,23 +186,16 @@ impl App {
                 &Target::Command(id.clone()),
             ));
         }
+        let mut own = Vec::new();
         for (id, title, _) in &self.clips {
             let label = self.lang.say("keys.clip", &[("title", title)]);
             let target = Target::Clip(*id);
-            everywhere.push(self.global_row(
-                format!("global/clip/{}", id.0),
-                self.named(&label),
-                &target,
-            ));
+            own.push(self.global_row(format!("global/clip/{}", id.0), self.named(&label), &target));
         }
         for (id, name, _) in &self.groups {
             let label = self.lang.say("keys.group", &[("name", name)]);
             let target = Target::Group(*id);
-            everywhere.push(self.global_row(
-                format!("global/group/{id}"),
-                self.named(&label),
-                &target,
-            ));
+            own.push(self.global_row(format!("global/group/{id}"), self.named(&label), &target));
         }
         let listed = help::ALL.iter().filter(|entry| {
             entry.control == Control::None
@@ -226,6 +222,7 @@ impl App {
         let mut rows = Vec::new();
         for (heading, section) in [
             ("keys.everywhere", everywhere),
+            ("keys.clips", own),
             ("keys.in-window", window.collect()),
             ("keys.more", more.collect()),
         ] {
@@ -257,22 +254,17 @@ impl App {
         }
     }
 
-    /// Sets the key of a row.
-    fn take(&mut self, id: &str, chord: &str) -> Result<(), String> {
-        if let Some(target) = self.target(id) {
-            let set = self.table.set(&self.system, target, chord);
-            return set.map(drop).map_err(|why| why.sentence(&self.lang));
-        }
-        let command = id.strip_prefix("window/").unwrap_or(id).to_string();
-        let taken = self.keymap.command(chord).filter(|other| *other != command);
-        if let Some(other) = taken {
-            let why = Refusal::Used {
-                keys: hotkeys::name(chord, |_| None),
-                holder: Target::Command(other.into()),
-            };
-            return Err(why.sentence(&self.lang));
-        }
-        self.keymap.bind(&command, Some(chord))
+    /// Sets the key of a row. With `replace` the rows that have it lose it.
+    fn take(&mut self, id: &str, chord: &str, replace: bool) -> Result<(), Refusal> {
+        let slot = match self.target(id) {
+            Some(target) => Slot::Hotkey(target),
+            None => Slot::Window(id.strip_prefix("window/").unwrap_or(id).into()),
+        };
+        let keymap = &mut self.keymap;
+        let set = self
+            .table
+            .assign(&self.system, keymap, &slot, chord, replace);
+        set.map(drop)
     }
 
     fn remove(&mut self, id: &str) {
@@ -327,6 +319,7 @@ fn start(frame: &Frame, app: &App, id: &str) {
         message = format!("{message} {}", app.lang.say(both, &[]));
     }
     list.set_recording(id.into());
+    list.set_replaceable(false);
     list.set_pressed("".into());
     list.set_message(message.into());
     list.set_refused(false);
@@ -334,11 +327,13 @@ fn start(frame: &Frame, app: &App, id: &str) {
 
 fn stop(frame: &Frame, app: &mut App) {
     app.held = None;
+    app.offered = None;
     frame.global::<KeyList>().set_recording("".into());
 }
 
 fn say_refused(frame: &Frame, sentence: &str) {
     let list = frame.global::<KeyList>();
+    list.set_replaceable(false);
     list.set_message(sentence.into());
     list.set_refused(true);
 }
@@ -386,13 +381,24 @@ fn release(frame: &Frame, app: &mut App, model: &VecModel<KeyRow>) {
     let Some(chord) = app.held.take() else {
         return;
     };
-    let id = frame.global::<KeyList>().get_recording();
-    match app.take(&id, &chord) {
+    let replace = app.offered.as_ref() == Some(&chord);
+    set(frame, app, model, chord, replace);
+}
+
+fn set(frame: &Frame, app: &mut App, model: &VecModel<KeyRow>, chord: String, replace: bool) {
+    let list = frame.global::<KeyList>();
+    let id = list.get_recording();
+    match app.take(&id, &chord, replace) {
         Ok(()) => {
             stop(frame, app);
             refill(frame, app, model);
         }
-        Err(sentence) => say_refused(frame, &sentence),
+        Err(why) => {
+            let offer = why.offer(&app.lang);
+            app.offered = offer.is_some().then_some(chord);
+            say_refused(frame, &offer.unwrap_or_else(|| why.sentence(&app.lang)));
+            list.set_replaceable(app.offered.is_some());
+        }
     }
 }
 
@@ -406,6 +412,13 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<KeyRow>>) 
     list.on_search(move |_| refill(&weak.unwrap(), &a.borrow(), &m));
     let (weak, a) = (frame.as_weak(), app.clone());
     list.on_record(move |id| start(&weak.unwrap(), &a.borrow(), &id));
+    let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
+    list.on_replace(move || {
+        let mut app = a.borrow_mut();
+        if let Some(chord) = app.offered.clone() {
+            set(&weak.unwrap(), &mut app, &m, chord, true);
+        }
+    });
     let (weak, a) = (frame.as_weak(), app.clone());
     list.on_cancel(move || stop(&weak.unwrap(), &mut a.borrow_mut()));
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
@@ -453,6 +466,7 @@ fn app(language: &str) -> App {
         )],
         groups: vec![(3, "Invoices".into(), "Ctrl+Shift+F6".into())],
         held: None,
+        offered: None,
     };
     let wanted = app.wanted();
     app.table.fill(&app.system, &wanted);
@@ -708,6 +722,56 @@ fn keys_of_the_window_take_escape_with_a_modifier_and_name_the_holder() {
     fixture.record("Escape", false, false, true);
     fixture.release();
     assert_eq!(fixture.key("window/preview"), "Shift+Escape");
+}
+
+fn replace_the_taken_key(by_word: bool) {
+    let fixture = Fixture::new();
+    let keys = fixture.key("global/window");
+    fixture.go_to("global/command/skip-next");
+    fixture.press(Key::Return);
+    let again = |fixture: &Fixture| {
+        fixture.record("V", false, true, true);
+        fixture.release();
+    };
+    again(&fixture);
+    assert!(fixture.list().get_replaceable());
+    assert!(fixture.list().get_message().contains("replace"));
+    assert_eq!(fixture.key("global/window"), keys);
+    if by_word {
+        let word = words(&fixture.app.borrow().lang).replace;
+        ElementHandle::find_by_accessible_label(&fixture.frame, &word)
+            .next()
+            .unwrap()
+            .invoke_accessible_default_action();
+        wait(1);
+    } else {
+        again(&fixture);
+    }
+    assert_eq!(fixture.list().get_recording(), "");
+    assert_eq!(fixture.key("global/command/skip-next"), keys);
+    assert_eq!(fixture.key("global/window"), "");
+}
+
+#[test]
+fn a_taken_key_is_replaced_by_pressing_it_again() {
+    replace_the_taken_key(false);
+}
+
+#[test]
+fn a_taken_key_is_replaced_with_the_word() {
+    replace_the_taken_key(true);
+}
+
+#[test]
+fn clips_and_groups_have_a_section_of_their_own() {
+    let fixture = Fixture::new();
+    let heading = fixture.app.borrow().lang.say("keys.clips", &[]);
+    let first = fixture
+        .model
+        .iter()
+        .find(|row| row.section == heading.as_str())
+        .unwrap();
+    assert!(first.id.starts_with("global/clip/"), "{}", first.id);
 }
 
 #[test]
