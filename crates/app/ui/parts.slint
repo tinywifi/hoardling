@@ -577,8 +577,11 @@ component Cut inherits Rectangle {
 
 // Says that something can be written here.
 component Underline inherits Rectangle {
+    // `mark` is too faint on the ground that a row has under the pointer.
+    in property <bool> hovered;
+
     height: 1px;
-    background: Theme.mark;
+    background: root.hovered ? Theme.quiet : Theme.mark;
 }
 
 // A line of text that hands over what was typed with Enter, or when the focus moves on. Nothing is
@@ -838,7 +841,10 @@ component Field inherits Rectangle {
         }
     }
 
-    if !root.locked && !root.wrong && !root.ringed: Underline { y: parent.height - self.height; }
+    if !root.locked && !root.wrong && !root.ringed: Underline {
+        y: parent.height - self.height;
+        hovered: root.behind == Theme.hover;
+    }
 }
 
 export component Number inherits Part {
@@ -1097,6 +1103,7 @@ component Entry inherits Press {
         x: Theme.gap;
         y: parent.height - 5px;
         width: parent.width - 2 * Theme.gap;
+        hovered: root.has-hover;
     }
 }
 

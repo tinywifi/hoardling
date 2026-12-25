@@ -2396,6 +2396,36 @@ fn a_notice_that_opens_again_has_no_ring_without_the_focus() {
 }
 
 #[test]
+fn the_line_below_a_field_can_be_seen_under_the_pointer() {
+    let (fixture, screen) = Fixture::drawn(480, 440);
+    let theme = fixture.sheet.global::<Theme>();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        theme.set_wanted(scheme);
+        let number = fixture.part(AccessibleRole::Spinbox, "Age, days");
+        let fields = number
+            .query_descendants()
+            .match_inherits("Field")
+            .find_all();
+        let entry = area_of(&fixture.find("KeePassXC.exe"));
+        // The line of a field is its last row, and that of an entry stands five above its end.
+        let field = area_of(&fields[0]);
+        for (x, y) in [
+            (field.x + 4.0, field.y + field.height - 1.0),
+            (entry.x + 100.0, entry.y + entry.height - 5.0),
+        ] {
+            let colour = |y: f32| draw(&screen)[y as usize * 480 + x as usize];
+            fixture.move_to(200.0, 435.0);
+            assert_eq!(colour(y), rgb(theme.get_mark()));
+            fixture.move_to(x, y - 5.0);
+            let (line, ground) = (colour(y), colour(y - 3.0));
+            assert_eq!(ground, rgb(theme.get_hover()));
+            let ratio = contrast(line, ground);
+            assert!(ratio >= 3.0, "{ratio} in {scheme:?}");
+        }
+    }
+}
+
+#[test]
 fn a_page_that_stays_costs_nothing() {
     i_slint_backend_testing::init_no_event_loop();
     let pages = Pages::second();
