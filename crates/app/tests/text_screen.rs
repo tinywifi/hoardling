@@ -185,7 +185,8 @@ const SECTIONS: [(&str, &[&str]); 4] = [
         ],
     ),
 ];
-const OWN: &str = "own ";
+/// As in the hotkeys.
+const OWN: &str = "text-chain:";
 /// As many characters as anyone reads here. More would make every step through the list slow.
 const SHOWN: usize = 10_000;
 
@@ -288,6 +289,13 @@ impl Bench {
             }
             None => Some(vec![tool(id)?]),
         }
+    }
+
+    /// The first step of an own chain that is no tool.
+    fn unknown(&self, id: &str) -> Option<&String> {
+        let name = id.strip_prefix(OWN)?;
+        let chain = self.chains.iter().find(|chain| chain.name == name)?;
+        chain.steps.iter().find(|step| tool(step).is_none())
     }
 
     fn all(&self, id: &str) -> Vec<Transform> {
@@ -429,7 +437,11 @@ impl Bench {
             ids.eq(chain.steps.iter().map(String::as_str))
         });
         let (mut result, mut failure, mut failed) = (ToolText::default(), String::new(), 0..0);
-        if !all.is_empty() {
+        if let Some(step) = self.unknown(&self.picked) {
+            result.label = say(lang, "result");
+            let reason = lang.say("text-tools.error.unknown", &[("step", step)]);
+            failure = format!("{reason} {}", say(lang, "unchanged"));
+        } else if !all.is_empty() {
             match chain(text, &all) {
                 Ok(made) => {
                     let json = [Transform::PrettyJson, Transform::MinifyJson];
@@ -829,6 +841,15 @@ fn a_tool_that_fails_says_why_and_changes_nothing() {
     fixture.use_it();
     // What failed is no step for others.
     assert_eq!(fixture.screen().get_steps(), 0);
+}
+
+#[test]
+fn a_chain_with_an_unknown_step_does_nothing() {
+    let fixture = Fixture::with(Some(LIST), vec![own("Old", &["trim", "rot13"])]);
+    fixture.press(Key::DownArrow);
+    assert_eq!(fixture.picked(), "Old");
+    assert!(fixture.says("There is no tool called \u{201c}rot13\u{201d}. Nothing was changed."));
+    fixture.use_it();
 }
 
 #[test]
