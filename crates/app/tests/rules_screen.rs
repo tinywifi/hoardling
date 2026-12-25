@@ -205,7 +205,8 @@ const READY: [Ready; 10] = [
     leave_out(
         "passwords",
         concat!(
-            r"(?i)(?:password|passwort|kennwort|passphrase|passcode|passwd|(?:\b|_)(?:pwd|pw))",
+            // The short ones are a part of other words, such as NOPASSWD in a list of rights.
+            r"(?i)(?:password|passwort|kennwort|passphrase|passcode|(?:\b|_)(?:passwd|pwd|pw))",
             r#"["']?\s*[:=]\s*\S"#,
             // Pins of a circuit have numbers too, but short ones.
             r#"|\bpin["']?\s*[:=]\s*["']?\d{4}"#,
@@ -1811,6 +1812,8 @@ const FOUND: [(&str, &[&str]); 9] = [
             "PIN: 4711",
             "{\"pin\": \"471100\"}",
             "PGPASSWORD=tulip",
+            "passwd: tulip",
+            "DB_PASSWD=tulip-49",
             "dbPassword: tulip",
             "\"dbPassword\": \"tulip\"",
             "user: mira\npwd: tulip",
@@ -1870,7 +1873,7 @@ const FOUND: [(&str, &[&str]); 9] = [
 ];
 
 /// Ordinary texts that no ready-made rule touches.
-const LEFT_ALONE: [&str; 32] = [
+const LEFT_ALONE: [&str; 35] = [
     "Could we move Thursday's call to 3 pm? The room is booked until half past two.",
     "Order 492817 arrives on 2026-12-28",
     "2026-12-25 14:02:11.482915",
@@ -1893,6 +1896,9 @@ const LEFT_ALONE: [&str; 32] = [
     "Pin: 3 (GPIO 17)",
     "const int LED_PIN = 13;",
     "Spin: 4500 rpm",
+    "ppw = 2",
+    "%sudo ALL=(ALL) NOPASSWD: ALL",
+    "mira ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx",
     concat!("sk-", "estimator-html-doc-link"),
     "npm_config_user_agent_is_set",
     "hf_text_generation_pipeline",
