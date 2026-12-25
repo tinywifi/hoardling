@@ -161,6 +161,8 @@ pub struct Status {
     pub listener: Option<Problem>,
     pub settings: Option<Problem>,
     pub hotkeys: Vec<Problem>,
+    /// Win+V was taken from Windows, and is ours after the next sign-in.
+    pub win_v_waits: bool,
     pub pasting: Option<Problem>,
     pub sync: Option<Problem>,
 }
@@ -365,6 +367,8 @@ pub enum Event {
     /// Every hotkey that could not be set in one round, Win+V among them. Empty when all of them
     /// work.
     Hotkeys(Vec<HotkeyFault>),
+    /// Whether Win+V works only after the next sign-in, as `take_win_v` says it.
+    WinVWaits(bool),
     Pasted(Pasted),
     /// The port for clips from other computers was opened, or could not be.
     SyncListens(bool),
@@ -471,6 +475,7 @@ impl Health {
                     }
                 }
             }
+            Event::WinVWaits(waits) => status.win_v_waits = waits,
             Event::Pasted(Pasted::Sent) => status.pasting = None,
             Event::Pasted(Pasted::OnlyCopied(why)) => {
                 status.pasting = Some(Problem::Pasting(why));

@@ -489,6 +489,7 @@ fn headline(lang: &Lang, known: &Known, points: &[Point]) -> String {
     match (faults, known.health.paused) {
         (0, true) => lang.say("status.paused", &[]),
         (0, false) if is_starting(known) => lang.say("status.starting", &[]),
+        (0, false) if known.health.win_v_waits => lang.say("status.all-but-win-v", &[]),
         (0, false) => lang.say("status.all-well", &[]),
         (_, true) => lang.count("status.faults-paused", faults, &[]),
         (_, false) => lang.count("status.faults", faults, &[]),
@@ -555,6 +556,9 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
     };
     let never_send = [("setting", setting(lang, "never-send-apps"))];
     facts.push(fact("sync", value(sync, &never_send)));
+    if known.health.win_v_waits {
+        facts.push(fact("win-v", value("win-v-later", &[])));
+    }
 
     let newer = known.newer.as_deref().unwrap_or_default();
     let compared = match &known.checked {
@@ -614,6 +618,9 @@ pub fn copied(known: &Known, lines: &[String]) -> String {
     }
     if known.sync {
         more.push("sync");
+    }
+    if known.health.win_v_waits {
+        more.push("win-v-later");
     }
     let history = known.history.map(|(clips, bytes)| {
         let clips = english.count("clips", clips, &[]);
@@ -1356,6 +1363,35 @@ mod tests {
             };
             assert_eq!(value("sync", &known), said);
         }
+    }
+
+    #[test]
+    fn it_does_not_say_that_everything_works_before_win_v_does() {
+        let known = with(Event::WinVWaits(true));
+        let headline = |known: &Known| headline(&english(), known, &points(&english(), known));
+        let all_but = "Everything works, but Win+V only after you sign in to Windows again.";
+        assert_eq!(headline(&known), all_but);
+        assert_eq!(
+            value("win-v", &known),
+            "works after you sign in to Windows again"
+        );
+        assert!(copied(&known, &[]).contains("States: win-v-later\n"));
+
+        let starting = Known {
+            login: None,
+            ..known
+        };
+        assert_eq!(headline(&starting), "Hoardling is still starting.");
+
+        let then = |event| Known {
+            health: after(vec![Event::WinVWaits(true), event]),
+            ..well()
+        };
+        let paused = then(Event::Recording(Recording::Paused));
+        assert_eq!(headline(&paused), "Recording is paused.");
+        let known = then(Event::WinVWaits(false));
+        assert_eq!(headline(&known), "Everything works.");
+        assert!(facts(&english(), &known).iter().all(|f| f.id != "win-v"));
     }
 
     #[test]
