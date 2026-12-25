@@ -64,8 +64,13 @@ const EMPTIED_PER_STEP: u32 = 64;
 // with hardly any clips left in it one merge could go through the whole index.
 // With more clips deleted than this for each one left, it is made again.
 const DELETED_PER_CLIP: i64 = 16;
-// Text that is read for one step of filling the index again.
-const REFILL_BYTES: usize = 64 * 1024;
+// Text that is read for one step of filling the index again. A step makes one
+// segment, and the larger they are, and the more are merged at once, the less often
+// a clip is written again. With smaller numbers it took twice as long.
+const REFILL_BYTES: usize = 128 * 1024;
+const REFILL_MERGE_PAGES: i32 = 64;
+// FTS5 would merge 16 of them within one commit.
+const REFILL_FEWEST_TO_MERGE: i32 = 12;
 // With this many marks, and at least one for so many clips, all of the index is
 // merged when the app is idle.
 const MARKS_TO_MERGE: i64 = 500;
@@ -891,7 +896,8 @@ impl Store {
             return Ok(());
         }
         if index_works(&tx)? {
-            if meta(&tx, REWRITTEN_KEY)?.is_some() {
+            let refilled = meta(&tx, REINDEX_KEY)?.is_some();
+            if refilled || meta(&tx, REWRITTEN_KEY)?.is_some() {
                 set_fewest_to_merge(&tx, FEWEST_TO_MERGE)?;
             }
             if !self.index_has_deleted_text()? {
@@ -966,6 +972,7 @@ impl Store {
             "INSERT INTO clip_text (clip_text) VALUES ('delete-all')",
             [],
         )?;
+        set_fewest_to_merge(&tx, REFILL_FEWEST_TO_MERGE)?;
         set_meta(&tx, REINDEX_KEY, next_seq(&tx)?)?;
         tx.execute(
             "DELETE FROM meta WHERE key IN (?1, ?2)",
@@ -978,7 +985,7 @@ impl Store {
     // in each step.
     fn refill_index(&self, from: i64) -> rusqlite::Result<()> {
         // Each step adds a segment, so they are merged before there are many.
-        if self.merge(MERGE_PAGES)? {
+        if self.merge(REFILL_MERGE_PAGES)? {
             return Ok(());
         }
         // The clips are read before the transaction starts. Once a read has met
