@@ -226,6 +226,19 @@ impl From<std::io::Error> for Error {
     }
 }
 
+/// A full disk is `StorageFull`, whoever has noticed it.
+impl From<Error> for std::io::Error {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::Io(e) => e,
+            Error::Db(e) if e.sqlite_error_code() == Some(ErrorCode::DiskFull) => {
+                Self::new(ErrorKind::StorageFull, e)
+            }
+            e => Self::other(e),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: ClipId,
@@ -1028,7 +1041,7 @@ impl Store {
 
     // Copying the log does not block writers when passive, so what is left for
     // the truncating run, which does, is short.
-    fn empty_log(&self) -> Result<bool, Error> {
+    pub(crate) fn empty_log(&self) -> Result<bool, Error> {
         let mut busy = 0;
         for mode in ["PASSIVE", "TRUNCATE"] {
             busy = self

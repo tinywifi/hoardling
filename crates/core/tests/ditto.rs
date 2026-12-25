@@ -3,10 +3,10 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use hoardling_core::ditto::{self, DittoError};
-use hoardling_core::{Format, Incoming, Skipped};
+use hoardling_core::{Format, Incoming, Skipped, Store};
 use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
@@ -980,4 +980,57 @@ fn errors_say_what_is_wrong() {
     for error in errors {
         assert!(!error.to_string().is_empty());
     }
+}
+
+#[test]
+fn a_store_imports_a_database_and_the_second_time_nothing_of_it() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ditto-3.25.113.sqlite");
+    let mut store = Store::in_memory().unwrap();
+    let mut import = || {
+        let mut db = ditto::open(&path).unwrap();
+        let outcome = store.import(|each| db.clips(each), |_| true).unwrap();
+        (outcome.added, outcome.merged, outcome.skipped.len())
+    };
+    assert_eq!(import(), (9, 0, 0));
+    assert_eq!(import(), (0, 9, 0));
+}
+
+#[test]
+#[ignore]
+fn import_speed() {
+    let s = Sample::new();
+    s.db.execute_batch("BEGIN").unwrap();
+    for i in 0..20_000 {
+        let text = format!("clip {i} {}", "some words ".repeat(4 + i % 28));
+        let page = html(&format!("<b>{text}</b>"));
+        let id = s.clip(
+            &text[..40],
+            &[("CF_UNICODETEXT", &utf16(&text)), ("HTML Format", &page)],
+        );
+        s.set(id, "lDate", 1_700_000_000 + i as i64);
+    }
+    s.db.execute_batch("COMMIT").unwrap();
+    let mut store = Store::open(&s.folder.path().join("clips.db"))
+        .unwrap()
+        .store;
+    let started = Instant::now();
+    let mut db = ditto::open(&s.path()).unwrap();
+    println!("open {:?}", started.elapsed());
+    let mut asked = Instant::now();
+    let mut longest = Duration::ZERO;
+    let started = Instant::now();
+    let outcome = store.import(
+        |each| db.clips(each),
+        |_| {
+            longest = longest.max(asked.elapsed());
+            asked = Instant::now();
+            true
+        },
+    );
+    println!(
+        "import {:?}, {} new, longest between two questions {longest:?}, after the last one {:?}",
+        started.elapsed(),
+        outcome.unwrap().added,
+        asked.elapsed()
+    );
 }

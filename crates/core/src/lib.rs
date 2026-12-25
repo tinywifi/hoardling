@@ -36,6 +36,8 @@ mod search;
 mod store;
 pub mod template;
 pub mod text_export;
+#[cfg(feature = "store")]
+mod transfer;
 pub mod transform;
 #[cfg(feature = "store")]
 mod undo;
@@ -62,5 +64,7 @@ pub use rules::{
 pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
 pub use store::{Added, CleanUp, Details, Error, Opened, Row, Store};
+#[cfg(feature = "store")]
+pub use transfer::{Clips, ImportError, Outcome};
 #[cfg(feature = "store")]
 pub use undo::UNDO_MS;
