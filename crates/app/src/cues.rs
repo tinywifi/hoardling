@@ -1,6 +1,8 @@
+use crate::help;
 use crate::keymap::{Keymap, readable};
 use crate::{ClipRow, KeyHint, MainWindow, PreviewKind};
 use slint::{Model, ModelRc, SharedString, VecModel};
+use std::time::Duration;
 
 /// The keys that do something for the selected clips, the most important first. Ask again when the
 /// rows, the selection or the search changed.
@@ -39,6 +41,8 @@ pub fn hints(window: &MainWindow, keys: &Keymap) -> ModelRc<KeyHint> {
         let chord = keys.chord(id);
         (applies && keys.command(chord) == Some(id)).then(|| KeyHint {
             key: readable(chord).into(),
+            label: help::entry(id).map_or("", |entry| entry.label).into(),
+            description: help::entry(id).map_or("", |entry| entry.text).into(),
             action: match picked.len() {
                 2.. if id != "clear" => format!("{action} {}", picked.len()).into(),
                 _ => action.into(),
@@ -67,6 +71,30 @@ pub fn row_keys(keys: &Keymap) -> ModelRc<SharedString> {
         }
     });
     ModelRc::new(shown.collect::<VecModel<_>>())
+}
+
+/// Fills in how long ago a clip was used.
+pub fn set_age(row: &mut ClipRow, age: Duration) {
+    let minutes = age.as_secs() / 60;
+    let days = minutes / 1440;
+    let (number, unit, word) = match minutes {
+        0 => {
+            row.age = "now".into();
+            row.age_unit = SharedString::new();
+            row.spoken_age = "just now".into();
+            return;
+        }
+        1..60 => (minutes, "m", "minute"),
+        60..1440 => (minutes / 60, "h", "hour"),
+        _ if days < 14 => (days, "d", "day"),
+        _ if days < 52 * 7 => (days / 7, "w", "week"),
+        // 52 weeks are a day short of a year.
+        _ => ((days / 365).max(1), "y", "year"),
+    };
+    let plural = if number == 1 { "" } else { "s" };
+    row.age = number.to_string().into();
+    row.age_unit = unit.into();
+    row.spoken_age = format!("{number} {word}{plural} ago").into();
 }
 
 /// Whether a clip is shown in the fixed-width font, given its text on one line, which may be cut.
@@ -260,6 +288,30 @@ pub fn several_files(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ages_have_one_rule() {
+        const DAY: u64 = 24 * 60;
+        for (minutes, age, spoken) in [
+            (0, "now", "just now"),
+            (1, "1m", "1 minute ago"),
+            (59, "59m", "59 minutes ago"),
+            (60, "1h", "1 hour ago"),
+            (DAY - 1, "23h", "23 hours ago"),
+            (DAY, "1d", "1 day ago"),
+            (14 * DAY - 1, "13d", "13 days ago"),
+            (14 * DAY, "2w", "2 weeks ago"),
+            (52 * 7 * DAY - 1, "51w", "51 weeks ago"),
+            (52 * 7 * DAY, "1y", "1 year ago"),
+            (2 * 365 * DAY - 1, "1y", "1 year ago"),
+            (2 * 365 * DAY, "2y", "2 years ago"),
+        ] {
+            let mut row = ClipRow::default();
+            set_age(&mut row, Duration::from_secs(minutes * 60 + 59));
+            assert_eq!(format!("{}{}", row.age, row.age_unit), age);
+            assert_eq!(row.spoken_age, spoken);
+        }
+    }
 
     #[test]
     fn code_is_recognised() {

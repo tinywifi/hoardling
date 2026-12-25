@@ -369,6 +369,34 @@ fn several_clips_can_be_selected() {
 }
 
 #[test]
+fn marked_neighbours_make_one_area() {
+    let mut rows = clips(9);
+    for marked in [1, 2, 3, 5, 6] {
+        rows[marked].marked = true;
+    }
+    rows[6].starts_section = true;
+    let fixture = Fixture::new(rows);
+    let list = fixture.with_role(AccessibleRole::List)[0].absolute_position();
+    let found = ElementHandle::find_by_element_id(&fixture.window, "Clip::area");
+    let mut areas: Vec<_> = found
+        .map(|area| {
+            let top = area.absolute_position().y - list.y - 8.0;
+            (top, top + area.size().height)
+        })
+        .collect();
+    areas.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The fifth starts a section with 16 pixels of its own.
+    let expected = [
+        (29.0, 56.0),
+        (56.0, 84.0),
+        (84.0, 111.0),
+        (141.0, 167.0),
+        (185.0, 211.0),
+    ];
+    assert_eq!(areas, expected);
+}
+
+#[test]
 fn the_size_of_the_preview_is_known() {
     let fixture = Fixture::new(clips(1));
     let resized = Rc::new(RefCell::new(0));
@@ -627,6 +655,7 @@ fn footer_leaves_out_whole_hints_from_the_end() {
         let hints = words.map(|word| KeyHint {
             key: "Ctrl+Shift+X".into(),
             action: word.repeat(stretch).into(),
+            ..Default::default()
         });
         fixture
             .window
@@ -881,6 +910,10 @@ fn the_selection_keeps_clear_of_both_edges() {
         fixture.set_rows(clips(1000));
         clear(11);
     }
+    fixture.send(WindowEvent::Resized {
+        size: LogicalSize::new(720.0, 260.0),
+    });
+    clear(11);
 }
 
 #[test]
@@ -916,6 +949,17 @@ fn more_below_fades_out() {
     };
     show(3);
     assert_eq!(fades(), 1, "the list goes on");
+    // All of the text fits, only the room below it does not.
+    let marks = || ElementHandle::find_by_element_id(&fixture.window, "ScrollMark::mark").count();
+    let text = "line\n".repeat(3);
+    let mut found = ElementHandle::find_by_accessible_label(&fixture.window, &text);
+    let shown = found.next().unwrap();
+    let (top, line) = (shown.absolute_position().y, shown.size().height / 4.0);
+    let fitting = ((407.0 - top) / line) as usize - 1;
+    show(fitting);
+    assert_eq!((fades(), marks()), (1, 1), "{fitting} lines");
+    show(fitting + 2);
+    assert_eq!((fades(), marks()), (2, 2));
     show(200);
     assert_eq!(fades(), 2, "so does the text");
     fixture.scroll(500.0, 200.0, -100_000.0);
@@ -1308,12 +1352,11 @@ fn a_screen_reader_hears_how_many() {
     assert_eq!(fixture.heard(), "clip 3, 3 minutes ago");
     assert_eq!(fixture.window.get_status(), "");
     let weak = fixture.window.as_weak();
-    fixture
-        .window
-        .on_moved(move |_, held| match (held.shift, weak.unwrap()) {
-            (true, window) => window.set_status("2 clips selected".into()),
-            (false, _) => {}
-        });
+    fixture.window.on_moved(move |_, held| {
+        if held.shift {
+            weak.unwrap().set_status("2 clips selected".into());
+        }
+    });
     fixture.press_with(Key::Shift, Key::UpArrow);
     assert_eq!(fixture.heard(), "2 clips selected");
     fixture.built_rows()[0].mock_single_click(PointerEventButton::Left);

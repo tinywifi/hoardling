@@ -4,15 +4,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
-use hoardling::cues::{hints, is_code, row_keys, several_files};
+use hoardling::cues::{hints, is_code, row_keys, set_age, several_files};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
-    Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer,
-    VecModel, Weak,
+    Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer,
+    TimerMode, VecModel, Weak,
 };
 
 #[derive(Clone)]
@@ -54,13 +55,17 @@ fn main() -> Result<(), slint::PlatformError> {
         clips: RefCell::new(clips),
         shown: Default::default(),
         anchor: Cell::new(selected),
+        typed: Timer::default(),
     });
     demo.search("", selected);
 
     let of = demo.clone();
     window.on_key(move |text, held| of.on_key(&text, &held));
     let of = demo.clone();
-    window.on_search(move |query| of.search(&query, 0));
+    window.on_search(move |query| {
+        of.search(&query, 0);
+        of.say_matches(&query);
+    });
     let of = demo.clone();
     window.on_removed(move |_| of.remove());
     let of = demo.clone();
@@ -86,6 +91,8 @@ struct Demo {
     shown: RefCell<Rc<VecModel<Clip>>>,
     /// Where a selection with Shift starts.
     anchor: Cell<i32>,
+    /// Runs out half a second after the last key of a search.
+    typed: Timer,
 }
 
 impl Demo {
@@ -113,6 +120,24 @@ impl Demo {
         window.set_selected(selected);
         self.show_count(query);
         self.show_preview();
+    }
+
+    /// For screen readers, which would otherwise read the first match after every key.
+    fn say_matches(&self, query: &str) {
+        self.typed.stop();
+        if query.is_empty() {
+            return;
+        }
+        let status = match self.shown.borrow().row_count() {
+            0 => "No matches".into(),
+            1 => "1 match".into(),
+            count => format!("{count} matches"),
+        };
+        let window = self.window.clone();
+        let half = Duration::from_millis(500);
+        self.typed.start(TimerMode::SingleShot, half, move || {
+            window.unwrap().set_status(status.as_str().into());
+        });
     }
 
     /// Shift marks everything up to the clip, and Control adds the clip or takes it out.
@@ -143,6 +168,11 @@ impl Demo {
             && let Some(other) = (0..shown.row_count()).find(|row| marked(*row))
         {
             self.window.unwrap().set_selected(other as i32);
+        }
+        let count = shown.iter().filter(|clip| clip.row.marked).count();
+        if count > 1 {
+            let status = format!("{count} clips selected");
+            self.window.unwrap().set_status(status.into());
         }
         self.show_preview();
     }
@@ -276,15 +306,11 @@ fn sample_clips(count: usize) -> Vec<Clip> {
     ];
 
     let kept_count = (count / 3).min(kept.len());
-    let kept = kept
-        .into_iter()
-        .take(kept_count)
-        .zip([("5", "d"), ("3", "w"), ("8", "w")]);
+    let kept = kept.into_iter().take(kept_count).zip([5, 23, 58]);
     let mut clips = Vec::with_capacity(count);
-    for (mut clip, (age, unit)) in kept {
+    for (mut clip, days) in kept {
         clip.row.pinned = true;
-        clip.row.age = age.into();
-        clip.row.age_unit = unit.into();
+        clip.used(days * 1440 + 77);
         clips.push(clip);
     }
 
@@ -294,18 +320,51 @@ fn sample_clips(count: usize) -> Vec<Clip> {
         .take(count - kept_count)
         .enumerate()
     {
-        let minutes = n * (n + 5) / 2;
-        let (age, unit) = match minutes {
-            0 => ("now".into(), ""),
-            1..60 => (minutes.to_string(), "m"),
-            60..1440 => ((minutes / 60).to_string(), "h"),
-            _ => ((minutes / 1440).to_string(), "d"),
-        };
-        clip.row.age = age.into();
-        clip.row.age_unit = unit.into();
+        clip.used(n * (n + 5) / 2);
         clips.push(clip);
     }
     clips
+}
+
+impl Clip {
+    fn used(&mut self, minutes_ago: usize) {
+        let age = Duration::from_secs(minutes_ago as u64 * 60);
+        set_age(&mut self.row, age);
+        // It is always the same evening, so that pictures can be compared.
+        let now = 21 * 60 + 40;
+        let days = (minutes_ago + 1439 - now) / 1440;
+        let minutes = now + days * 1440 - minutes_ago;
+        let time = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+        let when = match days {
+            0 => time,
+            _ => format!("{} {time}", before_christmas(days)),
+        };
+        let size = &self.preview.detail;
+        self.preview.detail = match size.as_str() {
+            "" => when.into(),
+            _ => format!("{size}, {when}").into(),
+        };
+    }
+}
+
+fn before_christmas(days: usize) -> String {
+    let (mut year, mut month, mut day) = (2026, 12, 25);
+    for _ in 0..days {
+        day -= 1;
+        if day == 0 {
+            (year, month) = if month == 1 {
+                (year - 1, 12)
+            } else {
+                (year, month - 1)
+            };
+            day = match month {
+                2 => 28,
+                4 | 6 | 9 | 11 => 30,
+                _ => 31,
+            };
+        }
+    }
+    format!("{year}-{month:02}-{day:02}")
 }
 
 fn clip(kind: PreviewKind, source: &str, line: &str, detail: String) -> Clip {
@@ -355,7 +414,7 @@ fn colour(source: &str, text: &str, colour: Color) -> Clip {
 
 fn image(source: &str) -> Clip {
     let detail = format!("{} \u{d7} {}", PICTURE.0, PICTURE.1);
-    let mut clip = clip(PreviewKind::Image, source, "Image", detail);
+    let mut clip = clip(PreviewKind::Image, source, &detail, detail.clone());
     clip.row.thumbnail = picture(40.0 / PICTURE.1 as f32);
     clip
 }

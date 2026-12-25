@@ -9,6 +9,7 @@ use slint::{
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Counting;
@@ -40,13 +41,14 @@ impl Platform for Screen {
 }
 
 impl Screen {
-    fn draw(&self) {
+    fn draw(&self) -> Vec<Rgb8Pixel> {
         update_timers_and_animations();
         let size = self.0.size();
         let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
         self.0.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, size.width as usize);
         });
+        pixels
     }
 }
 
@@ -56,13 +58,43 @@ fn is_free(pixels: &mut SharedPixelBuffer<Rgb8Pixel>) -> bool {
     pixels.make_mut_bytes().as_ptr() == before
 }
 
-#[test]
-fn a_hidden_window_lets_go_of_what_it_showed() {
+// The memory in use is counted for all threads.
+static ALONE: Mutex<()> = Mutex::new(());
+
+fn open() -> (Screen, MainWindow) {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
-    let screen = Screen(screen);
     let window = MainWindow::new().unwrap();
-    screen.0.set_size(PhysicalSize::new(720, 440));
+    screen.set_size(PhysicalSize::new(720, 440));
+    (Screen(screen), window)
+}
+
+#[test]
+fn text_from_the_right_ends_at_the_right() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    window.show().unwrap();
+    for (text, rtl) in [("abc", false), ("\u{5e9}\u{5dc}\u{5d5}\u{5dd}", true)] {
+        window.set_preview(PreviewData {
+            kind: PreviewKind::Prose,
+            text: text.into(),
+            rtl,
+            ..Default::default()
+        });
+        let pixels = screen.draw();
+        let at = |x: usize, y: usize| pixels[y * 720 + x];
+        let inked = |x: &usize| (88..110).any(|y| at(*x, y) != at(600, 300));
+        let found: Vec<usize> = (300..710).filter(inked).collect();
+        let (first, last) = (found[0], found[found.len() - 1]);
+        assert!(last - first < 60, "{text} from {first} to {last}");
+        assert_eq!(first > 600, rtl, "{text} from {first} to {last}");
+    }
+}
+
+#[test]
+fn a_hidden_window_lets_go_of_what_it_showed() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
 
     let show = |thumbnail: &SharedPixelBuffer<Rgb8Pixel>, image: &SharedPixelBuffer<Rgb8Pixel>| {
         let row = ClipRow {
