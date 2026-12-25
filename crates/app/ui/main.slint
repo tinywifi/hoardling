@@ -203,7 +203,7 @@ component Found inherits Rectangle {
         // in the match have, which is zero if there are none.
         function width-of(letter: Point, next: Point, others: length) -> length {
             let width = next.x - letter.x;
-            let beside = next.y == letter.y && abs(width) < 1.5 * root.font-size;
+            let beside = next.y == letter.y && abs(width) < 2.1 * root.font-size;
             if beside && width * (others / 1px) >= 0px {
                 return width;
             }

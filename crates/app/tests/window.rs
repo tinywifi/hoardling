@@ -1430,6 +1430,11 @@ fn matches_are_marked_in_the_rows() {
         assert!((1.0..12.0).contains(&(mark.1 - mark.0)), "{mark:?}");
     }
 
+    // A sign can be twice as wide as the font is high.
+    let line = "\u{1f44d}\u{1f3fd}b";
+    let (hand, next) = (of(line, "\u{1f44d}\u{1f3fd}"), of(line, "b"));
+    assert!(near(hand.1, next.0), "{hand:?} before {next:?}");
+
     // Behind the end of the text, for a row that shows only a part of what was searched.
     let mut row = row_with("one two three", "three");
     row.line = "one".into();
