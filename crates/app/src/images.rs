@@ -279,7 +279,7 @@ fn is_held(e: &io::Error) -> bool {
 // `tempfile` hands paths to Windows as they are, which fails over 260
 // characters. A canonical folder starts with `\\?\`, which lifts that limit.
 #[cfg(windows)]
-fn verbatim(path: &Path) -> PathBuf {
+pub(crate) fn verbatim(path: &Path) -> PathBuf {
     let full = std::path::absolute(path).ok();
     full.and_then(|full| Some(full.parent()?.canonicalize().ok()?.join(full.file_name()?)))
         .unwrap_or_else(|| path.to_path_buf())

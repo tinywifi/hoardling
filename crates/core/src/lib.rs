@@ -47,7 +47,7 @@ pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, percent_decode, pn
 pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};
 #[cfg(feature = "store")]
-pub use layout::holds_only_ours;
+pub use layout::{count_clips, holds_only_ours, read_only_address};
 #[cfg(feature = "store")]
 pub use marks::{Marker, Marks};
 #[cfg(feature = "store")]

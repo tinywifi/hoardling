@@ -129,9 +129,11 @@ these functions away from the thread that draws the window.
 
 ## What the app has to do
 
-- Not start sync while Hoardling runs as administrator. Any program of the user can write the
-  list of paired machines, and could then have Hoardling read or write files for it that only
-  administrators may touch. Nothing is sent then, also not by hand, and nothing is accepted.
+- Not start sync while other programs of the user have fewer rights than Hoardling, as when it
+  runs as administrator and Windows asks before it gives such rights (`volume::lends_rights()`). Any
+  of them can write the list of paired machines, and could then have Hoardling read or write files
+  for it that only administrators may touch. Nothing is sent then, also not by hand, and nothing is
+  accepted.
 - Close the connection as soon as a function returns.
 - Listen for pairing on a port of its own, and only while a code is shown. Nothing in
   the first message tells the two kinds of connection apart, so on a shared port a clip
