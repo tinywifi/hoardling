@@ -784,3 +784,61 @@ fn only_the_files_of_a_history_set_aside_are_deleted() {
     }
     assert_eq!(names(), left);
 }
+
+#[test]
+fn deleting_a_history_set_aside_ends_with_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("clips.db.kept-1");
+    fs::write(&kept, "SQLite format 3\0").unwrap();
+    // This one cannot be deleted like a file.
+    fs::create_dir(dir.path().join("clips.db.kept-1-wal")).unwrap();
+    assert!(Store::delete_set_aside(&kept).is_err());
+    assert!(kept.exists());
+}
+
+#[test]
+fn an_encrypted_history_can_be_deleted_in_two_tries() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |ending: &str| dir.path().join(format!("clips.db.kept-1{ending}"));
+    fs::write(file(""), [7; 100]).unwrap();
+    fs::write(file(".key"), "key").unwrap();
+    fs::create_dir(file("-journal")).unwrap();
+    assert!(Store::delete_set_aside(&file("")).is_err());
+    fs::remove_dir(file("-journal")).unwrap();
+    fs::create_dir(file("-shm")).unwrap();
+    assert!(Store::delete_set_aside(&file("")).is_err());
+    fs::remove_dir(file("-shm")).unwrap();
+    Store::delete_set_aside(&file("")).unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn only_a_history_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = |path: &Path| {
+        let result = Store::delete_set_aside(path);
+        assert!(matches!(result, Err(Error::NotSetAside)), "{result:?}");
+    };
+    let report = dir.path().join("Report.kept-2024");
+    fs::write(&report, "my report").unwrap();
+    refused(&report);
+    assert!(report.exists());
+
+    let folder = dir.path().join("x.kept-1");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("-wal"), "mine").unwrap();
+    refused(&folder);
+    refused(&folder.join(""));
+    assert!(folder.join("-wal").exists());
+
+    // Only the link would go, and the history with every clip would stay.
+    #[cfg(unix)]
+    {
+        let real = dir.path().join("elsewhere.db");
+        drop(open(&real));
+        let link = dir.path().join("clips.db.kept-3");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        refused(&link);
+        assert!(link.exists());
+    }
+}

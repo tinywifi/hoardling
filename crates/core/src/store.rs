@@ -407,17 +407,18 @@ impl Store {
 
     /// Deletes the files of a history that was set aside, for a person who has no
     /// more use for it: they hold every clip, also those that were deleted there.
-    /// `kept` is what [`Store::set_aside`] returned, or `recovered_from`. Any
-    /// other name is refused with [`Error::NotSetAside`]. No
-    /// [`Rescue`](crate::Rescue) may be open on it.
+    /// `kept` is what [`Store::set_aside`] returned, or `recovered_from`. Refused
+    /// with [`Error::NotSetAside`] are any other name, a link, because the history
+    /// itself would stay, and a file that neither starts like a plain SQLite file
+    /// nor has a key file. No [`Rescue`](crate::Rescue) may be open on it.
     ///
-    /// After an error some of the files can be gone. The history itself goes last,
-    /// so while it is there, this can be called again.
+    /// After an error some of the files can be gone, and this can be called again.
     pub fn delete_set_aside(kept: &Path) -> Result<(), Error> {
-        if aside_name(kept).is_none() {
+        if aside_name(kept).is_none() || !is_history(kept)? {
             return Err(Error::NotSetAside);
         }
-        for ending in ENDINGS.iter().rev() {
+        // The key goes last, because the history is only known by it.
+        for ending in ["-journal", "-shm", "-wal", "", ".key"] {
             match std::fs::remove_file(with_ending(kept, ending)) {
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 removed => removed?,
