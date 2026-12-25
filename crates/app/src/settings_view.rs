@@ -338,7 +338,7 @@ fn say_once(group: &mut Group, sentence: String) {
             item.shown = rest.trim_end().to_string();
         }
     }
-    group.note = Some(sentence).filter(|_| needs_note(group));
+    group.note = needs_note(group).then_some(sentence);
 }
 
 fn needs_note(group: &Group) -> bool {
