@@ -5,6 +5,9 @@ everybody, the rest is for people who want to change something.
 
 ## Report a fault
 
+If the fault could let somebody get at the clips of others, do not write it to the public list.
+[Security](SECURITY.md) says how to report it privately.
+
 Open Hoardling, type `>status` in the search field and press Enter. The page says what works and
 what does not, and often what to do about it. If the fault stays, choose "Copy the facts" and "Open
 the folder with the log" there. Then write to the
@@ -68,8 +71,8 @@ Thirteen tests hand a file to another account, which an ordinary user may not do
 `hoardling` and one, `what_belongs_to_another_account_is_told_apart_and_can_be_taken_over`, is in
 `hoardling-sys`.
 
-- On Windows they fail unless you are an administrator and User Account Control is off. The twelve
-  then say "run it as administrator". If you are not, check that nothing else failed.
+- On Windows they fail with "run it as administrator" unless you are one and User Account Control is
+  off. If you are not, check that nothing else failed.
 - On Linux they need root. The checks on GitHub do that with
   `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E"` in front of the command for the tests.
 - On macOS they are left out. `.github/workflows/macos.yml` names all thirteen and runs them with
