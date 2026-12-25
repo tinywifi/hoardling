@@ -1762,3 +1762,29 @@ fn a_row_key_pastes_nothing_after_a_failed_search() {
     app.wait();
     assert_eq!(app.fake.written(), []);
 }
+
+// The clock of the worker stands still while a Mac sleeps.
+#[test]
+fn what_had_to_leave_during_sleep_leaves_when_the_computer_wakes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&capture("one")).unwrap();
+    let app = App::with(store, Settings::default());
+    app.view.on_event(HOTKEY);
+    app.until("the clip", |app| app.lines() == ["one"]);
+    app.press(Key::Delete);
+    app.until("an empty list", |app| app.window().get_count() == "");
+    app.wait();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let long_ago = "UPDATE clips SET deleted_at = 1";
+    assert_eq!(other.execute(long_ago, []).unwrap(), 1);
+    app.wait();
+    let count = || -> u32 {
+        let clips = "SELECT count(*) FROM clips";
+        other.query_row(clips, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(count(), 1);
+    app.view.on_woke();
+    app.until("it to leave the file", |_| count() == 0);
+}

@@ -455,8 +455,10 @@ impl View {
         }
     }
 
-    /// The system may have dropped the hotkeys while the computer slept.
+    /// The system may have dropped the hotkeys while the computer slept, and on a Mac the worker did
+    /// not see the time go by in which clips had to leave.
     pub fn on_woke(&self) {
+        self.send(Job::Purge);
         let lost = self.platform.register_again();
         let mut missing = self.missing_keys.borrow_mut();
         for (id, _) in lost {
