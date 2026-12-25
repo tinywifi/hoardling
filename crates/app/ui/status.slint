@@ -44,10 +44,10 @@ export global Condition {
     in property <[StatusFact]> facts;
     // What to send with a report.
     in property <string> report;
-    // No label: no button. An administrator copy opens no folder, so it has `log-place` instead, and
-    // without a file there is neither.
+    // No label: no button. There is none without a file.
     in property <Help> log-help;
-    in property <string> log-place;
+    // Where the data folder is, for a copy that cannot open it. Otherwise empty.
+    in property <string> place;
     in property <Help> copy-help;
 
     callback act(id: string);
@@ -452,8 +452,8 @@ export component StatusScreen inherits Rectangle {
                             wrap: word-wrap;
                         }
 
-                        if !Condition.log-place.is-empty: QuietLabel {
-                            text: Condition.log-place;
+                        if !Condition.place.is-empty: QuietLabel {
+                            text: Condition.place;
                             wrap: char-wrap;
                         }
 
