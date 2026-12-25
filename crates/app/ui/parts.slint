@@ -695,6 +695,10 @@ component Field inherits Rectangle {
                 edited => { root.typed(); }
                 accepted => {
                     let text = self.text;
+                    // Nothing is an answer too, and may be refused.
+                    if text.is-empty {
+                        root.changed-by-hand = true;
+                    }
                     if root.offer() {
                         root.put-back();
                         root.entered(text);
@@ -876,7 +880,7 @@ export component TextLine inherits Part {
     // The old text is selected when the focus first gets here, so that typing replaces it. For a new
     // name in the place of an old one.
     in property <bool> preselected;
-    // True if the text is taken.
+    // True if the text is taken. An empty one comes with Enter even if nothing was typed.
     callback edited(text: string) -> bool;
     // Enter was pressed and the text is taken, or was not changed.
     callback accepted();
