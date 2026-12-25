@@ -57,7 +57,8 @@ impl Store {
     /// The copy stays if a history that was set aside later lies beside it, or if a
     /// [`Rescue`](crate::Rescue) from it is not done: call `forget_recovered` first
     /// if the person does not want the rest. After [`Error::Io`] the undo has
-    /// ended, but the copy is still there.
+    /// ended, but a copy is still there. [`Store::copies_before_update`] tells in
+    /// both cases which ones.
     pub fn forget_deleted(&mut self) -> Result<(), Error> {
         self.end_undo()?;
         let copies = before_update::deletable(&self.conn)?;

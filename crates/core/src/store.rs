@@ -309,7 +309,8 @@ pub struct Opened {
     /// It goes after 7 days or after the next such update, once [`Store::check`] has
     /// found no damage, and at once with [`Store::forget_deleted`], but not while a
     /// history that was set aside later lies beside it or a `Rescue` from it is not
-    /// done.
+    /// done. Warn the person if a `Rescue` from it ends with an `unreadable` that is
+    /// not 0, because the copy goes all the same.
     pub saved_before_update: Option<PathBuf>,
 }
 

@@ -49,6 +49,8 @@ mod usage;
 pub mod windows_formats;
 
 #[cfg(feature = "store")]
+pub use before_update::CopyBeforeUpdate;
+#[cfg(feature = "store")]
 pub use check::Checked;
 pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, png_size};
 #[cfg(feature = "store")]

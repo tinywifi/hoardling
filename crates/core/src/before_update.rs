@@ -1,9 +1,11 @@
 //! The copy of a history that is made before an update changes its layout.
 use crate::lock::{create, settle_folder};
 use crate::store::{
-    ENDINGS, Error, aside_name, free_name, move_history, path_of, recovered, with_ending,
+    ENDINGS, Error, Store, aside_name, free_name, is_plain, move_history, path_of, recovered,
+    with_ending,
 };
 use rusqlite::Connection;
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::fs::{File, remove_file};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -184,6 +186,40 @@ pub(crate) fn deletable(conn: &Connection) -> Result<Vec<Aside>, Error> {
     Ok(copies)
 }
 
+/// What [`Store::copies_before_update`] has found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyBeforeUpdate {
+    /// [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
+    pub path: PathBuf,
+    /// In milliseconds since 1970, by the clock of that time.
+    pub made: i64,
+    /// Without a key. Also true if nobody can tell now.
+    pub is_readable: bool,
+}
+
+impl Store {
+    /// The copies of this history from before an update that are there now, the last
+    /// one first. For what a person has to know: after [`Store::forget_deleted`]
+    /// that deleted clips are still in a copy, and beside a damaged history that a
+    /// copy may have what it has lost.
+    pub fn copies_before_update(&self) -> Result<Vec<CopyBeforeUpdate>, Error> {
+        let Some(history) = path_of(&self.conn) else {
+            return Ok(Vec::new());
+        };
+        let copies = asides(history)?.into_iter().filter(|aside| aside.is_copy);
+        let copy = |aside: Aside| {
+            Some(CopyBeforeUpdate {
+                made: aside.made? as i64,
+                is_readable: is_plain(&aside.path, false).unwrap_or(true),
+                path: aside.path,
+            })
+        };
+        let mut copies: Vec<_> = copies.filter_map(copy).collect();
+        copies.sort_by_key(|copy| Reverse(copy.made));
+        Ok(copies)
+    }
+}
+
 /// Deletes what a crash has left of copies.
 pub(crate) fn delete_leftovers(conn: &Connection) {
     // What cannot be deleted now is tried again at the next start.
@@ -215,7 +251,7 @@ pub(crate) fn delete_old(conn: &Connection, now: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Store, lock};
+    use crate::lock;
 
     #[test]
     fn the_locked_bytes_are_left_out() {

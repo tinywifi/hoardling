@@ -326,6 +326,44 @@ fn a_copy_goes_when_the_person_forgets_what_is_deleted() {
     assert_eq!(store.recent(10, None).unwrap().len(), 2);
 }
 
+#[test]
+fn a_copy_that_stays_is_told() {
+    let (dir, path) = old_history();
+    let opened = Store::open(&path).unwrap();
+    let (mut store, last) = (opened.store, opened.saved_before_update.unwrap());
+    // It is encrypted, or it is damaged at its beginning.
+    let earlier = dir.path().join("clips.db.before-update-1000000000000");
+    fs::write(&earlier, [7; 100]).unwrap();
+    // Leftovers, copies of another history and files of a person are none.
+    for name in [
+        "clips.db.before-update-new",
+        "clips.db.before-update-1000000000001-wal",
+        "clips.db.before-update-20261226",
+        "other.db.before-update-1000000000002",
+    ] {
+        fs::write(dir.path().join(name), "a copy").unwrap();
+    }
+    // Because of this one they stay. Nobody wants the clips in it.
+    let kept = dir.path().join(format!("clips.db.kept-{}", now() + 1));
+    fs::write(&kept, "kept").unwrap();
+    store.forget_deleted().unwrap();
+    let told = store.copies_before_update().unwrap();
+    let told: Vec<_> = told.iter().map(|c| (c.made, c.is_readable)).collect();
+    let made = last.to_str().unwrap().rsplit_once('-').unwrap().1;
+    assert_eq!(
+        told,
+        [(made.parse().unwrap(), true), (1_000_000_000_000, false)]
+    );
+
+    fs::remove_file(kept).unwrap();
+    store.forget_deleted().unwrap();
+    assert_eq!(store.copies_before_update().unwrap(), []);
+    assert_eq!(
+        Store::in_memory().unwrap().copies_before_update().unwrap(),
+        []
+    );
+}
+
 // What the damaged one has lost may only be in the copy.
 #[test]
 fn a_copy_stays_while_a_history_that_was_set_aside_later_lies_beside_it() {
