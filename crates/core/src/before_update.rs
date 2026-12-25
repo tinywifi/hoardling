@@ -1,13 +1,13 @@
 //! The copy of a history that is made before an update changes its layout.
 use crate::lock::{create, settle_folder};
-use crate::store::{ENDINGS, Store, aside_name, free_name, move_history, now_ms, with_ending};
+use crate::store::{ENDINGS, Store, aside_name, free_name, move_history, with_ending};
 use std::fs::{File, remove_file};
 use std::io;
 use std::path::{Path, PathBuf};
 
 // It also holds the clips that are deleted after the update, so it cannot stay
 // for ever.
-const KEPT_MS: u128 = 30 * 86_400_000;
+const KEPT_MS: u128 = 7 * 86_400_000;
 pub(crate) const WHY: &str = "before-update";
 // Until it is complete it has a name that nobody takes for a copy.
 const UNFINISHED: &str = ".before-update-new";
@@ -72,11 +72,10 @@ pub(crate) fn copies(history: &Path) -> Vec<(PathBuf, u128)> {
 
 /// Deletes the copies that have had their time, and all earlier ones once there
 /// is a new one.
-pub(crate) fn delete_old(history: &Path, new: Option<&Path>) {
-    let now = now_ms() as u128;
+pub(crate) fn delete_old(history: &Path, new: Option<&Path>, now: i64) {
     for (copy, made) in copies(history) {
         // One from the future has the time of a clock that was wrong.
-        let old = now.abs_diff(made) > KEPT_MS;
+        let old = (now as u128).abs_diff(made) > KEPT_MS;
         if new.map_or(old, |new| new != copy) {
             let _ = Store::delete_set_aside(&copy);
         }
@@ -88,6 +87,26 @@ mod tests {
     use super::*;
     use crate::lock;
     use rusqlite::Connection;
+
+    #[test]
+    fn a_copy_stays_for_7_days() {
+        const NOW: i64 = 1_800_000_000_000;
+        const WEEK: i64 = 7 * 86_400_000;
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("clips.db");
+        // The last two are from a clock that was ahead.
+        for age in [0, WEEK, WEEK + 1, 30 * WEEK, -WEEK, -WEEK - 1] {
+            let made = NOW - age;
+            std::fs::write(with_ending(&history, &format!(".{WHY}-{made}")), "").unwrap();
+        }
+        delete_old(&history, None, NOW);
+        let mut ages: Vec<i64> = copies(&history)
+            .into_iter()
+            .map(|(_, made)| NOW - made as i64)
+            .collect();
+        ages.sort();
+        assert_eq!(ages, [-WEEK, 0, WEEK]);
+    }
 
     #[test]
     fn the_copy_of_an_encrypted_history_is_encrypted_and_opens_with_its_key_file() {

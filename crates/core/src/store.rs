@@ -296,7 +296,7 @@ pub struct Opened {
     pub created: bool,
     /// The copy from before an update that has just changed the layout of the
     /// history. [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
-    /// It goes by itself with the next such update, and at the first start after 30
+    /// It goes by itself with the next such update, and at the first start after 7
     /// days.
     pub saved_before_update: Option<PathBuf>,
 }
@@ -1127,7 +1127,7 @@ impl Store {
         stop_at.watch(&mut conn)?;
         let (created, saved_before_update) = migrate(&conn, MIGRATIONS)?;
         if let Some(path) = path_of(&conn) {
-            before_update::delete_old(path, saved_before_update.as_deref());
+            before_update::delete_old(path, saved_before_update.as_deref(), now_ms());
         }
         let store = Store {
             conn,

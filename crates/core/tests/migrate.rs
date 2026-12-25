@@ -203,7 +203,7 @@ fn missing_file_is_reported_as_new() {
 }
 
 #[test]
-fn a_copy_goes_after_30_days_or_with_the_next_one() {
+fn a_copy_goes_after_7_days_or_with_the_next_one() {
     let (dir, path) = old_history();
     let place = |of: &str, made: u128| {
         let name = format!("{of}.before-update-{made}");
@@ -221,13 +221,13 @@ fn a_copy_goes_after_30_days_or_with_the_next_one() {
         names.sort();
         assert_eq!(beside(&path).into_keys().collect::<Vec<_>>(), names);
     };
-    let first = recent(29);
+    let first = recent(6);
     let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
     assert!(!dir.path().join(first).exists());
     Store::delete_set_aside(&copy).unwrap();
     left(&[]);
 
-    let (young, _old, _from_a_wrong_clock) = (recent(29), recent(31), place("clips.db", now() * 2));
+    let (young, _old, _from_a_wrong_clock) = (recent(6), recent(8), place("clips.db", now() * 2));
     drop(Store::open(&path).unwrap());
     left(&[&young]);
 }
