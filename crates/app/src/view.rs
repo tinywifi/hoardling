@@ -119,9 +119,9 @@ pub struct View {
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
-    /// A paste of the clip on top of the search that is under way, not of one that happens to be
-    /// there still.
-    waiting: RefCell<Option<SharedString>>,
+    /// The moves and the paste since the search began. They are meant for its rows, not for the
+    /// ones that happen to be there still.
+    waiting: RefCell<Vec<SharedString>>,
     /// What to say when the window opens.
     notice: RefCell<String>,
     paused: Cell<bool>,
@@ -450,14 +450,16 @@ impl View {
         let Some(window) = self.window() else {
             return false;
         };
+        let pastes = matches!(id, "paste" | "paste-plain");
+        let waits = pastes || MOVES.contains(&id) && !id.starts_with("scroll");
+        if waits && self.search.get() == Search::UnderWay {
+            self.waiting.borrow_mut().push(id.into());
+        }
         // What removes or changes clips is for the rows that the person sees, so it never waits.
-        if self.search.get() == Search::Done || !matches!(id, "paste" | "paste-plain") {
-            return window.invoke_run(id.into());
+        if pastes && self.search.get() != Search::Done {
+            return true;
         }
-        if self.search.get() == Search::UnderWay {
-            self.waiting.replace(Some(id.into()));
-        }
-        true
+        window.invoke_run(id.into())
     }
 
     fn show_keys(&self, window: &MainWindow) {
@@ -525,7 +527,7 @@ impl View {
         }
         self.show_keys(&window);
         self.preview();
-        if let Some(id) = self.waiting.take() {
+        for id in self.waiting.take() {
             window.invoke_run(id);
         }
     }
@@ -788,7 +790,7 @@ mod tests {
         view.open();
         let waits = || {
             view.run("paste");
-            view.waiting.borrow().is_some()
+            !view.waiting.borrow().is_empty()
         };
         let fail = |ticket| {
             let why = "it took too long".into();
@@ -796,9 +798,9 @@ mod tests {
         };
         assert!(waits());
         fail(view.ticket.get() - 1);
-        assert!(view.waiting.borrow().is_some());
+        assert!(!view.waiting.borrow().is_empty());
         fail(view.ticket.get());
-        assert!(view.waiting.borrow().is_none());
+        assert!(view.waiting.borrow().is_empty());
         assert!(!waits());
     }
 

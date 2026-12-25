@@ -470,6 +470,49 @@ fn enter_right_after_the_hotkey_pastes_the_newest_clip() {
 }
 
 #[test]
+fn a_move_during_a_search_counts_for_its_rows() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.type_text("apple");
+    app.press(Key::DownArrow);
+    // The list that is still there moves as well.
+    assert_eq!(app.selected_line(), "pear");
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
+fn down_and_enter_before_the_first_rows_paste_the_second_clip() {
+    let app = App::open_with(&["one", "two"]);
+    app.view.on_event(HOTKEY);
+    app.view.on_event(HOTKEY);
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+}
+
+#[test]
+fn escape_and_typing_forget_the_moves() {
+    let app = App::open_with(&["one", "two", "three"]);
+    app.type_text("e");
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    app.press(Key::Escape);
+    app.until("the rows", |app| app.lines().len() == 3);
+    app.wait();
+    assert_eq!(app.window().get_selected(), 0);
+    app.type_text("t");
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    app.type_text("w");
+    app.until("the match", |app| app.lines() == ["two"]);
+    app.wait();
+    assert!(app.view.is_open());
+    assert_eq!(app.fake.written(), []);
+}
+
+#[test]
 fn a_click_during_a_search_is_for_the_clip_that_was_clicked() {
     let app = App::open_with(&["apple", "pear"]);
     app.type_text("apple");
