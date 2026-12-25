@@ -665,6 +665,18 @@ fn a_text_that_came_too_late_is_saved_although_the_clipboard_is_busy() {
 }
 
 #[test]
+fn a_text_that_takes_five_seconds_does_not_hold_the_read_for_ever() {
+    let _turn = serial();
+    let items = vec![(CF_UNICODETEXT, utf16z("late"))];
+    let _owner = Owner::slow(items, Duration::ZERO, |_| Duration::from_secs(5));
+    let started = Instant::now();
+    let is_saved = matches!(read(), Ok(Some(_)));
+    let took = started.elapsed();
+    report(&format!("text after 5 s: saved {is_saved}, took {took:?}"));
+    assert!(took < Duration::from_secs(8), "took {took:?}");
+}
+
+#[test]
 fn files_are_saved_without_a_format_that_never_ends() {
     let _turn = serial();
     let mut files = [20, 0, 0, 0, 1].map(u32::to_le_bytes).concat();
