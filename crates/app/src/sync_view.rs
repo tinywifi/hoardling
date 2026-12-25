@@ -11,7 +11,9 @@ use hoardling_sync::SyncError;
 
 use crate::{
     lang::Lang,
-    peers::{AppCheck, Kinds, Machine, Outgoing, PeerId, Peers, Switches, WhyNot, may_go},
+    peers::{
+        AppCheck, Kinds, Machine, Outgoing, PeerId, Peers, Switches, WhyNot, may_go, plain_name,
+    },
     sync_net::{PORT, PairError, Refusal, SendError, is_local},
 };
 
@@ -126,27 +128,9 @@ pub fn pair_error(lang: &Lang, error: &PairError) -> String {
     }
 }
 
-/// Longer names are cut.
-const NAME_CHARS: usize = 40;
-
 /// The name another computer gave itself, made fit to stand in a sentence.
 pub fn clean_name(lang: &Lang, name: &str) -> String {
-    // Also characters that take no room or look like a space, some of which count as letters.
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
-    };
-    let shown: String = name.chars().filter(|&c| !hidden(c)).collect();
-    let shown = shown.trim();
-    if !shown.chars().any(char::is_alphanumeric) {
-        return lang.say("sync.nameless", &[]);
-    }
-    if shown.chars().count() <= NAME_CHARS {
-        return shown.to_string();
-    }
-    let mut cut: String = shown.chars().take(NAME_CHARS - 1).collect();
-    cut.push('…');
-    cut
+    plain_name(name).unwrap_or_else(|| lang.say("sync.nameless", &[]))
 }
 
 pub fn name_of(lang: &Lang, peers: &Peers, id: &PeerId) -> Option<String> {
@@ -788,7 +772,7 @@ mod tests {
     use hoardling_sync::Peer;
 
     use super::*;
-    use crate::peers::app_in_history;
+    use crate::peers::{NAME_CHARS, app_in_history};
 
     fn lang(code: &str) -> Lang {
         Lang::new(code, &[])
@@ -1692,7 +1676,7 @@ mod tests {
         ] {
             assert_eq!(open_folder_button(&lang, why), None, "{why:?}");
         }
-        let large = "A clip from Desk was larger than your limit and was not kept. Raise \"Maximum clip size\" to keep such clips.";
+        let large = "A clip from Desk was larger than your limit and was not kept. Raise “Maximum clip size” to keep such clips.";
         assert_eq!(
             Reach::default()
                 .too_large(&lang, &peers, &id, at(0))
@@ -1809,12 +1793,18 @@ mod tests {
         for (code, words) in [
             (
                 "en",
-                ["cannot be told", "wiped", "64 MB", "folder", "shortcut"],
+                [
+                    "excluded or unknown",
+                    "wiped",
+                    "64 MB",
+                    "folder",
+                    "shortcut",
+                ],
             ),
             (
                 "de",
                 [
-                    "nicht erkennen",
+                    "ausgeschlossen oder unbekannt",
                     "gelöscht",
                     "64 MB",
                     "Ordner",

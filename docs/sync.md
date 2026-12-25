@@ -1,7 +1,8 @@
 # Sync protocol
 
 Two of a person's own machines are paired once with a short code. After that they
-can send clips to each other over the local network. The code is in `crates/sync`.
+can send clips to each other over the local network, or over a private one such as
+Tailscale. A public address is refused. The code is in `crates/sync`.
 It works over any stream and opens no sockets itself.
 
 Every message is a frame: a length in two bytes, big end first, then that many
