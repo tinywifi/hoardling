@@ -12,4 +12,4 @@ pub use expire::Expiry;
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
-pub use store::{Added, Error, Opened, Row, Store};
+pub use store::{Added, CleanUp, Error, Opened, Row, Store};

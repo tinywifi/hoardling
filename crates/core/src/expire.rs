@@ -31,9 +31,14 @@ impl Store {
     /// The removed text stays in the file until `compact` has run. That rewrites
     /// the whole search index even for one clip, so start it at most once an hour
     /// after an expiry and never after each copy, and do not call `expire` again
-    /// until it has returned false.
+    /// until it is done. After an error stop, as with `compact`.
     pub fn expire(&mut self, rule: &Expiry, now: i64) -> Result<bool, Error> {
-        self.background_step(|store| store.expire_step(rule, now))
+        let left = self.background_step(|store| {
+            store
+                .expire_step(rule, now)
+                .or_else(|e| store.note_index_damage(e).map(|()| true))
+        })?;
+        Ok(left.unwrap_or(true))
     }
 
     fn expire_step(&self, rule: &Expiry, now: i64) -> Result<bool, Error> {

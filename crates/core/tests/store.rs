@@ -1,4 +1,4 @@
-use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, Kind, Query, Store};
+use hoardling_core::{Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Query, Store};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -525,7 +525,7 @@ fn deleting_gives_space_back_in_steps() {
 
     // 4,096 pages, 200 at a time.
     let before = free();
-    assert!(store.compact(200).unwrap());
+    assert_eq!(store.compact(200).unwrap(), CleanUp::More);
     assert_eq!(before - free(), 200);
     let steps = compact_all(&mut store);
     assert!((15..40).contains(&steps), "cleared in {steps} steps");
@@ -552,8 +552,12 @@ fn deleting_a_large_clip_does_not_write_it_again() {
     assert!(wal < 2 << 20, "deleting 16 MiB wrote {wal} bytes");
 
     // Its bytes may stay on free pages, but not once the clean-up is done.
-    assert!(store.compact(0).unwrap());
-    assert!(store.compact(0).unwrap(), "zero pages must leave work");
+    assert_eq!(store.compact(0).unwrap(), CleanUp::More);
+    assert_eq!(
+        store.compact(0).unwrap(),
+        CleanUp::More,
+        "zero pages must leave work"
+    );
     compact_all(&mut store);
     assert!(!contains(&disk_bytes(&path), b"qjzxkwvq"));
 }
@@ -570,7 +574,7 @@ fn clip_ids_are_never_reused() {
 
 fn compact_all(store: &mut Store) -> usize {
     let mut steps = 1;
-    while store.compact(200).unwrap() {
+    while store.compact(200).unwrap() != CleanUp::Done {
         steps += 1;
         assert!(steps < 5000, "the clean-up never ends");
     }
@@ -630,7 +634,11 @@ fn a_pending_clean_up_survives_a_restart() {
     drop(store);
 
     let mut store = Store::open(&path).unwrap().store;
-    assert!(store.compact(200).unwrap(), "work must be left");
+    assert_eq!(
+        store.compact(200).unwrap(),
+        CleanUp::More,
+        "work must be left"
+    );
     compact_all(&mut store);
     let after = disk_bytes(&path);
     assert!(!contains(&after, b"zzq"));
@@ -678,7 +686,7 @@ fn clean_up_leaves_room_for_adds_and_deletes_between_steps() {
     let mut other = Store::open(&path).unwrap().store;
     store.delete(&[first]).unwrap();
     let mut steps = 0;
-    while store.compact(200).unwrap() {
+    while store.compact(200).unwrap() != CleanUp::Done {
         steps += 1;
         assert!(steps < 1000, "adds keep the clean-up from finishing");
         let word = format!("between-{steps}-");
@@ -720,7 +728,7 @@ fn one_compact_step_writes_little() {
     loop {
         side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); BEGIN; SELECT count(*) FROM clips;")
             .unwrap();
-        let more = store.compact(u32::MAX).unwrap();
+        let more = store.compact(u32::MAX).unwrap() != CleanUp::Done;
         side.execute_batch("COMMIT").unwrap();
         let wrote = fs::metadata(&wal).unwrap().len();
         if !more || wrote == 0 {
@@ -747,7 +755,7 @@ fn an_add_during_the_clean_up_does_not_do_its_work() {
     let side = rusqlite::Connection::open(&path).unwrap();
     let wal = dir.path().join("clips.db-wal");
     let mut i = 5000;
-    while store.compact(200).unwrap() {
+    while store.compact(200).unwrap() != CleanUp::Done {
         side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
             .unwrap();
         let long: String = (i..i + 10).map(filler).collect();
@@ -887,9 +895,9 @@ fn a_damaged_index_loses_no_clip_and_is_rebuilt() {
         assert_eq!(store.delete(&[doomed]).unwrap(), 1);
 
         // Clips come and go while it is rebuilt, too.
-        assert!(store.compact(200).unwrap());
+        assert_eq!(store.compact(200).unwrap(), CleanUp::More);
         new_id(store.add(&text("filler during", 102)).unwrap());
-        assert!(store.compact(200).unwrap());
+        assert_eq!(store.compact(200).unwrap(), CleanUp::More);
         assert_eq!(hits(&store, "filler during"), 1);
         compact_all(&mut store);
 
@@ -906,7 +914,9 @@ fn whatever_meets_a_damaged_index_first_has_it_rebuilt() {
     let first: [(&str, Work); 3] = [
         ("delete", |s, id| assert_eq!(s.delete(&[id]).unwrap(), 1)),
         ("search", |s, _| assert_eq!(hits(s, "filler 12"), 1)),
-        ("compact", |s, _| assert!(s.compact(200).unwrap())),
+        ("compact", |s, _| {
+            assert_eq!(s.compact(200).unwrap(), CleanUp::More)
+        }),
     ];
     for (name, work) in first {
         let dir = tempfile::tempdir().unwrap();
@@ -942,17 +952,20 @@ fn compact_gives_up_at_once_when_it_cannot_get_a_lock() {
         .unwrap();
     store.delete(&[id]).unwrap();
     let mut slowest = Duration::ZERO;
+    let mut last = CleanUp::More;
     for _ in 0..10 {
         let t = Instant::now();
-        assert!(store.compact(200).unwrap(), "the log still has the text");
+        last = store.compact(200).unwrap();
         slowest = slowest.max(t.elapsed());
+        assert_ne!(last, CleanUp::Done, "the log still has the text");
     }
+    assert_eq!(last, CleanUp::Locked, "by the reader");
     side.execute_batch("COMMIT").unwrap();
 
     // A writer keeps every step out.
     side.execute_batch("BEGIN IMMEDIATE").unwrap();
     let t = Instant::now();
-    assert!(store.compact(200).unwrap());
+    assert_eq!(store.compact(200).unwrap(), CleanUp::Locked, "the writer");
     slowest = slowest.max(t.elapsed());
     side.execute_batch("COMMIT").unwrap();
     assert!(slowest < Duration::from_millis(1000), "took {slowest:?}");
@@ -976,7 +989,7 @@ fn compact_with_nothing_to_do_writes_nothing() {
     let path = dir.path().join("clips.db");
     let mut store = filled_store(&path, 3);
     let before = disk_bytes(&path);
-    assert!(!store.compact(200).unwrap());
+    assert_eq!(store.compact(200).unwrap(), CleanUp::Done);
     assert!(before == disk_bytes(&path));
 }
 
@@ -1100,7 +1113,9 @@ fn compact_speed() {
     // An old clip, so the largest segment of the index has to be rewritten.
     let doomed = store.recent(1, Some(1000)).unwrap()[0].id;
     store.delete(&[doomed]).unwrap();
-    work("clean-up", &mut || store.compact(256).unwrap());
+    work("clean-up", &mut || {
+        store.compact(256).unwrap() != CleanUp::Done
+    });
 
     let mut image = text("", 1);
     image.formats[0].name = "win:Big".into();
@@ -1109,7 +1124,9 @@ fn compact_speed() {
     work("deleting 60 MiB", &mut || {
         store.delete(&[image]).unwrap() == 0
     });
-    work("clean-up after 60 MiB", &mut || store.compact(256).unwrap());
+    work("clean-up after 60 MiB", &mut || {
+        store.compact(256).unwrap() != CleanUp::Done
+    });
 
     let clips = store.recent(u32::MAX, None).unwrap().len() as u32;
     let rule = Expiry {
@@ -1119,16 +1136,20 @@ fn compact_speed() {
     work("expiry of 10,000 clips", &mut || {
         store.expire(&rule, 0).unwrap()
     });
-    work("clean-up after it", &mut || store.compact(256).unwrap());
+    work("clean-up after it", &mut || {
+        store.compact(256).unwrap() != CleanUp::Done
+    });
 
     break_index(&path, BROKEN_INDEX[0]);
     store.add(&text("found damaged", 1)).unwrap();
-    work("rebuild of the index", &mut || store.compact(256).unwrap());
+    work("rebuild of the index", &mut || {
+        store.compact(256).unwrap() != CleanUp::Done
+    });
 
     compact_all(&mut store);
     let t = Instant::now();
     for _ in 0..10_000 {
-        assert!(!store.compact(256).unwrap());
+        assert_eq!(store.compact(256).unwrap(), CleanUp::Done);
     }
     println!("nothing to do: {:?} a call", t.elapsed() / 10_000);
 }

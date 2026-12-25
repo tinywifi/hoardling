@@ -148,6 +148,17 @@ pub enum Added {
     TooLarge,
 }
 
+/// What one step of [`Store::compact`] came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanUp {
+    /// Nothing is left to clean up.
+    Done,
+    /// The step did its part. Pause, then do the next.
+    More,
+    /// Another connection held a lock, so nothing was done. Try again later.
+    Locked,
+}
+
 pub struct Opened {
     pub store: Store,
     pub recovered_from: Option<PathBuf>,
@@ -378,56 +389,62 @@ impl Store {
     }
 
     /// Does one short step of the clean-up that `delete` and `expire` leave for
-    /// idle time. Returns whether work is left; call it again until it is not.
+    /// idle time. Call it again until it is [`CleanUp::Done`].
     ///
     /// Right after `delete` the clip is gone from every query. Three copies can
-    /// remain on disk until this returns false: on free pages of the file, in
-    /// the write-ahead log, and as trigrams in the search index. What is pending is noted in the file, so the clean-up
-    /// carries on when this is next called, also after a restart. A search
-    /// index that was found damaged is rebuilt here as well.
+    /// remain on disk until this is done: on free pages of the file, in the
+    /// write-ahead log, and as trigrams in the search index. What is pending is
+    /// noted in the file, so the clean-up carries on when this is next called,
+    /// also after a restart. A search index that was found damaged is rebuilt
+    /// here as well.
     ///
-    /// When to call it, each time until it returns false:
+    /// When to call it, each time until it is done:
     /// - After every start, once the window can be used, even if nothing is
     ///   deleted in that session.
     /// - After the user deletes something.
     /// - After `expire` at most once an hour, because removing one clip rewrites
     ///   the whole search index. Do not call `expire` until it is finished.
     ///
-    /// Pause 5 ms between calls, so that a waiting `add` on another connection
-    /// gets its turn. If it still returns true after a minute, something else
-    /// keeps the file in use: try again every few minutes. Quitting need not
-    /// wait for it.
+    /// Pause 5 ms after [`CleanUp::More`], so that a waiting `add` on another
+    /// connection gets its turn. In a long history the whole can take minutes.
+    /// After [`CleanUp::Locked`] pause for longer, and if it stays locked for a
+    /// minute, try again every few minutes. After an error stop, and call it
+    /// again after the next start and not before: the same error would come
+    /// again. Quitting need not wait for any of it.
     ///
-    /// A step never waits for a lock: if another connection holds it, nothing
-    /// is done and work is left. A step releases up to `pages` free pages, at
-    /// most 256, and with zero pages it gets no further than the index.
-    pub fn compact(&mut self, pages: u32) -> Result<bool, Error> {
+    /// A step releases up to `pages` free pages, at most 256, and with zero
+    /// pages it gets no further than the index.
+    pub fn compact(&mut self, pages: u32) -> Result<CleanUp, Error> {
         let pending = meta(&self.conn, SCRUB_KEY)?;
         let free = self.free_pages()?;
         if pending.is_none() && free == 0 {
-            return Ok(false);
+            return Ok(CleanUp::Done);
         }
-        self.background_step(|store| store.compact_step(pending, free, pages))
+        let step = self.background_step(|store| {
+            store
+                .compact_step(pending, free, pages)
+                .or_else(|e| store.note_index_damage(e).map(|()| CleanUp::More))
+        })?;
+        Ok(step.unwrap_or(CleanUp::Locked))
     }
 
-    // Runs one step of work that nobody waits for. It returns whether work is
-    // left, which is also the answer when another connection holds the lock.
-    pub(crate) fn background_step(
+    // Runs one step of work that nobody waits for, so it does not wait for a
+    // lock either: None means that another connection holds it.
+    pub(crate) fn background_step<T>(
         &mut self,
-        step: impl FnOnce(&mut Store) -> Result<bool, Error>,
-    ) -> Result<bool, Error> {
+        step: impl FnOnce(&mut Store) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
         self.conn.busy_timeout(Duration::ZERO)?;
-        let left = self
+        let done = self
             .checkpoint_after(LOG_PAGES_IN_STEPS)
-            .and_then(|()| step(self))
-            .or_else(|e| self.note_index_damage(e).map(|()| true));
+            .and_then(|()| step(self));
         let restored = self.checkpoint_after(LOG_PAGES);
         // Without this every later `add` would fail at once on a locked file,
         // so no error above may return before it.
         self.conn.busy_handler(Some(wait_for_lock))?;
-        match left {
-            Err(Error::Db(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(true),
-            left => restored.and(left),
+        match done {
+            Err(Error::Db(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(None),
+            done => restored.and(done.map(Some)),
         }
     }
 
@@ -435,31 +452,44 @@ impl Store {
         Ok(self.conn.pragma_update(None, "wal_autocheckpoint", pages)?)
     }
 
-    fn compact_step(&mut self, pending: Option<i64>, free: u32, pages: u32) -> Result<bool, Error> {
+    fn compact_step(
+        &mut self,
+        pending: Option<i64>,
+        free: u32,
+        pages: u32,
+    ) -> Result<CleanUp, Error> {
         if let Some(from) = meta(&self.conn, REINDEX_KEY)? {
             self.rebuild_index(from)?;
-            return Ok(true);
+            return Ok(CleanUp::More);
         }
         if pending.is_some() && self.index_has_deleted_text()? {
             self.merge_index()?;
-            return Ok(true);
+            return Ok(CleanUp::More);
         }
         if free > 0 {
             let left = self.release_pages(pages.min(FREE_PAGES_PER_DELETE))?;
-            return Ok(pending.is_some() || left > 0);
+            return Ok(if pending.is_none() && left == 0 {
+                CleanUp::Done
+            } else {
+                CleanUp::More
+            });
         }
         let Some(deletes) = pending else {
-            return Ok(false);
+            return Ok(CleanUp::Done);
         };
         if !self.empty_log()? {
-            return Ok(true);
+            return Ok(CleanUp::Locked);
         }
         // A delete since the start of this step has changed the count.
         let cleared = self.conn.execute(
             "DELETE FROM meta WHERE key = ?1 AND value = ?2",
             params![SCRUB_KEY, deletes],
         )?;
-        Ok(cleared == 0)
+        Ok(if cleared > 0 {
+            CleanUp::Done
+        } else {
+            CleanUp::More
+        })
     }
 
     // If `e` comes from a damaged search index, puts the index out of use until
