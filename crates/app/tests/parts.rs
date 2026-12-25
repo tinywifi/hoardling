@@ -323,6 +323,7 @@ slint::slint! {
     export component Samples inherits Window {
         in property <bool> locked;
         in property <bool> fresh;
+        in property <bool> opens: true;
         callback did(what: string);
 
         preferred-width: 480px;
@@ -368,7 +369,7 @@ slint::slint! {
 
                 Notice {
                     text: "Sync is off.";
-                    opens: true;
+                    opens: root.opens;
                     opened => { root.did("bar"); }
                 }
 
@@ -2374,6 +2375,24 @@ fn a_refused_entry_stays_until_it_is_changed() {
     assert_eq!(fixture.calls(), ["remove 0 KeePassXC.exe"]);
     assert!(!fixture.is_writing());
     assert_eq!(fixture.entries(), ["bad2"]);
+}
+
+#[test]
+fn a_notice_that_opens_again_has_no_ring_without_the_focus() {
+    let drawn = Drawn::new(ColorScheme::Light);
+    let ring = rgb(drawn.samples.global::<Theme>().get_accent());
+    let has_ring = || drawn.colour(&drawn.part("Sync is off."), 0.0, 14.0) == ring;
+    for _ in 0..4 {
+        drawn.press(Key::Tab);
+    }
+    assert!(has_ring());
+    for opens in [false, true] {
+        drawn.samples.set_opens(opens);
+        let_act();
+        assert!(!has_ring(), "{opens}");
+    }
+    drawn.press(Key::Return);
+    assert_eq!(drawn.calls.take(), [""; 0]);
 }
 
 #[test]

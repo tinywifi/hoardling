@@ -1650,6 +1650,7 @@ export component Notice inherits Part {
     callback opened();
 
     property <bool> has-keys;
+    changed opens => { root.has-keys = false; }
 
     help: { label: root.text };
     names-itself: true;
