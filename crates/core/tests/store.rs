@@ -1502,6 +1502,37 @@ fn adding_leaves_the_copy_of_the_log_to_a_quiet_moment() {
     assert!(size("-wal") < 5_000_000, "{}", size("-wal"));
 }
 
+// The history grows while the log is copied into it. An `add` that begins and ends
+// while it has begun to grow and has not reached its end has not waited.
+#[test]
+fn a_second_store_copies_the_log_without_stopping_an_add() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let size = || fs::metadata(&path).unwrap().len();
+    // On a busy machine this thread can sleep through a whole copy.
+    let beside = (0..20).any(|round| {
+        for i in 0..30 {
+            store.add(&image(round * 30 + i)).unwrap();
+        }
+        let before = size();
+        let mut added = Vec::new();
+        std::thread::scope(|scope| {
+            let copy = scope.spawn(|| Store::open(&path).unwrap().store.copy_log());
+            while !copy.is_finished() {
+                let begin = size();
+                store.add(&text("moved to the top", 1)).unwrap();
+                added.push((begin, size()));
+            }
+            copy.join().unwrap().unwrap();
+        });
+        let after = size();
+        assert!(after > before + 8_000_000);
+        added.iter().any(|&(a, b)| before < a && b < after)
+    });
+    assert!(beside, "every `add` waited until the log was copied");
+}
+
 #[test]
 fn the_log_does_not_grow_without_end_when_nothing_copies_it() {
     let dir = tempfile::tempdir().unwrap();

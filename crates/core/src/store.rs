@@ -46,9 +46,9 @@ const LARGE_CLIP_BYTES: i64 = 1024 * 1024;
 // How long a step that goes clip by clip holds the write lock before it stops.
 pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
 // Whichever commit takes the log past its limit copies it into the database, and
-// waits for the drive. `copy_log` does that in a quiet moment, so for `add` the
-// limit only keeps the log from growing without end: 16 MB. It is lower during a
-// step in the background.
+// waits for the drive. `copy_log` does that on another connection, so for `add`
+// the limit only keeps the log from growing without end: 16 MB. It is lower
+// during a step in the background.
 const LOG_PAGES: u32 = 4096;
 const LOG_PAGES_IN_STEPS: u32 = 256;
 const LOCK_POLL: Duration = Duration::from_millis(2);
@@ -805,9 +805,12 @@ impl Store {
     }
 
     /// Copies the log, in which SQLite writes every change first, into the history.
-    /// Call this about one second after the last `add` or other change. The drive
-    /// can take 0.2 s for 4 MB of it, and nobody waits for that then. An `add` only
-    /// does it once the log has 16 MB.
+    /// The drive can take half a second for 12 MB of it, and everything else that
+    /// this store is asked for waits so long. So open the history a second time in
+    /// a thread of its own and call this there: another store can read and write
+    /// meanwhile, and only its `compact` can say `Locked`. Do it about one second
+    /// after the last change, and before `compact`, which is then faster. An `add`
+    /// only copies the log itself once it has 16 MB.
     ///
     /// Nothing is lost if this is never called, also not in a crash. But a power
     /// cut can take what is only in the log, because no change waits for the drive.
