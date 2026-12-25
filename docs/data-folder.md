@@ -26,25 +26,44 @@ whatever was put there.
 It looks at the folder at each start, before it reads anything from it:
 
 - **It is private already.** Nothing is changed. This is the usual case.
+- **It is private, but holds files that others can open.** On Windows a file keeps its
+  permissions when you move it here from another folder of the same drive. Hoardling looks at
+  what lies directly in the folder, in `scripts` and in `themes`. If others can open any of it,
+  everything in the folder is closed to them, and Hoardling tells you.
 - **It is new or empty.** It is made private: only your account can open it. An
   administrator can still take it over.
 - **Other accounts can open it, and it holds your clips or settings.** It is closed to them,
   with all that is in it, and Hoardling tells you once. Look through your settings, scripts
-  and programs then, because someone may have changed them.
+  and programs then, because someone may have changed them. Restart the computer once too: a
+  program of another account that had a file open before can still read it until it ends.
 - **It belongs to another account, or holds a file of one.** Hoardling reads nothing from it
-  and does not start. If the folder is yours, make your account its owner. This happens with
-  an NTFS drive that you use on two computers, because each has its own accounts. If it is not
-  yours, choose another folder.
+  and does not start. If the folder is yours, make your account its owner and give it full
+  control, with everything in it. This happens with an NTFS drive that you use on two
+  computers, because each has its own accounts. If it is not yours, choose another folder.
+- **You may write to it but not change its permissions.** Hoardling uses it and tells you at
+  each start, unless it holds a file of another account. Make your account its owner, or
+  choose another folder.
 - **It holds only other files.** Hoardling leaves it alone and does not start, because closing
   it would take those files away from the people who share them. Choose a new folder.
+- **It is a whole drive, such as `D:\`.** Hoardling does not start, because all of the drive
+  would be closed to others. Choose a folder on it.
 - **The drive cannot keep files private,** such as a USB stick with FAT or exFAT. Hoardling
   works there and tells you at each start. Everyone who gets hold of the drive can read your
   clips. Scripts and programs from the settings run there too, if you turned them on.
 - **Hoardling runs as administrator and other accounts can open the folder.** It does not
-  start. Start it once without administrator rights, and it closes the folder.
+  start. Start it once without administrator rights. It then closes the folder, or says what
+  to do.
 
-A link in place of the data folder is followed, and the folder it leads to is closed. Links
-inside the data folder are kept, and what they lead to is not changed.
+A symbolic link or a junction in place of the data folder is followed, and the folder it leads
+to is closed. Those inside the data folder are kept, and what they lead to is not changed. The
+file `sync.key` must not be one. A hard link is another name for the same file, so a file with
+a second name elsewhere is closed under both names.
+
+On a Mac, Hoardling sets the ordinary permissions. If you gave someone access with an access
+list (`chmod +a`), it stays. `chmod -RN` with the path of the folder removes such lists.
+
+Permissions do not protect a drive that somebody takes away. Whoever is administrator on
+another computer can read your clips from an NTFS drive too.
 
 Two accounts cannot share one data folder. To have the same clips on two accounts or
 computers, use [sync](sync.md).
@@ -52,6 +71,20 @@ computers, use [sync](sync.md).
 ## Backups
 
 Scheduled backups go into a folder you choose. Hoardling does not change who can open that
-folder, but only you can open the backup files in it. On a drive that cannot keep files
-private, everyone can open them. To restore a backup from an NTFS drive on another computer,
-make your account there its owner first.
+folder, but on a drive of your own computer only you can open the backup files in it. There
+are two exceptions:
+
+- On a drive that cannot keep files private, everyone can open them.
+- On Windows, backups on a network drive have the permissions of their folder. Your account
+  can have another identity on that computer, and a file that only lets in the one from here
+  could not be opened by you either.
+
+To restore a backup from an NTFS drive on another computer, make your account there its owner
+and give it full control first.
+
+## Files you export
+
+A file that you export to a place you chose gets the permissions of any new file there. This
+holds for exported settings and pictures, and for `hoardling backup <file>`. Exported settings
+hold your rules for what is not recorded, so choose a folder of your own if others should not
+read them.

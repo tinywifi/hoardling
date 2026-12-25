@@ -65,6 +65,13 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   6. In your account, run `icacls C:\HoardlingTest\data /grant *S-1-5-32-545:(OI)(CI)M`
      and start the portable copy twice. **Expected:** the first time it says that the folder
      was open and is closed now, the second time nothing, and step 3 gives the same again.
+  7. Quit Hoardling. Make a folder `C:\HoardlingOpen`, run
+     `icacls C:\HoardlingOpen /grant *S-1-5-32-545:(OI)(CI)M`, and copy `settings.toml` from
+     `C:\HoardlingTest\data` into it. Then move that copy back over the old file, and start
+     Hoardling. **Expected:** it says again that it closed the folder.
+- [ ] On a shared folder of another computer that is not in the same domain, choose a folder for
+  scheduled backups and wait for one. **Expected:** the backup is made, and you can open and
+  delete the file.
 
 ## First: pasting into the right place
 
