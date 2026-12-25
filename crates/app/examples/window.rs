@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use hoardling::cues::hints;
+use hoardling::cues::{hints, is_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
@@ -166,7 +166,7 @@ fn sample_clips(count: usize) -> Vec<Clip> {
             "Thunderbird",
             "Could we move Thursday's call to 3 pm? The room is booked until half past two, and I'd like ten minutes to set up the projector before everyone comes in.\n\nIf that doesn't suit you, Friday before eleven works as well.",
         ),
-        code(
+        text(
             "Visual Studio Code",
             "fn retry<T, E>(mut attempts: u32, run: impl Fn() -> Result<T, E>) -> Result<T, E> {\n    loop {\n        match run() {\n            Ok(value) => return Ok(value),\n            Err(error) if attempts <= 1 => return Err(error),\n            Err(_) => attempts -= 1,\n        }\n    }\n}",
         ),
@@ -191,7 +191,7 @@ fn sample_clips(count: usize) -> Vec<Clip> {
             "WhatsApp",
             "שלום מירה, הרכבת מגיעה ב-14:20 לתחנת Leipzig Hbf. נוכל להיפגש ליד הכניסה הראשית ולשתות קפה.\n\nלהתראות מחר!",
         ),
-        code(
+        text(
             "Windows Terminal",
             "ffmpeg -i talk.mkv -vf \"scale=1280:-2\" -c:v libx264 -crf 23 -preset slow -c:a aac -b:a 128k talk.mp4",
         ),
@@ -204,11 +204,11 @@ fn sample_clips(count: usize) -> Vec<Clip> {
             "The numbers in the March sheet are net, the ones in April are gross.",
         ),
         text("Calculator", "1184.50"),
-        code(
+        text(
             "DBeaver",
             "select customer_id, count(*) as orders, sum(total) as spent\nfrom orders\nwhere placed_at >= date '2026-10-01'\ngroup by customer_id\nhaving count(*) > 3\norder by spent desc;",
         ),
-        code("LibreOffice Calc", &table),
+        text("LibreOffice Calc", &table),
     ];
     let kept = [
         text(
@@ -216,7 +216,7 @@ fn sample_clips(count: usize) -> Vec<Clip> {
             "Best regards,\nMira Holub\nTechnical editing and translation",
         ),
         text("Firefox", "DE02 1203 0000 0000 2020 51"),
-        code(
+        text(
             "Windows Terminal",
             "git log --oneline --graph --decorate --all",
         ),
@@ -272,22 +272,22 @@ fn clip(kind: PreviewKind, source: &str, line: &str, detail: String) -> Clip {
 }
 
 fn text(source: &str, text: &str) -> Clip {
-    let line = text.lines().next().unwrap_or_default();
-    let detail = format!("{} characters", text.chars().count());
-    let mut clip = clip(PreviewKind::Prose, source, line, detail);
+    // The app gets the first 200 characters on one line.
+    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = line.chars().take(200).collect();
+    let (kind, detail) = if is_code(&line) {
+        let detail = match text.lines().count() {
+            1 => "1 line".into(),
+            lines => format!("{lines} lines"),
+        };
+        (PreviewKind::Code, detail)
+    } else {
+        let detail = format!("{} characters", text.chars().count());
+        (PreviewKind::Prose, detail)
+    };
+    let mut clip = clip(kind, source, &line, detail);
     clip.preview.text = text.into();
     clip.preview.rtl = is_rtl(text);
-    clip
-}
-
-fn code(source: &str, text: &str) -> Clip {
-    let line = text.lines().next().unwrap_or_default();
-    let detail = match text.lines().count() {
-        1 => "1 line".into(),
-        lines => format!("{lines} lines"),
-    };
-    let mut clip = clip(PreviewKind::Code, source, line, detail);
-    clip.preview.text = text.into();
     clip
 }
 

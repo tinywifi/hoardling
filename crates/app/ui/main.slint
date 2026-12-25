@@ -123,6 +123,7 @@ component Clip inherits Rectangle {
     callback picked(modifiers: KeyboardModifiers);
     callback chosen();
 
+    property <bool> code: root.data.kind == PreviewKind.code;
     property <color> ink: root.selected ? Theme.on-accent : Theme.text;
     property <color> age-ink: root.selected ? Theme.on-accent : root.data.marked ? Theme.text : Theme.quiet;
 
@@ -177,6 +178,8 @@ component Clip inherits Rectangle {
             accessible-role: none;
             text: root.data.line;
             color: root.ink;
+            font-family: root.code ? Theme.code-font : "";
+            font-size: root.code ? Theme.code : Theme.body;
             horizontal-stretch: 1;
         }
     }

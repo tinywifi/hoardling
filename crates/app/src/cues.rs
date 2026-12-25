@@ -47,3 +47,345 @@ pub fn hints(window: &MainWindow, keys: &Keymap) -> ModelRc<KeyHint> {
     });
     ModelRc::new(shown.collect::<VecModel<_>>())
 }
+
+/// Whether a clip is shown in the fixed-width font, given its text on one line, which may be cut.
+/// Ask once and use the answer for the list and the preview.
+pub fn is_code(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().filter(|w| !is_address(w)).collect();
+    let Some((&first, rest)) = words.split_first() else {
+        return false;
+    };
+    let text = words.join(" ") + " ";
+    let has = |parts: &[&str]| parts.iter().any(|part| text.contains(part));
+    let any = |test: fn(&str) -> bool| words.iter().any(|word| test(word));
+    let joined_by_semicolons = text.matches(';').count() - text.matches("; ").count() > 1;
+    let starts = ["#!", "#include", "$ ", "//", "/*", "<!", "<?"];
+    if starts.iter().any(|start| text.starts_with(start))
+        || has(&[
+            "()", ") {", "){", " { ", "={", "=$", "${", "$(", "</", "/>", "\":",
+        ])
+        || has(&[
+            "&&", "||", "!=", "+=", ":=", " = [", " = \"", " = '", " from '", " from \"",
+        ])
+        || any(|word| is_call(word) && word.contains(['"', '\'']))
+        || any(is_comparison)
+        || any(is_tag)
+        || any(is_path_of_names)
+        || joined_by_semicolons
+        || is_command(first, rest)
+        || is_import(first, rest)
+        || is_sql(first, rest)
+    {
+        return true;
+    }
+    // One of these also turns up in ordinary text.
+    let signs = [
+        STARTS.contains(&first),
+        has(&["->", "=>"]),
+        has(&[" = "]),
+        has(&["):"]),
+        text.ends_with("; "),
+        any(is_call),
+        any(is_assignment),
+        any(is_snake_case),
+    ];
+    signs.iter().filter(|sign| **sign).count() > 1
+}
+
+// Words at the start of a line of code that start no sentence.
+const STARTS: [&str; 16] = [
+    "async",
+    "const",
+    "def",
+    "enum",
+    "extern",
+    "fn",
+    "func",
+    "impl",
+    "int",
+    "namespace",
+    "pub",
+    "static",
+    "struct",
+    "val",
+    "var",
+    "void",
+];
+
+fn is_address(word: &str) -> bool {
+    let scheme = word.split_once("://").map_or("", |(scheme, _)| scheme);
+    let quoted = word.contains(['(', '"']);
+    word.starts_with("www.")
+        || word.contains('@') && !quoted
+        || !scheme.is_empty() && scheme.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+// "ffmpeg -i in.mkv", "git push", "Get-ChildItem -Recurse"
+fn is_command(first: &str, rest: &[&str]) -> bool {
+    const PROGRAMS: [&str; 27] = [
+        "brew", "cargo", "chmod", "curl", "docker", "dotnet", "ffmpeg", "gh", "git", "grep",
+        "java", "kubectl", "ls", "npm", "openssl", "pip", "pnpm", "python", "python3", "rsync",
+        "scp", "ssh", "tar", "uv", "wget", "winget", "yarn",
+    ];
+    const DOES: [&str; 22] = [
+        "add", "apply", "build", "checkout", "clone", "commit", "compose", "diff", "exec", "fetch",
+        "get", "init", "install", "log", "logs", "pull", "push", "run", "status", "test", "update",
+        "upgrade",
+    ];
+    let next = rest.first().copied().unwrap_or_default();
+    let short = rest.iter().filter(|word| is_flag(word, "-")).count();
+    let long = rest.iter().any(|word| is_flag(word, "--"));
+    let known = PROGRAMS.contains(&first);
+    let in_lower_case = first
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/~+".contains(&b));
+    let cmdlet = first.split_once('-').is_some_and(|(verb, noun)| {
+        let word = |part: &str| part.len() > 2 && part.as_bytes()[0].is_ascii_uppercase();
+        word(verb) && word(noun)
+    });
+    ["sudo", "npx"].contains(&first)
+        || known && (DOES.contains(&next) || short > 0)
+        || in_lower_case && (long || short > 1)
+        || cmdlet && short > 0
+}
+
+// "-i", "-Recurse", "--oneline" and "--color=auto"
+fn is_flag(word: &str, dashes: &str) -> bool {
+    let name = word.strip_prefix(dashes).unwrap_or_default();
+    let name = name.split(['=', ':']).next().unwrap_or_default().as_bytes();
+    name.first().is_some_and(u8::is_ascii_alphabetic)
+        && name.last().is_some_and(u8::is_ascii_alphanumeric)
+        && name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+fn is_import(first: &str, rest: &[&str]) -> bool {
+    let then = rest.get(1).copied().unwrap_or_default();
+    first == "from" && then == "import" || first == "import" && ["import", "as"].contains(&then)
+}
+
+fn is_sql(first: &str, rest: &[&str]) -> bool {
+    let is = |word: &str, other: &str| word.eq_ignore_ascii_case(other);
+    let then = |text: &str| rest.iter().any(|word| is(word, text));
+    let sign = |word: &&str| word.contains(['*', '_', '=']) || is_call(word);
+    if is(first, "create") || is(first, "alter") || is(first, "drop") {
+        let thing = rest
+            .first()
+            .is_some_and(|word| is(word, "table") || is(word, "index"));
+        return thing && rest.iter().any(|word| sign(word) || word.starts_with('('));
+    }
+    let query = is(first, "select") && then("from")
+        || is(first, "insert") && then("into") && then("values")
+        || is(first, "update") && then("set")
+        || is(first, "delete") && then("from") && then("where");
+    query && (first.bytes().all(|b| b.is_ascii_uppercase()) || rest.iter().any(sign))
+}
+
+// "a==b" and "===", but not a line drawn with them or the end of a key
+fn is_comparison(word: &str) -> bool {
+    ["==", "==="].contains(&word)
+        || word.contains("==") && !word.starts_with('=') && !word.ends_with('=')
+}
+
+// "<div" and "retry<T>(", but not "<3" or "<ann@example.org>"
+fn is_tag(word: &str) -> bool {
+    let tag = word.strip_prefix('<').unwrap_or_default();
+    let name = tag.split('>').next().unwrap_or_default().as_bytes();
+    name.first().is_some_and(u8::is_ascii_alphabetic) && name.iter().all(u8::is_ascii_alphanumeric)
+        || word.contains(">(")
+}
+
+// "std::vec", but not "fe80::1"
+fn is_path_of_names(word: &str) -> bool {
+    word.split_once("::").is_some_and(|(before, after)| {
+        before.ends_with(|c: char| c.is_ascii_alphabetic())
+            && after.starts_with(|c: char| c.is_ascii_alphabetic())
+            && !word.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
+    })
+}
+
+// "count(*)" and "f(x)", but not "clip(s)" or "colo(u)r"
+fn is_call(word: &str) -> bool {
+    word.split_once('(').is_some_and(|(name, inside)| {
+        let ending = inside.split(')').next().unwrap_or_default();
+        let optional =
+            inside.contains(')') && ["s", "es", "n", "en", "in", "e", "r", "u"].contains(&ending);
+        name.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && !optional
+    })
+}
+
+// "PATH=/usr/bin"
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, value)| {
+        let named = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        !name.is_empty() && !value.trim_matches('=').is_empty() && name.bytes().all(named)
+    })
+}
+
+fn is_snake_case(word: &str) -> bool {
+    let mut names = word.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    names.any(|name| {
+        name.trim_matches('_').contains('_') && name.starts_with(|c: char| c.is_ascii_lowercase())
+    })
+}
+
+/// Whether the row of a clip of files names more than one, as in "lease.pdf and 4 more".
+pub fn several_files(line: &str) -> bool {
+    let count = line
+        .strip_suffix(" more")
+        .and_then(|l| l.rsplit_once(" and "));
+    count.is_some_and(|(_, n)| n.trim_end_matches('+').parse::<usize>().is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_is_recognised() {
+        for text in [
+            "fn retry<T, E>(mut attempts: u32, run: impl Fn() -> Result<T, E>) -> Result<T, E> {",
+            "git log --oneline --graph --decorate --all",
+            "ffmpeg -i talk.mkv -vf \"scale=1280:-2\" -c:v libx264 -crf 23 -preset slow talk.mp4",
+            "select customer_id, count(*) as orders, sum(total) as spent from orders where",
+            "SELECT * FROM clips ORDER BY used_at DESC",
+            "UPDATE clips SET kept = 1 WHERE id = 7;",
+            "let total = items.iter().sum();",
+            "const parts = line.split(\",\");",
+            "def area(width, height): return width * height",
+            "for (int i = 0; i < 10; i++) {",
+            "if (user == null) return;",
+            "console.log(\"ready\");",
+            "from pathlib import Path",
+            "#include <stdio.h> int main(void) { return 0; }",
+            "#!/bin/sh set -e",
+            "<div class=\"row\"><span>Total</span></div>",
+            "{\"name\": \"hoardling\", \"private\": true}",
+            ".row { color: red; margin: 0; }",
+            "use std::collections::HashMap;",
+            "export PATH=$HOME/bin:$PATH",
+            "npm install && npm test",
+            "git push origin main",
+            "cargo build",
+            "$ ls",
+            "docker run --rm -it ubuntu bash",
+            "Get-ChildItem -Recurse -Filter *.log",
+            "public static void main(String[] args) {",
+            "std::fs::read(path)?",
+            "02.01.2026;77.53 03.01.2026;114.06 04.01.2026;151.59",
+            "sudo systemctl restart nginx",
+            "import os import sys",
+            "import React from 'react';",
+            "print(\"hi\")",
+            "x = [1, 2, 3]",
+            "var x = document.getElementById('a')",
+            "$total = $price * 2;",
+            "function greet(name) { alert(name) }",
+            "class Clip(BaseModel): id: int",
+            "struct Point { x: f64, y: f64 }",
+            "CREATE TABLE clips (id INTEGER PRIMARY KEY, seq INTEGER)",
+            "curl -sSL https://example.org/install.sh | sh",
+            "ssh -p 2222 mira@example.org",
+            "ls -la",
+            "java -jar server.jar",
+            "SELECT name FROM users",
+            "[package] name = \"hoardling\" version = \"0.1.0\"",
+            "<?php echo 1; ?>",
+            "docker compose up -d",
+            "python3 manage.py migrate --noinput",
+            "[1, 2, 3].map(x => x * 2)",
+            "@media (max-width: 600px) { .row { display: none; } }",
+            "git status",
+            "body { margin: 0 }",
+        ] {
+            assert!(is_code(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn ordinary_text_is_no_code() {
+        for text in [
+            "",
+            "Could we move Thursday's call to 3 pm? The room is booked until half past two.",
+            "Best regards, Mira Holub Technical editing and translation",
+            "2 onions, 400 g chickpeas, coconut milk, spinach, cumin, rice",
+            "The numbers in the March sheet are net, the ones in April are gross.",
+            "https://www.bahn.de/buchung/fahrplan/suche#sts=true&so=Leipzig%20Hbf&zo=Praha%20hl.n.",
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+            "www.example.org/a?b=1&c=2",
+            "mira.holub@example.org",
+            "Mira Holub <mira@example.org>",
+            "DE02 1203 0000 0000 2020 51",
+            "1184.50",
+            "+49 341 9683-0",
+            "Hoardling",
+            "東京都渋谷区神宮前1丁目14番30号",
+            "שלום מירה, הרכבת מגיעה ב-14:20 לתחנת Leipzig Hbf.",
+            "Karl-Liebknecht-Straße 14, 04107 Leipzig",
+            "Select one, two or three from the list (see below).",
+            "Update the plan and set a date; then tell me.",
+            "let me know if you can come (maybe at 5)",
+            "class starts at nine, for the first time",
+            "import duties are about 4 % of the price",
+            "Please bring the document(s) and your key(s)",
+            "Fish & chips - 9,50 € -> cheaper on Mondays",
+            "- milk - bread - 6 eggs",
+            "I like it :) see you <3",
+            "holiday_photo_2026.jpg",
+            "C:\\Users\\Mira\\Documents\\lease 2027.pdf",
+            "/home/mira/notes/todo.txt",
+            "fe80::1ff:fe23:4567:890a",
+            "Home | About us | Contact",
+            "git is a tool that keeps old versions",
+            "price = 20 €",
+            "Hello {name}, your order has been sent",
+            "==== Notes ====",
+            "it was -5 degrees, well -known for the season",
+            "9:30-10:15 stand-up; 11:00 dentist; 14:00 call",
+            "$120 for two nights",
+            "192.168.178.1",
+            "Hoardling (beta) is here; more soon",
+            "Meet at 5 (bring: chairs, tables); call me",
+            "a -> b -> c => d",
+            "1 + 1 = 2",
+            "return the book; thanks",
+            "if you can, come early;",
+            "from Leipzig to Praha (Tuesday)",
+            "use the side door (code 4711);",
+            "try the soup -it is good",
+            "add 3 -5 degrees",
+            "Order #4711: 2x shirt (M), 1x cap",
+            "type A(2) flu",
+            "public holiday on 3 October;",
+            "Q&A at 5, R&D at 6",
+            "2026-12-25T07:15:00+07:00",
+            "mira_holub",
+            "@mira_holub check this out",
+            "final_version_2.docx",
+            "Betreff: Wohnung in der Karl-Heine-Str. 5 (2. OG)",
+            "WLAN: Holub-5G / Passwort: x9_Kd==",
+            "aGVsbG8gd29ybGQ=",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "Version 1.2.0 -> 1.3.0",
+            "s/he, and/or, w/o",
+            "hello;world",
+            "She said (loudly): no!",
+            "<3 <3 <3",
+            "%APPDATA%\\Hoardling",
+        ] {
+            assert!(!is_code(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn file_rows_tell_one_from_several() {
+        for (line, several) in [
+            ("lease.pdf and 4 more", true),
+            ("a and b.txt and 20+ more", true),
+            ("lease.pdf", false),
+            ("once and more", false),
+            ("", false),
+        ] {
+            assert_eq!(several_files(line), several, "{line}");
+        }
+    }
+}
