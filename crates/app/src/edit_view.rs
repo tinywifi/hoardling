@@ -1,7 +1,8 @@
 use std::ops::Range;
 
+use hoardling_core::compare::{Change, Line, compare};
 use regex::{Regex, RegexBuilder};
-use unicode_segmentation::GraphemeCursor;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// The most places one search looks at, so that a key press reads the text once and
 /// stores a bounded number of matches.
@@ -196,6 +197,138 @@ pub fn replaced_sentence(count: usize) -> String {
     }
 }
 
+/// A line longer than this many characters is cut.
+const LINE_CHARS: usize = 500;
+/// And never after more than this many bytes, since one character can be long.
+const LINE_BYTES: usize = 2_000;
+/// Unchanged lines shown before and after a change.
+const CONTEXT: usize = 3;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Row<'a> {
+    Line {
+        change: Change,
+        left: Option<usize>,
+        right: Option<usize>,
+        text: &'a str,
+        cut: bool,
+    },
+    Folded(usize),
+}
+
+pub struct Rows {
+    lines: Vec<Line>,
+    items: Vec<Item>,
+}
+
+#[derive(Clone, Copy)]
+enum Item {
+    Line {
+        index: usize,
+        left: Option<usize>,
+        right: Option<usize>,
+    },
+    Folded(usize),
+}
+
+pub enum Comparison {
+    Sentence(&'static str),
+    Rows(Rows),
+}
+
+pub fn comparison(old: Option<&str>, new: Option<&str>) -> Comparison {
+    let (Some(old), Some(new)) = (old, new) else {
+        return Comparison::Sentence(
+            "Only text can be compared, and one of the two clips has none.",
+        );
+    };
+    if old == new {
+        return Comparison::Sentence("Both texts are the same.");
+    }
+    let lines = compare(old, new);
+    if lines.iter().all(|line| line.change == Change::Same) {
+        return Comparison::Sentence("The lines are the same. Only the line endings differ.");
+    }
+    let items = items(&lines);
+    Comparison::Rows(Rows { lines, items })
+}
+
+fn items(lines: &[Line]) -> Vec<Item> {
+    let mut items = Vec::new();
+    let (mut left, mut right, mut index) = (0, 0, 0);
+    for run in lines.chunk_by(|a, b| (a.change == Change::Same) == (b.change == Change::Same)) {
+        let same = run[0].change == Change::Same;
+        let head = if index == 0 { 0 } else { CONTEXT };
+        let tail = if index + run.len() == lines.len() {
+            0
+        } else {
+            CONTEXT
+        };
+        // A fold takes a row itself, so hiding one line would gain nothing.
+        let hidden = match run.len().saturating_sub(head + tail) {
+            hidden if same && hidden > 1 => head..head + hidden,
+            _ => 0..0,
+        };
+        for (i, line) in run.iter().enumerate() {
+            left += usize::from(line.change != Change::Added);
+            right += usize::from(line.change != Change::Removed);
+            if !hidden.contains(&i) {
+                items.push(Item::Line {
+                    index: index + i,
+                    left: (line.change != Change::Added).then_some(left),
+                    right: (line.change != Change::Removed).then_some(right),
+                });
+            } else if i == hidden.start {
+                items.push(Item::Folded(hidden.len()));
+            }
+        }
+        index += run.len();
+    }
+    items
+}
+
+/// The start of a long line, ending between two characters.
+fn cut(line: &str) -> (&str, bool) {
+    let start = &line[..line.floor_char_boundary(LINE_BYTES + 4)];
+    let end = start
+        .grapheme_indices(true)
+        .map(|(at, grapheme)| at + grapheme.len())
+        .take(LINE_CHARS)
+        .take_while(|&end| end <= LINE_BYTES)
+        .last()
+        .unwrap_or(0);
+    (&line[..end], end < line.len())
+}
+
+impl Rows {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    pub fn row(&self, index: usize) -> Option<Row<'_>> {
+        Some(match *self.items.get(index)? {
+            Item::Folded(count) => Row::Folded(count),
+            Item::Line { index, left, right } => {
+                let line = &self.lines[index];
+                let (text, cut) = cut(&line.text);
+                Row::Line {
+                    change: line.change,
+                    left,
+                    right,
+                    text,
+                    cut,
+                }
+            }
+        })
+    }
+}
+
+pub fn folded_sentence(count: usize) -> String {
+    format!("{} lines are the same", grouped(count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,5 +425,99 @@ mod tests {
     fn replace_all_refuses_a_result_that_is_too_long() {
         let long = "x".repeat(MAX_RESULT / 2 + 1);
         assert_eq!(replace_all("aa", "a", true, &long), Err(ResultTooLong));
+    }
+
+    fn rows(old: &str, new: &str) -> Rows {
+        match comparison(Some(old), Some(new)) {
+            Comparison::Rows(rows) => rows,
+            Comparison::Sentence(s) => panic!("{s}"),
+        }
+    }
+
+    fn drawn(rows: &Rows) -> Vec<String> {
+        (0..rows.len())
+            .map(|i| match rows.row(i).unwrap() {
+                Row::Folded(n) => folded_sentence(n),
+                Row::Line {
+                    change,
+                    left,
+                    right,
+                    text,
+                    ..
+                } => {
+                    let sign = match change {
+                        Change::Same => ' ',
+                        Change::Added => '+',
+                        Change::Removed => '-',
+                    };
+                    let n = |n: Option<usize>| n.map_or(".".into(), |n| n.to_string());
+                    format!("{sign}{} {} {text}", n(left), n(right))
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn changed_lines_show_both_numbers_and_long_same_parts_fold() {
+        let old: String = (1..=20).map(|i| format!("l{i}\n")).collect();
+        let new = old.replace("l10\n", "new\n");
+        assert_eq!(
+            drawn(&rows(&old, &new)),
+            [
+                "6 lines are the same",
+                " 7 7 l7",
+                " 8 8 l8",
+                " 9 9 l9",
+                "-10 . l10",
+                "+. 10 new",
+                " 11 11 l11",
+                " 12 12 l12",
+                " 13 13 l13",
+                "7 lines are the same",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_single_hidden_line_is_shown_instead_of_folded() {
+        assert_eq!(drawn(&rows("a\nb\nc\nd\nx", "a\nb\nc\nd\ny"))[0], " 1 1 a");
+    }
+
+    #[test]
+    fn long_lines_are_cut_between_characters_and_marked() {
+        for long in [
+            "e\u{301}".repeat(600),
+            format!("a{}", "\u{301}".repeat(5000)),
+        ] {
+            let rows = rows(&long, "short");
+            let Some(Row::Line { text, cut, .. }) = rows.row(0) else {
+                panic!("no row");
+            };
+            assert!(cut);
+            assert!(text.len() <= LINE_BYTES && long.starts_with(text));
+            assert!(text.graphemes(true).count() <= LINE_CHARS);
+        }
+        let rows = rows(&"é".repeat(600), "é");
+        let Some(Row::Line { text, cut, .. }) = rows.row(0) else {
+            panic!("no row");
+        };
+        assert_eq!((text.chars().count(), cut), (LINE_CHARS, true));
+    }
+
+    #[test]
+    fn a_sentence_stands_for_equal_texts_and_for_what_is_no_text() {
+        let said = |old, new| match comparison(old, new) {
+            Comparison::Sentence(s) => s,
+            Comparison::Rows(_) => "rows",
+        };
+        assert_eq!(said(Some("a"), Some("a")), "Both texts are the same.");
+        assert_eq!(
+            said(Some("a\r\n"), Some("a")),
+            "The lines are the same. Only the line endings differ."
+        );
+        assert_eq!(
+            said(None, Some("a")),
+            "Only text can be compared, and one of the two clips has none."
+        );
     }
 }
