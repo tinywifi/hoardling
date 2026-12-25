@@ -34,6 +34,8 @@ objc2-application-services = { version = "0.3", default-features = false }
 objc2-core-foundation = { version = "0.3", default-features = false }
 objc2-core-graphics = { version = "0.3", default-features = false }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "objc2-core-foundation"] }
+i-slint-backend-testing = "=1.19.1"
+slint = { version = "1.19", default-features = false, features = ["accessibility", "backend-winit", "compat-1-18", "renderer-software", "std"] }
 png = { version = "0.18", default-features = false }
 qrcode = { version = "0.15", default-features = false }
 raw-window-handle = { version = "0.6", default-features = false }

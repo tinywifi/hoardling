@@ -3,6 +3,10 @@
 use std::{env, fs, io, path::Path};
 
 fn main() {
+    // The tests of the screens find elements through Slint's debug info.
+    if env::var("PROFILE").is_ok_and(|profile| profile == "debug") {
+        println!("cargo:rustc-env=SLINT_EMIT_DEBUG_INFO=1");
+    }
     // The folder, so that adding or removing the file is noticed.
     println!("cargo:rerun-if-changed=../../packaging");
     let file = match fs::read_to_string("../../packaging/update.pub") {

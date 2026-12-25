@@ -1,0 +1,3160 @@
+// The app is built without an edition of the Slint language, and so are its parts here. Slint warns
+// about that with a deprecated constant.
+#![allow(deprecated)]
+
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
+
+use i_slint_backend_testing::{
+    AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, ElementRoot, mock_elapsed_time,
+};
+use slint::language::ColorScheme;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{
+    ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, PhysicalSize, PlatformError,
+    Rgb8Pixel, SharedString, VecModel,
+};
+
+slint::slint! {
+    import { Theme } from "../ui/theme.slint";
+    import { Describe, Described, Descriptions, Help } from "../ui/describe.slint";
+    import { Button, Choice, EntryList, Keys, Link, Number, Switch, Table, TextLine } from "../ui/parts.slint";
+
+    export { Describe, Help, Keys, Theme }
+
+    // One of each, the way a screen uses them.
+    export component Sheet inherits Window {
+        // In the order of their controls.
+        in property <[Help]> helps;
+        in property <[string]> options;
+        in property <[string]> entries;
+        in property <string> no-limit;
+        in property <string> unit: "days";
+        in property <string> limits: "Takes 20 to 1000.";
+        in property <string> add: "Add an app";
+        in property <string> remove: "Remove";
+        in property <bool> boxed: true;
+        in property <bool> takes-escape: true;
+        in property <length> edge: Theme.gap;
+        in property <string> held;
+        in property <bool> locked;
+        in property <int> maximum: 1000;
+        in property <string> state: "3 rules";
+        in property <[string]> separators;
+        in-out property <bool> on;
+        in-out property <int> number: 50;
+        in-out property <int> chosen;
+        in-out property <string> text: "winword.exe";
+        in-out property <int> images: 90;
+        in-out property <int> separator;
+        in-out property <string> own;
+        in property <string> refusal: "That is not a name.";
+
+        callback edited(what: string);
+        callback take(text: string) -> bool;
+        callback add-entry(text: string) -> bool;
+        callback change-entry(index: int, was: string, text: string) -> bool;
+        callback remove-entry(index: int, was: string);
+        callback escaped();
+
+        public function focus-number() {
+            number-line.focus();
+        }
+
+        preferred-width: 480px;
+        preferred-height: 440px;
+        forward-focus: screen;
+        background: Theme.surface;
+        default-font-size: Theme.body;
+
+        Descriptions {
+            boxed: root.boxed;
+            takes-escape: root.takes-escape;
+
+            screen := FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.escaped();
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                VerticalLayout {
+                    alignment: start;
+                    padding: root.edge;
+
+                    Switch {
+                        help: root.helps[0];
+                        held: root.held;
+                        locked: root.locked;
+                        on: root.on;
+                        edited(on) => {
+                            root.on = on;
+                            root.edited("switch");
+                        }
+                    }
+
+                    number-line := Number {
+                        help: root.helps[1];
+                        held: root.held;
+                        locked: root.locked;
+                        value: root.number;
+                        minimum: 20;
+                        maximum: root.maximum;
+                        no-limit: root.no-limit;
+                        unit: root.unit;
+                        limits: root.limits;
+                        edited(value) => {
+                            root.number = value;
+                            root.edited("number " + value);
+                        }
+                    }
+
+                    Choice {
+                        help: root.helps[2];
+                        held: root.held;
+                        locked: root.locked;
+                        options: root.options;
+                        chosen: root.chosen;
+                        edited(index) => {
+                            root.chosen = index;
+                            root.edited("choice " + index);
+                        }
+                    }
+
+                    TextLine {
+                        help: root.helps[3];
+                        held: root.held;
+                        locked: root.locked;
+                        value: root.text;
+                        hint: "none";
+                        refusal: root.refusal;
+                        edited(text) => {
+                            if !root.take(text) {
+                                return false;
+                            }
+                            root.text = text;
+                            return true;
+                        }
+                        accepted => { root.edited("accepted"); }
+                    }
+
+                    EntryList {
+                        help: root.helps[4];
+                        held: root.held;
+                        locked: root.locked;
+                        entries: root.entries;
+                        add: root.add;
+                        remove: root.remove;
+                        refusal: root.refusal;
+                        added(text) => { return root.add-entry(text); }
+                        edited(index, was, text) => { return root.change-entry(index, was, text); }
+                        removed(index, was) => { root.remove-entry(index, was); }
+                    }
+
+                    Rectangle { height: Theme.gap; }
+
+                    HorizontalLayout {
+                        padding-left: Theme.gap;
+
+                        Button {
+                            help: root.helps[5];
+                            held: root.held;
+                            locked: root.locked;
+                            chosen => { root.edited("button"); }
+                        }
+                    }
+
+                    Rectangle { height: Theme.gap; }
+
+                    Link {
+                        help: root.helps[6];
+                        held: root.held;
+                        locked: root.locked;
+                        state: root.state;
+                        opened => { root.edited("link"); }
+                    }
+
+                    Table {
+                        help: root.helps[7];
+                        held: root.held;
+
+                        Number {
+                            help: root.helps[8];
+                            value: root.images;
+                            minimum: 1;
+                            maximum: 1000;
+                            no-limit: "no limit";
+                            unit: root.unit;
+                            limits: root.limits;
+                            held: root.held;
+                            locked: root.locked;
+                            edited(value) => {
+                                root.images = value;
+                                root.edited("images " + value);
+                            }
+                        }
+                    }
+
+                    Choice {
+                        help: root.helps[9];
+                        held: root.held;
+                        locked: root.locked;
+                        options: root.separators;
+                        chosen: root.separator;
+                        edited(index) => {
+                            root.separator = index;
+                            root.edited("separator " + index);
+                        }
+                    }
+
+                    if root.separator == 3: TextLine {
+                        help: root.helps[10];
+                        held: root.held;
+                        locked: root.locked;
+                        value: root.own;
+                        edited(text) => {
+                            root.own = text;
+                            root.edited("own " + text);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A page that scrolls the way it does under a finger.
+    export component Page inherits Window {
+        in-out property <int> number: 50;
+        callback did(what: string);
+
+        preferred-width: 480px;
+        preferred-height: 200px;
+        default-font-size: Theme.body;
+
+        Descriptions {
+            Flickable {
+                mouse-drag-pan-enabled: true;
+                viewport-height: 600px;
+
+                VerticalLayout {
+                    alignment: start;
+
+                    Number {
+                        help: { label: "Age" };
+                        limits: "Takes 20 to 1000.";
+                        value: root.number;
+                        minimum: 20;
+                        maximum: 1000;
+                        edited(value) => {
+                            root.number = value;
+                            root.did("number " + value);
+                        }
+                    }
+
+                    Switch {
+                        help: { label: "Read text" };
+                        edited => { root.did("switch"); }
+                    }
+
+                    Choice {
+                        help: { label: "Colours" };
+                        options: ["light", "dark"];
+                        edited(index) => { root.did("choice " + index); }
+                    }
+
+                    Button {
+                        help: { label: "Export" };
+                        chosen => { root.did("button"); }
+                    }
+
+                    Link {
+                        help: { label: "Rules" };
+                        opened => { root.did("link"); }
+                    }
+                }
+            }
+        }
+    }
+
+    // One control of any size in any place.
+    export component Anywhere inherits Window {
+        in property <length> at-x;
+        in property <length> at-y;
+        in property <length> wide;
+        in property <length> high;
+        in property <length> head: root.high;
+        in property <Help> help;
+
+        Descriptions {
+            Described {
+                x: root.at-x;
+                y: root.at-y;
+                width: root.wide;
+                height: root.high;
+                head: root.head;
+                help: root.help;
+                focused: scope.has-focus;
+
+                scope := FocusScope { }
+            }
+        }
+    }
+}
+
+const COST: &str = "About 2 MB of memory while it is on.";
+
+fn help(label: &str, description: &str, cost: &str) -> Help {
+    Help {
+        label: label.into(),
+        description: description.into(),
+        cost: cost.into(),
+    }
+}
+
+fn helps() -> [Help; 11] {
+    [
+        help(
+            "Read text in images",
+            "Finds clips by the words in a picture. Nothing leaves this computer.",
+            COST,
+        ),
+        help(
+            "Age",
+            "Removes clips that were not used for this many days.",
+            "",
+        ),
+        help(
+            "Light or dark",
+            "Follows the system, or is always light or always dark.",
+            "",
+        ),
+        help(
+            "Program for editing",
+            "The program that opens a clip for editing.",
+            "",
+        ),
+        help(
+            "Apps to leave out",
+            "Nothing copied from these apps is saved. Give a name or a full path, with * for any letters.",
+            "",
+        ),
+        help(
+            "Compact the history file",
+            "Gives the space of deleted clips back to the disk.",
+            "",
+        ),
+        help(
+            "What is never saved",
+            "Leaves out copies whose text matches a rule.",
+            "",
+        ),
+        help(
+            "Age by kind",
+            "Removes clips of one kind earlier than the others.",
+            "",
+        ),
+        help(
+            "Images",
+            "Removes clips of one kind earlier than the others.",
+            "",
+        ),
+        help(
+            "Between pasted clips",
+            "Stands between several clips that are pasted together.",
+            "",
+        ),
+        help(
+            "Own text",
+            "Stands between several clips that are pasted together.",
+            "",
+        ),
+    ]
+}
+
+/// What Tab goes through. The heading of a table takes no focus, and nobody has asked for a text of
+/// their own yet.
+fn stops() -> [SharedString; 9] {
+    [0, 1, 2, 3, 4, 5, 6, 8, 9].map(|index: usize| helps()[index].label.clone())
+}
+
+fn names(names: &[&str]) -> ModelRc<SharedString> {
+    let names: Vec<SharedString> = names.iter().map(|name| (*name).into()).collect();
+    ModelRc::new(VecModel::from(names))
+}
+
+struct Fixture {
+    sheet: Sheet,
+    entries: Rc<VecModel<SharedString>>,
+    calls: Rc<RefCell<Vec<String>>>,
+    /// Makes the screen put this in front of the entries with the next change of one.
+    intruder: Rc<RefCell<Option<SharedString>>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        i_slint_backend_testing::init_no_event_loop();
+        Self::on_this_platform()
+    }
+
+    fn on_this_platform() -> Self {
+        let sheet = Sheet::new().unwrap();
+        sheet.set_helps(ModelRc::new(VecModel::from(helps().to_vec())));
+        sheet.set_options(names(&["system", "light", "dark"]));
+        sheet.set_separators(names(&["new line", "tab", "comma", "own text"]));
+        let entries = Rc::new(VecModel::from(vec![
+            SharedString::from("KeePassXC.exe"),
+            "mstsc.exe".into(),
+        ]));
+        sheet.set_entries(entries.clone().into());
+
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        sheet.on_edited(move |what| log.borrow_mut().push(what.into()));
+        let log = calls.clone();
+        sheet.on_escaped(move || log.borrow_mut().push("escaped".into()));
+        let log = calls.clone();
+        sheet.on_take(move |text| {
+            log.borrow_mut().push(format!("text {text}"));
+            text != "bad"
+        });
+        let (log, list) = (calls.clone(), entries.clone());
+        sheet.on_add_entry(move |text| {
+            log.borrow_mut().push(format!("add {text}"));
+            if text != "bad" {
+                list.push(text.clone());
+            }
+            text != "bad"
+        });
+        let intruder = Rc::new(RefCell::new(None));
+        let (log, list, next) = (calls.clone(), entries.clone(), intruder.clone());
+        sheet.on_change_entry(move |index, was, text| {
+            log.borrow_mut()
+                .push(format!("change {index} {was} to {text}"));
+            if text == "bad" || list.row_data(index as usize) != Some(was) {
+                return false;
+            }
+            list.set_row_data(index as usize, text.clone());
+            if let Some(entry) = next.take() {
+                list.insert(0, entry);
+            }
+            true
+        });
+        let (log, list) = (calls.clone(), entries.clone());
+        sheet.on_remove_entry(move |index, was| {
+            log.borrow_mut().push(format!("remove {index} {was}"));
+            if list.row_data(index as usize) == Some(was) {
+                list.remove(index as usize);
+            }
+        });
+
+        sheet.show().unwrap();
+        send(&sheet, WindowEvent::WindowActiveChanged(true));
+        Self {
+            sheet,
+            entries,
+            calls,
+            intruder,
+        }
+    }
+
+    fn send(&self, event: WindowEvent) {
+        send(&self.sheet, event);
+    }
+
+    fn press(&self, key: impl Into<SharedString>) {
+        press(&self.sheet, key);
+    }
+
+    fn type_text(&self, text: &str) {
+        for letter in text.chars() {
+            self.press(letter);
+        }
+    }
+
+    /// Goes there with Tab, as many times as it takes.
+    fn tab_to(&self, label: &str) {
+        for _ in 0..10 {
+            self.press(Key::Tab);
+            if self.described() == label {
+                return;
+            }
+        }
+        panic!("no {label}");
+    }
+
+    /// One click with the pointer, with a turn of the event loop between down and up.
+    fn click(&self, x: f32, y: f32) {
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        self.send(WindowEvent::PointerMoved { position });
+        self.send(WindowEvent::PointerPressed { position, button });
+        self.send(WindowEvent::PointerReleased { position, button });
+    }
+
+    /// Down, three repeats and up.
+    fn hold(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        self.send(WindowEvent::KeyPressed { text: text.clone() });
+        for _ in 0..3 {
+            self.send(WindowEvent::KeyPressRepeated { text: text.clone() });
+        }
+        self.send(WindowEvent::KeyReleased { text });
+    }
+
+    fn with(&self, held: Key, key: impl Into<SharedString>) {
+        self.send(WindowEvent::KeyPressed { text: held.into() });
+        self.press(key);
+        self.send(WindowEvent::KeyReleased { text: held.into() });
+    }
+
+    fn select_all(&self) {
+        self.with(Key::Control, "a");
+    }
+
+    fn age(&self) -> SharedString {
+        self.part(AccessibleRole::Spinbox, "Age, days")
+            .accessible_value()
+            .unwrap()
+    }
+
+    /// Whether the field of the list is open.
+    fn is_writing(&self) -> bool {
+        ElementQuery::from_root(&self.sheet)
+            .match_accessible_role(AccessibleRole::TextInput)
+            .find_all()
+            .iter()
+            .filter_map(|field| field.accessible_label())
+            .any(|label| label == "Apps to leave out" || label == "Add an app")
+    }
+
+    /// The line of the list that the keys work on.
+    fn current(&self) -> usize {
+        let entries = ElementQuery::from_root(&self.sheet)
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all();
+        entries
+            .iter()
+            .position(|entry| entry.accessible_item_selected() == Some(true))
+            .unwrap_or(entries.len())
+    }
+
+    fn described(&self) -> SharedString {
+        self.sheet.global::<Describe>().get_subject().help.label
+    }
+
+    fn find(&self, label: &str) -> ElementHandle {
+        let mut found = ElementHandle::find_by_accessible_label(&self.sheet, label);
+        found.next().unwrap_or_else(|| panic!("no {label}"))
+    }
+
+    fn starting_with(&self, label: &str) -> ElementHandle {
+        let label = label.to_string();
+        ElementQuery::from_root(&self.sheet)
+            .match_predicate(move |part| {
+                part.accessible_label()
+                    .is_some_and(|name| name.starts_with(&label))
+            })
+            .find_first()
+            .unwrap()
+    }
+
+    fn part(&self, role: AccessibleRole, label: &str) -> ElementHandle {
+        let found = ElementQuery::from_root(&self.sheet)
+            .match_accessible_role(role)
+            .find_all();
+        let mut found = found
+            .into_iter()
+            .filter(|part| part.accessible_label().is_some_and(|name| name == label));
+        found
+            .next()
+            .unwrap_or_else(|| panic!("no {role:?} {label}"))
+    }
+
+    fn point_at(&self, element: &ElementHandle) {
+        let (at, size) = (element.absolute_position(), element.size());
+        self.move_to(at.x + size.width / 2.0, at.y + size.height / 2.0);
+    }
+
+    fn move_to(&self, x: f32, y: f32) {
+        self.send(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    }
+
+    fn box_is_shown(&self) -> bool {
+        box_in(&self.sheet).is_some()
+    }
+
+    fn notes(&self) -> Vec<String> {
+        ElementQuery::from_root(&self.sheet)
+            .match_accessible_role(AccessibleRole::Text)
+            .find_all()
+            .iter()
+            .filter_map(|text| text.accessible_label())
+            .map(String::from)
+            .collect()
+    }
+
+    fn entries(&self) -> Vec<String> {
+        self.entries.iter().map(String::from).collect()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.take()
+    }
+}
+
+fn wait(millis: u64) {
+    mock_elapsed_time(Duration::from_millis(millis));
+}
+
+fn send(window: &impl ComponentHandle, event: WindowEvent) {
+    window.window().dispatch_event(event);
+    wait(1);
+}
+
+fn press(window: &impl ComponentHandle, key: impl Into<SharedString>) {
+    let text = key.into();
+    send(window, WindowEvent::KeyPressed { text: text.clone() });
+    send(window, WindowEvent::KeyReleased { text });
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Area {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl Area {
+    fn meets(self, other: Area) -> bool {
+        self.x < other.x + other.width
+            && other.x < self.x + self.width
+            && self.y < other.y + other.height
+            && other.y < self.y + self.height
+    }
+
+    fn is_inside(self, width: f32, height: f32) -> bool {
+        self.x >= 0.0
+            && self.y >= 0.0
+            && self.x + self.width <= width
+            && self.y + self.height <= height
+    }
+}
+
+struct Placed(Anywhere);
+
+impl Anywhere {
+    fn placed() -> Placed {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = Anywhere::new().unwrap();
+        window.show().unwrap();
+        send(&window, WindowEvent::WindowActiveChanged(true));
+        Placed(window)
+    }
+}
+
+impl Placed {
+    fn resize(&self, width: f32, height: f32) {
+        let size = LogicalSize::new(width, height);
+        send(&self.0, WindowEvent::Resized { size });
+    }
+
+    fn put(&self, control: Area, head: f32) {
+        self.0.set_at_x(control.x);
+        self.0.set_at_y(control.y);
+        self.0.set_wide(control.width);
+        self.0.set_high(control.height);
+        self.0.set_head(head);
+        press(&self.0, Key::Tab);
+    }
+
+    /// The box as it comes up while the pointer is there.
+    fn describe_from(&self, position: LogicalPosition) -> Option<Area> {
+        send(&self.0, WindowEvent::PointerMoved { position });
+        self.0.global::<Describe>().invoke_show();
+        box_in(&self.0)
+    }
+}
+
+/// The description box, if a person can see it.
+fn box_in(window: &impl ElementRoot) -> Option<Area> {
+    let found: Vec<_> = ElementHandle::find_by_element_id(window, "Descriptions::box").collect();
+    assert!(found.len() < 2, "{} boxes", found.len());
+    found.first().map(|found| Area {
+        x: found.absolute_position().x,
+        y: found.absolute_position().y,
+        width: found.size().width,
+        height: found.size().height,
+    })
+}
+
+#[test]
+fn description_shows_on_hover_and_focus() {
+    let fixture = Fixture::new();
+    let switch = fixture.find("Read text in images");
+    let at = switch.absolute_position();
+
+    fixture.move_to(at.x + 20.0, at.y + 10.0);
+    wait(400);
+    // The pointer rests only once it stops moving.
+    fixture.move_to(at.x + 30.0, at.y + 10.0);
+    wait(400);
+    assert!(!fixture.box_is_shown());
+    wait(100);
+    assert!(fixture.box_is_shown());
+    let subject = fixture.sheet.global::<Describe>().get_subject();
+    assert_eq!(subject.help, helps()[0]);
+
+    // It stays where it is while the pointer moves on the control, and goes with it.
+    let before = box_in(&fixture.sheet).unwrap();
+    fixture.move_to(at.x + 200.0, at.y + 14.0);
+    assert_eq!(box_in(&fixture.sheet).unwrap().x, before.x);
+    fixture.move_to(at.x + 200.0, 430.0);
+    assert!(!fixture.box_is_shown());
+    wait(1000);
+    assert!(!fixture.box_is_shown());
+
+    for label in stops() {
+        fixture.press(Key::Tab);
+        assert_eq!(fixture.described(), label);
+        assert!(fixture.box_is_shown(), "{label}");
+    }
+
+    // The heading of a table has only the pointer for it.
+    let table = fixture.part(AccessibleRole::Groupbox, "Age by kind");
+    let at = table.absolute_position();
+    fixture.move_to(at.x + 20.0, at.y + 10.0);
+    wait(500);
+    assert_eq!(fixture.described(), "Age by kind");
+}
+
+#[test]
+fn a_click_shows_no_description() {
+    let fixture = Fixture::new();
+    for label in ["Read text in images", "Program for editing"] {
+        let at = fixture.find(label).absolute_position();
+        fixture.move_to(at.x + 20.0, at.y + 10.0);
+        wait(500);
+        assert!(fixture.box_is_shown(), "{label}");
+        fixture.click(at.x + 20.0, at.y + 10.0);
+        wait(2000);
+        assert!(!fixture.box_is_shown(), "{label}");
+
+        // It comes back without leaving the control first.
+        fixture.move_to(at.x + 22.0, at.y + 10.0);
+        wait(400);
+        assert!(!fixture.box_is_shown(), "{label}");
+        wait(100);
+        assert!(fixture.box_is_shown(), "{label}");
+        assert_eq!(fixture.described(), label);
+    }
+}
+
+#[test]
+fn a_box_of_the_pointer_gives_way_to_the_keys() {
+    let fixture = Fixture::new();
+    let at = fixture.find("Read text in images").absolute_position();
+    fixture.move_to(at.x + 20.0, at.y + 10.0);
+    wait(500);
+    assert!(fixture.box_is_shown());
+    fixture.press("x");
+    assert!(!fixture.box_is_shown());
+
+    // Nor does it come while a person types.
+    fixture.move_to(at.x + 22.0, at.y + 10.0);
+    wait(400);
+    fixture.press("x");
+    wait(2000);
+    assert!(!fixture.box_is_shown());
+
+    // Esc goes on to the window at once.
+    fixture.move_to(at.x + 24.0, at.y + 10.0);
+    wait(500);
+    assert!(fixture.box_is_shown());
+    fixture.calls();
+    fixture.press(Key::Escape);
+    assert!(!fixture.box_is_shown());
+    assert_eq!(fixture.calls(), ["escaped"]);
+}
+
+#[test]
+fn only_tab_brings_the_box_with_the_focus() {
+    let fixture = Fixture::new();
+    // A screen is left with Esc, and the control that gets the focus then is not what was asked for.
+    fixture.send(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    fixture.sheet.invoke_focus_number();
+    wait(1);
+    assert_eq!(fixture.described(), "Age");
+    assert!(!fixture.box_is_shown());
+    fixture.send(WindowEvent::KeyReleased {
+        text: Key::Escape.into(),
+    });
+    fixture.press(Key::Backtab);
+    assert_eq!(fixture.described(), "Read text in images");
+    assert!(fixture.box_is_shown());
+
+    // Tab may be let go in another window.
+    fixture.send(WindowEvent::KeyPressed {
+        text: Key::Tab.into(),
+    });
+    let at = fixture.find("Program for editing").absolute_position();
+    fixture.click(at.x + 20.0, at.y + 10.0);
+    assert_eq!(fixture.described(), "Program for editing");
+    assert!(!fixture.box_is_shown());
+}
+
+#[test]
+fn a_place_beside_goes_back_to_the_focus() {
+    let fixture = Fixture::new();
+    fixture.sheet.set_boxed(false);
+    fixture.tab_to("Light or dark");
+    let at = fixture
+        .part(AccessibleRole::Spinbox, "Age, days")
+        .absolute_position();
+    fixture.move_to(at.x + 20.0, at.y + 10.0);
+    wait(100);
+    assert_eq!(fixture.described(), "Light or dark");
+    wait(400);
+    assert_eq!(fixture.described(), "Age");
+    // The keys still change the control in focus.
+    fixture.press(Key::RightArrow);
+    assert_eq!(fixture.described(), "Light or dark");
+
+    fixture.move_to(at.x + 22.0, at.y + 10.0);
+    wait(500);
+    assert_eq!(fixture.described(), "Age");
+    fixture.move_to(at.x + 22.0, 430.0);
+    assert_eq!(fixture.described(), "Light or dark");
+}
+
+#[test]
+fn esc_hides_the_description_first() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Age");
+    fixture.type_text("7");
+    assert!(fixture.box_is_shown());
+
+    assert_eq!(fixture.age(), "7");
+    fixture.press(Key::Escape);
+    assert!(!fixture.box_is_shown());
+    assert_eq!(fixture.age(), "7");
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.age(), "50");
+    assert_eq!(fixture.calls(), [""; 0]);
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), ["escaped"]);
+
+    // Nothing to hide where a screen has its own place for it.
+    fixture.sheet.set_boxed(false);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.described(), "Light or dark");
+    assert!(!fixture.box_is_shown());
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), ["escaped"]);
+
+    // In the list of clips it always closes the window.
+    fixture.sheet.set_boxed(true);
+    fixture.sheet.set_takes_escape(false);
+    fixture.press(Key::Backtab);
+    assert!(fixture.box_is_shown());
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), ["escaped"]);
+}
+
+#[test]
+fn a_new_screen_forgets_the_description() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Age");
+    fixture.point_at(&fixture.find("Read text in images"));
+    fixture.sheet.global::<Describe>().invoke_forget();
+    assert!(!fixture.box_is_shown());
+    assert_eq!(fixture.described(), "");
+    // There is no empty box either.
+    fixture.sheet.global::<Describe>().invoke_show();
+    assert!(!fixture.box_is_shown());
+}
+
+#[test]
+fn the_box_repeats_no_label_in_plain_sight() {
+    let fixture = Fixture::new();
+    let labels = || ElementHandle::find_by_element_id(&fixture.sheet, "Words::label").count();
+    for label in stops() {
+        fixture.press(Key::Tab);
+        assert!(fixture.box_is_shown());
+        assert_eq!(labels(), 0, "{label}");
+    }
+
+    // A button cuts a long one, and the box has all of it.
+    let mut texts = helps();
+    texts[5].label = "Compact the history file ".repeat(5).into();
+    let label = texts[5].label.clone();
+    fixture
+        .sheet
+        .set_helps(ModelRc::new(VecModel::from(texts.to_vec())));
+    fixture.tab_to(&label);
+    assert_eq!(labels(), 1);
+}
+
+#[test]
+fn description_reaches_screen_readers() {
+    let fixture = Fixture::new();
+    let texts = helps().map(|text| Help {
+        cost: format!("{} costs nothing.", text.label).into(),
+        ..text
+    });
+    fixture
+        .sheet
+        .set_helps(ModelRc::new(VecModel::from(texts.to_vec())));
+    fixture.sheet.set_held("Windows only.".into());
+    fixture.sheet.set_separator(3);
+    let parts = [
+        (AccessibleRole::Switch, "Read text in images"),
+        (AccessibleRole::Spinbox, "Age, days"),
+        (AccessibleRole::RadioGroup, "Light or dark"),
+        (AccessibleRole::TextInput, "Program for editing"),
+        (AccessibleRole::List, "Apps to leave out"),
+        (AccessibleRole::Button, "Compact the history file"),
+        (AccessibleRole::Button, "What is never saved, 3 rules"),
+        (AccessibleRole::Groupbox, "Age by kind"),
+        (AccessibleRole::Spinbox, "Images, days"),
+        (AccessibleRole::RadioGroup, "Between pasted clips"),
+        (AccessibleRole::TextInput, "Own text"),
+    ];
+    assert_eq!(parts.len(), texts.len());
+    for (text, (role, label)) in texts.iter().zip(parts) {
+        let part = fixture.part(role, label);
+        let said = format!("{} {} Windows only.", text.description, text.cost);
+        assert_eq!(part.accessible_description().unwrap(), said);
+    }
+
+    for element in ElementQuery::from_root(&fixture.sheet).find_all() {
+        let role = element.accessible_role().unwrap_or(AccessibleRole::None);
+        let name = element.accessible_label().unwrap_or_default();
+        assert!(
+            role == AccessibleRole::None || !name.trim().is_empty(),
+            "{role:?} {:?} without a name",
+            element.id()
+        );
+    }
+    let dark = fixture.part(AccessibleRole::RadioButton, "dark");
+    assert_eq!(dark.accessible_item_index(), Some(2));
+}
+
+#[test]
+fn screen_readers_can_change_every_part() {
+    let fixture = Fixture::new();
+    fixture
+        .part(AccessibleRole::Switch, "Read text in images")
+        .invoke_accessible_default_action();
+    let number = fixture.part(AccessibleRole::Spinbox, "Age, days");
+    number.invoke_accessible_increment_action();
+    number.set_accessible_value("90");
+    fixture
+        .part(AccessibleRole::RadioButton, "dark")
+        .invoke_accessible_default_action();
+    let text = fixture.part(AccessibleRole::TextInput, "Program for editing");
+    text.set_accessible_value("code.exe");
+    fixture
+        .part(AccessibleRole::Button, "Compact the history file")
+        .invoke_accessible_default_action();
+    fixture
+        .part(AccessibleRole::Button, "What is never saved, 3 rules")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        fixture.calls(),
+        [
+            "switch",
+            "number 51",
+            "number 90",
+            "choice 2",
+            "text code.exe",
+            "button",
+            "link"
+        ]
+    );
+
+    // What was not taken is said, and the old value stays.
+    number.set_accessible_value("5000");
+    assert!(fixture.notes().contains(&"Takes 20 to 1000.".into()));
+    assert_eq!(number.accessible_value().unwrap(), "90");
+    text.set_accessible_value("bad");
+    assert!(fixture.notes().contains(&"That is not a name.".into()));
+    assert_eq!(text.accessible_value().unwrap(), "code.exe");
+    assert_eq!(fixture.calls(), ["text bad"]);
+
+    let entry = fixture.part(AccessibleRole::ListItem, "mstsc.exe");
+    entry.invoke_accessible_default_action();
+    wait(1);
+    let field = fixture.part(AccessibleRole::TextInput, "Apps to leave out");
+    field.set_accessible_value("bad");
+    assert_eq!(field.accessible_value().unwrap(), "bad");
+    field.set_accessible_value("putty.exe");
+    assert_eq!(
+        fixture.calls(),
+        [
+            "change 1 mstsc.exe to bad",
+            "change 1 mstsc.exe to putty.exe"
+        ]
+    );
+    assert!(!fixture.is_writing());
+
+    // One step from no limit would be the strictest one.
+    fixture.sheet.set_no_limit("no limit".into());
+    fixture.sheet.set_number(0);
+    wait(1);
+    number.invoke_accessible_increment_action();
+    number.invoke_accessible_decrement_action();
+    assert_eq!(fixture.calls(), [""; 0]);
+}
+
+#[test]
+fn description_never_covers_the_pointer() {
+    let window = Anywhere::placed();
+    let texts = helps();
+    let long = "A sentence that says what it does and what it costs, in twice as many words. ";
+    let long = help(
+        "A label that is twice as long",
+        &long.repeat(4),
+        &COST.repeat(2),
+    );
+
+    let mut shown = 0;
+    for (width, height) in [(480.0, 260.0), (720.0, 440.0)] {
+        window.resize(width, height);
+        for text in [&texts[1], &long] {
+            window.0.set_help(text.clone());
+            for (wide, high) in [(60.0, 28.0), (width - 16.0, 28.0), (200.0, height - 120.0)] {
+                for (across, down) in [
+                    (0, 0),
+                    (1, 0),
+                    (2, 0),
+                    (0, 1),
+                    (1, 1),
+                    (2, 1),
+                    (0, 2),
+                    (2, 2),
+                ] {
+                    let control = Area {
+                        x: 8.0 + (width - 16.0 - wide) * across as f32 / 2.0,
+                        y: 8.0 + (height - 16.0 - high) * down as f32 / 2.0,
+                        width: wide,
+                        height: high,
+                    };
+                    window.put(control, high);
+                    for step in 0..28 {
+                        let position = LogicalPosition::new(
+                            width * (step % 7) as f32 / 6.5,
+                            height * (step / 7) as f32 / 3.5,
+                        );
+                        let arrow = Area {
+                            x: position.x,
+                            y: position.y,
+                            width: 12.0,
+                            height: 20.0,
+                        };
+                        let Some(found) = window.describe_from(position) else {
+                            // Only a high control leaves no room.
+                            assert!(high > 28.0, "no box for {control:?} with {arrow:?}");
+                            continue;
+                        };
+                        shown += 1;
+                        let what = format!("{found:?} for {control:?} with {arrow:?}");
+                        assert!(!found.meets(arrow), "{what}");
+                        assert!(!found.meets(control), "{what}");
+                        assert!(found.is_inside(width, height), "{what}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(shown > 1800, "{shown}");
+}
+
+#[test]
+fn a_control_as_high_as_the_window_is_described_all_the_same() {
+    let window = Anywhere::placed();
+    window.resize(480.0, 440.0);
+    window.0.set_help(helps()[4].clone());
+    let head = 28.0;
+    for y in [0.0, 100.0] {
+        let control = Area {
+            x: 8.0,
+            y,
+            width: 464.0,
+            height: 440.0 - y,
+        };
+        window.put(control, head);
+        // Resting on the heading, on an entry and on the last one.
+        for down in [10.0, 80.0, 300.0] {
+            let position = LogicalPosition::new(60.0, y + down);
+            let found = window.describe_from(position).unwrap();
+            let heading = Area {
+                height: head,
+                ..control
+            };
+            assert!(!found.meets(heading), "{found:?} at {y} from {down}");
+            assert!(found.is_inside(480.0, 440.0));
+            // Below the heading it lies on the entries.
+            assert_eq!(found.y < y, y > 0.0, "{found:?}");
+        }
+    }
+}
+
+#[test]
+fn a_long_description_gets_a_wider_box() {
+    let window = Anywhere::placed();
+    window.resize(480.0, 440.0);
+    let words = "Ein Satz auf Deutsch, der sagt, was die Einstellung macht. ";
+    window
+        .0
+        .set_help(help("Einstellung", &words.repeat(5), COST));
+    let control = Area {
+        x: 8.0,
+        y: 206.0,
+        width: 464.0,
+        height: 28.0,
+    };
+    window.put(control, control.height);
+    let long = window
+        .describe_from(LogicalPosition::new(60.0, 215.0))
+        .unwrap();
+    assert!(long.width > 400.0, "{long:?}");
+    window.0.set_help(helps()[1].clone());
+    let short = window
+        .describe_from(LogicalPosition::new(60.0, 215.0))
+        .unwrap();
+    assert!(short.width < 240.0, "{short:?}");
+}
+
+#[test]
+fn the_description_makes_way_for_the_pointer() {
+    let fixture = Fixture::new();
+    // Under this box there is nothing else that has a description.
+    fixture.tab_to("Between pasted clips");
+    fixture.send(WindowEvent::Resized {
+        size: LogicalSize::new(480.0, 600.0),
+    });
+    wait(1);
+    let found = box_in(&fixture.sheet).unwrap();
+    fixture.move_to(found.x + 5.0, found.y + 5.0);
+    assert!(!fixture.box_is_shown());
+    fixture.move_to(found.x + found.width + 5.0, found.y + 5.0);
+    assert!(fixture.box_is_shown());
+}
+
+#[test]
+fn switch_is_changed_by_keyboard() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Read text in images");
+    fixture.press(" ");
+    assert!(fixture.sheet.get_on());
+    fixture.press(Key::Return);
+    assert!(!fixture.sheet.get_on());
+
+    // Holding the key does not flicker, and other keys are left alone.
+    fixture.hold(" ");
+    fixture.press("x");
+    assert_eq!(fixture.calls(), ["switch"; 3]);
+    let switch = fixture.find("Read text in images");
+    assert_eq!(switch.accessible_checked(), Some(true));
+}
+
+#[test]
+fn a_click_beside_a_switch_only_takes_the_focus() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Age");
+    fixture.type_text("365");
+    let switch = fixture.find("Read text in images");
+    let (at, size) = (switch.absolute_position(), switch.size());
+    let middle = at.y + size.height / 2.0;
+    fixture.click(at.x + size.width / 2.0, middle);
+    assert_eq!(fixture.calls(), ["number 365"]);
+    assert_eq!(fixture.described(), "Read text in images");
+    fixture.click(at.x + 20.0, middle);
+    fixture.click(at.x + size.width - 20.0, middle);
+    assert_eq!(fixture.calls(), ["switch"; 2]);
+
+    let link = fixture.part(AccessibleRole::Button, "What is never saved, 3 rules");
+    let (at, size) = (link.absolute_position(), link.size());
+    let middle = at.y + size.height / 2.0;
+    fixture.click(at.x + size.width / 2.0, middle);
+    assert_eq!(fixture.calls(), [""; 0]);
+    fixture.click(at.x + size.width - 20.0, middle);
+    assert_eq!(fixture.calls(), ["link"]);
+}
+
+#[test]
+fn a_click_acts_after_what_was_typed_is_handed_over() {
+    i_slint_backend_testing::init_no_event_loop();
+    let click = |role, label: &str, right: bool| {
+        let fixture = Fixture::on_this_platform();
+        fixture.tab_to("Age");
+        fixture.type_text("365");
+        let part = fixture.part(role, label);
+        let (at, size) = (part.absolute_position(), part.size());
+        let x = if right { size.width - 20.0 } else { 20.0 };
+        fixture.click(at.x + x, at.y + size.height / 2.0);
+        fixture.calls()
+    };
+    let button = click(AccessibleRole::Button, "Compact the history file", false);
+    assert_eq!(button, ["number 365", "button"]);
+    let link = click(AccessibleRole::Button, "What is never saved, 3 rules", true);
+    assert_eq!(link, ["number 365", "link"]);
+    let switch = click(AccessibleRole::Switch, "Read text in images", true);
+    assert_eq!(switch, ["number 365", "switch"]);
+    let option = click(AccessibleRole::RadioButton, "dark", false);
+    assert_eq!(option, ["number 365", "choice 2"]);
+}
+
+#[test]
+fn a_part_shows_what_the_screen_gives_it() {
+    let fixture = Fixture::new();
+    fixture.sheet.set_on(true);
+    fixture.sheet.set_number(300);
+    fixture.sheet.set_chosen(1);
+    fixture.sheet.set_text("gvim".into());
+    wait(1);
+    assert_eq!(
+        fixture.find("Read text in images").accessible_checked(),
+        Some(true)
+    );
+    assert_eq!(fixture.age(), "300");
+    assert_eq!(fixture.find("light").accessible_checked(), Some(true));
+    let text = fixture.find("Program for editing");
+    assert_eq!(text.accessible_value().unwrap(), "gvim");
+    assert_eq!(fixture.calls(), [""; 0]);
+}
+
+#[test]
+fn a_locked_part_can_be_seen_but_not_changed() {
+    let fixture = Fixture::new();
+    fixture.sheet.set_separator(3);
+    fixture.sheet.set_locked(true);
+    fixture.sheet.set_held("This is always on.".into());
+    let size = LogicalSize::new(480.0, 700.0);
+    fixture.send(WindowEvent::Resized { size });
+    let parts = [
+        (AccessibleRole::Switch, "Read text in images"),
+        (AccessibleRole::Spinbox, "Age, days"),
+        (AccessibleRole::RadioGroup, "Light or dark"),
+        (AccessibleRole::RadioButton, "dark"),
+        (AccessibleRole::TextInput, "Program for editing"),
+        (AccessibleRole::List, "Apps to leave out"),
+        (AccessibleRole::ListItem, "mstsc.exe"),
+        (AccessibleRole::Button, "Compact the history file"),
+        (AccessibleRole::Button, "What is never saved, 3 rules"),
+    ];
+    for (role, label) in parts {
+        let part = fixture.part(role, label);
+        assert_eq!(part.accessible_enabled(), Some(false), "{label}");
+        let (at, size) = (part.absolute_position(), part.size());
+        for x in [20.0, size.width - 20.0] {
+            fixture.click(at.x + x, at.y + size.height.min(28.0) / 2.0);
+            fixture.press("7");
+            for key in [
+                Key::Return,
+                Key::Space,
+                Key::UpArrow,
+                Key::RightArrow,
+                Key::Delete,
+                Key::Backspace,
+            ] {
+                fixture.press(key);
+            }
+            assert_eq!(fixture.age(), "50", "{label}");
+        }
+        part.invoke_accessible_default_action();
+        part.invoke_accessible_increment_action();
+        part.invoke_accessible_decrement_action();
+        part.set_accessible_value("70");
+        fixture.press(Key::Tab);
+        assert_eq!(fixture.calls(), [""; 0], "{label}");
+    }
+    assert_eq!(fixture.age(), "50");
+    // Every part says why, the table and its line too.
+    assert_eq!(
+        ElementHandle::find_by_element_type_name(&fixture.sheet, "Sentence").count(),
+        helps().len()
+    );
+
+    // The description comes as ever.
+    fixture.tab_to("Images");
+    assert!(fixture.box_is_shown());
+    fixture.point_at(&fixture.find("Read text in images"));
+    wait(500);
+    assert_eq!(fixture.described(), "Read text in images");
+    assert!(fixture.box_is_shown());
+}
+
+#[test]
+fn number_is_changed_by_keyboard() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Age");
+    fixture.type_text("365");
+    // The 3 of 365 would throw away all but the last three days.
+    assert_eq!(fixture.calls(), [""; 0]);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["number 365"]);
+
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::UpArrow);
+    assert_eq!(fixture.calls(), [""; 0]);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), ["number 367"]);
+    assert_eq!(fixture.age(), "367");
+
+    // A key that is held runs, but nothing is handed over before it is let go and Enter pressed.
+    fixture.press(Key::Backtab);
+    fixture.hold(Key::DownArrow);
+    assert_eq!(fixture.age(), "363");
+    assert_eq!(fixture.calls(), [""; 0]);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["number 363"]);
+}
+
+#[test]
+fn number_stays_within_its_limits() {
+    let fixture = Fixture::new();
+    let limits = || fixture.notes().contains(&"Takes 20 to 1000.".into());
+    fixture.tab_to("Age");
+    fixture.type_text("5");
+    // It may become 500.
+    assert!(!limits());
+    fixture.press(Key::Return);
+    assert!(limits());
+    assert_eq!(fixture.age(), "5");
+    fixture.type_text("000");
+    assert!(limits());
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.age(), "50");
+    assert!(limits());
+    assert_eq!(fixture.calls(), [""; 0]);
+    // It was said, and there is nothing wrong any more.
+    fixture.press(Key::Tab);
+    assert!(!limits());
+
+    fixture.tab_to("Age");
+    fixture.type_text("999");
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::UpArrow);
+    assert_eq!(fixture.age(), "1000");
+    fixture.type_text("-.a");
+    assert_eq!(fixture.age(), "1000");
+
+    // No limit is not on offer here.
+    fixture.type_text("\u{8}\u{8}\u{8}\u{8}");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.age(), "");
+    assert!(limits());
+    assert_eq!(fixture.calls(), [""; 0]);
+}
+
+#[test]
+fn the_largest_number_is_exact() {
+    let fixture = Fixture::new();
+    let limits = || fixture.notes().contains(&"Takes 20 to 1000.".into());
+    fixture.sheet.set_maximum(10_000_000);
+    fixture.tab_to("Age");
+    for (typed, value) in [("9999999", 9_999_999), ("10000000", 10_000_000)] {
+        fixture.select_all();
+        fixture.type_text(typed);
+        assert!(!limits());
+        fixture.press(Key::Return);
+        assert_eq!(fixture.calls(), [format!("number {value}")]);
+        assert_eq!(fixture.sheet.get_number(), value);
+    }
+    fixture.select_all();
+    fixture.type_text("10000001");
+    assert!(limits());
+
+    // A wrong line in the settings file can lead to this one. Nobody typed it.
+    let fixture = Fixture::on_this_platform();
+    fixture.sheet.set_maximum(i32::MAX);
+    fixture.sheet.set_number(i32::MAX);
+    wait(1);
+    assert_eq!(fixture.age(), "2147483647");
+    assert_eq!(fixture.notes(), [""; 0]);
+    fixture.tab_to("Age");
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.notes(), [""; 0]);
+    assert_eq!(fixture.calls(), [""; 0]);
+}
+
+#[test]
+fn number_can_have_no_limit() {
+    let fixture = Fixture::new();
+    fixture.sheet.set_no_limit("no limit".into());
+    fixture.tab_to("Age");
+    fixture.press(Key::Backspace);
+    fixture.press(Key::Backspace);
+    assert_eq!(fixture.age(), "no limit");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["number 0"]);
+
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::Return);
+    fixture.type_text("0");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.age(), "no limit");
+    assert_eq!(fixture.calls(), [""; 0]);
+    fixture.type_text("30");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["number 30"]);
+}
+
+#[test]
+fn a_change_from_elsewhere_leaves_a_draft_alone() {
+    let fixture = Fixture::new();
+    fixture.sheet.set_maximum(10_000);
+    fixture.tab_to("Age");
+    fixture.type_text("365");
+    fixture.sheet.set_number(60);
+    wait(1);
+    assert_eq!(fixture.age(), "365");
+    fixture.type_text("0");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["number 3650"]);
+
+    // Without one, the field follows.
+    fixture.sheet.set_number(70);
+    wait(1);
+    assert_eq!(fixture.age(), "70");
+}
+
+/// The settings and the other screens stay when the person changes to another window. Only the list
+/// of clips closes then.
+#[test]
+fn another_window_leaves_a_draft_as_it_is() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Age");
+    fixture.type_text("20");
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    assert_eq!(fixture.calls(), [""; 0]);
+    assert_eq!(fixture.age(), "20");
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.type_text("0");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["number 200"]);
+}
+
+#[test]
+fn choice_is_changed_by_keyboard() {
+    let fixture = Fixture::new();
+    let long = names(&[
+        "always what the system is set to",
+        "always light, whatever happens",
+        "always dark, whatever happens",
+    ]);
+    fixture.tab_to("Light or dark");
+    for options in [names(&["system", "light", "dark"]), long] {
+        fixture.sheet.set_options(options);
+        fixture.press(Key::RightArrow);
+        fixture.press(Key::RightArrow);
+        // There is nothing after the last one or before the first.
+        fixture.press(Key::RightArrow);
+        assert_eq!(fixture.sheet.get_chosen(), 2);
+        fixture.press(Key::LeftArrow);
+        fixture.press(Key::LeftArrow);
+        fixture.press(Key::LeftArrow);
+        assert_eq!(
+            fixture.calls(),
+            ["choice 1", "choice 2", "choice 1", "choice 0"]
+        );
+
+        // Holding the key goes one step, and up and down change nothing.
+        fixture.hold(Key::RightArrow);
+        assert_eq!(fixture.calls(), ["choice 1"]);
+        fixture.press(Key::UpArrow);
+        fixture.press(Key::DownArrow);
+        assert_eq!(fixture.calls(), [""; 0]);
+        fixture.press(Key::LeftArrow);
+        fixture.calls();
+    }
+
+    let label = fixture.find("Light or dark").absolute_position();
+    let first = fixture
+        .find("always what the system is set to")
+        .absolute_position();
+    let last = fixture
+        .find("always dark, whatever happens")
+        .absolute_position();
+    assert!(first.y < last.y);
+    assert!(first.x > label.x + 8.0, "not set in");
+}
+
+#[test]
+fn a_text_of_their_own_belongs_to_the_last_option() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Between pasted clips");
+    for _ in 0..3 {
+        fixture.press(Key::RightArrow);
+    }
+    assert_eq!(
+        fixture.calls(),
+        ["separator 1", "separator 2", "separator 3"]
+    );
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.described(), "Own text");
+    fixture.type_text(" / ");
+    // The click takes the field away, but not before the text is handed over.
+    let comma = fixture.find("comma");
+    let (at, size) = (comma.absolute_position(), comma.size());
+    fixture.click(at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert_eq!(fixture.calls(), ["own  / ", "separator 2"]);
+    let mut field = ElementHandle::find_by_accessible_label(&fixture.sheet, "Own text");
+    assert!(field.next().is_none());
+}
+
+#[test]
+fn the_wheel_changes_nothing() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Age");
+    for label in ["Age, days", "dark", "Program for editing", "mstsc.exe"] {
+        let part = fixture.find(label);
+        part.scroll(0.0, 40.0);
+        part.scroll(0.0, -40.0);
+        wait(1);
+    }
+    assert_eq!(fixture.age(), "50");
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), [""; 0]);
+}
+
+#[test]
+fn text_is_changed_by_keyboard() {
+    let fixture = Fixture::new();
+    let value = || fixture.find("Program for editing").accessible_value();
+    fixture.tab_to("Program for editing");
+    fixture.press(Key::End);
+    fixture.type_text(" -n");
+    assert_eq!(fixture.calls(), [""; 0]);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text winword.exe -n", "accepted"]);
+
+    fixture.type_text("x");
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), ["text winword.exe -nx"]);
+    assert_eq!(value().unwrap(), "winword.exe -nx");
+}
+
+#[test]
+fn text_that_is_refused_goes_back() {
+    let fixture = Fixture::new();
+    let value = || {
+        fixture
+            .find("Program for editing")
+            .accessible_value()
+            .unwrap()
+    };
+    let refused = || fixture.notes().contains(&"That is not a name.".into());
+    fixture.sheet.set_text("".into());
+    fixture.tab_to("Program for editing");
+    fixture.type_text("bad");
+    fixture.press(Key::Return);
+    // It can still be put right.
+    assert_eq!(fixture.calls(), ["text bad"]);
+    assert_eq!(value(), "bad");
+    assert!(refused());
+    fixture.type_text("ly");
+    assert!(!refused());
+    fixture.press(Key::Backspace);
+    fixture.press(Key::Backspace);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), ["text bad"]);
+    assert_eq!(value(), "");
+    assert!(refused());
+
+    // Leaving asks no second time for what Enter was refused.
+    fixture.press(Key::Backtab);
+    assert!(!refused());
+    fixture.type_text("bad");
+    fixture.press(Key::Return);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), ["text bad"]);
+    assert!(refused());
+}
+
+#[test]
+fn every_text_line_is_as_wide_as_the_others() {
+    let fixture = Fixture::new();
+    fixture.sheet.set_separator(3);
+    wait(1);
+    let widths: Vec<_> = ["Program for editing", "Own text"]
+        .map(|label| {
+            let fields = fixture
+                .part(AccessibleRole::TextInput, label)
+                .query_descendants()
+                .match_inherits("Field")
+                .find_all();
+            fields[0].size().width
+        })
+        .to_vec();
+    assert!(widths[0] >= 180.0);
+    assert_eq!(widths[0], widths[1]);
+}
+
+#[test]
+fn list_is_changed_by_keyboard() {
+    let fixture = Fixture::new();
+    fixture.sheet.global::<Keys>().set_is_mac(true);
+    fixture.tab_to("Apps to leave out");
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::Return);
+    fixture.press(Key::End);
+    for _ in 0..4 {
+        fixture.press(Key::Backspace);
+    }
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc"]);
+
+    // Several can be added in a row.
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::Return);
+    fixture.type_text("a b");
+    fixture.press(Key::Return);
+    fixture.type_text("c");
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["add a b", "add c"]);
+    assert_eq!(fixture.entries(), ["KeePassXC.exe", "mstsc", "a b", "c"]);
+
+    // The line that adds cannot be removed. The key that a Mac calls delete is Backspace.
+    fixture.press(Key::Delete);
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Delete);
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Backspace);
+    assert_eq!(fixture.calls(), ["remove 3 c", "remove 1 mstsc"]);
+    assert_eq!(fixture.entries(), ["KeePassXC.exe", "a b"]);
+
+    // There is no way back from it, so nothing but the bare key will do.
+    for held in [Key::Control, Key::Shift, Key::Alt] {
+        fixture.with(held, Key::Delete);
+    }
+    fixture.hold("x");
+    assert_eq!(fixture.calls(), [""; 0]);
+
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.described(), "Compact the history file");
+}
+
+#[test]
+fn shift_and_tab_leave_an_entry_like_tab() {
+    let fixture = Fixture::new();
+    for (key, next) in [
+        (Key::Backtab, "Program for editing"),
+        (Key::Tab, "Compact the history file"),
+    ] {
+        fixture.tab_to("Apps to leave out");
+        while fixture.entries().len() > fixture.current() {
+            fixture.press(Key::DownArrow);
+        }
+        fixture.press(Key::Return);
+        fixture.type_text("k");
+        fixture.press(key);
+        assert_eq!(fixture.described(), next);
+        assert_eq!(fixture.calls(), ["add k"]);
+        assert!(!fixture.is_writing());
+    }
+}
+
+#[test]
+fn esc_hands_nothing_over() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Apps to leave out");
+    fixture.press(Key::Escape);
+    assert!(!fixture.box_is_shown());
+    fixture.press(Key::Return);
+    fixture.type_text("k");
+    // The text and the line go in one step.
+    fixture.press(Key::Escape);
+    assert!(!fixture.is_writing());
+    assert_eq!(fixture.calls(), [""; 0]);
+    assert_eq!(fixture.entries(), ["KeePassXC.exe", "mstsc.exe"]);
+    fixture.press(Key::Return);
+    assert!(fixture.is_writing());
+    fixture.press(Key::Escape);
+    assert!(!fixture.is_writing());
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), ["escaped"]);
+}
+
+#[test]
+fn list_keeps_an_entry_that_is_refused() {
+    let fixture = Fixture::new();
+    let refused = || fixture.notes().contains(&"That is not a name.".into());
+    fixture.tab_to("Apps to leave out");
+    fixture.press(Key::Return);
+    fixture.select_all();
+    fixture.type_text("bad");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["change 0 KeePassXC.exe to bad"]);
+    assert!(refused());
+    let field = fixture.part(AccessibleRole::TextInput, "Apps to leave out");
+    assert_eq!(field.accessible_value().unwrap(), "bad");
+
+    // Emptying an entry does not remove it, because that could switch off a privacy rule.
+    for _ in 0..3 {
+        fixture.press(Key::Backspace);
+    }
+    fixture.press(Key::Return);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), [""; 0]);
+    assert_eq!(fixture.entries(), ["KeePassXC.exe", "mstsc.exe"]);
+    assert!(refused());
+    fixture.press(Key::Tab);
+    assert!(!refused());
+}
+
+#[test]
+fn a_list_that_changes_underneath_keeps_its_other_entries() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Apps to leave out");
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::Return);
+    fixture.press(Key::End);
+    fixture.type_text("2");
+    fixture.entries.insert(0, "first.exe".into());
+    wait(1);
+    let field = fixture.part(AccessibleRole::TextInput, "Apps to leave out");
+    assert_eq!(field.accessible_value().unwrap(), "mstsc.exe2");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc.exe2"]);
+    let all = ["first.exe", "KeePassXC.exe", "mstsc.exe"];
+    assert_eq!(fixture.entries(), all);
+
+    // The same without a letter typed before the change.
+    fixture.press(Key::Escape);
+    fixture.press(Key::Return);
+    fixture.entries.remove(0);
+    // Even as a new model, which builds every line anew.
+    let entries: Vec<_> = fixture.entries.iter().collect();
+    fixture
+        .sheet
+        .set_entries(ModelRc::new(VecModel::from(entries)));
+    wait(1);
+    assert!(fixture.is_writing());
+    fixture.press(Key::End);
+    fixture.type_text("3");
+    fixture.press(Key::Return);
+    assert_eq!(
+        fixture.calls(),
+        ["change 1 KeePassXC.exe to KeePassXC.exe3"]
+    );
+    assert_eq!(fixture.entries(), ["KeePassXC.exe", "mstsc.exe"]);
+}
+
+#[test]
+fn handing_over_an_entry_may_move_the_others() {
+    let fixture = Fixture::new();
+    let click = |label: &str| {
+        let at = fixture.find(label).absolute_position();
+        fixture.click(at.x + 20.0, at.y + 10.0);
+    };
+    click("KeePassXC.exe");
+    fixture.press(Key::End);
+    fixture.type_text("2");
+    *fixture.intruder.borrow_mut() = Some("first.exe".into());
+    // Where it was clicked, another entry stands now.
+    click("mstsc.exe");
+    assert!(!fixture.is_writing());
+    assert_eq!(
+        fixture.calls(),
+        ["change 0 KeePassXC.exe to KeePassXC.exe2"]
+    );
+    let all = ["first.exe", "KeePassXC.exe2", "mstsc.exe"];
+    assert_eq!(fixture.entries(), all);
+
+    click("KeePassXC.exe2");
+    fixture.press(Key::End);
+    fixture.type_text("3");
+    *fixture.intruder.borrow_mut() = Some("second.exe".into());
+    fixture.point_at(&fixture.find("mstsc.exe"));
+    let remove = fixture.find("Remove").absolute_position();
+    fixture.click(remove.x + 10.0, remove.y + 10.0);
+    assert_eq!(
+        fixture.calls(),
+        [
+            "change 1 KeePassXC.exe2 to KeePassXC.exe23",
+            "remove 2 mstsc.exe"
+        ]
+    );
+    let all = ["second.exe", "first.exe", "KeePassXC.exe23", "mstsc.exe"];
+    assert_eq!(fixture.entries(), all);
+}
+
+#[test]
+fn list_works_with_the_pointer() {
+    let fixture = Fixture::new();
+    let click = |label: &str| {
+        fixture
+            .find(label)
+            .mock_single_click(PointerEventButton::Left);
+        wait(1);
+    };
+    click("Add an app");
+    fixture.type_text("new");
+    // Going on to another entry takes what was typed as a new one, not as a change to that entry.
+    click("mstsc.exe");
+    assert_eq!(fixture.calls(), ["add new"]);
+    fixture.press(Key::End);
+    fixture.type_text("2");
+    click("Add an app");
+    assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc.exe2"]);
+    fixture.type_text("third");
+    fixture.press(Key::Return);
+    assert_eq!(
+        fixture.entries(),
+        ["KeePassXC.exe", "mstsc.exe2", "new", "third"]
+    );
+    assert_eq!(fixture.calls(), ["add third"]);
+    fixture.press(Key::Escape);
+    assert!(!fixture.is_writing());
+
+    fixture.point_at(&fixture.find("KeePassXC.exe"));
+    click("Remove");
+    assert_eq!(fixture.calls(), ["remove 0 KeePassXC.exe"]);
+}
+
+#[test]
+fn button_is_pressed_by_keyboard() {
+    let fixture = Fixture::new();
+    for (label, call) in [
+        ("Compact the history file", "button"),
+        ("What is never saved", "link"),
+    ] {
+        fixture.tab_to(label);
+        fixture.press(" ");
+        fixture.press(Key::Return);
+        fixture.hold(Key::Return);
+        assert_eq!(fixture.calls(), [call; 3]);
+        assert!(!fixture.box_is_shown());
+    }
+}
+
+#[test]
+fn the_lines_of_a_table_are_set_in() {
+    let fixture = Fixture::new();
+    let table = fixture.part(AccessibleRole::Groupbox, "Age by kind");
+    let line = fixture.part(AccessibleRole::Spinbox, "Images, days");
+    let (at, inner) = (table.absolute_position(), line.absolute_position());
+    assert!(inner.x > at.x && inner.y > at.y);
+    let (all, line) = (table.size(), line.size());
+    assert_eq!(inner.x + line.width, at.x + all.width);
+    assert!(inner.y + line.height <= at.y + all.height);
+    fixture.tab_to("Images");
+    fixture.type_text("30");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["images 30"]);
+}
+
+#[test]
+fn long_texts_are_not_cut_without_a_mark() {
+    let fixture = Fixture::new();
+    let size = LogicalSize::new(480.0, 1600.0);
+    fixture.send(WindowEvent::Resized { size });
+    fixture.sheet.set_separator(3);
+    wait(1);
+    let long = |text: &str| SharedString::from(format!("{text} and as much of it again").repeat(3));
+    let texts = helps().map(|text| Help {
+        label: long(&text.label),
+        ..text
+    });
+    fixture.sheet.set_unit("".into());
+    let height = |text: &Help| fixture.starting_with(&text.label).size().height;
+    let before = helps().map(|text| height(&text));
+    fixture
+        .sheet
+        .set_helps(ModelRc::new(VecModel::from(texts.to_vec())));
+    fixture.sheet.set_text(long("C:\\Programs").clone());
+    wait(1);
+
+    // Labels go on in the next line. A button has only one line.
+    for (index, before) in before.into_iter().enumerate() {
+        let grows = height(&texts[index]) > before + 10.0;
+        assert_eq!(grows, index != 5, "{}", texts[index].label);
+    }
+
+    let marks = || ElementHandle::find_by_element_type_name(&fixture.sheet, "Cut").count();
+    assert_eq!(marks(), 0);
+    fixture.tab_to(&texts[3].label);
+    fixture.press(Key::Home);
+    assert_eq!(marks(), 1);
+    for _ in 0..60 {
+        fixture.press(Key::RightArrow);
+    }
+    assert_eq!(marks(), 2);
+    fixture.press(Key::End);
+    assert_eq!(marks(), 1);
+}
+
+#[test]
+fn a_text_with_one_line_ends_with_a_mark_when_it_is_cut() {
+    let (fixture, screen) = Fixture::drawn(380, 800);
+    let rows = |fixture: &Fixture, text: &str| {
+        let field = fixture.part(AccessibleRole::TextInput, "Program for editing");
+        let number = fixture.part(AccessibleRole::Spinbox, "Age, days");
+        let link = fixture.starting_with("What is never saved");
+        [
+            ("option", fixture.part(AccessibleRole::RadioButton, text)),
+            ("text", field),
+            ("entry", fixture.part(AccessibleRole::ListItem, text)),
+            ("last line", fixture.part(AccessibleRole::Button, text)),
+            ("no limit", number),
+            ("state", link),
+            ("button", fixture.starting_with("W button")),
+        ]
+        .map(|(name, element)| (name, element.absolute_position(), element.size()))
+    };
+    for (letters, cut) in [(3, false), (80, true)] {
+        let text = "W".repeat(letters);
+        let sheet = &fixture.sheet;
+        sheet.set_options(names(&["none", &text, "both of them for sure"]));
+        sheet.set_text(text.as_str().into());
+        sheet.set_no_limit(text.as_str().into());
+        sheet.set_number(0);
+        sheet.set_add(text.as_str().into());
+        sheet.set_state(text.as_str().into());
+        fixture.entries.set_row_data(0, text.as_str().into());
+        let mut texts = helps();
+        texts[5].label = format!("W button {text}").into();
+        sheet.set_helps(ModelRc::new(VecModel::from(texts.to_vec())));
+        wait(1);
+        let picture = draw(&screen);
+        for (name, at, size) in rows(&fixture, &text) {
+            // Neither the round corners nor the arrow of a link.
+            let right = at.x + size.width - if name == "state" { 24.0 } else { 9.0 };
+            let left = right - 60.0f32.min(size.width - 20.0);
+            let middle = at.y + size.height / 2.0;
+            let ends = ends_with_dots(&picture, 380, left..right, middle);
+            assert_eq!(ends, cut, "{name} with {letters} letters");
+        }
+    }
+}
+
+#[test]
+fn only_a_text_that_was_refused_has_the_colour_for_it() {
+    let (fixture, screen) = Fixture::drawn(480, 440);
+    let refused = Rgb8Pixel::new(0xf4, 0xc3, 0xc3);
+    let is_drawn = || draw(&screen).contains(&refused);
+    fixture.tab_to("Age");
+    fixture.type_text("5");
+    assert!(!is_drawn());
+    fixture.press(Key::Return);
+    assert!(is_drawn());
+    fixture.press(Key::Tab);
+    assert!(!is_drawn());
+    fixture.press(Key::Backtab);
+    fixture.type_text("5000");
+    assert!(is_drawn());
+    fixture.press(Key::Escape);
+    fixture.press(Key::Escape);
+
+    fixture.sheet.set_maximum(i32::MAX);
+    fixture.sheet.set_number(i32::MAX);
+    wait(1);
+    assert!(!is_drawn());
+
+    // Another entry has nothing to do with the one that was refused.
+    let click = |label: &str| {
+        let at = fixture.find(label).absolute_position();
+        fixture.click(at.x + 20.0, at.y + 10.0);
+    };
+    click("Add an app");
+    fixture.type_text("bad");
+    fixture.press(Key::Return);
+    assert!(is_drawn());
+    click("mstsc.exe");
+    assert!(fixture.is_writing());
+    assert!(!is_drawn());
+}
+
+/// Writes this into the last line of the list and leaves it there.
+fn write_an_entry(fixture: &Fixture, text: &str) {
+    fixture.tab_to("Apps to leave out");
+    while fixture.current() < fixture.entries().len() {
+        fixture.press(Key::DownArrow);
+    }
+    fixture.press(Key::Return);
+    fixture.type_text(text);
+}
+
+#[test]
+fn a_click_acts_although_it_moves_the_rows() {
+    i_slint_backend_testing::init_no_event_loop();
+    let button = "Compact the history file";
+    // An option is a little lower than the others.
+    let click = |fixture: &Fixture, label: &str, down: f32| {
+        let part = fixture.find(label);
+        let (at, size) = (part.absolute_position(), part.size());
+        fixture.click(at.x + 20.0, at.y + down.min(size.height - 2.0));
+        at.y
+    };
+    for down in [4.0, 10.0, 14.0, 20.0, 24.0] {
+        // A new entry makes the list a row longer.
+        for (label, call) in [
+            (button, "button"),
+            ("What is never saved, 3 rules", "link"),
+            ("comma", "separator 2"),
+        ] {
+            let fixture = Fixture::on_this_platform();
+            write_an_entry(&fixture, "foo.exe");
+            let before = click(&fixture, label, down);
+            assert_eq!(fixture.calls(), ["add foo.exe", call], "{label} at {down}");
+            assert!(fixture.find(label).absolute_position().y > before + 20.0);
+        }
+
+        // A number that is refused gets a sentence below it.
+        let fixture = Fixture::on_this_platform();
+        fixture.tab_to("Age");
+        fixture.type_text("5");
+        click(&fixture, "dark", down);
+        assert_eq!(fixture.notes(), ["Takes 20 to 1000."]);
+        assert_eq!(fixture.calls(), ["choice 2"], "at {down}");
+
+        // The sentence goes when the focus moves on.
+        click(&fixture, button, down);
+        assert_eq!(fixture.notes(), [""; 0]);
+        assert_eq!(fixture.calls(), ["button"], "at {down}");
+    }
+}
+
+#[test]
+fn a_short_tap_acts_after_what_was_typed_is_handed_over() {
+    i_slint_backend_testing::init_no_event_loop();
+    let button = PointerEventButton::Left;
+    // The page waits for 100 ms before it lets a control have the finger.
+    for held in [20, 60, 99, 150] {
+        for (label, call) in [
+            ("Read text", "switch"),
+            ("dark", "choice 1"),
+            ("Export", "button"),
+            ("Rules", "link"),
+        ] {
+            for (typed, handed_over) in [("365", vec!["number 365"]), ("5", vec![])] {
+                let page = Page::new().unwrap();
+                let calls = Rc::new(RefCell::new(Vec::<String>::new()));
+                let log = calls.clone();
+                page.on_did(move |what| log.borrow_mut().push(what.into()));
+                page.show().unwrap();
+                send(&page, WindowEvent::WindowActiveChanged(true));
+                press(&page, Key::Tab);
+                press(&page, typed);
+                let part = ElementHandle::find_by_accessible_label(&page, label).next();
+                let at = part.unwrap().absolute_position();
+                let position = LogicalPosition::new(at.x + 20.0, at.y + 14.0);
+                send(&page, WindowEvent::PointerMoved { position });
+                send(&page, WindowEvent::PointerPressed { position, button });
+                wait(held - 1);
+                send(&page, WindowEvent::PointerReleased { position, button });
+                let expected = [handed_over, vec![call]].concat();
+                assert_eq!(calls.take(), expected, "{held} ms after {typed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_whole_click_acts() {
+    let fixture = Fixture::new();
+    for label in [
+        "Compact the history file",
+        "What is never saved, 3 rules",
+        "Read text in images",
+        "dark",
+    ] {
+        let at = fixture.find(label).absolute_position();
+        let position = LogicalPosition::new(at.x + 20.0, at.y + 14.0);
+        for (button, end) in [
+            (PointerEventButton::Left, at.y + 60.0),
+            (PointerEventButton::Right, at.y + 14.0),
+        ] {
+            fixture.send(WindowEvent::PointerMoved { position });
+            fixture.send(WindowEvent::PointerPressed { position, button });
+            let position = LogicalPosition::new(at.x + 20.0, end);
+            fixture.send(WindowEvent::PointerMoved { position });
+            fixture.send(WindowEvent::PointerReleased { position, button });
+            assert_eq!(fixture.calls(), [""; 0], "{label} with {button:?}");
+        }
+    }
+}
+
+#[test]
+fn a_double_click_on_remove_removes_one_entry() {
+    let fixture = Fixture::new();
+    for name in ["a.exe", "b.exe"] {
+        fixture.entries.push(name.into());
+    }
+    fixture.point_at(&fixture.find("KeePassXC.exe"));
+    let at = fixture.find("Remove").absolute_position();
+    let click = || fixture.click(at.x + 20.0, at.y + 14.0);
+    click();
+    wait(100);
+    click();
+    assert_eq!(fixture.calls(), ["remove 0 KeePassXC.exe"]);
+    // Nor does the second one open the entry that has come to stand there.
+    assert!(!fixture.is_writing());
+
+    wait(400);
+    click();
+    assert_eq!(fixture.calls(), ["remove 0 mstsc.exe"]);
+    assert_eq!(fixture.entries(), ["a.exe", "b.exe"]);
+}
+
+#[test]
+fn backspace_removes_an_entry_only_on_a_mac() {
+    let fixture = Fixture::new();
+    let keys = fixture.sheet.global::<Keys>();
+    assert_eq!(keys.get_is_mac(), cfg!(target_os = "macos"));
+    for (is_mac, calls) in [(false, vec![]), (true, vec!["remove 0 KeePassXC.exe"])] {
+        keys.set_is_mac(is_mac);
+        fixture.tab_to("Apps to leave out");
+        fixture.press(Key::Backspace);
+        assert_eq!(fixture.calls(), calls);
+    }
+    // The key with the other name does it everywhere.
+    keys.set_is_mac(false);
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.calls(), ["remove 0 mstsc.exe"]);
+}
+
+#[test]
+fn backspace_after_enter_was_meant_for_the_text() {
+    i_slint_backend_testing::init_no_event_loop();
+    // Two entries and one letter more in the second of them, and Enter.
+    let written = |is_mac| {
+        let fixture = Fixture::on_this_platform();
+        fixture.sheet.global::<Keys>().set_is_mac(is_mac);
+        fixture.tab_to("Apps to leave out");
+        fixture.press(Key::DownArrow);
+        fixture.press(Key::Return);
+        fixture.press(Key::End);
+        fixture.type_text("x");
+        fixture.press(Key::Return);
+        assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc.exex"]);
+        fixture
+    };
+    for is_mac in [false, true] {
+        let fixture = written(is_mac);
+        fixture.press(Key::Backspace);
+        wait(900);
+        fixture.press(Key::Backspace);
+        assert_eq!(fixture.calls(), [""; 0]);
+        wait(100);
+        fixture.press(Key::Backspace);
+        let removed = if is_mac {
+            vec!["remove 1 mstsc.exex"]
+        } else {
+            vec![]
+        };
+        assert_eq!(fixture.calls(), removed);
+    }
+
+    // Whoever goes to another entry first means that one.
+    let fixture = written(true);
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Backspace);
+    assert_eq!(fixture.calls(), ["remove 0 KeePassXC.exe"]);
+    let fixture = written(true);
+    let at = fixture.find("KeePassXC.exe").absolute_position();
+    fixture.click(at.x + 20.0, at.y + 10.0);
+    fixture.press(Key::Escape);
+    assert!(!fixture.is_writing());
+    fixture.press(Key::Backspace);
+    assert_eq!(fixture.calls(), ["remove 0 KeePassXC.exe"]);
+}
+
+#[test]
+fn an_entry_can_be_removed_while_it_is_open() {
+    let fixture = Fixture::new();
+    let removes = || {
+        let words = ElementHandle::find_by_accessible_label(&fixture.sheet, "Remove");
+        words
+            .filter(|word| word.accessible_role() == Some(AccessibleRole::Button))
+            .count()
+    };
+    let entry = fixture.find("mstsc.exe");
+    let (at, size) = (entry.absolute_position(), entry.size());
+    // A finger leaves no pointer behind, and the word only comes up under it.
+    let tap = |x: f32| {
+        let position = LogicalPosition::new(x, at.y + 14.0);
+        let button = PointerEventButton::Left;
+        fixture.send(WindowEvent::PointerPressed { position, button });
+        fixture.send(WindowEvent::PointerReleased { position, button });
+        fixture.send(WindowEvent::PointerExited);
+    };
+    let end = at.x + size.width - 20.0;
+    tap(end);
+    assert!(fixture.is_writing());
+    assert_eq!(removes(), 1);
+    // The second half of a double tap.
+    wait(100);
+    tap(end);
+    assert!(fixture.is_writing());
+    assert_eq!(fixture.calls(), [""; 0]);
+
+    // What was typed is not handed over first.
+    fixture.type_text("x");
+    wait(500);
+    tap(end);
+    assert_eq!(fixture.calls(), ["remove 1 mstsc.exe"]);
+    assert_eq!(fixture.entries(), ["KeePassXC.exe"]);
+    assert!(!fixture.is_writing());
+    assert_eq!(removes(), 0);
+
+    // There is nothing to remove yet in the line that adds.
+    wait(500);
+    fixture.press(Key::Return);
+    assert!(fixture.is_writing());
+    assert_eq!(removes(), 0);
+}
+
+impl Fixture {
+    /// What a screen reader says when the list has the focus. The testing backend cannot ask for it.
+    fn line_read_out(&self) -> Option<SharedString> {
+        use slint::private_unstable_api::re_exports::{
+            AccessibleStringProperty, WindowInner, vtable::VRc,
+        };
+        let tree = WindowInner::from_pub(self.sheet.window()).component();
+        let tree = VRc::borrow_pin(&tree);
+        let mut items = 0..tree.as_ref().get_item_tree().len() as u32;
+        let list = items.find(|item| tree.as_ref().accessible_role(*item) == AccessibleRole::List);
+        let mut line = SharedString::new();
+        let what = AccessibleStringProperty::DelegateFocus;
+        let given = tree.as_ref();
+        assert!(given.accessible_string_property(list.unwrap(), what, &mut line));
+
+        let lines = self.part(AccessibleRole::List, "Apps to leave out");
+        lines
+            .query_descendants()
+            .match_predicate(move |part| {
+                let index = part.accessible_item_index();
+                index.is_some_and(|index| line == index.to_string().as_str())
+            })
+            .find_first()?
+            .accessible_label()
+    }
+}
+
+#[test]
+fn a_screen_reader_goes_through_every_line_of_a_list() {
+    let fixture = Fixture::new();
+    let list = fixture.part(AccessibleRole::List, "Apps to leave out");
+    fixture.tab_to("Apps to leave out");
+    for line in ["KeePassXC.exe", "mstsc.exe", "Add an app"] {
+        assert_eq!(fixture.line_read_out().unwrap(), line);
+        fixture.press(Key::DownArrow);
+    }
+    assert_eq!(list.accessible_item_count(), Some(3));
+
+    // Nothing can be added to a locked one, and the keys do not go where nothing is.
+    fixture.sheet.set_locked(true);
+    wait(1);
+    assert_eq!(list.accessible_item_count(), Some(2));
+    assert_eq!(fixture.line_read_out().unwrap(), "mstsc.exe");
+    fixture.press(Key::DownArrow);
+    assert_eq!(fixture.line_read_out().unwrap(), "mstsc.exe");
+}
+
+#[test]
+fn the_keys_stay_on_a_line_of_a_list_that_changes() {
+    let fixture = Fixture::new();
+    for name in ["a.exe", "b.exe", "c.exe"] {
+        fixture.entries.push(name.into());
+    }
+    fixture.tab_to("Apps to leave out");
+    for _ in 0..4 {
+        fixture.press(Key::DownArrow);
+    }
+    assert_eq!(fixture.current(), 4);
+    fixture.sheet.set_entries(names(&["one", "two"]));
+    wait(1);
+    fixture.press(Key::UpArrow);
+    assert_eq!(fixture.current(), 1);
+
+    // An entry that comes from elsewhere does not push the keys off the line that adds.
+    fixture.sheet.set_entries(fixture.entries.clone().into());
+    write_an_entry(&fixture, "");
+    fixture.entries.push("d.exe".into());
+    wait(1);
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.current(), 6);
+}
+
+#[test]
+fn a_held_key_does_one_thing_in_a_list() {
+    i_slint_backend_testing::init_no_event_loop();
+    let space = SharedString::from(" ");
+    for key in [space.clone(), Key::Return.into()] {
+        for (line, field, text) in [
+            (0, "Apps to leave out", "KeePassXC.exe"),
+            (2, "Add an app", ""),
+        ] {
+            let fixture = Fixture::on_this_platform();
+            fixture.tab_to("Apps to leave out");
+            for _ in 0..line {
+                fixture.press(Key::DownArrow);
+            }
+            fixture.hold(key.clone());
+            assert!(fixture.is_writing(), "{key:?} on line {line}");
+            let field = fixture.part(AccessibleRole::TextInput, field);
+            assert_eq!(field.accessible_value().unwrap(), text);
+
+            // From then on it writes as ever.
+            fixture.press(Key::End);
+            fixture.hold(space.clone());
+            let blanks = field.accessible_value().unwrap();
+            assert_eq!(blanks, format!("{text}    "));
+            fixture.type_text("a");
+            fixture.hold(Key::Return);
+            assert_eq!(fixture.calls().len(), 1);
+            // Several can be added in a row, so the line that adds stays open.
+            assert_eq!(fixture.is_writing(), line == 2);
+        }
+    }
+
+    let fixture = Fixture::on_this_platform();
+    fixture.tab_to("Program for editing");
+    fixture.type_text("x");
+    fixture.hold(Key::Return);
+    assert_eq!(fixture.calls(), ["text x", "accepted"]);
+}
+
+#[test]
+fn holding_esc_closes_one_thing() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Apps to leave out");
+    fixture.hold(Key::Escape);
+    assert!(!fixture.box_is_shown());
+    fixture.press(Key::Return);
+    fixture.type_text("x");
+    fixture.hold(Key::Escape);
+    assert!(!fixture.is_writing());
+    assert_eq!(fixture.calls(), [""; 0]);
+    fixture.hold(Key::Escape);
+    assert_eq!(fixture.calls(), ["escaped"]);
+}
+
+#[test]
+fn the_box_of_a_high_list_spares_its_heading_and_goes_with_the_keys() {
+    i_slint_backend_testing::init_no_event_loop();
+    for (key, opens) in [
+        (Key::DownArrow, false),
+        (Key::Return, true),
+        (Key::Space, true),
+    ] {
+        let fixture = Fixture::on_this_platform();
+        for index in 0..14 {
+            fixture.entries.push(format!("program-{index}.exe").into());
+        }
+        // Scrolled so far that the list begins where the window does, and goes on below it.
+        fixture.sheet.set_edge(-110.0);
+        wait(1);
+        fixture.tab_to("Apps to leave out");
+        let list = fixture.part(AccessibleRole::List, "Apps to leave out");
+        let (at, size) = (list.absolute_position(), list.size());
+        assert!(size.height > 440.0);
+        let heading = Area {
+            x: at.x,
+            y: at.y,
+            width: size.width,
+            height: 28.0,
+        };
+        let found = box_in(&fixture.sheet).unwrap();
+        assert!(!found.meets(heading), "{found:?} on {heading:?}");
+        fixture.press(key);
+        assert!(!fixture.box_is_shown(), "{opens}");
+        assert_eq!(fixture.is_writing(), opens);
+    }
+}
+
+#[test]
+fn a_part_that_is_locked_hands_no_draft_over() {
+    i_slint_backend_testing::init_no_event_loop();
+    for label in ["Age", "Program for editing", "Apps to leave out"] {
+        let fixture = Fixture::on_this_platform();
+        fixture.tab_to(label);
+        let role = match label {
+            "Age" => AccessibleRole::Spinbox,
+            _ => AccessibleRole::TextInput,
+        };
+        if label == "Apps to leave out" {
+            fixture.press(Key::Return);
+        }
+        fixture.type_text("7");
+        fixture.sheet.set_locked(true);
+        wait(1);
+        fixture.type_text("8");
+        let name = if label == "Age" { "Age, days" } else { label };
+        let value = fixture.part(role, name).accessible_value().unwrap();
+        assert!(value.contains('7') && !value.contains('8'), "{value}");
+        fixture.press(Key::Return);
+        fixture.press(Key::Tab);
+        assert_eq!(fixture.calls(), [""; 0], "{label}");
+        assert_eq!(fixture.entries(), ["KeePassXC.exe", "mstsc.exe"]);
+        // Nothing was wrong with it.
+        assert_eq!(fixture.notes(), [""; 0], "{label}");
+        assert!(!fixture.is_writing());
+    }
+
+    // A line that was open keeps its place and offers nothing.
+    let fixture = Fixture::on_this_platform();
+    write_an_entry(&fixture, "k");
+    fixture.sheet.set_held("Not now.".into());
+    fixture.sheet.set_locked(true);
+    wait(1);
+    let field = fixture.part(AccessibleRole::TextInput, "Add an app");
+    let (at, size) = (field.absolute_position(), field.size());
+    for held in ElementHandle::find_by_element_type_name(&fixture.sheet, "Sentence") {
+        let (top, height) = (held.absolute_position().y, held.size().height);
+        assert!(top >= at.y + size.height || top + height <= at.y, "{top}");
+    }
+    fixture.press(Key::Escape);
+    fixture.press(Key::Return);
+    assert!(!fixture.is_writing());
+    assert_eq!(fixture.calls(), [""; 0]);
+}
+
+#[test]
+fn a_click_beside_the_text_of_an_open_line_does_nothing() {
+    i_slint_backend_testing::init_no_event_loop();
+    for (line, label) in [(0, "Apps to leave out"), (2, "Add an app")] {
+        let fixture = Fixture::on_this_platform();
+        fixture.tab_to("Apps to leave out");
+        for _ in 0..line {
+            fixture.press(Key::DownArrow);
+        }
+        fixture.press(Key::Return);
+        fixture.type_text("ke");
+        let field = fixture.part(AccessibleRole::TextInput, label);
+        let (at, size) = (field.absolute_position(), field.size());
+        let text = field.accessible_value();
+        for y in [at.y - 2.0, at.y + size.height + 2.0] {
+            fixture.click(at.x + 60.0, y);
+            assert_eq!(fixture.calls(), [""; 0], "{label} at {y}");
+            assert!(fixture.is_writing());
+            assert_eq!(field.accessible_value(), text);
+        }
+        fixture.press(Key::Return);
+        assert_eq!(fixture.calls().len(), 1);
+    }
+}
+
+#[test]
+fn a_control_out_of_sight_has_no_box() {
+    let window = Anywhere::placed();
+    window.resize(480.0, 440.0);
+    window.0.set_help(helps()[1].clone());
+    for (x, y, width, seen) in [
+        (8.0, -500.0, 60.0, false),
+        (8.0, -28.0, 200.0, false),
+        (8.0, 440.0, 60.0, false),
+        (8.0, 900.0, 200.0, false),
+        (8.0, 900.0, 464.0, false),
+        (-60.0, 100.0, 60.0, false),
+        (480.0, 100.0, 60.0, false),
+        // Scrolled halfway out.
+        (8.0, -14.0, 200.0, true),
+        (8.0, 426.0, 60.0, true),
+    ] {
+        let control = Area {
+            x,
+            y,
+            width,
+            height: 28.0,
+        };
+        window.put(control, 28.0);
+        window.0.global::<Describe>().invoke_show();
+        assert_eq!(box_in(&window.0).is_some(), seen, "{control:?}");
+    }
+}
+
+#[test]
+fn a_step_by_a_screen_reader_goes_on_from_what_was_typed() {
+    let fixture = Fixture::new();
+    fixture.tab_to("Age");
+    let number = fixture.part(AccessibleRole::Spinbox, "Age, days");
+    fixture.type_text("70");
+    number.invoke_accessible_increment_action();
+    assert_eq!(fixture.calls(), ["number 71"]);
+    assert_eq!(fixture.age(), "71");
+    fixture.type_text("\u{8}\u{8}80");
+    number.invoke_accessible_decrement_action();
+    assert_eq!(fixture.calls(), ["number 79"]);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), [""; 0]);
+    assert_eq!(fixture.age(), "79");
+}
+
+#[test]
+fn the_colour_of_a_refused_text_has_room_and_round_corners() {
+    let (fixture, screen) = Fixture::drawn(480, 440);
+    let refused = Rgb8Pixel::new(0xf4, 0xc3, 0xc3);
+    let coloured = || {
+        let picture = draw(&screen);
+        let of = |x: usize, y: usize| picture[y * 480 + x] == refused;
+        let rows: Vec<_> = (0..440).filter(|y| (0..480).any(|x| of(x, *y))).collect();
+        let columns: Vec<_> = (0..480).filter(|x| (0..440).any(|y| of(*x, y))).collect();
+        let (left, right) = (columns[0], columns[columns.len() - 1]);
+        let (top, bottom) = (rows[0], rows[rows.len() - 1]);
+        for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+            assert!(!of(x, y), "a corner at {x}, {y}");
+        }
+        (left as f32, right as f32 + 1.0)
+    };
+
+    fixture.tab_to("Age");
+    fixture.type_text("5");
+    fixture.press(Key::Return);
+    let part = fixture.part(AccessibleRole::Spinbox, "Age, days");
+    let end = part.absolute_position().x + part.size().width - 8.0;
+    assert_eq!(coloured(), (end - 124.0, end + 4.0));
+    fixture.press(Key::Escape);
+    fixture.press(Key::Escape);
+
+    write_an_entry(&fixture, "bad");
+    fixture.press(Key::Return);
+    let field = fixture.part(AccessibleRole::TextInput, "Add an app");
+    let (at, size) = (field.absolute_position(), field.size());
+    assert_eq!(coloured(), (at.x - 4.0, at.x + size.width + 4.0));
+}
+
+#[test]
+fn the_mark_for_more_text_is_not_cut_itself() {
+    let (fixture, screen) = Fixture::drawn(480, 440);
+    // Large enough to see where a dot ends.
+    let scale_factor = 2.0;
+    fixture.send(WindowEvent::ScaleFactorChanged { scale_factor });
+    screen.set_size(PhysicalSize::new(960, 880));
+    fixture.sheet.set_text("W".repeat(80).into());
+    fixture.tab_to("Program for editing");
+    fixture.press(Key::End);
+    for _ in 0..40 {
+        fixture.press(Key::LeftArrow);
+    }
+    let picture = draw(&screen);
+    let marks: Vec<_> = ElementHandle::find_by_element_type_name(&fixture.sheet, "Cut")
+        .map(|mark| (mark.absolute_position(), mark.size()))
+        .collect();
+    assert_eq!(marks.len(), 2);
+    let first = marks[0].0.x.min(marks[1].0.x);
+    for (at, size) in marks {
+        let (left, right) = (at.x as usize * 2, (at.x + size.width) as usize * 2);
+        let (top, bottom) = (at.y as usize * 2, (at.y + size.height) as usize * 2);
+        let paper = picture[top * 960 + left];
+        let has_ink = |x: &usize| (top..bottom - 2).any(|y| picture[y * 960 + x] != paper);
+        let inked: Vec<_> = (left..right).filter(has_ink).collect();
+        let (before, after) = (inked[0] - left, right - 1 - inked[inked.len() - 1]);
+        // Room between the dots and the text.
+        let room = if at.x == first { after } else { before };
+        assert!(room >= 4, "{before} and {after} around {inked:?}");
+    }
+}
+
+#[test]
+fn a_screen_reader_says_at_once_why_a_text_was_refused() {
+    let fixture = Fixture::new();
+    let said = || -> Vec<_> {
+        let texts = ElementQuery::from_root(&fixture.sheet)
+            .match_accessible_role(AccessibleRole::Text)
+            .find_all();
+        let texts = texts.iter();
+        texts
+            .map(|text| (text.accessible_label(), text.accessible_live_region()))
+            .collect()
+    };
+    let polite = Some(AccessibleLiveness::Polite);
+    fixture.tab_to("Age");
+    fixture.type_text("5");
+    fixture.press(Key::Return);
+    assert_eq!(said(), [(Some("Takes 20 to 1000.".into()), polite)]);
+    fixture.press(Key::Escape);
+    fixture.press(Key::Escape);
+
+    write_an_entry(&fixture, "bad");
+    fixture.press(Key::Return);
+    assert_eq!(said(), [(Some("That is not a name.".into()), polite)]);
+}
+
+#[test]
+fn the_box_goes_when_the_pointer_goes_down() {
+    let fixture = Fixture::new();
+    // The list has the focus already, so that its lines cannot hide the box by taking it. The others
+    // have it the second time.
+    fixture.tab_to("Apps to leave out");
+    for (label, times) in [
+        ("KeePassXC.exe", 1),
+        ("Remove", 1),
+        ("Add an app", 1),
+        ("Read text in images", 2),
+        ("dark", 2),
+        ("Program for editing", 2),
+        ("Compact the history file", 2),
+        ("What is never saved, 3 rules", 2),
+    ] {
+        if label == "Remove" {
+            fixture.press(Key::Escape);
+            wait(500);
+        }
+        let at = fixture.find(label).absolute_position();
+        for time in 0..times {
+            let position = LogicalPosition::new(at.x + 20.0 + time as f32, at.y + 10.0);
+            let button = PointerEventButton::Left;
+            fixture.send(WindowEvent::PointerMoved { position });
+            wait(500);
+            assert!(fixture.box_is_shown(), "{label}");
+            fixture.send(WindowEvent::PointerPressed { position, button });
+            assert!(!fixture.box_is_shown(), "{label}");
+            fixture.send(WindowEvent::PointerReleased { position, button });
+        }
+    }
+}
+
+#[test]
+fn no_grey_line_stands_inside_the_ring() {
+    let (fixture, screen) = Fixture::drawn(480, 440);
+    let mark = fixture.sheet.global::<Theme>().get_mark().to_argb_u8();
+    let mark = Rgb8Pixel::new(mark.red, mark.green, mark.blue);
+    let lines = |role, label: &str| {
+        let part = fixture.part(role, label);
+        let (at, size) = (part.absolute_position(), part.size());
+        let picture = draw(&screen);
+        let rows = at.y as usize..(at.y + size.height) as usize;
+        rows.filter(|y| {
+            let row = &picture[y * 480..(y + 1) * 480];
+            row.iter().filter(|pixel| **pixel == mark).count() > 60
+        })
+        .count()
+    };
+    for (stop, role, label) in [
+        ("Age", AccessibleRole::Spinbox, "Age, days"),
+        (
+            "Program for editing",
+            AccessibleRole::TextInput,
+            "Program for editing",
+        ),
+        (
+            "Apps to leave out",
+            AccessibleRole::ListItem,
+            "KeePassXC.exe",
+        ),
+        ("Images", AccessibleRole::Spinbox, "Images, days"),
+    ] {
+        assert_eq!(lines(role, label), 1, "{label}");
+        fixture.tab_to(stop);
+        fixture.press(Key::Escape);
+        assert_eq!(lines(role, label), 0, "{label}");
+    }
+
+    // The same for a line that is open, also while another window is in front.
+    write_an_entry(&fixture, "x");
+    let add = (AccessibleRole::Button, "Add an app");
+    assert_eq!(lines(add.0, add.1), 0);
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    assert_eq!(lines(add.0, add.1), 0);
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.press(Key::Tab);
+    assert_eq!(lines(add.0, add.1), 1);
+}
+
+/// The parts with a description of their own, from the top to the bottom of the sheet.
+const DESCRIBED: [(AccessibleRole, &str); 10] = [
+    (AccessibleRole::Switch, "Read text in images"),
+    (AccessibleRole::Spinbox, "Age, days"),
+    (AccessibleRole::RadioGroup, "Light or dark"),
+    (AccessibleRole::TextInput, "Program for editing"),
+    (AccessibleRole::List, "Apps to leave out"),
+    (AccessibleRole::Button, "Compact the history file"),
+    (AccessibleRole::Button, "What is never saved, 3 rules"),
+    (AccessibleRole::Groupbox, "Age by kind"),
+    (AccessibleRole::RadioGroup, "Between pasted clips"),
+    (AccessibleRole::TextInput, "Own text"),
+];
+
+impl Fixture {
+    /// Descriptions in place, the way a screen full of settings has them. The line of the table has
+    /// none, because it would only repeat the one of its heading.
+    fn describe_in_place(&self, mut texts: [Help; 11]) {
+        texts[8].description = "".into();
+        let texts = ModelRc::new(VecModel::from(texts.to_vec()));
+        self.sheet.set_helps(texts);
+        self.sheet.set_separator(3);
+        self.sheet.global::<Describe>().set_in_place(true);
+        wait(1);
+    }
+
+    fn descriptions(&self) -> Vec<Area> {
+        ElementHandle::find_by_element_type_name(&self.sheet, "Description")
+            .map(|text| area_of(&text))
+            .collect()
+    }
+}
+
+fn area_of(element: &ElementHandle) -> Area {
+    let (at, size) = (element.absolute_position(), element.size());
+    Area {
+        x: at.x,
+        y: at.y,
+        width: size.width,
+        height: size.height,
+    }
+}
+
+#[test]
+fn a_screen_can_have_the_descriptions_in_place_of_a_box() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.descriptions().len(), 0);
+    let before = fixture.find("Compact the history file").size().height;
+    fixture.describe_in_place(helps());
+    fixture.send(WindowEvent::Resized {
+        size: LogicalSize::new(480.0, 900.0),
+    });
+
+    // Each stands directly beneath its label, and the control stays beside the label.
+    let found = fixture.descriptions();
+    assert_eq!(found.len(), DESCRIBED.len());
+    for (text, (role, label)) in found.iter().zip(DESCRIBED) {
+        let part = area_of(&fixture.part(role, label));
+        assert!(text.y >= part.y + 24.0 && text.y < part.y + 30.0, "{label}");
+        assert!(text.y + text.height <= part.y + part.height, "{label}");
+    }
+    assert!(fixture.find("Compact the history file").size().height > before);
+    let dark = area_of(&fixture.find("dark"));
+    let choice = area_of(&fixture.find("Light or dark"));
+    assert!(dark.y < choice.y + 4.0);
+
+    // No box comes, neither with Tab nor with the pointer, and so Esc has nothing to hide.
+    for label in stops() {
+        fixture.press(Key::Tab);
+        assert_eq!(fixture.described(), label);
+        assert!(!fixture.box_is_shown(), "{label}");
+    }
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), ["escaped"]);
+    for (role, label) in DESCRIBED {
+        let part = area_of(&fixture.part(role, label));
+        fixture.move_to(part.x + 40.0, part.y + 14.0);
+        wait(1000);
+        assert!(label.starts_with(&*fixture.described()), "{label}");
+        assert!(!fixture.box_is_shown(), "{label}");
+    }
+
+    // Off again, the box is back.
+    fixture.sheet.global::<Describe>().set_in_place(false);
+    wait(1);
+    assert_eq!(fixture.descriptions().len(), 0);
+    fixture.tab_to("Age");
+    assert!(fixture.box_is_shown());
+}
+
+#[test]
+fn what_is_not_one_of_the_parts_keeps_its_box() {
+    let window = Anywhere::placed();
+    window.resize(480.0, 440.0);
+    window.0.set_help(helps()[1].clone());
+    window.0.global::<Describe>().set_in_place(true);
+    let control = Area {
+        x: 8.0,
+        y: 206.0,
+        width: 100.0,
+        height: 28.0,
+    };
+    window.put(control, control.height);
+    let found = window.describe_from(LogicalPosition::new(20.0, 215.0));
+    assert!(found.is_some());
+}
+
+#[test]
+fn a_description_in_place_is_read_only_once() {
+    let fixture = Fixture::new();
+    let mut texts = helps();
+    texts[1].cost = "One more sentence.".into();
+    fixture.describe_in_place(texts.clone());
+    for (role, label) in DESCRIBED {
+        let part = fixture.part(role, label);
+        let index = texts
+            .iter()
+            .position(|text| label.split(", ").next() == Some(&*text.label));
+        let text = &texts[index.unwrap()];
+        let said = format!("{} {}", text.description, text.cost);
+        assert_eq!(part.accessible_description().unwrap(), said.trim_end());
+    }
+    // The text on the screen itself is nothing to a screen reader.
+    let said: Vec<_> = texts.iter().map(|text| &text.description).collect();
+    let mut seen = 0;
+    for element in ElementQuery::from_root(&fixture.sheet).find_all() {
+        let name = element.accessible_label().unwrap_or_default();
+        if said
+            .iter()
+            .any(|text| !text.is_empty() && name.starts_with(&***text))
+        {
+            assert_eq!(element.accessible_role(), Some(AccessibleRole::None));
+            seen += 1;
+        }
+        // The cost is the last sentence of it.
+        let costs = name.ends_with("this many days. One more sentence.");
+        assert_eq!(costs, name.starts_with("Removes clips that were not used"));
+    }
+    assert_eq!(seen, DESCRIBED.len());
+}
+
+#[test]
+fn descriptions_in_place_find_room() {
+    let fixture = Fixture::new();
+    let mut heights = Vec::new();
+    for (width, times) in [(480.0, 1), (480.0, 2), (320.0, 2)] {
+        fixture.send(WindowEvent::Resized {
+            size: LogicalSize::new(width, 2000.0),
+        });
+        fixture.describe_in_place(helps().map(|text| Help {
+            label: text.label,
+            description: [&*text.description; 2][..times].join(" ").into(),
+            cost: text.cost,
+        }));
+        let texts = fixture.descriptions();
+        for (above, below) in texts.iter().zip(&texts[1..]) {
+            // At least the line of the next label stands between two of them.
+            assert!(
+                above.y + above.height + 24.0 <= below.y,
+                "{above:?}, {below:?}"
+            );
+        }
+        assert!(texts.iter().all(|text| text.x + text.width <= width));
+        heights.push(texts.iter().map(|text| text.height).sum::<f32>());
+    }
+    assert!(
+        heights[0] < heights[1] && heights[1] < heights[2],
+        "{heights:?}"
+    );
+}
+
+#[test]
+fn a_button_shows_its_whole_label_where_no_box_does() {
+    let fixture = Fixture::new();
+    let mut texts = helps();
+    let label = "Compact the history file ".repeat(5);
+    texts[5].label = label.as_str().into();
+    fixture.describe_in_place(texts);
+    let buttons = ElementHandle::find_by_element_id(&fixture.sheet, "Button::face");
+    let heights: Vec<_> = buttons.map(|button| button.size().height).collect();
+    assert_eq!(heights.len(), 1);
+    assert!(heights[0] > 30.0, "{heights:?}");
+}
+
+struct Screen(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Screen {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+impl Fixture {
+    /// One whose window is really drawn.
+    fn drawn(width: u32, height: u32) -> (Self, Rc<MinimalSoftwareWindow>) {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+        let fixture = Fixture::on_this_platform();
+        screen.set_size(PhysicalSize::new(width, height));
+        fixture
+            .sheet
+            .global::<Theme>()
+            .set_wanted(ColorScheme::Light);
+        wait(1);
+        (fixture, screen)
+    }
+}
+
+/// Whether the last thing to see there is the mark for a text that goes on, and not a letter.
+fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, across: Range<f32>, middle: f32) -> bool {
+    let rows = middle as usize - 7..middle as usize + 7;
+    let paper = picture[(middle as usize - 7) * width + across.start as usize];
+    let ink = |x: usize| {
+        let mut inked = rows
+            .clone()
+            .filter(move |y| picture[y * width + x] != paper);
+        inked
+            .next()
+            .map(|top| (top, inked.next_back().unwrap_or(top)))
+    };
+    let columns = across.start as usize..across.end as usize;
+    let inked: Vec<_> = columns.filter_map(|x| Some((x, ink(x)?))).collect();
+    let Some((last, _)) = inked.last() else {
+        return false;
+    };
+    let bottom = inked.iter().map(|(_, (_, low))| *low).max().unwrap();
+    let mut end = inked.iter().filter(|(x, _)| x + 8 > *last);
+    end.all(|(_, (top, _))| top + 3 > bottom)
+}
+
+fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
+    slint::platform::update_timers_and_animations();
+    screen.request_redraw();
+    let size = screen.size();
+    let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+    screen.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, size.width as usize);
+    });
+    pixels
+}
+
+fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
+    let size = screen.size();
+    let pixels = draw(screen);
+    let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    let file = std::fs::File::create(path).unwrap();
+    let mut picture = png::Encoder::new(file, size.width, size.height);
+    picture.set_color(png::ColorType::Rgb);
+    let mut picture = picture.write_header().unwrap();
+    picture.write_image_data(&bytes).unwrap();
+}
+
+/// PICTURES=<folder> cargo test -p hoardling --test parts -- --ignored
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures() {
+    let folder = std::path::PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+
+    let shown = |sheet: &Sheet| sheet.global::<Describe>().invoke_show();
+    let german = |fixture: &Fixture| {
+        let texts = [
+            help(
+                "Text in Bildern und Bildschirmfotos erkennen",
+                "Findet Clips anhand der W\u{f6}rter, die in einem Bild oder Bildschirmfoto zu lesen sind. Nichts davon verl\u{e4}sst jemals diesen Computer.",
+                "Braucht etwa 2 MB Arbeitsspeicher, solange die Texterkennung eingeschaltet ist.",
+            ),
+            help(
+                "Unbenutzte Clips entfernen nach einem Alter von",
+                "Entfernt Clips, die so viele Tage nicht verwendet wurden.",
+                "",
+            ),
+            help(
+                "Was ein Doppelklick auf einen Clip bewirkt",
+                "Legt fest, was ein Doppelklick macht.",
+                "",
+            ),
+            help(
+                "Programm zum Bearbeiten au\u{df}erhalb von Hoardling",
+                "Das Programm, in dem ein Clip bearbeitet wird.",
+                "",
+            ),
+            help(
+                "Programme, aus denen niemals etwas im Verlauf gespeichert werden soll",
+                "Aus diesen Programmen wird nichts gespeichert.",
+                "",
+            ),
+            help(
+                "Nicht mehr ben\u{f6}tigten Speicherplatz der Verlaufsdatei jetzt freigeben, auch wenn das lange dauert",
+                "Gibt den Platz gel\u{f6}schter Clips frei.",
+                "",
+            ),
+            help(
+                "Regeln f\u{fc}r Inhalte, die niemals gespeichert werden",
+                "Kopien, deren Text zu einer Regel passt, werden nicht gespeichert.",
+                "",
+            ),
+            help(
+                "H\u{f6}chstalter je nach Art des Inhalts",
+                "Entfernt Clips einer Art fr\u{fc}her als die anderen.",
+                "",
+            ),
+            help("Bilder und Bildschirmfotos", "", ""),
+            help(
+                "Was zwischen mehreren eingef\u{fc}gten Clips steht",
+                "Steht zwischen Clips, die zusammen eingef\u{fc}gt werden.",
+                "",
+            ),
+            help("Eigener Text", "", ""),
+        ];
+        let sheet = &fixture.sheet;
+        sheet.set_helps(ModelRc::new(VecModel::from(texts.to_vec())));
+        sheet.set_options(names(&[
+            "In die vorherige Anwendung einf\u{fc}gen",
+            "Als reinen Text ohne Formatierung einf\u{fc}gen",
+            "Nur in die Zwischenablage kopieren",
+        ]));
+        sheet.set_separators(names(&[
+            "Zeilenumbruch",
+            "Tabulatorzeichen",
+            "Komma mit Leerzeichen",
+            "eigener Text",
+        ]));
+        sheet.set_state("3 Regeln".into());
+        sheet.set_text(
+            "C:\\Program Files\\JetBrains\\IntelliJ IDEA Community Edition 2026.2\\bin\\idea64.exe"
+                .into(),
+        );
+        sheet.set_no_limit("unbegrenzt".into());
+        sheet.set_unit("Tage".into());
+        sheet.set_limits("Erlaubt sind 20 bis 1000. Leer bedeutet unbegrenzt.".into());
+        sheet.set_add("Ein weiteres Programm hinzuf\u{fc}gen".into());
+        sheet.set_remove("Entfernen".into());
+        fixture.entries.push("C:\\Program Files (x86)\\Remote Desktop Connection Manager\\RDCMan with a long name.exe".into());
+    };
+
+    // What help.rs says, with a cost for one of them.
+    let in_place = |fixture: &Fixture, word: fn(&str) -> String| {
+        let long = |text: &str| {
+            let words: Vec<_> = text.split(' ').map(word).collect();
+            SharedString::from(words.join(" "))
+        };
+        let mut texts = helps();
+        texts[0].cost = COST.into();
+        let ids = [
+            "ocr",
+            "max-age-days",
+            "theme",
+            "outside-editor",
+            "skip-apps",
+            "compact",
+            "skip-patterns",
+            "kind-limits",
+            "",
+            "paste-separator",
+        ];
+        for (text, id) in texts.iter_mut().zip(ids) {
+            if let Some(entry) = hoardling::help::entry(id) {
+                text.description = entry.text.into();
+            }
+        }
+        texts[10].description = "".into();
+        fixture.describe_in_place(texts.map(|text| Help {
+            label: long(&text.label),
+            description: long(&text.description),
+            cost: long(&text.cost),
+        }));
+    };
+
+    type Set<'a> = &'a dyn Fn(&Fixture);
+    let states: [(&str, u32, Set); 22] = [
+        ("rest", 440, &|_| ()),
+        ("hover", 440, &|fixture| {
+            fixture.move_to(90.0, 18.0);
+            shown(&fixture.sheet);
+        }),
+        ("switch", 440, &|fixture| {
+            fixture.tab_to("Read text in images")
+        }),
+        ("number", 440, &|fixture| fixture.tab_to("Age")),
+        ("number-refused", 440, &|fixture| {
+            fixture.tab_to("Age");
+            fixture.type_text("5");
+            fixture.press(Key::Return);
+            fixture.press(Key::Escape);
+        }),
+        ("number-put-back", 440, &|fixture| {
+            fixture.tab_to("Age");
+            fixture.type_text("5");
+            fixture.press(Key::Tab);
+            fixture.press(Key::Escape);
+        }),
+        ("choice", 440, &|fixture| {
+            fixture.sheet.set_no_limit("no limit".into());
+            fixture.sheet.set_number(0);
+            fixture.tab_to("Light or dark");
+        }),
+        ("own-text", 440, &|fixture| {
+            fixture.sheet.set_separator(3);
+            fixture.sheet.set_own(" / ".into());
+            fixture.tab_to("Own text");
+        }),
+        ("text", 700, &|fixture| {
+            german(fixture);
+            fixture.tab_to("Programm zum Bearbeiten au\u{df}erhalb von Hoardling");
+            fixture.press(Key::End);
+            for _ in 0..30 {
+                fixture.press(Key::LeftArrow);
+            }
+            fixture.press(Key::Escape);
+        }),
+        ("list", 440, &|fixture| {
+            fixture.tab_to("Apps to leave out");
+            fixture.press(Key::DownArrow);
+        }),
+        ("list-writing", 440, &|fixture| {
+            fixture.tab_to("Apps to leave out");
+            fixture.press(Key::DownArrow);
+            fixture.press(Key::DownArrow);
+            fixture.press(Key::Return);
+            fixture.type_text("bad");
+            fixture.press(Key::Return);
+        }),
+        ("list-open", 440, &|fixture| {
+            fixture.tab_to("Apps to leave out");
+            fixture.press(Key::Return);
+            fixture.press(Key::End);
+        }),
+        ("list-high", 440, &|fixture| {
+            for index in 0..10 {
+                fixture.entries.push(format!("program-{index}.exe").into());
+            }
+            fixture.tab_to("Apps to leave out");
+        }),
+        ("button", 440, &|fixture| {
+            fixture.tab_to("Compact the history file")
+        }),
+        ("link", 440, &|fixture| {
+            fixture.tab_to("What is never saved")
+        }),
+        ("table", 440, &|fixture| fixture.tab_to("Images")),
+        ("held", 700, &|fixture| {
+            let held = "Does nothing while \"Sync with your other machines\" is off.";
+            fixture.sheet.set_held(held.into());
+        }),
+        ("locked", 700, &|fixture| {
+            fixture.sheet.set_held("This is always on.".into());
+            fixture.sheet.set_locked(true);
+            fixture.tab_to("Light or dark");
+        }),
+        ("long", 700, &|fixture| {
+            german(fixture);
+            fixture.move_to(90.0, 18.0);
+            shown(&fixture.sheet);
+        }),
+        ("in-place", 700, &|fixture| {
+            in_place(fixture, |word| word.into());
+            fixture.tab_to("Age");
+        }),
+        ("in-place-long", 1040, &|fixture| {
+            in_place(fixture, |word| word.repeat(2));
+        }),
+        ("in-place-narrow", 840, &|fixture| {
+            in_place(fixture, |word| word.into());
+        }),
+    ];
+    for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
+        for scale in [1, 2] {
+            for (name, height, set) in states {
+                let fixture = Fixture::on_this_platform();
+                let scale_factor = scale as f32;
+                fixture.send(WindowEvent::ScaleFactorChanged { scale_factor });
+                // What is left of the smallest window beside a column with the areas.
+                let width = if name == "in-place-narrow" { 320 } else { 480 };
+                screen.set_size(PhysicalSize::new(width * scale, height * scale));
+                fixture.sheet.global::<Theme>().set_wanted(scheme);
+                fixture.sheet.set_on(true);
+                set(&fixture);
+                save(
+                    &screen,
+                    folder.join(format!("{name}-{theme}-{scale}00.png")),
+                );
+            }
+        }
+    }
+}

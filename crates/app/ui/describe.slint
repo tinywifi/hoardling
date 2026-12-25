@@ -1,0 +1,454 @@
+import { Theme } from "theme.slint";
+
+export struct Help {
+    label: string,
+    description: string,
+    // A sentence that makes sense by itself, such as "Memory: not measured yet." Empty for a feature
+    // that costs nothing worth naming.
+    cost: string,
+}
+
+// A control and where it is in the window.
+export struct Subject {
+    id: int,
+    help: Help,
+    names-itself: bool,
+    describes-itself: bool,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    head: length,
+}
+
+struct Spot {
+    x: length,
+    y: length,
+}
+
+struct Place {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+export global Describe {
+    // The control that got the focus last or that the pointer rests on. It stays when the pointer only
+    // passes over others, so that a screen with a place of its own for descriptions does not flicker.
+    out property <Subject> subject;
+    out property <bool> shown;
+    // The pointer is on a control and may still move.
+    out property <bool> waiting;
+    // The pointer asked for the box, and not the focus.
+    out property <bool> for-pointer;
+    // Where the pointer was when the box appeared, so that the box does not jump around with it.
+    out property <Spot> pointed-from;
+
+    // The parts show their descriptions themselves, beneath their labels, and get no box. For a screen
+    // full of settings. Whatever changes the screen sets it.
+    in property <bool> in-place;
+    in property <Spot> pointer: { x: -100px, y: -100px };
+    // Tells a focus that a person moved with Tab from one that came with a click, the window or a
+    // change of screens.
+    in-out property <bool> tab-down;
+    // Goes up when the focus moves within the window, and not when the window loses it. Slint tells
+    // a text field about both in the same way.
+    out property <int> moves;
+
+    // With the id 0 there is none.
+    property <Subject> pointed;
+    property <Subject> focused;
+    property <int> last-id;
+
+    public function new-id() -> int {
+        self.last-id += 1;
+        return self.last-id;
+    }
+
+    public function point-at(control: Subject) {
+        self.pointed = control;
+        self.wait();
+    }
+
+    // Also after a click or a key hid the box, as soon as the pointer moves again.
+    public function wait() {
+        if self.pointed.id != 0 && !(self.shown && self.subject.id == self.pointed.id) {
+            self.waiting = true;
+        }
+    }
+
+    public function focus-on(control: Subject) {
+        self.moves += 1;
+        self.focused = control;
+        self.subject = control;
+        self.for-pointer = false;
+        self.waiting = false;
+        self.pointed-from = self.pointer;
+        self.shown = self.tab-down;
+    }
+
+    public function follow(control: Subject) {
+        if self.pointed.id == control.id {
+            self.pointed = control;
+        }
+        if self.focused.id == control.id {
+            self.focused = control;
+        }
+        if self.subject.id == control.id {
+            self.subject = control;
+        }
+    }
+
+    public function point-away(id: int) {
+        if self.pointed.id == id {
+            self.pointed = { id: 0 };
+            self.waiting = false;
+        }
+        if self.subject.id == id {
+            self.end-pointing();
+        }
+    }
+
+    public function lose-focus(id: int) {
+        if self.focused.id == id {
+            self.focused = { id: 0 };
+        }
+        if self.subject.id == id && !self.for-pointer {
+            self.shown = false;
+        }
+    }
+
+    // The pointer often lies on the window by chance. Its box must not cover what a person types.
+    public function press-key(key: string) {
+        self.tab-down = key == Key.Tab || key == Key.Backtab;
+        self.waiting = false;
+        self.end-pointing();
+    }
+
+    function end-pointing() {
+        if self.for-pointer {
+            self.for-pointer = false;
+            self.shown = false;
+            if self.focused.id != 0 {
+                self.subject = self.focused;
+            }
+        }
+    }
+
+    public function show() {
+        if self.pointed.id != 0 {
+            self.subject = self.pointed;
+            self.for-pointer = true;
+        }
+        self.waiting = false;
+        self.pointed-from = self.pointer;
+        self.shown = true;
+    }
+
+    public function close() {
+        self.waiting = false;
+        self.shown = false;
+    }
+
+    // For a change of screens and for hiding the window. A control that is gone cannot say so.
+    public function forget() {
+        self.close();
+        self.for-pointer = false;
+        self.pointed = { id: 0 };
+        self.focused = { id: 0 };
+        self.subject = { id: 0 };
+    }
+}
+
+// Goes around everything that takes the focus, the search field too. A click on anything in it that
+// takes no clicks itself comes out here.
+export component Described inherits Rectangle {
+    in property <Help> help;
+    in property <bool> focused;
+    // Why the control has no effect or cannot be changed just now. Whoever sets it shows it too.
+    in property <string> held;
+    // The label is in plain sight, so the box leaves it out.
+    in property <bool> names-itself;
+    // The description is in plain sight too, so there is no box.
+    in property <bool> describes-itself;
+    // The top of a high control. The box keeps clear of this much if the whole leaves it no room.
+    in property <length> head: root.height;
+    in property <bool> pointed: area.has-hover;
+    // For accessible-description.
+    out property <string> spoken: root.help.description + (root.help.cost.is-empty ? "" : " " + root.help.cost) + (root.held.is-empty ? "" : " " + root.held);
+
+    out property <bool> pressed: area.pressed;
+    out property <length> pressed-x: area.pressed-x;
+    out property <length> pressed-y: area.pressed-y;
+    callback clicked();
+
+    property <int> id;
+    property <Subject> subject: {
+        id: root.id,
+        help: root.help,
+        names-itself: root.names-itself,
+        describes-itself: root.describes-itself,
+        x: root.absolute-position.x,
+        y: root.absolute-position.y,
+        width: root.width,
+        height: root.height,
+        head: root.head,
+    };
+
+    init => { root.id = Describe.new-id(); }
+    changed subject => { Describe.follow(root.subject); }
+    changed pointed => {
+        if root.pointed {
+            Describe.point-at(root.subject);
+        } else {
+            Describe.point-away(root.id);
+        }
+    }
+    changed focused => {
+        if root.focused {
+            Describe.focus-on(root.subject);
+        } else {
+            Describe.lose-focus(root.id);
+        }
+    }
+
+    // Not the root, whose `enabled` would be open to a screen and would stop only half of a control.
+    area := TouchArea {
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                Describe.close();
+            }
+        }
+
+        @children
+    }
+}
+
+// Screen readers get these with the control.
+component Words inherits VerticalLayout {
+    in property <Subject> control;
+
+    padding: Theme.gap;
+    spacing: 3px;
+
+    if !root.control.names-itself: label := Text {
+        accessible-role: none;
+        text: root.control.help.label;
+        color: Theme.quiet;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+
+    description := Text {
+        accessible-role: none;
+        min-height: 0;
+        vertical-stretch: 1;
+        text: root.control.help.description;
+        color: Theme.text;
+        font-size: Theme.body;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+
+    if !root.control.help.cost.is-empty: cost := Text {
+        accessible-role: none;
+        text: root.control.help.cost;
+        color: Theme.quiet;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+}
+
+// Goes around everything in the window and fills it. Holds the only description box there is.
+export component Descriptions inherits FocusScope {
+    // Off while the screen shows Describe.subject in a place of its own.
+    in property <bool> boxed: true;
+    // Off in the list of clips, where Esc always closes the window.
+    in property <bool> takes-escape: true;
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+
+    // Comes before the keys of the control in focus.
+    capture-key-pressed(event) => {
+        // Holding Esc would close one thing after the other.
+        if event.text == Key.Escape && event.repeat {
+            return accept;
+        }
+        Describe.press-key(event.text);
+        if event.text == Key.Escape && root.takes-escape && box.visible {
+            Describe.close();
+            return accept;
+        }
+        return reject;
+    }
+    capture-key-released(event) => {
+        Describe.tab-down = false;
+        return reject;
+    }
+
+    function pointer-moved() {
+        Describe.pointer = { x: area.mouse-x, y: area.mouse-y };
+        Describe.tab-down = false;
+        Describe.wait();
+        if Describe.waiting {
+            rest.restart();
+        }
+    }
+
+    rest := Timer {
+        interval: 500ms;
+        running: Describe.waiting;
+        triggered => { Describe.show(); }
+    }
+
+    area := TouchArea {
+        changed mouse-x => { root.pointer-moved(); }
+        changed mouse-y => { root.pointer-moved(); }
+
+        @children
+    }
+
+    box := Rectangle {
+        property <Subject> control: Describe.subject;
+        // Two of them fit side by side with the arrow of the pointer in between.
+        property <length> slim: min(280px, (root.width - 4 * Theme.gap) / 2, narrow.preferred-width);
+        // For a text that finds no room in the slim one.
+        property <length> broad: min(560px, root.width - 2 * Theme.gap);
+        property <Place> place: self.find-place();
+
+        x: self.place.x;
+        y: self.place.y;
+        width: self.place.width;
+        height: self.place.height;
+        visible: root.boxed && Describe.shown && !self.control.describes-itself && !self.control.help.description.is-empty && self.is-in-sight() && self.place.x >= 0 && !self.is-under-the-pointer();
+        border-radius: Theme.radius;
+        background: Theme.hover;
+        border-width: 1px;
+        border-color: Theme.mark;
+
+        // A page may be scrolled so far that nothing of the control is left in the window.
+        pure function is-in-sight() -> bool {
+            let control = self.control;
+            return control.x < root.width && control.x + control.width > 0 && control.y < root.height && control.y + control.height > 0;
+        }
+
+        pure function is-under-the-pointer() -> bool {
+            let at = Describe.pointer;
+            return at.x >= self.x && at.x < self.x + self.width && at.y >= self.y && at.y < self.y + self.height;
+        }
+
+        // Inside the window and clear of the arrow, which hangs down to the right of its tip.
+        pure function is-free(x: length, y: length, width: length, height: length) -> bool {
+            let tip = Describe.pointed-from;
+            let clear = tip.x >= x + width || tip.x + 12px <= x || tip.y >= y + height || tip.y + 20px <= y;
+            return clear && x >= 0 && y >= 0 && x + width <= root.width && y + height <= root.height;
+        }
+
+        pure function find-level(y: length, width: length, height: length) -> Spot {
+            let left = Theme.gap;
+            let right = root.width - Theme.gap - width;
+            let level = self.control.x.clamp(left, right);
+            if self.is-free(level, y, width, height) {
+                return { x: level, y: y };
+            }
+            if self.is-free(left, y, width, height) {
+                return { x: left, y: y };
+            }
+            if self.is-free(right, y, width, height) {
+                return { x: right, y: y };
+            }
+            return { x: -1px, y: 0 };
+        }
+
+        pure function find-beside(width: length, height: length) -> Spot {
+            let before = self.control.x - Theme.gap - width;
+            let after = self.control.x + self.control.width + Theme.gap;
+            let level = self.control.y.clamp(Theme.gap, root.height - Theme.gap - height);
+            if self.is-free(after, level, width, height) {
+                return { x: after, y: level };
+            }
+            if self.is-free(before, level, width, height) {
+                return { x: before, y: level };
+            }
+            return { x: -1px, y: 0 };
+        }
+
+        // Clear of the control down to the height that is given.
+        pure function find-spot(width: length, height: length, down-to: length) -> Spot {
+            let under = self.find-level(self.control.y + down-to + Theme.gap, width, height);
+            let over = self.find-level(self.control.y - Theme.gap - height, width, height);
+            // Under the head it lies on the rest of the control.
+            if over.x >= 0 && (under.x < 0 || down-to < self.control.height) {
+                return over;
+            }
+            if under.x >= 0 {
+                return under;
+            }
+            return self.find-beside(width, height);
+        }
+
+        pure function room(down-to: length) -> length {
+            return max(self.control.y, root.height - self.control.y - down-to) - 2 * Theme.gap;
+        }
+
+        // To show the whole text matters most, then to leave the whole control free, then to be slim.
+        pure function find-place() -> Place {
+            let whole = self.control.height;
+            let head = self.control.head;
+            let slim = self.find-spot(self.slim, narrow.preferred-height, whole);
+            if slim.x >= 0 {
+                return { x: slim.x, y: slim.y, width: self.slim, height: narrow.preferred-height };
+            }
+            let broad = self.find-spot(self.broad, wide.preferred-height, whole);
+            if broad.x >= 0 {
+                return { x: broad.x, y: broad.y, width: self.broad, height: wide.preferred-height };
+            }
+            let slim-head = self.find-spot(self.slim, narrow.preferred-height, head);
+            if slim-head.x >= 0 {
+                return { x: slim-head.x, y: slim-head.y, width: self.slim, height: narrow.preferred-height };
+            }
+            let broad-head = self.find-spot(self.broad, wide.preferred-height, head);
+            if broad-head.x >= 0 {
+                return { x: broad-head.x, y: broad-head.y, width: self.broad, height: wide.preferred-height };
+            }
+            // Nothing holds all of it, so the end is cut.
+            let high = min(narrow.preferred-height, root.height - 2 * Theme.gap);
+            let beside = self.find-beside(self.slim, high);
+            if beside.x >= 0 {
+                return { x: beside.x, y: beside.y, width: self.slim, height: high };
+            }
+            let low = self.room(head);
+            // Room for two lines at least.
+            if low < 2 * Theme.row {
+                return { x: -1px, y: 0, width: self.slim, height: 0 };
+            }
+            let broad-cut = self.find-spot(self.broad, low, head);
+            if broad-cut.x >= 0 {
+                return { x: broad-cut.x, y: broad-cut.y, width: self.broad, height: low };
+            }
+            let slim-cut = self.find-spot(self.slim, low, head);
+            return { x: slim-cut.x, y: slim-cut.y, width: self.slim, height: low };
+        }
+
+        narrow := Words {
+            x: 0;
+            y: 0;
+            width: box.slim;
+            height: box.height;
+            visible: box.width == box.slim;
+            control: box.control;
+        }
+
+        wide := Words {
+            x: 0;
+            y: 0;
+            width: box.broad;
+            height: box.height;
+            visible: box.width != box.slim;
+            control: box.control;
+        }
+    }
+}
