@@ -1094,6 +1094,73 @@ note-addresses-not-allowed = "Regeln für Webseiten bewirken nichts, bis Sie Hoa
 note-no-address = "Die Webadresse ist nicht bekannt, daher wurden die Regeln für Webseiten nicht geprüft."
 note-app-only = "Der Pfad der App und die App im Vordergrund sind nicht bekannt, daher ließen sich Regeln dafür nicht so prüfen wie beim Kopieren. Eine Kopie von einem anderen Gerät, die keine App nennt, wird von den ausgeschlossenen Apps nicht erfasst."
 
+[say.commands]
+name = "Befehle"
+nothing = "Kein Befehl und keine Einstellung hat das im Namen oder in der Beschreibung. Versuchen Sie ein anderes Wort, oder löschen Sie es, um alle Befehle zu sehen."
+recent = "zuletzt benutzt"
+about = "in der Beschreibung"
+setting = "Einstellung"
+not-measured = "Aufwand: noch nicht gemessen."
+
+[say.commands.key]
+run = "ausführen"
+next = "weiter"
+setting = "Einstellung öffnen"
+
+[say.groups]
+name = "Gruppen"
+find = "Gruppe suchen oder anlegen"
+find-only = "Gruppe suchen"
+empty = "Gruppen halten Clips zusammen. Geben Sie einen Namen ein, um die erste anzulegen."
+nothing = "Keine Gruppe hat das im Namen. Versuchen Sie ein anderes Wort."
+open = "offen"
+new-clips = "neue Clips"
+open-and-new-clips = "offen, neue Clips"
+collects = "Neue Clips kommen in diese Gruppe."
+field = "Name"
+field-text = "Höchstens {max} Zeichen. Die Eingabetaste speichert den Namen, mit Esc bleibt alles, wie es war."
+hint = "Namen eingeben"
+place = "in {path}"
+back = "Zurück"
+back-text = "Es ändert sich nichts."
+make = "Gruppe anlegen"
+rename = "Umbenennen"
+
+[say.groups.inside]
+one = "{count} Untergruppe"
+other = "{count} Untergruppen"
+
+[say.groups.keep-clips]
+one = "Clip behalten"
+other = "Clips behalten"
+
+[say.groups.delete-clips]
+one = "Clip auch löschen"
+other = "Clips auch löschen"
+
+[say.groups.do]
+open = "Öffnen"
+into = "Hierhin verschieben"
+inside = "Hier anlegen"
+rename = "Umbenennen"
+move = "Verschieben"
+delete = "Löschen"
+collect = "Neue Clips hier ablegen"
+collect-nowhere = "Neue Clips in keine Gruppe legen"
+
+[say.groups.do.clips]
+one = "Den Clip hierhin verschieben"
+other = "{count} Clips hierhin verschieben"
+
+[say.groups.key]
+open = "öffnen"
+move = "hierhin"
+choose = "auswählen"
+rename = "umbenennen"
+make = "anlegen"
+delete = "löschen"
+back = "zurück"
+
 [say.status]
 title = "Status"
 all-well = "Alles funktioniert."
