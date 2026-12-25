@@ -5,7 +5,7 @@ use crate::hotkeys;
 use crate::keymap::{Refused, Warning, global_hotkey};
 use crate::lang::{self, Lang};
 use crate::rules_view::RuleProblem;
-use crate::settings::{self, Settings};
+use crate::settings::{self, Every, Settings};
 use hoardling_core::transform::Transform;
 use std::path::Path;
 use toml_edit::{Array, InlineTable, Value};
@@ -148,8 +148,46 @@ pub struct State<'a> {
     pub history: Option<(&'a Path, &'a str)>,
     /// What `rules_view::compile` found wrong with the rules.
     pub problems: &'a [RuleProblem],
+    /// `Loaded::problem` has something to say.
+    pub unread: bool,
+    /// `Loaded::pause_recording`.
+    pub paused: bool,
+    /// `Loaded::never_send_is_cut`.
+    pub never_send_is_cut: bool,
+    /// The settings could not be saved the last time.
+    pub unsaved: bool,
+    pub faults: &'a [Fault],
     /// The last text of the person's own between clips, from `own_separator`.
     pub separator: &'a str,
+}
+
+/// Something that is not as the settings say, for example because the system refused it.
+#[derive(Clone)]
+pub struct Fault {
+    /// The setting.
+    pub id: &'static str,
+    /// How a switch really stands.
+    pub on: Option<bool>,
+    /// Empty if there is nothing to say about it.
+    pub sentence: String,
+}
+
+/// What stands above the rows.
+#[derive(Clone, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    /// The word at its end if it leads somewhere.
+    pub word: String,
+    pub leads: Leads,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Leads {
+    Nowhere,
+    /// To this setting.
+    Setting(&'static str),
+    /// To the screen that says what works and what does not.
+    Status,
 }
 
 #[derive(Clone, PartialEq)]
@@ -184,6 +222,8 @@ pub struct Item {
     pub fields: Vec<Field>,
     /// Why the setting has no effect or cannot be changed right now, or where the history is.
     pub held: Option<String>,
+    /// What is wrong and should be put right.
+    pub problem: Option<String>,
     /// It is shown, but nobody can change it here.
     pub locked: bool,
     /// Its lines go on from the item above, so it has no heading of its own.
@@ -367,6 +407,7 @@ fn item_of(settings: &Settings, state: State, entry: &'static help::Entry, lang:
         widget: widget(settings, state, entry, lang),
         fields: fields(settings, entry, lang),
         held: held(settings, state, entry.id, lang),
+        problem: problem(settings, state, entry.id, lang),
         locked: match entry.id {
             "private-copies" => true,
             "win-v" | "elevated-mode" => state.macos,
@@ -384,6 +425,8 @@ fn screen(id: &str) -> Option<&'static str> {
         "active-group" => Some("groups"),
         "keys" | "command-hotkeys" | "app-keystrokes" => Some("keys"),
         "programs" => Some("scripts"),
+        // Needs a password first.
+        "encrypted-database" => Some("encryption"),
         // What goes to a machine is kept with that machine, not in the settings.
         "peer-send" | "peer-receive" | "sync-every-copy" => Some("machines"),
         _ => None,
@@ -392,7 +435,7 @@ fn screen(id: &str) -> Option<&'static str> {
 
 fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -> Widget {
     if let Some(id) = screen(entry.id) {
-        let state = set_there(settings, entry.id, lang);
+        let state = set_there(settings, state, entry.id, lang);
         return Widget::Screen { id, state };
     }
     let value = settings.get(entry.id);
@@ -410,7 +453,7 @@ fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -
         _ => {}
     }
     match entry.control {
-        Control::Switch => Widget::Switch(value.as_ref().and_then(Value::as_bool) == Some(true)),
+        Control::Switch => Widget::Switch(stands(settings, state, entry.id)),
         Control::Number {
             min,
             max,
@@ -448,6 +491,12 @@ fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -
     }
 }
 
+fn stands(settings: &Settings, state: State, id: &str) -> bool {
+    let fault = state.faults.iter().find(|fault| fault.id == id);
+    let wanted = || settings.get(id).as_ref().and_then(Value::as_bool);
+    fault.and_then(|fault| fault.on).or_else(wanted) == Some(true)
+}
+
 fn entries(settings: &Settings, id: &str) -> Vec<String> {
     let list = settings.get(id);
     let list = list.as_ref().and_then(Value::as_array);
@@ -466,9 +515,13 @@ fn add(id: &str, lang: &Lang) -> String {
 }
 
 /// A few words about a setting that has a screen of its own.
-fn set_there(settings: &Settings, id: &str, lang: &Lang) -> String {
+fn set_there(settings: &Settings, state: State, id: &str, lang: &Lang) -> String {
     let value = settings.get(id);
     let count = match (&value, Settings::default().get(id)) {
+        (Some(Value::Boolean(_)), _) => {
+            let on = stands(settings, state, id);
+            return lang.say(if on { "settings.on" } else { "settings.off" }, &[]);
+        }
         (Some(Value::Array(list)), _) => list.len(),
         // All keys are in there, also those that nobody changed.
         (Some(Value::InlineTable(keys)), Some(Value::InlineTable(usual))) => {
@@ -732,15 +785,67 @@ fn held(settings: &Settings, state: State, id: &str, lang: &Lang) -> Option<Stri
         let path = path.display().to_string();
         lang.say("note.history-at", &[("path", &path)])
     });
+    joined(note.into_iter().chain(place))
+}
+
+fn joined(said: impl Iterator<Item = String>) -> Option<String> {
+    let said: Vec<String> = said.collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+fn problem(settings: &Settings, state: State, id: &str, lang: &Lang) -> Option<String> {
     let entries = entries(settings, id);
-    let wrong = state.problems.iter().filter(|p| p.list == id).map(|p| {
-        match p.at.and_then(|at| entries.get(at)) {
+    let faults = state.faults.iter().filter(|fault| fault.id == id);
+    let faults = faults.map(|fault| fault.sentence.clone());
+    let backup = &settings.scheduled_backup;
+    let own = match id {
+        // As `backup_plan` has it.
+        "scheduled-backup"
+            if backup.every != Every::Off && !Path::new(&backup.folder).is_absolute() =>
+        {
+            Some("settings.no-backup-folder")
+        }
+        "never-send-apps" if state.never_send_is_cut => Some("settings.never-send-cut"),
+        _ => None,
+    };
+    let rules = state.problems.iter().filter(|p| p.list == id).map(|p| {
+        let said = match p.at.and_then(|at| entries.get(at)) {
             Some(entry) => format!("{entry}: {}", p.sentence),
             None => p.sentence.clone(),
+        };
+        // The other sentences about recording say it themselves.
+        match p.pauses && p.at.is_some() && id != "app-formats" {
+            true => format!("{said} {}", lang.say("settings.paused-until", &[])),
+            false => said,
         }
     });
-    let said: Vec<String> = note.into_iter().chain(place).chain(wrong).collect();
-    (!said.is_empty()).then(|| said.join(" "))
+    let own = own.map(|key| lang.say(key, &[]));
+    joined(
+        faults
+            .chain(own)
+            .chain(rules)
+            .filter(|said| !said.is_empty()),
+    )
+}
+
+/// What a person has to know before anything else on this screen.
+pub fn notice(state: State, lang: &Lang) -> Option<Notice> {
+    let say = |key| lang.say(key, &[]);
+    let pausing = state.problems.iter().find(|p| p.pauses);
+    let (text, word, leads) = if state.paused {
+        let text = say("settings.all-paused");
+        (Some(text), say("settings.details"), Leads::Status)
+    } else if let Some(entry) = pausing.and_then(|p| help::entry(p.list)) {
+        let text = lang.say("settings.paused", &[("setting", lang.label(entry))]);
+        (Some(text), say("settings.change"), Leads::Setting(entry.id))
+    } else if state.unread {
+        let text = say("settings.unread");
+        (Some(text), say("settings.details"), Leads::Status)
+    } else {
+        (None, String::new(), Leads::Nowhere)
+    };
+    let unsaved = state.unsaved.then(|| say("settings.unsaved"));
+    joined(text.into_iter().chain(unsaved)).map(|text| Notice { text, word, leads })
 }
 
 // Keys of the language table. Each note names other settings by their labels.
@@ -758,6 +863,11 @@ fn note(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
         "scheduled-backup" if state.elevated => Some("note.admin-backup"),
         "scripts" if state.elevated => Some("note.admin-scripts"),
         "app-keystrokes" if state.elevated => Some("note.admin-keys"),
+        "sync" | "peer-send" | "peer-receive" | "sync-every-copy" | "never-send-apps"
+            if state.elevated =>
+        {
+            Some("note.admin-sync")
+        }
         "outside-programs" | "programs" if !settings.scripts => Some("note.scripts-off"),
         "programs" if !settings.outside_programs => Some("note.programs-off"),
         "peer-send" | "peer-receive" | "sync-every-copy" | "never-send-apps" if !settings.sync => {
@@ -1309,34 +1419,168 @@ mod tests {
         }
     }
 
+    fn rule_problem(list: &'static str, at: Option<usize>, pauses: bool) -> RuleProblem {
+        RuleProblem {
+            list,
+            at,
+            sentence: "Give the whole path.".to_string(),
+            pauses,
+        }
+    }
+
     #[test]
     fn a_rule_that_cannot_be_used_is_said_beneath_it() {
         let settings = Settings {
             skip_apps: vec!["ok.exe".to_string(), "tools\\a.exe".to_string()],
             ..Settings::default()
         };
-        let problem = |list, at, sentence: &str| RuleProblem {
-            list,
-            at,
-            sentence: sentence.to_string(),
-            pauses: false,
-        };
         let problems = [
-            problem("skip-apps", Some(1), "Give the whole path."),
-            problem("skip-patterns", Some(0), "This pattern cannot be read."),
+            rule_problem("skip-apps", Some(1), true),
+            rule_problem("skip-patterns", Some(0), true),
+            rule_problem("only-apps", None, true),
+            rule_problem("file-rules", Some(0), false),
+            rule_problem("app-formats", Some(0), true),
         ];
         let state = State {
             problems: &problems,
             ..State::default()
         };
         let list = sections(&settings, state, &english());
-        let held = |id| item(&list, id).unwrap().held.as_deref();
+        let said = |id| item(&list, id).unwrap().problem.as_deref();
+        let paused = "Recording is paused until you correct it.";
         assert_eq!(
-            held("skip-apps"),
-            Some("tools\\a.exe: Give the whole path.")
+            said("skip-apps").unwrap(),
+            format!("tools\\a.exe: Give the whole path. {paused}")
         );
-        assert_eq!(held("skip-patterns"), Some("This pattern cannot be read."));
-        assert_eq!(held("only-apps"), None);
+        assert_eq!(
+            said("skip-patterns").unwrap(),
+            format!("Give the whole path. {paused}")
+        );
+        // Nothing is paused, or the sentence of the rule says so itself.
+        for id in ["only-apps", "file-rules", "app-formats"] {
+            assert_eq!(said(id), Some("Give the whole path."), "{id}");
+        }
+        assert_eq!(said("skip-pages"), None);
+        // What is wrong is told apart from what is good to know.
+        assert_eq!(item(&list, "skip-apps").unwrap().held, None);
+    }
+
+    #[test]
+    fn what_stops_everything_is_said_above_the_rows() {
+        let of = |state| {
+            let said = notice(state, &english());
+            said.map(|n| (n.text, n.word, n.leads))
+        };
+        let problems = [
+            rule_problem("file-rules", Some(0), false),
+            rule_problem("skip-apps", Some(1), true),
+        ];
+        let plain = State::default();
+        let rule = State {
+            problems: &problems,
+            ..plain
+        };
+        let unread = State {
+            unread: true,
+            ..rule
+        };
+        let paused = State {
+            paused: true,
+            ..unread
+        };
+        let unsaved = State {
+            unsaved: true,
+            ..plain
+        };
+        assert!(of(plain).is_none());
+        let quiet = State {
+            problems: &problems[..1],
+            ..plain
+        };
+        assert!(of(quiet).is_none());
+        let by_rule = "Recording is paused because of \u{201c}Apps to leave out\u{201d}.";
+        let change = ("Change".to_string(), Leads::Setting("skip-apps"));
+        let want = Some((by_rule.to_string(), change.0, change.1));
+        assert_eq!(of(rule), want);
+        assert_eq!(of(unread), want);
+        let (text, word, leads) = of(paused).unwrap();
+        assert!(text.contains("could not be read whole"), "{text}");
+        assert_eq!((word.as_str(), leads), ("Details", Leads::Status));
+        let (text, _, leads) = of(State {
+            unread: true,
+            ..plain
+        })
+        .unwrap();
+        assert!(text.starts_with("Some settings"), "{text}");
+        assert_eq!(leads, Leads::Status);
+        let (text, word, leads) = of(unsaved).unwrap();
+        assert!(text.contains("could not be saved"), "{text}");
+        assert_eq!((word.as_str(), leads), ("", Leads::Nowhere));
+        // It does not hide behind the other one.
+        let both = State {
+            unsaved: true,
+            ..rule
+        };
+        let (text, _, leads) = of(both).unwrap();
+        assert!(text.starts_with(by_rule) && text.contains("could not be saved"));
+        assert_eq!(leads, Leads::Setting("skip-apps"));
+    }
+
+    #[test]
+    fn a_switch_shows_what_is_so_and_why() {
+        let settings = Settings {
+            autostart: true,
+            win_v: true,
+            encrypted_database: true,
+            ..Settings::default()
+        };
+        let fault = |id, on, sentence: &str| Fault {
+            id,
+            on,
+            sentence: sentence.to_string(),
+        };
+        let faults = [
+            fault("autostart", Some(false), "Windows has turned it off."),
+            fault("encrypted-database", Some(false), ""),
+            fault("hotkey", None, "Another program has this hotkey."),
+        ];
+        let state = State {
+            faults: &faults,
+            ..State::default()
+        };
+        let list = sections(&settings, state, &english());
+        let found = |id| item(&list, id).unwrap();
+        assert!(found("autostart").widget == Widget::Switch(false));
+        assert!(found("win-v").widget == Widget::Switch(true));
+        let said = |id| found(id).problem.as_deref();
+        assert_eq!(said("autostart"), Some("Windows has turned it off."));
+        assert_eq!(said("hotkey"), Some("Another program has this hotkey."));
+        assert_eq!(said("encrypted-database"), None);
+        // The password comes first, so it leads to a screen and never turns by itself.
+        for (state, want) in [(state, "off"), (State::default(), "on")] {
+            let list = sections(&settings, state, &english());
+            let there = Widget::Screen {
+                id: "encryption",
+                state: want.to_string(),
+            };
+            assert!(item(&list, "encrypted-database").unwrap().widget == there);
+        }
+    }
+
+    #[test]
+    fn a_backup_without_a_folder_says_that_there_is_none() {
+        let said = |every, folder: &str| {
+            let mut settings = Settings::default();
+            settings.scheduled_backup.every = every;
+            settings.scheduled_backup.folder = folder.to_string();
+            item(&all(&settings), "scheduled-backup")
+                .unwrap()
+                .problem
+                .is_some()
+        };
+        let whole = std::env::temp_dir();
+        assert!(said(Every::Week, "") && said(Every::Day, "Backup"));
+        assert!(!said(Every::Off, "") && !said(Every::Week, whole.to_str().unwrap()));
     }
 
     #[test]
@@ -1398,6 +1642,7 @@ mod tests {
             ("command-hotkeys", "keys"),
             ("app-keystrokes", "keys"),
             ("programs", "scripts"),
+            ("encrypted-database", "encryption"),
             ("peer-send", "machines"),
             ("peer-receive", "machines"),
             ("sync-every-copy", "machines"),
@@ -1677,6 +1922,14 @@ mod tests {
         for id in ["scheduled-backup", "scripts", "app-keystrokes"] {
             assert_eq!(held(&on, normal, id), None, "{id}");
             assert!(held(&on, admin, id).unwrap().contains("administrator"));
+        }
+        let sync = Settings {
+            sync: true,
+            ..Settings::default()
+        };
+        for id in ["sync", "peer-send", "peer-receive", "never-send-apps"] {
+            assert_eq!(held(&sync, normal, id), None, "{id}");
+            assert!(held(&sync, admin, id).unwrap().contains("administrator"));
         }
         let scripts_only = Settings {
             scripts: true,
