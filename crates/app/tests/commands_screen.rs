@@ -3,6 +3,7 @@
 #![allow(deprecated)]
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -718,6 +719,48 @@ fn typing_marks_the_best_command_wherever_the_mark_was() {
     fixture.press(Key::DownArrow);
     fixture.press(Key::Backspace);
     assert_eq!(fixture.marked(), fixture.ids()[0]);
+}
+
+/// What can be seen of the list goes by the letters, and the last row may be cut below them.
+#[test]
+fn every_command_comes_into_view_page_by_page() {
+    i_slint_backend_testing::init_no_event_loop();
+    for (width, height) in [(720.0, 440.0), (480.0, 260.0), (720.0, 900.0)] {
+        let fixture = Fixture::on_this_platform("en");
+        fixture.resize(width, height);
+        fixture.type_text(">");
+        let last = fixture.ids().last().unwrap().clone();
+        for (page, end) in [(Key::PageDown, &last), (Key::PageUp, &fixture.ids()[0])] {
+            let mut seen = HashSet::new();
+            let mut pages = 0;
+            loop {
+                for row in fixture.built() {
+                    let at = area_of(&row);
+                    if at.y >= 49.0 && at.y + 22.0 <= height - 33.0 {
+                        seen.insert(row.accessible_label().unwrap());
+                    }
+                }
+                if fixture.marked() == *end {
+                    break;
+                }
+                fixture.press(page);
+                pages += 1;
+                // The marked one is among those in view after every key.
+                let marked = area_of(&fixture.selected());
+                let end = marked.y + marked.height;
+                assert!(marked.y >= 49.0 && end <= height - 33.0, "{marked:?}");
+            }
+            let rows = &fixture.list.borrow().rows;
+            let missed: Vec<_> = rows
+                .iter()
+                .filter(|row| !seen.contains(&row.spoken))
+                .map(|row| row.label)
+                .collect();
+            assert!(missed.is_empty(), "{height}: {missed:?}");
+            // And it is still much quicker than row by row.
+            assert!(pages < rows.row_count() / 2, "{height}: {pages}");
+        }
+    }
 }
 
 #[test]

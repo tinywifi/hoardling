@@ -170,8 +170,11 @@ export component PickList inherits Rectangle {
     in property <int> deepest;
     // Goes up with every key that brings the marked row back into view.
     in property <int> keys;
+    // There are headings between the rows, up to one for every two of them. They take room in a page
+    // too, and what they push out of it would never come into view.
+    in property <bool> headed;
     // One row stays in view as a landmark.
-    out property <int> page: max(1, floor(scroll.height / Theme.row) - 1);
+    out property <int> page: max(1, root.headed ? floor(scroll.height / Theme.row * 2 / 3) : floor(scroll.height / Theme.row) - 1);
     // What stands in for the list while it is empty.
     in property <string> nothing;
     // Neither the mouse nor the keys move the mark.
@@ -187,9 +190,17 @@ export component PickList inherits Rectangle {
     // At least two thirds are for the names, however deep the groups go.
     property <length> step: root.deepest == 0 ? 0px : min(14px, (root.width - Theme.edge - Theme.gap - Theme.rail) / 3 / root.deepest);
 
-    changed marked => { root.show-mark(); }
-    changed keys => { root.come-back(); }
-    changed height => { root.show-mark(); }
+    // One for all three. After a jump over rows that Slint has not measured, it puts the row into place
+    // with the next layout, and gives that up if it is asked again before.
+    property <{ marked: int, keys: int, height: length }> wanted: { marked: root.marked, keys: root.keys, height: root.height };
+    property <int> last-keys;
+
+    init => { root.last-keys = root.keys; }
+    changed wanted => {
+        root.follow = root.follow || root.keys != root.last-keys;
+        root.last-keys = root.keys;
+        root.show-mark();
+    }
 
     public function come-back() {
         root.follow = true;
@@ -199,8 +210,12 @@ export component PickList inherits Rectangle {
     function show-mark() {
         if root.follow {
             // The rows beside it stay in view too, so that the mark keeps clear of both edges.
+            let before = scroll.content-y;
             scroll.ensure-row-visible(max(root.marked - 1, 0), ScrollBehavior.instant);
-            scroll.ensure-row-visible(min(root.marked + 1, root.rows.length - 1), ScrollBehavior.instant);
+            // On the way up it is there already.
+            if scroll.content-y <= before {
+                scroll.ensure-row-visible(min(root.marked + 1, root.rows.length - 1), ScrollBehavior.instant);
+            }
         }
     }
 
@@ -489,6 +504,7 @@ export component CommandsScreen inherits Rectangle {
         width: round(0.4 * root.width / 1phx) * 1phx;
         name: Commands.name;
         rows: Commands.rows;
+        headed: true;
         marked: Commands.marked;
         keys: Commands.keys;
         init => { Commands.page = self.page; }
