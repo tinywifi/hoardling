@@ -2,7 +2,8 @@ use crate::search::{StopAt, one_i, read_head};
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, ToSql, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, ToSql, Transaction, TransactionBehavior,
+    params,
 };
 use std::cell::Cell;
 use std::fmt;
@@ -351,6 +352,11 @@ impl Store {
     /// until a `Rescue` from it has come to its end, its files are deleted, or
     /// [`Store::forget_recovered`] was called. So go on with the `Rescue` then.
     ///
+    /// Only the last one is named. It knows itself of an older one that was not
+    /// copied to the end, and that one is named after it. If the last one cannot
+    /// be read or its files are gone, there can be older `<name>.damaged-<ms>` and
+    /// `<name>.kept-<ms>` files with clips in them that nobody names.
+    ///
     /// While a store is open, this process must never read or copy the file by
     /// any other way than the store, not even to back it up. On macOS and Linux
     /// that drops the locks on it when it closes the file. Another program can
@@ -387,9 +393,16 @@ impl Store {
 
     /// Ends what [`Store::open`] says in `recovered_from`, for when the person
     /// does not want the rest of that history, or [`Rescue`](crate::Rescue)
-    /// cannot open it. Its files stay.
+    /// cannot open it. Its files stay. If it was itself waiting for the rest of an
+    /// older one, the next start names that one, unless this one cannot be read.
     pub fn forget_recovered(&self) -> Result<(), Error> {
-        self.write(|tx| Ok(set_recovered(tx, None)?))
+        let next = || {
+            let kept = Path::new(self.conn.path()?).with_file_name(recovered(&self.conn).ok()??);
+            let old = Connection::open_with_flags(kept, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            recovered(&old).ok()?
+        };
+        let next = next();
+        self.write(|tx| Ok(set_recovered(tx, next.as_deref().map(Path::new))?))
     }
 
     /// Renames the history at `path`, together with its log and its key file, so

@@ -441,6 +441,21 @@ fn a_person_can_do_without_the_rest() {
     assert!(kept.exists());
 }
 
+#[test]
+fn the_rest_of_an_older_history_is_not_forgotten_with_a_newer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    add(&mut open(&path), &text("only in the first", 1));
+    let first = Store::set_aside(&path).unwrap();
+    drop(Rescue::open(&first, &open(&path)).unwrap());
+    let second = Store::set_aside(&path).unwrap();
+    let store = open(&path);
+    drop(Rescue::open(&second, &store).unwrap());
+    store.forget_recovered().unwrap();
+    drop(store);
+    assert_eq!(Store::open(&path).unwrap().recovered_from, Some(first));
+}
+
 // Its room on the disk would only be free after the program has ended.
 #[cfg(target_os = "linux")]
 #[test]
