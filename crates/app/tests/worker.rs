@@ -628,3 +628,29 @@ fn the_time_for_the_mark_counts_from_the_last_step_of_a_copy() {
     }
     assert_eq!(worker.lines(""), ["secret"]);
 }
+
+#[test]
+fn a_deleted_clip_that_comes_back_with_a_private_copy_goes_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    let start = Instant::now();
+    let earlier = start - Duration::from_secs(5);
+    let formats: [(&str, &[u8]); 1] = [("text/plain", b"secret")];
+    worker.send(copy_by(&["Mail"], &formats, earlier));
+    assert!(matches!(worker.next(), Reply::Changed));
+    let id = worker.list("")[0].id;
+    worker.send(Job::Delete(vec![id]));
+    assert!(matches!(worker.next(), Reply::Changed));
+
+    worker.send(copy_by(&["Vault"], &formats, start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.lines(""), ["secret"]);
+    worker.send(marked_by("Vault", start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    // Not even an undo finds it.
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let left = "SELECT count(*) FROM clips";
+    let left: u32 = other.query_row(left, [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 0);
+}

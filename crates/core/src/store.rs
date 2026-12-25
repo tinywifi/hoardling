@@ -280,6 +280,8 @@ pub struct Details {
 pub enum Added {
     New(ClipId),
     Moved(ClipId),
+    /// The clip was deleted and is there again.
+    Restored(ClipId),
     TooLarge,
 }
 
@@ -430,8 +432,8 @@ impl Store {
     }
 
     /// A clip that is already stored moves to the top, and one that was deleted
-    /// comes back. Both count as `Moved`. What is known about its origin is
-    /// replaced by that of the new copy.
+    /// comes back. What is known about its origin is replaced by that of the new
+    /// copy.
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
         self.put(c, &[], None)
     }
@@ -748,7 +750,7 @@ impl Store {
     ///   often secrets. For the usual limits at most once an hour, because
     ///   removing one clip rewrites the whole search index. Do not call `expire`
     ///   until it is finished.
-    /// - When idle after `add` returned `Moved`. That is quick: a copy of a text
+    /// - When idle after `add` returned `Moved` or `Restored`. That is quick: a copy of a text
     ///   that is already stored leaves nothing to do in the search index.
     ///
     /// Pause 5 ms after [`CleanUp::More`], so that a waiting `add` on another
@@ -1234,18 +1236,23 @@ pub(crate) fn add_in(
     preview: &str,
 ) -> rusqlite::Result<Added> {
     let size = (total_size(&c.formats) + total_size(original)) as i64;
-    let existing: Option<i64> = conn
-        .prepare_cached("SELECT id FROM clips WHERE hash = ?1")?
-        .query_row([hash], |r| r.get(0))
+    let existing: Option<(i64, bool)> = conn
+        .prepare_cached("SELECT id, deleted_at IS NOT NULL FROM clips WHERE hash = ?1")?
+        .query_row([hash], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
+    let added = match existing {
+        None => Added::New,
+        Some((_, false)) => Added::Moved,
+        Some((_, true)) => Added::Restored,
+    };
     let seq = next_seq(conn)?;
-    let (id, moved, indexed) = match existing {
-        Some(id) if from.is_some() => {
+    let (id, indexed) = match existing {
+        Some((id, _)) if from.is_some() => {
             conn.prepare_cached(&format!("{MOVE_UP} WHERE id = ?1"))?
                 .execute(params![id, seq, c.at])?;
-            return Ok(Added::Moved(ClipId(id)));
+            return Ok(added(ClipId(id)));
         }
-        Some(id) => {
+        Some((id, _)) => {
             conn.prepare_cached(&format!(
                 "{MOVE_UP}, preview = ?4, source_app = ?5, size = ?6, window_title = ?7,
                     page_address = ?8, received_from = NULL
@@ -1271,7 +1278,7 @@ pub(crate) fn add_in(
             if kind != Kind::Files || !same_text {
                 count_deleted(conn, 1)?;
             }
-            (id, true, same_text)
+            (id, same_text)
         }
         None => {
             conn.prepare_cached(
@@ -1291,7 +1298,7 @@ pub(crate) fn add_in(
                 c.origin.page_address,
                 from
             ])?;
-            (conn.last_insert_rowid(), false, false)
+            (conn.last_insert_rowid(), false)
         }
     };
     add_formats(conn, id, &c.formats, false)?;
@@ -1299,12 +1306,7 @@ pub(crate) fn add_in(
     if !indexed {
         index_clip(conn, id)?;
     }
-    let id = ClipId(id);
-    Ok(if moved {
-        Added::Moved(id)
-    } else {
-        Added::New(id)
-    })
+    Ok(added(ClipId(id)))
 }
 
 // Whether the clip has the same text in the search index as `c` would have.

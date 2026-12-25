@@ -754,7 +754,7 @@ fn copying_a_deleted_clip_again_brings_it_back() {
     let (mut store, [a, b, _]) = store_with(["a", "b", "c"]);
     store.set_title(a, Some("titled")).unwrap();
     store.delete(&[a, b]).unwrap();
-    assert_eq!(store.add(&text("a")).unwrap(), Added::Moved(a));
+    assert_eq!(store.add(&text("a")).unwrap(), Added::Restored(a));
     assert_eq!(list(&store), ["a", "c"]);
     assert_eq!(find(&store, "titled"), ["a"]);
     assert_eq!(store.undo_delete().unwrap(), Some(1));
@@ -1112,7 +1112,12 @@ fn a_clip_that_arrives_again_only_moves_to_the_top() {
         }
         arrived.at = at;
         let added = store.add_received(&arrived, "desk").unwrap();
-        assert_eq!(added, Added::Moved(id));
+        let as_what = if deleted {
+            Added::Restored
+        } else {
+            Added::Moved
+        };
+        assert_eq!(added, as_what(id));
         assert_eq!(list(&store), ["see x", "b"]);
         let after = row(&store, id);
         let expected = Row {

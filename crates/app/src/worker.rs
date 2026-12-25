@@ -341,7 +341,7 @@ impl<F: Fn(Reply)> Worker<F> {
             }
             self.tidy.clip_added(Instant::now());
             match added {
-                Ok(Added::New(id)) => {
+                Ok(Added::New(id) | Added::Restored(id)) => {
                     let now = next.made.at;
                     self.fresh
                         .retain(|(_, made)| now.saturating_duration_since(made.at) <= MARK_WAIT);
@@ -359,7 +359,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 _ => {}
             }
             (self.reply)(match added {
-                Ok(Added::New(_) | Added::Moved(_)) => {
+                Ok(Added::New(_) | Added::Moved(_) | Added::Restored(_)) => {
                     self.say(next.remarks);
                     Reply::Changed
                 }
