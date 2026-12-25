@@ -48,7 +48,8 @@ impl Store {
     ///
     /// The write lock is held for short transactions only. As with `compact`, pause
     /// 5 ms between calls, and take true as well to mean that another connection
-    /// held the lock.
+    /// held the lock or has changed something. While one does that all the time, no
+    /// clip over the limits goes.
     ///
     /// The removed text stays in the file until `compact` has run. If a clip had a
     /// time of its own, which `next_expiry` tells beforehand, start that as soon
@@ -145,7 +146,8 @@ impl Store {
         let (past, _) = self.remove(&oldest, &still_over(picked.version))?;
         over.truncate(over.len() - past);
         // After a change elsewhere nothing was removed, and the next step looks again.
-        let more = !over.is_empty() || self.data_version()? != picked.version;
+        let more =
+            !over.is_empty() || (!oldest.is_empty() && self.data_version()? != picked.version);
         picked.changes = self.conn.total_changes();
         self.picked = more.then_some(picked);
         Ok(more)
@@ -339,6 +341,23 @@ mod tests {
         assert!(store.remove_picked(picked).unwrap());
         while store.expire(&limits, 0).unwrap() {}
         assert_eq!(store.recent(1000, None).unwrap().len(), 300);
+    }
+
+    #[test]
+    fn nothing_over_the_limits_is_the_end_while_another_connection_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        fill(&mut store, 5);
+        let picked = Picked {
+            limits: Limits::default(),
+            version: store.data_version().unwrap(),
+            changes: store.conn.total_changes(),
+            over: Vec::new(),
+        };
+        let mut other = Store::open(&path).unwrap().store;
+        other.set_keep(&[ClipId(1)], true).unwrap();
+        assert!(!store.remove_picked(picked).unwrap());
     }
 
     #[test]
