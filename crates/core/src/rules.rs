@@ -671,7 +671,7 @@ impl AppName {
 
     /// What is known of an app is not what the rule goes by.
     fn cannot_tell(&self, program: &Option<String>, path: &Option<String>) -> bool {
-        if self.is_path || self.is_identifier && path.is_some() {
+        if self.is_path || self.is_identifier {
             path.is_none()
         } else {
             program.is_none()
@@ -1616,6 +1616,8 @@ mod tests {
         });
         let verdict = by_identifier.allows(&secret, &only_identifier);
         assert_eq!(verdict, Verdict::Yes);
+        // A stored clip has the name of its app, but not the identifier.
+        assert!(!saved(&by_identifier, &clip("hunter2", Some("Notes"))));
 
         let in_front = Source {
             front: app("chrome.exe", r"C:\chrome.exe"),
