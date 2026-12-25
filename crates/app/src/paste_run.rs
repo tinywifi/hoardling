@@ -633,10 +633,12 @@ pub fn questions(clip: &[Format]) -> Vec<String> {
 
 /// A template with everything filled in.
 pub struct Filled {
+    /// Empty when no text came out of it.
     pub formats: Vec<Format>,
     /// How often the left arrow key has to be pressed after the paste, for `Then`.
     pub left: usize,
-    /// The place for the cursor is too far from the end to go there, so it stays at the end.
+    /// The left arrow key would not lead to the place for the cursor, so it stays at the end. The
+    /// place is too far away, or the text has letters that are written from right to left.
     pub cursor_stays: bool,
 }
 
@@ -650,12 +652,25 @@ pub fn fill(clip: Vec<Format>, values: &Values) -> Result<Filled, TooLarge> {
         });
     };
     let filled = template::parse(text).fill(values)?;
-    let cursor_stays = filled.back > MOST_LEFT;
+    let is_far = filled.back > MOST_LEFT;
+    let cursor_stays = is_far || filled.back > 0 && filled.text.contains(is_right_to_left);
     Ok(Filled {
-        formats: vec![format(TEXT, filled.text)],
+        formats: only_text(filled.text),
         left: if cursor_stays { 0 } else { filled.back },
         cursor_stays,
     })
+}
+
+// The blocks that Unicode sets aside for these scripts, such as Hebrew and Arabic.
+fn is_right_to_left(c: char) -> bool {
+    matches!(
+        c,
+        '\u{590}'..='\u{8FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFE}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+    )
 }
 
 #[derive(Debug)]
@@ -813,6 +828,12 @@ mod tests {
         let copied = clip(&[(HTML, "<img src=a>"), (TEXT, "")]);
         let plain = as_chosen(copied, true, &Settings::default());
         assert!(plain.formats.is_empty());
+        let nothing = Values {
+            clipboard: "",
+            ..NOW
+        };
+        let filled = fill(clip(&[(TEXT, "{=clipboard}{=cursor}")]), &nothing).unwrap();
+        assert!(filled.formats.is_empty());
     }
 
     #[test]
@@ -1106,6 +1127,27 @@ mod tests {
             let text = format!("{{=cursor}}{}", "é".repeat(after));
             let filled = fill(clip(&[(TEXT, &text)]), &NOW).unwrap();
             assert_eq!((filled.left, filled.cursor_stays), (left, cursor_stays));
+        }
+    }
+
+    #[test]
+    fn a_cursor_is_not_moved_through_right_to_left_text() {
+        for (text, left, cursor_stays) in [
+            ("{=cursor} שלום", 0, true),
+            ("{=cursor} سلام", 0, true),
+            ("{=cursor} \u{FEB3}", 0, true),
+            ("{=cursor} \u{1E900}", 0, true),
+            // The line runs from right to left, also after its last Hebrew letter.
+            ("שלום {=cursor}ab", 0, true),
+            ("שלום", 0, false),
+            ("{=cursor}привет ไทย 日本", 13, false),
+        ] {
+            let filled = fill(clip(&[(TEXT, text)]), &NOW).unwrap();
+            assert_eq!(
+                (filled.left, filled.cursor_stays),
+                (left, cursor_stays),
+                "{text}"
+            );
         }
     }
 
