@@ -697,7 +697,7 @@ fn the_mark_stays_on_its_command_when_the_list_changes() {
     fixture.type_text("t");
     assert_eq!(fixture.marked(), kept);
     fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), [kept.clone()]);
+    assert_eq!(fixture.calls(), std::slice::from_ref(&kept));
 
     // Gone itself, the best one takes its place, and typing goes on from there.
     fixture.change(|id| if id == kept { Applies::No } else { applies(id) });

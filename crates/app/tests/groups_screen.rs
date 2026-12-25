@@ -1624,7 +1624,8 @@ fn pictures() {
     };
     type Before<'a> = &'a dyn Fn(&mut State);
     type Set<'a> = &'a dyn Fn(&Fixture);
-    let states: [(&str, &str, (u32, u32), Before, Set); 18] = [
+    type Picture<'a> = (&'a str, &'a str, (u32, u32), Before<'a>, Set<'a>);
+    let states: [Picture; 18] = [
         ("tree", "en", (720, 440), &nothing, &|fixture| {
             fixture.go_to(2)
         }),
