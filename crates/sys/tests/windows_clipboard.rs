@@ -504,8 +504,10 @@ fn unread_formats_are_never_requested() {
     // Whole documents and the like, which are of no use later.
     let objects = [
         "Embed Source",
+        "Embedded Object",
         "Object Descriptor",
         "Link Source Descriptor",
+        "Custom Link Source",
         "Native",
     ];
     let promise = || {
