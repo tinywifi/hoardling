@@ -1088,21 +1088,46 @@ fn a_page_scrolls_only_when_it_has_to() {
 fn a_click_does_not_move_the_page() {
     let fixture = Fixture::new();
     fixture.go_to("pasting");
-    fixture.scroll(-120.0);
-    let page = fixture.page();
+    let bottom = fixture.page().y + fixture.page().height;
     let top = || area(&fixture.by_id("SettingsScreen::rows")[0]).y;
+    // One whose description is cut off by the lower edge.
+    let cut = || {
+        let switches = by_role(&fixture.frame, AccessibleRole::Switch);
+        let mut switches = switches.iter().map(area);
+        switches.find(|s| s.y + 20.0 < bottom && s.y + s.height > bottom + 10.0)
+    };
+    while cut().is_none() {
+        fixture.scroll(-10.0);
+    }
+    let last = cut().unwrap();
     let start = top();
     let before = fixture.settings();
-    let switches = by_role(&fixture.frame, AccessibleRole::Switch);
-    let switches = switches.iter().map(area);
-    let last = switches
-        .filter(|s| s.y + 20.0 < page.y + page.height)
-        .last();
-    let last = last.unwrap();
     fixture.click(last.x + last.width - 20.0, last.y + 14.0);
     assert!(fixture.settings() != before);
     assert_eq!(fixture.kind(), SettingKind::Switch);
-    assert_eq!(top(), start);
+    wait(500);
+    assert!((top() - start).abs() < 0.5, "{} {start}", top());
+}
+
+#[test]
+fn rings_and_marked_rows_keep_the_same_distance_from_the_edges() {
+    let fixture = Fixture::new();
+    for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
+        fixture.resize(width, height);
+        fixture.go_to("history");
+        let page = fixture.page();
+        fixture.tab_to("max-clips", "");
+        let ring = fixture.spot();
+        assert_eq!(ring.x, page.x + 8.0);
+        assert_eq!(ring.x + ring.width, width - 8.0);
+        for mark in fixture.by_id("ScrollMark::mark") {
+            let mark = area(&mark);
+            let (left, right) = (mark.x, mark.x + mark.width);
+            assert!(right < ring.x && left > page.x - 9.0 || left > ring.x + ring.width);
+        }
+        let row = area(&fixture.by_id("Sections::marked")[0]);
+        assert_eq!((row.x, row.x + row.width), (8.0, page.x - 1.0 - 8.0));
+    }
 }
 
 #[test]
@@ -1207,8 +1232,13 @@ fn long_words_find_room_in_a_small_window() {
         fixture.go_to(section.id);
         let page = fixture.page();
         assert!(page.width > 280.0);
+        // The names on the left have the room that is there.
+        let names = by_role(&fixture.frame, AccessibleRole::ListItem);
+        assert!(names.iter().map(area).all(|n| n.x + n.width <= page.x));
         let mut below = 0.0;
-        for row in fixture.by_id("SettingsScreen::row") {
+        let rows = fixture.by_id("SettingsScreen::shown");
+        assert!(!rows.is_empty());
+        for row in rows {
             let row = area(&row);
             assert!(row.x + row.width <= page.x + page.width, "{}", section.id);
             assert!(row.y >= below - 0.1);

@@ -95,6 +95,8 @@ export global Settings {
     // The rest is between the components below.
     // The line that the keys work on in the list in focus.
     in-out property <int> entry;
+    // The focus is about to come back to a control without a key or a click on it.
+    in-out property <bool> returns;
 
     public function enter(what: SettingInFocus) {
         self.focused = what;
@@ -244,6 +246,7 @@ component Row inherits VerticalLayout {
     changed parts => {
         let was = Settings.focused;
         if root.parts == 0 && was.id == root.setting.line.id && was.kind == SettingKind.text {
+            Settings.returns = true;
             root.calls += 1;
         }
     }
@@ -275,9 +278,11 @@ component Row inherits VerticalLayout {
 
         for part in root.setting.parts: Control { line: part; }
 
+        // As far from the next row as the description of a control is.
         VerticalLayout {
             padding: Theme.gap;
             padding-top: 0;
+            padding-bottom: 2 * Theme.gap;
 
             QuietLabel {
                 text: Describe.text(root.setting.line.help);
@@ -294,6 +299,7 @@ component Row inherits VerticalLayout {
 
     if !root.is-table && root.parts > 0: VerticalLayout {
         padding-left: 2 * Theme.gap;
+        padding-bottom: Theme.gap;
 
         for part in root.setting.parts: Control { line: part; }
     }
@@ -304,7 +310,9 @@ component Sections inherits Described {
     property <string> wanted;
 
     // As wide as the longest label asks for.
-    out property <length> wide: Theme.edge + names.preferred-width + 2 * Theme.gap + Theme.rail;
+    out property <length> wide: Theme.edge + names.preferred-width + 2 * Theme.gap;
+    // Beneath the text of the search field, unless the labels need that room.
+    property <length> inset: max(2 * Theme.gap, Theme.edge - max(0px, self.wide - self.width));
 
     names-itself: true;
     head: Theme.row;
@@ -396,9 +404,9 @@ component Sections inherits Described {
                         }
                     }
 
-                    Rectangle {
+                    marked := Rectangle {
                         x: Theme.gap;
-                        width: parent.width - Theme.gap - Theme.rail;
+                        width: parent.width - 2 * Theme.gap;
                         height: parent.height - 2px;
                         border-radius: Theme.radius;
                         // As in the list of clips, except that the focus may be elsewhere.
@@ -406,8 +414,8 @@ component Sections inherits Described {
                     }
 
                     Label {
-                        x: Theme.edge;
-                        width: parent.width - self.x - Theme.gap - Theme.rail;
+                        x: root.inset;
+                        width: parent.width - self.x - 2 * Theme.gap;
                         height: parent.height;
                         accessible-role: none;
                         text: section.label;
@@ -426,7 +434,7 @@ component Sections inherits Described {
 
     ScrollMark {
         height: parent.height - 2 * Theme.gap;
-        inset: 6px;
+        inset: 2px;
         spare: Theme.gap;
         view: left.height;
         content: left.content-height;
@@ -435,9 +443,6 @@ component Sections inherits Described {
 }
 
 export component SettingsScreen inherits Rectangle {
-    // The label of a row stands as far from the line as the preview of a clip does.
-    property <length> left: 20px - Theme.gap;
-
     // Puts the focus where a person starts, and the rows back to the top.
     public function open() {
         root.scroll(0px);
@@ -483,9 +488,12 @@ export component SettingsScreen inherits Rectangle {
 
     // A click never moves the page, because what it hit is in sight and may be hit twice.
     changed moves => {
-        if Describe.tab-down && Describe.subject.describes-itself {
+        if (Describe.tab-down || Settings.returns) && Describe.subject.describes-itself {
             root.reveal-focus();
+        } else {
+            root.scroll(page.content-y);
         }
+        Settings.returns = false;
     }
     changed entry => {
         if root.holds-focus() {
@@ -533,15 +541,15 @@ export component SettingsScreen inherits Rectangle {
             content-height: rows.preferred-height;
 
             rows := VerticalLayout {
-                x: root.left;
+                x: Theme.gap;
                 // Wider, a value would be too far from its label.
-                width: min(page.width - self.x - Theme.rail, 80 * Theme.gap);
+                width: min(page.width - 2 * Theme.gap, 80 * Theme.gap);
                 height: self.preferred-height;
                 alignment: start;
                 padding-top: Theme.gap;
                 padding-bottom: 2 * Theme.gap;
 
-                for row[index] in Settings.rows: Row {
+                for row[index] in Settings.rows: shown := Row {
                     setting: row;
                     first: index == 0;
                 }
@@ -549,9 +557,9 @@ export component SettingsScreen inherits Rectangle {
         }
 
         if Settings.rows.length == 0: Label {
-            x: root.left + Theme.gap;
+            x: 2 * Theme.gap;
             y: Theme.gap;
-            width: parent.width - self.x - Theme.rail;
+            width: parent.width - 2 * self.x;
             min-height: Theme.row;
             text: Settings.no-hits;
             color: Theme.quiet;
@@ -567,7 +575,7 @@ export component SettingsScreen inherits Rectangle {
 
         ScrollMark {
             height: parent.height - 2 * Theme.gap;
-            inset: 6px;
+            inset: 2px;
             spare: 2 * Theme.gap;
             view: page.height;
             content: page.content-height;
