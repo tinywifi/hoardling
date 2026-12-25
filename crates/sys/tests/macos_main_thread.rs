@@ -36,7 +36,7 @@ mod macos {
     use std::cell::{Cell, RefCell};
     use std::io::{self, BufRead, BufReader, Write};
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
     use std::rc::Rc;
     use std::sync::mpsc;
     use std::thread;
@@ -74,7 +74,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 12] = [
+        let tests: [(&str, Test); 13] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -99,6 +99,10 @@ mod macos {
             (
                 "a_copy_that_is_still_being_written_is_waited_for",
                 a_copy_that_is_still_being_written_is_waited_for,
+            ),
+            (
+                "a_mark_that_comes_during_the_read_counts",
+                a_mark_that_comes_during_the_read_counts,
             ),
             (
                 "every_app_in_front_since_the_last_poll_is_judged",
@@ -355,22 +359,28 @@ mod macos {
         line.trim().to_string()
     }
 
-    fn a_copy_that_is_still_being_written_is_waited_for(_: &NSApplication) {
+    /// The program of `copy_slowly`, which has just emptied the clipboard.
+    fn slow_copy() -> (Child, ChildStdin, BufReader<ChildStdout>) {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .env(COPY_SLOWLY, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         assert_eq!(next_line(&mut stdout), "cleared");
+        (child, stdin, stdout)
+    }
+
+    fn a_copy_that_is_still_being_written_is_waited_for(_: &NSApplication) {
+        let (mut child, mut stdin, mut stdout) = slow_copy();
         let late = clipboard::read(&|_| Wanted::All, Fields::default());
         let number = clipboard::change_number();
         println!("number {number} once the text was there: {}", types_seen());
 
-        // macOS goes on telling us the names that it told us first, so a mark that
-        // comes now is not seen. Another program that has not looked yet may see it.
+        // The clipboard as a whole goes on giving the names that it gave first, but its
+        // items, asked for anew, know of a mark that comes now.
         stdin.write_all(b"\n").unwrap();
         let said = next_line(&mut stdout);
         let number_after = clipboard::change_number();
@@ -386,10 +396,26 @@ mod macos {
         assert_eq!(late.capture.text(), Some("late"));
         assert_eq!(late.number, number);
         assert_eq!(said, "marked");
-        // If the second one fails, macOS has begun to tell us of a late mark, and the
-        // read should look at the names again before it gives out a copy.
         assert!(other.contains(MARK), "a new process sees {other}");
-        assert!(!ours.contains(MARK), "we see {ours}");
+        // The second look of a read relies on this.
+        assert!(ours.contains(MARK), "we see {ours}");
+    }
+
+    fn a_mark_that_comes_during_the_read_counts(_: &NSApplication) {
+        let (mut child, stdin, stdout) = slow_copy();
+        let pipes = Cell::new(Some((stdin, stdout)));
+        // Asked after the names were looked at and before any data is.
+        let want = |_: &Source| {
+            if let Some((mut stdin, mut stdout)) = pipes.take() {
+                stdin.write_all(b"\n").unwrap();
+                assert_eq!(next_line(&mut stdout), "marked");
+            }
+            Wanted::All
+        };
+        let read = clipboard::read(&want, Fields::default());
+        let _ = child.wait();
+        assert!(pipes.take().is_none(), "it was private from the start");
+        assert_eq!(read.unwrap(), None);
     }
 
     /// In both ways that the system has, since either could be an old answer.
