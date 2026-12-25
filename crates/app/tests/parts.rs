@@ -53,6 +53,7 @@ slint::slint! {
         in-out property <int> separator;
         in-out property <string> own;
         in property <string> refusal: "That is not a name.";
+        in property <bool> takes-nothing: true;
         in property <bool> preselected;
 
         callback edited(what: string);
@@ -573,9 +574,10 @@ impl Fixture {
         let log = calls.clone();
         sheet.on_escaped(move || log.borrow_mut().push("escaped".into()));
         let log = calls.clone();
+        let window = sheet.as_weak();
         sheet.on_take(move |text| {
             log.borrow_mut().push(format!("text {text}"));
-            text != "bad"
+            text != "bad" && (!text.is_empty() || window.unwrap().get_takes_nothing())
         });
         let (log, list) = (calls.clone(), entries.clone());
         sheet.on_add_entry(move |text| {
@@ -1780,6 +1782,28 @@ fn text_that_is_refused_stays_until_it_is_changed() {
     assert_eq!(value(), "badly");
     assert!(!fixture.notes().contains(&"Something else.".into()));
     assert_eq!(fixture.calls(), ["text bad"]);
+}
+
+#[test]
+fn enter_offers_an_empty_text_too() {
+    let fixture = Fixture::new();
+    fixture.sheet.set_takes_nothing(false);
+    fixture.sheet.set_text("".into());
+    fixture.sheet.set_refusal("A name is missing.".into());
+    fixture.tab_to("Program for editing");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text "]);
+    assert_eq!(fixture.notes(), ["A name is missing."]);
+    // Where nothing is a good answer, Enter goes on.
+    fixture.sheet.set_takes_nothing(true);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text ", "accepted"]);
+    assert_eq!(fixture.notes(), [""; 0]);
+    // Only passing through asks for nothing.
+    fixture.press(Key::Tab);
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), [""; 0]);
 }
 
 #[test]
