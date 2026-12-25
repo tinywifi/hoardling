@@ -53,7 +53,10 @@ fn in_steps(name: &str, mut step: impl FnMut() -> bool) {
         steps[steps.len() / 2],
         &steps[steps.len().saturating_sub(5)..]
     );
-    assert!(steps[steps.len() - 1] < Duration::from_millis(500), "{name}");
+    assert!(
+        steps[steps.len() - 1] < Duration::from_millis(500),
+        "{name}"
+    );
 }
 
 #[test]
@@ -162,9 +165,15 @@ fn list_and_search_speed() {
     report("groups", 200, || store.groups().unwrap().len());
     report("pinned", 200, || store.pinned().unwrap().len());
     report("around", 500, || store.around(some[20], 50).unwrap().len());
+    report("count for a clear", 20, || {
+        store.clearable().unwrap() as usize
+    });
     let t = Instant::now();
     store.clear_history().unwrap();
     once("clear all", t);
+    report("count the deleted", 20, || {
+        store.deleted_waiting().unwrap() as usize
+    });
     report("list, all deleted", 500, || {
         store.recent(100, None).unwrap().len()
     });
