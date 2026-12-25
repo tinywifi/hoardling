@@ -1,0 +1,1042 @@
+import { Theme } from "theme.slint";
+import { Describe, Described, Help } from "describe.slint";
+import { Button, Keys, Label, Link, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Fade, ScrollMark } from "list.slint";
+
+// A line on the left: one of the kinds of rules, or the test of all of them.
+export struct RuleKind {
+    // "test" for the test.
+    id: string,
+    name: string,
+    // A muted label above the first of several that belong together.
+    section: string,
+    // A line above it instead.
+    apart: bool,
+    // How many rules there are, empty for none.
+    count: string,
+    // What is wrong with some of them, in two or three words.
+    note: string,
+    // "3 rules, 1 not used", for screen readers.
+    spoken: string,
+}
+
+export struct RuleRow {
+    // Never 0, and never the same for two rules, whichever lists they are in.
+    id: int,
+    name: string,
+    // The name is a pattern.
+    code: bool,
+    detail: string,
+    // Why it cannot be used.
+    problem: string,
+}
+
+export struct ReadyRule {
+    id: string,
+    name: string,
+    // Something that it finds.
+    sample: string,
+}
+
+export struct RuleList {
+    // The id of the setting.
+    id: string,
+    help: Help,
+    // What the line after the rules says, for example "Add a pattern".
+    add: string,
+    rules: [RuleRow],
+    // Those that are not among the rules yet.
+    ready: [ReadyRule],
+}
+
+export struct RuleField {
+    help: Help,
+    value: string,
+    hint: string,
+}
+
+export struct RuleSwitch {
+    id: string,
+    help: Help,
+    on: bool,
+    held: string,
+    locked: bool,
+}
+
+// Something that a rule does to the tested clip.
+export struct RuleStep {
+    // Where the rule is: a row of `kinds`, and the id of the rule or 0.
+    kind: int,
+    rule: int,
+    // The name of the rule, and what it does.
+    help: Help,
+    // The name of its list.
+    place: string,
+    // The text around the match, or empty. The match is given in bytes of it.
+    excerpt: string,
+    from: int,
+    to: int,
+    // It starts from the right.
+    rtl: bool,
+    // What matched, for screen readers.
+    spoken: string,
+}
+
+// What the keys work on, for the footer.
+export enum RuleSpot { elsewhere, kind, switch, rule, add, ready, inside, step }
+
+// All of it can hold secrets, so nothing of it may go into a log.
+export global Rules {
+    in property <string> title;
+    in property <[RuleKind]> kinds;
+    // The row of the one that is shown. Set it before `open` to start there.
+    in-out property <int> kind;
+
+    // Of the kind that is shown. Set them in `chose`.
+    in property <[RuleSwitch]> switches;
+    in property <[RuleList]> lists;
+    // Why nothing is recorded, while that is because of a rule.
+    in property <string> paused;
+
+    // Of the rule that is open. Set them in `opened`.
+    in property <[RuleField]> fields;
+    in property <[RuleSwitch]> parts;
+    // Why the last text was not taken.
+    in property <string> refusal;
+
+    in property <string> ready-label;
+    in property <string> unnamed;
+    in property <Help> remove;
+
+    // The test. Set all of it in `chose` with "test".
+    in property <string> verdict;
+    in property <string> tested;
+    in property <[RuleStep]> steps;
+    in property <string> result-label;
+    in property <string> result;
+    in property <bool> result-rtl;
+    in property <string> notes-label;
+    in property <[string]> notes;
+
+    callback chose(kind: string);
+    callback switched(setting: string, on: bool);
+    // Puts a new rule at the end of the list and returns its id. It has nothing in it yet.
+    callback added(list: string) -> int;
+    // The same with a ready-made one.
+    callback took(list: string, ready: string) -> int;
+    callback opened(rule: int);
+    // True if the text is taken.
+    callback edited(rule: int, field: int, text: string) -> bool;
+    callback part-switched(rule: int, part: string, on: bool);
+    // Nobody writes in it any more. One that is still empty goes.
+    callback closed(rule: int);
+    callback removed(rule: int);
+}
+
+// Between the components of this file.
+global State {
+    // The open rule and its list. At most one is open, and 0 is none.
+    in-out property <int> rule;
+    in-out property <string> list;
+    // The control in focus, by a name of its own, and what its keys work on.
+    in-out property <string> focused;
+    in-out property <RuleSpot> spot;
+    // Open this one as soon as its list is there.
+    in-out property <int> sought;
+    // These go up to ask for something.
+    in-out property <int> close;
+    in-out property <int> enter;
+
+    // The control that has the focus now may say so before the one that had it.
+    public function stand(control: string, spot: RuleSpot) {
+        if spot != RuleSpot.elsewhere {
+            self.focused = control;
+            self.spot = spot;
+        } else if self.focused == control {
+            self.focused = "";
+            self.spot = spot;
+        }
+    }
+}
+
+// A text with a part of it marked. Only a text field can draw something behind a few letters of a
+// text that wraps: its selection.
+export component Marked inherits TextInput {
+    in property <int> from;
+    in property <int> to;
+
+    enabled: false;
+    single-line: false;
+    wrap: word-wrap;
+    color: Theme.text;
+    font-size: Theme.body;
+    selection-background-color: Theme.marked;
+    selection-foreground-color: Theme.text;
+    accessible-role: text;
+    accessible-label: root.text;
+
+    function mark() {
+        self.set-selection-offsets(root.from, root.to);
+    }
+
+    init => { root.mark(); }
+    changed text => { root.mark(); }
+    changed from => { root.mark(); }
+    changed to => { root.mark(); }
+}
+
+component Kind inherits Rectangle {
+    in property <RuleKind> data;
+    in property <bool> chosen;
+    in property <bool> focused;
+    callback picked();
+
+    property <bool> strong: root.chosen && root.focused;
+    property <color> ink: root.strong ? Theme.on-accent : Theme.text;
+    property <color> small-ink: root.strong ? Theme.on-accent : root.chosen ? Theme.text : Theme.quiet;
+    property <int> small-weight: root.strong ? Theme.on-accent-weight : 400;
+
+    height: Theme.row;
+
+    Rectangle {
+        x: Theme.gap;
+        width: parent.width - Theme.gap - Theme.rail;
+        height: parent.height - 2px;
+        border-radius: Theme.radius;
+        background: root.strong ? Theme.accent : root.chosen ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+    }
+
+    // Where the clips have their age.
+    QuietLabel {
+        accessible-role: none;
+        x: 0;
+        width: 46px;
+        horizontal-alignment: right;
+        text: root.data.count;
+        color: root.small-ink;
+        font-weight: root.small-weight;
+    }
+
+    HorizontalLayout {
+        x: Theme.edge;
+        width: parent.width - Theme.edge - Theme.gap - Theme.rail;
+        spacing: Theme.gap;
+
+        Label {
+            accessible-role: none;
+            horizontal-stretch: 1;
+            text: root.data.name;
+            color: root.ink;
+        }
+
+        if !root.data.note.is-empty: QuietLabel {
+            accessible-role: none;
+            horizontal-stretch: 0;
+            text: root.data.note;
+            color: root.strong ? Theme.on-accent : Theme.text;
+            font-weight: root.small-weight;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.picked(); }
+    }
+}
+
+// A line of a list of rules.
+component Face inherits TouchArea {
+    in property <string> name;
+    in property <bool> code;
+    in property <string> detail;
+    in property <bool> focused;
+    in property <bool> open;
+    in property <bool> wrong;
+    // No rule yet.
+    in property <bool> offered;
+
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            Describe.close();
+        }
+    }
+
+    Rectangle {
+        height: parent.height - 2px;
+        border-radius: Theme.radius;
+        border-width: root.focused ? 2px : 0;
+        border-color: Theme.accent;
+        background: root.wrong ? Theme.refused : root.open ? Theme.marked : root.has-hover ? Theme.hover : transparent;
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.gap;
+        padding-right: Theme.gap;
+        spacing: 2 * Theme.gap;
+
+        Label {
+            accessible-role: none;
+            horizontal-stretch: 1;
+            text: root.name;
+            color: root.offered && !root.has-hover ? Theme.quiet : Theme.text;
+            font-family: root.code ? Theme.code-font : "";
+            font-size: root.code ? Theme.code : Theme.body;
+        }
+
+        if !root.detail.is-empty: QuietLabel {
+            accessible-role: none;
+            max-width: root.width / 2;
+            text: root.detail;
+            // The quiet colour is too faint on the others.
+            color: root.wrong || root.open ? Theme.text : Theme.quiet;
+        }
+    }
+}
+
+enum Then { nothing, open, close, add, take, remove }
+
+component RuleRows inherits Described {
+    in property <RuleList> list;
+    // The part of the page that can be seen, from the top of this list.
+    in property <length> view-top;
+    in property <length> view-height;
+    callback reveal(y: length, height: length);
+
+    property <int> current;
+    // The rules, the line that adds one, and those that are ready-made.
+    property <int> count: root.list.rules.length + 1 + root.list.ready.length;
+    // The part of the open rule that is to take the focus.
+    property <int> turn: -1;
+    property <RuleSpot> spot: !scope.has-focus ? RuleSpot.elsewhere : root.current < root.list.rules.length ? RuleSpot.rule : root.current == root.list.rules.length ? RuleSpot.add : RuleSpot.ready;
+    property <int> asked-to-close: State.close;
+
+    property <Then> then;
+    property <int> rule;
+    property <string> ready;
+
+    help: root.list.help;
+    names-itself: true;
+    describes-itself: Describe.in-place;
+    head: Theme.row;
+    focused: scope.has-focus;
+    forward-focus: scope;
+    clicked => { scope.focus(); }
+
+    accessible-role: AccessibleRole.list;
+    accessible-label: root.list.help.label;
+    accessible-description: root.spoken;
+    accessible-item-count: root.count;
+    accessible-delegate-focus: root.current;
+
+    changed count => { root.current = min(root.current, root.count - 1); }
+    changed spot => { State.stand(root.list.id, root.spot); }
+    changed asked-to-close => {
+        if State.rule != 0 && State.list == root.list.id {
+            root.plan(Then.close, 0);
+        }
+    }
+
+    // A field hands over what was typed at the end of the turn in which it loses the focus. Until
+    // then it has to stay.
+    function plan(what: Then, rule: int) {
+        scope.focus();
+        root.then = what;
+        root.rule = rule;
+        later.running = true;
+    }
+
+    function act() {
+        let open = State.rule;
+        if root.then == Then.remove {
+            if open == root.rule {
+                State.rule = 0;
+            }
+            Rules.removed(root.rule);
+            return;
+        }
+        if open != 0 {
+            State.rule = 0;
+            Rules.closed(open);
+        }
+        if root.then == Then.open {
+            root.begin(root.rule);
+        } else if root.then == Then.add {
+            let new = Rules.added(root.list.id);
+            root.current = max(root.list.rules.length - 1, 0);
+            root.begin(new);
+        } else if root.then == Then.take {
+            Rules.took(root.list.id, root.ready);
+            root.current = max(root.list.rules.length - 1, 0);
+        }
+    }
+
+    function begin(rule: int) {
+        root.turn = -1;
+        Rules.opened(rule);
+        State.list = root.list.id;
+        State.rule = rule;
+    }
+
+    function go-to(turn: int) {
+        if turn < Rules.fields.length + Rules.parts.length {
+            root.turn = turn;
+        } else {
+            root.plan(Then.close, 0);
+        }
+    }
+
+    function choose(index: int) {
+        root.current = index;
+        let ready = index - root.list.rules.length - 1;
+        if ready >= 0 {
+            root.ready = root.list.ready[ready].id;
+            root.plan(Then.take, 0);
+        } else if ready == -1 {
+            root.plan(Then.add, 0);
+        } else if State.rule == root.list.rules[index].id {
+            root.plan(Then.close, 0);
+        } else {
+            root.plan(Then.open, root.list.rules[index].id);
+        }
+    }
+
+    pure function is-seen(y: length, height: length) -> bool {
+        let top = lines.y + y;
+        return top + height > root.view-top - Theme.row && top < root.view-top + root.view-height + Theme.row;
+    }
+
+    later := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.act();
+        }
+    }
+
+    // Slint scrolls to the place of what takes the focus. The line in focus sees to that itself.
+    scope := FocusScope {
+        y: root.view-top.clamp(0px, max(0px, root.height - self.height));
+        height: 1px;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if Keys.press(event) {
+                if !event.repeat {
+                    root.choose(root.current);
+                }
+            } else if event.text == Key.UpArrow && Keys.alone(event) && root.current > 0 {
+                root.current -= 1;
+            } else if event.text == Key.DownArrow && Keys.alone(event) && root.current < root.count - 1 {
+                root.current += 1;
+            } else if event.text == Key.Home && Keys.alone(event) {
+                root.current = 0;
+            } else if event.text == Key.End && Keys.alone(event) {
+                root.current = root.count - 1;
+            } else if Keys.remove(event) {
+                if !event.repeat && root.current < root.list.rules.length {
+                    root.plan(Then.remove, root.list.rules[root.current].id);
+                }
+            } else {
+                return reject;
+            }
+            Describe.close();
+            return accept;
+        }
+    }
+
+    lines := VerticalLayout {
+        for rule[index] in root.list.rules: row := VerticalLayout {
+            property <bool> open: State.rule == rule.id;
+            property <bool> focused: scope.has-focus && index == root.current;
+            // A rule with a single field is written where it stands.
+            property <bool> replaced: self.open && Rules.fields.length == 1 && Rules.parts.length == 0;
+
+            init => {
+                if State.sought == rule.id {
+                    State.sought = 0;
+                    root.current = index;
+                    root.plan(Then.open, rule.id);
+                }
+            }
+            changed open => {
+                if self.open {
+                    root.current = index;
+                }
+            }
+            changed focused => {
+                if self.focused {
+                    root.reveal(lines.y + self.y, self.height);
+                }
+            }
+
+            if !row.replaced: Rectangle {
+                height: Theme.row;
+
+                accessible-role: list-item;
+                accessible-label: rule.detail.is-empty ? rule.name : rule.name + ", " + rule.detail;
+                accessible-description: rule.problem;
+                accessible-item-index: index;
+                accessible-item-selectable: true;
+                accessible-item-selected: index == root.current;
+                accessible-expandable: true;
+                accessible-expanded: row.open;
+                accessible-action-default => { root.choose(index); }
+                accessible-action-expand => { root.choose(index); }
+
+                if root.is-seen(row.y, Theme.row): Face {
+                    name: rule.name.is-empty ? Rules.unnamed : rule.name;
+                    code: rule.code;
+                    detail: rule.detail;
+                    focused: row.focused;
+                    open: row.open;
+                    wrong: !rule.problem.is-empty;
+                    offered: rule.name.is-empty;
+                    clicked => { root.choose(index); }
+                }
+            }
+
+            if row.open: VerticalLayout {
+                padding-left: row.replaced ? 0 : 2 * Theme.gap;
+
+                for field[place] in Rules.fields: TextLine {
+                    property <bool> wanted: root.turn == place;
+
+                    help: field.help;
+                    value: field.value;
+                    hint: field.hint;
+                    refusal: Rules.refusal;
+                    init => {
+                        if place == 0 {
+                            self.focus();
+                        }
+                    }
+                    changed wanted => {
+                        if self.wanted {
+                            self.focus();
+                            root.turn = -1;
+                        }
+                    }
+                    edited(text) => { return Rules.edited(rule.id, place, text); }
+                    accepted => { root.go-to(place + 1); }
+                }
+
+                for part[place] in Rules.parts: Switch {
+                    property <bool> wanted: root.turn == Rules.fields.length + place;
+
+                    help: part.help;
+                    on: part.on;
+                    held: part.held;
+                    locked: part.locked;
+                    changed wanted => {
+                        if self.wanted {
+                            self.focus();
+                            root.turn = -1;
+                        }
+                    }
+                    edited(on) => { Rules.part-switched(rule.id, part.id, on); }
+                }
+
+                HorizontalLayout {
+                    padding: Theme.gap;
+                    padding-top: 4px;
+
+                    Button {
+                        help: Rules.remove;
+                        chosen => { root.plan(Then.remove, rule.id); }
+                    }
+                }
+            }
+
+            if !rule.problem.is-empty: HorizontalLayout {
+                padding: Theme.gap;
+                padding-top: 2px;
+
+                QuietLabel {
+                    text: rule.problem;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+            }
+        }
+
+        add := Rectangle {
+            property <bool> focused: scope.has-focus && root.current == root.list.rules.length;
+
+            height: Theme.row;
+            changed focused => {
+                if self.focused {
+                    root.reveal(lines.y + self.y, self.height);
+                }
+            }
+
+            accessible-role: button;
+            accessible-label: root.list.add;
+            accessible-item-index: root.list.rules.length;
+            accessible-action-default => { root.choose(root.list.rules.length); }
+
+            Face {
+                name: root.list.add;
+                offered: true;
+                focused: add.focused;
+                clicked => { root.choose(root.list.rules.length); }
+            }
+        }
+
+        if root.list.ready.length > 0: Rectangle {
+            height: Theme.row + Theme.gap;
+
+            QuietLabel {
+                x: Theme.gap;
+                y: Theme.gap;
+                height: Theme.row;
+                text: Rules.ready-label;
+            }
+        }
+
+        for ready[index] in root.list.ready: offer := Rectangle {
+            property <int> place: root.list.rules.length + 1 + index;
+            property <bool> focused: scope.has-focus && root.current == self.place;
+
+            height: Theme.row;
+            changed focused => {
+                if self.focused {
+                    root.reveal(lines.y + self.y, self.height);
+                }
+            }
+
+            accessible-role: button;
+            accessible-label: ready.name;
+            accessible-description: ready.sample;
+            accessible-item-index: self.place;
+            accessible-action-default => { root.choose(self.place); }
+
+            Face {
+                name: ready.name;
+                detail: ready.sample;
+                offered: true;
+                focused: offer.focused;
+                clicked => { root.choose(offer.place); }
+            }
+        }
+    }
+}
+
+component TestPage inherits VerticalLayout {
+    callback followed(step: RuleStep);
+
+    property <length> inset: 28px;
+
+    spacing: Theme.gap;
+
+    VerticalLayout {
+        padding-left: Theme.gap;
+        padding-right: Theme.gap;
+        // On a line with the first one on the left.
+        padding-top: 6px;
+        spacing: 4px;
+
+        Label {
+            text: Rules.verdict;
+            font-weight: 600;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+
+        if !Rules.tested.is-empty: QuietLabel {
+            text: Rules.tested;
+        }
+    }
+
+    for step[index] in Rules.steps: HorizontalLayout {
+        Rectangle {
+            width: root.inset - Theme.gap;
+
+            QuietLabel {
+                y: 0;
+                x: Theme.gap;
+                accessible-role: none;
+                height: Theme.row;
+                text: index + 1;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            Link {
+                property <int> asked: State.enter;
+                property <RuleSpot> spot: self.focused ? RuleSpot.step : RuleSpot.elsewhere;
+
+                help: step.help;
+                // In a narrow window the name needs all of the line.
+                state: root.width > 340px ? step.place : "";
+                changed spot => { State.stand("step " + index, self.spot); }
+                changed asked => {
+                    if index == 0 {
+                        self.focus();
+                    }
+                }
+                opened => { root.followed(step); }
+            }
+
+            if !step.excerpt.is-empty: HorizontalLayout {
+                padding: Theme.gap;
+                padding-top: 4px;
+
+                Marked {
+                    text: step.excerpt;
+                    from: step.from;
+                    to: step.to;
+                    horizontal-alignment: step.rtl ? right : left;
+                    accessible-description: step.spoken;
+                }
+            }
+        }
+    }
+
+    if !Rules.result.is-empty: VerticalLayout {
+        padding-left: Theme.gap;
+        padding-right: Theme.gap;
+
+        QuietLabel {
+            height: Theme.row;
+            text: Rules.result-label;
+        }
+
+        Text {
+            text: Rules.result;
+            color: Theme.text;
+            font-size: Theme.body;
+            wrap: word-wrap;
+            horizontal-alignment: Rules.result-rtl ? right : left;
+        }
+    }
+
+    if Rules.notes.length > 0: VerticalLayout {
+        padding-left: Theme.gap;
+        padding-right: Theme.gap;
+        spacing: 4px;
+
+        QuietLabel {
+            height: Theme.row;
+            text: Rules.notes-label;
+        }
+
+        for note in Rules.notes: QuietLabel {
+            text: note;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component RulesScreen inherits Rectangle {
+    out property <RuleSpot> spot: kinds.has-focus ? RuleSpot.kind : State.spot != RuleSpot.elsewhere ? State.spot : State.rule != 0 ? RuleSpot.inside : RuleSpot.elsewhere;
+
+    property <bool> testing: Rules.kinds[Rules.kind].id == "test";
+    // The marked line on the left. What is on the right follows one turn later.
+    property <int> current;
+    property <int> moves: Describe.moves;
+    // What is still to come.
+    property <bool> turning;
+    property <bool> entering;
+
+    public function open() {
+        State.rule = 0;
+        State.sought = 0;
+        root.current = Rules.kind;
+        root.show-kind();
+        kinds.focus();
+    }
+
+    function choose(index: int) {
+        root.current = index.clamp(0, Rules.kinds.length - 1);
+        kinds.focus();
+        root.turning = true;
+        later.running = true;
+    }
+
+    function show-kind() {
+        let open = State.rule;
+        if open != 0 {
+            State.rule = 0;
+            Rules.closed(open);
+        }
+        Rules.kind = root.current;
+        Rules.chose(Rules.kinds[root.current].id);
+        flick.content-y = 0;
+    }
+
+    function scroll-by(by: length) {
+        flick.content-y = (flick.content-y - by).clamp(min(0px, flick.height - flick.content-height), 0px);
+    }
+
+    // From the top of the window.
+    function reveal(y: length, height: length) {
+        let top = y - flick.absolute-position.y;
+        // Below what is in view stands the Fade.
+        let under = top + height + Theme.row / 2 - flick.height;
+        if top < Theme.gap || under > 0 {
+            root.scroll-by(min(top - Theme.gap, max(under, 0)));
+        }
+    }
+
+    // A list has a head and looks after its lines by itself.
+    changed moves => {
+        let control = Describe.subject;
+        if control.head == control.height && !kinds.has-focus {
+            root.reveal(control.y, control.height);
+        }
+    }
+
+    later := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            if root.turning {
+                root.turning = false;
+                root.show-kind();
+                self.running = root.entering;
+            } else {
+                self.running = false;
+                root.entering = false;
+                State.enter += 1;
+            }
+        }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape && State.rule != 0 {
+                State.close += 1;
+                return accept;
+            }
+            let pages = event.text == Key.PageUp ? -1 : event.text == Key.PageDown ? 1 : 0;
+            if pages != 0 && Keys.alone(event) {
+                root.scroll-by(pages * (flick.height - Theme.row));
+                return accept;
+            }
+            return reject;
+        }
+
+        left := Rectangle {
+            x: 0;
+            // As wide as the list of clips.
+            width: round(0.4 * parent.width / 1phx) * 1phx;
+
+            names := Flickable {
+                mouse-drag-pan-enabled: false;
+                content-height: column.preferred-height;
+
+                Described {
+                    width: left.width;
+                    height: column.preferred-height;
+                    help: { label: Rules.title };
+                    focused: kinds.has-focus;
+
+                    accessible-role: list;
+                    accessible-label: Rules.title;
+                    accessible-item-count: Rules.kinds.length;
+                    accessible-delegate-focus: root.current;
+
+                    kinds := FocusScope {
+                        y: -names.content-y;
+                        height: names.height;
+                        focus-on-click: false;
+                        key-pressed(event) => {
+                            if !Keys.alone(event) {
+                                return reject;
+                            }
+                            if event.text == Key.UpArrow {
+                                root.choose(root.current - 1);
+                            } else if event.text == Key.DownArrow {
+                                root.choose(root.current + 1);
+                            } else if event.text == Key.Home {
+                                root.choose(0);
+                            } else if event.text == Key.End {
+                                root.choose(Rules.kinds.length - 1);
+                            } else if Keys.press(event) {
+                                // The page may be that of the line before still.
+                                root.entering = true;
+                                later.running = true;
+                            } else {
+                                return reject;
+                            }
+                            return accept;
+                        }
+                    }
+
+                    column := VerticalLayout {
+                        padding-top: Theme.gap;
+                        padding-bottom: Theme.gap;
+
+                        for kind[index] in Rules.kinds: VerticalLayout {
+                            property <bool> chosen: index == root.current;
+
+                            changed chosen => {
+                                let top = self.y + names.content-y;
+                                if self.chosen && top < Theme.gap {
+                                    names.content-y = Theme.gap - self.y;
+                                } else if self.chosen && top + self.height > names.height - Theme.gap {
+                                    names.content-y = names.height - Theme.gap - self.y - self.height;
+                                }
+                            }
+
+                            if !kind.section.is-empty: Rectangle {
+                                height: Theme.row;
+
+                                QuietLabel {
+                                    x: Theme.edge;
+                                    width: parent.width - self.x - Theme.gap;
+                                    text: kind.section;
+                                }
+                            }
+
+                            if kind.apart: Rectangle {
+                                height: 2 * Theme.gap;
+
+                                Rectangle {
+                                    x: Theme.edge;
+                                    width: parent.width - Theme.edge - Theme.gap - Theme.rail;
+                                    height: 1px;
+                                    background: Theme.line;
+                                }
+                            }
+
+                            Kind {
+                                data: kind;
+                                chosen: chosen;
+                                focused: kinds.has-focus;
+                                picked => { root.choose(index); }
+
+                                accessible-role: list-item;
+                                accessible-label: kind.spoken.is-empty ? kind.name : kind.name + ", " + kind.spoken;
+                                accessible-item-index: index;
+                                accessible-item-selectable: true;
+                                accessible-item-selected: chosen;
+                                accessible-action-default => { root.choose(index); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Fade {
+                spare: Theme.gap;
+                content: names.content-height;
+                offset: names.content-y;
+            }
+
+            ScrollMark {
+                height: parent.height - 2 * Theme.gap;
+                inset: 6px;
+                spare: Theme.gap;
+                view: names.height;
+                content: names.content-height;
+                offset <=> names.content-y;
+            }
+        }
+
+        line := Rectangle {
+            x: left.width;
+            width: 1px;
+            background: Theme.line;
+        }
+
+        Rectangle {
+            x: line.x + line.width;
+            width: parent.width - self.x;
+
+            flick := Flickable {
+                // The labels are as far in as the text of a preview.
+                x: 20px - Theme.gap;
+                width: parent.width - self.x - 4px;
+                mouse-drag-pan-enabled: false;
+                content-height: page.preferred-height;
+
+                page := VerticalLayout {
+                    width: flick.width - 12px;
+                    padding-top: Theme.gap;
+                    padding-bottom: 2 * Theme.gap;
+                    spacing: 2 * Theme.gap;
+
+                    if !root.testing && !Rules.paused.is-empty: Rectangle {
+                        border-radius: Theme.radius;
+                        background: Theme.refused;
+
+                        HorizontalLayout {
+                            padding: Theme.gap;
+
+                            Label {
+                                text: Rules.paused;
+                                wrap: word-wrap;
+                                accessible-live-region: polite;
+                            }
+                        }
+                    }
+
+                    if !root.testing && Rules.switches.length > 0: VerticalLayout {
+                        for switch[index] in Rules.switches: Switch {
+                            property <int> asked: State.enter;
+                            property <RuleSpot> spot: self.focused ? RuleSpot.switch : RuleSpot.elsewhere;
+
+                            help: switch.help;
+                            changed spot => { State.stand(switch.id, self.spot); }
+                            on: switch.on;
+                            held: switch.held;
+                            locked: switch.locked;
+                            changed asked => {
+                                if index == 0 {
+                                    self.focus();
+                                }
+                            }
+                            edited(on) => { Rules.switched(switch.id, on); }
+                        }
+                    }
+
+                    for list[index] in root.testing ? [] : Rules.lists: Table {
+                        help: list.help;
+
+                        RuleRows {
+                            property <int> asked: State.enter;
+
+                            list: list;
+                            view-top: flick.absolute-position.y - self.absolute-position.y;
+                            view-height: flick.height;
+                            reveal(y, height) => { root.reveal(self.absolute-position.y + y, height); }
+                            changed asked => {
+                                if index == 0 && Rules.switches.length == 0 {
+                                    self.focus();
+                                }
+                            }
+                        }
+                    }
+
+                    if root.testing: TestPage {
+                        followed(step) => {
+                            State.sought = step.rule;
+                            root.choose(step.kind);
+                        }
+                    }
+                }
+            }
+
+            Fade {
+                spare: 2 * Theme.gap;
+                content: flick.content-height;
+                offset: flick.content-y;
+            }
+
+            ScrollMark {
+                y: Theme.gap;
+                height: parent.height - 2 * Theme.gap;
+                inset: 4px;
+                spare: 2 * Theme.gap;
+                view: flick.height;
+                content: flick.content-height;
+                offset <=> flick.content-y;
+            }
+        }
+    }
+}
