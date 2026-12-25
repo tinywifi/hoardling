@@ -33,18 +33,20 @@ fn compare(conn: &Connection) -> Result<bool, Error> {
     for sql in &MIGRATIONS[..found as usize] {
         empty.execute_batch(sql)?;
     }
-    Ok(entries(conn)? == entries(&empty)?)
+    let ours = entries(&empty, -1)?;
+    // One more tells enough, and each can be as large as a file may be.
+    Ok(entries(conn, ours.len() as i64 + 1)? == ours)
 }
 
 /// Kind, name, table and definition of everything in a database. The builds of
 /// Hoardling did not all break the lines of a definition in the same places.
-/// Far more than a layout has, and no endless list.
-fn entries(conn: &Connection) -> rusqlite::Result<Vec<[String; 4]>> {
+/// No more than `most`, or all if that is negative.
+fn entries(conn: &Connection, most: i64) -> rusqlite::Result<Vec<[String; 4]>> {
     conn.prepare(
         "SELECT type, name, tbl_name, coalesce(sql, '') FROM main.sqlite_schema
-         ORDER BY type, name, tbl_name, sql LIMIT 1000",
+         ORDER BY type, name, tbl_name, sql LIMIT ?1",
     )?
-    .query_map([], |r| {
+    .query_map([most], |r| {
         let sql: String = r.get(3)?;
         let words: Vec<&str> = sql.split_ascii_whitespace().collect();
         Ok([r.get(0)?, r.get(1)?, r.get(2)?, words.join(" ")])
@@ -93,7 +95,7 @@ mod tests {
         }
         let version = MIGRATIONS.len() as i64;
         copy.pragma_update(None, "user_version", version).unwrap();
-        assert_eq!(entries(&copy).unwrap(), entries(&from).unwrap());
+        assert_eq!(entries(&copy, -1).unwrap(), entries(&from, -1).unwrap());
         copy.execute_batch(sql).unwrap();
         copy
     }
@@ -168,6 +170,17 @@ mod tests {
             "{given_up:?}"
         );
         assert!(started.elapsed() < Duration::from_secs(9));
+    }
+
+    // Each can be as large as a file may be, and a small file can name the same one many times.
+    #[test]
+    fn the_first_entry_too_many_is_the_last_one_read() {
+        let mut conn = with(
+            "PRAGMA writable_schema = ON;
+             INSERT INTO sqlite_schema VALUES ('view', 'v', 'v', 0, 'CREATE VIEW v AS SELECT 1'),
+                 ('view', 'w', 'w', 0, x'FF');",
+        );
+        assert!(!holds_only_ours(&mut conn).unwrap());
     }
 
     // A backup of an older Hoardling can be restored, and the store then changes its layout.
