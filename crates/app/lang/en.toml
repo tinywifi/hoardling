@@ -260,6 +260,7 @@ foreign = "The backup folder holds files that are named like your backups, but a
 own-folder = "The backup could not be made because Hoardling cannot write to its own data folder. It will be tried again."
 no-room = "The backup could not be made because the drive with Hoardling's data folder has no room for one more copy of the history. Make room there. It will be tried again."
 no-key = "No backup was made, because the .key file of your encrypted history could not be read. Without it nobody can open the history again, so export your clips before you quit Hoardling."
+no-password = "No backup was made, because the password in the .key file of your encrypted history is damaged. Set your password again with “Change the password” before you quit Hoardling, then backups go on."
 
 [say.transfer.ask]
 ditto = "The clips, groups and dates are copied into your history. The Ditto database is only read. Importing it twice adds nothing, and nothing changes if you cancel."

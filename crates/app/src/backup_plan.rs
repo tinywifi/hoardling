@@ -52,6 +52,9 @@ pub enum Trouble {
     NoRoom,
     /// The history is encrypted, and its key file is missing or damaged.
     NoKey,
+    /// Only the password in the key file is damaged. `lock::change_password` writes it anew. The old
+    /// one cannot be checked before that, because `lock::unlock` calls the file damaged.
+    NoPassword,
 }
 
 impl Trouble {
@@ -69,6 +72,7 @@ impl Trouble {
             Trouble::OwnFolder => "own-folder",
             Trouble::NoRoom => "no-room",
             Trouble::NoKey => "no-key",
+            Trouble::NoPassword => "no-password",
         };
         lang.say(&format!("backup.{key}"), &[])
     }
@@ -383,6 +387,8 @@ impl BackupPlan {
             let history = self.data_dir.join(HISTORY);
             // A key file that is damaged opens nothing either.
             lock::login_blob(&history).map_err(|_| Trouble::NoKey)?;
+            // With this damage the login still opens the history, but no password opens the backup.
+            lock::check_key_file(&history).map_err(|_| Trouble::NoPassword)?;
             Some(File::open(key_file(&history)).map_err(|_| Trouble::NoKey)?)
         } else {
             None
@@ -864,6 +870,7 @@ mod tests {
             OwnFolder,
             NoRoom,
             NoKey,
+            NoPassword,
         ];
         let langs = ["en", "de"].map(|code| Lang::new(code, &[]));
         let mut said: Vec<String> = langs
@@ -1673,7 +1680,7 @@ mod tests {
     #[test]
     fn a_drive_that_shows_our_files_as_those_of_others_is_not_filled() {
         let mut s = Setup::new(1);
-        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        give_key(&s);
         for day in 0..3 {
             let ran = (s.plan).run_on(&Theirs(&[""]), &s.settings, at(day), noise, |_, _| Some(1));
             let tell = (day == 0).then_some(Trouble::Replaced);
@@ -1777,7 +1784,7 @@ mod tests {
     fn has_room_for_backups(folder: &Path) {
         let mut s = Setup::new(1);
         s.settings.folder = folder.to_str().unwrap().to_string();
-        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        give_key(&s);
         for day in 0..2 {
             let ran = s.plan.run(&s.settings, at(day), noise, |_, _| Some(1));
             assert!(matches!(ran.step, Step::Made { .. }), "{ran:?}");
@@ -2014,6 +2021,33 @@ mod tests {
         }
     }
 
+    // The login may still open the history, so nobody would notice before the computer is gone.
+    #[test]
+    fn a_damaged_password_in_the_key_file_stops_backups_until_it_is_set_again() {
+        let mut s = Setup::new(1);
+        let (history, key) = encrypted(&s);
+        let write = |path: &Path| fs::copy(&history, path).map(|_| ());
+        let check = |path: &Path, _| lock::unlock_with_login(path, key.bytes()).ok().map(|_| 1);
+        s.plan.run(&s.settings, at(0), write, check);
+        let before = s.names();
+        assert_eq!(before.len(), 2);
+        let good = fs::read_to_string(key_file(&history)).unwrap();
+        fs::write(key_file(&history), good.replace("password 6", "password 7")).unwrap();
+        let ran = s.plan.run(&s.settings, at(1), write, check);
+        let tell = Some(Trouble::NoPassword);
+        assert_eq!(ran.step, Step::Failed { tell });
+        assert_eq!(s.names(), before);
+
+        lock::change_password(&history, &key, "password").unwrap();
+        s.plan.failure = None;
+        let ran = s.plan.run(&s.settings, at(1), write, check);
+        let Step::Made { path, .. } = ran.step else {
+            panic!("{ran:?}")
+        };
+        assert!(lock::unlock(&path, "password").is_ok());
+        assert_eq!(s.names().len(), 2);
+    }
+
     // They move the large file and leave the small one, which means nothing to them.
     #[test]
     fn a_backup_that_is_moved_without_its_key_file_can_be_opened_when_it_comes_back() {
@@ -2054,7 +2088,7 @@ mod tests {
             }
         }
         let mut s = Setup::new(1);
-        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        give_key(&s);
         let ran = (s.plan).run_on(&Lost, &s.settings, at(0), noise, |_, _| Some(1));
         let tell = Some(Trouble::Failed);
         assert_eq!(ran.step, Step::Failed { tell });
@@ -2065,7 +2099,12 @@ mod tests {
         assert_eq!(s.names().len(), 2);
     }
 
-    const KEY: &str = "hoardling-key 1\n";
+    /// A key file for the history that looks sound, though nothing opens with it.
+    fn give_key(s: &Setup) {
+        let sum = &blake3::hash(b"x").to_hex()[..16];
+        let key = format!("hoardling-key 1\npassword x {sum}\n");
+        fs::write(key_file(&s.data.path().join(HISTORY)), key).unwrap();
+    }
 
     // Any noise that is long enough counts as encrypted, so that these need no real history.
     fn noise(path: &Path) -> io::Result<()> {
@@ -2091,7 +2130,7 @@ mod tests {
         let cases: [(Act, _); 2] = [(full, Trouble::Full), (swap, Trouble::Replaced)];
         for (act, trouble) in cases {
             let mut s = Setup::new(1);
-            fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+            give_key(&s);
             s.plan.run(&s.settings, at(0), noise, |_, _| Some(1));
             let before = s.names();
             assert_eq!(before.len(), 2);
@@ -2115,7 +2154,7 @@ mod tests {
     fn a_key_file_goes_only_where_it_belongs() {
         let mut s = Setup::new(1);
         // Of a history that was moved away. The present one is not encrypted.
-        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        give_key(&s);
         let made = s.made(0);
         assert_eq!(s.names().len(), 1);
         // A crash after the key file, or between a backup and its key file when both go.
