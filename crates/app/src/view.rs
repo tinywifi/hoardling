@@ -701,7 +701,7 @@ impl View {
     /// Copies that are already on their way are still saved.
     pub fn quit(&self) {
         self.close();
-        self.clipboard.stop();
+        self.clipboard.stop(false);
         Timer::single_shot(QUIT_WAIT, || {
             let _ = slint::quit_event_loop();
         });
@@ -710,7 +710,7 @@ impl View {
     /// `quit` for the end of the session, when the event loop does not go on and the system waits
     /// for this to return. It can come in the middle of anything else here, so it borrows nothing.
     pub fn finish(&self) {
-        self.clipboard.stop();
+        self.clipboard.stop(true);
         if self.ended.recv_timeout(FINISH_WAIT).is_err() {
             // The program that the last copy comes from may be slow. The ones before it are safe.
             self.send(Job::Stop);

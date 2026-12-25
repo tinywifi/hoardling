@@ -34,7 +34,8 @@ enum Request {
     /// With `Shared::pauses` at that time.
     Read(u64),
     Paste(Vec<Format>, Aim),
-    Stop,
+    /// Whether the main thread waits for it.
+    Stop(bool),
 }
 
 pub enum Done {
@@ -133,8 +134,9 @@ impl Requests {
     }
 
     /// Ends this thread and then the worker, once both have done what they were given before.
-    pub fn stop(&self) {
-        let _ = self.queue.send(Request::Stop);
+    /// `main_waits` says that the main thread does nothing else until then.
+    pub fn stop(&self, main_waits: bool) {
+        let _ = self.queue.send(Request::Stop(main_waits));
     }
 }
 
@@ -190,14 +192,14 @@ impl<F: Fn(Done)> Turn<F> {
                 Request::Read(pauses) => {
                     thread::sleep(SETTLE);
                     self.shared.read_waits.store(false, Ordering::SeqCst);
-                    self.read(pauses);
+                    self.read(pauses, false);
                 }
                 Request::Paste(formats, aim) => {
                     let pasted = self.paste(&formats, &aim);
                     (self.done)(pasted.unwrap_or_else(|e| Done::NotPasted(e, aim.at)));
                 }
-                Request::Stop => {
-                    self.read_what_nobody_has();
+                Request::Stop(main_waits) => {
+                    self.read_what_nobody_has(main_waits);
                     break;
                 }
             }
@@ -206,7 +208,7 @@ impl<F: Fn(Done)> Turn<F> {
     }
 
     /// `pauses` is `Shared::pauses` when the read was asked for.
-    fn read(&mut self, pauses: u64) {
+    fn read(&mut self, pauses: u64, main_waits: bool) {
         let paused_since = || self.shared.pauses.load(Ordering::SeqCst) != pauses;
         if paused_since() {
             return;
@@ -230,7 +232,11 @@ impl<F: Fn(Done)> Turn<F> {
             wanted
         };
         let number = self.clipboard.number();
-        let read = self.clipboard.read(&want, recording.fields());
+        let read = if main_waits {
+            self.clipboard.read_last(&want, recording.fields())
+        } else {
+            self.clipboard.read(&want, recording.fields())
+        };
         // `resume` waits for it, so the pause cannot come to its end in between.
         let mut handled = lock(&self.shared.handled);
         if paused_since() {
@@ -258,7 +264,7 @@ impl<F: Fn(Done)> Turn<F> {
     }
 
     /// Saves a copy whose event has not come yet, before it is gone.
-    fn read_what_nobody_has(&mut self) {
+    fn read_what_nobody_has(&mut self, main_waits: bool) {
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
         let is_new = |number| {
             number != 0 && number != self.looked_at && number != *lock(&self.shared.handled)
@@ -269,7 +275,7 @@ impl<F: Fn(Done)> Turn<F> {
         }
         if pauses.is_multiple_of(2) && is_new(self.clipboard.number()) {
             thread::sleep(SETTLE);
-            self.read(pauses);
+            self.read(pauses, main_waits);
         }
     }
 
@@ -278,7 +284,7 @@ impl<F: Fn(Done)> Turn<F> {
         if self.is_too_late(aim) {
             return Ok(Done::TooLate);
         }
-        self.read_what_nobody_has();
+        self.read_what_nobody_has(false);
         if self.is_too_late(aim) {
             return Ok(Done::TooLate);
         }
@@ -521,11 +527,14 @@ mod tests {
 
     #[test]
     fn a_copy_without_its_event_is_saved_before_the_end() {
-        let desk = desk();
-        copy(&desk.fake, "one", "Mail");
-        desk.requests.stop();
-        assert_eq!(desk.saved().as_deref(), Some("one"));
-        assert!(matches!(desk.jobs.recv(), Ok(Job::Stop)));
+        for main_waits in [false, true] {
+            let desk = desk();
+            copy(&desk.fake, "one", "Mail");
+            desk.requests.stop(main_waits);
+            assert_eq!(desk.saved().as_deref(), Some("one"));
+            assert!(matches!(desk.jobs.recv(), Ok(Job::Stop)));
+            assert_eq!(desk.fake.calls().contains(&"read_last"), main_waits);
+        }
     }
 
     #[test]

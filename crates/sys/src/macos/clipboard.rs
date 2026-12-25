@@ -136,6 +136,12 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
     read_in_time(want, with, false).map_err(Error::from)
 }
 
+/// `read` for when the main thread waits for it, so that the listener does not see the
+/// copy any more.
+pub fn read_last(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
+    read_in_time(want, with, true).map_err(Error::from)
+}
+
 /// `read_pasteboard` for everybody who cannot wait for as long as another app likes.
 pub(super) fn read_in_time(
     want: &dyn Fn(&Source) -> Wanted,

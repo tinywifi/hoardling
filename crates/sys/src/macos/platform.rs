@@ -120,6 +120,14 @@ impl Clipboard for System {
         clipboard::read(want, with)
     }
 
+    fn read_last(
+        &self,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Option<Copied>, Error> {
+        clipboard::read_last(want, with)
+    }
+
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         clipboard::write(formats)
     }

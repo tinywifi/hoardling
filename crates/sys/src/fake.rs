@@ -298,6 +298,15 @@ impl Clipboard for Fake {
         Ok(copied)
     }
 
+    fn read_last(
+        &self,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Option<Copied>, Error> {
+        self.note("read_last");
+        self.read(want, with)
+    }
+
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         self.note("write");
         let mut state = self.state();

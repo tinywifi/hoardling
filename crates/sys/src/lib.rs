@@ -170,6 +170,16 @@ pub trait Clipboard: Send {
     /// of the page is only known afterwards, so `Copied` still has to be judged.
     fn read(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields)
     -> Result<Option<Copied>, Error>;
+    /// `read` for the end of the session, when the main thread waits for it. On macOS nothing
+    /// notices a copy then, so `want` is asked about the apps that were in front since the
+    /// last look, and about the one that is there now.
+    fn read_last(
+        &self,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Option<Copied>, Error> {
+        self.read(want, with)
+    }
     /// Without any formats it empties the clipboard.
     fn write(&self, formats: &[Format]) -> Result<(), Error>;
     /// The system's count of clipboard changes, or 0 if it cannot be asked. It

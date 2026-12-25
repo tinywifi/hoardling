@@ -570,6 +570,24 @@ mod macos {
         assert_eq!(read(), None);
         assert_eq!(count.get(), 1);
 
+        // At the end of the session this thread waits, and the rules about apps still count.
+        let asked = RefCell::new(Vec::new());
+        let all = |source: &Source| {
+            asked.borrow_mut().push(source.clone());
+            Wanted::All
+        };
+        let last = clipboard::read_last(&all, Fields::default()).unwrap();
+        println!("at the end these were asked about: {asked:?}");
+        assert_eq!(last.expect("the last copy").capture.text(), Some("hi"));
+        assert!(!asked.borrow().is_empty());
+        let rule = String::new();
+        let none = |_: &Source| Wanted::Nothing { rule: rule.clone() };
+        assert_eq!(
+            clipboard::read_last(&none, Fields::default()).unwrap(),
+            None
+        );
+        assert_eq!(count.get(), 1);
+
         write(text_item());
         let reader = thread::spawn(read);
         // By now it has asked for the first time.

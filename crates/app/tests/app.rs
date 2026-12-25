@@ -1240,14 +1240,27 @@ fn the_login_entry_follows_its_switch() {
 
 #[test]
 fn the_end_of_the_session_waits_for_the_last_copy() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("clips.db");
-    let app = App::with(Store::open(&path).unwrap().store, Settings::default());
-    app.copy("last");
-    // Nothing that they send is handled here.
-    app.view.finish();
-    let store = Store::open(&path).unwrap().store;
-    assert_eq!(store.recent(10, None).unwrap()[0].preview, "last");
+    let end = |is_told| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let app = App::with(Store::open(&path).unwrap().store, Settings::default());
+        // The thread for the clipboard runs once it has read this.
+        app.copy("first");
+        app.until("the read", |app| app.fake.reads() == 1);
+        app.wait();
+        app.fake.copy(capture("last"), vec![source("Mail")]);
+        if is_told {
+            app.view.on_event(Event::ClipboardChanged);
+        }
+        // Nothing that they send is handled here.
+        app.view.finish();
+        assert_eq!(app.fake.calls().contains(&"read_last"), !is_told);
+        let store = Store::open(&path).unwrap().store;
+        assert_eq!(store.recent(10, None).unwrap()[0].preview, "last");
+    };
+    // A thread has one app at most.
+    thread::spawn(move || end(true)).join().unwrap();
+    end(false);
 }
 
 #[test]
