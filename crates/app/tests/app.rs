@@ -1562,6 +1562,7 @@ fn nothing_is_recorded_while_paused() {
 #[test]
 fn a_pause_reaches_a_read_that_is_still_to_come() {
     let app = App::open_with(&["one"]);
+    app.fake.set_unfinished(true);
     app.copy("two");
     app.view.pause(true);
     app.copy("secret");
