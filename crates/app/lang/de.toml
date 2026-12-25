@@ -1130,11 +1130,11 @@ folder-text = "Öffnet den Ordner mit Ihren Skripten."
 example = "Beispiel anlegen"
 example-text = "Schreibt ein kleines Skript in den Ordner, das Sie an einem Clip ausprobieren können."
 apply = "Clip ändern"
-apply-text = "Ändert den ausgewählten Clip so, wie hier gezeigt."
+apply-text = "Ändert den Clip so, wie die Frage es sagt."
 discard = "So lassen"
 discard-text = "Der Clip bleibt, wie er ist."
 would-change = "„{name}“ würde den Clip so ändern."
-would-drop = "„{name}“ würde den Clip verwerfen."
+would-drop = "„{name}“ würde den Clip löschen."
 no-change = "„{name}“ würde nichts ändern."
 what-text = "Text"
 what-title = "Titel"
@@ -1152,11 +1152,30 @@ without-text = "ein Clip ohne Text"
 no-clip = "Es ist kein Clip ausgewählt."
 meanwhile = "Der Clip hat sich inzwischen geändert, deshalb ist nichts geschehen."
 switched-off = "aus"
-line-endings = "Nur die Zeilenenden ändern sich."
+line-endings = "Im Text ändern sich nur die Zeilenenden."
+asked = "Clip: {name}"
+picture-removed = "Das Bild wird entfernt."
+nothing-left = "Im Clip bleibt nichts übrig."
+formatting-lost = "Es bleibt nur der reine Text, der Clip verliert also seine Formatierung."
+blanks = "{what}: Nur die Leerzeichen am Anfang oder Ende unterscheiden sich."
+deleted-meanwhile = "Der Clip wurde inzwischen gelöscht, deshalb ist nichts geschehen."
+example-failed = "Das Beispiel konnte nicht geschrieben werden. Prüfen Sie, ob in den Ordner der Skripte geschrieben werden kann. {error}"
 
 [say.scripts.too-many-lines]
 one = "Der Text hat zu viele Zeilen für einen Vergleich. Aus {from} Zeilen wird {count} Zeile."
 other = "Der Text hat zu viele Zeilen für einen Vergleich. Aus {from} Zeilen werden {count} Zeilen."
+
+[say.scripts.text-new-long]
+one = "Der Clip bekommt einen Text mit {count} Zeile, zu viele zum Anzeigen."
+other = "Der Clip bekommt einen Text mit {count} Zeilen, zu viele zum Anzeigen."
+
+[say.scripts.too-many-same]
+one = "Der Text hat zu viele Zeilen für einen Vergleich. Er ändert sich und behält {count} Zeile."
+other = "Der Text hat zu viele Zeilen für einen Vergleich. Er ändert sich und behält seine {count} Zeilen."
+
+[say.scripts.too-many-from-one]
+one = "Der Text hat zu viele Zeilen für einen Vergleich. Aus 1 Zeile wird {count} Zeile."
+other = "Der Text hat zu viele Zeilen für einen Vergleich. Aus 1 Zeile werden {count} Zeilen."
 
 [say.scripts.use]
 copy = "beim Kopieren"
@@ -1174,7 +1193,7 @@ demand-programs = "Läuft, wenn Sie es verlangen. Programme, die es benutzt, sta
 [say.scripts.result]
 changed = "geändert"
 unchanged = "unverändert"
-dropped = "verworfen"
+dropped = "gelöscht"
 failed = "Fehler"
 running = "Läuft"
 kept = "unverändert gelassen"
@@ -1182,7 +1201,7 @@ kept = "unverändert gelassen"
 [say.scripts.fault]
 rename = "Benennen Sie die Datei so um, dass ihr Name auf .rhai endet, nicht auf .rhai.txt."
 unreadable = "Die Datei ließ sich nicht lesen ({error}). Prüfen Sie, ob Sie sie öffnen dürfen."
-too-many = "Nur die ersten {most} Skripte laufen. Entfernen Sie einige."
+too-many = "Nur die ersten {most} eingeschalteten Skripte laufen. Schalten Sie eines aus oder entfernen Sie eines."
 too-large = "Die Datei ist größer als {most} KiB. Kürzen Sie sie."
 not-utf8 = "Die Datei ist kein UTF-8-Text. Speichern Sie sie als UTF-8."
 no-use = "Die erste Zeile muss // use: copy, // use: paste oder // use: demand lauten."

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use changes::ChangeRows;
-use hoardling::edit_view::{Comparison, NoRows, Row, Rows, Save, comparison};
+use hoardling::edit_view::{Comparison, NoRows, Row, Rows, comparison};
 use hoardling::lang::Lang;
 use hoardling::scripts::{Listed, Report, Said, Scripts, Switches, Use};
 use hoardling_core::compare::Change;
@@ -82,8 +82,9 @@ struct App {
     /// The clips of the store by their id, and which of them is selected.
     clips: HashMap<u32, ScriptClip>,
     selected: Option<u32>,
-    /// The selected clip has other formats than its text.
+    /// The selected clip has other formats than its text, and it is a picture.
     formatted: bool,
+    picture: bool,
     /// Deleted clips, which can be brought back.
     deleted: Vec<(u32, ScriptClip)>,
     /// How the last run of a script ended, what it told, and the file as it was then.
@@ -114,6 +115,8 @@ struct Run {
     name: String,
     id: u32,
     given: ScriptClip,
+    formatted: bool,
+    picture: bool,
 }
 
 struct Pending {
@@ -208,18 +211,22 @@ impl App {
         Ok(listed.into_iter().map(|listed| self.row(listed)).collect())
     }
 
-    /// The line that names the selected clip.
-    fn selected_clip(&self) -> String {
-        let Some(clip) = self.selected.and_then(|id| self.clips.get(&id)) else {
-            return self.say("scripts.no-clip");
-        };
-        let name = [&clip.title, &clip.text]
+    fn clip_name(&self, clip: &ScriptClip) -> String {
+        [&clip.title, &clip.text]
             .into_iter()
             .flatten()
             .filter_map(|text| text.lines().find(|line| !line.trim().is_empty()))
             .map(|line| line.chars().take(40).collect::<String>())
             .next()
-            .unwrap_or_else(|| self.say("scripts.without-text"));
+            .unwrap_or_else(|| self.say("scripts.without-text"))
+    }
+
+    /// The line that names the selected clip.
+    fn selected_clip(&self) -> String {
+        let Some(clip) = self.selected.and_then(|id| self.clips.get(&id)) else {
+            return self.say("scripts.no-clip");
+        };
+        let name = self.clip_name(clip);
         self.lang.say("scripts.selected", &[("name", &name)])
     }
 
@@ -271,6 +278,24 @@ fn shown(app: &App, text: Option<&str>) -> String {
     }
 }
 
+/// What is said of two texts that have too many lines to compare.
+fn too_many(app: &App, old: &str, new: &str) -> String {
+    let (from, to) = (old.lines().count() as u64, new.lines().count() as u64);
+    if old.is_empty() {
+        app.lang.count("scripts.text-new-long", to, &[])
+    } else if new.is_empty() {
+        app.say("scripts.text-removed")
+    } else if from == to {
+        app.lang.count("scripts.too-many-same", to, &[])
+    } else if from == 1 {
+        app.lang.count("scripts.too-many-from-one", to, &[])
+    } else {
+        let from = app.lang.number(from);
+        app.lang
+            .count("scripts.too-many-lines", to, &[("from", &from)])
+    }
+}
+
 /// A line that differs is not shown from its start or to its end.
 fn cut_short(rows: &Rows) -> bool {
     (0..rows.len()).any(|at| {
@@ -296,6 +321,8 @@ fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
         name: name.into(),
         id,
         given,
+        formatted: app.formatted,
+        picture: app.picture,
     });
     refill(frame, app, model);
     if !app.slow {
@@ -303,10 +330,21 @@ fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
     }
 }
 
-/// The screen was left, so what is still running is not asked about.
-fn leave(app: &mut App) {
+/// The screen was left, so neither an open question nor a run that has not answered is kept.
+fn leave(frame: &Frame, app: &mut App) {
     app.running = None;
     app.pending = None;
+    close_question(frame);
+}
+
+fn close_question(frame: &Frame) {
+    let list = frame.global::<ScriptList>();
+    list.set_preview("".into());
+    list.set_changes(ModelRc::default());
+    list.set_lost(ModelRc::default());
+    list.set_says(ModelRc::default());
+    list.set_line_changes(ModelRc::default());
+    list.set_lines(ModelRc::default());
 }
 
 /// The answer of the script thread. Asks before anything changes.
@@ -325,8 +363,11 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
         .scripts
         .on_demand(&name, run.given.clone(), switches, &programs, &Instant::now);
     let named = |app: &App, key: &str| app.lang.say(key, &[("name", &name)]);
+    let asked = app.clip_name(&run.given);
+    let asked = app.lang.say("scripts.asked", &[("name", &asked)]);
     let mut changes = Vec::new();
     let mut lines = None;
+    let mut lost = Vec::new();
     let mut says = Vec::new();
     let mut heading = String::new();
     let mut apply = ("scripts.apply", "scripts.apply-text");
@@ -354,6 +395,13 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
                 ] {
                     if before.as_deref().unwrap_or_default() != after.as_deref().unwrap_or_default()
                     {
+                        let trimmed =
+                            |v: &Option<String>| v.as_deref().unwrap_or_default().trim().to_owned();
+                        if trimmed(before) == trimmed(after) {
+                            let values = [("what", app.say(what))];
+                            let values = [("what", values[0].1.as_str())];
+                            says.push(app.lang.say("scripts.blanks", &values));
+                        }
                         changes.push(ScriptChange {
                             what: app.say(what).into(),
                             before: shown(app, before.as_deref()).into(),
@@ -362,13 +410,23 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
                     }
                 }
                 if old != new {
-                    if old.is_empty() {
-                        says.push(app.say("scripts.text-new"));
-                    } else if new.is_empty() {
-                        says.push(app.say("scripts.text-removed"));
+                    if run.picture {
+                        unseen = true;
+                        lost.push(app.say("scripts.picture-removed"));
+                    }
+                    if new.is_empty() {
+                        unseen = true;
+                        lost.push(app.say("scripts.nothing-left"));
+                    } else if run.formatted && !run.picture {
+                        lost.push(app.say("scripts.formatting-lost"));
                     }
                     match comparison(Some(&old), Some(&new)) {
                         Comparison::Rows(rows) => {
+                            if old.is_empty() {
+                                says.push(app.say("scripts.text-new"));
+                            } else if new.is_empty() {
+                                says.push(app.say("scripts.text-removed"));
+                            }
                             if cut_short(&rows) {
                                 says.push(app.say("scripts.long-line"));
                             }
@@ -381,20 +439,10 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
                             unseen = true;
                             says.push(match why {
                                 NoRows::SameLines => app.say("scripts.line-endings"),
-                                NoRows::TooManyLines => {
-                                    let from = app.lang.number(old.lines().count() as u64);
-                                    app.lang.count(
-                                        "scripts.too-many-lines",
-                                        new.lines().count() as u64,
-                                        &[("from", &from)],
-                                    )
-                                }
+                                NoRows::TooManyLines => too_many(app, &old, &new),
                                 why => why.sentence(&app.lang),
                             });
                         }
-                    }
-                    if app.formatted {
-                        says.extend(Save::LosesFormatting.warning(&app.lang));
                     }
                 }
                 if old == new && changes.is_empty() {
@@ -426,6 +474,9 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
         list.set_message(message.into());
     }
     list.set_unseen(unseen);
+    list.set_asked(asked.into());
+    let lost: Vec<SharedString> = lost.into_iter().map(Into::into).collect();
+    list.set_lost(ModelRc::new(VecModel::from(lost)));
     list.set_drops(drops);
     list.set_apply_help(help(app.say(apply.0), app.say(apply.1)));
     list.set_changes(ModelRc::new(VecModel::from(changes)));
@@ -440,11 +491,7 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
 /// Answers the question. Only the clip that was asked about is changed, and only as it was then.
 fn finish(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, yes: bool) {
     let list = frame.global::<ScriptList>();
-    list.set_preview("".into());
-    list.set_changes(ModelRc::default());
-    list.set_says(ModelRc::default());
-    list.set_line_changes(ModelRc::default());
-    list.set_lines(ModelRc::default());
+    close_question(frame);
     let Some(Pending { run, becomes }) = app.pending.take() else {
         return;
     };
@@ -452,12 +499,16 @@ fn finish(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, yes: bool) 
     let result = if !yes {
         "kept"
     } else if app.clips.get(&run.id) != Some(&run.given) {
-        message = app.say("scripts.meanwhile");
+        message = app.say(if app.clips.contains_key(&run.id) {
+            "scripts.meanwhile"
+        } else {
+            "scripts.deleted-meanwhile"
+        });
         ""
     } else if let Some(clip) = becomes {
         // The other formats would no longer say what the text says.
-        if clip.text != run.given.text {
-            app.formatted = false;
+        if clip.text != run.given.text && app.selected == Some(run.id) {
+            (app.formatted, app.picture) = (false, false);
         }
         app.clips.insert(run.id, clip);
         "changed"
@@ -537,9 +588,9 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>
         let frame = weak.unwrap();
         refill(&frame, &mut app, &m);
         if let Err(error) = written {
-            frame
-                .global::<ScriptList>()
-                .set_message(error.to_string().into());
+            let error = error.to_string();
+            let said = app.lang.say("scripts.example-failed", &[("error", &error)]);
+            frame.global::<ScriptList>().set_message(said.into());
         }
     });
 }
@@ -621,6 +672,7 @@ impl Fixture {
             )]),
             selected: Some(1),
             formatted: false,
+            picture: false,
             deleted: Vec::new(),
             last: HashMap::new(),
             paths: HashMap::new(),
@@ -753,12 +805,7 @@ fn a_script_is_switched_off_alone_and_keeps_that_while_all_are_off() {
     assert!(!fixture.frame.get_previewing());
 
     fixture.app.borrow_mut().switches.scripts = false;
-    refill(
-        &fixture.frame,
-        &mut fixture.app.borrow_mut(),
-        &fixture.model,
-    );
-    wait(1);
+    fixture.refill();
     assert!(!fixture.frame.get_can_switch());
     fixture.press(" ");
     let switch = fixture.switch("quote for mail");
@@ -768,12 +815,7 @@ fn a_script_is_switched_off_alone_and_keeps_that_while_all_are_off() {
     assert_eq!(switch.accessible_enabled(), Some(false));
 
     fixture.app.borrow_mut().switches.scripts = true;
-    refill(
-        &fixture.frame,
-        &mut fixture.app.borrow_mut(),
-        &fixture.model,
-    );
-    wait(1);
+    fixture.refill();
     let switch = fixture.switch("quote for mail");
     assert_eq!(switch.accessible_checked(), Some(false));
     fixture.click(&switch);
@@ -1079,8 +1121,8 @@ fn a_change_of_the_line_endings_alone_is_said_and_can_be_made() {
     let script = "// use: demand\nclip.text = replace(clip.text, \"\\r\\n\", \"\\n\");\n";
     in_both(script, "a\r\nb\r\n", |fixture, language| {
         let said = [
-            "Only the line endings change.",
-            "Nur die Zeilenenden ändern sich.",
+            "In the text, only the line endings change.",
+            "Im Text ändern sich nur die Zeilenenden.",
         ];
         assert_eq!(says(fixture), [said[usize::from(language == "de")]]);
         assert!(fixture.list().get_unseen());
@@ -1120,12 +1162,10 @@ fn a_line_that_goes_on_and_lost_formatting_are_said() {
     i_slint_backend_testing::init_no_event_loop();
     let fixture = asking("// use: demand\nclip.text += \"SECRET\";\n");
     run_again(&fixture, Some(&"a".repeat(100_000)), true);
+    assert_eq!(says(&fixture), ["A line is too long to be shown whole."]);
     assert_eq!(
-        says(&fixture),
-        [
-            "A line is too long to be shown whole.",
-            "Saving keeps only the plain text, so this clip loses its formatting."
-        ]
+        lost(&fixture),
+        ["Only the plain text is kept, so the clip loses its formatting."]
     );
     fixture.press(Key::Tab);
     fixture.press(Key::Return);
@@ -1175,7 +1215,7 @@ fn a_dropped_clip_is_deleted_by_its_own_button() {
     assert!(app.clips.is_empty());
     assert_eq!(app.deleted[0].1.text.as_deref(), Some(CLIP));
     drop(app);
-    assert_eq!(fixture.marked().result, "dropped");
+    assert_eq!(fixture.marked().result, "deleted");
     assert!(!fixture.frame.get_can_run());
     assert!(fixture.find("No clip is selected.").is_some());
 }
@@ -1201,7 +1241,9 @@ fn only_the_answer_that_changes_the_clip_is_filled() {
         screen.set_size(PhysicalSize::new(720, 360));
         let theme = fixture.frame.global::<Theme>();
         theme.set_wanted(ColorScheme::Light);
-        fixture.press(Key::Return);
+        // This platform keeps real time, so a press may still fall into the pause.
+        fixture.list().invoke_run("s".into());
+        wait(1);
         let pixels = draw(&screen);
         let ground = |label: &str| {
             let button = fixture.find(label).unwrap();
@@ -1290,7 +1332,7 @@ fn a_run_is_said_started_once_and_dropped_when_the_screen_is_left() {
     fixture.go_to("sort lines");
     fixture.press(Key::Return);
     assert_eq!(fixture.marked().result, "");
-    leave(&mut fixture.app.borrow_mut());
+    leave(&fixture.frame, &mut fixture.app.borrow_mut());
     answer(
         &fixture.frame,
         &mut fixture.app.borrow_mut(),
@@ -1339,13 +1381,9 @@ fn failures_are_said_and_do_not_stay_for_good() {
 fn the_keyboard_keeps_its_place_when_scripts_come() {
     i_slint_backend_testing::init_no_event_loop();
     let fixture = Fixture::on_this_platform("en", &FILES, false);
-    // The switch has the focus, after the buttons under the list.
-    let switch = ElementQuery::from_root(&fixture.frame)
-        .match_accessible_role(AccessibleRole::Switch)
-        .find_first()
-        .unwrap();
-    switch.invoke_accessible_default_action();
-    fixture.settle();
+    focus_the_switch(&fixture);
+    fixture.press(" ");
+    assert!(fixture.app.borrow().switches.scripts);
     fixture.press(Key::DownArrow);
     assert_eq!(fixture.list().get_current(), 1);
 
@@ -1382,6 +1420,205 @@ fn a_run_says_that_programs_start_before_the_question() {
         row.accessible_label().unwrap(),
         "sort lines, on demand, off"
     );
+}
+
+fn lost(fixture: &Fixture) -> Vec<String> {
+    let lost = fixture.list().get_lost();
+    lost.iter().map(String::from).collect()
+}
+
+/// From the list back to the switch "Scripts" above it.
+fn focus_the_switch(fixture: &Fixture) {
+    fixture.send(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    fixture.press(Key::Backtab);
+    fixture.send(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+}
+
+#[test]
+fn a_second_space_on_the_switch_switches_no_script() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::on_this_platform("en", &FILES, false);
+    focus_the_switch(&fixture);
+    for _ in 0..2 {
+        let text = SharedString::from(" ");
+        fixture.send(WindowEvent::KeyPressed { text: text.clone() });
+        fixture.send(WindowEvent::KeyReleased { text });
+        wait(100);
+    }
+    assert!(fixture.app.borrow().switches.scripts);
+    assert!(fixture.app.borrow().off.is_empty());
+}
+
+#[test]
+fn a_late_question_can_be_left_by_keyboard() {
+    let fixture = Fixture::new(&FILES);
+    fixture.app.borrow_mut().slow = true;
+    fixture.go_to("quote for mail");
+    fixture.press(Key::Return);
+    fixture.press(Key::Tab);
+    answer(
+        &fixture.frame,
+        &mut fixture.app.borrow_mut(),
+        &fixture.model,
+    );
+    fixture.settle();
+    assert!(fixture.frame.get_previewing());
+    fixture.press(Key::Escape);
+    assert!(!fixture.frame.get_previewing());
+}
+
+#[test]
+fn leaving_the_screen_closes_the_question() {
+    let fixture = asking_here("// use: demand\nskip();\n");
+    leave(&fixture.frame, &mut fixture.app.borrow_mut());
+    fixture.settle();
+    assert!(!fixture.frame.get_previewing());
+}
+
+fn asking_here(script: &'static str) -> Fixture {
+    i_slint_backend_testing::init_no_event_loop();
+    asking(script)
+}
+
+#[test]
+fn the_question_names_its_clip_also_when_another_is_selected() {
+    let fixture = Fixture::new(&[demand("s.rhai", "// use: demand\nskip();\n")]);
+    fixture.app.borrow_mut().slow = true;
+    fixture.press(Key::Return);
+    let mut app = fixture.app.borrow_mut();
+    let other = ScriptClip {
+        text: Some("a second clip".into()),
+        ..app.clips[&1].clone()
+    };
+    app.clips.insert(2, other);
+    app.selected = Some(2);
+    app.formatted = true;
+    answer(&fixture.frame, &mut app, &fixture.model);
+    drop(app);
+    fixture.settle();
+    assert!(
+        fixture
+            .find("Clip: Could we move Thursday's call to 14:00?")
+            .is_some()
+    );
+    assert!(lost(&fixture).is_empty());
+}
+
+#[test]
+fn a_picture_that_gets_a_text_is_said_to_be_removed() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = asking("// use: demand\nclip.text = \"caption\";\n");
+    fixture.press(Key::Escape);
+    let mut app = fixture.app.borrow_mut();
+    app.clips.get_mut(&1).unwrap().text = None;
+    (app.picture, app.formatted) = (true, true);
+    drop(app);
+    fixture.press(Key::Return);
+    assert_eq!(lost(&fixture), ["The picture is removed."]);
+    assert!(fixture.list().get_unseen());
+}
+
+#[test]
+fn an_emptied_clip_is_said_to_keep_nothing() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = asking("// use: demand\nclip.text = \"\";\n");
+    assert_eq!(lost(&fixture), ["Nothing is left in the clip."]);
+    assert!(fixture.list().get_unseen());
+}
+
+#[test]
+fn everything_that_is_said_is_in_view_above_the_lines() {
+    i_slint_backend_testing::init_no_event_loop();
+    let script =
+        "// use: demand\nclip.title = \"Mail\";\nclip.group = \"Work\";\nclip.text += \"!\";\n";
+    let fixture = asking(script);
+    fixture.press(Key::Escape);
+    fixture.app.borrow_mut().formatted = true;
+    fixture.press(Key::Return);
+    let lines = fixture.rows_in_view()[0].absolute_position().y;
+    for said in lost(&fixture)
+        .into_iter()
+        .chain(["Group, afterwards: Work".into()])
+    {
+        let found = fixture.find(&said).unwrap();
+        let end = found.absolute_position().y + found.size().height;
+        assert!(end <= lines, "{said}: {end} {lines}");
+    }
+}
+
+#[test]
+fn a_long_head_scrolls_with_the_arrows() {
+    i_slint_backend_testing::init_no_event_loop();
+    let script =
+        "// use: demand\nlet t = \"word \";\nfor i in 0..10 { t += t; }\nclip.title = t;\n";
+    let fixture = asking(script);
+    let heading = || {
+        let found = fixture.find("\u{201c}s\u{201d} would change the clip like this.");
+        // Out of the tree once it has left the view.
+        found.map_or(-1.0, |found| found.absolute_position().y)
+    };
+    let start = heading();
+    assert!(start > 0.0);
+    fixture.press(Key::DownArrow);
+    assert!(heading() < start);
+}
+
+#[test]
+fn a_title_that_differs_by_a_blank_and_a_clip_deleted_meanwhile_are_said() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = asking("// use: demand\nclip.title = \"Mail \";\n");
+    fixture.press(Key::Escape);
+    fixture.app.borrow_mut().clips.get_mut(&1).unwrap().title = Some("Mail".into());
+    fixture.press(Key::Return);
+    assert_eq!(
+        says(&fixture),
+        ["Title: only the spaces at the start or end differ."]
+    );
+    fixture.app.borrow_mut().clips.clear();
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    let said = "The clip was deleted meanwhile, so nothing was done.";
+    assert!(fixture.find(said).is_some());
+}
+
+#[test]
+fn counts_of_lines_read_as_sentences() {
+    let fixture = Fixture::new(&[]);
+    for (language, said) in [
+        (
+            "en",
+            [
+                "It changes and keeps its 150,000 lines.",
+                "from 1 line to 200,001 lines.",
+                "gets a text of 200,001 lines",
+            ],
+        ),
+        (
+            "de",
+            [
+                "behält seine 150.000 Zeilen.",
+                "Aus 1 Zeile werden 200.001 Zeilen.",
+                "einen Text mit 200.001 Zeilen",
+            ],
+        ),
+    ] {
+        fixture.app.borrow_mut().lang = Lang::new(language, &[]);
+        let app = fixture.app.borrow();
+        let many = "a\n".repeat(200_001);
+        let same = "a\n".repeat(150_000);
+        for (old, new, part) in [
+            (same.as_str(), same.as_str(), said[0]),
+            ("a", many.as_str(), said[1]),
+            ("", many.as_str(), said[2]),
+        ] {
+            let sentence = too_many(&app, old, new);
+            assert!(sentence.contains(part), "{sentence}");
+        }
+    }
 }
 
 fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {

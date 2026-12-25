@@ -505,11 +505,11 @@ folder-text = "Opens the folder that holds your scripts."
 example = "Add the example"
 example-text = "Writes a small script into the folder that you can try on a clip."
 apply = "Change the clip"
-apply-text = "Changes the selected clip to what is shown here."
+apply-text = "Changes the clip as the question says."
 discard = "Leave it"
 discard-text = "Keeps the clip as it is."
 would-change = "“{name}” would change the clip like this."
-would-drop = "“{name}” would drop the clip."
+would-drop = "“{name}” would delete the clip."
 no-change = "“{name}” would change nothing."
 what-text = "Text"
 what-title = "Title"
@@ -527,11 +527,30 @@ without-text = "a clip without text"
 no-clip = "No clip is selected."
 meanwhile = "The clip has changed meanwhile, so nothing was done."
 switched-off = "off"
-line-endings = "Only the line endings change."
+line-endings = "In the text, only the line endings change."
+asked = "Clip: {name}"
+picture-removed = "The picture is removed."
+nothing-left = "Nothing is left in the clip."
+formatting-lost = "Only the plain text is kept, so the clip loses its formatting."
+blanks = "{what}: only the spaces at the start or end differ."
+deleted-meanwhile = "The clip was deleted meanwhile, so nothing was done."
+example-failed = "The example could not be written. Check that the folder of the scripts can be written to. {error}"
 
 [say.scripts.too-many-lines]
 one = "The text has too many lines to compare. It changes from {from} lines to {count} line."
 other = "The text has too many lines to compare. It changes from {from} to {count} lines."
+
+[say.scripts.text-new-long]
+one = "The clip gets a text of {count} line, too many to show."
+other = "The clip gets a text of {count} lines, too many to show."
+
+[say.scripts.too-many-same]
+one = "The text has too many lines to compare. It changes and keeps its {count} line."
+other = "The text has too many lines to compare. It changes and keeps its {count} lines."
+
+[say.scripts.too-many-from-one]
+one = "The text has too many lines to compare. It changes from 1 line to {count} line."
+other = "The text has too many lines to compare. It changes from 1 line to {count} lines."
 
 [say.scripts.use]
 copy = "on copy"
@@ -549,7 +568,7 @@ demand-programs = "Runs when you ask for it. Programs that it uses start at once
 [say.scripts.result]
 changed = "changed"
 unchanged = "no change"
-dropped = "dropped"
+dropped = "deleted"
 failed = "failed"
 running = "Running"
 kept = "left as it was"
@@ -557,7 +576,7 @@ kept = "left as it was"
 [say.scripts.fault]
 rename = "Rename the file so that its name ends in .rhai, not .rhai.txt."
 unreadable = "The file could not be read ({error}). Check that you may open it."
-too-many = "Only the first {most} scripts run. Remove some."
+too-many = "Only the first {most} scripts that are on run. Switch one off or remove one."
 too-large = "The file is larger than {most} KiB. Make it shorter."
 not-utf8 = "The file is not UTF-8 text. Save it as UTF-8."
 no-use = "The first line has to be // use: copy, // use: paste or // use: demand."
