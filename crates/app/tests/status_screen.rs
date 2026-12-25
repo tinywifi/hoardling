@@ -216,6 +216,7 @@ fn health_point(lang: &Lang, problem: &health::Problem, elevated: bool) -> Statu
         todo: problem.todo(lang).into(),
         reason: SharedString::new(),
         act: help(act),
+        main: false,
         other: help(if act == "settings" {
             "record-anyway"
         } else {
@@ -330,6 +331,10 @@ fn points(lang: &Lang, known: &Known) -> Vec<StatusPoint> {
     let written = known.wants_login && known.login == Some(Ok(LoginEntry::Missing));
     if written && start(ProblemKind::LoginEntry).is_none() {
         add(choice(lang, "login-rewritten"), "", "");
+    }
+    let can_act = |point: &&mut StatusPoint| point.fault && !point.act.label.is_empty();
+    if let Some(first) = points.iter_mut().find(can_act) {
+        first.main = true;
     }
     points
 }
@@ -735,12 +740,16 @@ fn the_heaviest_comes_first_and_a_choice_is_no_fault() {
     assert_eq!(ids[..3], ["folder", "settings", "elevated-target"]);
     assert!(ids[3].starts_with("hotkey "));
     assert_eq!(ids[4..], ["login-off", "removable"]);
+    // One button is filled, and it is the first that repairs something.
+    let main = all.iter().filter(|point| point.main).map(|point| &point.id);
+    assert_eq!(main.collect::<Vec<_>>(), ["settings"]);
     assert_eq!(headline(&lang, &all), "5 things need attention.");
     assert_eq!(all[0].todo, "Look through your settings.");
 
     for calm in [paused, administrator] {
         let calm = points(&lang, &calm(&lang));
         assert_eq!(calm.len(), 1);
+        assert!(!calm[0].main && !calm[0].act.label.is_empty());
         assert_eq!(headline(&lang, &calm), "Everything works.");
     }
 }
@@ -915,11 +924,11 @@ fn a_screen_reader_hears_what_a_button_is_about() {
     assert_eq!(
         said,
         "Your system has switched off start at login for Hoardling. Opens the page of your system \
-         for apps that start at login."
+         for them."
     );
     let copy = fixture.button("Copy the facts");
     let said = copy.accessible_description().unwrap();
-    assert!(said.starts_with("Puts the version"), "{said}");
+    assert!(said.starts_with("Version, system"), "{said}");
     for element in ElementQuery::from_root(&fixture.frame).find_all() {
         let role = element.accessible_role().unwrap_or(AccessibleRole::None);
         let name = element.accessible_label().unwrap_or_default();
@@ -1247,6 +1256,19 @@ fn footer(fixture: &Fixture) {
     fixture.frame.set_keys(ModelRc::new(VecModel::from(keys)));
 }
 
+/// Hebrew words with a path in them, as a translation would have.
+fn right_to_left(fixture: &Fixture) {
+    let hebrew =
+        "\u{5d4}\u{5d4}\u{5e7}\u{5dc}\u{5d8}\u{5d4} \u{5de}\u{5d5}\u{5e9}\u{5d4}\u{5d9}\u{5ea}";
+    for at in 0..fixture.shown.row_count() {
+        let mut point = fixture.shown.row_data(at).unwrap();
+        point.sentence = format!("{hebrew} (Ctrl+V) {hebrew} {hebrew} {hebrew}.").into();
+        point.todo = format!("{hebrew} settings.toml {hebrew}.").into();
+        point.act.label = hebrew.into();
+        fixture.shown.set_row_data(at, point);
+    }
+}
+
 /// PICTURES=<folder> cargo test -p hoardling --test status_screen -- --ignored
 #[test]
 #[ignore = "draws pictures for a person to look at"]
@@ -1281,13 +1303,15 @@ fn pictures() {
         sync: true,
         ..well(lang)
     };
-    let states: [State; 12] = [
+    let states: [State; 14] = [
         ("all-well", "en", (720, 440), well, 0),
         ("newer-version", "en", (720, 440), newer, 0),
         ("one-problem", "en", (720, 440), one_fault, 0),
         ("one-problem-focus", "en", (720, 440), one_fault, 1),
         ("four-problems", "en", (720, 440), four_faults, 0),
         ("four-problems-end", "en", (720, 440), four_faults, 6),
+        ("description", "en", (720, 440), four_faults, 2),
+        ("right-to-left", "en", (720, 440), four_faults, 0),
         ("reasons", "en", (720, 440), backup, 0),
         ("paused", "en", (720, 440), paused, 0),
         ("administrator", "en", (720, 440), administrator, 0),
@@ -1310,13 +1334,18 @@ fn pictures() {
                 );
                 screen.set_size(PhysicalSize::new(width * scale, height * scale));
                 fixture.frame.global::<Theme>().set_wanted(scheme);
+                if name == "right-to-left" {
+                    right_to_left(&fixture);
+                }
                 draw(&screen);
                 for _ in 0..tabs {
                     fixture.press(Key::Tab);
                     draw(&screen);
                 }
                 // The box with the description would lie on what the picture is for.
-                fixture.frame.global::<Describe>().invoke_close();
+                if name != "description" {
+                    fixture.frame.global::<Describe>().invoke_close();
+                }
                 footer(&fixture);
                 save(
                     &screen,

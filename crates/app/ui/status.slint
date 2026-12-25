@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Help } from "describe.slint";
-import { Button, Keys, Label, QuietLabel } from "parts.slint";
+import { Button, Dot, Keys, Label, QuietLabel } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 // Something that does not work, or something that a person chose and that has consequences.
@@ -16,6 +16,8 @@ export struct StatusPoint {
     reason: string,
     // What Hoardling can do about it itself. No label: no button.
     act: Help,
+    // The button is filled. Only for the first fault that Hoardling can do something about.
+    main: bool,
     // A second way, such as to record in spite of a rule that cannot be read.
     other: Help,
 }
@@ -144,6 +146,13 @@ component Point inherits Rectangle {
         root.reveal(root.absolute-position.y + down, step-height);
     }
 
+    if root.point.fault: Dot {
+        // In the margin, level with the first line.
+        x: -12px;
+        y: words.y + 4px;
+        height: self.width;
+    }
+
     words := VerticalLayout {
         x: 0;
         // Level with the word on a button, also where there is none, or the lines would stand unevenly.
@@ -183,6 +192,7 @@ component Point inherits Rectangle {
                 name: root.point.id + "/act";
                 about: root.point.sentence;
                 help: root.point.act;
+                primary: root.point.main;
                 chosen => { Condition.act(root.point.id); }
                 took-focus => { root.show(self.absolute-position.y, self.height); }
             }
