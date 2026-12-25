@@ -448,7 +448,7 @@ fn everything_can_be_reached_and_is_described() {
 fn what_is_typed_is_there_and_can_be_undone() {
     let fixture = Fixture::new("Room 214 is free");
     let stage = &fixture.stage;
-    stage.press(Key::End);
+    stage.go_to_end();
     stage.write(" on Friday");
     assert_eq!(fixture.text(), "Room 214 is free on Friday");
     assert_eq!(fixture.held(), fixture.text());
@@ -1047,7 +1047,7 @@ fn a_line_of_windows_is_joined_with_one_key() {
     let counts = "13 characters, 3 words, 3 lines, 15 bytes";
     assert!(stage.says(counts), "{:?}", stage.sentences());
     stage.press(Key::DownArrow);
-    stage.press(Key::Home);
+    stage.go_to_start();
     stage.press(Key::Backspace);
     assert_eq!(fixture.held(), "onetwo\nthree");
     stage.press(Key::Return);
@@ -1104,14 +1104,16 @@ fn a_text_in_another_program_is_only_shown() {
     for _ in 0..40 {
         stage.roll(-300.0);
     }
+    // Into the number of a line, which begins at the same place whatever comes after it.
     let pointed = || {
-        stage.click(300.0, 250.0);
+        stage.click(50.0, 250.0);
         fixture.cursor()
     };
     let was = pointed();
     assert!(was > 20_000, "{was}");
-    fixture.load(&before.replace("INFO", "WARN"));
-    assert!(fixture.held().contains("WARN"));
+    // In most fonts this is much wider.
+    fixture.load(&before.replace("INFO", "WWWW"));
+    assert!(fixture.held().contains("WWWW"));
     assert_eq!(pointed(), was);
 
     fixture.tab_to("Finish editing");

@@ -20,6 +20,9 @@ use slint::{
 /// The head and the footer of the window with their lines, which a screen does not get.
 pub const FRAME: f32 = 48.0 + 1.0 + 1.0 + 32.0;
 
+/// Where the keys in a text field are others.
+const IS_MAC: bool = cfg!(target_os = "macos");
+
 pub fn wait(millis: u64) {
     // A window that is really drawn starts its timers by the real clock, which may be ahead.
     slint::platform::update_timers_and_animations();
@@ -70,6 +73,23 @@ pub trait Used: ComponentHandle + Sized {
         for held in held {
             let text = (*held).into();
             self.send(WindowEvent::KeyReleased { text });
+        }
+    }
+
+    /// Of a line in a text field. Home and End do nothing there on a Mac, and Slint says Control for Cmd.
+    fn go_to_start(&self) {
+        if IS_MAC {
+            self.with(&[Key::Control], Key::LeftArrow);
+        } else {
+            self.press(Key::Home);
+        }
+    }
+
+    fn go_to_end(&self) {
+        if IS_MAC {
+            self.with(&[Key::Control], Key::RightArrow);
+        } else {
+            self.press(Key::End);
         }
     }
 
