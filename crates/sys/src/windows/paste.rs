@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDNEXT, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
     GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 /// A key and whether it goes up.
@@ -79,11 +79,13 @@ pub fn remember_target() -> bool {
     found
 }
 
-// The first window a person can have been using, from the top of the stack.
+// The first window a person can have been using, from the top of the stack. One
+// that stays on top is above the others however long ago it was used, so it is
+// taken only when there is no other.
 fn used_last(own_pid: u32) -> Option<HWND> {
     // SAFETY: plain queries, and `cloaked` has the size that is given.
     let shown = |hwnd| unsafe {
-        let unfit = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
+        let unfit = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) as isize;
         let mut cloaked = 0u32;
         let asked = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
         IsWindowVisible(hwnd).as_bool()
@@ -91,10 +93,23 @@ fn used_last(own_pid: u32) -> Option<HWND> {
             && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & unfit == 0
             && (asked.is_err() || cloaked == 0)
     };
-    // SAFETY: plain queries.
-    let first = unsafe { GetTopWindow(None) }.ok();
-    std::iter::successors(first, |&hwnd| unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok())
-        .find(|&hwnd| shown(hwnd) && is_usable(hwnd, own_pid))
+    // Windows warns that such a walk may never end while the order changes.
+    let all = || {
+        // SAFETY: plain queries.
+        let first = unsafe { GetTopWindow(None) }.ok();
+        std::iter::successors(first, |&hwnd| unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok())
+            .take(10_000)
+    };
+    let usable = |&hwnd: &HWND| shown(hwnd) && is_usable(hwnd, own_pid);
+    all()
+        .find(|hwnd| usable(hwnd) && !stays_on_top(*hwnd))
+        .or_else(|| all().find(usable))
+}
+
+fn stays_on_top(hwnd: HWND) -> bool {
+    // SAFETY: plain query.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    style & WS_EX_TOPMOST.0 as isize != 0
 }
 
 /// Blocks for up to 300 ms waiting for the target to come forward, so call it
@@ -662,11 +677,14 @@ mod tests {
         GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL, VK_E, VK_OEM_1,
         VK_SHIFT, VK_V,
     };
-    use windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
         PeekMessageW, RegisterClassW, SW_SHOW, WM_KEYDOWN, WNDCLASSW, WS_EX_TOPMOST,
         WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOPMOST, SW_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SetWindowPos, WINDOW_EX_STYLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -796,6 +814,10 @@ mod tests {
     }
 
     fn open_probe_window() -> HWND {
+        open_probe(WS_EX_TOPMOST)
+    }
+
+    fn open_probe(style: WINDOW_EX_STYLE) -> HWND {
         let class = w!("HoardlingPasteProbe");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(probe_proc),
@@ -806,7 +828,7 @@ mod tests {
         unsafe {
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST,
+                style,
                 class,
                 w!("probe"),
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -1056,20 +1078,43 @@ mod tests {
         }
     }
 
-    // Both probes are topmost, so no window of another program is above them.
+    // Puts a probe above every window that does not stay on top.
+    fn raise(hwnd: HWND) {
+        for band in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: we own the window.
+            unsafe { SetWindowPos(hwnd, Some(band), 0, 0, 0, 0, flags) }.expect("reorder");
+        }
+    }
+
     #[test]
-    fn the_window_used_last_is_the_top_one_that_is_not_minimised() {
-        let (below, above) = (open_probe_window(), open_probe_window());
-        let first = used_last(0);
+    fn the_window_used_last_is_one_that_a_person_can_have_used() {
+        let plain = open_probe(WINDOW_EX_STYLE::default());
+        raise(plain);
+        // Above `plain` in the stack, as every window that stays on top is.
+        let pinned = open_probe_window();
+        let got = used_last(0);
+        let passed_over = [WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT].map(|style| {
+            let above = open_probe(style);
+            raise(above);
+            let got = used_last(0);
+            close(above);
+            got
+        });
         // SAFETY: we own the window.
         unsafe {
-            let _ = ShowWindow(above, SW_MINIMIZE);
+            let _ = ShowWindow(plain, SW_MINIMIZE);
         }
-        let second = used_last(0);
-        close(above);
-        close(below);
-        assert_eq!(first, Some(above));
-        assert_eq!(second, Some(below));
+        let without = used_last(0);
+        close(pinned);
+        close(plain);
+        assert_eq!(got, Some(plain));
+        assert_eq!(passed_over, [Some(plain); 3]);
+        // The runner may have windows of its own, which come before `pinned`.
+        assert!(
+            without == Some(pinned) || without.is_some_and(|w| w != plain && !stays_on_top(w)),
+            "{without:?}"
+        );
         assert!(is_shell_class("TopLevelWindowForOverflowXamlIsland"));
     }
 
