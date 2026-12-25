@@ -87,7 +87,8 @@ export = "The clips in this file are added to your history. Clips you already ha
 
 [say.transfer]
 offer-ditto = "Hoardling found the clips of Ditto on this computer. Import them? You can also do this later with \"Import from Ditto\"."
-other-computers = "Also bring in lists of files on other computers. Opening or pasting one connects to that computer, which can then try to misuse your sign-in. Turn this on only if you know where the file comes from."
+other-computers = "Also bring in lists of files on other computers"
+other-computers-warning = "Opening or pasting one connects to that computer, which can then try to misuse your sign-in. Turn this on only if you know where the file comes from."
 stopping = "Stopping. Your history will stay as it was."
 cancelled = "The import was cancelled. Your history is as it was."
 again = "To bring in the lists of files on other computers, import the same file again with that choice turned on."
@@ -96,8 +97,8 @@ again = "To bring in the lists of files on other computers, import the same file
 too-large = "too large: {count}"
 nothing = "nothing stored: {count}"
 empty = "empty: {count}"
-name = "unusable format name: {count}"
-too-many = "too many formats: {count}"
+name = "parts with an unusable name: {count}"
+too-many = "parts left out because there were too many: {count}"
 formatted = "damaged formatted text: {count}"
 picture = "damaged picture: {count}"
 files = "damaged list of files: {count}"
@@ -130,13 +131,14 @@ csv = "CSV for spreadsheets"
 
 [say.transfer.restore]
 newest = "This is the newest backup that opens."
+newest-with-clips = "This is the newest backup that holds clips."
 before-loss = "This backup holds far more clips than the newest one, so it is probably from before clips were lost."
 no-backups = "No backups were found. Choose another folder or file."
 none-opens = "None of these backups can be opened. Choose another folder or file."
 unreadable = "cannot be opened"
 question = "Restore the backup made {age}, with {clips}?"
 present = "Your history now has {clips}. Anything copied after the backup was made is not in it."
-kept = "The history you have now is kept beside it, so it is not deleted."
+kept = "This replaces your history. The old one is kept beside it."
 
 [say.transfer.age]
 now = "less than a minute ago"
