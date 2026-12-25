@@ -3,7 +3,7 @@ use super::origin;
 use crate::clipboard::{NoData, Taken, assemble, reads_for_all, wait};
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
-use hoardling_core::{Format, Source, Wanted};
+use hoardling_core::{Format, Source, Wanted, is_blank_text};
 use objc2::AnyThread;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
@@ -286,7 +286,7 @@ fn read_pasteboard(
 
     let mut offers = offers(&types);
     // The limit is reached by the last ones, so the useful ones go first.
-    offers.sort_by_key(|offer| (!is_text(&offer.ty), offer.ty != PNG));
+    offers.sort_by_key(|offer| (offer.ty != TEXT, !is_text(&offer.ty), offer.ty != PNG));
     let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
     let mut wants = Vec::new();
     for source in &sources {
@@ -304,6 +304,12 @@ fn read_pasteboard(
     let mut left = with.max_bytes;
     for offer in &offers {
         if !offer.names().all(|name| wanted.iter().any(|w| w == name)) {
+            continue;
+        }
+        // The patterns go by the plain text, which comes first, if it shows anything.
+        let is_kept = |name| wants.iter().all(|wanted| wanted.keeps(name));
+        let shows_text = |(ty, data): &(String, Vec<u8>)| ty == TEXT && !is_blank_text(data);
+        if !offer.names().all(is_kept) && read.iter().flatten().any(shows_text) {
             continue;
         }
         match read_offer(&items[offer.item], offer, left, &mut reads) {
@@ -346,6 +352,7 @@ fn read_pasteboard(
     let taken = Taken {
         formats: merge_items(read),
         reads: wanted,
+        wants,
         too_large,
         number: before as i64,
     };

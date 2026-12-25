@@ -562,6 +562,34 @@ fn unread_formats_are_never_requested() {
 }
 
 #[test]
+fn a_pattern_sees_the_other_texts_only_if_the_plain_one_shows_nothing() {
+    let _turn = serial();
+    let html = format_id("HTML Format");
+    let read = |text: &str| {
+        let items = vec![(CF_UNICODETEXT, utf16z(text)), (html, page("<b>hi</b>"))];
+        let owner = Owner::promise(items);
+        let want = |_: &_| Wanted::Chosen {
+            only: vec!["text/plain".into()],
+            without: Vec::new(),
+            judge: true,
+        };
+        let with = Fields {
+            judged: true,
+            ..Fields::default()
+        };
+        let copied = clipboard::read(&want, with).unwrap().unwrap();
+        assert_eq!(copied.missing, [""; 0]);
+        (owner.asked(), copied.capture)
+    };
+    let (asked, capture) = read("hi");
+    assert_eq!(asked, [CF_UNICODETEXT]);
+    assert_eq!(names(&capture), ["text/plain"]);
+    let (asked, capture) = read("\u{fffc}");
+    assert_eq!(asked, [CF_UNICODETEXT, html]);
+    assert_eq!(names(&capture), ["text/plain", "text/html"]);
+}
+
+#[test]
 fn the_address_that_chromium_leaves_is_no_format() {
     let _turn = serial();
     let [html, address] = ["HTML Format", "Chromium internal source URL"].map(format_id);

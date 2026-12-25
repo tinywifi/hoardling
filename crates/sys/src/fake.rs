@@ -93,6 +93,7 @@ impl Platform for Fake {
         let taken = Taken {
             formats,
             reads,
+            wants,
             too_large,
             number: self.number.get(),
         };
@@ -312,26 +313,28 @@ mod tests {
         copy.formats
             .extend(["text/html", "image/png", "win:Other"].map(format));
         fake.copy(copy, vec![source("Mail"), source("Vault")]);
-        let want = |source: &Source| match source.program.as_deref() {
-            Some("Vault") => Wanted::Chosen {
-                only: vec!["text/plain".into(), "image/*".into()],
-                without: Vec::new(),
-                judge: true,
-            },
-            _ => Wanted::Chosen {
-                only: Vec::new(),
-                without: vec!["image/png".into()],
-                judge: true,
-            },
+        let want = |judge| {
+            move |source: &Source| match source.program.as_deref() {
+                Some("Vault") => Wanted::Chosen {
+                    only: vec!["text/plain".into(), "image/*".into()],
+                    without: Vec::new(),
+                    judge,
+                },
+                _ => Wanted::Chosen {
+                    only: Vec::new(),
+                    without: vec!["image/png".into()],
+                    judge,
+                },
+            }
         };
-        let copied = fake.read_clipboard(&want, Fields::default());
+        let copied = fake.read_clipboard(&want(false), Fields::default());
         assert_eq!(names(&copied.unwrap().unwrap()), ["text/plain"]);
         // The patterns see all the texts, and the app drops what it may not keep.
         let with = Fields {
             judged: true,
             ..Fields::default()
         };
-        let copied = fake.read_clipboard(&want, with);
+        let copied = fake.read_clipboard(&want(true), with);
         let texts = ["text/plain", "text/html"];
         assert_eq!(names(&copied.unwrap().unwrap()), texts);
     }

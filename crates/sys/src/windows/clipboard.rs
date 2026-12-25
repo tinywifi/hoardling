@@ -196,11 +196,11 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
             return Ok(None);
         }
         let arrived = Arc::new(Mutex::new(Arrived::default()));
-        let arriving = Arc::clone(&arrived);
+        let (arriving, wants) = (Arc::clone(&arrived), wanted.clone());
         let taking = move |cancelled: &AtomicBool| {
-            take(ids, &wanted, with, &arriving, cancelled);
+            take(ids, &wants, with, &arriving, cancelled);
         };
-        let enough = || lock(&arrived).is_enough().then_some(());
+        let enough = || lock(&arrived).is_enough(&wanted).then_some(());
         if with_copy(sequence, taking, enough)?.is_none() {
             continue;
         }
@@ -225,6 +225,7 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
         let taken = Taken {
             formats: formats.collect(),
             reads: arrived.reads,
+            wants: vec![wanted],
             too_large,
             number: sequence.into(),
         };
@@ -422,13 +423,17 @@ struct Arrived {
 
 impl Arrived {
     /// Whether it is worth saving without the rest.
-    fn is_enough(&self) -> bool {
-        self.formats.iter().any(|raw| {
-            let is_text = raw.id == CF_UNICODETEXT;
-            ["image/png", "text/uri-list"].contains(&&*raw.name)
-                || is_text && !is_blank_text(convert::utf16_text(&raw.data).as_bytes())
-        })
+    fn is_enough(&self, wanted: &Wanted) -> bool {
+        let is_one = |raw: &RawFormat| ["image/png", "text/uri-list"].contains(&&*raw.name);
+        let mut kept = self.formats.iter().filter(|raw| wanted.keeps(&raw.name));
+        kept.any(|raw| is_one(raw) || shows_text(raw))
     }
+}
+
+fn shows_text(raw: &RawFormat) -> bool {
+    // `is_blank_text` looks no further, and to convert 40 MB takes long.
+    let start = &raw.data[..raw.data.len().min(1 << 20)];
+    raw.id == CF_UNICODETEXT && !is_blank_text(convert::utf16_text(start).as_bytes())
 }
 
 /// Puts every format into `arrived` at once, for when the next one takes too long.
@@ -460,13 +465,15 @@ fn take(
     let mut left = with.max_bytes;
     for Offer { name, ids: ways } in offers {
         let has_address = is_in_html && name == "text/html";
-        let is_wanted = reads.contains(&name);
+        // The patterns go by the plain text, which comes first, if it shows anything.
+        let is_needed = || wanted.keeps(&name) || !lock(arrived).formats.iter().any(shows_text);
+        let is_wanted = reads.contains(&name) && is_needed();
         if !has_address && !is_wanted {
             continue;
         }
         // Without the address every page rule would refuse the copy.
         let is_late = !has_address && started.elapsed() > ENOUGH_AFTER;
-        if is_late && lock(arrived).is_enough() || cancelled.load(Ordering::SeqCst) {
+        if is_late && lock(arrived).is_enough(wanted) || cancelled.load(Ordering::SeqCst) {
             break;
         }
         let found = first_usable(&ways, left, ids);

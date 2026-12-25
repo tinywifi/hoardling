@@ -131,8 +131,10 @@ pub(crate) fn reads_for_all(wanted: &[Wanted], offered: &[&str], judged: bool) -
 /// What was read of a copy.
 pub(crate) struct Taken {
     pub(crate) formats: Vec<Format>,
-    /// The names of the formats that were asked for.
+    /// What `Wanted::reads` named.
     pub(crate) reads: Vec<String>,
+    /// For every app that can have made the copy.
+    pub(crate) wants: Vec<Wanted>,
     pub(crate) too_large: Vec<TooLarge>,
     pub(crate) number: i64,
 }
@@ -146,7 +148,8 @@ pub(crate) fn assemble(
     let Taken {
         formats,
         reads,
-        too_large,
+        wants,
+        mut too_large,
         number,
     } = taken;
     let not_saved = |what: &str, large: Option<&TooLarge>| {
@@ -167,9 +170,13 @@ pub(crate) fn assemble(
     if formats.is_empty() && !reads.is_empty() {
         return not_saved("the last copy", too_large.first());
     }
+    // Nobody misses what only a pattern had to see.
+    let is_kept = |name: &str| wants.iter().all(|wanted| wanted.keeps(name));
+    too_large.retain(|large| is_kept(&large.format));
     let mut missing: Vec<String> = Vec::new();
     for name in reads {
-        let is_told = formats.iter().any(|format| format.name == name)
+        let is_told = !is_kept(&name)
+            || formats.iter().any(|format| format.name == name)
             || too_large.iter().any(|large| large.format == name)
             || missing.contains(&name);
         if !is_told {
@@ -254,6 +261,7 @@ mod tests {
         Taken {
             formats,
             reads: reads.iter().map(|name| name.to_string()).collect(),
+            wants: vec![Wanted::All],
             too_large: Vec::new(),
             number: 7,
         }
@@ -311,11 +319,7 @@ mod tests {
         assert_eq!(reads(&both, false), ["image/png", "win:Other"]);
         // A pattern of the second app has to see the texts.
         assert_eq!(reads(&both, true), offered);
-        let alone = [chosen("text/*", true)];
-        assert_eq!(
-            reads(&alone, true),
-            ["text/plain", "image/png", "win:Other"]
-        );
+        assert_eq!(reads(&[chosen("text/*", true)], true), offered);
     }
 
     #[test]
@@ -423,9 +427,26 @@ mod tests {
             format: "image/png".to_string(),
             bytes: None,
         });
-        let copied = assemble(taken, Fields::default(), Source::default(), Vec::new());
-        let copied = copied.unwrap().unwrap();
-        assert_eq!(copied.missing, ["text/html", "text/uri-list"]);
+        let assemble = |taken| {
+            let copied = assemble(taken, Fields::default(), Source::default(), Vec::new());
+            copied.unwrap().unwrap()
+        };
+        assert_eq!(assemble(taken).missing, ["text/html", "text/uri-list"]);
+
+        // A rule leaves these two out, and they were read for a pattern.
+        let mut taken = self::taken(vec![format("text/plain", b"hi")], &reads[..4]);
+        taken.wants.push(Wanted::Chosen {
+            only: Vec::new(),
+            without: vec!["text/html".to_string(), "image/png".to_string()],
+            judge: true,
+        });
+        taken.too_large.push(TooLarge {
+            format: "image/png".to_string(),
+            bytes: None,
+        });
+        let copied = assemble(taken);
+        assert_eq!(copied.missing, ["text/uri-list"]);
+        assert_eq!(copied.too_large, []);
     }
 
     #[test]

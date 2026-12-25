@@ -200,6 +200,33 @@ fn a_text_that_cannot_be_read_is_not_left_out_silently() {
 }
 
 #[test]
+fn a_pattern_sees_the_other_texts_only_if_the_plain_one_shows_nothing() {
+    let _guard = lock();
+    let read = |text: &str| {
+        copy_elsewhere(&[&[
+            ("public.html", b"<b>hi</b>"),
+            ("public.utf8-plain-text", text.as_bytes()),
+        ]]);
+        let want = |_: &_| Wanted::Chosen {
+            only: vec!["text/plain".into()],
+            without: Vec::new(),
+            judge: true,
+        };
+        let with = Fields {
+            judged: true,
+            ..Fields::default()
+        };
+        let copied = clipboard::read(&want, with).unwrap().unwrap();
+        assert_eq!(copied.missing, [""; 0]);
+        copied.capture
+    };
+    assert_eq!(names(&read("hi")), ["text/plain"]);
+    let mut both = read("\u{fffc}");
+    both.formats.sort_by(|a, b| b.name.cmp(&a.name));
+    assert_eq!(names(&both), ["text/plain", "text/html"]);
+}
+
+#[test]
 fn placeholder_copy_is_not_saved() {
     let _guard = lock();
     let placeholder = b"Retrieving data. Wait a few seconds and try to cut or copy again.";

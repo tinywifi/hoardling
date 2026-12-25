@@ -291,15 +291,14 @@ impl Wanted {
     /// Which of the formats that a copy offers to read before `Rules::allows` is
     /// asked. After that, drop those that `keeps` does not want. The names are
     /// those that they would have in `Format`.
+    ///
+    /// For a pattern every text is among them. Those that `keeps` does not want are
+    /// only needed if `is_blank_text` says yes to the plain one, or if there is none.
     pub fn reads<'a>(&self, offered: &[&'a str]) -> Vec<&'a str> {
-        let judged = match self {
-            Wanted::Chosen { judge: true, .. } if offered.contains(&TEXTS[0]) => &TEXTS[..1],
-            Wanted::Chosen { judge: true, .. } => &TEXTS[1..],
-            _ => &[],
-        };
+        let judge = matches!(self, Wanted::Chosen { judge: true, .. });
         let offered = offered.iter().copied();
         offered
-            .filter(|format| self.keeps(format) || judged.contains(&kind_of(format)))
+            .filter(|format| self.keeps(format) || judge && TEXTS.contains(&kind_of(format)))
             .collect()
     }
 
@@ -2814,6 +2813,7 @@ mod tests {
             ("text/html", "hunter<b>2</b>"),
             ("image/png", ""),
         ];
+        let blank = [("text/plain", " \u{fffc}"), secret[1], secret[2]];
         let harmless = [("text/plain", "x"), ("text/html", "x"), ("image/png", "")];
         for (app, kept) in [
             ("chrome.exe", vec!["text/html"]),
@@ -2822,17 +2822,13 @@ mod tests {
         ] {
             assert!(!judged(app, &secret).0, "{app}");
             assert!(!judged(app, &secret[1..]).0, "{app}");
+            assert!(!judged(app, &blank).0, "{app}");
             assert_eq!(judged(app, &harmless), (true, strs(&kept)), "{app}");
         }
 
-        // The HTML of a large table takes long to make, and is not needed here.
         let excel = r.before_reading(&from("excel.exe", r"C:\excel.exe"));
         let offered = ["text/plain", "text/html", "text/rtf", "image/png", "win:x"];
-        assert_eq!(excel.reads(&offered), ["text/plain", "image/png"]);
-        assert_eq!(
-            excel.reads(&offered[1..]),
-            ["text/html", "text/rtf", "image/png"]
-        );
+        assert_eq!(excel.reads(&offered), offered[..4]);
         let items = ["text/html", "mac:public.html#2", "image/png", "mac:x#2"];
         assert_eq!(excel.reads(&items), items[..3]);
         let word_only = rules(RuleSpec {
