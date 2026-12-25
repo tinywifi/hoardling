@@ -1,14 +1,15 @@
 use super::elevate::{our_account, user_id};
 use crate::volume::{Access, Links, NotPrivate};
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, Path, Prefix};
 use windows::Wdk::Storage::FileSystem::{FileFsDeviceInformation, NtQueryVolumeInformationFile};
 use windows::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
-use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{GENERIC_WRITE, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_FILE_OBJECT, SetNamedSecurityInfoW,
@@ -20,8 +21,9 @@ use windows::Win32::Security::{
     TOKEN_USER, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetDriveTypeW,
-    GetVolumeInformationByHandleW, GetVolumePathNameW, READ_CONTROL,
+    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetDriveTypeW, GetVolumeInformationByHandleW, GetVolumePathNameW, READ_CONTROL,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::Win32::System::SystemServices::{
@@ -128,6 +130,15 @@ impl Rules {
         }
         Ok(rules)
     }
+
+    /// For something new, which has them from the start. They must not outlive the rules.
+    fn for_new(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0.0,
+            bInheritHandle: false.into(),
+        }
+    }
 }
 
 impl Drop for Rules {
@@ -137,9 +148,23 @@ impl Drop for Rules {
     }
 }
 
+/// Windows refuses a long path without this start. Rust's own functions add it as well, and like
+/// them it leaves short paths alone. A folder must leave room for a short name in it.
+fn long(path: &Path) -> io::Result<HSTRING> {
+    let full = std::path::absolute(path)?;
+    let on_drive = matches!(full.components().next(),
+        Some(Component::Prefix(start)) if matches!(start.kind(), Prefix::Disk(_)));
+    if !on_drive || full.as_os_str().encode_wide().count() < 248 {
+        return Ok(HSTRING::from(path));
+    }
+    let mut long = OsString::from(r"\\?\");
+    long.push(full);
+    Ok(HSTRING::from(long.as_os_str()))
+}
+
 pub(crate) fn close(path: &Path) -> Result<(), NotPrivate> {
     let rules = Rules::only_us(path.is_dir())?;
-    let path = HSTRING::from(path);
+    let path = long(path)?;
     let mut owner = PSID::default();
     let mut list = std::ptr::null_mut();
     let (mut present, mut unused) = (BOOL::default(), BOOL::default());
@@ -167,14 +192,27 @@ pub(crate) fn close(path: &Path) -> Result<(), NotPrivate> {
 
 pub(crate) fn create_closed_dir(path: &Path) -> io::Result<()> {
     let rules = Rules::only_us(true)?;
-    let security = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: rules.0.0,
-        bInheritHandle: false.into(),
-    };
     // SAFETY: the path and the rules outlive the call.
-    unsafe { CreateDirectoryW(&HSTRING::from(path), Some(&security))? };
+    unsafe { CreateDirectoryW(&long(path)?, Some(&rules.for_new()))? };
     Ok(())
+}
+
+pub(crate) fn create_closed_file(path: &Path) -> io::Result<File> {
+    let rules = Rules::only_us(false)?;
+    // SAFETY: the path and the rules outlive the call, and the new handle has no other owner.
+    unsafe {
+        let file = CreateFileW(
+            &long(path)?,
+            GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Some(&rules.for_new()),
+            // Does not follow a link that someone put there.
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )?;
+        Ok(File::from_raw_handle(file.0))
+    }
 }
 
 pub(crate) fn who_can_open(path: &Path, links: Links) -> io::Result<Access> {
@@ -187,11 +225,15 @@ pub(crate) fn who_can_open(path: &Path, links: Links) -> io::Result<Access> {
         .access_mode(READ_CONTROL.0)
         .custom_flags(how.0)
         .open(path);
-    let file = match opened {
+    match opened {
         // An owner may always look at the rules.
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(Access::Foreign),
-        file => file?,
-    };
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Access::Foreign),
+        file => who_can_open_file(&file?),
+    }
+}
+
+/// The file has to be open for writing or for `READ_CONTROL`, which is part of that.
+pub(crate) fn who_can_open_file(file: &File) -> io::Result<Access> {
     let us = our_account()?;
     let mut rules = Rules(PSECURITY_DESCRIPTOR::default());
     let mut owner = PSID::default();
@@ -251,7 +293,9 @@ pub(crate) fn names_a_share(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::removable;
-    use crate::volume::{is_remote, is_removable};
+    use crate::volume::{
+        Links, NotPrivate, create_private_file, is_remote, is_removable, make_private,
+    };
     use std::os::windows::fs::symlink_dir;
     use std::path::Path;
     use std::process::Command;
@@ -286,6 +330,24 @@ mod tests {
     fn a_share_is_not_a_removable_drive() {
         assert!(!is_removable(Path::new(SHARE)).unwrap());
         assert!(!is_removable(Path::new(r"C:\Windows")).unwrap());
+    }
+
+    // There the user may have another id, and rules with the one from here would keep them out.
+    #[test]
+    fn rules_from_here_are_not_set_on_a_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().canonicalize().unwrap();
+        let here = here.to_str().unwrap().strip_prefix(r"\\?\C:").unwrap();
+        let shared = Path::new(SHARE).join(here.trim_start_matches('\\'));
+        let refused = create_private_file(&shared.join("new"));
+        assert!(matches!(refused, Err(NotPrivate::Drive)), "{refused:?}");
+        assert!(!dir.path().join("new").exists());
+
+        let old = shared.join("old");
+        std::fs::write(&old, "x").unwrap();
+        let refused = make_private(&old, Links::Refuse);
+        assert!(matches!(refused, Err(NotPrivate::Drive)), "{refused:?}");
+        assert_eq!(std::fs::read(&old).unwrap(), b"x");
     }
 
     #[test]

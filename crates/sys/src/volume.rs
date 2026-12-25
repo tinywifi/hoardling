@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::path::Path;
 use std::{fmt, io};
 
@@ -5,7 +6,8 @@ use std::{fmt, io};
 use crate::macos::volume::{keeps_owners, on_network, on_removable};
 #[cfg(windows)]
 use crate::windows::volume::{
-    close, create_closed_dir, keeps_owners, on_network, on_removable, who_can_open,
+    close, create_closed_dir, create_closed_file, keeps_owners, on_network, on_removable,
+    who_can_open, who_can_open_file,
 };
 
 // Development builds have no drives to tell apart.
@@ -120,20 +122,45 @@ impl From<NotPrivate> for io::Error {
     }
 }
 
+/// Whether the user can be named in the rules of what is there. On another computer the same
+/// person has another id than here, and rules with the id from here would shut everybody out.
+fn takes_our_rules(path: &Path) -> io::Result<bool> {
+    Ok(keeps_owners(path)? && !(cfg!(windows) && is_remote(path)?))
+}
+
 /// Leaves the user as the only one who can open a file or a folder. On Windows the
 /// user becomes its owner too, and what is in a folder gets the same rules, as far
 /// as it had none of its own. That takes time in a folder with many files. On Unix
-/// nobody gets past the folder, so what is in it stays as it is.
+/// what is in the folder stays as it is.
 ///
-/// The file may be open at the time, also without sharing.
+/// The file may be open at the time, also without sharing. On Windows, what is on
+/// another computer is refused like a drive that cannot keep files private.
 pub fn make_private(path: &Path, links: Links) -> Result<(), NotPrivate> {
     if links == Links::Refuse && path.symlink_metadata()?.is_symlink() {
         return Err(NotPrivate::Link);
     }
-    if !keeps_owners(path)? {
+    if !takes_our_rules(path)? {
         return Err(NotPrivate::Drive);
     }
     close(path)
+}
+
+/// Makes a file that nobody else can open, not even for a moment, and that is not there yet. If
+/// that is not possible, it leaves no file.
+pub fn create_private_file(path: &Path) -> Result<File, NotPrivate> {
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if !takes_our_rules(folder.unwrap_or(Path::new(".")))? {
+        return Err(NotPrivate::Drive);
+    }
+    let file = create_closed_file(path)?;
+    // Some drives take the rules without an error and forget them. The open file is asked, since
+    // another one may have its name by now.
+    if !matches!(who_can_open_file(&file), Ok(Access::Private)) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(NotPrivate::Drive);
+    }
+    Ok(file)
 }
 
 /// Makes a folder that nobody else can open, not even for a moment. The one it is
@@ -161,7 +188,13 @@ pub fn access(path: &Path, links: Links) -> io::Result<Access> {
 #[cfg(unix)]
 fn close(path: &Path) -> Result<(), NotPrivate> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = if path.is_dir() { 0o700 } else { 0o600 };
+    let about = path.metadata()?;
+    // A program stays one, and a file that nobody may change stays so.
+    let mode = if about.is_dir() {
+        0o700
+    } else {
+        about.permissions().mode() & 0o700
+    };
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     // Some drives take a new mode without an error and keep the old one.
     if path.metadata()?.permissions().mode() & 0o077 != 0 {
@@ -177,22 +210,39 @@ fn create_closed_dir(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
+fn create_closed_file(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // `create_new` does not follow a link that someone put there.
+    let mut options = File::options();
+    options.write(true).create_new(true).mode(0o600).open(path)
+}
+
+#[cfg(unix)]
 fn who_can_open(path: &Path, links: Links) -> io::Result<Access> {
-    use std::os::unix::fs::MetadataExt;
-    let about = match links {
+    Ok(allowed_by(&match links {
         Links::Follow => path.metadata()?,
         Links::Refuse => path.symlink_metadata()?,
-    };
+    }))
+}
+
+#[cfg(unix)]
+fn who_can_open_file(file: &File) -> io::Result<Access> {
+    file.metadata().map(|about| allowed_by(&about))
+}
+
+#[cfg(unix)]
+fn allowed_by(about: &std::fs::Metadata) -> Access {
+    use std::os::unix::fs::MetadataExt;
     // SAFETY: always succeeds and touches no memory.
     let us = unsafe { libc::geteuid() };
-    Ok(if about.uid() != us && about.uid() != 0 {
+    if about.uid() != us && about.uid() != 0 {
         Access::Foreign
     // The mode of a link means nothing.
     } else if about.mode() & 0o077 != 0 && !about.is_symlink() {
         Access::Open
     } else {
         Access::Private
-    })
+    }
 }
 
 fn is_lost_share(answer: &io::Result<bool>) -> bool {
@@ -283,9 +333,19 @@ mod tests {
     }
 
     /// Hands a file to another account, or says that this process may not do that.
+    #[track_caller]
     fn give_away(path: &Path) -> bool {
         #[cfg(unix)]
-        return std::os::unix::fs::lchown(path, Some(12345), None).is_ok();
+        {
+            use std::io::Write;
+            let given = std::os::unix::fs::lchown(path, Some(12345), None).is_ok();
+            if !given {
+                // Unlike `eprintln`, this is also shown for a test that passes.
+                let at = std::panic::Location::caller();
+                let _ = writeln!(io::stderr(), "NOT TESTED, because it needs root: {at}");
+            }
+            given
+        }
         #[cfg(windows)]
         {
             // The guests, a group that no test runs as.
@@ -392,6 +452,55 @@ mod tests {
         make_private(&path, Links::Refuse).unwrap();
         assert_eq!(of(&path), Access::Private);
         drop(file);
+    }
+
+    #[test]
+    fn a_new_file_in_an_open_folder_is_private_and_replaces_nothing() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        open_up(dir.path());
+        let path = dir.path().join("key");
+        let mut file = create_private_file(&path).unwrap();
+        assert_eq!(of(&path), Access::Private);
+        file.write_all(b"key").unwrap();
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"key");
+        let again = io::Error::from(create_private_file(&path).unwrap_err());
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"key");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_can_still_be_started_after_it_was_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("program");
+        std::fs::write(&path, "").unwrap();
+        for (before, after) in [(0o755, 0o700), (0o644, 0o600), (0o444, 0o400)] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(before)).unwrap();
+            make_private(&path, Links::Refuse).unwrap();
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, after);
+        }
+    }
+
+    // The functions of Windows take about 260 characters, and those of Rust any number.
+    #[test]
+    fn a_long_path_is_no_hindrance() {
+        let dir = tempfile::tempdir().unwrap();
+        open_up(dir.path());
+        let deep = dir.path().join(["x".repeat(90).as_str(); 4].join("/"));
+        std::fs::create_dir_all(&deep).unwrap();
+        let (old, new, folder) = (deep.join("old"), deep.join("new"), deep.join("folder"));
+        std::fs::write(&old, "").unwrap();
+        #[cfg(windows)]
+        assert_eq!(of(&old), Access::Open);
+        make_private(&old, Links::Refuse).unwrap();
+        create_private_file(&new).unwrap();
+        create_private_dir(&folder).unwrap();
+        for path in [&old, &new, &folder] {
+            assert_eq!(of(path), Access::Private, "{path:?}");
+        }
     }
 
     #[test]
