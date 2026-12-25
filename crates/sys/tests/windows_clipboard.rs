@@ -869,6 +869,38 @@ fn a_picture_over_the_limit_is_asked_for_once() {
 }
 
 #[test]
+fn a_picture_with_too_many_pixels_is_too_large() {
+    let _turn = serial();
+    // Black and white, so the data itself is far below the limit.
+    let mut picture = vec![0; 124 + 8 + 8192 / 8 * 4097];
+    for (at, value) in [(0, 124u32), (4, 8192), (8, 4097), (12, 1 | 1 << 16)] {
+        picture[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let read = |mut items: Items| {
+        items.extend([(CF_DIBV5, picture.clone()), (CF_DIB, picture.clone())]);
+        let owner = Owner::promise(items);
+        let copied = read();
+        (owner.asked(), copied)
+    };
+    let (asked, copied) = read(vec![(CF_UNICODETEXT, utf16z("hi"))]);
+    // The older form is the same picture.
+    assert_eq!(asked, [CF_UNICODETEXT, CF_DIBV5]);
+    let copied = copied.unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    let too_large = TooLarge {
+        format: "image/png".into(),
+        bytes: Some(8192 * 4097 * 4),
+    };
+    assert_eq!(copied.too_large, [too_large]);
+    assert_eq!(copied.missing, [""; 0]);
+
+    match read(Vec::new()).1 {
+        Err(Error::Os(message)) => assert!(message.contains("larger than"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn one_image_format_is_stored() {
     let _turn = serial();
     let png_bytes = rgba_png(2, 2, &PIXELS);

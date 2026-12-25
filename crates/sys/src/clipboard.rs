@@ -50,11 +50,14 @@ impl Default for Fields {
     }
 }
 
-/// A format that was wanted and left out for its size.
+/// A format that was wanted and left out because the whole copy would have been over
+/// `Fields::max_bytes`, or because it is a picture with more than 33.5 million pixels.
+/// Its own size can be below the limit, so tell the person the limit and not the size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLarge {
     pub format: String,
-    /// `None` if there was no room left, so that nobody has asked for it.
+    /// `None` if there was no room left, so that nobody has asked for it. For a picture
+    /// with too many pixels it is the unpacked size.
     pub bytes: Option<usize>,
 }
 
@@ -146,19 +149,23 @@ pub(crate) fn assemble(
         too_large,
         number,
     } = taken;
-    let not_saved = |what: &str, is_too_large: bool| {
-        let why = match is_too_large {
-            true => format!("is larger than {} MB", with.max_bytes >> 20),
-            false => "could not be read".to_string(),
+    let not_saved = |what: &str, large: Option<&TooLarge>| {
+        let why = match large {
+            // A picture with too many pixels can be below the limit of the caller.
+            Some(TooLarge { bytes, .. }) => {
+                let limit = bytes.map_or(with.max_bytes, |bytes| bytes.min(with.max_bytes));
+                format!("is larger than {} MB", limit >> 20)
+            }
+            None => "could not be read".to_string(),
         };
         Err(Error::Os(format!("{what} {why}, so it was not saved")))
     };
     if let Some(text) = missing_text(&formats, &reads, with.judged) {
-        let is_too_large = too_large.iter().any(|large| large.format == text);
-        return not_saved("the text of the last copy", is_too_large);
+        let large = too_large.iter().find(|large| large.format == text);
+        return not_saved("the text of the last copy", large);
     }
     if formats.is_empty() && !reads.is_empty() {
-        return not_saved("the last copy", !too_large.is_empty());
+        return not_saved("the last copy", too_large.first());
     }
     let mut missing: Vec<String> = Vec::new();
     for name in reads {
@@ -379,6 +386,15 @@ mod tests {
         );
         // A rule leaves out all that there is.
         assert_eq!(read(taken(Vec::new(), &[])).unwrap(), None);
+        let mut pixels = taken(Vec::new(), &["image/png"]);
+        pixels.too_large.push(TooLarge {
+            bytes: Some(70 << 20),
+            ..picture()
+        });
+        assert_eq!(
+            message(pixels),
+            "the last copy is larger than 70 MB, so it was not saved"
+        );
 
         let text = || format("text/plain", b"hi");
         let mut large = taken(vec![text()], &["text/plain", "image/png"]);

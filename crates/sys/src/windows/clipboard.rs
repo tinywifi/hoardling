@@ -199,8 +199,18 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
         }
         let arrived = mem::take(&mut *lock(&arrived));
         source.page_address = arrived.address;
+        let mut too_large = arrived.too_large;
         let formats = arrived.formats.into_iter();
         let formats = formats.filter_map(|raw| {
+            if [CF_DIBV5, CF_DIB].contains(&raw.id)
+                && let Some(bytes) = convert::oversized_dib(&raw.data)
+            {
+                too_large.push(TooLarge {
+                    format: raw.name,
+                    bytes: usize::try_from(bytes).ok(),
+                });
+                return None;
+            }
             let has_older_form = raw.id == CF_DIBV5;
             let older = || has_older_form.then(|| older_bitmap(ids, sequence, with.max_bytes))?;
             convert_one(raw, ids).or_else(older)
@@ -208,7 +218,7 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
         let taken = Taken {
             formats: formats.collect(),
             reads: arrived.reads,
-            too_large: arrived.too_large,
+            too_large,
             number: sequence.into(),
         };
         return assemble(taken, with, source, Vec::new());
@@ -904,7 +914,8 @@ unsafe extern "system" fn window_proc(
 // Pure data conversion, kept free of Win32 calls so it can be tested anywhere.
 mod convert {
     pub use hoardling_core::windows_formats::{
-        MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, trim_nul, utf16_text,
+        MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, oversized_dib, trim_nul,
+        utf16_text,
     };
 
     const HTML_PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";

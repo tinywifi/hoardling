@@ -439,7 +439,7 @@ fn read_offer(
         return Err(NoData::Missing);
     }
     let tiff = read_data(item, TIFF, limit, reads)?;
-    tiff_to_png(&tiff).ok_or(NoData::Missing)
+    tiff_to_png(&tiff)
 }
 
 fn read_data(
@@ -514,19 +514,20 @@ fn merge_items(items: Vec<Vec<(String, Vec<u8>)>>) -> Vec<Format> {
     formats
 }
 
-fn tiff_to_png(tiff: &[u8]) -> Option<Vec<u8>> {
+fn tiff_to_png(tiff: &[u8]) -> Result<Vec<u8>, NoData> {
     let data = NSData::with_bytes(tiff);
-    let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data)?;
+    let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data);
+    let rep = rep.ok_or(NoData::Missing)?;
     // A few packed bytes can stand for a picture of any size.
     let [wide, high] = [rep.pixelsWide(), rep.pixelsHigh()].map(isize::unsigned_abs);
-    if wide.saturating_mul(high) > MAX_PIXELS {
-        return None;
+    let pixels = wide.saturating_mul(high);
+    if pixels > MAX_PIXELS {
+        return Err(NoData::TooLarge(Some(pixels.saturating_mul(4))));
     }
     let props = NSDictionary::<NSString, AnyObject>::new();
     // SAFETY: an empty property dictionary is valid for any file type.
-    let png =
-        unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
-    Some(png.to_vec())
+    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) };
+    Ok(png.ok_or(NoData::Missing)?.to_vec())
 }
 
 /// Name in a capture for a pasteboard type, or `None` when the type is not kept.
@@ -740,12 +741,13 @@ mod tests {
 
     #[test]
     fn a_picture_with_too_many_pixels_is_not_unpacked() {
-        assert!(tiff_to_png(&tiff(16, 2)).is_some());
+        assert!(tiff_to_png(&tiff(16, 2)).is_ok());
         let big = tiff(8192, 4097);
         let data = NSData::with_bytes(&big);
         let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data);
         assert!(rep.is_some(), "the system can read it");
-        assert!(tiff_to_png(&big).is_none());
+        let size = 8192 * 4097 * 4;
+        assert!(matches!(tiff_to_png(&big), Err(NoData::TooLarge(Some(bytes))) if bytes == size));
     }
 
     #[test]
