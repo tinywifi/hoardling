@@ -218,7 +218,7 @@ the choice being read. Elsewhere it is a small flat box beside the control.
 
 Features that use noticeable memory, disk, time or network also show an estimated
 cost. An estimate always comes from a measurement in `docs/performance.md` and names
-the kind of machine. A feature that has not been measured says "not measured yet".
+the kind of machine. A feature that has not been measured shows no cost.
 
 ## Platform limits
 

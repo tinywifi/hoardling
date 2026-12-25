@@ -35,8 +35,8 @@ for arch in arm64 x86_64; do
   oldest=$(vtool -arch "$arch" -show-build "$program" | awk '$1 == "minos" { print $2 }')
   check "the oldest macOS for $arch" "$oldest" "$(value LSMinimumSystemVersion)"
   if arch "-$arch" /usr/bin/true 2> /dev/null; then
-    arch "-$arch" "$program" --version
-    echo "ok: it runs as $arch"
+    # A program that does nothing also ends with 0, so what it says counts.
+    check "what it says as $arch" "$(arch "-$arch" "$program" --version)" "hoardling $version"
   else
     echo "not tested: this Mac cannot run $arch programs"
   fi

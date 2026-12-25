@@ -15,6 +15,8 @@ mod expire;
 mod incoming;
 #[cfg(feature = "store")]
 pub mod lock;
+#[cfg(feature = "store")]
+mod marks;
 mod markup;
 #[cfg(feature = "store")]
 mod organise;
@@ -40,6 +42,8 @@ pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, png_size};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};
+#[cfg(feature = "store")]
+pub use marks::{Marker, Marks};
 #[cfg(feature = "store")]
 pub use organise::{Group, GroupId, HotkeyTarget, Pin};
 #[cfg(feature = "store")]
