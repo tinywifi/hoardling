@@ -144,7 +144,7 @@ fn bad_query_reports_a_problem() {
     for input in ["/[/", "since:never"] {
         worker.send(list(input, 1));
         match worker.next() {
-            Reply::Problem(text) => assert!(text.starts_with("bad "), "{text}"),
+            Reply::NoRows { ticket: 1, why } => assert!(why.starts_with("bad "), "{why}"),
             _ => panic!("{input} was accepted"),
         }
     }
@@ -200,10 +200,10 @@ fn pasting_moves_a_clip_to_the_top_unless_switched_off() {
 }
 
 #[test]
-fn pasting_a_deleted_clip_is_a_problem() {
+fn a_deleted_clip_is_not_pasted() {
     let worker = Worker::new(&Settings::default());
     worker.send(paste(ClipId(9), false));
-    assert!(matches!(worker.next(), Reply::Problem(_)));
+    assert!(matches!(worker.next(), Reply::NotPasted(_)));
 }
 
 #[test]

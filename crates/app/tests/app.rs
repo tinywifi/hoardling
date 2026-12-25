@@ -562,6 +562,97 @@ fn a_failed_search_forgets_the_key() {
 }
 
 #[test]
+fn after_a_failed_search_only_escape_and_the_moves_work() {
+    let app = App::open_with(&["one", "two"]);
+    app.type_text("/[/");
+    app.until("a sentence", |app| !app.window().get_notice().is_empty());
+    app.press(Key::DownArrow);
+    assert_eq!(app.selected_line(), "one");
+    app.press(Key::Return);
+    app.press(Key::Delete);
+    // Another list of the same search must not wake the keys up again.
+    app.copy("three");
+    app.wait();
+    assert!(app.view.is_open());
+    assert_eq!(app.lines(), ["two", "one"]);
+    assert_eq!(app.fake.written(), []);
+    app.press(Key::Escape);
+    app.until("all rows", |app| app.lines() == ["three", "two", "one"]);
+    assert_eq!(app.window().get_selected(), 0);
+}
+
+#[test]
+fn a_held_key_does_not_wait_for_the_search() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.type_text("apple");
+    let text = Key::Return.into();
+    app.window()
+        .window()
+        .dispatch_event(WindowEvent::KeyPressRepeated { text });
+    app.until("the matches", |app| app.lines() == ["apple"]);
+    app.wait();
+    assert!(app.view.is_open());
+    assert_eq!(app.fake.written(), []);
+}
+
+#[test]
+fn a_problem_during_a_paste_is_not_the_one_of_the_paste() {
+    let settings = Settings {
+        max_clip_mb: 1,
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.copy("one");
+    app.view.open();
+    app.until("the rows", |app| app.lines() == ["one"]);
+    let held = app.fake.hold_reads();
+    app.copy(&"a".repeat(1 << 20));
+    app.until("the slow copy", |app| app.fake.reads() == 2);
+    app.press(Key::Return);
+    drop(held);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    app.wait();
+    assert!(!app.view.is_open());
+    app.view.open();
+    assert!(app.window().get_notice().contains("larger than 1 MB"));
+}
+
+#[test]
+fn a_problem_does_not_forget_the_key_that_waits() {
+    let settings = Settings {
+        max_clip_mb: 1,
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.copy("apple");
+    app.view.open();
+    app.until("the rows", |app| app.lines() == ["apple"]);
+    app.copy(&"a".repeat(1 << 20));
+    let problem = app.calls.recv_timeout(PATIENCE).unwrap();
+    app.type_text("apple");
+    app.press(Key::Return);
+    problem(&app.view);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+}
+
+#[test]
+fn a_clip_that_is_gone_is_told_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hoardling.db");
+    let app = App::with(Store::open(&path).unwrap().store, Settings::default());
+    app.copy("one");
+    app.view.open();
+    app.until("the rows", |app| app.lines() == ["one"]);
+    let mut other = Store::open(&path).unwrap().store;
+    let id = other.recent(1, None).unwrap()[0].id;
+    other.delete(&[id]).unwrap();
+    app.press(Key::Return);
+    app.until("the window is back", |app| app.view.is_open());
+    let notice = app.window().get_notice();
+    assert!(notice.contains("no longer there"), "{notice}");
+}
+
+#[test]
 fn unreadable_settings_pause_recording() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("settings.toml"), "skip_apps = [").unwrap();
@@ -740,21 +831,6 @@ fn problems_wait_for_the_window() {
 }
 
 #[test]
-fn quitting_keeps_the_last_copy() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("hoardling.db");
-    let store = Store::open(&path).unwrap().store;
-    let app = App::with(store, Settings::default());
-    app.copy("last");
-    app.view.on_event(Event::TrayQuit);
-    // Both threads have ended when nobody can send any more.
-    while let Ok(call) = app.calls.recv_timeout(PATIENCE) {
-        call(&app.view);
-    }
-    let store = Store::open(&path).unwrap().store;
-    assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
-}
-#[test]
 fn a_problem_that_comes_again_is_told_once() {
     let app = App::new();
     for text in ["One.", "Two.", "One."] {
@@ -784,3 +860,18 @@ fn the_preview_shows_when_the_clip_was_copied_again() {
     assert_eq!(app.lines(), ["one"]);
 }
 
+#[test]
+fn quitting_keeps_the_last_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hoardling.db");
+    let store = Store::open(&path).unwrap().store;
+    let app = App::with(store, Settings::default());
+    app.copy("last");
+    app.view.on_event(Event::TrayQuit);
+    // Both threads have ended when nobody can send any more.
+    while let Ok(call) = app.calls.recv_timeout(PATIENCE) {
+        call(&app.view);
+    }
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
+}

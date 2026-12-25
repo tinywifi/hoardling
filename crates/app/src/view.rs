@@ -112,16 +112,24 @@ pub struct View {
     previewed: Cell<Option<(ClipId, i64)>>,
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
-    /// Whether the next rows keep the selection, or start at the top as after typing.
-    follow: Cell<bool>,
+    search: Cell<Search>,
     /// A command for the clip on top of the search that is under way, not for one that happens to
     /// be there still.
     waiting: RefCell<Option<SharedString>>,
     /// What to say when the window opens.
     notice: RefCell<String>,
     paused: Cell<bool>,
-    pasting: Cell<bool>,
     permission: Cell<Permission>,
+}
+
+/// How far the search is that is in the field. Until it is done the window has the rows of an
+/// earlier one, and the next rows start at the top.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Search {
+    #[default]
+    UnderWay,
+    Failed,
+    Done,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -159,11 +167,10 @@ impl View {
             model: RefCell::default(),
             previewed: Cell::default(),
             ticket: Cell::default(),
-            follow: Cell::default(),
+            search: Cell::default(),
             waiting: RefCell::default(),
             notice: RefCell::default(),
             paused: Cell::default(),
-            pasting: Cell::default(),
             permission: Cell::new(Permission::NotNeeded),
         });
         view.start();
@@ -251,7 +258,7 @@ impl View {
     fn show(self: &Rc<Self>) {
         if !self.is_open() {
             // The search runs while the window is being built.
-            self.follow.set(false);
+            self.search.set(Search::UnderWay);
             self.list("");
             // Without a window there is nothing to say it in.
             let Ok(window) = self.build() else { return };
@@ -363,6 +370,9 @@ impl View {
             Some(window) => window.set_notice(text.into()),
             None => {
                 let mut notice = self.notice.borrow_mut();
+                if notice.contains(text) {
+                    return;
+                }
                 if !notice.is_empty() {
                     notice.push(' ');
                 }
@@ -378,17 +388,12 @@ impl View {
                 rows,
                 cut_short,
             } => self.on_rows(ticket, rows, cut_short),
+            Reply::NoRows { ticket, why } => self.on_no_rows(ticket, &why),
             Reply::Preview(id, preview) => self.on_preview(id, preview),
             Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
             Reply::Changed => self.refresh(),
-            Reply::Problem(text) if self.pasting.take() => self.explain(&text),
-            Reply::Problem(text) => {
-                self.waiting.take();
-                self.tell(&sentence(&text));
-            }
-                if notice.contains(text) {
-                    return;
-                }
+            Reply::NotPasted(why) => self.explain(&why),
+            Reply::Problem(text) => self.tell(&sentence(&text)),
             Reply::Stopped => {
                 let _ = slint::quit_event_loop();
             }
@@ -397,23 +402,16 @@ impl View {
 
     fn on_clipboard(self: &Rc<Self>, done: Done) {
         match done {
-            Done::Pasted(Pasted::Sent) => self.pasting.set(false),
+            Done::Pasted(Pasted::Sent) => {}
             Done::Pasted(Pasted::OnlyCopied(why)) => {
-                self.pasting.set(false);
                 if why == Blocked::NeedsPermission && self.permission.get() != Permission::Asked {
                     self.permission.set(Permission::AskNext);
                 }
                 self.explain(only_copied(why));
             }
             // The window stays closed, since the person may be typing somewhere by now.
-            Done::TooLate => {
-                self.pasting.set(false);
-                self.tell(TOO_LATE);
-            }
-            Done::NotPasted(e) => {
-                self.pasting.set(false);
-                self.explain(&format!("Not pasted: {e}"));
-            }
+            Done::TooLate => self.tell(TOO_LATE),
+            Done::NotPasted(e) => self.explain(&format!("Not pasted: {e}")),
             Done::NotRead(e) => {
                 self.tell(&sentence(&format!("The last copy was not saved: {e}")));
             }
@@ -439,12 +437,14 @@ impl View {
         let Some(window) = self.window() else {
             return false;
         };
-        let searching = !self.follow.get();
-        if searching && ["paste", "paste-plain", "delete"].contains(&id) {
-            self.waiting.replace(Some(id.into()));
-            return true;
+        // Escape has to end a slow search, and to close the window after one that failed.
+        if self.search.get() == Search::Done || MOVES.contains(&id) || id == "clear" {
+            return window.invoke_run(id.into());
         }
-        window.invoke_run(id.into())
+        if self.search.get() == Search::UnderWay {
+            self.waiting.replace(Some(id.into()));
+        }
+        true
     }
 
     fn show_keys(&self, window: &MainWindow) {
@@ -452,7 +452,7 @@ impl View {
     }
 
     fn on_search(&self) {
-        self.follow.set(false);
+        self.search.set(Search::UnderWay);
         self.waiting.take();
         self.refresh();
         if let Some(window) = self.window() {
@@ -485,7 +485,7 @@ impl View {
         let shown: Vec<ClipRow> = rows.iter_mut().map(|row| clip_row(row, now)).collect();
 
         let old = selected(&window);
-        let searched = !self.follow.replace(true);
+        let searched = self.search.replace(Search::Done) != Search::Done;
         let index = if searched {
             0
         } else {
@@ -515,6 +515,17 @@ impl View {
         if let Some(id) = self.waiting.take() {
             window.invoke_run(id);
         }
+    }
+
+    fn on_no_rows(&self, ticket: u64, why: &str) {
+        if ticket != self.ticket.get() {
+            return;
+        }
+        if self.search.get() == Search::UnderWay {
+            self.search.set(Search::Failed);
+        }
+        self.waiting.take();
+        self.tell(&sentence(why));
     }
 
     fn preview(&self) {
@@ -550,6 +561,10 @@ impl View {
         }
     }
 
+    fn is_previewed(&self, id: ClipId) -> bool {
+        self.previewed.get().is_some_and(|(shown, _)| shown == id)
+    }
+
     fn on_preview(&self, id: ClipId, preview: Preview) {
         let Some(window) = self.window().filter(|_| self.is_previewed(id)) else {
             return;
@@ -574,12 +589,7 @@ impl View {
             target: self.platform.target(),
             at: Instant::now(),
         };
-        self.pasting.set(true);
         self.close();
-    fn is_previewed(&self, id: ClipId) -> bool {
-        self.previewed.get().is_some_and(|(shown, _)| shown == id)
-    }
-
         self.send(Job::Paste { id, plain, aim });
     }
 
@@ -752,6 +762,32 @@ fn date(days: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
+    use hoardling_sys::fake::Fake;
+    use std::path::Path;
+
+    #[test]
+    fn a_key_waits_for_the_present_search_and_not_after_it_failed() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let view = View::new(store, loaded, Box::new(Fake::default()), |_| {}).unwrap();
+        view.open();
+        let waits = || {
+            view.run("paste");
+            view.waiting.borrow().is_some()
+        };
+        let fail = |ticket| {
+            let why = "it took too long".into();
+            view.on_reply(Reply::NoRows { ticket, why });
+        };
+        assert!(waits());
+        fail(view.ticket.get() - 1);
+        assert!(view.waiting.borrow().is_some());
+        fail(view.ticket.get());
+        assert!(view.waiting.borrow().is_none());
+        assert!(!waits());
+    }
 
     #[test]
     fn ages_are_short() {

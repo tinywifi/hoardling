@@ -2,7 +2,7 @@ use crate::clipboard::Aim;
 use crate::preview::Preview;
 use crate::settings::Settings;
 use crate::tidy::{Chore, Tidy};
-use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, Query, Row, Store};
+use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, Found, Query, Row, Store};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -45,12 +45,20 @@ pub enum Reply {
         /// The search did not get to the end of every clip.
         cut_short: bool,
     },
+    /// The list with this ticket could not be made.
+    NoRows {
+        ticket: u64,
+        why: String,
+    },
     Preview(ClipId, Preview),
     /// The clip to paste.
     Ready(Vec<Format>, Aim),
+    /// Comes in place of `Ready`.
+    NotPasted(String),
     /// The history is not what the last rows showed.
     Changed,
-    /// One plain sentence without anything out of a clip.
+    /// Something else went wrong. One plain sentence without anything out of a clip, like the
+    /// other two.
     Problem(String),
     /// The database is closed and nothing follows.
     Stopped,
@@ -139,13 +147,16 @@ impl<F: Fn(Reply)> Worker<F> {
                 limit,
                 ticket,
             } => {
-                let now = now_ms();
-                let query = Query::parse(&input, now, hoardling_sys::utc_offset_minutes(now))?;
-                let found = self.store.search_report(&query, limit)?;
-                (self.reply)(Reply::Rows {
-                    ticket,
-                    rows: found.rows,
-                    cut_short: found.cut_short,
+                (self.reply)(match self.search(&input, limit) {
+                    Ok(found) => Reply::Rows {
+                        ticket,
+                        rows: found.rows,
+                        cut_short: found.cut_short,
+                    },
+                    Err(e) => Reply::NoRows {
+                        ticket,
+                        why: e.to_string(),
+                    },
                 });
                 Ok(())
             }
@@ -178,12 +189,24 @@ impl<F: Fn(Reply)> Worker<F> {
         Ok(())
     }
 
+    fn search(&self, input: &str, limit: u32) -> Result<Found, Error> {
+        let now = now_ms();
+        let query = Query::parse(input, now, hoardling_sys::utc_offset_minutes(now))?;
+        self.store.search_report(&query, limit)
+    }
+
     fn paste(&mut self, id: ClipId, plain: bool, aim: Aim) -> Result<(), Error> {
-        let mut formats = self.store.formats(id)?;
-        if formats.is_empty() {
-            (self.reply)(Reply::Problem("That clip is no longer there.".into()));
-            return Ok(());
-        }
+        let mut formats = match self.store.formats(id) {
+            Ok(formats) if !formats.is_empty() => formats,
+            missing => {
+                let why = missing.map_or_else(
+                    |e| format!("Not pasted: {e}"),
+                    |_| "That clip is no longer there.".into(),
+                );
+                (self.reply)(Reply::NotPasted(why));
+                return Ok(());
+            }
+        };
         let is_text = |f: &Format| f.name == "text/plain";
         if plain && formats.iter().any(is_text) {
             formats.retain(is_text);
