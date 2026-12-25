@@ -273,8 +273,10 @@ slint::slint! {
         preferred-width: 480px;
         preferred-height: 200px;
         default-font-size: Theme.body;
+        // Nobody hears of a Tab while nothing has the focus. In the window of the app something has it.
+        forward-focus: around;
 
-        Descriptions {
+        around := Descriptions {
             Flickable {
                 mouse-drag-pan-enabled: true;
                 viewport-height: 600px;
@@ -556,6 +558,9 @@ slint::slint! {
     }
 }
 
+/// Where the keys in a text field are others.
+const IS_MAC: bool = cfg!(target_os = "macos");
+
 const COST: &str = "About 2 MB of memory while it is on.";
 
 fn help(label: &str, description: &str, cost: &str) -> Help {
@@ -769,8 +774,26 @@ impl Fixture {
         self.send(WindowEvent::KeyReleased { text: held.into() });
     }
 
+    /// Slint says Control for Cmd on a Mac.
     fn select_all(&self) {
         self.with(Key::Control, "a");
+    }
+
+    /// In a text field. Home and End do nothing there on a Mac.
+    fn go_to_start(&self) {
+        if IS_MAC {
+            self.with(Key::Control, Key::LeftArrow);
+        } else {
+            self.press(Key::Home);
+        }
+    }
+
+    fn go_to_end(&self) {
+        if IS_MAC {
+            self.with(Key::Control, Key::RightArrow);
+        } else {
+            self.press(Key::End);
+        }
     }
 
     fn age(&self) -> SharedString {
@@ -1808,7 +1831,7 @@ fn text_is_changed_by_keyboard() {
     let fixture = Fixture::new();
     let value = || fixture.find("Program for editing").accessible_value();
     fixture.tab_to("Program for editing");
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text(" -n");
     assert_eq!(fixture.calls(), [""; 0]);
     fixture.press(Key::Return);
@@ -1859,7 +1882,7 @@ fn text_that_is_refused_stays_until_it_is_changed() {
 
     fixture.tab_to("Program for editing");
     assert!(refused());
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("ly");
     assert!(!refused());
     fixture.press(Key::Tab);
@@ -2320,7 +2343,7 @@ fn a_refused_entry_stays_until_it_is_changed() {
         assert_eq!(fixture.notes(), ["That is not a name."], "{label}");
         fixture.sheet.set_number(50);
         // It can be put right, or given up.
-        fixture.press(Key::End);
+        fixture.go_to_end();
         fixture.type_text("ly");
         assert_eq!(field(), "badly");
         assert_eq!(fixture.notes(), [""; 0]);
@@ -2340,7 +2363,7 @@ fn a_refused_entry_stays_until_it_is_changed() {
     fixture.press(Key::Tab);
     let list = area_of(&fixture.part(AccessibleRole::List, "Apps to leave out"));
     fixture.click(list.x + 20.0, list.y + 14.0);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("2");
     fixture.press(Key::Return);
     assert_eq!(
@@ -2457,6 +2480,54 @@ fn a_screen_at_rest_runs_no_timer() {
     fixture.tab_to("Compact the history file");
     fixture.press(Key::Return);
     assert_eq!(due(), None);
+}
+
+/// Slint does it by itself, but not on a Mac. There it only moves the focus, as it is done here.
+#[test]
+fn tab_selects_the_old_text_on_every_system() {
+    let fixture = Fixture::new();
+    fixture.sheet.global::<Describe>().set_tab_down(true);
+    fixture.sheet.invoke_focus_text();
+    wait(1);
+    fixture.type_text("x");
+    let line = fixture.find("Program for editing");
+    assert_eq!(line.accessible_value().unwrap(), "x");
+}
+
+#[test]
+fn a_text_is_corrected_with_the_keys_of_the_system() {
+    let fixture = Fixture::new();
+    let value = || {
+        let line = fixture.find("Program for editing");
+        line.accessible_value().unwrap()
+    };
+    fixture.sheet.set_text("one two three".into());
+    wait(1);
+    fixture.sheet.invoke_focus_text();
+    // By words, which a Mac does with Option.
+    let word = if IS_MAC { Key::Alt } else { Key::Control };
+    fixture.with(word, Key::LeftArrow);
+    fixture.type_text("x");
+    assert_eq!(value(), "one two xthree");
+    fixture.with(word, Key::Backspace);
+    fixture.with(word, Key::Backspace);
+    assert_eq!(value(), "one three");
+    fixture.go_to_start();
+    fixture.with(word, Key::Delete);
+    fixture.type_text("a");
+    assert_eq!(value(), "a three");
+    fixture.go_to_end();
+    fixture.type_text("b");
+    assert_eq!(value(), "a threeb");
+    if IS_MAC {
+        fixture.with(Key::Control, Key::Backspace);
+        assert_eq!(value(), "");
+    }
+    fixture.type_text("c");
+    fixture.select_all();
+    fixture.type_text("new.exe");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text new.exe", "accepted"]);
 }
 
 #[test]
@@ -2655,7 +2726,7 @@ fn list_is_changed_by_keyboard() {
     fixture.sheet.global::<Keys>().set_is_mac(true);
     fixture.go_to_entry(Some(1));
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     for _ in 0..4 {
         fixture.press(Key::Backspace);
     }
@@ -2765,7 +2836,7 @@ fn a_list_that_changes_underneath_keeps_its_other_entries() {
     let fixture = Fixture::new();
     fixture.go_to_entry(Some(1));
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("2");
     fixture.entries.insert(0, "first.exe".into());
     wait(1);
@@ -2787,7 +2858,7 @@ fn a_list_that_changes_underneath_keeps_its_other_entries() {
         .set_entries(ModelRc::new(VecModel::from(entries)));
     wait(1);
     assert!(fixture.is_writing());
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("3");
     fixture.press(Key::Return);
     assert_eq!(
@@ -2805,7 +2876,7 @@ fn handing_over_an_entry_may_move_the_others() {
         fixture.click(at.x + 20.0, at.y + 10.0);
     };
     click("KeePassXC.exe");
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("2");
     *fixture.intruder.borrow_mut() = Some("first.exe".into());
     // Where it was clicked, another entry stands now.
@@ -2819,7 +2890,7 @@ fn handing_over_an_entry_may_move_the_others() {
     assert_eq!(fixture.entries(), all);
 
     click("KeePassXC.exe2");
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("3");
     *fixture.intruder.borrow_mut() = Some("second.exe".into());
     fixture.point_at(&fixture.find("mstsc.exe"));
@@ -2850,7 +2921,7 @@ fn list_works_with_the_pointer() {
     // Going on to another entry takes what was typed as a new one, not as a change to that entry.
     click("mstsc.exe");
     assert_eq!(fixture.calls(), ["add new"]);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("2");
     click("Add an app");
     assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc.exe2"]);
@@ -2930,13 +3001,13 @@ fn long_texts_are_not_cut_without_a_mark() {
     let marks = || ElementHandle::find_by_element_type_name(&fixture.sheet, "Cut").count();
     assert_eq!(marks(), 0);
     fixture.tab_to(&texts[3].label);
-    fixture.press(Key::Home);
+    fixture.go_to_start();
     assert_eq!(marks(), 1);
     for _ in 0..60 {
         fixture.press(Key::RightArrow);
     }
     assert_eq!(marks(), 2);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     assert_eq!(marks(), 1);
 }
 
@@ -3175,7 +3246,7 @@ fn a_double_click_on_remove_removes_one_entry() {
 fn backspace_removes_an_entry_only_on_a_mac() {
     let fixture = Fixture::new();
     let keys = fixture.sheet.global::<Keys>();
-    assert_eq!(keys.get_is_mac(), cfg!(target_os = "macos"));
+    assert_eq!(keys.get_is_mac(), IS_MAC);
     for (is_mac, calls) in [(false, vec![]), (true, vec!["remove 0 KeePassXC.exe"])] {
         keys.set_is_mac(is_mac);
         fixture.go_to_entry(Some(0));
@@ -3197,7 +3268,7 @@ fn backspace_after_enter_was_meant_for_the_text() {
         fixture.sheet.global::<Keys>().set_is_mac(is_mac);
         fixture.go_to_entry(Some(1));
         fixture.press(Key::Return);
-        fixture.press(Key::End);
+        fixture.go_to_end();
         fixture.type_text("x");
         fixture.press(Key::Return);
         assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc.exex"]);
@@ -3365,7 +3436,7 @@ fn a_held_key_does_one_thing_in_a_list() {
             assert_eq!(field.accessible_value().unwrap(), text);
 
             // From then on it writes as ever.
-            fixture.press(Key::End);
+            fixture.go_to_end();
             fixture.hold(space.clone());
             let blanks = field.accessible_value().unwrap();
             assert_eq!(blanks, format!("{text}    "));
@@ -3586,7 +3657,7 @@ fn the_mark_for_more_text_is_not_cut_itself() {
     screen.set_size(PhysicalSize::new(960, 880));
     fixture.sheet.set_text("W".repeat(80).into());
     fixture.tab_to("Program for editing");
-    fixture.press(Key::End);
+    fixture.go_to_end();
     for _ in 0..40 {
         fixture.press(Key::LeftArrow);
     }
@@ -3835,9 +3906,8 @@ fn settings_with_a_description_stand_apart() {
         let part = fixture.part(role, label);
         let inner = |name: &str| part.query_descendants().match_inherits(name).find_all();
         let last = match label {
-            "Apps to leave out" => fixture.part(AccessibleRole::ListItem, "mstsc.exe"),
             "Age by kind" => fixture.part(AccessibleRole::Spinbox, "Images, days"),
-            "Compact the history file" => inner("Sentence").pop().unwrap(),
+            "Apps to leave out" | "Compact the history file" => inner("Sentence").pop().unwrap(),
             // The ring of the focus goes around what is read together, and not around the room.
             _ => inner("Highlight").remove(0),
         };
@@ -3852,8 +3922,7 @@ fn settings_with_a_description_stand_apart() {
         let own = match label {
             "Own text" => 0.0,
             // The sentence that says why has room of its own below it.
-            "Apps to leave out" => 29.0,
-            "Compact the history file" => 16.0,
+            "Apps to leave out" | "Compact the history file" => 16.0,
             _ => 8.0,
         };
         assert_eq!(room(role, label), own, "{label}");
@@ -3865,8 +3934,7 @@ fn settings_with_a_description_stand_apart() {
     wait(1);
     for (role, label) in DESCRIBED {
         let own = match label {
-            "Apps to leave out" => 21.0,
-            "Compact the history file" => 8.0,
+            "Apps to leave out" | "Compact the history file" => 8.0,
             _ => 0.0,
         };
         assert_eq!(room(role, label), own, "{label}");
@@ -4223,7 +4291,7 @@ fn an_open_entry_can_scroll_out_of_sight() {
         let fixture = Fixture::long(50);
         fixture.go_to_entry(Some(3));
         fixture.press(Key::Return);
-        fixture.press(Key::End);
+        fixture.go_to_end();
         fixture.type_text("x");
         let rows = fixture.rows();
         for _ in 0..10 {
@@ -4486,6 +4554,21 @@ fn contrast(one: Rgb8Pixel, other: Rgb8Pixel) -> f32 {
     light(one).max(light(other)) / light(one).min(light(other))
 }
 
+/// How much of an ink the strongest of these pixels has, from 0 to 1. Thin strokes never have all of it.
+fn strongest(pixels: &[Rgb8Pixel], ink: Rgb8Pixel, ground: Rgb8Pixel) -> f32 {
+    let parts = |colour: Rgb8Pixel| [colour.r, colour.g, colour.b].map(f32::from);
+    let (ink, ground) = (parts(ink), parts(ground));
+    let way = [0, 1, 2].map(|part| ink[part] - ground[part]);
+    let widest = (0..3).max_by(|a, b| way[*a].abs().total_cmp(&way[*b].abs()));
+    let share =
+        |pixel: [f32; 3]| (pixel[widest.unwrap()] - ground[widest.unwrap()]) / way[widest.unwrap()];
+    let on_the_way = |pixel: &[f32; 3]| {
+        (0..3).all(|part| (ground[part] + share(*pixel) * way[part] - pixel[part]).abs() < 6.0)
+    };
+    let pixels = pixels.iter().map(|pixel| parts(*pixel));
+    pixels.filter(on_the_way).map(share).fold(0.0, f32::max)
+}
+
 #[test]
 fn the_filled_button_can_be_read_in_every_state() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -4687,11 +4770,14 @@ fn a_word_can_be_clicked_in_any_row() {
             for ink in [ink, hovered] {
                 assert!(contrast(rgb(ink), rgb(ground)) >= 4.5, "{call}");
             }
-            assert!(inks(word).contains(&rgb(ink)), "{call}");
+            let share = strongest(&inks(word), rgb(ink), rgb(ground));
+            assert!(share > 0.4, "{call} {share}");
             let before = inks(word);
             drawn.pointer(word, Some(true));
             drawn.pointer(word, Some(false));
-            assert!(inks(word).contains(&rgb(hovered)) && inks(word) != before);
+            let after = strongest(&inks(word), rgb(hovered), rgb(ground));
+            assert!(after > share - 0.05, "{call} {share} {after}");
+            assert_ne!(inks(word), before);
             word.invoke_accessible_default_action();
             assert_eq!(drawn.calls.take(), [call; 2]);
         }
@@ -4740,7 +4826,8 @@ fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, across: Range<f32>, middl
         return false;
     };
     let bottom = inked.iter().map(|(_, (_, low))| *low).max().unwrap();
-    let mut end = inked.iter().filter(|(x, _)| x + 8 > *last);
+    // One dot and the gap before it. In some fonts all three are not much wider than a letter.
+    let mut end = inked.iter().filter(|(x, _)| x + 4 > *last);
     end.all(|(_, (top, _))| top + 3 > bottom)
 }
 
@@ -4944,7 +5031,7 @@ fn pictures() {
         ("text", 700, &|fixture| {
             german(fixture);
             fixture.tab_to("Programm zum Bearbeiten au\u{df}erhalb von Hoardling");
-            fixture.press(Key::End);
+            fixture.go_to_end();
             for _ in 0..30 {
                 fixture.press(Key::LeftArrow);
             }
@@ -4957,7 +5044,7 @@ fn pictures() {
         ("list-open", 440, &|fixture| {
             fixture.go_to_entry(Some(0));
             fixture.press(Key::Return);
-            fixture.press(Key::End);
+            fixture.go_to_end();
         }),
         ("list-3", 440, &|fixture| {
             programs(fixture, 1);

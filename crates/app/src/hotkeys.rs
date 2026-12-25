@@ -1204,7 +1204,12 @@ mod tests {
             assert_eq!(localized(name_of, &german), said);
             assert_eq!(localized(name_of, &Lang::new("en", &[])), name_of);
         }
-        assert_eq!(name("Ctrl+Numlock", |_| None), "Ctrl+Num Lock");
+        let ctrl = if cfg!(target_os = "macos") {
+            "Control"
+        } else {
+            "Ctrl"
+        };
+        assert_eq!(name("Ctrl+Numlock", |_| None), format!("{ctrl}+Num Lock"));
     }
 
     fn list(items: &[(Target, &str)]) -> Vec<(Target, String)> {

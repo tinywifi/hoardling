@@ -2143,6 +2143,29 @@ fn an_input_method_gets_the_keys_while_it_composes() {
 }
 
 #[test]
+fn backspace_corrects_the_search_and_removes_no_clip() {
+    let mut keys = Keymap::default();
+    assert!(keys.bind("delete", Some("Backspace")).is_err());
+    let held = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    let chord = format!("{held}+Backspace");
+    keys.bind("delete", Some(&chord)).unwrap();
+    let fixture = Fixture::with_keys(clips(3), keys);
+    fixture.type_text("ab");
+    for left in ["a", "", ""] {
+        fixture.press(Key::Backspace);
+        assert_eq!(fixture.window.get_query(), left);
+    }
+    assert_eq!(fixture.calls().len(), 4, "all of them searches");
+    // Slint says Control for Cmd on macOS.
+    fixture.press_with(Key::Control, Key::Backspace);
+    assert_eq!(fixture.calls(), [Call::Removed(0)]);
+}
+
+#[test]
 fn alt_types_nothing_except_on_macos() {
     let fixture = Fixture::new(clips(3));
     fixture.key_down(Key::Alt);
