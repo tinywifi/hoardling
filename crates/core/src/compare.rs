@@ -61,9 +61,21 @@ pub fn counts(text: &str) -> Counts {
     Counts {
         chars: text.graphemes(true).count(),
         words: text.unicode_words().count(),
-        lines: text.lines().count(),
+        lines: line_count(text),
         bytes: text.len(),
     }
+}
+
+/// A lone "\r" ends a line as well, as it does on the screen.
+fn line_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let ends_here = |at: usize| match bytes[at] {
+        b'\n' => true,
+        b'\r' => bytes.get(at + 1) != Some(&b'\n'),
+        _ => false,
+    };
+    let ends = (0..bytes.len()).filter(|&at| ends_here(at)).count();
+    ends + usize::from(!text.is_empty() && !ends_here(bytes.len() - 1))
 }
 
 #[cfg(test)]
@@ -148,6 +160,21 @@ mod tests {
             c.bytes,
             "cafe\u{301} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\nhello world\n".len()
         );
+    }
+
+    #[test]
+    fn every_kind_of_line_end_is_counted() {
+        for (text, lines) in [
+            ("one", 1),
+            ("one\n", 1),
+            ("one\r\ntwo", 2),
+            ("one\rtwo\r\nthree", 3),
+            ("one\r", 1),
+            ("one\r\r\ntwo", 3),
+            ("\n\n", 2),
+        ] {
+            assert_eq!(counts(text).lines, lines, "{text:?}");
+        }
     }
 
     #[test]
