@@ -388,16 +388,17 @@ impl Rule {
         let maybe = (!name.is_empty()).then(|| name.clone());
         match (self, field) {
             (Rule::Name(old), _) => *old = name,
-            // Spaces are a part of a pattern, and of what takes the place of a match.
-            (Rule::Pattern(rule), 0) => rule.pattern = text.into(),
+            // The end of a line that was pasted would keep it from ever matching.
+            (Rule::Pattern(rule), 0) => rule.pattern = name,
             (Rule::Pattern(rule), _) => rule.app = maybe,
             (Rule::Formats(rule), _) => rule.app = name,
-            (Rule::File(rule), 0) => rule.pattern = maybe.map(|_| text.into()),
+            (Rule::File(rule), 0) => rule.pattern = maybe,
             (Rule::File(rule), 1) => rule.app = maybe,
             (Rule::File(rule), _) => {
                 let names = name.split('/').map(str::trim).filter(|n| !n.is_empty());
                 rule.group = names.map(String::from).collect();
             }
+            // Here spaces can be what somebody wants to change.
             (Rule::Clean(rule), 0) => rule.pattern = text.into(),
             (Rule::Clean(rule), 1) => rule.replace = text.into(),
             (Rule::Clean(rule), _) => rule.app = maybe,
@@ -723,8 +724,8 @@ impl Desk {
         let mut ready = READY.iter().filter(|ready| ready.list == list);
         match ready.find(|ready| ready.pattern == pattern) {
             Some(ready) => (say(&self.lang, &format!("ready-made.{}", ready.key)), false),
-            // Spaces alone would look like nothing.
-            None if pattern.trim().is_empty() && !pattern.is_empty() => {
+            // Nobody would see the spaces at its ends.
+            None if pattern.trim() != pattern => {
                 (format!("\u{201c}{pattern}\u{201d}").into(), true)
             }
             None => (pattern.into(), true),
@@ -2978,6 +2979,35 @@ fn rules_that_change_elsewhere_keep_their_ids() {
     rules.invoke_undone();
     rules.invoke_undone();
     assert_eq!(fixture.settings().skip_apps, ["mstsc.exe", "Bitwarden.exe"]);
+}
+
+#[test]
+fn the_end_of_a_pasted_line_is_no_part_of_a_pattern() {
+    let fixture = Fixture::new(Settings::default());
+    let write = |list: &str, field, text: &str| {
+        let id = fixture.desk.borrow_mut().add(list);
+        assert!(fixture.rules().invoke_edited(id, field, text.into()));
+        fixture.rules().invoke_closed(id);
+    };
+    // A field makes a blank of the end of a line.
+    write("skip-patterns", 0, "ACME secret\r ");
+    let desk = fixture.desk.borrow();
+    let outcome = desk
+        .compiled
+        .judge(typed("ACME secret"), &from("excel.exe"));
+    assert!(matches!(outcome, Outcome::LeftOut { .. }));
+    drop(desk);
+    write("file-rules", 0, " invoice ");
+    let file = &fixture.settings().file_rules[0];
+    assert_eq!(file.pattern.as_deref(), Some("invoice"));
+
+    // For clean-up it is, and can be seen.
+    for (text, name) in [("a ", "\u{201c}a \u{201d}"), (" a", "\u{201c} a\u{201d}")] {
+        write("clean-replace", 0, text);
+        let desk = fixture.desk.borrow();
+        let rule = &desk.all("clean-replace").last().unwrap().rule;
+        assert_eq!(desk.name(rule).0, name);
+    }
 }
 
 #[test]
