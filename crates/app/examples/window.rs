@@ -54,7 +54,7 @@ fn main() -> Result<(), slint::PlatformError> {
         window: window.as_weak(),
         clips: RefCell::new(clips),
         shown: Default::default(),
-        anchor: Cell::new(selected),
+        anchor: Cell::default(),
         typed: Timer::default(),
     });
     demo.search("", selected);
@@ -118,6 +118,7 @@ impl Demo {
         let rows = MapModel::new(shown, |clip: Clip| clip.row);
         window.set_rows(ModelRc::new(rows));
         window.set_selected(selected);
+        self.anchor.set(selected);
         self.show_count(query);
         self.show_preview();
     }
