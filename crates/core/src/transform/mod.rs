@@ -188,12 +188,9 @@ impl Transform {
             Transform::JoinWrapped => join_wrapped(input),
             Transform::OneBreakBetween => join_non_empty(input, 1),
             Transform::TwoBreaksBetween => join_non_empty(input, 2),
-            Transform::Slug => {
-                keep_letters(input, slug_line)?;
-                per_line(input, slug_line)
-            }
+            Transform::Slug => per_line(input, slug_line),
             Transform::Ascii => {
-                keep_letters(input, to_ascii)?;
+                keep_letters(input)?;
                 to_ascii(input)
             }
             Transform::ForwardSlashes => input.replace('\\', "/"),
