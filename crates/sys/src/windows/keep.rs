@@ -103,7 +103,8 @@ fn is_file_content(name: &str) -> bool {
 /// Gives the number that this leaves behind. `Error::Busy` means that nothing was
 /// touched, also because somebody has just copied something else. After any other
 /// error the clipboard can be empty, but if a program was slow to give it up, the
-/// content still comes once it does.
+/// content still comes once it does. It is lost without a word if Windows has no
+/// memory for it then, or if Hoardling has ended.
 ///
 /// Our mark is added, and the one that keeps it out of the clipboard history of
 /// Windows. For Windows this is a new copy, which would be listed again, also if the
