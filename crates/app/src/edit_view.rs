@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use hoardling_core::compare::{Change, Line, compare, counts};
+use hoardling_core::compare::{Change, Line, compare, counts, lines_of};
 use hoardling_core::qr::qr;
 use regex::{Regex, RegexBuilder};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
@@ -301,7 +301,7 @@ pub fn comparison(old: Option<&str>, new: Option<&str>) -> Comparison {
     if old == new {
         return Comparison::NoRows(NoRows::SameText);
     }
-    let count = |text: &str| text.lines().take(MAX_LINES + 1).count();
+    let count = |text: &str| lines_of(text).take(MAX_LINES + 1).count();
     if count(old) + count(new) > MAX_LINES {
         return Comparison::NoRows(NoRows::TooManyLines);
     }
@@ -805,6 +805,7 @@ mod tests {
     fn a_sentence_stands_for_equal_texts_and_for_what_is_no_text() {
         assert_eq!(no_rows(Some("a"), Some("a")), NoRows::SameText);
         assert_eq!(no_rows(Some("a\r\n"), Some("a")), NoRows::SameLines);
+        assert_eq!(no_rows(Some("a\rb"), Some("a\nb")), NoRows::SameLines);
         assert_eq!(no_rows(None, Some("a")), NoRows::NoText);
         assert_eq!(no_rows(None, None), NoRows::NoText);
         for (why, english, german) in [
@@ -831,7 +832,7 @@ mod tests {
 
     #[test]
     fn too_many_lines_get_a_sentence_instead_of_a_comparison() {
-        let old = "a\n".repeat(MAX_LINES / 2);
+        let old = "a\r".repeat(MAX_LINES / 2);
         let new = "b\n".repeat(MAX_LINES / 2 + 1);
         let why = no_rows(Some(&old), Some(&new));
         assert_eq!(why, NoRows::TooManyLines);
