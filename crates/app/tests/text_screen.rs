@@ -40,12 +40,12 @@ slint::slint! {
     export component Frame inherits Window {
         in property <[Hint]> keys;
         in property <string> placeholder: "Search the text tools";
-        out property <bool> can-use: screen.can-use;
-        out property <bool> tool: screen.tool;
-        out property <bool> own: screen.own;
-        out property <bool> naming: screen.naming;
+        out property <bool> can-use: TextTools.can-use;
+        out property <bool> tool: TextTools.tool;
+        out property <bool> own: TextTools.own;
+        out property <bool> naming: TextTools.naming;
         out property <bool> searching: field.has-focus;
-        in-out property <string> typed <=> screen.typed;
+        in-out property <string> typed <=> TextTools.typed;
         callback escaped();
 
         public function open() {
@@ -83,12 +83,12 @@ slint::slint! {
                         field := TextInput {
                             x: Theme.edge;
                             width: parent.width - 2 * self.x;
-                            text <=> screen.typed;
+                            text <=> TextTools.typed;
                             color: Theme.text;
                             font-size: 15px;
                             vertical-alignment: center;
                             single-line: true;
-                            key-pressed(event) => { return screen.key(event) ? accept : reject; }
+                            key-pressed(event) => { return TextTools.key(event) ? accept : reject; }
                             accessible-role: text-input;
                             accessible-label: root.placeholder;
                         }
