@@ -86,8 +86,10 @@ own profile, such as `Documents\Hoardling`. It keeps its clips in `data`, beside
 You need macOS 11 or later, on Apple silicon or Intel. Open `Hoardling-<version>-macos.dmg`, drag
 Hoardling to Applications and start it there.
 
-On macOS 15 or later a double click does not open it the first time. Try it once, then open System
-Settings, Privacy & Security, scroll down and choose "Open Anyway".
+A double click does not open it the first time. On macOS 11 to 14, hold Control while you click
+Hoardling in the Finder, choose "Open" from the menu and then "Open" again. On macOS 15 or later, try
+a double click once, then open System Settings, Privacy & Security, scroll down and choose "Open
+Anyway".
 
 To paste into other apps, Hoardling needs your permission under System Settings, Privacy &
 Security, Accessibility. Without it, Hoardling puts the clip on the clipboard and you paste it
