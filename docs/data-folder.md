@@ -104,10 +104,30 @@ are four exceptions:
 To restore a backup from an NTFS drive on another computer, make your account there its owner
 and give it full control first.
 
+A backup is first written into the data folder as `backup-copy` and copied from there, so that
+somebody who can change files in the backup folder never gets what is in it. The drive with the
+data folder therefore needs free space for one more copy of the history. If there is too little,
+no backup is made, the older ones stay, and Hoardling tells you. `backup-copy` is deleted as soon
+as the backup is done, or at the next one if Hoardling was ended in between.
+
+Beside a backup of an encrypted history lies its key file, named like the backup with `.key` at
+the end. To restore it you need both files and the password from that time, so always move them
+together. Hoardling deletes a backup and its key file together, and also a key file whose backup
+is gone.
+
 If others can write to the folder, they can put files there that are named like your backups.
-Hoardling does not open, count or remove a file that belongs to another account or is a link,
-and tells you that it is there. On a drive that keeps no owners, such as a stick with FAT or a
-network drive, it cannot tell them apart.
+Hoardling keeps a list of the backups it made, in the file `backup-id` in the data folder. It
+neither counts nor deletes a file that is not on this list, that is a link or that belongs to
+another account, and tells you that there is one. A backup that you delete or move away leaves
+the list. So do all backups in a folder when you choose another one: Hoardling then no longer
+deletes them, even if you choose the old folder again.
+
+When you restore, you can choose any file in the folder that is named like a backup, on the list
+or not. Links and files of another account are left out. But a drive with FAT, such as many USB
+sticks, keeps no owners, and on a network drive Hoardling cannot be sure of them. Somebody who can
+write there can add a history of their own, and Hoardling may even propose it, as the newest one or
+as the one from before clips were lost. So choose a backup there only if you know its date and its
+number of clips.
 
 ## Files you export
 
