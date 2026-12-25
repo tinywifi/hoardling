@@ -103,6 +103,8 @@ pub struct Switches {
     pub every_copy: bool,
     /// The same for every machine, so `Peers` fills it in.
     never_send: Vec<String>,
+    /// More apps may be on that list than could be read.
+    list_is_cut: bool,
 }
 
 impl Switches {
@@ -146,10 +148,40 @@ impl Machine {
 // Has no `Debug`, because it holds a clip.
 pub struct Outgoing {
     pub clip: Capture,
+    /// The app that the clip was copied from, as the system tells it for a new copy. For a clip
+    /// from the history, `app_in_history` makes it. `clip.source_app` is not looked at, because it
+    /// holds only one of the two names.
+    pub app: App,
     /// The clip is marked to be wiped after one paste.
     pub wipe: bool,
+    /// The clip came from another machine.
+    pub received: bool,
     /// The user chose to send this clip now. It is not on its way only because it was copied.
     pub by_hand: bool,
+}
+
+/// The app that a clip in the history came from. The history keeps the file name on Windows and the
+/// identifier on macOS, and the other name of the app is unknown then.
+pub fn app_in_history(source_app: Option<&str>) -> App {
+    let name = source_app.map(String::from);
+    let is_program = name
+        .as_ref()
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".exe"));
+    let (program, path) = if is_program {
+        (name, None)
+    } else {
+        (None, name)
+    };
+    App { program, path }
+}
+
+/// What the list of apps that are never sent says about a clip that may go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppCheck {
+    /// The clip does not come from an app on the list.
+    Clear,
+    /// It may come from one, which cannot be told. The user should hear that before they send it.
+    Unsure,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,9 +190,12 @@ pub enum WhyNot {
     NotPaired,
     /// The switch for this kind of clip is off, or the clip is of a kind that is never sent.
     Kind(Kind),
-    /// The clip comes from an app whose clips are never sent. If it may come from such an app, but
-    /// that cannot be told, it still goes when the user sends it.
+    /// The clip comes from an app whose clips are never sent.
     App,
+    /// It cannot be told if the clip comes from such an app, so it does not go by itself.
+    AppUnknown,
+    /// The clip came from another machine, so it does not go on to the next one by itself.
+    Received,
     /// The clip was only copied, and that machine does not get every copy.
     OnlyByHand,
     /// The clip is marked to be wiped, so no copy of it may stay on another machine.
@@ -189,6 +224,12 @@ impl fmt::Display for WhyNot {
             }
             WhyNot::OnlyByHand => "clips only go to that machine when you send them",
             WhyNot::App => "the clip comes from an app on the list of apps that are never sent",
+            WhyNot::AppUnknown => {
+                "it is not known if the clip comes from an app that is never sent, so it does not go by itself"
+            }
+            WhyNot::Received => {
+                "the clip came from another machine, so it does not go on to the next one by itself"
+            }
             WhyNot::Wipe => "the clip is wiped after one paste, so no copy of it is sent",
             WhyNot::PublicAddress => "the address of that machine is not on a local network",
             WhyNot::TooLarge => "the clip is larger than 64 MB",
@@ -202,53 +243,57 @@ impl fmt::Display for WhyNot {
 }
 
 /// Has to be asked before anything is opened for this clip.
-pub fn allowed(sw: &Switches, c: &Outgoing) -> Result<(), WhyNot> {
+pub fn allowed(sw: &Switches, c: &Outgoing) -> Result<AppCheck, WhyNot> {
     may_go(sw, c.clip.kind(), c)
 }
 
 /// The same for a clip whose formats have been taken out, so that it no longer shows its kind.
-pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<(), WhyNot> {
+pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<AppCheck, WhyNot> {
     if c.wipe {
         return Err(WhyNot::Wipe);
+    }
+    if c.received && !c.by_hand {
+        return Err(WhyNot::Received);
     }
     if !c.by_hand && !sw.every_copy {
         return Err(WhyNot::OnlyByHand);
     }
-    match is_from(c.clip.source_app.as_deref(), &sw.never_send) {
-        Some(false) => {}
-        None if c.by_hand => {}
-        _ => return Err(WhyNot::App),
-    }
+    let check = match is_from(&c.app, sw) {
+        Some(true) => return Err(WhyNot::App),
+        Some(false) => AppCheck::Clear,
+        // It was copied on another machine, so the list of this one says nothing about it.
+        None if c.received => AppCheck::Clear,
+        None if c.by_hand => AppCheck::Unsure,
+        None => return Err(WhyNot::AppUnknown),
+    };
     if !sw.send.holds(kind) {
         return Err(WhyNot::Kind(kind));
     }
-    Ok(())
+    Ok(check)
 }
 
-/// Whether an app is on the list, or `None` if that cannot be told. A clip knows its app by name,
-/// or by its identifier on macOS, and never by its path. So a program on the list counts by its
-/// name alone, wherever it is. For a folder on the list, the app could be any in it.
-fn is_from(app: Option<&str>, list: &[String]) -> Option<bool> {
-    let app = app.filter(|app| !app.is_empty());
-    let mut unsure = app.is_none() && !list.is_empty();
-    let mut names = Vec::new();
-    for entry in list {
-        let entry = entry.trim().trim_matches('"');
-        let name = entry.rsplit(['\\', '/']).next().unwrap_or_default();
-        let is_program = name.to_ascii_lowercase().ends_with(".exe") && !name.contains(['*', '?']);
-        if name == entry || is_program {
-            names.push(name.to_string());
-        } else {
-            unsure = true;
-        }
-    }
+/// Whether an app is on the list, or `None` if that cannot be told.
+fn is_from(app: &App, sw: &Switches) -> Option<bool> {
+    let known = |name: &Option<String>| name.clone().filter(|name| !name.trim().is_empty());
     let app = App {
-        program: None,
-        path: app.map(String::from),
+        program: known(&app.program),
+        path: known(&app.path),
     };
-    if AppList::new(&names).0.has(&app) {
+    let has_folder = app.path.as_ref().is_some_and(|p| p.contains(['\\', '/']));
+    let entries = sw.never_send.iter().map(|entry| {
+        // Without a folder to compare, a program on the list counts wherever it is.
+        let name = entry.trim().trim_matches('"').rsplit(['\\', '/']).next();
+        name.filter(|name| {
+            !has_folder && name.to_ascii_lowercase().ends_with(".exe") && !name.contains(['*', '?'])
+        })
+        .unwrap_or(entry)
+        .to_string()
+    });
+    let (list, unusable) = AppList::new(&entries.collect::<Vec<_>>());
+    if list.has(&app) {
         return Some(true);
     }
+    let unsure = sw.list_is_cut || !unusable.is_empty() || list.cannot_tell(&app);
     (!unsure).then_some(false)
 }
 
@@ -272,14 +317,15 @@ struct Inner {
 struct Known {
     machines: Vec<Machine>,
     never_send: Vec<String>,
+    list_is_cut: bool,
 }
 
 impl Peers {
     /// Makes the key of this machine on first use. A damaged file is an error and is left as it
     /// is, since a fresh one would drop every pairing. For the same reason a missing key is an
-    /// error if the list has machines in it. `never_send` is the list of apps from the settings.
-    /// It is asked for here so that it cannot be forgotten.
-    pub fn load(dir: &Path, never_send: &[String]) -> io::Result<Peers> {
+    /// error if the list has machines in it. `never_send` is the list of apps from the settings,
+    /// as for `set_never_send`. It is asked for here so that it cannot be forgotten.
+    pub fn load(dir: &Path, never_send: Option<&[String]>) -> io::Result<Peers> {
         fs::create_dir_all(dir)?;
         if !keeps_private(dir)? {
             let err = not_private();
@@ -296,7 +342,7 @@ impl Peers {
             text => text?,
         };
         let mut known = Known::parse(&text).map_err(|why| damaged(FILE, &why))?;
-        known.never_send = never_send.to_vec();
+        known.set_never_send(never_send);
         let me = load_key(dir, known.machines.is_empty())?;
         Ok(Peers(Arc::new(Inner {
             me,
@@ -363,8 +409,10 @@ impl Peers {
         self.settle();
     }
 
-    pub fn set_never_send(&self, apps: &[String]) {
-        self.known().never_send = apps.to_vec();
+    /// The apps whose clips are never sent. `None` means that this list could not be read whole.
+    /// Nothing is sent by itself then, and the apps that were on it before stay on it.
+    pub fn set_never_send(&self, apps: Option<&[String]>) {
+        self.known().set_never_send(apps);
     }
 
     pub fn identity(&self) -> &Identity {
@@ -398,9 +446,17 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Known {
+    fn set_never_send(&mut self, apps: Option<&[String]>) {
+        self.list_is_cut = apps.is_none();
+        if let Some(apps) = apps {
+            self.never_send = apps.to_vec();
+        }
+    }
+
     fn complete(&self, machine: &Machine) -> Machine {
         let mut machine = machine.clone();
         machine.switches.never_send = self.never_send.clone();
+        machine.switches.list_is_cut = self.list_is_cut;
         machine
     }
 
@@ -460,7 +516,7 @@ fn read_machine(table: &Table) -> Result<Machine, String> {
             send: Kinds::read(table, "send")?,
             receive: Kinds::read(table, "receive")?,
             every_copy,
-            never_send: Vec::new(),
+            ..Switches::default()
         },
     })
 }
@@ -645,10 +701,15 @@ pub(crate) mod tests {
                     name: format.to_string(),
                     data: b"file:///x".to_vec(),
                 }],
-                source_app: Some(app.to_string()),
+                source_app: None,
                 at: 0,
             },
+            app: App {
+                program: Some(app.to_string()),
+                path: Some(format!(r"C:\Apps\{app}")),
+            },
             wipe: false,
+            received: false,
             by_hand: true,
         }
     }
@@ -665,7 +726,7 @@ pub(crate) mod tests {
     fn problem(text: &str) -> String {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(FILE), text).unwrap();
-        let err = Peers::load(dir.path(), &[]).err().expect(text);
+        let err = Peers::load(dir.path(), Some(&[])).err().expect(text);
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), text);
         err.to_string()
@@ -674,7 +735,7 @@ pub(crate) mod tests {
     #[test]
     fn machines_are_still_there_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
         assert!(peers.list().is_empty());
         let laptop = peers.add(peer("laptop \"två\"", 7), address("192.168.1.5:4000"));
         let tower = peers.add(peer("tower", 8), address("[fe80::1]:4001"));
@@ -690,7 +751,7 @@ pub(crate) mod tests {
         peers.set_switches(&laptop, switches.clone());
         peers.save(dir.path()).unwrap();
 
-        let again = Peers::load(dir.path(), &[]).unwrap();
+        let again = Peers::load(dir.path(), Some(&[])).unwrap();
         assert_eq!(again.identity().public(), peers.identity().public());
         let list = again.list();
         assert_eq!(list.len(), 2);
@@ -704,7 +765,7 @@ pub(crate) mod tests {
     #[test]
     fn removed_machine_may_do_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         let new = peers.switches(&id);
         assert_eq!(new.send, all());
@@ -720,7 +781,7 @@ pub(crate) mod tests {
     #[test]
     fn pairing_again_keeps_the_switches() {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         peers.set_switches(&id, Switches::default());
         assert_eq!(peers.add(peer("new name", 7), address("10.0.0.9:1")), id);
@@ -734,10 +795,10 @@ pub(crate) mod tests {
     #[test]
     fn each_rule_has_its_own_reason() {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &["keepass*".to_string()]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&["keepass*".to_string()])).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         let ask = |c: &Outgoing| allowed(&peers.switches(&id), c);
-        assert_eq!(ask(&clip("text/plain", "notes")), Ok(()));
+        assert_eq!(ask(&clip("text/plain", "notes")), Ok(AppCheck::Clear));
         assert_eq!(ask(&clip("text/plain", "KeePassXC.exe")), Err(WhyNot::App));
         let wiped = Outgoing {
             wipe: true,
@@ -749,9 +810,9 @@ pub(crate) mod tests {
             Err(WhyNot::Kind(Kind::Other))
         );
 
-        peers.set_never_send(&["notes".to_string()]);
+        peers.set_never_send(Some(&["notes".to_string()]));
         assert_eq!(ask(&clip("text/plain", "notes")), Err(WhyNot::App));
-        peers.set_never_send(&[]);
+        peers.set_never_send(Some(&[]));
         for (format, kind) in [
             ("text/plain", Kind::Text),
             ("image/png", Kind::Image),
@@ -772,30 +833,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn clip_of_an_unknown_app_goes_only_by_hand() {
-        let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
-        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
-        send_every_copy(&peers, &id);
-        for app in [None, Some(String::new())] {
-            let ask = |by_hand| {
-                let mut c = clip("text/plain", "");
-                c.clip.source_app = app.clone();
-                c.by_hand = by_hand;
-                allowed(&peers.switches(&id), &c)
-            };
-            peers.set_never_send(&[]);
-            assert_eq!((ask(false), ask(true)), (Ok(()), Ok(())));
-            peers.set_never_send(&["keepass*".to_string()]);
-            assert_eq!((ask(false), ask(true)), (Err(WhyNot::App), Ok(())));
-        }
-        assert_eq!(
-            allowed(&peers.switches(&id), &clip("text/plain", "notes")),
-            Ok(())
-        );
-    }
-
     fn send_every_copy(peers: &Peers, id: &PeerId) {
         let mut switches = peers.switches(id);
         switches.every_copy = true;
@@ -805,62 +842,170 @@ pub(crate) mod tests {
     #[test]
     fn copy_goes_by_itself_only_if_every_copy_does() {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         let mut copied = clip("text/plain", "notes");
-        assert_eq!(allowed(&peers.switches(&id), &copied), Ok(()));
+        assert_eq!(allowed(&peers.switches(&id), &copied), Ok(AppCheck::Clear));
         copied.by_hand = false;
         let answer = allowed(&peers.switches(&id), &copied);
         assert_eq!(answer, Err(WhyNot::OnlyByHand));
         send_every_copy(&peers, &id);
-        assert_eq!(allowed(&peers.switches(&id), &copied), Ok(()));
+        assert_eq!(allowed(&peers.switches(&id), &copied), Ok(AppCheck::Clear));
     }
 
-    // A clip knows its app by name, or by its identifier on macOS, and never by its path.
-    #[test]
-    fn app_on_the_list_is_found_without_its_path() {
+    /// What a list says about a clip of this app, sent by hand and by itself.
+    fn judged(list: Option<&[&str]>, app: &App) -> [Result<AppCheck, WhyNot>; 2] {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let list: Option<Vec<String>> = list.map(|l| l.iter().map(|e| e.to_string()).collect());
+        let peers = Peers::load(dir.path(), list.as_deref()).unwrap();
         let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         send_every_copy(&peers, &id);
-        let ask = |entry: &str, app: &str| {
-            peers.set_never_send(&[entry.to_string()]);
-            [true, false].map(|by_hand| {
-                let mut c = clip("text/plain", app);
-                c.by_hand = by_hand;
-                allowed(&peers.switches(&id), &c).is_ok()
-            })
+        ask_both(&peers, &id, app)
+    }
+
+    fn ask_both(peers: &Peers, id: &PeerId, app: &App) -> [Result<AppCheck, WhyNot>; 2] {
+        [true, false].map(|by_hand| {
+            let c = Outgoing {
+                app: app.clone(),
+                by_hand,
+                ..clip("text/plain", "")
+            };
+            allowed(&peers.switches(id), &c)
+        })
+    }
+
+    const CLEAR: [Result<AppCheck, WhyNot>; 2] = [Ok(AppCheck::Clear), Ok(AppCheck::Clear)];
+    const LISTED: [Result<AppCheck, WhyNot>; 2] = [Err(WhyNot::App), Err(WhyNot::App)];
+    const UNSURE: [Result<AppCheck, WhyNot>; 2] = [Ok(AppCheck::Unsure), Err(WhyNot::AppUnknown)];
+
+    fn app(program: &str, path: &str) -> App {
+        App {
+            program: Some(program.to_string()),
+            path: Some(path.to_string()),
+        }
+    }
+
+    #[test]
+    fn app_of_a_new_copy_is_judged_by_both_names() {
+        let signal = app("Signal", "org.whispersystems.signal-desktop");
+        for entry in ["Signal", "signal.app", "org.whispersystems.*"] {
+            assert_eq!(judged(Some(&[entry]), &signal), LISTED, "{entry}");
+        }
+        assert_eq!(judged(Some(&["notes"]), &signal), CLEAR);
+
+        let program = app("KeePass.exe", r"C:\Program Files\KeePass\KeePass.exe");
+        let other = app("notepad.exe", r"C:\Windows\notepad.exe");
+        assert_eq!(judged(Some(&["keepass"]), &program), LISTED);
+        assert_eq!(judged(Some(&["keepass"]), &other), CLEAR);
+        // Paths are of no use on macOS, where no app tells its own.
+        let (inside, outside) = if cfg!(target_os = "macos") {
+            (UNSURE, UNSURE)
+        } else {
+            (LISTED, CLEAR)
         };
+        for entry in [
+            r"C:\Program Files\KeePass",
+            r"C:\Program Files\KeePass\*",
+            r"C:\Program Files\KeePass\KeePass.exe",
+        ] {
+            assert_eq!(judged(Some(&[entry]), &program), inside, "{entry}");
+            assert_eq!(judged(Some(&[entry]), &other), outside, "{entry}");
+        }
+        // The same program in another folder.
+        let entry = r"D:\Old\KeePass.exe";
+        assert_eq!(judged(Some(&[entry]), &program), outside);
+    }
+
+    #[test]
+    fn app_from_the_history_is_unsure_in_doubt() {
+        let mac = app_in_history(Some("org.whispersystems.signal-desktop"));
+        for entry in ["signal-desktop", "org.whispersystems.signal-desktop"] {
+            assert_eq!(judged(Some(&[entry]), &mac), LISTED, "{entry}");
+        }
+        assert_eq!(judged(Some(&["org.keepassxc.keepassxc"]), &mac), CLEAR);
+        assert_eq!(judged(Some(&["Signal"]), &mac), UNSURE);
+
+        let windows = app_in_history(Some("KeePassXC.exe"));
+        let other = app_in_history(Some("notes.exe"));
+        // Without a path, one to a program counts by the name at its end.
         for entry in [
             "keepassxc",
             "KeePassXC.exe",
             r"C:\Apps\KeePassXC.exe",
             "\"D:\\KeePassXC.exe\"",
         ] {
-            assert_eq!(ask(entry, "KeePassXC.exe"), [false, false], "{entry}");
-            assert_eq!(ask(entry, "notes.exe"), [true, true], "{entry}");
+            assert_eq!(judged(Some(&[entry]), &windows), LISTED, "{entry}");
+            assert_eq!(judged(Some(&[entry]), &other), CLEAR, "{entry}");
         }
-        assert_eq!(ask("keepassxc", "org.keepassxc.keepassxc"), [false, false]);
-        assert_eq!(
-            ask("org.keepassxc.*", "org.keepassxc.keepassxc"),
-            [false, false]
-        );
-        // It can be any app in the folder.
         for entry in [
             r"C:\Apps\KeePass",
             r"C:\Apps\KeePass\*",
             r"C:\Apps\*.exe",
             "D:\\",
         ] {
-            assert_eq!(ask(entry, "notes.exe"), [true, false], "{entry}");
+            assert_eq!(judged(Some(&[entry]), &other), UNSURE, "{entry}");
         }
+
+        for nobody in [None, Some("")] {
+            let nobody = app_in_history(nobody);
+            assert_eq!(judged(Some(&["keepass"]), &nobody), UNSURE);
+            assert_eq!(judged(Some(&[]), &nobody), CLEAR);
+        }
+    }
+
+    #[test]
+    fn entry_that_cannot_be_used_makes_every_app_unsure() {
+        let notes = app("notes.exe", r"C:\Apps\notes.exe");
+        for entry in ["\"\"", "keepass.exe --hidden"] {
+            assert_eq!(judged(Some(&["signal", entry]), &notes), UNSURE, "{entry}");
+            assert_eq!(judged(Some(&["notes", entry]), &notes), LISTED, "{entry}");
+        }
+    }
+
+    #[test]
+    fn list_that_was_not_read_whole_lets_nothing_go_by_itself() {
+        let (notes, keepass) = (app("notes", "org.notes"), app("KeePass", "org.keepass"));
+        assert_eq!(judged(None, &notes), UNSURE);
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), Some(&["keepass".to_string()])).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        send_every_copy(&peers, &id);
+        assert_eq!(ask_both(&peers, &id, &notes), CLEAR);
+        peers.set_never_send(None);
+        assert_eq!(ask_both(&peers, &id, &notes), UNSURE);
+        // Nobody has taken it off the list.
+        assert_eq!(ask_both(&peers, &id, &keepass), LISTED);
+        peers.set_never_send(Some(&[]));
+        assert_eq!(ask_both(&peers, &id, &keepass), CLEAR);
+    }
+
+    #[test]
+    fn received_clip_is_not_sent_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), Some(&["keepass".to_string()])).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        send_every_copy(&peers, &id);
+        let ask = |by_hand, app: App| {
+            let c = Outgoing {
+                app,
+                received: true,
+                by_hand,
+                ..clip("text/plain", "")
+            };
+            allowed(&peers.switches(&id), &c)
+        };
+        let nobody = App::default();
+        assert_eq!(ask(false, nobody.clone()), Err(WhyNot::Received));
+        assert_eq!(ask(true, nobody), Ok(AppCheck::Clear));
+        let keepass = app("KeePass.exe", r"C:\Apps\KeePass.exe");
+        assert_eq!(ask(true, keepass), Err(WhyNot::App));
     }
 
     /// A drive that others can read gets no key, and one that has a key already is not used.
     #[cfg(any(windows, target_os = "macos"))]
     fn check_refused(dir: &Path) {
         let refused = || {
-            let err = Peers::load(dir, &[]).err().unwrap();
+            let err = Peers::load(dir, Some(&[])).err().unwrap();
             assert_eq!(err.kind(), io::ErrorKind::Unsupported);
             err.to_string()
         };
@@ -960,7 +1105,7 @@ pub(crate) mod tests {
             check_refused(&link.join("linked"));
         }
         let drive = Image::new("APFS", "on");
-        Peers::load(&drive.path().join("data"), &[]).unwrap();
+        Peers::load(&drive.path().join("data"), Some(&[])).unwrap();
         assert!(drive.path().join("data").join(KEY_FILE).exists());
     }
 
@@ -997,9 +1142,9 @@ pub(crate) mod tests {
             "[[machine]]\nname = \"a\"\nkey = \"{}\"\naddress = \"10.0.0.1:1\"\n",
             PeerId([7; 32])
         );
-        Peers::load(dir.path(), &[]).unwrap();
+        Peers::load(dir.path(), Some(&[])).unwrap();
         fs::write(dir.path().join(FILE), text).unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
         assert_eq!(peers.list()[0].switches, Switches::default());
     }
 
@@ -1007,7 +1152,7 @@ pub(crate) mod tests {
     fn damaged_key_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(KEY_FILE), b"short").unwrap();
-        let err = Peers::load(dir.path(), &[]).err().unwrap();
+        let err = Peers::load(dir.path(), Some(&[])).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(dir.path().join(KEY_FILE)).unwrap(), b"short");
     }
@@ -1016,14 +1161,14 @@ pub(crate) mod tests {
     #[test]
     fn missing_key_is_an_error_once_there_are_machines() {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
         peers.save(dir.path()).unwrap();
         fs::remove_file(dir.path().join(KEY_FILE)).unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
         peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         peers.save(dir.path()).unwrap();
         fs::remove_file(dir.path().join(KEY_FILE)).unwrap();
-        let err = Peers::load(dir.path(), &[]).err().unwrap();
+        let err = Peers::load(dir.path(), Some(&[])).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(err.to_string().contains(KEY_FILE), "{err}");
         assert!(!dir.path().join(KEY_FILE).exists());
@@ -1032,7 +1177,7 @@ pub(crate) mod tests {
     #[test]
     fn two_saves_at_once_both_work() {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
         thread::scope(|s| {
             for n in 0..2 {
                 let (peers, dir) = (&peers, dir.path());
@@ -1045,13 +1190,16 @@ pub(crate) mod tests {
             }
         });
         // Whichever save came last, it holds what both threads added.
-        assert_eq!(Peers::load(dir.path(), &[]).unwrap().list().len(), 100);
+        assert_eq!(
+            Peers::load(dir.path(), Some(&[])).unwrap().list().len(),
+            100
+        );
     }
 
     #[test]
     fn private_key_is_not_in_the_list() {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
         peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
         peers.save(dir.path()).unwrap();
         let key = fs::read(dir.path().join(KEY_FILE)).unwrap();
@@ -1074,10 +1222,10 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(KEY_FILE);
         let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        Peers::load(dir.path(), &[]).unwrap();
+        Peers::load(dir.path(), Some(&[])).unwrap();
         assert_eq!(mode(), 0o600);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        Peers::load(dir.path(), &[]).unwrap();
+        Peers::load(dir.path(), Some(&[])).unwrap();
         assert_eq!(mode(), 0o600);
     }
 
@@ -1105,7 +1253,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         icacls(dir.path(), &["/grant", "*S-1-1-0:(OI)(CI)R"]);
         let path = dir.path().join(KEY_FILE);
-        Peers::load(dir.path(), &[]).unwrap();
+        Peers::load(dir.path(), Some(&[])).unwrap();
         let user = std::env::var("USERNAME").unwrap().to_lowercase();
         let check = || {
             let (count, shown) = entries(&path);
@@ -1121,7 +1269,7 @@ pub(crate) mod tests {
         fs::remove_file(&path).unwrap();
         fs::write(&path, key).unwrap();
         assert!(entries(&path).0 > 1);
-        Peers::load(dir.path(), &[]).unwrap();
+        Peers::load(dir.path(), Some(&[])).unwrap();
         check();
     }
 }

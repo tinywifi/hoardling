@@ -1273,6 +1273,7 @@ impl Drop for Guest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::peers::app_in_history;
     use hoardling_sync::new_code;
     use std::sync::atomic::AtomicUsize;
     use tempfile::TempDir;
@@ -1286,7 +1287,7 @@ mod tests {
 
     fn machine() -> Machine {
         let dir = tempfile::tempdir().unwrap();
-        let peers = Peers::load(dir.path(), &["keepass*".to_string()]).unwrap();
+        let peers = Peers::load(dir.path(), Some(&["keepass*".to_string()])).unwrap();
         Machine { dir, peers }
     }
 
@@ -1387,10 +1388,12 @@ mod tests {
         Outgoing {
             clip: Capture {
                 formats: formats.to_vec(),
-                source_app: Some("notes".to_string()),
+                source_app: None,
                 at: 0,
             },
+            app: app_in_history(Some("notes.exe")),
             wipe: false,
+            received: false,
             by_hand: true,
         }
     }
@@ -1527,7 +1530,7 @@ mod tests {
         let to = desk.knows(&laptop, socket.local_addr().unwrap().port());
 
         let mut from_app = text("hunter2");
-        from_app.clip.source_app = Some("KeePass.exe".to_string());
+        from_app.app = app_in_history(Some("KeePass.exe"));
         let mut wiped = text("hunter2");
         wiped.wipe = true;
         let other = clip(&[format("private-format", b"x")]);
