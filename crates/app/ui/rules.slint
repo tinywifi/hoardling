@@ -952,6 +952,10 @@ export component RulesScreen inherits Rectangle {
     // For another screen and for hiding the window. Nothing is left to do after it, so what was
     // written can be saved and the screen can go. A window that only stands behind another one keeps
     // the rule open with what is typed in it, since people look for names there.
+    //
+    // A window that hides has to call it before anything else takes the focus. A field that loses the
+    // focus hands over its text, and half of a change would come into force. For another screen it is
+    // the other way round.
     public function leave() {
         root.close-rule();
         Rules.left();
