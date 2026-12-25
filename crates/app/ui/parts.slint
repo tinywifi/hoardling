@@ -573,10 +573,8 @@ component Field inherits Rectangle {
     height: 20px;
     forward-focus: input;
 
-    // For digits, which are one byte each.
     public function write(text: string) {
-        input.text = text;
-        input.set-selection-offsets(text.character-count, text.character-count);
+        root.set(text);
         root.typed();
     }
 
@@ -614,8 +612,14 @@ component Field inherits Rectangle {
         return !root.refused;
     }
 
+    // With the caret at the end. Slint takes an offset beyond the text for that.
+    function set(text: string) {
+        input.text = text;
+        input.set-selection-offsets(1000000000, 1000000000);
+    }
+
     public function put-back() {
-        input.text = root.stored;
+        root.set(root.stored);
         root.changed-by-hand = false;
         root.refused = false;
     }

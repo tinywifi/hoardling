@@ -1822,7 +1822,7 @@ fn an_old_text_can_be_there_to_be_typed_over() {
     };
     let fixture = opened(false);
     fixture.type_text("x");
-    assert!(value(&fixture).contains("winword.exe"));
+    assert_eq!(value(&fixture), "winword.exex");
 
     let fixture = opened(true);
     fixture.type_text("x");
@@ -1843,6 +1843,40 @@ fn an_old_text_can_be_there_to_be_typed_over() {
     fixture.click(line.x + line.width - 20.0, line.y + 14.0);
     fixture.type_text("x");
     assert_eq!(value(&fixture), "winword.exex");
+}
+
+#[test]
+fn the_caret_stands_behind_an_old_text() {
+    let fixture = Fixture::new();
+    let line = || fixture.find("Program for editing");
+    let value = || line().accessible_value().unwrap();
+    // More bytes than letters.
+    fixture.sheet.set_text("Gr\u{fc}\u{df}e.exe".into());
+    wait(1);
+    fixture.sheet.invoke_focus_text();
+    fixture.type_text("x");
+    assert_eq!(value(), "Gr\u{fc}\u{df}e.exex");
+    fixture.press(Key::Escape);
+    fixture.type_text("y");
+    assert_eq!(value(), "Gr\u{fc}\u{df}e.exey");
+    fixture.press(Key::Escape);
+
+    // An entry of a list is no other.
+    fixture.go_to_entry(Some(1));
+    fixture.press(Key::Return);
+    fixture.type_text("2");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc.exe2"]);
+
+    // A click still says where it goes.
+    let fields = line()
+        .query_descendants()
+        .match_inherits("Field")
+        .find_all();
+    let field = area_of(&fields[0]);
+    fixture.click(field.x + 1.0, field.y + 10.0);
+    fixture.type_text("z");
+    assert_eq!(value(), "zGr\u{fc}\u{df}e.exe");
 }
 
 #[test]
