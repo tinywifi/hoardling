@@ -1506,14 +1506,16 @@ fn adding_leaves_the_copy_of_the_log_to_a_quiet_moment() {
 // while it has begun to grow and has not reached its end has not waited.
 #[test]
 fn a_second_store_copies_the_log_without_stopping_an_add() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("clips.db");
-    let mut store = Store::open(&path).unwrap().store;
-    let size = || fs::metadata(&path).unwrap().len();
     // On a busy machine this thread can sleep through a whole copy.
-    let beside = (0..20).any(|round| {
+    let beside = (0..20).any(|_| {
+        // A new history each time: what is left in the log of the last one could make an `add`
+        // copy it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        let size = || fs::metadata(&path).unwrap().len();
         for i in 0..30 {
-            store.add(&image(round * 30 + i)).unwrap();
+            store.add(&image(i)).unwrap();
         }
         let before = size();
         let mut added = Vec::new();
