@@ -95,7 +95,7 @@ const LAYOUT: Layout = &[
     (
         "look",
         &[
-            ("colours", &["theme", "theme-file", "language"]),
+            ("colours", &["look", "theme", "theme-file", "language"]),
             (
                 "clips",
                 &["row-height", "preview-width", "fixed-width", "kept-first"],
@@ -1258,6 +1258,7 @@ mod tests {
             row_height,
             preview_width,
             fixed_width,
+            look,
             theme,
             theme_file,
             language,

@@ -120,6 +120,11 @@ paste = "Den Clip einfügen"
 copy-only = "Den Clip kopieren"
 paste = "Den Clip einfügen"
 
+[say.choice.look]
+sheet = "Blatt"
+menu = "Menü"
+workbench = "Werkbank"
+
 [say.choice.theme]
 system = "Wie das System"
 light = "Hell"
@@ -789,6 +794,9 @@ text = "Legt fest, wie viel des Fensters die Vorschau einnimmt."
 [help.image-zoom]
 label = "Zoom"
 text = "Macht ein Bild in der Vorschau größer oder kleiner."
+[help.look]
+label = "Ansicht"
+text = "Blatt, Menü oder Werkbank: drei Anordnungen des Fensters mit denselben Befehlen und Tasten."
 [help.theme]
 label = "Hell oder dunkel"
 text = "Folgt dem System oder ist immer hell oder immer dunkel."

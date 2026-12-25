@@ -1,4 +1,4 @@
-use crate::settings::{ClickDoes, DoubleClickDoes, EnterDoes, HotkeyAgain, OpenAt, OpenOn, Theme};
+use crate::settings::{ClickDoes, DoubleClickDoes, EnterDoes, HotkeyAgain, Look, OpenAt, OpenOn, Theme};
 
 /// Where the settings screen and the command list show an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,6 +281,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Window, "row-height", "Row height", "Sets how many lines of each clip the list shows.", Control::Number { min: 1, max: 10, zero_means_none: false }).not_measured(),
     setting(Area::Window, "preview-width", "Preview size", "Sets how much of the window the preview takes.", Control::Number { min: 20, max: 80, zero_means_none: false }),
     command(Area::Window, "image-zoom", "Zoom", "Makes an image in the preview larger or smaller.").not_measured(),
+    setting(Area::Window, "look", "Look", "Sheet, Menu or Workbench: three arrangements of the window with the same commands and keys.", Control::Choice(Look::NAMES)),
     setting(Area::Window, "theme", "Light or dark", "Follows the system, or is always light or always dark.", Control::Choice(Theme::NAMES)),
     setting(Area::Window, "theme-file", "Colours from a file", "Reads colours from a file you made. Colours that would make text unreadable are refused.", Control::Text),
     setting(Area::Window, "language", "Language", "Changes the language at once. Translations have not been checked by native speakers.", Control::Text),

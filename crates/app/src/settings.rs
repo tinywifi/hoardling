@@ -207,6 +207,7 @@ macro_rules! choices {
 
 // Where a choice is a command, its name is the id of that command.
 choices! {
+    Look { Sheet = "sheet", Menu = "menu", Workbench = "workbench" }
     Theme { System = "system", Light = "light", Dark = "dark" }
     HotkeyAgain { Close = "close", Next = "next" }
     OpenAt { Caret = "caret", Pointer = "pointer", Centre = "centre", Last = "last" }
@@ -354,6 +355,7 @@ parts! {
         /// Percent of the window.
         preview_width: u32 = 60,
         fixed_width: bool = false,
+        look: Look = Look::Sheet,
         theme: Theme = Theme::System,
         /// `None` stands for the built-in colours.
         theme_file: Option<String> = None,
@@ -1265,6 +1267,16 @@ mod tests {
     }
 
     #[test]
+    fn the_look_defaults_to_sheet_and_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Settings::default().look, Look::Sheet);
+        for look in [Look::Menu, Look::Workbench, Look::Sheet] {
+            change(dir.path(), |s| s.look = look);
+            assert_eq!(Settings::load(dir.path()).settings.look, look);
+        }
+    }
+
+    #[test]
     fn partial_file_keeps_other_defaults() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "theme = \"dark\"\nmax_clips = 50\n");
@@ -1934,6 +1946,7 @@ mod tests {
             row_height: 3,
             preview_width: 40,
             fixed_width: true,
+            look: Look::Workbench,
             theme: Theme::Light,
             theme_file: Some("C:\\themes\\warm \"2\".toml".to_string()),
             language: "pt-BR".to_string(),
