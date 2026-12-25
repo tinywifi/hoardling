@@ -136,10 +136,13 @@ pub fn change_number() -> i64 {
 pub fn holds_own_copy() -> bool {
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
-        let is_marked = pb
-            .types()
-            .is_some_and(|types| types.iter().any(|ty| ty.to_string() == OWN_TYPE));
-        is_marked && pb.changeCount() == OWN_COUNT.load(Ordering::SeqCst)
+        let is_marked = || {
+            let types = pb.types();
+            types.is_some_and(|types| types.iter().any(|ty| ty.to_string() == OWN_TYPE))
+        };
+        // The number first: to ask for the names of a copy too early can hide its mark
+        // from the read that comes later.
+        pb.changeCount() == OWN_COUNT.load(Ordering::SeqCst) && is_marked()
     })
 }
 
