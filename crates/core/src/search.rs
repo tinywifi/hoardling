@@ -191,7 +191,8 @@ impl Store {
         let mut sql = Sql::new(q);
         sql.trigram(text);
         let rows = self.run_indexed(sql, limit)?;
-        let cut_short = self.long_text_missed(Sql::new(q), limit, &rows)?;
+        let cut_short =
+            self.index_has_gaps()? || self.long_text_missed(Sql::new(q), limit, &rows)?;
         Ok(Found { rows, cut_short })
     }
 

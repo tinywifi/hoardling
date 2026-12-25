@@ -713,6 +713,11 @@ fn hits(store: &Store, word: &str) -> usize {
     store.search(&q, 100).unwrap().len()
 }
 
+fn cut_short(store: &Store, word: &str) -> bool {
+    let q = Query::parse(word, 0, 0).unwrap();
+    store.search_report(&q, 1000).unwrap().cut_short
+}
+
 #[test]
 fn clean_up_leaves_room_for_adds_and_deletes_between_steps() {
     let dir = tempfile::tempdir().unwrap();
@@ -1006,6 +1011,7 @@ fn a_damaged_index_loses_no_clip_and_is_rebuilt() {
         compact_all(&mut store);
 
         assert_index_is_whole(&path, "filler", 43);
+        assert!(!cut_short(&store, "filler"));
         assert_eq!(hits(&store, "filler during"), 1);
         assert_eq!(hits(&store, &filler(7)), 1);
         assert!(!contains(&disk_bytes(&path), b"qjz"), "{record}");
@@ -1125,6 +1131,7 @@ fn a_rebuild_leaves_out_clips_that_cannot_be_read() {
                 let indexed = "SELECT EXISTS (SELECT 1 FROM clip_text_docsize WHERE id = ?1)";
                 assert!(!readable || there(indexed).unwrap(), "{table} {at}: {id}");
             }
+            assert!(cut_short(&store, "filler"), "{table} {at}: not said");
         }
     }
 }

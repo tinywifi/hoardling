@@ -29,6 +29,8 @@ const INDEX_GIVEN_UP: i64 = i64::MAX - 2;
 const INDEX_FILLED: i64 = 0;
 // The value of SCRUB_KEY for which the whole index was last rewritten.
 const REWRITTEN_KEY: &str = "rewritten";
+// Set when the index was filled again without clips that could not be read.
+const GAPS_KEY: &str = "gaps";
 // There once a free page could not be given back, because SQLite would have to
 // move a damaged page for it. From then on free pages stay in the file, and
 // this is the value of SCRUB_KEY for which they were last overwritten.
@@ -500,6 +502,10 @@ impl Store {
         Ok(CleanUp::Done)
     }
 
+    pub(crate) fn index_has_gaps(&self) -> rusqlite::Result<bool> {
+        Ok(meta(&self.conn, GAPS_KEY)?.is_some())
+    }
+
     pub(crate) fn index_is_whole(&self) -> Result<bool, Error> {
         let state = meta(&self.conn, REINDEX_KEY)?;
         Ok(state.is_none_or(|state| state == INDEX_FILLED))
@@ -578,7 +584,8 @@ impl Store {
             let done = way(&tx)
                 .and_then(|()| tx.query_row(last, [], |r| r.get(0)))
                 .and_then(|from| set_meta(&tx, REINDEX_KEY, from))
-                .and_then(|()| tx.commit());
+                .and_then(|()| tx.execute("DELETE FROM meta WHERE key = ?1", [GAPS_KEY]))
+                .and_then(|_| tx.commit());
             match done {
                 Err(e) if may_be_the_index(&e) => {}
                 done => return done,
@@ -624,6 +631,7 @@ impl Store {
         let mut texts = Vec::new();
         let mut bytes = 0;
         let mut from = from;
+        let mut left_out = false;
         while from > INDEX_FILLED && bytes < REFILL_BYTES && started.elapsed() < STEP_TIME {
             let next = self
                 .conn
@@ -635,14 +643,20 @@ impl Store {
                 // Every id on a damaged page fails. No list shows those clips.
                 Err(e) if is_damage(&e) => {
                     from -= 1;
+                    left_out = true;
                     continue;
                 }
                 next => next?.unwrap_or(INDEX_FILLED),
             };
-            // A clip whose text cannot be read is left out.
-            if let (1.., Ok(text)) = (from, self.text_heads(from)) {
-                bytes += text.iter().map(|f| f.data.len()).sum::<usize>();
-                texts.push((from, text));
+            if from == INDEX_FILLED {
+                break;
+            }
+            match self.text_heads(from) {
+                Ok(text) => {
+                    bytes += text.iter().map(|f| f.data.len()).sum::<usize>();
+                    texts.push((from, text));
+                }
+                Err(_) => left_out = true,
             }
         }
 
@@ -658,6 +672,9 @@ impl Store {
                 break;
             }
             index_text(&tx, *id, text)?;
+        }
+        if left_out {
+            set_meta(&tx, GAPS_KEY, 1)?;
         }
         set_meta(&tx, REINDEX_KEY, from)?;
         tx.commit()
