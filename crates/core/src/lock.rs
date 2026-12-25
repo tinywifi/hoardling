@@ -173,7 +173,12 @@ impl DbKey {
     /// Has to be the first thing that happens on the connection. Also reads the first page,
     /// because a key that does not fit would otherwise look like damage later on.
     pub fn apply(&self, conn: &Connection) -> Result<(), LockError> {
-        self.apply_to(conn, c"main")?;
+        let start = start_of_file(conn)?;
+        let in_log = match conn.path() {
+            Some(db) if start == [0; 16] => start_in_log(Path::new(db)),
+            _ => None,
+        };
+        self.apply_to(conn, c"main", in_log)?;
         match conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(())) {
             Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => {
                 Err(LockError::KeyDoesNotFit)
@@ -183,19 +188,22 @@ impl DbKey {
     }
 
     // Not `PRAGMA key`, because its text would be part of an error message.
-    fn apply_to(&self, conn: &Connection, database: &CStr) -> Result<(), LockError> {
-        // Written this way, SQLCipher takes the 64 digits as the key and not as a password.
-        let mut literal = Zeroizing::new([0u8; 67]);
-        literal[..2].copy_from_slice(b"x'");
-        for (two, byte) in literal[2..66]
-            .as_chunks_mut()
-            .0
-            .iter_mut()
-            .zip(self.0.iter())
-        {
-            *two = [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]];
+    //
+    // The first page begins with the salt. SQLCipher takes that from the file and never from the
+    // log, so it has to be told if only the log has it.
+    fn apply_to(
+        &self,
+        conn: &Connection,
+        database: &CStr,
+        salt: Option<[u8; 16]>,
+    ) -> Result<(), LockError> {
+        // Written this way, SQLCipher takes the first 64 digits as the key and not as a password.
+        let mut literal = Zeroizing::new(Vec::with_capacity(99));
+        literal.extend(b"x'");
+        for byte in self.0.iter().chain(salt.iter().flatten()) {
+            literal.extend([HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]);
         }
-        literal[66] = b'\'';
+        literal.push(b'\'');
         let code = unsafe {
             ffi::sqlite3_key_v2(
                 conn.handle(),
@@ -239,7 +247,8 @@ pub enum Found {
 }
 
 /// Reads this from the first bytes of the file, never from a setting. A file that is missing or
-/// starts with zeros, as after a power cut, does not count as encrypted.
+/// starts with zeros, as after a power cut, does not count as encrypted, unless its log still has
+/// the first page.
 pub fn is_encrypted(db: &Path) -> io::Result<bool> {
     Ok(header(db)?.is_some_and(|h| h != PLAIN_HEADER && h != [0; 16]))
 }
@@ -256,11 +265,11 @@ fn header(db: &Path) -> io::Result<Option<[u8; 16]>> {
 ///
 /// SQLite reads them and not this program, because on Linux and macOS a program loses all its locks
 /// on a file as soon as it closes that file anywhere. SQLite closes its own handle only when no
-/// store in this program has a lock on the file. It does not look at a log beside it.
+/// store in this program has a lock on the file.
 pub(crate) fn start_of(db: &Path) -> io::Result<Vec<u8>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match Connection::open_with_flags(db, flags) {
-        Ok(conn) => conn,
+    let start = match Connection::open_with_flags(db, flags) {
+        Ok(conn) => start_of_file(&conn)?,
         Err(e) => {
             return match fs::metadata(db) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -269,10 +278,62 @@ pub(crate) fn start_of(db: &Path) -> io::Result<Vec<u8>> {
             };
         }
     };
+    // A power cut can come while the first page is copied from the log. SQLite then copies it again.
+    if start == [0; 16]
+        && let Some(start) = start_in_log(db)
+    {
+        return Ok(start.to_vec());
+    }
+    Ok(start)
+}
+
+fn start_in_log(db: &Path) -> Option<[u8; 16]> {
+    first_page_in(&fs::read(beside(db, "-wal")).ok()?)
+}
+
+// The start of the first page as SQLite would read it from this log. The format is described at
+// sqlite.org/fileformat2.html#the_write_ahead_log. It has other numbers for a program on another
+// kind of processor and for other sizes of a page, and Hoardling writes neither.
+fn first_page_in(log: &[u8]) -> Option<[u8; 16]> {
+    let (header, frames) = log.split_first_chunk::<32>()?;
+    if header[..4] != [0x37, 0x7f, 6, 0x82] || header[8..12] != 4096u32.to_be_bytes() {
+        return None;
+    }
+    let sum = |mut sum: [u32; 2], bytes: &[u8]| {
+        for [a, b, c, d, e, f, g, h] in bytes.as_chunks().0 {
+            let [one, two] = [[*a, *b, *c, *d], [*e, *f, *g, *h]].map(u32::from_le_bytes);
+            sum[0] = sum[0].wrapping_add(one).wrapping_add(sum[1]);
+            sum[1] = sum[1].wrapping_add(two).wrapping_add(sum[0]);
+        }
+        sum
+    };
+    let is = |sum: [u32; 2], at: &[u8]| sum.map(u32::to_be_bytes).as_flattened() == at;
+    let mut so_far = sum([0; 2], &header[..24]);
+    if !is(so_far, &header[24..]) {
+        return None;
+    }
+    let (mut written, mut committed) = (None, None);
+    for frame in frames.as_chunks::<{ 24 + 4096 }>().0 {
+        so_far = sum(sum(so_far, &frame[..8]), &frame[24..]);
+        // What comes from here on is older than the header, or was never finished.
+        if frame[8..16] != header[16..24] || !is(so_far, &frame[16..24]) {
+            break;
+        }
+        if frame[..4] == [0, 0, 0, 1] {
+            written = frame[24..40].try_into().ok();
+        }
+        if frame[4..8] != [0; 4] {
+            committed = written;
+        }
+    }
+    committed
+}
+
+fn start_of_file(conn: &Connection) -> io::Result<Vec<u8>> {
     let mut start = [0u8; 16];
     let mut size = 0;
     let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
-    // The file belongs to the connection, which is open until the end of this function.
+    // The file belongs to the connection, which is open longer than this function runs.
     let code = unsafe {
         let asked = ffi::sqlite3_file_control(
             conn.handle(),
@@ -564,7 +625,7 @@ fn write_copy(conn: &Connection, db: &Path, to: Option<&DbKey>) -> Result<(), Lo
     create(&new)?;
     conn.execute("ATTACH ?1 AS new KEY ''", [new_name])?;
     if let Some(key) = to {
-        key.apply_to(conn, c"new")?;
+        key.apply_to(conn, c"new", None)?;
     }
     // The copy is worthless until it is complete, so it needs no journal.
     conn.execute_batch(
@@ -1074,6 +1135,68 @@ mod tests {
             };
             assert_eq!(files(dir.path()), wanted, "{case}");
         }
+    }
+
+    // SQLite says what it takes from a log that was cut or changed: without a first page in the file,
+    // it can only read the history if the log has one.
+    #[test]
+    fn the_first_page_is_found_in_a_log_whenever_sqlite_finds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, copy) = (history(dir.path()), dir.path().join("copy.db"));
+        let conn = open(&db, None).unwrap();
+        // Starts the log again, over the frames of the last one.
+        conn.query_row("PRAGMA wal_checkpoint(RESTART)", [], |_| Ok(()))
+            .unwrap();
+        for i in 1..=12 {
+            // Every third one needs new pages, and only then is the first page written.
+            let size = if i % 3 == 0 { 9000 } else { 0 };
+            conn.execute_batch(&format!(
+                "BEGIN; UPDATE clips SET data = zeroblob(2000) WHERE id = {i};
+                 INSERT INTO clips SELECT NULL, zeroblob({size}) WHERE {size} > 0; COMMIT"
+            ))
+            .unwrap();
+        }
+        let log = fs::read(beside(&db, "-wal")).unwrap();
+        let mut bytes = fs::read(&db).unwrap();
+        bytes[..4096].fill(0);
+
+        let (mut with, mut without) = (0, 0);
+        let mut check = |log: &[u8], what: &str| {
+            fs::write(&copy, &bytes).unwrap();
+            fs::write(beside(&copy, "-wal"), log).unwrap();
+            let found = first_page_in(log);
+            assert_eq!(is_plain(&copy).unwrap(), found.is_some(), "{what}");
+            let conn = Connection::open(&copy).unwrap();
+            let read = conn.query_row("SELECT count(*) FROM clips", [], |_| Ok(()));
+            assert_eq!(found.is_some(), read.is_ok(), "{what}: {read:?}");
+            assert!(found.is_none_or(|start| start == PLAIN_HEADER), "{what}");
+            *(if found.is_some() {
+                &mut with
+            } else {
+                &mut without
+            }) += 1;
+            drop(conn);
+            let _ = fs::remove_file(beside(&copy, "-shm"));
+        };
+        check(&log, "whole");
+        check(&log[..20], "cut header");
+        let frames = (log.len() - 32) / 4120;
+        for frames in 0..frames {
+            check(&log[..32 + frames * 4120], &format!("{frames} frames"));
+            check(
+                &log[..32 + frames * 4120 + 500],
+                &format!("{frames} frames and a part"),
+            );
+            let mut changed = log.clone();
+            changed[32 + frames * 4120 + 2000] ^= 1;
+            check(&changed, &format!("frame {frames} changed"));
+        }
+        for at in [0, 5, 12, 17, 25] {
+            let mut changed = log.clone();
+            changed[at] ^= 1;
+            check(&changed, &format!("byte {at} of the header"));
+        }
+        assert!(with > 20 && without > 10, "{with} {without}");
     }
 
     const MARKER: &str = "PLAINTEXTMARKER";
