@@ -105,6 +105,7 @@ hotkey-needed-mac = "{key} wird in anderen Apps gebraucht; halten Sie dazu die C
 hotkey-copies = "Andere Apps verwenden diese Taste zum Kopieren, Ausschneiden oder Einfügen und bekommen sie dann nicht mehr."
 hotkey-altgr = "Auf vielen Tastaturen zählt AltGr als Strg+Alt, sodass sich ein Zeichen vielleicht nicht mehr tippen lässt."
 hotkey-shortcut = "Andere Apps verlieren dieses Tastenkürzel, solange Hoardling läuft."
+hotkey-field = "Das Suchfeld braucht diese Taste zum Bearbeiten und bekommt sie in Hoardling dann nicht mehr."
 
 [help.paste]
 label = "Einfügen"

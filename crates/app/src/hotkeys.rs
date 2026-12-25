@@ -326,6 +326,7 @@ impl Hotkeys {
                 match keymap::bar(id, &chord) {
                     Some(Bar::Typing) => return Err(Refusal::Typing { keys: keys() }),
                     Some(Bar::Enter) => return Err(Refusal::EnterOnly { keys: keys() }),
+                    Some(Bar::Reserved) => return Err(Refusal::Reserved { keys: keys() }),
                     None => chord,
                 }
             }
@@ -700,10 +701,11 @@ pub fn record_window(id: &str, press: Press) -> Option<Result<Recorded, Refusal>
         match keymap::bar(id, &chord) {
             Some(Bar::Typing) => Err(Refusal::Typing { keys: name }),
             Some(Bar::Enter) => Err(Refusal::EnterOnly { keys: name }),
+            Some(Bar::Reserved) => Err(Refusal::Reserved { keys: name }),
             None => Ok(Recorded {
+                warning: keymap::window_warning(id, &chord),
                 chord,
                 name,
-                warning: None,
             }),
         }
     }))
@@ -1641,7 +1643,7 @@ mod tests {
         };
         for (code, chord) in [
             ("Escape", "Escape"),
-            ("Tab", "Tab"),
+            ("Insert", "Insert"),
             ("ArrowUp", "Up"),
             ("PageDown", "PageDown"),
             ("F5", "F5"),

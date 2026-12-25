@@ -262,6 +262,7 @@ pub fn hotkey_warning(warning: Warning, lang: &Lang) -> String {
         Warning::Copies => "note.hotkey-copies",
         Warning::AltGr => "note.hotkey-altgr",
         Warning::Shortcut => "note.hotkey-shortcut",
+        Warning::Field => "note.hotkey-field",
     };
     lang.say(key, &[])
 }
@@ -1088,7 +1089,12 @@ mod tests {
             assert_eq!(hotkey_refusal(&why, &english()), why.to_string());
             assert!(hotkey_refusal(&why, &german()) != why.to_string());
         }
-        for warning in [Warning::Copies, Warning::AltGr, Warning::Shortcut] {
+        for warning in [
+            Warning::Copies,
+            Warning::AltGr,
+            Warning::Shortcut,
+            Warning::Field,
+        ] {
             assert_eq!(hotkey_warning(warning, &english()), warning.sentence());
             assert!(hotkey_warning(warning, &german()) != warning.sentence());
         }

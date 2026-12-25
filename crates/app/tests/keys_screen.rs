@@ -209,9 +209,16 @@ impl App {
             .then(|| self.used_here(id, chord))
             .flatten();
         let said = self.notes.get(&row_id).filter(|_| chord.is_empty());
+        // Keys that `bind` would not take are not in the map, so this needs no look at them.
+        let warned = keymap::window_warning(id, chord)
+            .map(|warning| settings_view::hotkey_warning(warning, &self.lang));
         KeyRow {
             broken: used.is_some(),
-            note: used.or_else(|| said.cloned()).unwrap_or_default().into(),
+            note: used
+                .or_else(|| said.cloned())
+                .or(warned)
+                .unwrap_or_default()
+                .into(),
             id: row_id.into(),
             area: "".into(),
             section: "".into(),
@@ -353,20 +360,28 @@ impl App {
             let values = [("keys", keys.as_str()), ("command", &command)];
             let mut note = self.lang.say("keys.no-key-since", &values);
             if slot == Slot::Hotkey(Target::Window) {
-                let other = if cfg!(target_os = "macos") {
-                    "keys.window-other-mac"
-                } else {
-                    "keys.window-other"
-                };
-                note = format!("{note} {}", self.lang.say(other, &[]));
+                note = format!("{note} {}", self.window_other());
             }
             self.notes.insert(Self::row_id(&slot), note);
         }
         Ok(())
     }
 
+    /// The other ways to open the window.
+    fn window_other(&self) -> String {
+        let key = if cfg!(target_os = "macos") {
+            "keys.window-other-mac"
+        } else {
+            "keys.window-other"
+        };
+        self.lang.say(key, &[])
+    }
+
     fn remove(&mut self, id: &str) {
         self.notes.remove(id);
+        if self.target(id) == Some(Target::Window) {
+            self.notes.insert(id.into(), self.window_other());
+        }
         match self.target(id) {
             Some(target) => {
                 if let Target::Command(command) = &target {
@@ -474,6 +489,10 @@ fn press(frame: &Frame, app: &mut App, press: Press, repeat: bool) {
     if press.code == "Escape" && bare {
         return stop(frame, app);
     }
+    // A second press of the Enter that opened the recorder is not meant as the key.
+    if bare && matches!(press.code, "Enter" | "NumpadEnter") && frame.get_fresh() {
+        return;
+    }
     // AltGr comes without Ctrl and Alt, as a key of its own.
     if press.code == "AltRight" && !press.ctrl && !press.alt {
         app.altgr = true;
@@ -556,6 +575,8 @@ fn set(frame: &Frame, app: &mut App, model: &VecModel<KeyRow>, chord: String, re
             app.offered = offer.is_some().then_some(chord);
             say_refused(frame, &offer.unwrap_or_else(|| why.sentence(&app.lang)));
             list.set_replaceable(app.offered.is_some());
+            // A refused move can leave another row without its key.
+            refill(frame, app, model);
         }
     }
 }
@@ -1364,6 +1385,126 @@ fn replace_the_window_key(fixture: &Fixture) {
         fixture.release();
     }
     fixture.go_to("global/window");
+}
+
+/// Takes the window's key for "Skip the next copy".
+fn take_the_window_key(fixture: &Fixture) {
+    fixture.go_to("global/command/skip-next");
+    fixture.press(Key::Return);
+    for _ in 0..2 {
+        fixture.record("KeyV", false, true, true);
+        fixture.release();
+    }
+}
+
+fn hover_word(fixture: &Fixture, row: usize, word: &str) -> LogicalPosition {
+    let row = &fixture.rows_in_view()[row];
+    let at = row.absolute_position();
+    fixture.send(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(at.x + 80.0, at.y + row.size().height / 2.0),
+    });
+    let word = ElementHandle::find_by_accessible_label(&fixture.frame, word)
+        .next()
+        .unwrap();
+    let (at, size) = (word.absolute_position(), word.size());
+    LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
+}
+
+fn click_at(fixture: &Fixture, position: LogicalPosition) {
+    let button = PointerEventButton::Left;
+    fixture.send(WindowEvent::PointerMoved { position });
+    fixture.send(WindowEvent::PointerPressed { position, button });
+    fixture.send(WindowEvent::PointerReleased { position, button });
+}
+
+#[test]
+fn a_refused_move_shows_on_the_row_that_is_left_without_its_key() {
+    let fixture = Fixture::new();
+    let keys = fixture.key("global/window");
+    // The system hands the key to nobody once the window has given it up.
+    fixture
+        .app
+        .borrow()
+        .system
+        .refused
+        .borrow_mut()
+        .insert(keys, HotkeyProblem::Taken);
+    take_the_window_key(&fixture);
+    assert!(fixture.list().get_message().contains("another program"));
+    let window = fixture.model.row_data(0).unwrap();
+    assert!(window.broken, "{}", window.note);
+}
+
+#[test]
+fn a_standard_key_by_mouse_opens_the_recorder_in_view() {
+    let fixture = Fixture::new();
+    // The window loses its key, and then another row is marked, far from it.
+    take_the_window_key(&fixture);
+    fixture.go_to("global/command/skip-next");
+    let standard = words(&fixture.app.borrow().lang).standard;
+    let at = hover_word(&fixture, 0, &standard);
+    click_at(&fixture, at);
+    fixture.settle();
+    assert_eq!(fixture.list().get_recording(), "global/window");
+    assert_eq!(fixture.marked().id, "global/window");
+}
+
+#[test]
+fn a_second_click_does_not_hit_the_word_that_moved_under_the_pointer() {
+    let fixture = Fixture::new();
+    fixture.go_to("global/window");
+    fixture.press(Key::Return);
+    fixture.record("KeyJ", true, false, true);
+    fixture.release();
+    let remove = words(&fixture.app.borrow().lang).remove;
+    let at = hover_word(&fixture, 0, &remove);
+    click_at(&fixture, at);
+    wait(100);
+    click_at(&fixture, at);
+    wait(5);
+    assert_eq!(fixture.key("global/window"), "");
+}
+
+#[test]
+fn a_click_on_another_row_ends_the_recorder() {
+    let fixture = Fixture::new();
+    fixture.press(Key::Return);
+    let row = &fixture.rows_in_view()[2];
+    let at = row.absolute_position();
+    click_at(&fixture, LogicalPosition::new(at.x + 80.0, at.y + 10.0));
+    wait(5);
+    assert_eq!(fixture.list().get_recording(), "");
+}
+
+#[test]
+fn a_quick_second_enter_is_not_recorded_as_the_key() {
+    let fixture = Fixture::new();
+    fixture.go_to("window/paste-plain");
+    fixture.list().invoke_record("window/paste-plain".into());
+    wait(5);
+    fixture.down("Enter", false, false, false, false);
+    fixture.up("Enter");
+    assert_eq!(fixture.list().get_recording(), "window/paste-plain");
+    assert_eq!(fixture.key("window/paste-plain"), "Shift+Enter");
+}
+
+#[test]
+fn a_key_that_the_search_field_edits_with_is_taken_with_a_warning() {
+    let fixture = Fixture::new();
+    fixture.go_to("window/delete");
+    fixture.press(Key::Return);
+    fixture.record("KeyV", true, false, false);
+    assert!(fixture.list().get_message().contains("search field"));
+    fixture.release();
+    assert!(note(&fixture, "window/delete").contains("search field"));
+}
+
+#[test]
+fn the_window_row_says_how_to_open_it_once_its_key_is_removed() {
+    let fixture = Fixture::new();
+    fixture.press(Key::Delete);
+    let said = note(&fixture, "global/window");
+    assert!(said.contains("start it again"), "{said}");
 }
 
 fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {

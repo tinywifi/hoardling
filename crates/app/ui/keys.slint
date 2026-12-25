@@ -126,7 +126,7 @@ component Line inherits VerticalLayout {
                             color: root.ink;
                         }
 
-                        if row.pointed && !root.recording && !root.data.key.is-empty: Word {
+                        if row.pointed && !root.recording && (!root.data.key.is-empty || root.data.broken): Word {
                             text: KeyList.words.remove;
                             marked: root.selected;
                             subject: root.data.id;
@@ -140,6 +140,8 @@ component Line inherits VerticalLayout {
                             marked: root.selected;
                             subject: root.data.id;
                             chosen => {
+                                // The recorder may open, and it has to be seen.
+                                root.picked();
                                 root.changing();
                                 KeyList.reset(root.data.id);
                             }
