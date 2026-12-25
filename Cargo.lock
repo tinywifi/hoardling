@@ -888,7 +888,7 @@ checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
  "cc",
  "pkg-config",
- "sqlcipher-src 421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2",
+ "sqlcipher-src 421.0.0",
  "sqlite-wasm-rs",
  "vcpkg",
 ]
@@ -1634,9 +1634,10 @@ dependencies = [
 
 [[package]]
 name = "sqlcipher-src"
-version = "421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbcf02307df45f68565e0dcba007c21db0973d911f1fd5956b24a2cea3f3f899"
+version = "421.0.0"
+dependencies = [
+ "sqlcipher-src 422.0.0+sqlcipher-4.22.0-sqlite-3.55.0-libtomcrypt-1.18.2",
+]
 
 [[package]]
 name = "sqlcipher-src"

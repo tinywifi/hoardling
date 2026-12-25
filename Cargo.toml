@@ -85,3 +85,7 @@ blake2.opt-level = 3
 cbc.opt-level = 3
 hmac.opt-level = 3
 sha2.opt-level = 3
+
+# For the reason see its manifest.
+[patch.crates-io]
+sqlcipher-src = { path = "vendor/sqlcipher-src" }
