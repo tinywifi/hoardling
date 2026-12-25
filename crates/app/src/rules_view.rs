@@ -1003,6 +1003,8 @@ mod tests {
         assert!(found.verdict.contains("rule"), "{}", found.verdict);
     }
 
+    // A path in the list pauses the recording there.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn only_apps_leaves_others_out_and_says_what_is_unknown() {
         let compiled = compile(

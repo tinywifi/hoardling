@@ -177,6 +177,10 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   **Expected:** the preview names the right program, or says that it is a guess.
 - [ ] Copy a file in Explorer and use paste path, paste name and open folder.
   **Expected:** right results.
+- [ ] Copy a file in Explorer, use a key that pastes a buffer, then paste in
+  another folder. **Expected:** the file arrives there. Also run `cargo test -p
+  hoardling-sys --test windows_clipboard -- --ignored --nocapture file_manager`
+  and write down the formats it lists.
 - [ ] Edit a clip in another program: Notepad from the Store, VS Code that is
   already running, and an image editor. Save twice. Then quit Hoardling while one
   is open. **Expected:** each save comes back; quitting warns.
