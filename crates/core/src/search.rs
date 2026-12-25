@@ -837,26 +837,38 @@ fn token_spans(input: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-// The length of a filter like in:"my group" at the start of the text.
+// The length of a filter like in:"my group" at the start of the text. While the
+// second quote is not typed yet, all that follows is the value.
 fn quoted_filter(text: &str) -> Option<usize> {
-    let open = text.find(":\"")? + 2;
-    let close = open + text[open..].find('"')? + 1;
-    let one_word = !text[..open].contains(char::is_whitespace);
+    let (name, value) = text.split_once(":\"")?;
+    let Some(len) = value.find('"') else {
+        return is_filter(name).then_some(text.len());
+    };
+    let close = name.len() + 2 + len + 1;
+    let one_word = !name.contains(char::is_whitespace);
     let ends = text[close..].chars().next().is_none_or(char::is_whitespace);
     (one_word && ends).then_some(close)
 }
+
+fn is_filter(name: &str) -> bool {
+    FILTERS.iter().any(|f| f.eq_ignore_ascii_case(name))
+}
+
+const FILTERS: [&str; 8] = [
+    "kind", "app", "in", "window", "page", "is", "since", "until",
+];
 
 // Returns false when the token is not a filter, so it is searched as text.
 fn apply_filter(q: &mut Query, token: &str, zone: Zone) -> Result<bool, QueryError> {
     let Some((name, value)) = token.split_once(':') else {
         return Ok(false);
     };
-    let value = value
-        .strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(value);
+    let quoted = value.strip_prefix('"');
+    let value = quoted.map_or(value, |v| v.strip_suffix('"').unwrap_or(v));
+    let value = &*one_space(value);
     if value.is_empty() {
-        return Ok(false);
+        // Between quotes the value is still to come.
+        return Ok(quoted.is_some() && is_filter(name));
     }
     let bad = || QueryError::Filter {
         name: name.to_string(),
@@ -906,13 +918,14 @@ impl Zone {
 // zone; `until` includes the whole day, so it means the start of the next one.
 // A date with a time means that moment for both.
 fn parse_time(v: &str, zone: Zone, end_of_day: bool) -> Option<i64> {
+    let v = &*v.to_ascii_lowercase();
     if let Some(ms) = parse_span(v) {
         return Some(zone.now.saturating_sub(ms));
     }
-    let day = match v.to_ascii_lowercase().as_str() {
+    let day = match v {
         "today" => zone.today(),
         "yesterday" => zone.today() - 1,
-        _ => match v.split_once(['T', 't']) {
+        _ => match v.split_once('t') {
             Some((date, clock)) => {
                 return Some(zone.day_start(parse_date(date)?) + parse_clock(clock)?);
             }

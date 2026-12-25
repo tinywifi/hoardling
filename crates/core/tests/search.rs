@@ -484,6 +484,45 @@ fn a_backslash_before_a_wildcard() {
 }
 
 #[test]
+fn a_filter_waits_for_its_second_quote() {
+    let mut store = store_with(&["one", "two"]);
+    let two = store.recent(1, None).unwrap()[0].id;
+    let group = store.group_at(&["tax papers 2026".to_string()]).unwrap();
+    store.set_group(&[two], group).unwrap();
+    for input in [
+        "in:\"tax papers 2026",
+        "in:\"tax papers 2026 ",
+        "IN:\"Tax  papers\n2026\"",
+        "two in:\"tax papers 2026",
+        "in:\"tax papers 2026\" two",
+    ] {
+        assert_eq!(find(&store, input), ["two"], "{input:?}");
+    }
+    assert!(find(&store, "in:\"tax pap").is_empty());
+    // Nothing is asked for yet.
+    assert_eq!(find(&store, "in:\"").len(), 2);
+    assert_eq!(find(&store, "one in:\"\""), ["one"]);
+    // This is no filter.
+    let store = store_with(&["say:\"hi there"]);
+    assert_eq!(find(&store, "say:\"hi there").len(), 1);
+}
+
+#[test]
+fn filters_ignore_capital_letters() {
+    for (input, same) in [
+        ("SINCE:3D", "since:3d"),
+        ("until:2H", "until:2h"),
+        ("since:1W", "since:1w"),
+        ("since:Today", "since:today"),
+    ] {
+        let parse = |input| Query::parse(input, NOW, 0).unwrap();
+        let (a, b) = (parse(input), parse(same));
+        assert_eq!((a.after, a.before), (b.after, b.before), "{input}");
+        assert!(a.after.or(a.before).is_some());
+    }
+}
+
+#[test]
 fn a_pasted_page_is_searched_by_its_beginning() {
     let page: String = (0..400).map(|i| format!("line {i} of it\n")).collect();
     let start: String = page.chars().take(600).collect();

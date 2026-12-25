@@ -242,8 +242,8 @@ fn in_filter_covers_subgroups() {
     assert_eq!(find(&store, "in:\"работа 1\" /word [ab]/"), all[1..]);
     assert_eq!(find(&store, "in:Inner"), all[..2]);
     assert!(find(&store, "in:nowhere").is_empty());
-    // Without a closing quote it is a name like any other.
-    assert!(find(&store, "in:\"inner").is_empty());
+    // The second quote may still be missing.
+    assert_eq!(find(&store, "in:\"inner"), all[..2]);
 }
 
 #[test]
