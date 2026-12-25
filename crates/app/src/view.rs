@@ -2,7 +2,7 @@ use crate::cli::Command;
 use crate::clipboard::{self, Aim, Done, Requests};
 use crate::direction::is_rtl;
 use crate::footer;
-use crate::instance::Answer;
+use crate::instance::{Answer, wait_for_the_end};
 use crate::preview::{Content, Preview};
 use crate::settings::{self, Loaded};
 use crate::startup::{LoginEntry, check_login_entry};
@@ -62,8 +62,10 @@ pub fn post(call: Call) {
 }
 
 /// Hands a command from the command line to `post`. Runs on the thread of the channel, which must not
-/// panic and answers nobody else in the meantime, so long work belongs to the worker.
+/// panic and answers nobody else in the meantime, so long work belongs to the worker. Does not come
+/// back from `quit`.
 pub fn obey(command: Command, post: impl FnOnce(Call)) -> Answer {
+    let quits = command == Command::Quit;
     post(match command {
         Command::Start { hidden: true } => return Ok(Vec::new()),
         Command::Start { hidden: false } | Command::Show => Box::new(|view| view.open()),
@@ -73,6 +75,9 @@ pub fn obey(command: Command, post: impl FnOnce(Call)) -> Answer {
         Command::Quit => Box::new(|view| view.quit()),
         _ => return Err("this version of Hoardling cannot do that yet".into()),
     });
+    if quits {
+        wait_for_the_end();
+    }
     Ok(Vec::new())
 }
 

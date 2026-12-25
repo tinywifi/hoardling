@@ -1,3 +1,5 @@
+use crate::cli::Command;
+use crate::instance::{self, Answer, Claim, Server};
 use crate::update::{Fetch, Update, UpdateError, latest};
 use hoardling_sys::Error;
 use std::fs::{self, OpenOptions};
@@ -6,6 +8,40 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use hoardling_sys::autostart::Entry as LoginEntry;
+
+/// The place of the first instance, or as an error what the one that has it answered.
+pub fn first_or_sent(dir: &Path, command: &Command) -> Result<Server, Answer> {
+    let opens = matches!(command, Command::Start { hidden: false } | Command::Show);
+    if opens {
+        allow_to_come_forward();
+    }
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let client = match instance::claim(dir) {
+            Ok(Claim::First(server)) => return Ok(server),
+            Ok(Claim::Running(client)) => client,
+            Err(e) => return Err(Err(format!("{} cannot be used: {e}", dir.display()))),
+        };
+        match client.send(command) {
+            Ok(answer) => return Err(answer),
+            // It was about to end. Only a start can safely be sent twice.
+            Err(_) if opens && tries == 1 => {}
+            Err(e) => return Err(Err(e.to_string())),
+        }
+    }
+}
+
+/// The Hoardling that is running can bring its window to the front only if the program in front lets
+/// it, and that is this one, or the console it was started from.
+fn allow_to_come_forward() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        // SAFETY: takes no pointers.
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginCheck {
