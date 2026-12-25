@@ -181,8 +181,8 @@ impl BackupPlan {
     /// - It opens the file read-only and with `immutable=1`, or SQLite would take over a log that
     ///   others put beside it.
     /// - It asks `hoardling_core::holds_only_ours` before anything else, because a file from outside
-    ///   can hold a condition that `PRAGMA quick_check` would work on for hours. A check that was
-    ///   given up counts as `None`.
+    ///   can hold a condition that `PRAGMA quick_check` would work on for hours. `quick_check` comes
+    ///   after it. A check that was given up counts as `None`.
     ///
     /// Only what a list in the data folder names is counted, checked and removed. Whoever can write
     /// to the backup folder can make files with the same names, and a hard link to a file of the
@@ -353,37 +353,35 @@ impl BackupPlan {
         } else {
             None
         };
-        let key_beside = key_file(&path);
+        let mut stays = false;
         let made = (|| {
-            let mut files = Vec::new();
             // First, because without it nobody can open the backup.
-            if let Some(key) = key {
-                files.push((put(disk, key, &key_beside)?, &key_beside));
-            }
-            files.push((put(disk, source, &temporary)?, &temporary));
+            let key = key.map(|key| NewFile::copy(disk, key, key_file(&path)));
+            let key = key.transpose().map_err(|e| trouble(&e))?;
+            let file = NewFile::copy(disk, source, temporary).map_err(|e| trouble(&e))?;
             // Before it has its name, because a backup that is not on the list stays for ever.
             list.push(new);
             write_list(&id_file, &list).map_err(|_| Trouble::OwnFolder)?;
-            // Whoever may delete in the folder can have put another file there.
-            for (file, at) in &files {
-                if !volume::is_same_file(file, at).map_err(|e| trouble(&e))? {
+            for made in key.iter().chain([&file]) {
+                if !made.is_ours().map_err(|e| trouble(&e))? {
                     return Err(Trouble::Replaced);
                 }
             }
-            drop(files);
-            disk.rename(&temporary, &path).map_err(|e| trouble(&e))?;
-            check(&path).ok_or(Trouble::NotReadable)
+            file.rename(&path).map_err(|e| trouble(&e))?;
+            let clips = check(&path);
+            stays = clips.is_some() || disk.remove(&path).is_err();
+            if let Some(key) = key.filter(|_| stays) {
+                key.keep();
+            }
+            clips.ok_or(Trouble::NotReadable)
         })();
         let clips = match made {
             Ok(clips) => clips,
             Err(trouble) => {
-                // Only a file that cannot be read has its name already. Before that, the name can
-                // belong to a file of others.
-                if trouble != Trouble::NotReadable || disk.remove(&path).is_ok() {
+                // Its name can belong to a file of others now.
+                if !stays {
                     list.retain(|b| *b != new);
                     let _ = write_list(&id_file, &list);
-                    remove_ours(disk, &temporary);
-                    remove_ours(disk, &key_beside);
                 }
                 return Err(trouble);
             }
@@ -475,15 +473,59 @@ fn with_end(path: &Path, end: &str) -> PathBuf {
     name.into()
 }
 
-/// Copies into a new file that only the user can open, and through the open file, so that a file
-/// which others put in its place gets nothing.
-fn put(disk: &impl Disk, mut from: File, to: &Path) -> Result<File, Trouble> {
-    let done = new_private_file(to).and_then(|mut file| {
-        io::copy(&mut from, &mut file)?;
-        disk.flush(&file).or_else(without_flushing)?;
-        Ok(file)
-    });
-    done.map_err(|e| trouble(&e))
+/// A new file in the backup folder. It goes again unless it is kept or renamed, but nothing that
+/// others put in its place goes with it.
+struct NewFile<'a, D: Disk> {
+    disk: &'a D,
+    at: PathBuf,
+    file: Option<File>,
+}
+
+impl<'a, D: Disk> NewFile<'a, D> {
+    /// Copies into a file that only the user can open, and through the open file, so that one which
+    /// others put in its place gets nothing.
+    fn copy(disk: &'a D, mut from: File, at: PathBuf) -> io::Result<Self> {
+        let file = Some(new_private_file(&at)?);
+        let new = NewFile { disk, at, file };
+        if let Some(mut file) = new.file.as_ref() {
+            io::copy(&mut from, &mut file)?;
+            disk.flush(file).or_else(without_flushing)?;
+        }
+        Ok(new)
+    }
+
+    fn is_still_there(&self) -> io::Result<bool> {
+        let file = self.file.as_ref();
+        file.map_or(Ok(false), |file| volume::is_same_file(file, &self.at))
+    }
+
+    /// Some drives show every file as one of another account. A backup there would never be counted
+    /// or removed, so there is none.
+    fn is_ours(&self) -> io::Result<bool> {
+        Ok(self.is_still_there()? && !self.disk.is_foreign(&self.at)?)
+    }
+
+    fn keep(mut self) {
+        self.file = None;
+    }
+
+    fn rename(mut self, to: &Path) -> io::Result<()> {
+        // Not every drive renames an open file.
+        self.file = None;
+        let renamed = self.disk.rename(&self.at, to);
+        if renamed.is_err() {
+            remove_ours(self.disk, &self.at);
+        }
+        renamed
+    }
+}
+
+impl<D: Disk> Drop for NewFile<'_, D> {
+    fn drop(&mut self) {
+        if matches!(self.is_still_there(), Ok(true)) {
+            let _ = self.disk.remove(&self.at);
+        }
+    }
 }
 
 fn remove_ours(disk: &impl Disk, path: &Path) {
@@ -1141,7 +1183,7 @@ mod tests {
 
     impl Disk for Theirs {
         fn is_foreign(&self, file: &Path) -> io::Result<bool> {
-            let text = fs::read_to_string(file)?;
+            let text = String::from_utf8_lossy(&fs::read(file)?).into_owned();
             Ok(self.0.iter().any(|word| text.contains(word)))
         }
     }
@@ -1429,17 +1471,25 @@ mod tests {
             assert_eq!(ran.again_in, Some(FIRST_PAUSE));
             assert!(old.exists());
             assert_eq!(s.listed(), [format!("1 {}", seconds(0))]);
-            // One that belongs to another account is not ours to remove.
-            let mut names = s.names();
-            assert_eq!(names.len(), 1 + usize::from(theirs), "{text}");
-            if theirs {
-                let left = names.pop().unwrap();
-                assert!(left.ends_with(".db.tmp"));
-                assert_eq!(
-                    fs::read_to_string(s.folder.path().join(left)).unwrap(),
-                    text
-                );
-            }
+            // It is not the one we made, so it is not ours to remove.
+            let left = s.names().pop().unwrap();
+            assert!(left.ends_with(".db.tmp"));
+            assert_eq!(
+                fs::read_to_string(s.folder.path().join(left)).unwrap(),
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn a_drive_that_shows_our_files_as_those_of_others_is_not_filled() {
+        let mut s = Setup::new(1);
+        fs::write(key_file(&s.data.path().join(HISTORY)), "key").unwrap();
+        for day in 0..3 {
+            let ran = (s.plan).run_on(&Theirs(&[""]), &s.settings, at(day), noise, |_| Some(1));
+            let tell = (day == 0).then_some(Trouble::Replaced);
+            assert_eq!(ran.step, Step::Failed { tell });
+            assert!(s.names().is_empty() && s.listed().is_empty());
         }
     }
 
@@ -1680,8 +1730,9 @@ mod tests {
 
     #[test]
     fn without_its_key_file_a_backup_does_not_count_as_made() {
+        type Act = fn(&Path) -> io::Result<()>;
         /// Does something to the new key file before the backup is there.
-        struct AtKey(PathBuf, fn(&Path) -> io::Result<()>);
+        struct AtKey(PathBuf, Act);
         impl Disk for AtKey {
             fn flush(&self, _: &File) -> io::Result<()> {
                 let names = self.list(&self.0)?;
@@ -1693,8 +1744,7 @@ mod tests {
         }
         let full = |_: &Path| Err(ErrorKind::StorageFull.into());
         let swap = |key: &Path| fs::remove_file(key).and_then(|()| fs::write(key, "theirs"));
-        let cases: [(fn(&Path) -> io::Result<()>, _); 2] =
-            [(full, Trouble::Full), (swap, Trouble::Replaced)];
+        let cases: [(Act, _); 2] = [(full, Trouble::Full), (swap, Trouble::Replaced)];
         for (act, trouble) in cases {
             let mut s = Setup::new(1);
             fs::write(key_file(&s.data.path().join(HISTORY)), "key").unwrap();
@@ -1705,6 +1755,13 @@ mod tests {
             let ran = (s.plan).run_on(&disk, &s.settings, at(1), noise, |_| Some(1));
             let tell = Some(trouble);
             assert_eq!(ran.step, Step::Failed { tell });
+            // What somebody put there goes at the next run.
+            assert_eq!(
+                s.names().len(),
+                2 + usize::from(trouble == Trouble::Replaced)
+            );
+            s.plan.failure = None;
+            s.plan.run(&s.settings, at(0), noise, |_| Some(1));
             assert_eq!(s.names(), before);
             assert_eq!(s.listed().len(), 1);
         }
