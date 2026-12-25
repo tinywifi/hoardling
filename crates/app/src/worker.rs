@@ -33,7 +33,8 @@ const NOT_OPEN: &str = "the history is not open";
 pub(crate) const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
 
 /// Nobody but the worker has the history open while this runs. It gives the history to go on with,
-/// or none when that one has to stay closed.
+/// or none when that one has to stay closed. A panic in it ends the released Hoardling at once, and so
+/// can the computer: at every moment it has to leave a history that opens at the next start.
 pub type Reopening = Box<dyn FnOnce() -> (Option<Store>, Call) + Send>;
 
 /// It gets `None` while the history is not open.
@@ -65,7 +66,9 @@ pub enum Job {
     /// `Store::delete_now` or `Store::end_undo`, or the text stays in the file for a while.
     Purge,
     /// Work that one part of the app brings along. What it gives back is called on the UI thread. It
-    /// holds up every other job, copies too.
+    /// holds up every other job, copies too, and nothing limits what waits behind it. So work of more than
+    /// a second belongs into `Reopen` or into steps that send the next one. A panic in it ends the released
+    /// Hoardling at once.
     With(Box<dyn FnOnce(&mut Store) -> Call + Send>),
     /// Work that only looks, for a page that wants to know something. Unlike `With` it does not count as a
     /// change: a page that asks again after each `Changed` would never come to rest.
@@ -331,6 +334,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 (self.reply)(Reply::Then(call));
             }
+            // Only without `panic = "abort"`, as in the tests.
             Err(_) => {
                 let why = "The work on the history broke off, so the history is closed until Hoardling starts again";
                 (self.reply)(Reply::Problem(why.into()));
