@@ -12,6 +12,21 @@ pub fn trim_nul(data: &[u8]) -> &[u8] {
     &data[..end]
 }
 
+/// The PNG up to its last chunk. A program can hand it over in more memory than it
+/// needs, and the rest holds anything.
+pub fn trim_png(data: &[u8]) -> &[u8] {
+    let mut at = 8;
+    while let Some(chunk) = data.get(at..).and_then(|rest| rest.first_chunk::<8>()) {
+        let [length @ .., _, _, _, _] = chunk;
+        // The length leaves out itself, the name and the checksum, four bytes each.
+        at += u32::from_be_bytes(*length) as usize + 12;
+        if chunk.ends_with(b"IEND") {
+            return data.get(..at).unwrap_or(data);
+        }
+    }
+    data
+}
+
 fn u16_at(d: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(*d.get(at..)?.first_chunk()?))
 }
@@ -322,6 +337,21 @@ fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_png_ends_with_its_last_chunk() {
+        let png = encode_png(2, 1, vec![1, 2, 3, 255, 4, 5, 6, 0]).unwrap();
+        assert_eq!(trim_png(&png), png);
+        let mut roomy = png.clone();
+        roomy.extend(b"\0\0\0\0IEND and what was there before");
+        assert_eq!(trim_png(&roomy), png);
+        // One that is cut off stays as it is, and so does one that lies about a length.
+        for end in [0, 7, 8, 15, 20, png.len() - 1] {
+            assert_eq!(trim_png(&png[..end]), &png[..end]);
+        }
+        roomy[8..12].fill(0xFF);
+        assert_eq!(trim_png(&roomy), roomy);
+    }
 
     #[test]
     fn a_bitmap_with_too_many_pixels_is_told_from_a_broken_one() {

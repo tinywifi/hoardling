@@ -395,6 +395,12 @@ fn image_round_trip() {
         data(&read_capture(), "image/png"),
         Some(png_bytes.as_slice())
     );
+
+    // The memory can be larger than the picture in it.
+    let mut roomy = png_bytes.clone();
+    roomy.extend([7; 9]);
+    raw_set(&[(format_id("PNG"), roomy)]);
+    assert_eq!(data(&read_capture(), "image/png"), Some(&*png_bytes));
 }
 
 #[test]

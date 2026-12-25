@@ -684,7 +684,11 @@ fn convert_one(raw: RawFormat, ids: &Ids) -> Option<Format> {
         data
     } else if id == CF_DIBV5 || id == CF_DIB {
         convert::dib_to_png(&data)?
+    } else if id == ids.png || id == ids.png_mime {
+        data.truncate(convert::trim_png(&data).len());
+        data
     } else {
+        // Nothing public says where these end, so the memory counts.
         data
     };
     Some(Format { name, data })
@@ -1041,7 +1045,7 @@ unsafe extern "system" fn window_proc(
 mod convert {
     pub use hoardling_core::windows_formats::{
         MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, oversized_dib, trim_nul,
-        utf16_text,
+        trim_png, utf16_text,
     };
 
     const HTML_PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";

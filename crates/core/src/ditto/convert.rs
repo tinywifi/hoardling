@@ -1,6 +1,6 @@
 use super::MAX_CLIP_BYTES;
 use crate::windows_formats::{
-    dib_to_png, hdrop_to_uris, html_fragment, is_png, trim_nul, utf16_text,
+    dib_to_png, hdrop_to_uris, html_fragment, is_png, trim_nul, trim_png, utf16_text,
 };
 
 const BAD_PICTURE: &str = "the picture is damaged or of an unknown type";
@@ -60,7 +60,10 @@ pub fn data(name: &str, mut data: Vec<u8>) -> Result<Vec<u8>, &'static str> {
             data.truncate(trim_nul(&data).len());
             data
         }
-        "PNG" | "image/png" if is_png(&data) => data,
+        "PNG" | "image/png" if is_png(&data) => {
+            data.truncate(trim_png(&data).len());
+            data
+        }
         "PNG" | "image/png" => return Err(BAD_PICTURE),
         "CF_DIB" | "CF_DIBV5" => dib_to_png(&data).ok_or(BAD_PICTURE)?,
         "CF_HDROP" => hdrop_to_uris(&data, &ansi_text)
