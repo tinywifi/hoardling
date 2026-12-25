@@ -1,7 +1,10 @@
 # Releasing Hoardling
 
 `.github/workflows/release.yml` builds these files and checks them on real
-machines. It publishes nothing.
+machines. It makes no release, but in a public repository everybody who is
+signed in to GitHub can download the files of a run, before anybody has tried
+them. A file with a serious fault therefore needs a new version number, even if
+it was never released.
 
 | File | What it is |
 | --- | --- |
@@ -15,18 +18,24 @@ machines. It publishes nothing.
 
 1. Set `version` in the workspace `Cargo.toml`, build once so `Cargo.lock`
    follows, and commit.
-2. Tag that commit `v<version>` and push the tag. The workflow stops if the tag
+2. Wait until `ci.yml` is green for exactly that commit, start `macos.yml` for it
+   by hand, and try the points marked "First" in
+   [manual-checks.md](manual-checks.md). The release workflow runs none of the
+   tests of the code.
+3. Tag that commit `v<version>` and push the tag. The workflow stops if the tag
    and `Cargo.toml` disagree. It can also be started by hand from the Actions
    page, without a tag, to try a build.
-3. Download the artifact called `Hoardling-<version>`. It holds all the files.
-4. Install it on a real desktop of each system and try the hotkey, the tray icon
+4. Download the artifact called `Hoardling-<version>` within 14 days. It holds all
+   the files.
+5. Install it on a real desktop of each system and try the hotkey, the tray icon
    and pasting. The workflow cannot test those.
-5. Create a draft release on GitHub for the tag and upload the files and
-   `SHA256SUMS`.
-6. Write and sign the update manifest as [updates.md](updates.md) says, and
+6. Create a draft release on GitHub for the tag and upload the files and
+   `SHA256SUMS`. Its notes say how to open the app and how to remove it, as
+   [below](#what-people-see).
+7. Write and sign the update manifest as [updates.md](updates.md) says, and
    upload it and its signature to the same draft. Give `windows-x86_64` and
    `windows-aarch64` the same setup file.
-7. Publish the draft.
+8. Publish the draft.
 
 Every normal release needs that manifest. Copies already installed read it from
 whatever GitHub calls the latest release, so a release without one breaks every
@@ -51,9 +60,9 @@ positive. Microsoft takes reports at
 
 ## Signing
 
-A build without certificates still works, and the log says "Not signed". Windows
-SmartScreen and macOS Gatekeeper then warn people who download it. Signing starts
-as soon as these secrets exist in the `release` environment:
+A build without certificates still works, and the log says "Not signed", but
+[some people cannot open it](#what-people-see) without help. Signing starts as
+soon as these secrets exist in the `release` environment:
 
 | Secret | Contents |
 | --- | --- |
@@ -96,7 +105,26 @@ them.
 
 Without a Developer ID certificate the macOS app is signed ad hoc. macOS ties the
 Accessibility permission to the signature, so people have to grant it again after
-every unsigned update.
+every unsigned update. If the login unlocks an encrypted history, macOS may also ask
+again whether Hoardling may read its entry in the keychain. That was not tried.
+
+## What people see
+
+Put this into the notes of every release, as far as it applies.
+
+| System | Without a certificate | With one |
+| --- | --- | --- |
+| Windows | SmartScreen says "Windows protected your PC". "More info" and then "Run anyway" start the file | The same, until the file has a reputation. An expensive EV certificate no longer changes that |
+| Windows with Smart App Control on | The file is blocked, and Windows has no way to allow a single program | Allowed |
+| macOS 15 or later | A double click does not open the app. After trying once, "Open Anyway" in System Settings, Privacy & Security, does | Opens after one question, if the app is also notarized |
+
+This follows the pages of [Microsoft](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+and [Apple](https://support.apple.com/en-us/102445). It was not tried with a
+finished file. Do not advise anybody to switch a protection off.
+
+How to remove Hoardling: on Windows through Settings, Apps; on a Mac as
+[described below](#macos). Both leave scheduled backups in the folder that was
+chosen for them.
 
 ## Windows
 
@@ -136,7 +164,9 @@ Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="%LO
 
 The first installs or updates, and fails with an exit code other than 0 if
 Hoardling does not close. The second ends it by force in that case, and is meant
-for silent updates. The third installs into another folder, which later updates
+for silent updates. Hoardling is not running after a silent update, so start
+`hoardling.exe` in the program folder afterwards, or it records nothing until the
+next login. The third installs into another folder, which later updates
 find again. `/LOG="<file>"` writes down what happened. The fourth uninstalls and
 always keeps clips and settings. Only the box in the uninstaller's window, which
 starts empty, deletes them. The box is only there when they are in the usual
@@ -175,7 +205,10 @@ see what a program loads by name while it runs.
 
 The identifier must stay the same for good, because macOS files permissions under
 it. There is no uninstaller: quit Hoardling, move the app to the Bin, and delete
-the two paths above if they should go too.
+the two paths above if they should go too. If the history was encrypted and the
+login unlocked it, also delete the entry "Hoardling history" in Keychain Access:
+with it, an old copy of the history can still be opened. Scheduled backups stay in
+the folder that was chosen for them.
 
 ## Building the files locally
 

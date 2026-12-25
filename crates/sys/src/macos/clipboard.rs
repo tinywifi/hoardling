@@ -303,6 +303,20 @@ fn has_private_item(types: &[Vec<String>]) -> bool {
         .any(|t| t == OWN_TYPE || PRIVATE_TYPES.contains(&t.as_str()))
 }
 
+/// For a second look after a read, since an app can add its mark after the text, which does
+/// not raise the number. macOS answers from memory for some milliseconds, but not once data
+/// was read in between: then items that are asked for anew know of the mark (199 of 200
+/// tries on macOS 26, and none of 100 without a read).
+pub(super) fn is_private_by_now(pb: &NSPasteboard) -> bool {
+    let items = pb.pasteboardItems().map(|items| items.to_vec());
+    let types: Vec<_> = items.iter().flatten().map(|item| item.types()).collect();
+    let has = |is: &dyn Fn(&str) -> bool| {
+        let mut names = types.iter().flat_map(|types| types.iter());
+        names.any(|ty| is(&ty.to_string()))
+    };
+    has(&|ty| PRIVATE_TYPES.contains(&ty)) && !has(&|ty| ty == OWN_TYPE)
+}
+
 /// Clearing raises the number and the data comes after that, which nobody tells us
 /// about. So an empty clipboard is looked at again for a moment. Gives nothing if
 /// there is a newer copy by then.
@@ -335,8 +349,6 @@ fn read_pasteboard(
         .iter()
         .map(|item| item.types().iter().map(|t| t.to_string()).collect())
         .collect();
-    // An app that adds its mark after this look gets past it: that does not raise the
-    // number, and for the same number macOS goes on telling us the same names.
     if items.is_empty() || has_private_item(&types) {
         return Ok(None);
     }
@@ -426,6 +438,9 @@ fn read_pasteboard(
         for source in &mut sources {
             source.page_address = address.clone();
         }
+    }
+    if is_private_by_now(&pb) {
+        return Ok(None);
     }
     let changed = pb.changeCount() != before;
     match judge(access, reads.tried, reads.got, changed) {

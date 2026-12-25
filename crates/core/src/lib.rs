@@ -13,6 +13,8 @@ mod expire;
 mod incoming;
 #[cfg(feature = "store")]
 pub mod lock;
+#[cfg(feature = "store")]
+mod marks;
 mod markup;
 pub mod qr;
 mod rules;
@@ -32,6 +34,8 @@ pub use clip::{Capture, ClipId, Format, Kind, is_png, percent_decode, png_size};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};
+#[cfg(feature = "store")]
+pub use marks::{Marker, Marks};
 pub use rules::{
     App, AppFormats, AppList, FileRule, Matched, PatternSpec, Problem, Reason, RuleEffect,
     RuleList, RulePart, RuleSpec, Rules, Seen, Source, Verdict, Wanted, is_blank_text,

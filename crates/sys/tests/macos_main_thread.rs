@@ -36,7 +36,7 @@ mod macos {
     use std::cell::{Cell, RefCell};
     use std::io::{self, BufRead, BufReader, Write};
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
     use std::rc::Rc;
     use std::sync::mpsc;
     use std::thread;
@@ -48,7 +48,6 @@ mod macos {
     const HANGS: &str = "hangs";
     const COPY_ALWAYS: &str = "HOARDLING_TEST_COPY_ALWAYS";
     const COPY_SLOWLY: &str = "HOARDLING_TEST_COPY_SLOWLY";
-    const SHOW_TYPES: &str = "HOARDLING_TEST_SHOW_TYPES";
     const TEXT: &str = "public.utf8-plain-text";
     const MARK: &str = "org.nspasteboard.ConcealedType";
     const OTHER_TYPES: [&str; 3] = ["public.html", "public.png", "org.chromium.source-url"];
@@ -65,17 +64,13 @@ mod macos {
         if std::env::var_os(COPY_SLOWLY).is_some() {
             copy_slowly();
         }
-        if std::env::var_os(SHOW_TYPES).is_some() {
-            println!("{}", types_seen());
-            return;
-        }
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 14] = [
+        let tests: [(&str, Test); 15] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -104,6 +99,10 @@ mod macos {
             (
                 "a_copy_that_is_still_being_written_is_waited_for",
                 a_copy_that_is_still_being_written_is_waited_for,
+            ),
+            (
+                "a_mark_that_comes_during_the_read_counts",
+                a_mark_that_comes_during_the_read_counts,
             ),
             (
                 "every_app_in_front_since_the_last_poll_is_judged",
@@ -428,50 +427,52 @@ mod macos {
         assert_eq!(next.capture.text(), Some("next"));
     }
 
-    fn a_copy_that_is_still_being_written_is_waited_for(_: &NSApplication) {
+    /// The program of `copy_slowly`, which has just emptied the clipboard.
+    fn slow_copy() -> (Child, ChildStdin, BufReader<ChildStdout>) {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .env(COPY_SLOWLY, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         assert_eq!(next_line(&mut stdout), "cleared");
+        (child, stdin, stdout)
+    }
+
+    fn a_copy_that_is_still_being_written_is_waited_for(_: &NSApplication) {
+        let (mut child, stdin, _stdout) = slow_copy();
         let late = clipboard::read(&|_| Wanted::All, Fields::default());
         let number = clipboard::change_number();
-        println!("number {number} once the text was there: {}", types_seen());
-
-        // macOS goes on telling us the names that it told us first, so a mark that
-        // comes now is not seen. Another program that has not looked yet may see it.
-        stdin.write_all(b"\n").unwrap();
-        let said = next_line(&mut stdout);
-        let number_after = clipboard::change_number();
-        let ours = types_seen();
-        println!("number {number_after} once it was marked: {ours}");
-        let own = std::env::current_exe().unwrap();
-        let other = Command::new(own).env(SHOW_TYPES, "1").output().unwrap();
-        let other = String::from_utf8_lossy(&other.stdout);
-        println!("as a new process sees it: {}", other.trim());
+        drop(stdin);
         let _ = child.wait();
 
         let late = late.unwrap().expect("the text that came late");
         assert_eq!(late.capture.text(), Some("late"));
         assert_eq!(late.number, number);
-        assert_eq!(said, "marked");
-        // If the second one fails, macOS has begun to tell us of a late mark, and the
-        // read should look at the names again before it gives out a copy.
-        assert!(other.contains(MARK), "a new process sees {other}");
-        assert!(!ours.contains(MARK), "we see {ours}");
     }
 
-    /// In both ways that the system has, since either could be an old answer.
-    fn types_seen() -> String {
-        let clipboard = NSPasteboard::generalPasteboard();
-        let all = clipboard.types().map(|types| types.to_vec());
-        let items = clipboard.pasteboardItems().map(|items| items.to_vec());
-        let of_items: Vec<_> = items.iter().flatten().map(|item| item.types()).collect();
-        format!("{all:?}, by item {of_items:?}")
+    fn a_mark_that_comes_during_the_read_counts(_: &NSApplication) {
+        let is_left_out = || {
+            let (mut child, stdin, stdout) = slow_copy();
+            let pipes = Cell::new(Some((stdin, stdout)));
+            // Asked after the names were looked at and before any data is.
+            let want = |_: &Source| {
+                if let Some((mut stdin, mut stdout)) = pipes.take() {
+                    stdin.write_all(b"\n").unwrap();
+                    assert_eq!(next_line(&mut stdout), "marked");
+                }
+                Wanted::All
+            };
+            let read = clipboard::read(&want, Fields::default());
+            let _ = child.wait();
+            assert!(pipes.take().is_none(), "it was private from the start");
+            read.unwrap().is_none()
+        };
+        // macOS answered with old names in 1 of 200 tries.
+        let left_out = (0..5).filter(|_| is_left_out()).count();
+        assert!(left_out >= 4, "{left_out} of 5 were left out");
     }
 
     /// What is read of a copy that is only promised, and what was asked of its app.
