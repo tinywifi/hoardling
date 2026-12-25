@@ -392,6 +392,7 @@ impl Store {
 
     /// Renames the history at `path`, together with its log and its key file, so
     /// that the next [`Store::open`] starts an empty one. Returns the new name.
+    /// It also works when the history itself is gone and only those two are left.
     /// No store may be open on it. Only for when the person asked for it.
     /// [`Rescue`](crate::Rescue) then copies its clips into the new one. Open that
     /// at once if the person wants it, because [`Store::open`] knows of it only
@@ -1591,7 +1592,9 @@ pub(crate) fn is_plain(path: &Path, may_be_in_use: bool) -> std::io::Result<bool
 
 fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
     let kept = free_name(path, why);
-    move_history(path, &kept, &ENDINGS)?;
+    if move_history(path, &kept, &ENDINGS)? == 0 {
+        return Err(std::io::Error::from(ErrorKind::NotFound).into());
+    }
     Ok(kept)
 }
 
@@ -1688,14 +1691,14 @@ fn free_name(path: &Path, why: &str) -> PathBuf {
 
 // The files beside the history go with it. The new database would throw away or
 // replay a log that belongs to the old one, and without its key file an encrypted
-// history is lost.
-fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<()> {
+// history is lost. Returns how many files there were.
+fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<usize> {
     let mut moved = Vec::new();
     for ending in endings {
         let (old, new) = (with_ending(from, ending), with_ending(to, ending));
         match std::fs::rename(&old, &new) {
             Ok(()) => moved.push((old, new)),
-            Err(e) if e.kind() == ErrorKind::NotFound && !ending.is_empty() => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => {
                 for (old, new) in moved {
                     let _ = std::fs::rename(new, old);
@@ -1704,7 +1707,7 @@ fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<()>
             }
         }
     }
-    Ok(())
+    Ok(moved.len())
 }
 
 fn with_ending(path: &Path, ending: &str) -> PathBuf {

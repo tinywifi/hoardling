@@ -503,6 +503,26 @@ fn a_crash_while_a_history_is_set_aside_leaves_its_files_together() {
 }
 
 #[test]
+fn a_history_of_which_only_the_key_is_left_can_be_set_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let nothing = Store::set_aside(&path);
+    assert!(
+        matches!(&nothing, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound),
+        "{nothing:?}"
+    );
+    for ending in [".key", "-wal"] {
+        fs::write(dir.path().join(format!("clips.db{ending}")), ending).unwrap();
+    }
+    let kept = Store::set_aside(&path).unwrap();
+    let name = kept.file_name().unwrap().to_str().unwrap();
+    let expected = [".key", "-wal"].map(|e| (format!("{name}{e}"), e.as_bytes().to_vec()));
+    assert_eq!(files_in(dir.path()), BTreeMap::from(expected));
+    Store::delete_set_aside(&kept).unwrap();
+    assert!(files_in(dir.path()).is_empty());
+}
+
+#[test]
 fn a_history_emptied_by_something_else_leaves_its_log_and_key() {
     let [_, log, key, _] = files_of_a_history();
     let dir = tempfile::tempdir().unwrap();
