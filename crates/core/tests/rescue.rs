@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Expiry, Format, HotkeyTarget, Origin, Pin, Query, Rescue, Store,
+    Added, Capture, ClipId, Error, Format, HotkeyTarget, Limits, Origin, Pin, Query, Rescue, Store,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -423,9 +423,10 @@ fn a_clip_whose_hotkey_is_taken_is_kept_instead() {
     assert_eq!(rescue_all(&old, &mut store), (7, 0));
 
     // The limit takes every clip that nothing protects.
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(0),
         max_age_days: None,
+        ..Limits::default()
     };
     while store.expire(&rule, 0).unwrap() {}
     drop(store);

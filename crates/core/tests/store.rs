@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Origin, Query, Store,
+    Added, Capture, CleanUp, ClipId, Error, Format, Kind, Limits, Origin, Query, Store,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -1080,7 +1080,7 @@ fn whatever_meets_a_damaged_index_first_has_it_rebuilt() {
         }),
         ("expire", |s, id| {
             s.set_expires_at(&[id], Some(5)).unwrap();
-            while s.expire(&Expiry::default(), 10).unwrap() {}
+            while s.expire(&Limits::default(), 10).unwrap() {}
         }),
         ("title", |s, id| s.set_title(id, Some("name")).unwrap()),
         ("edit", |s, id| {
@@ -1184,9 +1184,10 @@ fn a_clip_that_damage_keeps_from_being_saved_or_removed_is_noted() {
     let save: Work = |s| s.add(&text("filler new", 1000)).is_err();
     let remove: Work = |s| s.delete_now(&[ClipId(1)]).is_err();
     let expire: Work = |s| {
-        let rule = Expiry {
+        let rule = Limits {
             max_clips: Some(600),
             max_age_days: None,
+            ..Limits::default()
         };
         while s.expire(&rule, 0).unwrap() {}
         s.recent(u32::MAX, None).is_ok_and(|left| left.len() > 600)
@@ -1414,13 +1415,14 @@ fn expiry_and_purge_go_past_clips_that_cannot_be_removed() {
     type Prepare = fn(&mut Store, &[ClipId]);
     type Step = fn(&mut Store) -> bool;
     let limits: Step = |s| {
-        let rule = Expiry {
+        let rule = Limits {
             max_clips: Some(50),
             max_age_days: None,
+            ..Limits::default()
         };
         s.expire(&rule, 0).unwrap()
     };
-    let own_time: Step = |s| s.expire(&Expiry::default(), 10).unwrap();
+    let own_time: Step = |s| s.expire(&Limits::default(), 10).unwrap();
     let purge: Step = |s| s.purge_deleted(0).unwrap();
     let group: Prepare = |s, old| {
         let group = s.add_group(None, "one").unwrap();
@@ -1683,9 +1685,10 @@ fn compact_speed() {
     });
 
     let clips = store.recent(u32::MAX, None).unwrap().len() as u32;
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(clips - 10_000),
         max_age_days: None,
+        ..Limits::default()
     };
     work("expiry of 10,000 clips", &mut || {
         store.expire(&rule, 0).unwrap()

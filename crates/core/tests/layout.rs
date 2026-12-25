@@ -1,4 +1,4 @@
-use hoardling_core::{Added, Capture, ClipId, Expiry, Format, Origin, Pin, Query, Store};
+use hoardling_core::{Added, Capture, ClipId, Format, Limits, Origin, Pin, Query, Store};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -77,9 +77,10 @@ fn a_database_of_the_first_layout_opens() {
     store.set_pin(&[first], Some(Pin::Top)).unwrap();
     store.set_title(files, Some("this year")).unwrap();
     assert_eq!(find(&store, "in:one this"), ["budget.xlsx"]);
-    let rule = Expiry {
+    let rule = Limits {
         max_clips: Some(0),
         max_age_days: None,
+        ..Limits::default()
     };
     while store.expire(&rule, 2000).unwrap() {}
 

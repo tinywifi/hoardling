@@ -38,7 +38,7 @@ pub mod windows_formats;
 
 pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, png_size};
 #[cfg(feature = "store")]
-pub use expire::Expiry;
+pub use expire::Limits;
 pub use incoming::{Incoming, Skipped};
 #[cfg(feature = "store")]
 pub use organise::{Group, GroupId, HotkeyTarget, Pin};

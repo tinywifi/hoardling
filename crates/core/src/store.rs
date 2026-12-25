@@ -1,3 +1,4 @@
+use crate::expire::Picked;
 use crate::search::{StopAt, one_i, read_head};
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
@@ -291,6 +292,7 @@ pub struct Store {
     pub(crate) stop_at: StopAt,
     // The last delete that `end_undo` gave up.
     pub(crate) undo_ended: i64,
+    pub(crate) picked: Option<Picked>,
 }
 
 pub(crate) const ROW_COLUMNS: &str = "c.id, c.seq, c.kind, c.preview, c.source_app, c.used_at, c.size, c.keep, c.group_id, c.pin, c.title, c.hotkey";
@@ -321,7 +323,7 @@ pub(crate) fn format_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Format> {
     })
 }
 
-fn kind_from(n: i64) -> Kind {
+pub(crate) fn kind_from(n: i64) -> Kind {
     match n {
         0 => Kind::Text,
         1 => Kind::Image,
@@ -964,7 +966,7 @@ impl Store {
     }
 
     // Changes whenever another connection has written something.
-    fn data_version(&self) -> rusqlite::Result<i64> {
+    pub(crate) fn data_version(&self) -> rusqlite::Result<i64> {
         self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))
     }
 
@@ -1114,6 +1116,7 @@ impl Store {
             search_budget: crate::search::DEFAULT_SEARCH_BUDGET,
             stop_at,
             undo_ended: i64::MIN,
+            picked: None,
         })
     }
 }
