@@ -280,11 +280,32 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
 
-/// `label` and `about` are keys under `say.unlock`, `about` may be empty.
-fn words(lang: &Lang, label: &str, about: &str) -> Help {
+/// The words of `say.unlock`, or the same ones several times over, for a language that needs more.
+struct Speech {
+    lang: Lang,
+    times: usize,
+}
+
+impl Speech {
+    fn say(&self, key: &str) -> String {
+        let words = self
+            .lang
+            .say(&format!("unlock.{key}"), &[("file", KEY_FILE)]);
+        vec![words; self.times].join(" ")
+    }
+
+    fn count(&self, key: &str, count: u64) -> String {
+        let folder = [("folder", "D:\\Backups")];
+        let words = self.lang.count(&format!("unlock.{key}"), count, &folder);
+        vec![words; self.times].join(" ")
+    }
+}
+
+/// `label` and `about` are keys, `about` may be empty.
+fn words(speech: &Speech, label: &str, about: &str) -> Help {
     let say = |key: &str| match key {
         "" => SharedString::new(),
-        _ => lang.say(&format!("unlock.{key}"), &[]).into(),
+        _ => speech.say(key).into(),
     };
     Help {
         label: say(label),
@@ -294,29 +315,29 @@ fn words(lang: &Lang, label: &str, about: &str) -> Help {
 }
 
 /// Everything that stays the same on all pages.
-fn texts(sheet: &Sheet, lang: &Lang) {
+fn texts(sheet: &Sheet, speech: &Speech) {
     let data = sheet.global::<Unlock>();
-    let say = |key: &str| SharedString::from(lang.say(&format!("unlock.{key}"), &[]));
-    data.set_show_help(words(lang, "show", "show-about"));
+    let say = |key: &str| SharedString::from(speech.say(key));
+    data.set_show_help(words(speech, "show", "show-about"));
     data.set_checking_words(say("checking"));
     data.set_empty_words(say("empty"));
     data.set_differ_words(say("differ"));
     data.set_forget_words(say("on.forget"));
-    data.set_password_help(words(lang, "password", ""));
-    data.set_unlock_help(words(lang, "unlock", ""));
-    data.set_forgot_help(words(lang, "forgot", ""));
-    data.set_again_help(words(lang, "shut.again", ""));
-    data.set_folder_help(words(lang, "shut.folder", ""));
-    data.set_aside_help(words(lang, "shut.aside", ""));
-    data.set_aside_yes_help(words(lang, "aside.yes", ""));
-    data.set_login_help(words(lang, "home.login", "home.login-about"));
-    data.set_change_help(words(lang, "change.start", ""));
-    data.set_off_help(words(lang, "home.off", "home.off-about"));
-    data.set_repeat_help(words(lang, "on.repeat", ""));
-    data.set_encrypt_help(words(lang, "on.start", ""));
-    data.set_old_help(words(lang, "change.old", ""));
-    data.set_change_yes_help(words(lang, "change.start", ""));
-    data.set_off_yes_help(words(lang, "off.start", ""));
+    data.set_password_help(words(speech, "password", ""));
+    data.set_unlock_help(words(speech, "unlock", ""));
+    data.set_forgot_help(words(speech, "forgot", ""));
+    data.set_again_help(words(speech, "shut.again", ""));
+    data.set_folder_help(words(speech, "shut.folder", ""));
+    data.set_aside_help(words(speech, "shut.aside", ""));
+    data.set_aside_yes_help(words(speech, "aside.yes", ""));
+    data.set_login_help(words(speech, "home.login", "home.login-about"));
+    data.set_change_help(words(speech, "change.start", ""));
+    data.set_off_help(words(speech, "home.off", "home.off-about"));
+    data.set_repeat_help(words(speech, "on.repeat", ""));
+    data.set_encrypt_help(words(speech, "on.start", ""));
+    data.set_old_help(words(speech, "change.old", ""));
+    data.set_change_yes_help(words(speech, "change.start", ""));
+    data.set_off_yes_help(words(speech, "off.start", ""));
 }
 
 /// The words for each reason that keeps a history shut. There is no arm for all the others, so a new
@@ -387,20 +408,21 @@ fn trouble(error: &impl std::fmt::Display, code: Option<impl std::fmt::Debug>) -
 
 struct Fixture {
     sheet: Sheet,
-    lang: Lang,
+    speech: Speech,
     calls: Rc<RefCell<Vec<String>>>,
 }
 
 impl Fixture {
     fn new() -> Self {
         i_slint_backend_testing::init_no_event_loop();
-        Self::on_this_platform("en")
+        Self::on_this_platform("en", 1)
     }
 
-    fn on_this_platform(code: &str) -> Self {
+    fn on_this_platform(code: &str, times: usize) -> Self {
         let lang = Lang::new(code, &[]);
+        let speech = Speech { lang, times };
         let sheet = Sheet::new().unwrap();
-        texts(&sheet, &lang);
+        texts(&sheet, &speech);
 
         let calls = Rc::new(RefCell::new(Vec::<String>::new()));
         let which = |password: SharedString| match password.as_str() {
@@ -451,7 +473,11 @@ impl Fixture {
 
         sheet.show().unwrap();
         send(&sheet, WindowEvent::WindowActiveChanged(true));
-        Self { sheet, lang, calls }
+        Self {
+            sheet,
+            speech,
+            calls,
+        }
     }
 
     fn data(&self) -> Unlock<'_> {
@@ -459,8 +485,7 @@ impl Fixture {
     }
 
     fn say(&self, key: &str) -> String {
-        self.lang
-            .say(&format!("unlock.{key}"), &[("file", KEY_FILE)])
+        self.speech.say(key)
     }
 
     fn show(&self, state: &str) {
@@ -475,12 +500,7 @@ impl Fixture {
             let lines = lines.iter().map(|key| self.say(key).into());
             data.set_lines(model(lines.collect()));
         };
-        let backups = |key: &str, count| {
-            let folder = [("folder", "D:\\Backups")];
-            let words = self.lang.count(&format!("unlock.{key}"), count, &folder);
-            SharedString::from(words)
-        };
-        let back = |key: &str| data.set_back_help(words(&self.lang, key, ""));
+        let back = |key: &str| data.set_back_help(words(&self.speech, key, ""));
         back("back");
         data.set_notice("".into());
         data.set_more_help(Help::default());
@@ -498,7 +518,7 @@ impl Fixture {
         } else {
             ""
         };
-        data.set_new_help(words(&self.lang, new, about));
+        data.set_new_help(words(&self.speech, new, about));
 
         let page = match state {
             "locked" | "wrong" | "checking" | "shown" => {
@@ -519,7 +539,7 @@ impl Fixture {
                 lines(&[&format!("shut.{state}"), "shut.unchanged"]);
                 let aside = match state {
                     "newer" | "in-use" => Help::default(),
-                    _ => words(&self.lang, "shut.aside", ""),
+                    _ => words(&self.speech, "shut.aside", ""),
                 };
                 data.set_aside_help(aside);
                 UnlockPage::Shut
@@ -534,7 +554,7 @@ impl Fixture {
             }
             "on" | "on-differ" => {
                 lines(&["on.about", "on.not-protected"]);
-                data.set_notice(backups("on.backups", 5));
+                data.set_notice(self.speech.count("on.backups", 5).into());
                 UnlockPage::On
             }
             "change" | "change-wrong" => {
@@ -553,7 +573,7 @@ impl Fixture {
             "running" | "running-progress" | "stopping" => {
                 lines(&["running.encrypting", "running.later"]);
                 if state != "running" {
-                    data.set_stop_help(words(&self.lang, "running.stop", ""));
+                    data.set_stop_help(words(&self.speech, "running.stop", ""));
                     data.set_progress(0.4);
                 }
                 if state == "stopping" {
@@ -564,11 +584,13 @@ impl Fixture {
             }
             "encrypted" => {
                 back("done");
-                lines(&["message.encrypted"]);
-                data.set_notice(backups("message.backups", 5));
-                let label = backups("message.delete", 5);
+                let backups = self.speech.count("message.backups", 5);
+                data.set_lines(model(vec![
+                    self.say("message.encrypted").into(),
+                    backups.into(),
+                ]));
                 data.set_more_help(Help {
-                    label,
+                    label: self.speech.count("message.delete", 5).into(),
                     ..Help::default()
                 });
                 UnlockPage::Message
@@ -831,10 +853,13 @@ fn a_password_can_be_pasted_but_not_copied() {
 
 fn alone() -> Alone {
     i_slint_backend_testing::init_no_event_loop();
-    let lang = Lang::new("en", &[]);
+    let speech = Speech {
+        lang: Lang::new("en", &[]),
+        times: 1,
+    };
     let alone = Alone::new().unwrap();
-    alone.set_help(words(&lang, "password", ""));
-    alone.set_show_help(words(&lang, "show", "show-about"));
+    alone.set_help(words(&speech, "password", ""));
+    alone.set_show_help(words(&speech, "show", "show-about"));
     alone.show().unwrap();
     send(&alone, WindowEvent::WindowActiveChanged(true));
     press(&alone, Key::Tab);
@@ -1323,6 +1348,66 @@ fn keys(state: &str) -> Vec<KeyHint> {
     keys.iter().map(hint).collect()
 }
 
+#[test]
+fn long_words_stay_inside_the_smallest_window_and_every_control_can_be_reached() {
+    let screen = screen();
+    screen.set_size(PhysicalSize::new(480, 260));
+    let fullest = [
+        "wrong",
+        "login-refused",
+        "key-missing",
+        "aside",
+        "home",
+        "on-differ",
+        "change-wrong",
+        "off",
+        "running-progress",
+        "encrypted",
+    ];
+    for (state, times) in fullest
+        .into_iter()
+        .flat_map(|state| [(state, 1), (state, 2)])
+    {
+        let fixture = Fixture::on_this_platform("de", times);
+        fixture.fill(state);
+        settle(&screen);
+        fixture.type_for(state);
+        settle(&screen);
+
+        // Nothing is drawn in the outermost columns, so nothing runs out of the window.
+        let pixels = draw(&screen);
+        let paper = pixels[0];
+        // Allows for the rounding where a rounded corner is blended onto the same colour.
+        let is_paper = |p: Rgb8Pixel| {
+            p.r.abs_diff(paper.r) < 8 && p.g.abs_diff(paper.g) < 8 && p.b.abs_diff(paper.b) < 8
+        };
+        let above_the_footer = 260 - 33;
+        for line in pixels.chunks(480).take(above_the_footer) {
+            assert!(is_paper(line[0]) && is_paper(line[479]), "{state} {times}");
+        }
+
+        let buttons = labels(&fixture.sheet, AccessibleRole::Button).len();
+        let fields = labels(&fixture.sheet, AccessibleRole::TextInput).len();
+        for _ in 0..buttons + fields + 1 {
+            let at = fixture.sheet.global::<Describe>().get_subject();
+            assert!(at.x >= 0.0 && at.x + at.width <= 480.0, "{state} {times}");
+            // A control higher than the window shows its beginning.
+            let bottom = at.y + at.height.min(above_the_footer as f32);
+            let is_in_sight = at.y >= -1.0 && bottom <= above_the_footer as f32 + 1.0;
+            let name = at.help.label;
+            assert!(
+                is_in_sight || at.id == 0,
+                "{state} {times}: {name} {} {}",
+                at.y,
+                at.height
+            );
+            press(&fixture.sheet, Key::Tab);
+            settle(&screen);
+        }
+        fixture.sheet.hide().unwrap();
+    }
+}
+
 /// PICTURES=<folder> cargo test -p hoardling --test unlock_screen -- --ignored
 #[test]
 #[ignore = "draws pictures for a person to look at"]
@@ -1330,7 +1415,7 @@ fn pictures() {
     let folder = PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
     let screen = screen();
     let paint = |state: &str, code, scheme, scale: f32, (width, height), name: String| {
-        let fixture = Fixture::on_this_platform(code);
+        let fixture = Fixture::on_this_platform(code, 1);
         let scale_factor = scale;
         screen.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
         let pixels = |length: f32| (length * scale) as u32;

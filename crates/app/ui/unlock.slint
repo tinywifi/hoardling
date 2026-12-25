@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Keys, Label, Link, QuietLabel, Switch } from "parts.slint";
+import { Button, Keys, Label, Link, Notice, QuietLabel, Switch } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 export global Passwords {
@@ -461,7 +461,6 @@ export global Unlock {
 
 component Words inherits VerticalLayout {
     in property <string> text;
-    in property <color> ink: Theme.text;
 
     vertical-stretch: 0;
     padding: Theme.gap;
@@ -470,7 +469,6 @@ component Words inherits VerticalLayout {
 
     Label {
         text: root.text;
-        color: root.ink;
         wrap: word-wrap;
     }
 }
@@ -479,12 +477,13 @@ component Lines inherits VerticalLayout {
     vertical-stretch: 0;
     padding-bottom: Theme.gap / 2;
 
-    for line in Unlock.lines: Words { text: line; }
+    if !Unlock.notice.is-empty: VerticalLayout {
+        padding-bottom: Theme.gap / 2;
 
-    if !Unlock.notice.is-empty: Words {
-        text: Unlock.notice;
-        ink: Theme.quiet;
+        Notice { text: Unlock.notice; }
     }
+
+    for line in Unlock.lines: Words { text: line; }
 }
 
 // The way back at the left end, and what the page is for at the right.
@@ -502,15 +501,12 @@ component Gap inherits Rectangle {
 // A page that scrolls when the window is low, keeps the control in focus in sight, and says that it
 // goes on below.
 component Page inherits Rectangle {
-    property <int> at: Describe.subject.id;
-    // Grows when the sentence about a wrong password appears.
-    property <length> tall: Describe.subject.height;
+    // The height grows when the sentence about a wrong password appears. Both in one, or a change of both
+    // would scroll twice.
+    property <{ id: int, height: length }> at: { id: Describe.subject.id, height: Describe.subject.height };
 
-    changed at => { self.keep-in-sight(); }
-    changed tall => { self.keep-in-sight(); }
-
-    function keep-in-sight() {
-        if Describe.for-pointer || self.at == 0 {
+    changed at => {
+        if Describe.for-pointer || self.at.id == 0 {
             return;
         }
         let top = Describe.subject.y - self.absolute-position.y;
@@ -664,6 +660,7 @@ component Locked inherits Page {
 
         Button {
             help: Unlock.unlock-help;
+            primary: true;
             locked: Unlock.checking;
             chosen => { root.send(); }
         }
@@ -690,6 +687,7 @@ component Shut inherits Page {
 
         again := Button {
             help: Unlock.again-help;
+            primary: true;
             locked: Unlock.checking;
             chosen => { Unlock.again(); }
         }
@@ -771,6 +769,7 @@ component On inherits Page {
 
         Button {
             help: Unlock.encrypt-help;
+            primary: true;
             chosen => { root.send(); }
         }
     }
@@ -817,6 +816,7 @@ component Change inherits Page {
 
         Button {
             help: Unlock.change-yes-help;
+            primary: true;
             locked: Unlock.checking;
             chosen => { root.send(); }
         }
@@ -849,6 +849,7 @@ component Off inherits Page {
 
         Button {
             help: Unlock.off-yes-help;
+            primary: true;
             locked: Unlock.checking;
             chosen => { root.send(); }
         }
