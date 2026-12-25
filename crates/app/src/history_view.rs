@@ -775,15 +775,22 @@ pub fn after(
     let Some(cursor) = cursor else {
         return now.first().map(|c| c.id);
     };
-    // A clip has moved when another one comes next below it. New copies above do not count.
+    // A clip has moved when other clips are next to it on both sides. One side alone also changes
+    // when that neighbour is copied again. New copies do not count.
+    let stays = |id: &ClipId| !changed.contains(id) && shown.contains(id) && listed.contains(id);
     let below = |list: &[Clip]| {
-        list.iter()
-            .skip_while(|c| c.id != cursor)
-            .skip(1)
-            .map(|c| c.id)
-            .find(|id| !changed.contains(id) && shown.contains(id) && listed.contains(id))
+        let mut rest = list.iter().skip_while(|c| c.id != cursor).skip(1);
+        rest.find(|c| stays(&c.id)).map(|c| c.id)
     };
-    if shown.contains(&cursor) && (!changed.contains(&cursor) || below(before) == below(now)) {
+    let above = |list: &[Clip]| {
+        let mut rest = list.iter().rev().skip_while(|c| c.id != cursor).skip(1);
+        rest.find(|c| stays(&c.id)).map(|c| c.id)
+    };
+    if shown.contains(&cursor)
+        && (!changed.contains(&cursor)
+            || below(before) == below(now)
+            || above(before) == above(now))
+    {
         return Some(cursor);
     }
     let was = at(before, cursor).unwrap_or(0);
@@ -1522,6 +1529,19 @@ mod tests {
     fn a_clear_that_removes_nothing_says_so() {
         let clear = Change::Clear { undo: true };
         assert_eq!(after_apply(&clear, 0).key, "nothing-to-clear");
+    }
+
+    #[test]
+    fn highlight_stays_when_the_clip_below_is_copied_again() {
+        let keep = Change::Keep {
+            ids: vec![ClipId(4)],
+            on: true,
+        };
+        let (before, now) = (list(&[5, 4, 3]), list(&[3, 5, 4]));
+        assert_eq!(
+            after(&keep, &before, &now, Some(ClipId(4))),
+            Some(ClipId(4))
+        );
     }
 
     #[test]
