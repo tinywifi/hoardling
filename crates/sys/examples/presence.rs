@@ -11,6 +11,8 @@
 //!   computer changes in between
 use hoardling_sys::presence::{self, PresenceError};
 use std::error::Error;
+use std::fs::File;
+use std::io::Write;
 use std::num::NonZeroIsize;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,11 +32,12 @@ fn main() -> ExitCode {
             println!("A PC without a TPM: {}", presence::weak_on_this_pc());
             Ok(())
         }
-        ["keep", file] => with_window(|window| Ok(std::fs::write(file, make(window)?)?)),
+        ["keep", file] => with_window(|window| keep(file, window)),
         ["open", file] => with_window(|window| ask(&std::fs::read(file)?, window)),
         ["forget", file] => std::fs::read(file)
             .map_err(Into::into)
-            .and_then(|blob| remove(&blob)),
+            .and_then(|blob| remove(&blob))
+            .inspect(|()| println!("You can delete {file} now.")),
         _ => Err("use it without arguments, or with: available, keep, open or forget".into()),
     };
     match done {
@@ -60,6 +63,21 @@ fn whole_trial(window: Window) -> Outcome {
     }
     println!("Everything worked.");
     Ok(())
+}
+
+// The file comes first, because without it nobody would know the name of the key.
+fn keep(file: &str, window: Window) -> Outcome {
+    let mut out = File::create_new(file)?;
+    let kept = make(window).and_then(|blob| {
+        out.write_all(&blob).or_else(|e| {
+            remove(&blob)?;
+            Err(e.into())
+        })
+    });
+    if kept.is_err() {
+        let _ = std::fs::remove_file(file);
+    }
+    kept
 }
 
 fn make(window: Window) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
