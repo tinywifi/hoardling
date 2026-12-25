@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Keys, Label, Link, Notice, QuietLabel, Switch } from "parts.slint";
+import { Button, Calm, Keys, Label, Link, Notice, QuietLabel, Switch } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 export global Passwords {
@@ -12,46 +12,34 @@ export global Passwords {
     }
 }
 
-// Shows the password for as long as it is held. After a short click it stays until the next one.
+// Shows the password until the next click, but not for longer than it takes to read it.
 component Peek inherits Described {
+    // The name of the field. A page can have two of these words.
+    in property <string> field;
     in-out property <bool> on;
-    callback went-down();
-
-    property <bool> down;
-    property <bool> long;
-    property <bool> was-on;
+    callback turned();
 
     names-itself: true;
     focused: scope.has-focus;
     forward-focus: scope;
+    clicked => { root.turn(); }
 
     accessible-role: button;
-    accessible-label: root.help.label;
+    accessible-label: root.help.label + ", " + root.field;
     accessible-description: root.spoken;
     accessible-checkable: true;
     accessible-checked: root.on;
-    accessible-action-default => { root.on = !root.on; }
+    accessible-action-default => { root.turn(); }
 
-    function press() {
-        if !root.down {
-            root.was-on = root.on;
-            root.long = false;
-            root.down = true;
-            root.on = true;
-        }
-    }
-
-    function release() {
-        if root.down {
-            root.down = false;
-            root.on = !root.was-on && !root.long;
-        }
+    function turn() {
+        root.on = !root.on;
+        root.turned();
     }
 
     Timer {
-        interval: 400ms;
-        running: root.down && !root.long;
-        triggered => { root.long = true; }
+        interval: 15s;
+        running: root.on;
+        triggered => { root.on = false; }
     }
 
     Rectangle {
@@ -60,41 +48,17 @@ component Peek inherits Described {
         border-color: Theme.accent;
     }
 
-    touch := TouchArea {
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                Describe.close();
-                root.went-down();
-                root.press();
-            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                root.release();
-            }
-        }
-    }
-
     scope := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
             if !Keys.press(event) {
                 return reject;
             }
-            Describe.close();
             if !event.repeat {
-                root.press();
+                Describe.close();
+                root.turn();
             }
             return accept;
-        }
-        key-released(event) => {
-            if event.text != " " && event.text != Key.Return {
-                return reject;
-            }
-            root.release();
-            return accept;
-        }
-        changed has-focus => {
-            if !self.has-focus {
-                root.down = false;
-            }
         }
     }
 
@@ -105,7 +69,7 @@ component Peek inherits Described {
         QuietLabel {
             accessible-role: none;
             text: root.help.label;
-            color: touch.has-hover || root.on ? Theme.text : Theme.quiet;
+            color: root.pointed || root.on ? Theme.text : Theme.quiet;
         }
     }
 }
@@ -138,6 +102,8 @@ export component Password inherits Rectangle {
     callback edited();
 
     property <string> why;
+    // The focus came with the refusal, so a screen reader reads the reason with the field.
+    property <bool> arrived;
     // Edited while it was being checked, so it is not the one that the answer is about.
     property <bool> changed-since;
     property <int> wipes: Passwords.wipes;
@@ -155,6 +121,7 @@ export component Password inherits Rectangle {
 
     // Says why the text was not taken, and marks it, so that typing replaces it.
     public function refuse(why: string) {
+        root.arrived = !input.has-focus;
         root.why = why;
         input.focus();
         if !root.changed-since {
@@ -287,7 +254,11 @@ export component Password inherits Rectangle {
                                 if event.text == Key.Return && event.repeat {
                                     return accept;
                                 }
-                                return reject;
+                                // Undo and redo. They would bring back what was wiped: Slint forgets the
+                                // steps only if there is a text to take away.
+                                let letter = event.text.to-lowercase();
+                                let held = event.modifiers.control || event.modifiers.meta;
+                                return held && (letter == "z" || letter == "y") ? accept : reject;
                             }
                         }
                     }
@@ -349,7 +320,7 @@ export component Password inherits Rectangle {
                         text: root.why.is-empty ? root.busy : root.why;
                         color: root.why.is-empty ? Theme.quiet : Theme.wrong;
                         wrap: word-wrap;
-                        accessible-live-region: polite;
+                        accessible-live-region: root.arrived && !root.why.is-empty ? off : polite;
                     }
                 }
             }
@@ -363,7 +334,9 @@ export component Password inherits Rectangle {
         height: Theme.row;
         visible: !root.show.label.is-empty;
         help: root.show;
-        went-down => {
+        field: root.help.label;
+        turned => {
+            // When the focus leaves, the text is hidden again.
             if !root.here {
                 input.focus();
             }
@@ -431,13 +404,8 @@ export global Unlock {
     in property <Help> change-yes-help;
     in property <Help> off-yes-help;
 
-    // Of the running work, 0 to 1. Below 0 if nobody knows.
-    in property <float> progress: -1;
-    // No label: it cannot be stopped.
-    in property <Help> stop-help;
-    in property <bool> stopping;
-
-    // What else can be done once it is over, such as deleting the readable backups. No label: nothing.
+    // What else can be done once the work is over, such as deleting the readable backups. No label:
+    // nothing.
     in property <Help> more-help;
 
     // Goes up when the frame asks for the focus.
@@ -456,7 +424,6 @@ export global Unlock {
     // The present one is empty if it is not needed.
     callback change(present: string, new: string) -> string;
     callback decrypt(password: string);
-    callback stop();
     callback more();
     callback back();
 }
@@ -474,6 +441,8 @@ component Words inherits VerticalLayout {
         text: root.text;
         color: root.ink;
         wrap: word-wrap;
+        // Nothing here takes the focus, so a screen reader would pass over it.
+        accessible-live-region: polite;
     }
 }
 
@@ -484,7 +453,10 @@ component Lines inherits VerticalLayout {
     if !Unlock.notice.is-empty: VerticalLayout {
         padding-bottom: Theme.gap / 2;
 
-        Notice { text: Unlock.notice; }
+        Notice {
+            text: Unlock.notice;
+            fresh: true;
+        }
     }
 
     for line[index] in Unlock.lines: Words {
@@ -533,12 +505,18 @@ component Page inherits Rectangle {
             return;
         }
         let top = Describe.subject.y - self.absolute-position.y;
-        let under = top + Describe.subject.height - self.height;
+        // Clear of the fade.
+        let under = top + Describe.subject.height + Theme.gap - self.height;
         if top < 0 {
-            view.content-y -= top;
+            root.scroll-by(top);
         } else if under > 0 {
-            view.content-y -= min(under, top);
+            root.scroll-by(min(under, top));
         }
+    }
+
+    // Slint is already on its way to the text of the field, and would go that way on top of this one.
+    function scroll-by(distance: length) {
+        view.scroll-to({ x: 0, y: distance - view.content-y }, ScrollBehavior.instant);
     }
 
     view := Flickable {
@@ -620,13 +598,19 @@ component NewPassword inherits VerticalLayout {
     in-out property <string> text <=> first.text;
     callback accepted();
 
+    property <bool> checking: Unlock.checking;
+
     forward-focus: first;
+    changed checking => { first.hide(); }
 
     public function refuse(why: string) {
         first.refuse(why);
     }
 
     public function ready() -> bool {
+        if root.checking {
+            return false;
+        }
         if first.text.is-empty {
             first.refuse(Unlock.empty-words);
             return false;
@@ -637,6 +621,9 @@ component NewPassword inherits VerticalLayout {
         }
         return true;
     }
+
+    // Before the fields, because Enter in the second one begins the work.
+    Words { text: Unlock.forget-words; }
 
     first := Password {
         help: Unlock.new-help;
@@ -649,11 +636,11 @@ component NewPassword inherits VerticalLayout {
         help: Unlock.repeat-help;
         also-shown: first.shown;
         spare: first.beside;
+        // If there is a field for the present password, that one says it.
+        busy: root.checking && !Unlock.old-needed ? Unlock.checking-words : "";
         edited => { first.hide(); }
         accepted => { root.accepted(); }
     }
-
-    Words { text: Unlock.forget-words; }
 }
 
 component Locked inherits Page {
@@ -676,6 +663,7 @@ component Locked inherits Page {
     Buttons {
         Button {
             help: Unlock.forgot-help;
+            locked: Unlock.checking;
             chosen => { Unlock.ask-aside(); }
         }
 
@@ -725,6 +713,7 @@ component Aside inherits Page {
     Buttons {
         back := Button {
             help: Unlock.back-help;
+            locked: Unlock.checking;
             chosen => { Unlock.back(); }
         }
 
@@ -732,16 +721,10 @@ component Aside inherits Page {
 
         Button {
             help: Unlock.aside-yes-help;
+            locked: Unlock.checking;
             chosen => { Unlock.start-new(); }
         }
     }
-}
-
-component Login inherits Switch {
-    help: Unlock.login-help;
-    on: Unlock.login-on;
-    held: Unlock.login-problem;
-    edited(on) => { Unlock.login(on); }
 }
 
 component Home inherits Page {
@@ -749,7 +732,12 @@ component Home inherits Page {
 
     Lines { }
 
-    login := Login { }
+    login := Switch {
+        help: Unlock.login-help;
+        on: Unlock.login-on;
+        held: Unlock.login-problem;
+        edited(on) => { Unlock.login(on); }
+    }
 
     Link {
         help: Unlock.change-help;
@@ -779,8 +767,6 @@ component On inherits Page {
     Lines { }
 
     password := NewPassword { accepted => { root.send(); } }
-
-    Login { }
 
     Buttons {
         Button {
@@ -832,6 +818,7 @@ component Change inherits Page {
     Buttons {
         Button {
             help: Unlock.back-help;
+            locked: Unlock.checking;
             chosen => { Unlock.back(); }
         }
 
@@ -866,6 +853,7 @@ component Off inherits Page {
     Buttons {
         Button {
             help: Unlock.back-help;
+            locked: Unlock.checking;
             chosen => { Unlock.back(); }
         }
 
@@ -881,40 +869,17 @@ component Off inherits Page {
 }
 
 component Running inherits Page {
-    Begin { go => { stop.focus(); } }
+    Begin { go => { place.focus(); } }
+
+    // Without a focus anywhere, Esc would not reach the frame.
+    place := FocusScope {
+        width: 0;
+        height: 0;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+    }
 
     Lines { }
-
-    if Unlock.progress >= 0: VerticalLayout {
-        padding: Theme.gap;
-
-        Rectangle {
-            height: 4px;
-            border-radius: 2px;
-            background: Theme.line;
-            accessible-role: progress-indicator;
-            accessible-label: Unlock.lines[0];
-            accessible-value: round(100 * Unlock.progress);
-            accessible-value-minimum: 0;
-            accessible-value-maximum: 100;
-
-            Rectangle {
-                x: 0;
-                width: parent.width * clamp(Unlock.progress, 0, 1);
-                border-radius: parent.border-radius;
-                background: Theme.accent;
-            }
-        }
-    }
-
-    Buttons {
-        stop := Button {
-            visible: !Unlock.stop-help.label.is-empty;
-            help: Unlock.stop-help;
-            locked: Unlock.stopping;
-            chosen => { Unlock.stop(); }
-        }
-    }
 }
 
 component Message inherits Page {
@@ -948,18 +913,18 @@ export component UnlockScreen inherits Rectangle {
         Passwords.wipe();
     }
 
-    // For the frame's Esc. False if there is nothing to stop or to step back from.
+    // For the frame's Esc. False if there is no page to step back to, so that the window closes.
     public function escape() -> bool {
+        let first = Unlock.page == UnlockPage.locked || Unlock.page == UnlockPage.shut || Unlock.page == UnlockPage.home;
+        // What the password was typed for goes on, so nobody may step back from it.
+        if !first && (Unlock.checking || Unlock.page == UnlockPage.running) {
+            return true;
+        }
         Passwords.wipe();
-        if Unlock.page == UnlockPage.locked || Unlock.page == UnlockPage.shut || Unlock.page == UnlockPage.home {
-            return false;
-        }
-        if Unlock.page != UnlockPage.running {
+        if !first {
             Unlock.back();
-        } else if !Unlock.stop-help.label.is-empty && !Unlock.stopping {
-            Unlock.stop();
         }
-        return true;
+        return !first;
     }
 
     property <UnlockPage> page: Unlock.page;
@@ -967,20 +932,28 @@ export component UnlockScreen inherits Rectangle {
 
     background: Theme.surface;
     init => { Describe.in-place = true; }
-    changed page => { Describe.forget(); }
+    changed page => {
+        Describe.forget();
+        calm.restart();
+    }
     changed checking => {
         if !root.checking && Unlock.wrong.is-empty {
             Passwords.wipe();
         }
     }
 
-    if Unlock.page == UnlockPage.locked: Locked { }
-    if Unlock.page == UnlockPage.shut: Shut { }
-    if Unlock.page == UnlockPage.aside: Aside { }
-    if Unlock.page == UnlockPage.home: Home { }
-    if Unlock.page == UnlockPage.on: On { }
-    if Unlock.page == UnlockPage.change: Change { }
-    if Unlock.page == UnlockPage.off: Off { }
-    if Unlock.page == UnlockPage.running: Running { }
-    if Unlock.page == UnlockPage.message: Message { }
+    calm := Calm {
+        // One message can come after another.
+        page: Unlock.lines[0];
+
+        if Unlock.page == UnlockPage.locked: Locked { }
+        if Unlock.page == UnlockPage.shut: Shut { }
+        if Unlock.page == UnlockPage.aside: Aside { }
+        if Unlock.page == UnlockPage.home: Home { }
+        if Unlock.page == UnlockPage.on: On { }
+        if Unlock.page == UnlockPage.change: Change { }
+        if Unlock.page == UnlockPage.off: Off { }
+        if Unlock.page == UnlockPage.running: Running { }
+        if Unlock.page == UnlockPage.message: Message { }
+    }
 }

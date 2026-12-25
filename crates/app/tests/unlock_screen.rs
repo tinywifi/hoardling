@@ -11,14 +11,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use hoardling::lang::Lang;
-use hoardling_core::lock::{self, LockError};
+use hoardling_core::lock::{self, Found, LockError};
 use hoardling_core::{Error, Store};
-use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
+use i_slint_backend_testing::{
+    AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
+};
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
-    ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
+    ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
     SharedString, VecModel,
 };
 
@@ -44,14 +46,19 @@ slint::slint! {
         QuietLabel { text: root.hint.action; }
     }
 
-    // The frame as far as this screen needs it, with a stand-in for its footer.
+    // The frame as far as this screen needs it, with stand-ins for its head and its footer.
     export component Sheet inherits Window {
         in property <[KeyHint]> keys;
         in-out property <string> other <=> other-field.text;
         callback closed();
+        out property <int> escapes;
 
         public function open() {
             screen.open();
+        }
+
+        public function leave() {
+            screen.leave();
         }
 
         public function focus-other() {
@@ -59,7 +66,7 @@ slint::slint! {
         }
 
         preferred-width: 720px;
-        preferred-height: 393px;
+        preferred-height: 440px;
         default-font-size: Theme.body;
         forward-focus: frame;
         background: Theme.surface;
@@ -70,6 +77,7 @@ slint::slint! {
                 focus-on-tab-navigation: false;
                 key-pressed(event) => {
                     if event.text == Key.Escape {
+                        root.escapes += 1;
                         if !screen.escape() {
                             root.closed();
                         }
@@ -79,6 +87,16 @@ slint::slint! {
                 }
 
                 VerticalLayout {
+                    Rectangle {
+                        height: 48px;
+
+                        Rectangle {
+                            y: parent.height - self.height;
+                            height: 1px;
+                            background: Theme.line;
+                        }
+                    }
+
                     screen := UnlockScreen { }
 
                     Rectangle {
@@ -149,8 +167,20 @@ const PASSWORD: &str = "correct horse battery";
 const OTHER: &str = "something else";
 const KEY_FILE: &str = "history.db.key";
 
+thread_local! {
+    /// The time of a window that is drawn, which has no other clock. A busy machine cannot change it.
+    static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
 fn wait(millis: u64) {
-    mock_elapsed_time(Duration::from_millis(millis));
+    let time = Duration::from_millis(millis);
+    CLOCK.set(CLOCK.get() + time);
+    mock_elapsed_time(time);
+}
+
+/// Until a page that has just appeared takes a click or Enter.
+fn pause() {
+    wait(500);
 }
 
 fn send(window: &impl ComponentHandle, event: WindowEvent) {
@@ -172,11 +202,20 @@ fn type_text(window: &impl ComponentHandle, text: &str) {
     }
 }
 
-fn press_control(window: &impl ComponentHandle, letter: char) {
-    let text = SharedString::from(Key::Control);
-    send(window, WindowEvent::KeyPressed { text: text.clone() });
+fn press_with(window: &impl ComponentHandle, held: &[Key], letter: char) {
+    for key in held {
+        let text = SharedString::from(*key);
+        send(window, WindowEvent::KeyPressed { text });
+    }
     press(window, letter);
-    send(window, WindowEvent::KeyReleased { text });
+    for key in held {
+        let text = SharedString::from(*key);
+        send(window, WindowEvent::KeyReleased { text });
+    }
+}
+
+fn press_control(window: &impl ComponentHandle, letter: char) {
+    press_with(window, &[Key::Control], letter);
 }
 
 fn middle(element: &ElementHandle) -> LogicalPosition {
@@ -184,21 +223,12 @@ fn middle(element: &ElementHandle) -> LogicalPosition {
     LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
 }
 
-fn mouse_down(window: &impl ComponentHandle, element: &ElementHandle) {
+fn click(window: &impl ComponentHandle, element: &ElementHandle) {
     let (position, button) = (middle(element), PointerEventButton::Left);
     send(window, WindowEvent::PointerMoved { position });
     send(window, WindowEvent::PointerPressed { position, button });
-}
-
-fn mouse_up(window: &impl ComponentHandle, element: &ElementHandle) {
-    let (position, button) = (middle(element), PointerEventButton::Left);
     send(window, WindowEvent::PointerReleased { position, button });
     wait(5);
-}
-
-fn click(window: &impl ComponentHandle, element: &ElementHandle) {
-    mouse_down(window, element);
-    mouse_up(window, element);
 }
 
 fn all(window: &impl ComponentHandle, role: AccessibleRole) -> Vec<ElementHandle> {
@@ -289,6 +319,7 @@ struct Speech {
 impl Speech {
     fn say(&self, key: &str) -> String {
         let file = match key {
+            "gone" => "D:\\Hoardling\\history.db",
             "plain-copy" => "D:\\Hoardling\\history.db.old",
             _ => KEY_FILE,
         };
@@ -326,11 +357,9 @@ fn texts(sheet: &Sheet, speech: &Speech) {
     data.set_differ_words(say("differ"));
     data.set_forget_words(say("on.forget"));
     data.set_password_help(words(speech, "password", ""));
-    data.set_unlock_help(words(speech, "unlock", ""));
     data.set_forgot_help(words(speech, "forgot", ""));
     data.set_again_help(words(speech, "shut.again", ""));
     data.set_folder_help(words(speech, "shut.folder", ""));
-    data.set_aside_help(words(speech, "shut.aside", ""));
     data.set_aside_yes_help(words(speech, "aside.yes", ""));
     data.set_login_help(words(speech, "home.login", "home.login-about"));
     data.set_change_help(words(speech, "change.start", ""));
@@ -350,68 +379,200 @@ fn shut_words(error: &LockError) -> Option<&'static str> {
         LockError::KeyDoesNotFit => Some("shut.key-does-not-fit"),
         LockError::KeyFileMissing => Some("shut.key-missing"),
         LockError::KeyFileDamaged => Some("shut.key-damaged"),
-        LockError::InUse => Some("shut.in-use"),
-        LockError::Db(e) if trouble(e, e.sqlite_error_code()) == Trouble::InUse => {
-            Some("shut.in-use")
-        }
-        LockError::Db(_) | LockError::Io(_) | LockError::CopyFailed => Some("shut.unreadable"),
+        LockError::InUse | LockError::Busy => Some("shut.in-use"),
+        LockError::DriveFull => Some("shut.full"),
+        LockError::Db(_)
+        | LockError::Io(_)
+        | LockError::CopyFailed
+        | LockError::Damaged
+        | LockError::OnlyALink => Some("shut.unreadable"),
     }
 }
 
 /// The same for turning encryption on or off.
 fn failed_words(error: &LockError) -> &'static str {
-    let trouble = match error {
-        LockError::Db(e) => trouble(e, e.sqlite_error_code()),
-        LockError::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => Trouble::Full,
-        LockError::InUse => Trouble::InUse,
-        LockError::CopyFailed => return "fail.copy",
-        LockError::Io(_)
+    match error {
+        LockError::InUse | LockError::Busy => "fail.in-use",
+        LockError::DriveFull => "fail.full",
+        LockError::Damaged => "fail.damaged",
+        LockError::CopyFailed => "fail.copy",
+        LockError::OnlyALink => "fail.link",
+        LockError::Db(_)
+        | LockError::Io(_)
         | LockError::WrongPassword
         | LockError::WrongKey
         | LockError::KeyDoesNotFit
         | LockError::KeyFileMissing
-        | LockError::KeyFileDamaged => Trouble::Other,
-    };
-    match trouble {
-        Trouble::Full => "fail.full",
-        Trouble::InUse => "fail.in-use",
-        Trouble::Damage => "fail.damaged",
-        Trouble::Other => "fail.unexpected",
+        | LockError::KeyFileDamaged => "fail.unexpected",
     }
 }
 
-fn opening_words(error: &Error) -> &'static str {
+/// After `change_password` failed, trying the new password tells which one holds.
+fn change_words<T>(error: &LockError, new: &Result<T, LockError>) -> Vec<&'static str> {
+    match new {
+        Ok(_) => vec!["message.changed"],
+        Err(LockError::WrongPassword) => {
+            let why = match error {
+                // No second copy of the history is needed here.
+                LockError::DriveFull => "shut.full",
+                error => failed_words(error),
+            };
+            vec![why, "fail.unchanged"]
+        }
+        Err(e @ (LockError::KeyFileMissing | LockError::KeyFileDamaged)) => {
+            vec![shut_words(e).expect("no words")]
+        }
+        Err(_) => vec!["fail.password-unsure"],
+    }
+}
+
+fn opening_words(error: Error) -> &'static str {
     match error {
         Error::NewerSchema { .. } => "shut.newer",
-        Error::Db(e) if trouble(e, e.sqlite_error_code()) == Trouble::InUse => "shut.in-use",
-        Error::Db(_) | Error::Io(_) | Error::Query(_) => "shut.unreadable",
+        Error::Db(e) => shut_words(&e.into()).expect("no words"),
+        Error::Io(e) => shut_words(&e.into()).expect("no words"),
+        Error::Query(_) => "shut.unreadable",
     }
 }
 
-#[derive(PartialEq)]
-enum Trouble {
-    InUse,
-    Full,
-    Damage,
-    Other,
-}
+/// Fills a page the way the feature does, and shows it. The names are those of the pictures.
+fn fill(sheet: &Sheet, speech: &Speech, state: &str) {
+    let data = sheet.global::<Unlock>();
+    let say = |key: &str| SharedString::from(speech.say(key));
+    let lines = |lines: &[&str]| data.set_lines(model(lines.iter().map(|key| say(key)).collect()));
+    let delete = |count| Help {
+        label: speech.count("message.delete", count).into(),
+        ..Help::default()
+    };
+    let is_password_new = !state.starts_with("change");
+    let is_over = state.starts_with("encrypted") || state == "decrypted";
+    data.set_back_help(words(speech, if is_over { "done" } else { "back" }, ""));
+    data.set_unlock_help(words(
+        speech,
+        if state == "gone" {
+            "aside.yes"
+        } else {
+            "unlock"
+        },
+        "",
+    ));
+    data.set_new_help(words(
+        speech,
+        if is_password_new {
+            "password"
+        } else {
+            "change.new"
+        },
+        "on.hint",
+    ));
+    data.set_notice(match state {
+        "on" | "on-differ" => speech.count("on.backups", 5).into(),
+        "login-refused" => say("plain-copy"),
+        _ if state.ends_with("-copy") => say("plain-copy"),
+        _ => "".into(),
+    });
+    data.set_failed(state.starts_with("failed"));
+    data.set_more_help(match state {
+        "encrypted" | "encrypted-copy" => delete(5),
+        "failed-backups" => delete(2),
+        "failed-damaged" => words(speech, "shut.aside", ""),
+        _ => Help::default(),
+    });
+    data.set_aside_help(match state {
+        "key-missing" | "key-damaged" | "key-does-not-fit" => words(speech, "shut.aside", ""),
+        _ => Help::default(),
+    });
+    data.set_old_needed(state != "change-login");
 
-/// By its name, because this package does not know the crate that the code comes from. A damaged page
-/// that `encrypt` meets has no code of its own, only the text that SQLite has for it.
-fn trouble(error: &impl std::fmt::Display, code: Option<impl std::fmt::Debug>) -> Trouble {
-    match code.map(|code| format!("{code:?}")).as_deref() {
-        Some("DatabaseBusy" | "DatabaseLocked") => Trouble::InUse,
-        Some("DiskFull") => Trouble::Full,
-        Some("DatabaseCorrupt" | "NotADatabase") => Trouble::Damage,
-        _ if error.to_string().contains("malformed") => Trouble::Damage,
-        _ => Trouble::Other,
-    }
+    let page = match state {
+        "locked" | "wrong" | "checking" | "shown" => {
+            lines(&["locked", "not-recording"]);
+            UnlockPage::Locked
+        }
+        "login-refused" | "gone" => {
+            lines(&[state, "not-recording"]);
+            UnlockPage::Locked
+        }
+        "key-missing" | "key-damaged" | "key-does-not-fit" | "newer" | "in-use" | "unreadable"
+        | "full" => {
+            lines(&[&format!("shut.{state}"), "shut.unchanged"]);
+            UnlockPage::Shut
+        }
+        "aside" => {
+            lines(&["aside.question", "aside.needs-password", "aside.plain"]);
+            UnlockPage::Aside
+        }
+        "aside-readable" => {
+            lines(&["aside.question", "aside.readable", "aside.plain"]);
+            UnlockPage::Aside
+        }
+        "home" | "home-copy" => {
+            lines(&["home.is-on"]);
+            UnlockPage::Home
+        }
+        "on" | "on-differ" => {
+            data.set_lines(model(vec![
+                say("on.about"),
+                say("on.not-protected"),
+                speech.count("on.damaged", 1).into(),
+            ]));
+            UnlockPage::On
+        }
+        "change" | "change-wrong" => {
+            lines(&["change.old-copies"]);
+            UnlockPage::Change
+        }
+        "change-login" => {
+            lines(&["change.login-is-enough", "change.old-copies"]);
+            UnlockPage::Change
+        }
+        "off" => {
+            lines(&["off.about"]);
+            UnlockPage::Off
+        }
+        "running" => {
+            lines(&["running.encrypting", "running.later"]);
+            UnlockPage::Running
+        }
+        "encrypted" | "encrypted-copy" => {
+            let backups = speech.count("message.backups", 5);
+            data.set_lines(model(vec![say("message.encrypted"), backups.into()]));
+            UnlockPage::Message
+        }
+        "decrypted" => {
+            lines(&["message.decrypted", "message.decrypted-backups"]);
+            UnlockPage::Message
+        }
+        "failed-full" | "failed-damaged" => {
+            let why = state.replace("failed-", "fail.");
+            lines(&[&why, "fail.unchanged"]);
+            UnlockPage::Message
+        }
+        "failed-copy" => {
+            lines(&["fail.copy", "fail.unchanged"]);
+            UnlockPage::Message
+        }
+        "failed-aside" => {
+            lines(&["aside.failed", "shut.unchanged"]);
+            UnlockPage::Message
+        }
+        "failed-backups" => {
+            let kept = speech.count("message.backups-kept", 2);
+            data.set_lines(model(vec![kept.into()]));
+            UnlockPage::Message
+        }
+        _ => panic!("no state {state}"),
+    };
+    data.set_page(page);
+    sheet.invoke_open();
 }
 
 struct Fixture {
     sheet: Sheet,
-    speech: Speech,
+    speech: Rc<Speech>,
     calls: Rc<RefCell<Vec<String>>>,
+    /// The state that a call leads to. Without one, the page stays.
+    leads: Rc<RefCell<Vec<(&'static str, &'static str)>>>,
 }
 
 impl Fixture {
@@ -422,11 +583,27 @@ impl Fixture {
 
     fn on_this_platform(code: &str, times: usize) -> Self {
         let lang = Lang::new(code, &[]);
-        let speech = Speech { lang, times };
+        let speech = Rc::new(Speech { lang, times });
         let sheet = Sheet::new().unwrap();
         texts(&sheet, &speech);
 
         let calls = Rc::new(RefCell::new(Vec::<String>::new()));
+        let leads = Rc::new(RefCell::new(Vec::<(&str, &str)>::new()));
+        let called = {
+            let (sheet, speech) = (sheet.as_weak(), speech.clone());
+            let (calls, leads) = (calls.clone(), leads.clone());
+            Rc::new(move |call: String| {
+                let to = leads
+                    .borrow()
+                    .iter()
+                    .find(|(from, _)| *from == call)
+                    .copied();
+                calls.borrow_mut().push(call);
+                if let Some((_, state)) = to {
+                    fill(&sheet.unwrap(), &speech, state);
+                }
+            })
+        };
         let which = |password: SharedString| match password.as_str() {
             PASSWORD => "the password",
             OTHER => "the other one",
@@ -436,13 +613,13 @@ impl Fixture {
         let data = sheet.global::<Unlock>();
         macro_rules! log {
             ($on:ident, || $what:expr) => {{
-                let log = calls.clone();
-                data.$on(move || log.borrow_mut().push($what.into()));
+                let called = called.clone();
+                data.$on(move || called($what.into()));
             }};
             ($on:ident, |$($arg:ident),+| $what:expr) => {{
-                let log = calls.clone();
+                let called = called.clone();
                 data.$on(move |$($arg),+| {
-                    log.borrow_mut().push($what.into());
+                    called($what.into());
                     Default::default()
                 });
             }};
@@ -467,7 +644,6 @@ impl Fixture {
             "decrypt {}",
             which(password)
         ));
-        log!(on_stop, || "stop");
         log!(on_more, || "more");
         log!(on_back, || "back");
         let log = calls.clone();
@@ -479,6 +655,7 @@ impl Fixture {
             sheet,
             speech,
             calls,
+            leads,
         }
     }
 
@@ -490,123 +667,15 @@ impl Fixture {
         self.speech.say(key)
     }
 
+    /// A page that has been there for a while.
     fn show(&self, state: &str) {
-        self.fill(state);
+        self.appear(state);
+        pause();
         self.type_for(state);
     }
 
-    /// Fills a page the way the feature does, and shows it. The names are those of the pictures.
-    fn fill(&self, state: &str) {
-        let data = self.data();
-        let lines = |lines: &[&str]| {
-            let lines = lines.iter().map(|key| self.say(key).into());
-            data.set_lines(model(lines.collect()));
-        };
-        let back = |key: &str| data.set_back_help(words(&self.speech, key, ""));
-        back("back");
-        data.set_notice("".into());
-        data.set_more_help(Help::default());
-        data.set_stop_help(Help::default());
-        data.set_failed(state.starts_with("failed"));
-        data.set_progress(-1.0);
-        data.set_stopping(false);
-        data.set_old_needed(true);
-        let new = if state.starts_with("change") {
-            "change.new"
-        } else {
-            "password"
-        };
-        let about = if state.starts_with("on") || state.starts_with("change") {
-            "on.hint"
-        } else {
-            ""
-        };
-        data.set_new_help(words(&self.speech, new, about));
-
-        let page = match state {
-            "locked" | "wrong" | "checking" | "shown" => {
-                lines(&["locked", "not-recording"]);
-                UnlockPage::Locked
-            }
-            "login-refused" => {
-                lines(&["login-refused", "not-recording"]);
-                data.set_notice(self.say("plain-copy").into());
-                UnlockPage::Locked
-            }
-            "gone" => {
-                lines(&["gone", "not-recording"]);
-                UnlockPage::Locked
-            }
-            "key-missing" | "key-damaged" | "key-does-not-fit" | "newer" | "in-use"
-            | "unreadable" => {
-                lines(&[&format!("shut.{state}"), "shut.unchanged"]);
-                let aside = match state {
-                    "newer" | "in-use" => Help::default(),
-                    _ => words(&self.speech, "shut.aside", ""),
-                };
-                data.set_aside_help(aside);
-                UnlockPage::Shut
-            }
-            "aside" => {
-                lines(&["aside.question", "aside.needs-password", "aside.plain"]);
-                UnlockPage::Aside
-            }
-            "home" => {
-                lines(&["home.is-on"]);
-                UnlockPage::Home
-            }
-            "on" | "on-differ" => {
-                lines(&["on.about", "on.not-protected"]);
-                data.set_notice(self.speech.count("on.backups", 5).into());
-                UnlockPage::On
-            }
-            "change" | "change-wrong" => {
-                lines(&[]);
-                UnlockPage::Change
-            }
-            "change-login" => {
-                lines(&["change.login-is-enough"]);
-                data.set_old_needed(false);
-                UnlockPage::Change
-            }
-            "off" => {
-                lines(&["off.about"]);
-                UnlockPage::Off
-            }
-            "running" | "running-progress" | "stopping" => {
-                lines(&["running.encrypting", "running.later"]);
-                if state != "running" {
-                    data.set_stop_help(words(&self.speech, "running.stop", ""));
-                    data.set_progress(0.4);
-                }
-                if state == "stopping" {
-                    lines(&["running.stopping"]);
-                    data.set_stopping(true);
-                }
-                UnlockPage::Running
-            }
-            "encrypted" => {
-                back("done");
-                let backups = self.speech.count("message.backups", 5);
-                data.set_lines(model(vec![
-                    self.say("message.encrypted").into(),
-                    backups.into(),
-                ]));
-                data.set_more_help(Help {
-                    label: self.speech.count("message.delete", 5).into(),
-                    ..Help::default()
-                });
-                UnlockPage::Message
-            }
-            "failed-full" => {
-                lines(&["fail.full", "fail.unchanged"]);
-                UnlockPage::Message
-            }
-            _ => panic!("no state {state}"),
-        };
-        data.set_page(page);
-        wait(1);
-        self.sheet.invoke_open();
+    fn appear(&self, state: &str) {
+        fill(&self.sheet, &self.speech, state);
         wait(5);
         wait(5);
     }
@@ -614,7 +683,7 @@ impl Fixture {
     /// What a person does on the page to come into this state.
     fn type_for(&self, state: &str) {
         match state {
-            "wrong" => {
+            "wrong" | "change-wrong" => {
                 type_text(&self.sheet, OTHER);
                 self.answer(&self.say("wrong"));
             }
@@ -622,19 +691,28 @@ impl Fixture {
                 type_text(&self.sheet, OTHER);
                 self.data().set_checking(true);
             }
-            "shown" => type_text(&self.sheet, "Lamp 1l O0 river ox"),
+            "shown" => {
+                type_text(&self.sheet, "Lamp 1l O0 river ox");
+                click(&self.sheet, &self.show_word("password"));
+            }
             "on-differ" => {
                 type_text(&self.sheet, PASSWORD);
                 press(&self.sheet, Key::Return);
                 type_text(&self.sheet, OTHER);
                 press(&self.sheet, Key::Return);
             }
-            "change-wrong" => {
-                type_text(&self.sheet, OTHER);
-                self.answer(&self.say("wrong"));
-            }
             _ => {}
         }
+    }
+
+    /// The word that shows what was typed into the field with this name.
+    fn show_word(&self, field: &str) -> ElementHandle {
+        let name = format!("{}, {}", self.say("show"), self.say(field));
+        part(&self.sheet, AccessibleRole::Button, &name)
+    }
+
+    fn button(&self, key: &str) -> ElementHandle {
+        part(&self.sheet, AccessibleRole::Button, &self.say(key))
     }
 
     /// What the feature does while the key is computed and after it.
@@ -650,6 +728,19 @@ impl Fixture {
         labels(&self.sheet, AccessibleRole::Text)
             .iter()
             .any(|read| read == text)
+    }
+
+    /// What a screen reader says by itself, without the focus being there.
+    fn announced(&self) -> Vec<String> {
+        all(&self.sheet, AccessibleRole::Text)
+            .iter()
+            .filter(|part| {
+                part.accessible_live_region()
+                    .is_some_and(|live| live != AccessibleLiveness::Off)
+            })
+            .filter_map(|part| part.accessible_label())
+            .map(String::from)
+            .collect()
     }
 
     fn focused(&self) -> String {
@@ -704,14 +795,119 @@ fn a_password_is_sent_once_and_the_page_stays_usable() {
     click(&fixture.sheet, &unlock);
     assert_eq!(fixture.calls(), NOTHING);
 
-    let forgot = part(
-        &fixture.sheet,
-        AccessibleRole::Button,
-        "I forgot the password",
-    );
-    click(&fixture.sheet, &forgot);
     press(&fixture.sheet, Key::Escape);
-    assert_eq!(fixture.calls(), ["ask-aside", "closed"]);
+    assert_eq!(fixture.calls(), ["closed"]);
+}
+
+/// What the password was typed for goes on, so a step back would only look like one.
+#[test]
+fn nobody_steps_back_while_the_password_is_checked() {
+    let fixture = Fixture::new();
+    for (state, back) in [("locked", "forgot"), ("off", "back"), ("change", "back")] {
+        fixture.show(state);
+        type_text(&fixture.sheet, OTHER);
+        fixture.data().set_checking(true);
+        wait(1);
+        let button = fixture.button(back);
+        assert_eq!(button.accessible_enabled(), Some(false), "{state}");
+        click(&fixture.sheet, &button);
+        assert_eq!(fixture.calls(), NOTHING);
+        press(&fixture.sheet, Key::Escape);
+        let wanted: &[&str] = if state == "locked" { &["closed"] } else { &[] };
+        assert_eq!(fixture.calls(), wanted, "{state}");
+
+        fixture.answer(&fixture.say("wrong"));
+        press(&fixture.sheet, Key::Escape);
+        let wanted = if state == "locked" { "closed" } else { "back" };
+        assert_eq!(fixture.calls(), [wanted]);
+    }
+
+    // Here the login opened the history, so no field asks for the present password.
+    fixture.show("change-login");
+    for _ in 0..2 {
+        type_text(&fixture.sheet, PASSWORD);
+        press(&fixture.sheet, Key::Return);
+    }
+    assert_eq!(fixture.calls(), ["change nothing to the password"]);
+    fixture.data().set_checking(true);
+    wait(1);
+    assert!(fixture.reads("Checking the password."));
+    press(&fixture.sheet, Key::Return);
+    assert_eq!(fixture.calls(), NOTHING);
+}
+
+/// Two clicks or two times Enter, the second on what the first one has just brought up.
+#[test]
+fn a_page_that_has_just_appeared_takes_no_click_and_no_enter() {
+    let fixture = Fixture::new();
+    let sheet = &fixture.sheet;
+    fixture.leads.replace(vec![
+        ("ask-aside", "aside"),
+        ("encrypt the password", "encrypted"),
+        ("more", "failed-backups"),
+        ("back", "home"),
+    ]);
+
+    // The first call leads to the second page, where the button would do something else.
+    for (state, first, then, wanted) in [
+        ("key-missing", "shut.aside", "aside.yes", "start-new"),
+        ("locked", "forgot", "back", "back"),
+    ] {
+        fixture.show(state);
+        click(sheet, &fixture.button(first));
+        assert_eq!(fixture.calls(), ["ask-aside"]);
+        click(sheet, &fixture.button(then));
+        wait(400);
+        click(sheet, &fixture.button(then));
+        assert_eq!(fixture.calls(), NOTHING);
+        pause();
+        click(sheet, &fixture.button(then));
+        assert_eq!(fixture.calls(), [wanted]);
+    }
+
+    fixture.show("on");
+    for _ in 0..2 {
+        type_text(sheet, PASSWORD);
+        press(sheet, Key::Return);
+    }
+    assert_eq!(fixture.calls(), ["encrypt the password"]);
+    assert_eq!(fixture.focused(), "Done");
+    press(sheet, Key::Return);
+    press(sheet, " ");
+    assert_eq!(fixture.calls(), NOTHING);
+    pause();
+    // The page stays and only its words change.
+    press(sheet, Key::Tab);
+    press(sheet, Key::Return);
+    assert_eq!(fixture.calls(), ["more"]);
+    let again = part(sheet, AccessibleRole::Button, "Delete 2 backups");
+    click(sheet, &again);
+    assert_eq!(fixture.calls(), NOTHING);
+    pause();
+    press(sheet, Key::Escape);
+    assert_eq!(fixture.calls(), ["back"]);
+
+    assert_eq!(fixture.focused(), "Unlock the history with your login");
+    press(sheet, Key::Return);
+    assert_eq!(fixture.calls(), NOTHING);
+    pause();
+    press(sheet, Key::Return);
+    assert_eq!(fixture.calls(), ["login true"]);
+}
+
+#[test]
+fn a_password_can_be_typed_as_soon_as_its_field_appears() {
+    let fixture = Fixture::new();
+    fixture.appear("locked");
+    let (start, end) = PASSWORD.split_at(PASSWORD.rfind(' ').unwrap() + 1);
+    // With its blanks, which mean nothing else in a field.
+    type_text(&fixture.sheet, start);
+    press(&fixture.sheet, Key::Return);
+    assert_eq!(fixture.calls(), NOTHING);
+    pause();
+    type_text(&fixture.sheet, end);
+    press(&fixture.sheet, Key::Return);
+    assert_eq!(fixture.calls(), ["unlock the password"]);
 }
 
 #[test]
@@ -769,9 +965,10 @@ fn an_answer_does_not_replace_what_was_typed_meanwhile() {
 fn a_right_password_does_not_stay_in_the_field() {
     let fixture = Fixture::new();
     type Way = fn(&Fixture);
-    let ways: [Way; 4] = [
+    let ways: [Way; 5] = [
         |fixture| fixture.answer(""),
         |fixture| fixture.sheet.invoke_open(),
+        |fixture| fixture.sheet.invoke_leave(),
         |fixture| press(&fixture.sheet, Key::Escape),
         |fixture| fixture.sheet.global::<Passwords>().invoke_wipe(),
     ];
@@ -781,10 +978,49 @@ fn a_right_password_does_not_stay_in_the_field() {
         way(&fixture);
         wait(5);
         press(&fixture.sheet, Key::Return);
-        press_control(&fixture.sheet, 'z');
-        press(&fixture.sheet, Key::Return);
         let calls = fixture.calls();
         assert!(calls.iter().all(|call| call == "closed"), "{calls:?}");
+    }
+}
+
+#[test]
+fn nothing_brings_a_wiped_password_back() {
+    let fixture = Fixture::new();
+    let sheet = &fixture.sheet;
+    let undo = || press_control(sheet, 'z');
+    let redo = || {
+        press_with(sheet, &[Key::Control, Key::Shift], 'z');
+        press_control(sheet, 'y');
+    };
+    // By hand, so that there is nothing left for the screen to take away.
+    let by_letters = || (0..PASSWORD.len()).for_each(|_| press(sheet, Key::Backspace));
+    let at_once = || {
+        press_control(sheet, 'a');
+        press(sheet, Key::Backspace);
+    };
+    let nothing = || ();
+    let ways: [(&dyn Fn(), &dyn Fn()); 5] = [
+        (&nothing, &undo),
+        (&by_letters, &undo),
+        (&at_once, &undo),
+        (&undo, &redo),
+        (&at_once, &|| press_with(sheet, &[Key::Meta], 'z')),
+    ];
+    for state in ["locked", "off"] {
+        for (n, (before, after)) in ways.iter().enumerate() {
+            fixture.show(state);
+            type_text(sheet, PASSWORD);
+            before();
+            sheet.invoke_leave();
+            wait(60_000);
+            sheet.invoke_open();
+            wait(5);
+            for _ in 0..PASSWORD.len() {
+                after();
+            }
+            press(sheet, Key::Return);
+            assert_eq!(fixture.calls(), NOTHING, "{state}, way {n}");
+        }
     }
 }
 
@@ -806,10 +1042,7 @@ fn a_screen_reader_hears_neither_the_password_nor_its_length() {
         }
     };
     is_quiet();
-    let show = part(&fixture.sheet, AccessibleRole::Button, "Show");
-    mouse_down(&fixture.sheet, &show);
-    is_quiet();
-    mouse_up(&fixture.sheet, &show);
+    click(&fixture.sheet, &fixture.show_word("password"));
     is_quiet();
 
     // It may still write into the field.
@@ -838,8 +1071,7 @@ fn a_password_can_be_pasted_but_not_copied() {
     let field = part(&fixture.sheet, AccessibleRole::TextInput, "Password");
     click(&fixture.sheet, &field);
     assert!(copied(&['a', 'x']).is_empty());
-    let show = part(&fixture.sheet, AccessibleRole::Button, "Show");
-    click(&fixture.sheet, &show);
+    click(&fixture.sheet, &fixture.show_word("password"));
     assert!(copied(&['a', 'c', 'x']).is_empty());
 
     fixture.sheet.set_other(PASSWORD.into());
@@ -872,65 +1104,71 @@ fn alone() -> Alone {
 }
 
 #[test]
-fn the_word_shows_the_password_while_it_is_held() {
+fn a_shown_password_is_hidden_again_by_itself() {
     let alone = alone();
-    let show = part(&alone, AccessibleRole::Button, "Show");
-    assert!(!alone.get_shown());
-    mouse_down(&alone, &show);
-    assert!(alone.get_shown());
-    wait(500);
-    mouse_up(&alone, &show);
-    assert!(!alone.get_shown());
-
-    press(&alone, Key::Tab);
-    let text = SharedString::from(" ");
-    send(&alone, WindowEvent::KeyPressed { text: text.clone() });
-    assert!(alone.get_shown());
-    wait(300);
-    // The keyboard sends this while the key is down.
-    send(&alone, WindowEvent::KeyPressRepeated { text: text.clone() });
-    wait(300);
-    assert!(alone.get_shown());
-    send(&alone, WindowEvent::KeyReleased { text });
-    assert!(!alone.get_shown());
-}
-
-#[test]
-fn a_click_shows_the_password_until_something_else_happens() {
-    let alone = alone();
-    let show = part(&alone, AccessibleRole::Button, "Show");
+    let show = part(&alone, AccessibleRole::Button, "Show, Password");
     let turn_on = || {
+        assert!(!alone.get_shown());
+        assert_eq!(show.accessible_checked(), Some(false));
         click(&alone, &show);
         assert!(alone.get_shown());
         assert_eq!(show.accessible_checked(), Some(true));
-        wait(5000);
+        wait(14_900);
         assert!(alone.get_shown());
     };
     turn_on();
-    click(&alone, &show);
-    assert!(!alone.get_shown());
+    wait(200);
 
     turn_on();
+    click(&alone, &show);
+
+    // Every time gets the whole time.
+    turn_on();
     press(&alone, "x");
-    assert!(!alone.get_shown());
 
     turn_on();
     alone.invoke_focus_other();
     wait(5);
-    assert!(!alone.get_shown());
 
-    // From there, the word brings the focus along, or nothing would hide the text again.
+    // The word brings the focus along, or nothing would hide the text when it leaves.
+    turn_on();
+    alone.invoke_focus_other();
+    wait(5);
+    assert!(!alone.get_shown());
+    show.invoke_accessible_default_action();
+    wait(5);
+    assert!(alone.get_shown());
+    alone.invoke_focus_other();
+    wait(5);
+
     turn_on();
     alone.set_busy("Checking".into());
     wait(1);
-    assert!(!alone.get_shown());
     alone.set_busy("".into());
+
+    turn_on();
+    send(&alone, WindowEvent::WindowActiveChanged(false));
+    assert!(!alone.get_shown());
+    send(&alone, WindowEvent::WindowActiveChanged(true));
 
     turn_on();
     alone.global::<Passwords>().invoke_wipe();
     wait(1);
     assert!(!alone.get_shown());
     assert!(alone.get_typed().is_empty());
+}
+
+#[test]
+fn the_word_can_be_worked_with_the_keyboard() {
+    let alone = alone();
+    press(&alone, Key::Tab);
+    press(&alone, " ");
+    assert!(alone.get_shown());
+    let text = SharedString::from(" ");
+    send(&alone, WindowEvent::KeyPressRepeated { text });
+    assert!(alone.get_shown());
+    press(&alone, Key::Return);
+    assert!(!alone.get_shown());
 }
 
 struct History {
@@ -993,7 +1231,7 @@ fn every_reason_that_keeps_a_history_shut_has_words_of_its_own() {
     // Where SQLite keeps `user_version`.
     bytes[60..64].copy_from_slice(&9999u32.to_be_bytes());
     fs::write(newer.path(), bytes).unwrap();
-    let newer = opening_words(&error(Store::open(&newer.path())));
+    let newer = opening_words(error(Store::open(&newer.path())));
 
     let mut seen = vec![(newer, "newer")];
     for (error, state) in [
@@ -1014,9 +1252,30 @@ fn every_reason_that_keeps_a_history_shut_has_words_of_its_own() {
         press(&fixture.sheet, Key::Return);
         press(&fixture.sheet, Key::Escape);
         assert_eq!(fixture.calls(), ["again", "closed"]);
+        // After an error of `clean_up` the only copy may still wait under another name, and the next
+        // `clean_up` would delete it beside a new history.
+        let buttons = labels(&fixture.sheet, AccessibleRole::Button);
+        let offers_new = buttons.contains(&fixture.say("shut.aside"));
+        assert_eq!(offers_new, state.starts_with("key-"), "{state}");
         // There is no password to ask for.
         assert!(all(&fixture.sheet, AccessibleRole::TextInput).is_empty());
     }
+}
+
+#[test]
+fn a_history_under_its_other_name_comes_back_and_is_not_replaced() {
+    let history = History::new();
+    // As after a crash on a drive without hard links, and something keeps it from coming back.
+    let old = history.folder.path().join("history.db.old");
+    fs::rename(history.path(), &old).unwrap();
+    fs::create_dir(history.path()).unwrap();
+    let stuck = error(lock::clean_up(&history.path()));
+    assert_eq!(shut_words(&stuck), Some("shut.unreadable"));
+    assert!(old.exists());
+
+    fs::remove_dir(history.path()).unwrap();
+    assert_eq!(lock::clean_up(&history.path()).unwrap(), Found::Plain);
+    assert!(history.path().exists());
 }
 
 #[test]
@@ -1037,10 +1296,61 @@ fn a_change_that_failed_says_why() {
     let twice = error(lock::encrypt(&twice.path(), PASSWORD));
     assert_eq!(failed_words(&twice), "fail.unexpected");
 
-    let full = LockError::Io(std::io::ErrorKind::StorageFull.into());
-    assert_eq!(failed_words(&full), "fail.full");
-    assert_eq!(failed_words(&LockError::InUse), "fail.in-use");
-    assert_eq!(failed_words(&LockError::CopyFailed), "fail.copy");
+    let open = History::new();
+    let store = Store::open(&open.path()).unwrap();
+    let open = error(lock::encrypt(&open.path(), PASSWORD));
+    assert!(matches!(open, LockError::Busy));
+    drop(store);
+    for (error, words) in [
+        (open, "fail.in-use"),
+        (LockError::InUse, "fail.in-use"),
+        (LockError::DriveFull, "fail.full"),
+        (LockError::CopyFailed, "fail.copy"),
+        (LockError::OnlyALink, "fail.link"),
+    ] {
+        assert_eq!(failed_words(&error), words);
+    }
+
+    // A new history helps only against damage, and what it leaves behind can be read.
+    let fixture = Fixture::new();
+    fixture.leads.replace(vec![("more", "aside-readable")]);
+    fixture.show("failed-full");
+    assert_eq!(labels(&fixture.sheet, AccessibleRole::Button), ["Back"]);
+    fixture.show("failed-damaged");
+    assert!(fixture.reads(&fixture.say("fail.damaged")));
+    click(&fixture.sheet, &fixture.button("shut.aside"));
+    assert_eq!(fixture.calls(), ["more"]);
+    assert!(fixture.reads(&fixture.say("aside.question")));
+    assert!(fixture.reads(&fixture.say("aside.readable")));
+}
+
+/// The person must not have to guess which password holds.
+#[test]
+fn the_new_password_tells_how_a_failed_change_ended() {
+    let history = History::new();
+    let path = history.path();
+    let key = lock::encrypt(&path, PASSWORD).unwrap();
+    let busy = File::create(history.folder.path().join("history.db.lock")).unwrap();
+    let busy = lock::hold_lock(busy).unwrap();
+    let in_use = error(lock::change_password(&path, &key, OTHER));
+    drop(busy);
+    let words = change_words(&in_use, &lock::unlock(&path, OTHER));
+    assert_eq!(words, ["fail.in-use", "fail.unchanged"]);
+    let words = change_words(&LockError::DriveFull, &lock::unlock(&path, OTHER));
+    assert_eq!(words, ["shut.full", "fail.unchanged"]);
+
+    // The file took its place, and flushing it once more failed.
+    lock::change_password(&path, &key, OTHER).unwrap();
+    let flush = LockError::Io(std::io::ErrorKind::Other.into());
+    let words = change_words(&flush, &lock::unlock(&path, OTHER));
+    assert_eq!(words, ["message.changed"]);
+
+    fs::remove_file(history.key()).unwrap();
+    let words = change_words(&flush, &lock::unlock(&path, OTHER));
+    assert_eq!(words, ["shut.key-missing"]);
+    fs::create_dir(history.key()).unwrap();
+    let words = change_words(&flush, &lock::unlock(&path, OTHER));
+    assert_eq!(words, ["fail.password-unsure"]);
 }
 
 #[test]
@@ -1074,13 +1384,15 @@ fn a_new_history_is_never_the_first_choice() {
 fn the_login_is_off_until_a_person_turns_it_on() {
     let fixture = Fixture::new();
     let name = "Unlock the history with your login";
-    for state in ["on", "home"] {
-        fixture.show(state);
-        let login = part(&fixture.sheet, AccessibleRole::Switch, name);
-        assert_eq!(login.accessible_checked(), Some(false));
-        let about = login.accessible_description().unwrap();
-        assert!(about.contains("anyone who can log in as you"), "{about}");
-    }
+    // Nothing is decided about it while the password is set.
+    fixture.show("on");
+    assert!(all(&fixture.sheet, AccessibleRole::Switch).is_empty());
+
+    fixture.show("home");
+    let login = part(&fixture.sheet, AccessibleRole::Switch, name);
+    assert_eq!(login.accessible_checked(), Some(false));
+    let about = login.accessible_description().unwrap();
+    assert!(about.contains("anyone who can log in as you"), "{about}");
     assert_eq!(fixture.focused(), name);
     press(&fixture.sheet, " ");
     assert_eq!(fixture.calls(), ["login true"]);
@@ -1110,6 +1422,10 @@ fn encryption_needs_the_same_password_twice() {
     assert!(fixture.reads(
         "5 earlier backups can be read without a password. They stay like that until you delete them."
     ));
+    // Setting them aside promised that nothing is lost.
+    assert!(
+        fixture.reads("1 damaged history that was set aside is deleted for good when you encrypt.")
+    );
     assert_eq!(fixture.focused(), "Password");
     let start = part(
         &fixture.sheet,
@@ -1160,29 +1476,88 @@ fn a_new_password_that_cannot_be_one_stays_in_the_field() {
 }
 
 #[test]
-fn running_work_can_be_stopped_if_there_is_a_way() {
+fn nothing_stops_the_running_work() {
     let fixture = Fixture::new();
-    fixture.show("running-progress");
-    let bar = &all(&fixture.sheet, AccessibleRole::ProgressIndicator)[0];
-    assert_eq!(bar.accessible_value().unwrap(), "40");
-    assert_eq!(fixture.focused(), "Stop");
-    press(&fixture.sheet, Key::Return);
-    press(&fixture.sheet, Key::Escape);
-    assert_eq!(fixture.calls(), ["stop", "stop"]);
-
-    fixture.show("stopping");
-    assert!(fixture.reads(&fixture.say("running.stopping")));
-    press(&fixture.sheet, Key::Return);
-    press(&fixture.sheet, Key::Escape);
-    assert_eq!(fixture.calls(), NOTHING);
-
-    // Nobody knows how far it is, and it cannot be stopped.
+    fixture.show("on");
     fixture.show("running");
-    assert!(all(&fixture.sheet, AccessibleRole::ProgressIndicator).is_empty());
+    assert!(fixture.reads(&fixture.say("running.later")));
     assert!(all(&fixture.sheet, AccessibleRole::Button).is_empty());
     press(&fixture.sheet, Key::Return);
     press(&fixture.sheet, Key::Escape);
     assert_eq!(fixture.calls(), NOTHING);
+    assert!(
+        fixture.sheet.get_escapes() == 1,
+        "Esc did not reach the frame"
+    );
+}
+
+/// A readable copy that could not be deleted. Without the login there may be no locked page to say it.
+#[test]
+fn a_readable_copy_is_named_wherever_it_can_be_left() {
+    let fixture = Fixture::new();
+    let words = fixture.say("plain-copy");
+    assert!(words.contains("history.db.old"));
+    for state in [
+        "login-refused",
+        "home-copy",
+        "encrypted-copy",
+        "failed-copy",
+    ] {
+        fixture.show(state);
+        assert!(fixture.reads(&words), "{state}");
+        assert!(fixture.announced().contains(&words), "{state}");
+    }
+}
+
+#[test]
+fn a_lost_history_says_where_a_backup_goes_and_what_the_button_does() {
+    let fixture = Fixture::new();
+    fixture.show("gone");
+    let words = fixture.say("gone");
+    assert!(words.contains("put it back as D:\\Hoardling\\history.db first"));
+    assert!(fixture.reads(&words));
+    let buttons = labels(&fixture.sheet, AccessibleRole::Button);
+    assert!(buttons.contains(&"Start a new history".into()));
+    assert!(!buttons.contains(&"Unlock".into()));
+}
+
+#[test]
+fn a_screen_reader_says_what_a_page_is_about() {
+    let fixture = Fixture::new();
+    for state in STATES {
+        fixture.show(state);
+        let announced = fixture.announced();
+        for line in fixture.data().get_lines().iter() {
+            assert!(announced.contains(&line.into()), "{state}");
+        }
+        let notice = fixture.data().get_notice();
+        assert!(
+            notice.is_empty() || announced.contains(&notice.into()),
+            "{state}"
+        );
+    }
+    fixture.show("on");
+    assert!(fixture.announced().contains(&fixture.say("on.forget")));
+}
+
+/// Once. If the focus comes with the refusal, the reason is read with the field.
+#[test]
+fn a_refusal_is_said_once() {
+    let fixture = Fixture::new();
+    let wrong = fixture.say("wrong");
+    fixture.show("locked");
+    type_text(&fixture.sheet, OTHER);
+    press(&fixture.sheet, Key::Return);
+    fixture.answer(&wrong);
+    assert!(fixture.announced().contains(&wrong));
+
+    type_text(&fixture.sheet, OTHER);
+    click(&fixture.sheet, &fixture.button("unlock"));
+    fixture.answer(&wrong);
+    assert!(fixture.reads(&wrong));
+    assert!(!fixture.announced().contains(&wrong));
+    let field = part(&fixture.sheet, AccessibleRole::TextInput, "Password");
+    assert!(field.accessible_description().unwrap().contains(&wrong));
 }
 
 #[test]
@@ -1198,14 +1573,24 @@ fn deleting_the_backups_is_offered_but_not_first() {
     press(&fixture.sheet, Key::Escape);
     assert_eq!(fixture.calls(), ["back", "more", "back"]);
 
-    fixture.show("failed-full");
-    assert_eq!(labels(&fixture.sheet, AccessibleRole::Button), ["Back"]);
+    fixture.show("failed-backups");
+    assert_eq!(fixture.focused(), "Back");
+    assert_eq!(
+        labels(&fixture.sheet, AccessibleRole::Button),
+        ["Back", "Delete 2 backups"]
+    );
 }
 
 #[test]
 fn a_change_needs_the_present_password_unless_the_login_opened_the_history() {
     let fixture = Fixture::new();
     fixture.show("change");
+    assert!(fixture.reads(&fixture.say("change.old-copies")));
+    // Each word says which field it belongs to.
+    assert_eq!(
+        labels(&fixture.sheet, AccessibleRole::Button)[..2],
+        ["Show, Present password", "Show, New password"]
+    );
     assert_eq!(fixture.focused(), "Present password");
     type_text(&fixture.sheet, OTHER);
     press(&fixture.sheet, Key::Return);
@@ -1259,6 +1644,10 @@ fn turning_it_off_needs_the_present_password() {
 struct Screen(Rc<MinimalSoftwareWindow>);
 
 impl Platform for Screen {
+    fn duration_since_start(&self) -> Duration {
+        CLOCK.get()
+    }
+
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
     }
@@ -1281,12 +1670,14 @@ fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
     pixels
 }
 
-/// Without the testing backend, timers go by the real clock and run when a picture is drawn.
+/// Without the testing backend, what comes into view is laid out only when a picture is drawn.
 fn settle(screen: &MinimalSoftwareWindow) {
     for _ in 0..3 {
-        std::thread::sleep(Duration::from_millis(5));
+        wait(5);
         draw(screen);
     }
+    pause();
+    draw(screen);
 }
 
 fn save(screen: &MinimalSoftwareWindow, path: &Path) {
@@ -1298,7 +1689,7 @@ fn save(screen: &MinimalSoftwareWindow, path: &Path) {
     picture.write_image_data(&bytes).unwrap();
 }
 
-const STATES: [&str; 25] = [
+const STATES: [&str; 32] = [
     "locked",
     "wrong",
     "checking",
@@ -1311,8 +1702,11 @@ const STATES: [&str; 25] = [
     "newer",
     "in-use",
     "unreadable",
+    "full",
     "aside",
+    "aside-readable",
     "home",
+    "home-copy",
     "on",
     "on-differ",
     "change",
@@ -1320,29 +1714,32 @@ const STATES: [&str; 25] = [
     "change-login",
     "off",
     "running",
-    "running-progress",
-    "stopping",
     "encrypted",
+    "encrypted-copy",
+    "decrypted",
     "failed-full",
+    "failed-damaged",
+    "failed-copy",
+    "failed-aside",
+    "failed-backups",
 ];
 
 fn keys(state: &str) -> Vec<KeyHint> {
     let keys: &[(&str, &str)] = match state {
-        "locked" | "wrong" | "checking" | "shown" | "login-refused" | "gone" => {
+        "locked" | "wrong" | "checking" | "shown" | "login-refused" => {
             &[("Enter", "unlock"), ("Esc", "close")]
         }
-        "key-missing" | "key-damaged" | "key-does-not-fit" | "newer" | "in-use" | "unreadable" => {
-            &[("Enter", "try again"), ("Esc", "close")]
-        }
-        "home" => &[("Space", "turn on or off"), ("Esc", "close")],
+        "gone" => &[("Enter", "start"), ("Esc", "close")],
+        "key-missing" | "key-damaged" | "key-does-not-fit" | "newer" | "in-use" | "unreadable"
+        | "full" => &[("Enter", "try again"), ("Esc", "close")],
+        "home" | "home-copy" => &[("Space", "turn on or off"), ("Esc", "close")],
         "on" | "on-differ" => &[("Enter", "encrypt"), ("Tab", "next field"), ("Esc", "back")],
         "change" | "change-wrong" | "change-login" => {
             &[("Enter", "change"), ("Tab", "next field"), ("Esc", "back")]
         }
         "off" => &[("Enter", "turn off"), ("Esc", "back")],
-        "running-progress" => &[("Esc", "stop")],
-        "running" | "stopping" => &[],
-        "encrypted" => &[("Esc", "done")],
+        "running" => &[],
+        "encrypted" | "encrypted-copy" | "decrypted" => &[("Esc", "done")],
         _ => &[("Esc", "back")],
     };
     let hint = |(key, action): &(&str, &str)| KeyHint {
@@ -1352,28 +1749,137 @@ fn keys(state: &str) -> Vec<KeyHint> {
     keys.iter().map(hint).collect()
 }
 
+/// Of the smallest window, without its head and its footer.
+const PAGE: std::ops::Range<f32> = 48.0..227.0;
+
+fn inks(screen: &MinimalSoftwareWindow, part: &ElementHandle, ink: slint::Color) -> usize {
+    let (at, size) = (part.absolute_position(), part.size());
+    let pixels = draw(screen);
+    let row = screen.size().width as usize;
+    let columns = at.x as usize..(at.x + size.width) as usize;
+    (at.y as usize..(at.y + size.height) as usize)
+        .flat_map(|y| &pixels[y * row + columns.start..y * row + columns.end])
+        .filter(|p| (p.r, p.g, p.b) == (ink.red(), ink.green(), ink.blue()))
+        .count()
+}
+
+#[test]
+fn colours_warn_and_do_not_recommend() {
+    let screen = screen();
+    screen.set_size(PhysicalSize::new(720, 440));
+    let fixture = Fixture::on_this_platform("en", 1);
+    let theme = fixture.sheet.global::<Theme>();
+    let line = |key: &str| part(&fixture.sheet, AccessibleRole::Text, &fixture.say(key));
+
+    for state in ["failed-full", "failed-damaged", "failed-copy"] {
+        fixture.appear(state);
+        settle(&screen);
+        let why = state.replace("failed-", "fail.");
+        let red = inks(&screen, &line(&why), theme.get_wrong());
+        assert!(red > 50, "{state}: {red}");
+        let calm = line("fail.unchanged");
+        assert_eq!(inks(&screen, &calm, theme.get_wrong()), 0, "{state}");
+    }
+    fixture.appear("encrypted");
+    settle(&screen);
+    let fine = line("message.encrypted");
+    assert_eq!(inks(&screen, &fine, theme.get_wrong()), 0);
+
+    // More than the ring around the one in focus.
+    let is_filled = |button: &ElementHandle| {
+        let size = button.size();
+        inks(&screen, button, theme.get_accent()) as f32 > size.width * size.height / 4.0
+    };
+    for (state, button, filled) in [
+        ("locked", "unlock", true),
+        ("locked", "forgot", false),
+        ("key-missing", "shut.aside", false),
+        ("aside", "aside.yes", false),
+        ("aside", "back", false),
+        ("failed-damaged", "shut.aside", false),
+        ("encrypted", "done", false),
+    ] {
+        fixture.appear(state);
+        settle(&screen);
+        assert_eq!(
+            is_filled(&fixture.button(button)),
+            filled,
+            "{state} {button}"
+        );
+    }
+    let delete = part(&fixture.sheet, AccessibleRole::Button, "Delete 5 backups");
+    assert!(!is_filled(&delete));
+}
+
+/// Enter in the second field begins the work, so by then the warning must have been in sight.
+#[test]
+fn the_warning_about_a_forgotten_password_is_seen_before_the_last_enter() {
+    let screen = screen();
+    for (code, width) in [("en", 480), ("de", 480), ("en", 560), ("de", 640)] {
+        screen.set_size(PhysicalSize::new(width, 260));
+        for state in ["on", "change-login"] {
+            let fixture = Fixture::on_this_platform(code, 1);
+            let warning = fixture.say("on.forget");
+            let is_whole = || {
+                settle(&screen);
+                let lines = all(&fixture.sheet, AccessibleRole::Text);
+                let line = lines
+                    .into_iter()
+                    .find(|line| line.accessible_label().is_some_and(|text| text == warning));
+                line.is_some_and(|line| {
+                    let (top, height) = (line.absolute_position().y, line.size().height);
+                    top >= PAGE.start - 1.0 && top + height <= PAGE.end + 1.0
+                })
+            };
+            fixture.appear(state);
+            let mut was_whole = is_whole();
+            type_text(&fixture.sheet, PASSWORD);
+            was_whole |= is_whole();
+            press(&fixture.sheet, Key::Return);
+            was_whole |= is_whole();
+            assert!(was_whole, "{state}, {code}, {width}");
+            fixture.sheet.hide().unwrap();
+        }
+    }
+}
+
 #[test]
 fn long_words_stay_inside_the_smallest_window_and_every_control_can_be_reached() {
     let screen = screen();
-    screen.set_size(PhysicalSize::new(480, 260));
     let fullest = [
         "wrong",
         "login-refused",
+        "gone",
         "key-missing",
         "aside",
-        "home",
+        "home-copy",
         "on-differ",
         "change-wrong",
         "off",
-        "running-progress",
-        "encrypted",
+        "encrypted-copy",
+        "failed-damaged",
+        "failed-backups",
     ];
     for (state, times) in fullest
         .into_iter()
         .flat_map(|state| [(state, 1), (state, 2)])
     {
+        let case = format!("{state} {times}");
         let fixture = Fixture::on_this_platform("de", times);
-        fixture.fill(state);
+        // The search finds only what is in sight, and here that is everything.
+        screen.set_size(PhysicalSize::new(480, 3000));
+        fixture.appear(state);
+        settle(&screen);
+        let mut wanted: Vec<String> = [
+            AccessibleRole::TextInput,
+            AccessibleRole::Button,
+            AccessibleRole::Switch,
+        ]
+        .into_iter()
+        .flat_map(|role| labels(&fixture.sheet, role))
+        .collect();
+
+        screen.set_size(PhysicalSize::new(480, 260));
         settle(&screen);
         fixture.type_for(state);
         settle(&screen);
@@ -1385,29 +1891,37 @@ fn long_words_stay_inside_the_smallest_window_and_every_control_can_be_reached()
         let is_paper = |p: Rgb8Pixel| {
             p.r.abs_diff(paper.r) < 8 && p.g.abs_diff(paper.g) < 8 && p.b.abs_diff(paper.b) < 8
         };
-        let above_the_footer = 260 - 33;
-        for line in pixels.chunks(480).take(above_the_footer) {
-            assert!(is_paper(line[0]) && is_paper(line[479]), "{state} {times}");
+        let page = PAGE.start as usize..PAGE.end as usize;
+        for line in pixels.chunks(480).skip(page.start).take(page.len()) {
+            assert!(is_paper(line[0]) && is_paper(line[479]), "{case}");
         }
 
-        let buttons = labels(&fixture.sheet, AccessibleRole::Button).len();
-        let fields = labels(&fixture.sheet, AccessibleRole::TextInput).len();
-        for _ in 0..buttons + fields + 1 {
+        // One step more for the field outside of the page.
+        let mut reached = Vec::new();
+        for _ in 0..=wanted.len() {
             let at = fixture.sheet.global::<Describe>().get_subject();
-            assert!(at.x >= 0.0 && at.x + at.width <= 480.0, "{state} {times}");
-            // A control higher than the window shows its beginning.
-            let bottom = at.y + at.height.min(above_the_footer as f32);
-            let is_in_sight = at.y >= -1.0 && bottom <= above_the_footer as f32 + 1.0;
-            let name = at.help.label;
-            assert!(
-                is_in_sight || at.id == 0,
-                "{state} {times}: {name} {} {}",
-                at.y,
-                at.height
-            );
+            assert!(at.x >= 0.0 && at.x + at.width <= 480.0, "{case}");
+            // A control higher than the page shows its beginning.
+            let bottom = at.y + at.height.min(PAGE.end - PAGE.start);
+            let is_in_sight = at.y >= PAGE.start - 1.0 && bottom <= PAGE.end + 1.0;
+            let name = String::from(at.help.label);
+            assert!(is_in_sight, "{case}: {name} {} {}", at.y, at.height);
+            reached.push(name);
             press(&fixture.sheet, Key::Tab);
             settle(&screen);
         }
+        // The word beside a field has the name of the field too, for a screen reader.
+        let show = fixture.say("show");
+        for name in &mut wanted {
+            if name.starts_with(&format!("{show}, ")) {
+                name.clone_from(&show);
+            }
+        }
+        wanted.sort();
+        reached.sort();
+        reached.dedup();
+        wanted.dedup();
+        assert_eq!(reached, wanted, "{case}");
         fixture.sheet.hide().unwrap();
     }
 }
@@ -1435,64 +1949,50 @@ fn turn_around(fixture: &Fixture) {
 fn pictures() {
     let folder = PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
     let screen = screen();
-    let paint = |state: &str, code, scheme, scale: f32, (width, height), name: String| {
+    let paint = |state: &str, code: &str, scheme, (width, height), name: String| {
         let fixture = Fixture::on_this_platform(code, 1);
-        let scale_factor = scale;
-        screen.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
-        let pixels = |length: f32| (length * scale) as u32;
-        screen.set_size(PhysicalSize::new(pixels(width), pixels(height)));
+        screen.set_size(PhysicalSize::new(width, height));
         fixture.sheet.global::<Theme>().set_wanted(scheme);
         fixture.sheet.set_keys(model(keys(state)));
-        fixture.fill(state);
+        fixture.appear(state);
         if name.starts_with("rtl") {
             turn_around(&fixture);
         }
-        // The page takes the focus only now.
         settle(&screen);
         fixture.type_for(state);
-        if state == "shown" {
-            let show = part(&fixture.sheet, AccessibleRole::Button, &fixture.say("show"));
-            mouse_down(&fixture.sheet, &show);
-        }
         settle(&screen);
         save(&screen, &folder.join(name + ".png"));
         fixture.sheet.hide().unwrap();
     };
-    let usual = (720.0, 393.0);
-    for (scheme, theme) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
-        for scale in [1u8, 2] {
-            for state in STATES {
-                let name = format!("{state}-{theme}-{scale}00");
-                paint(state, "en", scheme, scale.into(), usual, name);
-            }
-        }
-    }
-    let light = ColorScheme::Light;
-    paint(
-        "locked",
-        "en",
-        light,
-        1.0,
-        usual,
-        "rtl-locked-light-100".into(),
-    );
+    let (light, dark) = (ColorScheme::Light, ColorScheme::Dark);
+    let (usual, smallest) = ((720, 440), (480, 260));
     for state in STATES {
-        paint(
-            state,
-            "de",
-            light,
-            1.0,
-            usual,
-            format!("german-{state}-light-100"),
-        );
-        let small = (480.0, 260.0);
-        paint(
-            state,
-            "de",
-            light,
-            1.0,
-            small,
-            format!("smallest-{state}-light-100"),
-        );
+        paint(state, "en", light, usual, format!("{state}-light"));
+        paint(state, "en", dark, usual, format!("{state}-dark"));
+        paint(state, "de", light, usual, format!("german-{state}"));
+    }
+    paint("locked", "en", light, usual, "rtl-locked".into());
+    let warnings = [
+        "login-refused",
+        "gone",
+        "key-missing",
+        "key-does-not-fit",
+        "aside",
+        "aside-readable",
+        "home-copy",
+        "on",
+        "on-differ",
+        "change",
+        "change-login",
+        "off",
+        "encrypted-copy",
+        "failed-damaged",
+        "failed-backups",
+    ];
+    for state in warnings {
+        for code in ["en", "de"] {
+            let name = format!("smallest-{state}-{code}");
+            paint(state, code, light, smallest, name);
+        }
     }
 }
