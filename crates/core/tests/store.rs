@@ -197,13 +197,41 @@ fn locked_is_an_error_not_a_reset() {
         .unwrap();
     let before = fs::read(&path).unwrap();
 
-    assert!(Store::open(&path).is_err());
+    assert!(Store::open(&path).err().unwrap().may_pass());
 
     let after = fs::read(&path).unwrap();
     assert_eq!(before, after);
     let files = fs::read_dir(dir.path()).unwrap().count();
     drop(holder);
     assert!(files <= 2, "no damaged copy may be made");
+}
+
+#[test]
+fn a_file_that_can_only_be_read_is_not_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(Store::open(&path).unwrap());
+    // Stands in for a program that lets others read the file and not write it.
+    let path = path.to_str().unwrap().replace('\\', "/");
+    let uri = format!("file:///{}?mode=ro", path.trim_start_matches('/'));
+    assert!(Store::open(Path::new(&uri)).err().unwrap().may_pass());
+}
+
+#[test]
+fn an_add_does_not_have_to_wait_for_another_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    assert!(store.try_add(&text("one", 1)).unwrap_err().may_pass());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    // The next one waits again.
+    assert!(store.add(&text("one", 1)).is_err());
+    assert!(start.elapsed() > Duration::from_secs(2));
+    other.execute_batch("COMMIT").unwrap();
+    store.try_add(&text("one", 1)).unwrap();
 }
 
 #[test]
@@ -217,6 +245,7 @@ fn newer_schema_is_an_error_not_damage() {
 
     let err = Store::open(&path).err().expect("must refuse");
     assert!(matches!(err, Error::NewerSchema { found: 99, .. }), "{err}");
+    assert!(!err.may_pass());
     assert!(
         !fs::read_dir(dir.path()).unwrap().any(|e| e
             .unwrap()

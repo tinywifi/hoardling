@@ -1,5 +1,7 @@
 use crate::{Capture, ClipId, Format, Kind, QueryError};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, MAIN_DB, OptionalExtension, TransactionBehavior, ffi, params,
+};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -61,6 +63,19 @@ pub enum Error {
     Io(std::io::Error),
     Query(QueryError),
     NewerSchema { found: i64, supported: i64 },
+}
+
+impl Error {
+    /// Whether a later try can work, because another program had the file locked or open for
+    /// itself. A disk that fails looks the same for a while.
+    pub fn may_pass(&self) -> bool {
+        use ErrorCode::{CannotOpen, DatabaseBusy, ReadOnly, SystemIoFailure};
+        let Error::Db(e) = self else { return false };
+        matches!(
+            e.sqlite_error_code(),
+            Some(CannotOpen | DatabaseBusy | ReadOnly | SystemIoFailure)
+        )
+    }
 }
 
 impl fmt::Display for Error {
@@ -183,6 +198,15 @@ impl Store {
 
     pub fn set_max_clip_bytes(&mut self, n: u64) {
         self.max_clip_bytes = n;
+    }
+
+    /// Like `add`, which waits up to two seconds while another program writes. This one fails at
+    /// once.
+    pub fn try_add(&mut self, c: &Capture) -> Result<Added, Error> {
+        self.conn.busy_timeout(Duration::ZERO)?;
+        let added = self.add(c);
+        self.conn.busy_handler(Some(wait_for_lock))?;
+        added
     }
 
     pub fn add(&mut self, c: &Capture) -> Result<Added, Error> {
@@ -446,6 +470,15 @@ impl Store {
 
     fn open_file(path: &Path) -> Result<Store, Error> {
         let mut conn = Connection::open(path)?;
+        // SQLite opens a file only for reading when another program does not let it write, and
+        // then nothing could be saved until the next start.
+        if conn.is_readonly(MAIN_DB)? {
+            return Err(rusqlite::Error::SqliteFailure(
+                ffi::Error::new(ffi::SQLITE_READONLY),
+                None,
+            )
+            .into());
+        }
         conn.busy_handler(Some(wait_for_lock))?;
         // Has to come before anything is written; it cannot be changed later.
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
