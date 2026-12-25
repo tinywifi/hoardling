@@ -36,12 +36,16 @@ export global Condition {
     in property <string> title;
     // The answer in one line.
     in property <string> headline;
-    // The heaviest first, faults before choices. Change it in place.
+    // Said before a fault by a screen reader, which cannot see the dot.
+    in property <string> needs-attention;
+    // The heaviest first, faults before choices. Change the rows of both in place, or every filling
+    // would count as a change and begin the pause again.
     in property <[StatusPoint]> points;
     in property <[StatusFact]> facts;
     // What to send with a report.
     in property <string> report;
-    // No label: no button. An administrator copy opens no folder, so it has `log-place` instead.
+    // No label: no button. An administrator copy opens no folder, so it has `log-place` instead, and
+    // without a file there is neither.
     in property <Help> log-help;
     in property <string> log-place;
     in property <Help> copy-help;
@@ -106,6 +110,7 @@ component Step inherits Button {
     }
     // The next Enter was meant for what the button did before.
     changed name => { Holder.look(); }
+    changed about => { Holder.look(); }
     changed asked => {
         if Holder.name == root.name {
             Holder.answered = root.asked;
@@ -167,6 +172,7 @@ component Point inherits Rectangle {
         Label {
             text: root.point.sentence;
             wrap: word-wrap;
+            accessible-label: (root.point.fault ? Condition.needs-attention + ": " : "") + root.point.sentence;
         }
 
         if !root.point.todo.is-empty: QuietLabel {
@@ -254,6 +260,8 @@ component Fact inherits HorizontalLayout {
         }
 
         if root.has-act: Step {
+            // The value beside it breaks instead.
+            min-width: self.preferred-width;
             name: root.fact.id + "/fact";
             about: root.fact.name + ": " + root.fact.value;
             help: root.fact.act;

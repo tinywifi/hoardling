@@ -7,13 +7,18 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use hoardling::health::{self, Health, Recording};
+use hoardling::health::{
+    self, Event, Health, HotkeyFault, ListenerFault, NotSaved, OpenFolder, Recording, Unlogged,
+    Way, WhyNoHotkey,
+};
 use hoardling::lang::Lang;
 use hoardling::settings::Every;
-use hoardling::startup::{self, Checked, LoginEntry, ProblemKind};
-use hoardling::status_view::{self, Act, Fact, Known, Point, Step, Words, steps};
-use hoardling_sys::{Blocked, HotkeyProblem, Pasted};
-use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
+use hoardling::startup::{self, Checked, Elevation, LoginEntry, ProblemKind, Prompt};
+use hoardling::status_view::{self, Act, Fact, Known, LeftBehind, Point, Step, Words, steps};
+use hoardling_sys::{Blocked, Pasted};
+use i_slint_backend_testing::{
+    AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
+};
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
@@ -36,6 +41,9 @@ slint::slint! {
     export component Frame inherits Window {
         in property <[FooterKey]> keys;
         callback escaped();
+
+        // As on the screen between them.
+        property <length> edge: root.width < 560px ? 2 * Theme.gap : Theme.edge;
 
         public function open() { screen.open(); }
 
@@ -63,7 +71,7 @@ slint::slint! {
                         height: 48px;
 
                         QuietLabel {
-                            x: Theme.edge;
+                            x: root.edge;
                             text: Condition.title;
                             font-size: 15px;
                             accessible-role: none;
@@ -86,7 +94,7 @@ slint::slint! {
                         height: 32px;
 
                         HorizontalLayout {
-                            x: Theme.edge;
+                            x: root.edge;
                             width: self.preferred-width;
                             spacing: 2 * Theme.gap;
 
@@ -162,16 +170,24 @@ fn fact(lang: &Lang, fact: Fact) -> StatusFact {
     }
 }
 
+/// The rows of the two lists, which stay the same models as long as the screen is there.
+#[derive(Default)]
+struct Rows {
+    points: Rc<VecModel<StatusPoint>>,
+    facts: Rc<VecModel<StatusFact>>,
+}
+
 /// What the app does with a page. It decides nothing.
-fn fill(frame: &Frame, lang: &Lang, known: &Known, points: &VecModel<StatusPoint>) {
+fn fill(frame: &Frame, lang: &Lang, known: &Known, rows: &Rows) {
     let data = frame.global::<Condition>();
     let page = status_view::page(lang, known);
     data.set_title(page.title.into());
     data.set_headline(page.headline.into());
-    let rows = page.points.into_iter().map(|point| row(lang, point));
-    update(points, rows.collect(), |point| &point.id);
-    let facts: Vec<StatusFact> = page.facts.into_iter().map(|f| fact(lang, f)).collect();
-    data.set_facts(ModelRc::new(VecModel::from(facts)));
+    data.set_needs_attention(page.needs_attention.into());
+    let points = page.points.into_iter().map(|point| row(lang, point));
+    update(&rows.points, points.collect(), |point| &point.id);
+    let facts = page.facts.into_iter().map(|shown| fact(lang, shown));
+    update(&rows.facts, facts.collect(), |fact| &fact.id);
     data.set_report(page.report.into());
     data.set_log_help(button(page.log));
     data.set_log_place(page.log_place.into());
@@ -185,68 +201,89 @@ fn well() -> Known {
     Known {
         now,
         data: r"C:\Users\mira\AppData\Local\Hoardling".into(),
-        health: health::Status::default(),
+        health: health_after(vec![]),
         paused_since: None,
         start: Vec::new(),
         wants_login: true,
         login: Some(Ok(LoginEntry::Current)),
         folder: None,
+        readable_copy: None,
+        left: LeftBehind::default(),
+        backup_replaced: None,
         backup_failed: None,
+        backup_foreign: None,
         backups: Every::Day,
-        last_backup: Some(now - Duration::from_secs(3 * 3600 + 60)),
+        last_backup: Some(Some(now - Duration::from_secs(3 * 3600 + 60))),
         elevated: false,
         elevation: None,
         prompt: None,
         removable: false,
         portable: false,
-        clips: 1204,
-        size: 50_540_000,
+        history: Some((1204, 50_540_000)),
         sync: false,
+        looks_for_updates: true,
         newer: None,
         checked: Some(Checked::UpToDate),
+        has_log: true,
     }
 }
 
-fn health_after(events: Vec<health::Event>) -> health::Status {
+/// What a start without a fault sends, and then these.
+fn health_after(events: Vec<Event>) -> health::Status {
     let mut health = Health::default();
-    for event in events {
+    let start = [
+        Event::Recording(Recording::On),
+        Event::ListenerStarted,
+        Event::Hotkeys(Vec::new()),
+    ];
+    for event in start.into_iter().chain(events) {
         health.handle(event);
     }
     health.status().clone()
 }
 
-fn taken(command: &str, keys: &str) -> (String, String, HotkeyProblem) {
-    (command.into(), keys.into(), HotkeyProblem::Taken)
-}
-
-fn one_fault() -> Known {
+fn with(events: Vec<Event>) -> Known {
     Known {
-        health: health_after(vec![health::Event::Hotkeys(vec![taken(
-            "hotkey",
-            "Ctrl+Shift+V",
-        )])]),
+        health: health_after(events),
         ..well()
     }
 }
 
+fn hotkey(command: &str, why: WhyNoHotkey) -> HotkeyFault {
+    HotkeyFault {
+        command: command.into(),
+        keys: Unlogged("Ctrl+Shift+V".into()),
+        why,
+    }
+}
+
+fn taken() -> Event {
+    Event::Hotkeys(vec![hotkey("hotkey", WhyNoHotkey::Taken)])
+}
+
+fn one_fault() -> Known {
+    with(vec![taken()])
+}
+
+fn unread(key: &str) -> Event {
+    Event::Recording(Recording::Unread(vec![key.into()]))
+}
+
 fn four_faults() -> Known {
-    let broken = Recording::BrokenRule(vec!["skip_patterns".into()]);
     Known {
-        health: health_after(vec![
-            health::Event::Recording(broken),
-            health::Event::Hotkeys(vec![taken("hotkey", "Ctrl+Shift+V")]),
-            health::Event::Pasted(Pasted::OnlyCopied(Blocked::ElevatedTarget)),
-        ]),
-        login: Some(Ok(LoginEntry::SwitchedOff)),
-        ..well()
+        login: Some(Ok(LoginEntry::Other)),
+        ..with(vec![
+            unread("skip_patterns"),
+            taken(),
+            Event::Pasted(Pasted::OnlyCopied(Blocked::ElevatedTarget)),
+        ])
     }
 }
 
 fn paused() -> Known {
     Known {
-        health: health_after(vec![health::Event::Recording(Recording::Paused)]),
         paused_since: Some("14:32".into()),
-        ..well()
+        ..with(vec![Event::Recording(Recording::Paused)])
     }
 }
 
@@ -257,10 +294,65 @@ fn administrator() -> Known {
     }
 }
 
+fn denied(kind: ProblemKind) -> startup::Problem {
+    startup::Problem {
+        kind,
+        text: "",
+        reason: "Access is denied. (os error 5)".into(),
+    }
+}
+
+/// Every fault, as many at once as there can be.
+fn everything() -> Known {
+    let refused = WhyNoHotkey::Other(Unlogged("Access is denied.".into()));
+    Known {
+        start: [
+            ProblemKind::DataFolder,
+            ProblemKind::Settings,
+            ProblemKind::LoginEntry,
+        ]
+        .map(denied)
+        .into(),
+        folder: Some(OpenFolder::WasOpen),
+        readable_copy: Some("hoardling.db.old".into()),
+        left: LeftBehind {
+            settings: Some("settings.toml.bad".into()),
+            history: Some("hoardling.db.damaged-17".into()),
+        },
+        backup_replaced: Some("Another account may have a copy.".into()),
+        backup_failed: Some("The backup folder was not found. Connect its drive.".into()),
+        backup_foreign: Some("Files of others are in the backup folder.".into()),
+        elevation: Some(Elevation::NotAtLogin),
+        prompt: Some(Prompt::Ended),
+        removable: true,
+        sync: true,
+        checked: Some(Checked::Older),
+        ..with(vec![
+            Event::NotSaved(NotSaved::Full),
+            Event::Recording(Recording::Without(vec!["skip_apps".into()])),
+            Event::RulesNotAllowed(vec!["skip-windows"]),
+            Event::ListenerFailed(ListenerFault::NotStarted),
+            Event::SettingsNotSaved(Unlogged("The disk is full.".into())),
+            Event::MayUseApps(false),
+            Event::Hotkeys(vec![
+                hotkey("hotkey", WhyNoHotkey::Taken),
+                hotkey("win-v", refused),
+            ]),
+            Event::Synced {
+                peer: "laptop".into(),
+                way: Way::ToThere,
+                failed: true,
+                said: Some("The laptop was not reached.".into()),
+            },
+            Event::SyncListens(false),
+        ])
+    }
+}
+
 struct Fixture {
     frame: Frame,
     lang: Lang,
-    shown: Rc<VecModel<StatusPoint>>,
+    rows: Rows,
     calls: Rc<RefCell<Vec<String>>>,
 }
 
@@ -273,10 +365,11 @@ impl Fixture {
     fn on_this_platform(code: &str, known: fn() -> Known) -> Self {
         let frame = Frame::new().unwrap();
         let lang = Lang::new(code, &[]);
-        let shown = Rc::new(VecModel::default());
+        let rows = Rows::default();
         let data = frame.global::<Condition>();
-        data.set_points(shown.clone().into());
-        fill(&frame, &lang, &known(), &shown);
+        data.set_points(rows.points.clone().into());
+        data.set_facts(rows.facts.clone().into());
+        fill(&frame, &lang, &known(), &rows);
 
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = |name: &'static str| {
@@ -299,13 +392,13 @@ impl Fixture {
         Self {
             frame,
             lang,
-            shown,
+            rows,
             calls,
         }
     }
 
     fn show(&self, known: Known) {
-        fill(&self.frame, &self.lang, &known, &self.shown);
+        fill(&self.frame, &self.lang, &known, &self.rows);
         self.settle();
         wait(TOO_SOON);
     }
@@ -402,7 +495,7 @@ fn send(window: &impl ComponentHandle, event: WindowEvent) {
 #[test]
 fn all_well_is_one_line_and_the_facts() {
     let fixture = Fixture::new(well);
-    assert_eq!(fixture.shown.row_count(), 0);
+    assert_eq!(fixture.rows.points.row_count(), 0);
     for text in [
         "Everything works.",
         "Recording: on",
@@ -434,13 +527,11 @@ fn an_enter_meant_for_the_list_of_commands_presses_nothing() {
 #[test]
 fn the_keyboard_reaches_every_action_and_works_it() {
     let fixture = Fixture::new(four_faults);
-    let hotkey = "act hotkey The hotkey for “Hotkey for the window” does not work: it is already \
-                  used by another program or hotkey.";
     for (label, call) in [
-        ("Open the settings", "act settings"),
+        ("Open the data folder", "act settings"),
         ("Record anyway", "other settings"),
-        ("Choose other keys", hotkey),
-        ("Open startup apps", "act login-off"),
+        ("Choose other keys", "act hotkey hotkey"),
+        ("Open the setting", "act login-other"),
         ("Open the folder with the log", "open log"),
         ("Copy the facts", "copy facts"),
     ] {
@@ -461,8 +552,8 @@ fn a_click_works_every_action() {
     fixture.resize(720.0, 900.0);
     for (label, call) in [
         ("Record anyway", "other settings"),
-        ("Open the settings", "act settings"),
-        ("Open startup apps", "act login-off"),
+        ("Open the data folder", "act settings"),
+        ("Open the setting", "act login-other"),
         ("Open the folder with the log", "open log"),
         ("Copy the facts", "copy facts"),
     ] {
@@ -476,29 +567,29 @@ fn a_click_works_every_action() {
 fn a_second_click_works_nothing_that_has_just_moved_there() {
     let fixture = Fixture::new(four_faults);
     fixture.resize(720.0, 900.0);
-    let below = fixture.button("Open startup apps").absolute_position();
+    let below = fixture.button("Open the setting").absolute_position();
 
     // The point before it is repaired, and its button moves up.
     let mut fewer = four_faults();
     fewer.health.hotkeys.clear();
-    fill(&fixture.frame, &fixture.lang, &fewer, &fixture.shown);
+    fill(&fixture.frame, &fixture.lang, &fewer, &fixture.rows);
     fixture.settle();
-    let moved = fixture.button("Open startup apps");
+    let moved = fixture.button("Open the setting");
     assert!(moved.absolute_position().y < below.y);
     fixture.click(&moved);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), Vec::<String>::new());
     wait(TOO_SOON);
     fixture.click(&moved);
-    assert_eq!(fixture.calls(), ["act login-off"]);
+    assert_eq!(fixture.calls(), ["act login-other"]);
 
     // Another line in the text above moves it as well.
     let before = moved.absolute_position();
-    let mut longer = fixture.shown.row_data(1).unwrap();
+    let mut longer = fixture.rows.points.row_data(1).unwrap();
     longer.reason = "Reason: that window belongs to an administrator.".into();
-    fixture.shown.set_row_data(1, longer);
+    fixture.rows.points.set_row_data(1, longer);
     fixture.settle();
-    let moved = fixture.button("Open startup apps");
+    let moved = fixture.button("Open the setting");
     assert!(moved.absolute_position().y > before.y);
     fixture.click(&moved);
     assert_eq!(fixture.calls(), Vec::<String>::new());
@@ -522,7 +613,7 @@ fn a_second_click_works_nothing_that_has_just_moved_there() {
 #[test]
 fn a_button_that_is_only_half_in_sight_works_with_one_click() {
     let fixture = Fixture::new(four_faults);
-    let place = || fixture.button("Open startup apps").absolute_position();
+    let place = || fixture.button("Open the setting").absolute_position();
     // The footer begins 9 px below the upper edge of the button.
     fixture.resize(720.0, place().y + 9.0 + 33.0);
     let at = place();
@@ -537,7 +628,7 @@ fn a_button_that_is_only_half_in_sight_works_with_one_click() {
         wait(20);
     }
     assert!(place().y < at.y);
-    assert_eq!(fixture.calls(), ["act login-off"]);
+    assert_eq!(fixture.calls(), ["act login-other"]);
 }
 
 #[test]
@@ -575,21 +666,21 @@ fn a_button_keeps_the_focus_when_another_point_comes() {
     for _ in 0..4 {
         fixture.press(Key::Tab);
     }
-    assert_eq!(fixture.focused(), "Open startup apps");
+    assert_eq!(fixture.focused(), "Open the setting");
     let mut more = four_faults();
-    more.folder = Some("The folder was open. Look through it.".into());
+    more.folder = Some(OpenFolder::WasOpen);
     fixture.show(more);
-    assert_eq!(fixture.shown.row_count(), 5);
-    assert_eq!(fixture.focused(), "Open startup apps");
+    assert_eq!(fixture.rows.points.row_count(), 5);
+    assert_eq!(fixture.focused(), "Open the setting");
     fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), ["act login-off"]);
+    assert_eq!(fixture.calls(), ["act login-other"]);
 
     // One before it is repaired.
     let mut fewer = four_faults();
     fewer.health.hotkeys.clear();
     fixture.show(fewer);
     fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), ["act login-off"]);
+    assert_eq!(fixture.calls(), ["act login-other"]);
 }
 
 #[test]
@@ -643,23 +734,23 @@ fn a_button_that_is_made_anew_has_the_focus_again() {
     let mut anew = status_view::points(&fixture.lang, &four_faults());
     anew.remove(1);
     let anew: Vec<_> = anew.into_iter().map(|p| row(&fixture.lang, p)).collect();
-    fixture.shown.set_vec(anew);
+    fixture.rows.points.set_vec(anew);
     fixture.show({
         let mut known = four_faults();
         known.health.pasting = None;
         known
     });
     fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), ["act login-off"]);
+    assert_eq!(fixture.calls(), ["act login-other"]);
 }
 
 #[test]
 fn a_button_that_means_something_else_now_loses_the_focus() {
     let fixture = Fixture::new(one_fault);
     fixture.press(Key::Tab);
-    let mut other = fixture.shown.row_data(0).unwrap();
+    let mut other = fixture.rows.points.row_data(0).unwrap();
     other.id = "something else".into();
-    fixture.shown.set_row_data(0, other.clone());
+    fixture.rows.points.set_row_data(0, other.clone());
     fixture.settle();
     wait(TOO_SOON);
     fixture.press(Key::Return);
@@ -669,7 +760,7 @@ fn a_button_that_means_something_else_now_loses_the_focus() {
 
     // Nor does a second click work it, though nothing has moved.
     other.id = "a third thing".into();
-    fixture.shown.set_row_data(0, other);
+    fixture.rows.points.set_row_data(0, other);
     fixture.settle();
     let button = fixture.button("Choose other keys");
     fixture.click(&button);
@@ -689,12 +780,12 @@ fn a_screen_reader_hears_what_a_button_is_about() {
         page.accessible_description().unwrap(),
         "4 things need attention."
     );
-    let button = fixture.button("Open startup apps");
+    let button = fixture.button("Open the setting");
     let said = button.accessible_description().unwrap();
     assert_eq!(
         said,
-        "Your system has switched off start at login for Hoardling. Opens the page of your system \
-         for them."
+        "The login entry starts another copy of Hoardling or starts it in another way. Shows this \
+         setting."
     );
     let copy = fixture.button("Copy the facts");
     let said = copy.accessible_description().unwrap();
@@ -712,35 +803,26 @@ fn a_screen_reader_hears_what_a_button_is_about() {
 
 #[test]
 fn an_administrator_copy_offers_no_other_program() {
-    let fixture = Fixture::new(|| {
-        let folder = startup::Problem {
-            kind: ProblemKind::DataFolder,
-            text: "",
-            reason: "Access is denied.".into(),
-        };
-        Known {
-            start: vec![folder],
-            ..four_faults()
-        }
-    });
+    let faults = || Known {
+        start: vec![denied(ProblemKind::DataFolder)],
+        ..four_faults()
+    };
+    let fixture = Fixture::new(well);
+    fixture.show(faults());
     fixture.resize(720.0, 900.0);
-    assert!(fixture.buttons().contains(&"Open the data folder".into()));
-    assert!(fixture.reads("Reason: Access is denied."));
+    let folder = |buttons: &[String]| buttons.contains(&"Open the data folder".into());
+    assert!(folder(&fixture.buttons()));
 
-    let mut known = four_faults();
-    known.elevated = true;
-    known.start = vec![startup::Problem {
-        kind: ProblemKind::DataFolder,
-        text: "",
-        reason: String::new(),
-    }];
-    fixture.show(known);
+    fixture.show(Known {
+        elevated: true,
+        ..faults()
+    });
     assert_eq!(
         fixture.buttons(),
         [
-            "Open the settings",
             "Record anyway",
             "Choose other keys",
+            "Open the setting",
             "Open the setting",
             "Copy the facts"
         ]
@@ -753,6 +835,132 @@ fn an_administrator_copy_offers_no_other_program() {
     );
 }
 
+/// What each fault says and what to do about it, read from the page and not from the model.
+#[test]
+fn every_line_of_every_point_is_on_the_page() {
+    let mut paused = everything();
+    paused.health.recording = None;
+    paused.health.saving = None;
+    paused.health.paused = true;
+    let broken = Known {
+        elevated: true,
+        ..with(vec![
+            Event::Recording(Recording::BrokenRules(vec!["skip-patterns"])),
+            Event::NotSaved(NotSaved::Damaged),
+        ])
+    };
+    let fixture = Fixture::new(well);
+    fixture.resize(720.0, 4000.0);
+    for known in [everything(), paused, broken, four_faults(), well()] {
+        let page = status_view::page(&fixture.lang, &known);
+        fixture.show(known);
+        let texts = fixture.labels(AccessibleRole::Text);
+        for point in &page.points {
+            // The dot is only to be seen.
+            let word = if point.fault { "Needs attention: " } else { "" };
+            let mut lines = vec![format!("{word}{}", point.sentence)];
+            lines.extend([point.todo.clone(), point.reason.clone()]);
+            for line in lines.iter().filter(|line| !line.is_empty()) {
+                assert!(texts.contains(line), "{}: {line}", point.id);
+            }
+        }
+        for fact in &page.facts {
+            let line = format!("{}: {}", fact.name, fact.value);
+            assert!(texts.contains(&line), "{line}");
+        }
+        assert!(texts.contains(&page.headline) && texts.contains(&page.report));
+
+        let faults = page.points.iter().filter(|point| point.fault);
+        let beside: Vec<f32> = faults
+            .map(|point| {
+                let said = format!("Needs attention: {}", point.sentence);
+                let mut texts = fixture.all(AccessibleRole::Text).into_iter();
+                let text = texts.find(|text| text.accessible_label().unwrap_or_default() == said);
+                text.unwrap().absolute_position().y
+            })
+            .collect();
+        let dots: Vec<ElementHandle> =
+            ElementHandle::find_by_element_type_name(&fixture.frame, "Dot").collect();
+        assert_eq!(dots.len(), beside.len());
+        for (dot, line) in dots.iter().zip(beside) {
+            let (at, size) = (dot.absolute_position(), dot.size());
+            assert!(size.width >= 4.0 && size.height == size.width);
+            assert!(at.x >= 0.0 && at.y > line && at.y + size.height < line + 20.0);
+        }
+    }
+}
+
+#[test]
+fn a_new_headline_is_news_for_a_screen_reader() {
+    let fixture = Fixture::new(well);
+    for (known, said) in [
+        (well(), "Everything works."),
+        (paused(), "Recording is paused."),
+        (one_fault(), "One thing needs attention."),
+    ] {
+        fixture.show(known);
+        let texts = fixture.all(AccessibleRole::Text).into_iter();
+        let mut news =
+            texts.filter(|text| text.accessible_live_region() == Some(AccessibleLiveness::Polite));
+        assert_eq!(news.next().unwrap().accessible_label().unwrap(), said);
+        assert!(news.next().is_none());
+    }
+}
+
+/// "Record anyway" for one setting was not meant for another one.
+#[test]
+fn a_button_that_is_about_something_else_now_waits_and_keeps_the_focus() {
+    let fixture = Fixture::new(|| with(vec![unread("skip_apps")]));
+    fixture.press(Key::Tab);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.focused(), "Record anyway");
+    let other = with(vec![unread("skip_patterns")]);
+    fill(&fixture.frame, &fixture.lang, &other, &fixture.rows);
+    fixture.settle();
+    fixture.press(Key::Return);
+    fixture.click(&fixture.button("Record anyway"));
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    wait(TOO_SOON);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["other settings"]);
+}
+
+#[test]
+fn filling_the_page_again_does_not_keep_its_buttons_from_working() {
+    let newer = || Known {
+        newer: Some("9.1.0".into()),
+        ..four_faults()
+    };
+    let fixture = Fixture::new(newer);
+    fixture.resize(720.0, 900.0);
+    for clips in 0..4 {
+        let known = Known {
+            history: Some((2000 + clips, 50_540_000)),
+            ..newer()
+        };
+        fill(&fixture.frame, &fixture.lang, &known, &fixture.rows);
+        fixture.settle();
+        wait(TOO_SOON - 200);
+    }
+    assert!(fixture.reads("History: 2,003 clips, 48.2 MB"));
+    fixture.click(&fixture.button("Download it"));
+    fixture.click(&fixture.button("Record anyway"));
+    assert_eq!(fixture.calls(), ["fact version", "other settings"]);
+}
+
+#[test]
+fn a_button_beside_a_fact_shows_its_whole_label_in_a_small_window() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::on_this_platform("de", || Known {
+        newer: Some("10.12.134".into()),
+        ..well()
+    });
+    let width = || fixture.button("Herunterladen").size().width;
+    let wide = width();
+    fixture.resize(480.0, 600.0);
+    assert_eq!(width(), wide);
+}
+
 fn twice(text: &mut SharedString) {
     let words = text.split(' ').map(|word| word.repeat(2));
     *text = words.collect::<Vec<_>>().join(" ").into();
@@ -761,8 +969,8 @@ fn twice(text: &mut SharedString) {
 #[test]
 fn long_words_find_room_in_a_small_window() {
     let fixture = Fixture::new(four_faults);
-    for at in 0..fixture.shown.row_count() {
-        let mut point = fixture.shown.row_data(at).unwrap();
+    for at in 0..fixture.rows.points.row_count() {
+        let mut point = fixture.rows.points.row_data(at).unwrap();
         for text in [
             &mut point.sentence,
             &mut point.todo,
@@ -771,7 +979,7 @@ fn long_words_find_room_in_a_small_window() {
         ] {
             twice(text);
         }
-        fixture.shown.set_row_data(at, point);
+        fixture.rows.points.set_row_data(at, point);
     }
     let data = fixture.frame.global::<Condition>();
     let facts = data.get_facts();
@@ -794,9 +1002,12 @@ fn long_words_find_room_in_a_small_window() {
             "{label:?}"
         );
     }
-    for point in fixture.shown.iter() {
+    for point in fixture.rows.points.iter() {
         let mut texts = parts[0].iter();
-        let text = texts.find(|text| text.accessible_label().unwrap_or_default() == point.sentence);
+        let text = texts.find(|text| {
+            let said = text.accessible_label().unwrap_or_default();
+            said.ends_with(point.sentence.as_str())
+        });
         // The buttons leave it at least half of the page.
         assert!(text.unwrap().size().width >= 220.0, "{}", point.sentence);
     }
@@ -899,12 +1110,12 @@ fn footer(fixture: &Fixture) {
 fn right_to_left(fixture: &Fixture) {
     let hebrew =
         "\u{5d4}\u{5d4}\u{5e7}\u{5dc}\u{5d8}\u{5d4} \u{5de}\u{5d5}\u{5e9}\u{5d4}\u{5d9}\u{5ea}";
-    for at in 0..fixture.shown.row_count() {
-        let mut point = fixture.shown.row_data(at).unwrap();
+    for at in 0..fixture.rows.points.row_count() {
+        let mut point = fixture.rows.points.row_data(at).unwrap();
         point.sentence = format!("{hebrew} (Ctrl+V) {hebrew} {hebrew} {hebrew}.").into();
         point.todo = format!("{hebrew} settings.toml {hebrew}.").into();
         point.act.label = hebrew.into();
-        fixture.shown.set_row_data(at, point);
+        fixture.rows.points.set_row_data(at, point);
     }
 }
 
@@ -918,43 +1129,71 @@ fn pictures() {
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
 
     type State = (&'static str, &'static str, (u32, u32), fn() -> Known, usize);
-    let backup = || Known {
-        backup_failed: Some(
-            "The backup folder was not found. Connect its drive or choose another folder. It will \
-             be tried again."
-                .into(),
-        ),
-        start: vec![startup::Problem {
-            kind: ProblemKind::DataFolder,
-            text: "",
-            reason: "Access is denied. (os error 5)".into(),
-        }],
-        ..well()
-    };
-    let newer = || Known {
+    let narrow = (480, 260);
+    let usual = (720, 440);
+    // Closures without a state are functions, and so is a state.
+    let newer: fn() -> Known = || Known {
         newer: Some("0.2.0".into()),
         sync: true,
         ..well()
     };
-    let states: [State; 14] = [
-        ("all-well", "en", (720, 440), well, 0),
-        ("newer-version", "en", (720, 440), newer, 0),
-        ("one-problem", "en", (720, 440), one_fault, 0),
-        ("one-problem-focus", "en", (720, 440), one_fault, 1),
-        ("four-problems", "en", (720, 440), four_faults, 0),
-        ("four-problems-end", "en", (720, 440), four_faults, 6),
-        ("description", "en", (720, 440), four_faults, 2),
-        ("right-to-left", "en", (720, 440), four_faults, 0),
-        ("reasons", "en", (720, 440), backup, 0),
-        ("paused", "en", (720, 440), paused, 0),
-        ("administrator", "en", (720, 440), administrator, 0),
-        ("german", "de", (720, 440), four_faults, 0),
-        ("narrow", "en", (480, 260), four_faults, 0),
-        ("narrow-german", "de", (480, 260), four_faults, 2),
+    let reasons: fn() -> Known = || Known {
+        start: [ProblemKind::DataFolder, ProblemKind::LoginEntry]
+            .map(denied)
+            .into(),
+        ..well()
+    };
+    let full: fn() -> Known = || with(vec![Event::NotSaved(NotSaved::Full)]);
+    let copy: fn() -> Known = || Known {
+        readable_copy: Some("hoardling.db.old".into()),
+        ..well()
+    };
+    let old: fn() -> Known = || Known {
+        left: LeftBehind {
+            settings: Some("settings.toml.bad".into()),
+            history: None,
+        },
+        ..well()
+    };
+    let before: fn() -> Known = || with(vec![Event::Recording(Recording::Unread(Vec::new()))]);
+    let anyway: fn() -> Known = || with(vec![Event::Recording(Recording::Without(Vec::new()))]);
+    let some: fn() -> Known = || {
+        with(vec![
+            Event::Recording(Recording::Without(vec!["skip_apps".into()])),
+            taken(),
+        ])
+    };
+    let states: &[State] = &[
+        ("all-well", "en", usual, well, 0),
+        ("newer-version", "en", usual, newer, 0),
+        ("one-problem", "en", usual, one_fault, 0),
+        ("one-problem-focus", "en", usual, one_fault, 1),
+        ("four-problems", "en", usual, four_faults, 0),
+        ("four-problems-end", "en", usual, four_faults, 6),
+        ("description", "en", usual, before, 2),
+        ("right-to-left", "en", usual, four_faults, 0),
+        ("reasons", "en", usual, reasons, 0),
+        ("administrator", "en", usual, administrator, 0),
+        ("german", "de", usual, four_faults, 0),
+        ("narrow", "en", narrow, four_faults, 0),
+        ("narrow-german", "de", narrow, four_faults, 2),
+        ("narrow-newer-german", "de", narrow, newer, 1),
+        ("paused", "en", usual, paused, 0),
+        ("paused-german", "de", usual, paused, 0),
+        ("drive-full", "en", usual, full, 0),
+        ("drive-full-german", "de", usual, full, 0),
+        ("record-anyway", "en", usual, anyway, 0),
+        ("record-anyway-german", "de", usual, anyway, 0),
+        ("record-anyway-in-part", "en", usual, some, 0),
+        ("old-settings", "en", usual, old, 0),
+        ("readable-copy", "en", usual, copy, 0),
+        ("readable-copy-german", "de", usual, copy, 0),
+        ("everything", "en", (720, 2150), everything, 0),
+        ("everything-german", "de", (720, 2400), everything, 0),
     ];
     for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
         for scale in [1, 2] {
-            for (name, code, (width, height), known, tabs) in states {
+            for (name, code, (width, height), known, tabs) in states.iter().copied() {
                 if !name.starts_with(&only) {
                     continue;
                 }
