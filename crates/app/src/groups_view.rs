@@ -14,91 +14,194 @@ pub const DELETE_CLIPS_BY_DEFAULT: bool = false;
 
 const BETWEEN: &str = " \u{203a} ";
 
-/// The English sentences, under the keys they get in the `[say]` table of `lang/en.toml`.
-pub const TEXTS: &[(&str, &str)] = &[
-    ("group-title-open", "Open a group"),
-    ("group-title-new-parent", "Where should the new group go?"),
-    ("group-title-rename", "Rename which group?"),
-    ("group-title-move", "Move which group?"),
-    ("group-title-move-into", "Move “{group}” into"),
-    ("group-title-delete", "Delete which group?"),
-    ("group-title-move-clips.one", "Move {count} clip to a group"),
+/// The sentences in English and German, under the keys they get in the `[say]` table of
+/// `lang/en.toml` and `lang/de.toml`.
+pub const TEXTS: &[(&str, &str, &str)] = &[
+    ("group-title-open", "Open a group", "Eine Gruppe öffnen"),
+    (
+        "group-title-new-parent",
+        "Where should the new group go?",
+        "Wohin soll die neue Gruppe?",
+    ),
+    (
+        "group-title-rename",
+        "Rename which group?",
+        "Welche Gruppe umbenennen?",
+    ),
+    (
+        "group-title-move",
+        "Move which group?",
+        "Welche Gruppe verschieben?",
+    ),
+    (
+        "group-title-move-into",
+        "Move “{group}” into",
+        "„{group}“ verschieben nach",
+    ),
+    (
+        "group-title-delete",
+        "Delete which group?",
+        "Welche Gruppe löschen?",
+    ),
+    (
+        "group-title-move-clips.one",
+        "Move {count} clip to a group",
+        "{count} Clip in eine Gruppe verschieben",
+    ),
     (
         "group-title-move-clips.other",
         "Move {count} clips to a group",
+        "{count} Clips in eine Gruppe verschieben",
     ),
     (
         "group-title-active",
         "Which group should new clips go into?",
+        "In welche Gruppe sollen neue Clips kommen?",
     ),
-    ("group-title-name", "Name of the new group"),
-    ("group-title-new-name", "New name for “{group}”"),
-    ("group-all-clips", "All clips"),
-    ("group-top", "Top level"),
-    ("group-none", "No group"),
-    ("group-new", "New group “{name}”"),
+    (
+        "group-title-name",
+        "Name of the new group",
+        "Name der neuen Gruppe",
+    ),
+    (
+        "group-title-new-name",
+        "New name for “{group}”",
+        "Neuer Name für „{group}“",
+    ),
+    ("group-all-clips", "All clips", "Alle Clips"),
+    ("group-top", "Top level", "Oberste Ebene"),
+    ("group-none", "No group", "Keine Gruppe"),
+    ("group-new", "New group “{name}”", "Neue Gruppe „{name}“"),
+    ("group-no-name", "(no name)", "(ohne Namen)"),
     (
         "group-none-yet",
         "There is no group yet. Make a group first.",
+        "Es gibt noch keine Gruppe. Legen Sie zuerst eine an.",
     ),
-    ("group-no-clip", "No clip is chosen. Choose a clip first."),
+    (
+        "group-no-clip",
+        "No clip is chosen. Choose a clip first.",
+        "Kein Clip ist ausgewählt. Wählen Sie zuerst einen aus.",
+    ),
     (
         "group-not-grouped",
-        "The chosen clips are in no group, so there is nothing to take out.",
+        "No chosen clip is in a group, so there is nothing to take out.",
+        "Kein ausgewählter Clip liegt in einer Gruppe, es gibt also nichts herauszunehmen.",
     ),
     (
         "group-nowhere",
-        "There is nowhere to move “{group}” to. Make another group first.",
+        "There is nowhere to move “{group}” to. Make a new group, or rename the one with the same name.",
+        "„{group}“ lässt sich nirgendwohin verschieben. Legen Sie eine neue Gruppe an oder benennen Sie die gleichnamige um.",
+    ),
+    (
+        "group-apart",
+        "The open group and the group filter have no clips in common, so nothing is found. Clear the filter or open another group.",
+        "Die geöffnete Gruppe und der Gruppenfilter haben keine Clips gemeinsam, deshalb wird nichts gefunden. Entfernen Sie den Filter oder öffnen Sie eine andere Gruppe.",
     ),
     (
         "group-gone",
         "That group is not there any more. Choose another one.",
+        "Diese Gruppe gibt es nicht mehr. Wählen Sie eine andere.",
     ),
-    ("group-name-empty", "A group needs a name. Type one."),
+    (
+        "group-name-empty",
+        "A group needs a name. Type one.",
+        "Eine Gruppe braucht einen Namen. Geben Sie einen ein.",
+    ),
     (
         "group-name-long",
         "That name is too long. Use at most {max} characters.",
+        "Dieser Name ist zu lang. Verwenden Sie höchstens {max} Zeichen.",
     ),
     (
         "group-name-taken",
         "There is already a group called “{name}” in that place. Choose another name.",
+        "An dieser Stelle gibt es schon eine Gruppe „{name}“. Wählen Sie einen anderen Namen.",
     ),
-    ("group-footer", "New clips go into “{group}”."),
+    (
+        "group-footer",
+        "New clips go into “{group}”.",
+        "Neue Clips kommen in „{group}“.",
+    ),
     (
         "group-active-missing",
         "The group for new clips, “{group}”, does not exist any more. New clips are not put into a group until you choose one.",
+        "Die Gruppe für neue Clips, „{group}“, gibt es nicht mehr. Neue Clips kommen in keine Gruppe, bis Sie eine wählen.",
     ),
     (
         "group-active-deleted",
         "The group for new clips was deleted. New clips are not put into a group until you choose one.",
+        "Die Gruppe für neue Clips wurde gelöscht. Neue Clips kommen in keine Gruppe, bis Sie eine wählen.",
     ),
     (
         "group-delete-ask",
         "Delete the group “{group}”? Press Esc to keep it.",
+        "Die Gruppe „{group}“ löschen? Mit Esc bleibt sie erhalten.",
     ),
     (
         "group-delete-inside.one",
         "The group inside it is deleted too.",
+        "Ihre Untergruppe wird mitgelöscht.",
     ),
     (
         "group-delete-inside.other",
         "The {count} groups inside it are deleted too.",
+        "Ihre {count} Untergruppen werden mitgelöscht.",
     ),
     (
         "group-delete-clips.one",
-        "Should its {count} clip be deleted too?",
+        "Should its clip be deleted too?",
+        "Soll auch ihr Clip gelöscht werden?",
     ),
     (
         "group-delete-clips.other",
         "Should its {count} clips be deleted too?",
+        "Sollen auch ihre {count} Clips gelöscht werden?",
     ),
     (
-        "group-delete-no",
-        "“No” keeps the clips and marks them Keep, but deleted groups cannot be brought back.",
+        "group-delete-no.one",
+        "“No” keeps the clip and marks it Keep. This cannot be undone.",
+        "„Nein“ behält den Clip und markiert ihn als „Behalten“. Das lässt sich nicht rückgängig machen.",
     ),
     (
-        "group-delete-yes",
+        "group-delete-no.other",
+        "“No” keeps the clips and marks them Keep. This cannot be undone.",
+        "„Nein“ behält die Clips und markiert sie als „Behalten“. Das lässt sich nicht rückgängig machen.",
+    ),
+    (
+        "group-delete-yes.one",
+        "“Yes” deletes the clip too, and you can undo all of it for 10 minutes or until Hoardling quits.",
+        "„Ja“ löscht auch den Clip. Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen.",
+    ),
+    (
+        "group-delete-yes.other",
         "“Yes” deletes the clips too, and you can undo all of it for 10 minutes or until Hoardling quits.",
+        "„Ja“ löscht auch die Clips. Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen.",
+    ),
+    (
+        "group-deleted-clips.one",
+        "Deleted “{group}” and {count} clip. Undo brings them back, for 10 minutes or until Hoardling quits.",
+        "„{group}“ und {count} Clip gelöscht. Rückgängig holt beides zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
+    ),
+    (
+        "group-deleted-clips.other",
+        "Deleted “{group}” and {count} clips. Undo brings them back, for 10 minutes or until Hoardling quits.",
+        "„{group}“ und {count} Clips gelöscht. Rückgängig holt alles zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
+    ),
+    (
+        "group-deleted-groups.one",
+        "Deleted “{group}” and the group inside it. Undo brings them back, for 10 minutes or until Hoardling quits.",
+        "„{group}“ samt Untergruppe gelöscht. Rückgängig holt beide zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
+    ),
+    (
+        "group-deleted-groups.other",
+        "Deleted “{group}” and the {count} groups inside it. Undo brings them back, for 10 minutes or until Hoardling quits.",
+        "„{group}“ samt {count} Untergruppen gelöscht. Rückgängig holt alle zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
+    ),
+    (
+        "group-deleted",
+        "Deleted “{group}”. Undo brings it back, for 10 minutes or until Hoardling quits.",
+        "„{group}“ gelöscht. Rückgängig holt sie zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
     ),
 ];
 
@@ -136,8 +239,8 @@ impl Say {
             Some(_) => format!("{}.other", self.key),
             None => self.key.to_string(),
         };
-        let found = TEXTS.iter().find(|(other, _)| *other == key);
-        let mut text = found.map_or(self.key, |(_, text)| text).to_string();
+        let found = TEXTS.iter().find(|(other, ..)| *other == key);
+        let mut text = found.map_or(self.key, |(_, text, _)| text).to_string();
         if let Some(count) = self.count {
             text = text.replace("{count}", &count.to_string());
         }
@@ -289,14 +392,18 @@ impl Change {
     }
 }
 
-/// The answer to the question of `Step::Ask`.
-pub fn answered(id: GroupId, with_clips: bool) -> Change {
-    Change::Delete { id, with_clips }
+/// The word to give `Groups::new` for a name with nothing to show.
+pub fn no_name() -> Say {
+    Say::new("group-no-name")
 }
 
-/// For when the group for new clips was deleted while Hoardling runs.
-pub fn active_deleted() -> Say {
-    Say::new("group-active-deleted")
+/// What to say when the group for new clips is gone after a change that did not turn it off.
+/// `chosen` is from before `after` and `next` what it returned.
+pub fn active_lost(change: &Change, chosen: &Chosen, next: &Chosen) -> Option<Say> {
+    let lost = chosen.collects.is_some()
+        && next.collects.is_none()
+        && !matches!(change, Change::Collect(_));
+    lost.then(|| Say::new("group-active-deleted"))
 }
 
 /// Which groups and which clip are chosen. The feature task holds one.
@@ -306,7 +413,7 @@ pub struct Chosen {
     pub open: Option<GroupId>,
     /// New copies go into this group.
     pub collects: Option<GroupId>,
-    /// The search is filtered to this group. Its query goes by name.
+    /// The search is filtered to this group. `Groups::view` gives the id for the query.
     pub filter: Option<GroupId>,
     /// Highlighted in the list of groups.
     pub group: Option<GroupId>,
@@ -324,19 +431,25 @@ struct Node {
     parts: Vec<String>,
 }
 
-/// The groups as `Store::groups` gave them. Make a new one after every change.
+/// The groups as `Store::groups` gave them. Make a new one after every change, and on the thread
+/// of the store right before `picked` and `answered`, in the job that applies the change.
 pub struct Groups {
     nodes: Vec<Node>,
     at: HashMap<GroupId, usize>,
 }
 
 impl Groups {
-    /// `groups` has every group right before the groups inside it.
-    pub fn new(groups: Vec<Group>) -> Groups {
+    /// `groups` has every group right before the groups inside it. `no_name` is shown for a name
+    /// of which nothing can be seen. Groups that would look the same get " (2)" and so on.
+    pub fn new(groups: Vec<Group>, no_name: &str) -> Groups {
         let mut nodes: Vec<Node> = Vec::with_capacity(groups.len());
         let mut at = HashMap::with_capacity(groups.len());
+        let mut shown = HashSet::with_capacity(groups.len());
         for group in groups {
-            let name = one_line(&group.name);
+            let mut name = one_line(&group.name);
+            if name.is_empty() {
+                name = no_name.to_string();
+            }
             let (mut path, mut parts) = (name.clone(), Vec::new());
             if let Some(&parent) = group.parent.as_ref().and_then(|p| at.get(p)) {
                 let parent: &Node = &nodes[parent];
@@ -344,6 +457,12 @@ impl Groups {
                 parts = parent.parts.clone();
             }
             parts.push(fold(&name));
+            let plain = path.clone();
+            let mut number = 1;
+            while !shown.insert(path.clone()) {
+                number += 1;
+                path = format!("{plain} ({number})");
+            }
             at.insert(group.id, nodes.len());
             nodes.push(Node {
                 end: nodes.len() + 1,
@@ -394,8 +513,21 @@ impl Groups {
         path
     }
 
+    /// The group to search in for the open and the filtering group together: the inner one. The
+    /// error says why nothing is found when neither is inside the other.
+    pub fn view(&self, chosen: &Chosen) -> Result<Option<GroupId>, Say> {
+        let there = |id: Option<GroupId>| id.filter(|id| self.at.contains_key(id));
+        match (there(chosen.open), there(chosen.filter)) {
+            (Some(open), Some(filter)) if self.covers(open, Some(filter)) => Ok(Some(filter)),
+            (Some(open), Some(filter)) if self.covers(filter, Some(open)) => Ok(Some(open)),
+            (Some(_), Some(_)) => Err(Say::new("group-apart")),
+            (open, filter) => Ok(open.or(filter)),
+        }
+    }
+
     /// The group at the end of a path, found as `Store::group_at` finds it: blank names are left
-    /// out, and the oldest of two with one name is taken. Nothing is made.
+    /// out, and the oldest of two with one name is taken, also when the younger one was chosen.
+    /// Nothing is made.
     pub fn find(&self, path: &[String]) -> Option<GroupId> {
         let mut at = None;
         for name in path.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
@@ -549,7 +681,7 @@ impl Groups {
             collects: false,
         };
         let mut choices = Vec::with_capacity(found.len() + 1);
-        if words.is_empty() {
+        if whole.is_empty() {
             let row = self.nowhere(pick, chosen);
             choices.extend(row.map(|key| special(Target::Nowhere, Say::new(key))));
         }
@@ -592,7 +724,8 @@ impl Groups {
             (Pick::NewParent, Target::Nowhere) => return name(Named::New(None), ""),
             (Pick::NewParent, Target::Group(id)) => return name(Named::New(Some(*id)), ""),
             (Pick::Rename, Target::Group(id)) => {
-                return name(Named::Rename(*id), self.node(*id).map_or("", |n| &n.name));
+                let old = self.node(*id).map(|n| one_line(&n.group.name));
+                return name(Named::Rename(*id), &old.unwrap_or_default());
             }
             (Pick::MoveWhich, Target::Group(id)) => {
                 let somewhere = self.may_move(*id, None)
@@ -638,7 +771,10 @@ impl Groups {
         let at = self.at[&id];
         let node = &self.nodes[at];
         if node.total == 0 {
-            return Step::Do(answered(id, true));
+            return Step::Do(Change::Delete {
+                id,
+                with_clips: true,
+            });
         }
         let mut question = vec![Say::new("group-delete-ask").with("group", &node.path)];
         let inside = node.end - at - 1;
@@ -646,9 +782,46 @@ impl Groups {
             question.push(Say::new("group-delete-inside").counted(inside as u64));
         }
         question.push(Say::new("group-delete-clips").counted(node.total));
-        question.push(Say::new("group-delete-no"));
-        question.push(Say::new("group-delete-yes"));
+        question.push(Say::new("group-delete-no").counted(node.total));
+        question.push(Say::new("group-delete-yes").counted(node.total));
         Step::Ask { question, id }
+    }
+
+    /// The answer to the question of `Step::Ask`, on groups read just now. Gives the change, or
+    /// a new question when the shown one does not hold any more.
+    pub fn answered(&self, id: GroupId, shown: &[Say], with_clips: bool) -> Result<Step, Say> {
+        if self.node(id).is_none() {
+            return Err(Say::new("group-gone"));
+        }
+        Ok(match self.delete(id) {
+            Step::Ask { question, .. } if question == shown => {
+                Step::Do(Change::Delete { id, with_clips })
+            }
+            other => other,
+        })
+    }
+
+    /// What the footer says after `change` deleted a group with its clips. Call it on the groups
+    /// from before the change.
+    pub fn deleted(&self, change: &Change) -> Option<Say> {
+        let Change::Delete {
+            id,
+            with_clips: true,
+        } = change
+        else {
+            return None;
+        };
+        let at = *self.at.get(id)?;
+        let node = &self.nodes[at];
+        let inside = (node.end - at - 1) as u64;
+        let say = if node.total > 0 {
+            Say::new("group-deleted-clips").counted(node.total)
+        } else if inside > 0 {
+            Say::new("group-deleted-groups").counted(inside)
+        } else {
+            Say::new("group-deleted")
+        };
+        Some(say.with("group", &node.path))
     }
 
     fn checked(
@@ -681,10 +854,14 @@ impl Groups {
             },
             Named::Rename(id) => {
                 let node = self.node(id).ok_or_else(|| Say::new("group-gone"))?;
-                Change::Rename {
-                    id,
-                    name: self.checked(typed, node.group.parent, Some(id))?,
-                }
+                // Left as it is, also when a new name like it would be refused.
+                let cleaned = one_line(typed);
+                let name = if !cleaned.is_empty() && cleaned == one_line(&node.group.name) {
+                    cleaned
+                } else {
+                    self.checked(typed, node.group.parent, Some(id))?
+                };
+                Change::Rename { id, name }
             }
         })
     }
@@ -716,15 +893,19 @@ pub fn after(
         Change::Rename { id, .. } | Change::MoveGroup { id, .. } => next.group = Some(*id),
         Change::Delete { id, .. } => {
             // The group above a deleted one takes its place; a filter or a collection just ends.
-            let above = before.node(*id).and_then(|n| n.group.parent);
+            let node = before.node(*id);
+            let above = node.and_then(|n| n.group.parent).filter(exists);
             if next.open.is_some_and(|open| !exists(&open)) {
                 next.open = above;
             }
-            if next.group.is_some_and(|group| !exists(&group)) {
-                let place = before.at.get(id).copied().unwrap_or(0);
-                let beside = now.nodes.get(place).or(now.nodes.last());
-                next.group = above.or(beside.map(|n| n.group.id));
-            }
+            // A top group: the next top group, or else the one before it.
+            let top = |n: &&Node| n.group.parent.is_none() && exists(&n.group.id);
+            let beside = || {
+                let later = before.nodes[node.map_or(0, |n| n.end)..].iter().find(top);
+                let last = || now.nodes.iter().rev().find(top);
+                later.or_else(last).map(|n| n.group.id)
+            };
+            next.group = above.or_else(beside);
         }
         Change::SetGroup { .. } => {}
     }
@@ -855,7 +1036,7 @@ mod tests {
         }
 
         fn groups(&self) -> Groups {
-            Groups::new(self.store.groups().unwrap())
+            Groups::new(self.store.groups().unwrap(), &no_name().english())
         }
 
         fn list(&self) -> Vec<Clip> {
@@ -892,7 +1073,25 @@ mod tests {
     }
 
     fn refused<T: std::fmt::Debug>(result: Result<T, Say>) -> &'static str {
-        result.unwrap_err().key
+        let say = result.unwrap_err();
+        assert_ne!(say.english(), say.key);
+        say.key
+    }
+
+    fn asked(groups: &Groups, id: GroupId) -> Vec<Say> {
+        match groups.picked(&Pick::Delete, &Target::Group(id)) {
+            Ok(Step::Ask { question, .. }) => question,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn joined(question: &[Say]) -> String {
+        let said: Vec<String> = question.iter().map(Say::english).collect();
+        said.join(" ")
+    }
+
+    fn delete(id: GroupId, with_clips: bool) -> Change {
+        Change::Delete { id, with_clips }
     }
 
     #[test]
@@ -1106,22 +1305,27 @@ mod tests {
         let mut f = Fixture::new();
         let work = f.group("Work");
         let inside = f.group("Work/Inside");
+        f.group("Work/Other");
         let (a, b) = (f.clip(Some(work)), f.clip(Some(inside)));
-        let Ok(Step::Ask { question, id }) = f.groups().picked(&Pick::Delete, &Target::Group(work))
-        else {
-            panic!("no question");
-        };
-        let said: Vec<String> = question.iter().map(Say::english).collect();
-        let said = said.join(" ");
-        assert!(
-            said.contains("“Work”") && said.contains("2 clips"),
-            "{said}"
-        );
-        assert!(said.contains("The group inside it"), "{said}");
-        assert!(said.contains("cannot be brought back"), "{said}");
+        let question = asked(&f.groups(), work);
+        let said = joined(&question);
+        for part in [
+            "“Work”",
+            "2 clips",
+            "The 2 groups inside it",
+            "keeps the clips",
+            "cannot be undone",
+            "“Yes” deletes the clips too",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
 
         const { assert!(!DELETE_CLIPS_BY_DEFAULT) };
-        let change = answered(id, DELETE_CLIPS_BY_DEFAULT);
+        let change = done(
+            f.groups()
+                .answered(work, &question, DELETE_CLIPS_BY_DEFAULT),
+        );
+        assert_eq!(f.groups().deleted(&change), None);
         change.apply(&mut f.store).unwrap();
         for clip in [a, b] {
             let row = f.row(clip);
@@ -1131,14 +1335,75 @@ mod tests {
     }
 
     #[test]
+    fn one_clip_and_one_group_inside_are_asked_about_in_the_singular() {
+        let mut f = Fixture::new();
+        let work = f.group("Work");
+        let inside = f.group("Work/Inside");
+        f.clip(Some(inside));
+        let said = joined(&asked(&f.groups(), work));
+        assert!(said.contains("The group inside it"), "{said}");
+        assert!(said.contains("Should its clip be deleted too?"), "{said}");
+        assert!(said.contains("keeps the clip and marks it"), "{said}");
+        assert!(said.contains("deletes the clip too"), "{said}");
+    }
+
+    #[test]
+    fn an_answer_to_an_old_question_is_asked_again() {
+        let mut f = Fixture::new();
+        let work = f.group("Work");
+        f.clip(Some(work));
+        let question = asked(&f.groups(), work);
+        f.clip(Some(work));
+        let Ok(Step::Ask {
+            question: again, ..
+        }) = f.groups().answered(work, &question, true)
+        else {
+            panic!("deleted more than was asked about");
+        };
+        assert!(joined(&again).contains("2 clips"));
+        f.store.rename_group(work, "Job").unwrap();
+        assert!(matches!(
+            f.groups().answered(work, &again, true),
+            Ok(Step::Ask { .. })
+        ));
+
+        let change = done(f.groups().answered(work, &asked(&f.groups(), work), true));
+        assert_eq!(
+            f.groups().deleted(&change).unwrap().english(),
+            "Deleted “Job” and 2 clips. Undo brings them back, for 10 minutes or until Hoardling quits."
+        );
+        change.apply(&mut f.store).unwrap();
+        assert_eq!(f.store.undo_delete().unwrap(), Some(2));
+        f.store.remove_group(work, false).unwrap();
+        assert_eq!(
+            refused(f.groups().answered(work, &again, true)),
+            "group-gone"
+        );
+        assert_eq!(
+            refused(f.groups().picked(&Pick::Delete, &Target::Group(work))),
+            "group-gone"
+        );
+    }
+
+    #[test]
     fn an_empty_group_is_deleted_without_a_question_and_can_be_undone() {
         let mut f = Fixture::new();
         let work = f.group("Work");
         let change = done(f.groups().picked(&Pick::Delete, &Target::Group(work)));
+        assert_eq!(f.groups().deleted(&change).unwrap().key, "group-deleted");
         change.apply(&mut f.store).unwrap();
         assert!(f.store.groups().unwrap().is_empty());
-        f.store.undo_delete().unwrap();
-        assert_eq!(f.store.groups().unwrap().len(), 1);
+        assert_eq!(f.store.undo_delete().unwrap(), Some(0));
+        f.group("Work/A");
+        f.group("Work/B");
+        let change = done(f.groups().picked(&Pick::Delete, &Target::Group(work)));
+        assert!(
+            f.groups()
+                .deleted(&change)
+                .unwrap()
+                .english()
+                .contains("the 2 groups inside it")
+        );
     }
 
     #[test]
@@ -1158,7 +1423,7 @@ mod tests {
                 group: Some(inside),
                 clip: Some(goes),
             };
-            let chosen = f.run(&answered(work, with_clips), &shown, &chosen);
+            let chosen = f.run(&delete(work, with_clips), &shown, &chosen);
             // Ungrouped clips are not in "Top" either.
             assert_eq!(
                 chosen,
@@ -1186,11 +1451,136 @@ mod tests {
             group: Some(b),
             clip: Some(clip),
         };
-        let chosen = f.run(&answered(b, false), &shown, &chosen);
+        let chosen = f.run(&delete(b, false), &shown, &chosen);
         assert_eq!(
             (chosen.open, chosen.collects, chosen.group, chosen.clip),
             (None, Some(a), Some(c), Some(clip))
         );
+    }
+
+    #[test]
+    fn the_highlight_goes_to_a_neighbour_of_the_same_level() {
+        let mut f = Fixture::new();
+        let a = f.group("A");
+        f.group("A/x");
+        let b = f.group("B");
+        // Nothing was highlighted, and the deleted group was the last one.
+        let chosen = f.run(&delete(b, true), &[], &Chosen::default());
+        assert_eq!(chosen.group, Some(a));
+        let chosen = f.run(&delete(a, true), &[], &chosen);
+        assert_eq!(chosen.group, None);
+    }
+
+    #[test]
+    fn the_group_for_new_clips_is_said_to_be_gone_whatever_removed_it() {
+        let mut f = Fixture::new();
+        let (work, other) = (f.group("Work"), f.group("Other"));
+        let change = done(
+            f.groups()
+                .picked(&Pick::Active, &Target::New("Fresh".into())),
+        );
+        let chosen = f.run(&change, &[], &Chosen::default());
+        assert!(chosen.collects.is_some());
+        assert_eq!(chosen.collects, f.groups().find(&["Fresh".into()]));
+        let chosen = Chosen {
+            collects: Some(work),
+            ..chosen
+        };
+        // Another process removes it, then an unrelated change is made here.
+        f.store.remove_group(work, false).unwrap();
+        let change = f.groups().named(&Named::Rename(other), "Else").unwrap();
+        let next = f.run(&change, &[], &chosen);
+        assert_eq!(
+            active_lost(&change, &chosen, &next).unwrap().key,
+            "group-active-deleted"
+        );
+        let off = Change::Collect(None);
+        let chosen = Chosen {
+            collects: Some(other),
+            ..next
+        };
+        let next = f.run(&off, &[], &chosen);
+        assert_eq!(active_lost(&off, &chosen, &next), None);
+    }
+
+    #[test]
+    fn groups_that_would_look_the_same_are_numbered() {
+        let mut f = Fixture::new();
+        let first = f.store.add_group(None, "Work").unwrap();
+        let second = f.store.add_group(None, "Work").unwrap();
+        f.store.add_group(Some(second), "In").unwrap();
+        f.group("A/B");
+        f.store.add_group(None, "A \u{203a} B").unwrap();
+        let groups = f.groups();
+        let listed = labels(&groups.choices(&Pick::Rename, "", &Chosen::default()));
+        assert_eq!(
+            listed,
+            [
+                "A",
+                "A › B",
+                "A › B (2)",
+                "Work",
+                "Work (2)",
+                "Work (2) › In"
+            ]
+        );
+        assert_eq!(
+            groups
+                .choices(&Pick::Rename, "work", &Chosen::default())
+                .len(),
+            3
+        );
+        assert_eq!(groups.footer(Some(first)).unwrap().values[0].1, "Work");
+        assert_eq!(groups.footer(Some(second)).unwrap().values[0].1, "Work (2)");
+        // Left as it is, although another has the name.
+        assert!(groups.named(&Named::Rename(second), "Work").is_ok());
+    }
+
+    #[test]
+    fn a_name_with_nothing_to_see_is_shown_as_a_word() {
+        let mut f = Fixture::new();
+        let id = f.store.add_group(None, "\u{1}").unwrap();
+        let groups = f.groups();
+        assert_eq!(
+            labels(&groups.choices(&Pick::Rename, "", &Chosen::default())),
+            ["(no name)"]
+        );
+        let Ok(Step::Name { start, .. }) = groups.picked(&Pick::Rename, &Target::Group(id)) else {
+            panic!("no name");
+        };
+        assert_eq!(start, "");
+        assert_eq!(
+            refused(groups.named(&Named::Rename(id), "")),
+            "group-name-empty"
+        );
+        // Something was typed, so no "All clips" comes first.
+        let chosen = Chosen {
+            open: Some(id),
+            ..Chosen::default()
+        };
+        let choices = groups.choices(&Pick::Open, "/", &chosen);
+        assert_ne!(choices[0].target, Target::Nowhere);
+    }
+
+    #[test]
+    fn the_inner_of_the_open_and_the_filtering_group_is_searched() {
+        let mut f = Fixture::new();
+        let (work, inside) = (f.group("Work"), f.group("Work/Inside"));
+        let other = f.group("Other");
+        let groups = f.groups();
+        let view = |open, filter| {
+            groups.view(&Chosen {
+                open,
+                filter,
+                ..Chosen::default()
+            })
+        };
+        assert_eq!(view(None, None), Ok(None));
+        assert_eq!(view(Some(work), None), Ok(Some(work)));
+        assert_eq!(view(None, Some(other)), Ok(Some(other)));
+        assert_eq!(view(Some(work), Some(inside)), Ok(Some(inside)));
+        assert_eq!(view(Some(inside), Some(work)), Ok(Some(inside)));
+        assert_eq!(refused(view(Some(work), Some(other))), "group-apart");
     }
 
     #[test]
@@ -1206,17 +1596,21 @@ mod tests {
             group: Some(work),
             clip: Some(clip),
         };
-        let change = f.groups().named(&Named::Rename(work), "Job").map(Step::Do);
-        assert_eq!(f.run(&done(change), &shown, &chosen), chosen);
+        let elsewhere = Chosen {
+            group: Some(other),
+            ..chosen.clone()
+        };
+        let change = f.groups().named(&Named::Rename(work), "Job").unwrap();
+        assert_eq!(f.run(&change, &shown, &elsewhere), chosen);
         let change = done(
             f.groups()
                 .picked(&Pick::MoveInto(work), &Target::Group(other)),
         );
-        assert_eq!(f.run(&change, &shown, &chosen), chosen);
-        // The query of the list goes by name, so the feature task asks for it again.
-        let groups = f.groups();
-        assert_eq!(groups.name(work), Some("Job"));
-        let query = Query::parse(&format!("in:{}", groups.name(work).unwrap()), 0, 0).unwrap();
+        assert_eq!(f.run(&change, &shown, &elsewhere), chosen);
+        let query = Query {
+            group_id: f.groups().view(&chosen).unwrap(),
+            ..Query::parse("", 0, 0).unwrap()
+        };
         assert_eq!(f.store.search(&query, 10).unwrap().len(), 1);
     }
 
@@ -1321,7 +1715,39 @@ mod tests {
     }
 
     #[test]
-    fn every_sentence_has_a_text_and_fills_its_places() {
+    fn every_sentence_has_both_languages_with_the_same_places() {
+        let places = |text: &str| {
+            let mut found: Vec<String> = text
+                .split('{')
+                .skip(1)
+                .filter_map(|rest| Some(rest.split_once('}')?.0.to_string()))
+                .collect();
+            found.sort();
+            found
+        };
+        for &(key, english, german) in TEXTS {
+            assert!(!english.is_empty() && !german.is_empty(), "{key}");
+            assert_eq!(places(english), places(german), "{key}");
+            let (stem, count) = match key.rsplit_once('.') {
+                Some((stem, "one")) => (stem, Some(1)),
+                Some((stem, _)) => (stem, Some(2)),
+                None => (key, None),
+            };
+            let mut say = Say::new(stem);
+            say.count = count;
+            for name in places(english) {
+                if let Some(name) = ["group", "name", "max"].into_iter().find(|n| *n == name) {
+                    say = say.with(name, "x");
+                }
+            }
+            assert!(!say.english().contains('{'), "{key}");
+            if let Some(stem) = key.strip_suffix(".one") {
+                assert!(
+                    TEXTS.iter().any(|(k, ..)| *k == format!("{stem}.other")),
+                    "{stem}"
+                );
+            }
+        }
         let mut f = Fixture::new();
         let work = f.group("Work");
         let groups = f.groups();
@@ -1338,18 +1764,8 @@ mod tests {
         let mut said: Vec<Say> = picks.iter().map(|p| groups.title(p)).collect();
         said.push(groups.name_title(&Named::New(None)));
         said.push(groups.name_title(&Named::Rename(work)));
-        said.push(active_deleted());
         for say in said {
-            let english = say.english();
-            assert!(!english.contains('{') && english != say.key, "{english}");
-        }
-        for (key, _) in TEXTS {
-            if let Some(stem) = key.strip_suffix(".one") {
-                assert!(
-                    TEXTS.iter().any(|(k, _)| *k == format!("{stem}.other")),
-                    "{stem}"
-                );
-            }
+            assert_ne!(say.english(), say.key);
         }
     }
 
@@ -1365,10 +1781,22 @@ mod tests {
                 hotkey: None,
             })
             .collect();
-        let groups = Groups::new(groups);
+        let started = std::time::Instant::now();
+        let groups = Groups::new(groups, "?");
         let all = groups.choices(&Pick::Rename, "", &Chosen::default());
         assert_eq!((all.len(), all[0].clips), (1000, 1_000_000));
         let found = groups.choices(&Pick::Rename, "group 999", &Chosen::default());
         assert_eq!(found.len(), 1);
+        // The two that look at every group for every group.
+        let leaf = GroupId(10);
+        let into = groups.choices(&Pick::MoveInto(leaf), "", &Chosen::default());
+        assert!(into.len() > 900);
+        assert!(
+            groups
+                .picked(&Pick::MoveWhich, &Target::Group(leaf))
+                .is_ok()
+        );
+        // Far above what it takes, so that only a much slower way fails.
+        assert!(started.elapsed().as_secs() < 10);
     }
 }
