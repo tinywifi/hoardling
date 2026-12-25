@@ -1525,8 +1525,9 @@ impl View {
     /// Goes back to the clips with another search than they had.
     pub(crate) fn search_clips(self: &Rc<Self>, text: &str) {
         self.searched.replace(text.into());
+        self.search.set(Search::UnderWay);
+        self.clicked.set(false);
         self.go(Screen::Clips, "");
-        self.on_search();
     }
 
     fn on_search(self: &Rc<Self>) {
@@ -2029,6 +2030,48 @@ mod tests {
         assert!(rows.upgrade().is_some());
         view.close();
         assert!(rows.upgrade().is_none());
+    }
+
+    /// Notes what was typed while it was there.
+    #[derive(Default)]
+    struct Typed(RefCell<Vec<String>>);
+
+    impl Page for Typed {
+        fn head(&self, _: &Lang) -> Head {
+            Head::Search(String::new())
+        }
+
+        fn show(self: Rc<Self>, _: &Rc<View>, _: &MainWindow, _: &str) {}
+
+        fn leave(&self, _: &Rc<View>, _: &MainWindow) {}
+
+        fn keys(&self, _: &View, _: &MainWindow) -> Vec<KeyHint> {
+            Vec::new()
+        }
+
+        fn typed(&self, _: &Rc<View>, _: &MainWindow, text: &str) {
+            self.0.borrow_mut().push(text.into());
+        }
+    }
+
+    #[test]
+    fn a_search_that_a_screen_starts_is_for_the_clips() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let platform = Box::new(Fake::default());
+        let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
+        view.open();
+        view.on_rows(view.ticket.get(), Vec::new(), false, 0);
+        let page = Rc::new(Typed::default());
+        view.go_with(Screen::Text, page.clone());
+        view.arrive();
+        view.search_clips("word");
+        view.arrive();
+        assert_eq!(*page.0.borrow(), [""; 0]);
+        assert_eq!(view.window().unwrap().get_query(), "word");
+        // So the rows start at the top, and their number is told.
+        assert!(view.search.get() == Search::UnderWay);
     }
 
     #[test]
