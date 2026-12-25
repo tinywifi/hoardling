@@ -53,6 +53,13 @@ impl AppList {
         let mut entries = self.0.iter();
         entries.any(|entry| entry.find_in(&app.program, &app.path).is_some())
     }
+
+    /// An entry goes by something that is not known of the app, so the app may be on the
+    /// list even if `has` says no.
+    pub fn cannot_tell(&self, app: &App) -> bool {
+        let mut entries = self.0.iter();
+        entries.any(|entry| entry.cannot_tell(&app.program, &app.path))
+    }
 }
 
 /// A title or an address, as far as it is known.
@@ -2379,6 +2386,36 @@ mod tests {
         let (list, unusable) = AppList::new(&strs(&["notes", "\"\""]));
         assert_eq!(unusable, [(1, Reason::NamesNoApp)]);
         assert!(list.has(&app("Notes", "com.apple.Notes")));
+    }
+
+    #[test]
+    fn app_list_says_when_too_little_is_known() {
+        let folder = if cfg!(target_os = "macos") {
+            "com.example.notes"
+        } else {
+            r"C:\Apps\Notes"
+        };
+        let only_name = App {
+            program: Some("other".into()),
+            path: None,
+        };
+        let only_identifier = App {
+            program: None,
+            path: Some("org.whispersystems.signal-desktop".into()),
+        };
+        for (entry, app, unsure) in [
+            ("signal", &only_identifier, true),
+            ("signal", &only_name, false),
+            ("org.whispersystems.*", &only_identifier, false),
+            ("org.whispersystems.*", &only_name, true),
+            (folder, &only_name, true),
+            (folder, &app("other", r"D:\other.exe"), false),
+            ("signal", &App::default(), true),
+        ] {
+            let (list, _) = AppList::new(&strs(&[entry]));
+            assert_eq!(list.cannot_tell(app), unsure, "{entry}");
+        }
+        assert!(!AppList::new(&[]).0.cannot_tell(&App::default()));
     }
 
     #[test]
