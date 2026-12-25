@@ -306,6 +306,43 @@ slint::slint! {
         }
     }
 
+    // The small parts of pages and rows.
+    export component Samples inherits Window {
+        in property <bool> locked;
+        callback did(what: string);
+
+        preferred-width: 480px;
+        preferred-height: 300px;
+        background: Theme.surface;
+        default-font-size: Theme.body;
+
+        Descriptions {
+            VerticalLayout {
+                alignment: start;
+                padding: Theme.gap;
+                spacing: 2 * Theme.gap;
+
+                // The way back stands at the left end and what the page is for at the right.
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    Button {
+                        help: { label: "Back" };
+                        locked: root.locked;
+                        chosen => { root.did("back"); }
+                    }
+
+                    Button {
+                        help: { label: "Restore\u{2026}" };
+                        primary: true;
+                        locked: root.locked;
+                        chosen => { root.did("restore"); }
+                    }
+                }
+            }
+        }
+    }
+
     // One control of any size in any place.
     export component Anywhere inherits Window {
         in property <length> at-x;
@@ -2656,8 +2693,7 @@ fn the_box_goes_when_the_pointer_goes_down() {
 #[test]
 fn no_grey_line_stands_inside_the_ring() {
     let (fixture, screen) = Fixture::drawn(480, 440);
-    let mark = fixture.sheet.global::<Theme>().get_mark().to_argb_u8();
-    let mark = Rgb8Pixel::new(mark.red, mark.green, mark.blue);
+    let mark = rgb(fixture.sheet.global::<Theme>().get_mark());
     let lines = |role, label: &str| {
         let part = fixture.part(role, label);
         let (at, size) = (part.absolute_position(), part.size());
@@ -3378,6 +3414,139 @@ fn a_list_that_shrinks_leaves_no_empty_place() {
         }
         wait(1);
         assert_eq!(fixture.rows_above(), above, "{left}");
+    }
+}
+
+/// The small parts in a window that is really drawn.
+struct Drawn {
+    samples: Samples,
+    screen: Rc<MinimalSoftwareWindow>,
+    calls: Rc<RefCell<Vec<String>>>,
+}
+
+impl Drawn {
+    fn new(scheme: ColorScheme) -> Self {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+        Self::on(&screen, scheme)
+    }
+
+    fn on(screen: &Rc<MinimalSoftwareWindow>, scheme: ColorScheme) -> Self {
+        let samples = Samples::new().unwrap();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        samples.on_did(move |what| log.borrow_mut().push(what.into()));
+        samples.show().unwrap();
+        send(&samples, WindowEvent::WindowActiveChanged(true));
+        screen.set_size(PhysicalSize::new(480, 300));
+        samples.global::<Theme>().set_wanted(scheme);
+        wait(1);
+        Self {
+            samples,
+            screen: screen.clone(),
+            calls,
+        }
+    }
+
+    fn part(&self, label: &str) -> ElementHandle {
+        let mut found = ElementHandle::find_by_accessible_label(&self.samples, label);
+        found.next().unwrap_or_else(|| panic!("no {label}"))
+    }
+
+    fn press(&self, key: impl Into<SharedString>) {
+        press(&self.samples, key);
+    }
+
+    fn pointer(&self, element: &ElementHandle, down: Option<bool>) {
+        let area = area_of(element);
+        let position = LogicalPosition::new(area.x + 10.0, area.y + area.height / 2.0);
+        let button = PointerEventButton::Left;
+        send(&self.samples, WindowEvent::PointerMoved { position });
+        match down {
+            Some(true) => send(
+                &self.samples,
+                WindowEvent::PointerPressed { position, button },
+            ),
+            Some(false) => send(
+                &self.samples,
+                WindowEvent::PointerReleased { position, button },
+            ),
+            None => (),
+        }
+    }
+
+    /// The colour at this place of a part.
+    fn colour(&self, element: &ElementHandle, x: f32, y: f32) -> Rgb8Pixel {
+        let area = area_of(element);
+        draw(&self.screen)[(area.y + y) as usize * 480 + (area.x + x) as usize]
+    }
+}
+
+fn rgb(colour: slint::Color) -> Rgb8Pixel {
+    let colour = colour.to_argb_u8();
+    Rgb8Pixel::new(colour.red, colour.green, colour.blue)
+}
+
+/// How well one can be read on the other, from 1 to 21, the way WCAG counts it.
+fn contrast(one: Rgb8Pixel, other: Rgb8Pixel) -> f32 {
+    let light = |colour: Rgb8Pixel| {
+        let [red, green, blue] = [colour.r, colour.g, colour.b].map(|channel| {
+            let share = f32::from(channel) / 255.0;
+            if share <= 0.04045 {
+                share / 12.92
+            } else {
+                ((share + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05
+    };
+    light(one).max(light(other)) / light(one).min(light(other))
+}
+
+#[test]
+fn the_filled_button_can_be_read_in_every_state() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let drawn = Drawn::on(&screen, scheme);
+        let button = drawn.part("Restore\u{2026}");
+        let theme = drawn.samples.global::<Theme>();
+        let (surface, ink) = (rgb(theme.get_surface()), rgb(theme.get_on_accent()));
+        let accent = rgb(theme.get_accent());
+        // Left of the label and in the middle of the height.
+        let fill = || drawn.colour(&button, 8.0, 14.0);
+        assert_eq!(fill(), accent);
+        drawn.pointer(&button, None);
+        let hovered = fill();
+        drawn.pointer(&button, Some(true));
+        let pressed = fill();
+        assert!(hovered != accent && pressed != hovered && pressed != accent);
+        for fill in [accent, hovered, pressed] {
+            assert!(contrast(fill, ink) >= 4.5, "{fill:?} in {scheme:?}");
+            assert!(contrast(fill, surface) >= 3.0, "{fill:?} in {scheme:?}");
+        }
+        drawn.pointer(&button, Some(false));
+        assert_eq!(drawn.calls.take(), ["restore"]);
+
+        // The click gave it the focus. The ring stands around it, with a gap in between.
+        let width = area_of(&button).width;
+        for x in [1.0, width - 2.0] {
+            assert_eq!(drawn.colour(&button, x, 14.0), accent);
+        }
+        for x in [3.0, width - 4.0] {
+            assert_eq!(drawn.colour(&button, x, 14.0), surface);
+        }
+        assert_ne!(fill(), surface);
+
+        // One that is locked is not filled.
+        drawn.samples.set_locked(true);
+        wait(1);
+        drawn.pointer(&drawn.part("Back"), None);
+        assert_eq!(fill(), surface);
+        drawn.press(Key::Return);
+        drawn.pointer(&button, Some(true));
+        drawn.pointer(&button, Some(false));
+        assert_eq!(drawn.calls.take(), [""; 0]);
     }
 }
 

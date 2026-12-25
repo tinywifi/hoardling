@@ -1303,7 +1303,13 @@ export component EntryList inherits Part {
 
 export component Button inherits Part {
     in property <bool> locked;
+    // For the one button that does what the page is for. Not for one that deletes or forgets.
+    in property <bool> primary;
     callback chosen();
+
+    property <bool> filled: root.primary && !root.locked;
+    // Away from the text on it, so that this stays legible.
+    property <color> pressed-into: Theme.on-accent.to-hsv().value < 0.5 ? white : black;
 
     // The box has the whole label where the button cuts it.
     names-itself: label.preferred-width <= label.width;
@@ -1337,9 +1343,19 @@ export component Button inherits Part {
 
                 Rectangle {
                     border-radius: Theme.radius;
-                    border-width: root.focused ? 2px : 1px;
+                    border-width: root.focused ? 2px : root.filled ? 0 : 1px;
                     border-color: root.focused ? Theme.accent : Theme.mark;
-                    background: face.has-hover && !root.locked ? Theme.hover : Theme.surface;
+                    background: face.has-hover && !root.locked && !root.filled ? Theme.hover : Theme.surface;
+
+                    if root.filled: Rectangle {
+                        // Free of the ring, which has the same colour.
+                        property <length> inset: root.focused ? 4px : 0;
+
+                        width: parent.width - 2 * self.inset;
+                        height: parent.height - 2 * self.inset;
+                        border-radius: Theme.radius - self.inset;
+                        background: Theme.accent.mix(root.pressed-into, face.pressed ? 0.76 : face.has-hover ? 0.88 : 1);
+                    }
                 }
 
                 HorizontalLayout {
@@ -1352,7 +1368,8 @@ export component Button inherits Part {
                         text: root.help.label;
                         // Without a box there is no other place for the whole of it.
                         wrap: Describe.in-place ? word-wrap : no-wrap;
-                        color: root.locked ? Theme.quiet : Theme.text;
+                        color: root.locked ? Theme.quiet : root.filled ? Theme.on-accent : Theme.text;
+                        font-weight: root.filled ? Theme.on-accent-weight : 400;
                     }
                 }
 
