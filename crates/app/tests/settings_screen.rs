@@ -1,0 +1,1391 @@
+// The app is built without an edition of the Slint language, and so is the screen here. Slint warns
+// about that with a deprecated constant.
+#![allow(deprecated)]
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use hoardling::help;
+use hoardling::lang::Lang;
+use hoardling::settings as stored;
+use hoardling::settings_view::{
+    Field, Item, Named, New, Number, Part, Section, State, Widget, change, place, search, sections,
+};
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, ElementQuery, ElementRoot, mock_elapsed_time,
+};
+use slint::language::ColorScheme;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{
+    ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, PhysicalSize, PlatformError,
+    Rgb8Pixel, SharedString, VecModel,
+};
+
+slint::slint! {
+    import { Theme } from "../ui/theme.slint";
+    import { Describe, Described, Descriptions } from "../ui/describe.slint";
+    import { QuietLabel } from "../ui/parts.slint";
+    import { Settings, SettingsScreen } from "../ui/settings.slint";
+
+    export { Describe, Settings, Theme }
+
+    export struct FooterKey { key: string, action: string }
+
+    // Stands in for the frame of Task 13, and looks like the window with the clips.
+    export component Frame inherits Window {
+        in-out property <string> query;
+        in property <string> hint;
+        in property <string> count;
+        in property <[FooterKey]> keys;
+        // Whole pixels of the screen.
+        property <length> stroke: floor(1.1px / 1phx) * 1phx;
+        callback searched(typed: string);
+        callback escaped();
+
+        public function open() { screen.open(); }
+
+        preferred-width: 720px;
+        preferred-height: 440px;
+        min-width: 480px;
+        min-height: 260px;
+        background: Theme.surface;
+        default-font-size: Theme.body;
+
+        Descriptions {
+            everything := FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.escaped();
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                VerticalLayout {
+                    Described {
+                        height: 48px;
+                        focused: input.has-focus;
+
+                        Rectangle {
+                            x: Theme.edge - 22px;
+                            width: 12px;
+                            height: 12px;
+
+                            Rectangle {
+                                x: 0;
+                                y: 0;
+                                width: 9px;
+                                height: 9px;
+                                border-radius: self.width / 2;
+                                border-width: root.stroke;
+                                border-color: Theme.quiet;
+                            }
+
+                            for step in ceil(4px / 1phx): Rectangle {
+                                x: 7.5px + step * 1phx;
+                                y: self.x;
+                                width: root.stroke;
+                                height: root.stroke;
+                                background: Theme.quiet;
+                            }
+                        }
+
+                        count := QuietLabel {
+                            x: parent.width - self.width - 2 * Theme.gap;
+                            width: self.preferred-width;
+                            text: root.count;
+                            accessible-role: none;
+                        }
+
+                        if input.text.is-empty: QuietLabel {
+                            x: Theme.edge;
+                            text: root.hint;
+                            font-size: 15px;
+                            accessible-role: none;
+                        }
+
+                        input := TextInput {
+                            x: Theme.edge;
+                            width: count.x - self.x;
+                            text <=> root.query;
+                            color: Theme.text;
+                            font-size: 15px;
+                            text-cursor-width: 2px;
+                            vertical-alignment: center;
+                            accessible-label: root.hint;
+                            edited => { root.searched(self.text); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.line;
+                    }
+
+                    screen := SettingsScreen { vertical-stretch: 1; }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.line;
+                    }
+
+                    Rectangle {
+                        height: 32px;
+
+                        HorizontalLayout {
+                            x: Theme.edge;
+                            width: self.preferred-width;
+                            spacing: 2 * Theme.gap;
+
+                            for shown in root.keys: HorizontalLayout {
+                                spacing: 5px;
+
+                                QuietLabel {
+                                    text: shown.key;
+                                    color: Theme.text;
+                                }
+
+                                QuietLabel { text: shown.action; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            border-width: 1px;
+            border-color: Theme.mark;
+        }
+    }
+}
+
+// From the logic to the screen. Task 14 can copy these.
+
+fn text_model(texts: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
+    let texts: Vec<SharedString> = texts.into_iter().map(SharedString::from).collect();
+    ModelRc::new(VecModel::from(texts))
+}
+
+fn number_line(number: &Number) -> SettingLine {
+    SettingLine {
+        kind: SettingKind::Number,
+        value: number.value as i32,
+        minimum: number.min as i32,
+        maximum: number.max as i32,
+        no_limit: number.none.as_deref().unwrap_or_default().into(),
+        unit: number.unit.as_str().into(),
+        limits: number.refusal.as_str().into(),
+        ..SettingLine::default()
+    }
+}
+
+fn choice_line(choices: &[Named], chosen: usize) -> SettingLine {
+    SettingLine {
+        kind: SettingKind::Choice,
+        names: text_model(choices.iter().map(|c| c.name.to_string())),
+        options: text_model(choices.iter().map(|c| c.label.clone())),
+        chosen: chosen as i32,
+        ..SettingLine::default()
+    }
+}
+
+fn text_line(kind: SettingKind, text: &str) -> SettingLine {
+    SettingLine {
+        kind,
+        text: text.into(),
+        ..SettingLine::default()
+    }
+}
+
+fn widget_line(widget: &Widget) -> SettingLine {
+    match widget {
+        Widget::Switch(on) => SettingLine {
+            kind: SettingKind::Switch,
+            on: *on,
+            ..SettingLine::default()
+        },
+        Widget::Number(number) => number_line(number),
+        Widget::Choice { choices, chosen } => choice_line(choices, *chosen),
+        Widget::Text { text, hint } => SettingLine {
+            hint: hint.as_str().into(),
+            ..text_line(SettingKind::Text, text)
+        },
+        Widget::List { entries, add } => SettingLine {
+            kind: SettingKind::List,
+            entries: text_model(entries.iter().cloned()),
+            add: add.as_str().into(),
+            ..SettingLine::default()
+        },
+        Widget::Table => text_line(SettingKind::Table, ""),
+        Widget::Key(keys) => SettingLine {
+            screen: "recorder".into(),
+            ..text_line(SettingKind::Link, keys)
+        },
+        Widget::Screen { id, state } => SettingLine {
+            screen: (*id).into(),
+            ..text_line(SettingKind::Link, state)
+        },
+        Widget::Button { state } => text_line(SettingKind::Button, state),
+    }
+}
+
+fn field_line(id: &str, field: &Field) -> SettingLine {
+    let line = match &field.part {
+        Part::Number(number) => number_line(number),
+        Part::Choice { choices, chosen } => choice_line(choices, *chosen),
+        Part::Text { text, hint } => SettingLine {
+            hint: hint.as_str().into(),
+            ..text_line(SettingKind::Text, text)
+        },
+    };
+    SettingLine {
+        id: id.into(),
+        part: field.name.as_str().into(),
+        help: Help {
+            label: field.label.as_str().into(),
+            ..Help::default()
+        },
+        ..line
+    }
+}
+
+fn row(heading: &str, item: &Item) -> SettingRow {
+    let id = item.entry.id;
+    let parts: Vec<SettingLine> = item.fields.iter().map(|f| field_line(id, f)).collect();
+    SettingRow {
+        heading: heading.into(),
+        line: SettingLine {
+            id: id.into(),
+            help: Help {
+                label: item.label.as_str().into(),
+                description: item.text.as_str().into(),
+                cost: item.cost.as_deref().unwrap_or_default().into(),
+            },
+            held: item.held.as_deref().unwrap_or_default().into(),
+            locked: item.locked,
+            ..widget_line(&item.widget)
+        },
+        parts: ModelRc::new(VecModel::from(parts)),
+        joined: item.joined,
+    }
+}
+
+/// The rows of one section, or the hits of a search with the place of each group.
+fn rows(shown: &[Section], searching: bool, lang: &Lang) -> Vec<SettingRow> {
+    let mut rows = Vec::new();
+    for section in shown {
+        for group in &section.groups {
+            let mut heading = match searching {
+                true => place(section, group, lang),
+                false => group.label.clone(),
+            };
+            for item in &group.items {
+                rows.push(row(&heading, item));
+                heading.clear();
+            }
+        }
+    }
+    rows
+}
+
+/// Changes what differs and leaves everything else as it is, so that no control is built anew.
+fn update<T: Clone + PartialEq + 'static>(
+    model: &VecModel<T>,
+    new: Vec<T>,
+    same: impl Fn(&T, &T) -> bool,
+    keep: impl Fn(&T, &mut T),
+) {
+    let count = model.row_count();
+    let as_before = count == new.len() && model.iter().zip(&new).all(|(old, new)| same(&old, new));
+    if !as_before {
+        model.set_vec(new);
+        return;
+    }
+    for (at, mut new) in new.into_iter().enumerate() {
+        let Some(old) = model.row_data(at) else {
+            return;
+        };
+        keep(&old, &mut new);
+        if old != new {
+            model.set_row_data(at, new);
+        }
+    }
+}
+
+fn update_rows(model: &VecModel<SettingRow>, new: Vec<SettingRow>) {
+    let same = |old: &SettingRow, new: &SettingRow| old.line.id == new.line.id;
+    update(model, new, same, |old, new| {
+        let parts = old.parts.as_any().downcast_ref::<VecModel<SettingLine>>();
+        if let Some(parts) = parts {
+            let same = |old: &SettingLine, new: &SettingLine| old.part == new.part;
+            update(parts, new.parts.iter().collect(), same, keep_texts);
+            new.parts = old.parts.clone();
+        }
+        keep_texts(&old.line, &mut new.line);
+    });
+}
+
+fn keep_texts(old: &SettingLine, new: &mut SettingLine) {
+    for (old, new) in [
+        (&old.names, &mut new.names),
+        (&old.options, &mut new.options),
+        (&old.entries, &mut new.entries),
+    ] {
+        if old.iter().eq(new.iter()) {
+            *new = old.clone();
+        }
+    }
+}
+
+const HISTORY: &str = "/Users/mira/Library/Application Support/Hoardling/history.db";
+
+/// What the app keeps while the screen is open.
+struct Keeper {
+    settings: stored::Settings,
+    lang: Lang,
+    macos: bool,
+    section: String,
+    typed: String,
+    shown: Rc<VecModel<SettingRow>>,
+    left: Rc<VecModel<SettingsSection>>,
+    calls: Vec<String>,
+    /// Comes in from elsewhere just before the next change.
+    intruder: Option<stored::Settings>,
+    /// Makes every text longer.
+    stretch: Option<fn(&mut SettingRow)>,
+}
+
+impl Keeper {
+    fn all(&self) -> Vec<Section> {
+        let state = State {
+            macos: self.macos,
+            history: Some((Path::new(HISTORY), "14.2 MB")),
+            ..State::default()
+        };
+        sections(&self.settings, state, &self.lang)
+    }
+
+    fn show(&self, frame: &Frame) {
+        let all = self.all();
+        let searching = !self.typed.is_empty();
+        let mut shown = search(&all, &self.typed);
+        let left = all.iter().map(|section| SettingsSection {
+            id: section.id.into(),
+            label: section.label.as_str().into(),
+            found: searching && shown.iter().any(|s| s.id == section.id),
+        });
+        let same = |old: &SettingsSection, new: &SettingsSection| old.id == new.id;
+        update(&self.left, left.collect(), same, |_, _| ());
+        let at = all.iter().position(|s| s.id == self.section).unwrap();
+        if !searching {
+            shown = vec![all[at].clone()];
+        }
+        let mut rows = rows(&shown, searching, &self.lang);
+        if let Some(stretch) = self.stretch {
+            rows.iter_mut().for_each(stretch);
+        }
+        update_rows(&self.shown, rows);
+
+        let global = frame.global::<Settings>();
+        global.set_section(at as i32);
+        global.set_typed(self.typed.as_str().into());
+        let say = |key| SharedString::from(self.lang.say(key, &[]));
+        global.set_sections_label(say("settings.sections"));
+        global.set_no_hits(say("settings.no-hits"));
+        global.set_remove(say("settings.remove"));
+    }
+
+    fn change(&mut self, frame: &Frame, id: &str, new: New) -> bool {
+        if let Some(settings) = self.intruder.take() {
+            self.settings = settings;
+        }
+        match change(&self.settings, id, new, &self.lang) {
+            Ok(settings) => {
+                self.settings = settings;
+                self.show(frame);
+                true
+            }
+            Err(why) => {
+                frame.global::<Settings>().set_refusal(why.into());
+                self.show(frame);
+                false
+            }
+        }
+    }
+}
+
+/// A part has a name, except for the text that belongs to a choice.
+fn new(part: &str, new: New) -> New {
+    if part.is_empty() {
+        new
+    } else {
+        New::Part(part.to_string(), Box::new(new))
+    }
+}
+
+struct Fixture {
+    frame: Frame,
+    keeper: Rc<RefCell<Keeper>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        i_slint_backend_testing::init_no_event_loop();
+        Self::on_this_platform(stored::Settings::default(), "en")
+    }
+
+    fn with(settings: stored::Settings) -> Self {
+        i_slint_backend_testing::init_no_event_loop();
+        Self::on_this_platform(settings, "en")
+    }
+
+    fn on_this_platform(settings: stored::Settings, lang: &str) -> Self {
+        let frame = Frame::new().unwrap();
+        let keeper = Keeper {
+            settings,
+            lang: Lang::new(lang, &[]),
+            macos: false,
+            section: "history".to_string(),
+            typed: String::new(),
+            shown: Rc::default(),
+            left: Rc::default(),
+            calls: Vec::new(),
+            intruder: None,
+            stretch: None,
+        };
+        let global = frame.global::<Settings>();
+        global.set_rows(keeper.shown.clone().into());
+        global.set_sections(keeper.left.clone().into());
+        keeper.show(&frame);
+        let keeper = Rc::new(RefCell::new(keeper));
+
+        macro_rules! on {
+            ($callback:ident, |$keeper:ident, $frame:ident, $($arg:ident),*| $body:expr) => {{
+                let (weak, shared) = (frame.as_weak(), keeper.clone());
+                global.$callback(move |$($arg),*| {
+                    let $frame = weak.unwrap();
+                    let mut $keeper = shared.borrow_mut();
+                    $body
+                });
+            }};
+        }
+        on!(on_picked, |keeper, frame, id| {
+            keeper.section = id.into();
+            keeper.typed.clear();
+            frame.set_query("".into());
+            keeper.show(&frame);
+        });
+        on!(on_switched, |keeper, frame, id, on| {
+            keeper.change(&frame, &id, New::Switch(on));
+        });
+        on!(on_numbered, |keeper, frame, id, part, value| {
+            keeper.change(&frame, &id, new(&part, New::Number(value.into())));
+        });
+        on!(on_chosen, |keeper, frame, id, part, name| {
+            keeper.change(&frame, &id, new(&part, New::Text(name.into())));
+        });
+        on!(on_written, |keeper, frame, id, part, text| {
+            keeper.change(&frame, &id, new(&part, New::Text(text.into())))
+        });
+        on!(on_added, |keeper, frame, id, text| {
+            keeper.change(&frame, &id, New::Added(text.into()))
+        });
+        on!(on_rewritten, |keeper, frame, id, index, was, text| {
+            let (at, was, text) = (index as usize, was.into(), text.into());
+            keeper.change(&frame, &id, New::Edited { at, was, text })
+        });
+        on!(on_removed, |keeper, frame, id, index, was| {
+            let (at, was) = (index as usize, was.into());
+            keeper.change(&frame, &id, New::Removed { at, was });
+        });
+        on!(on_opened, |keeper, _frame, id, screen| {
+            keeper.calls.push(format!("open {screen} for {id}"));
+        });
+        on!(on_run, |keeper, _frame, id| {
+            keeper.calls.push(format!("run {id}"));
+        });
+        let (weak, shared) = (frame.as_weak(), keeper.clone());
+        frame.on_searched(move |typed| {
+            let mut keeper = shared.borrow_mut();
+            keeper.typed = typed.into();
+            keeper.show(&weak.unwrap());
+        });
+        let shared = keeper.clone();
+        frame.on_escaped(move || shared.borrow_mut().calls.push("escaped".into()));
+
+        frame.set_hint("Search settings".into());
+        frame.global::<Describe>().set_in_place(true);
+        frame.show().unwrap();
+        send(&frame, WindowEvent::WindowActiveChanged(true));
+        frame.invoke_open();
+        wait(1);
+        Self { frame, keeper }
+    }
+
+    fn settings(&self) -> stored::Settings {
+        self.keeper.borrow().settings.clone()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::mem::take(&mut self.keeper.borrow_mut().calls)
+    }
+
+    /// Changes the settings from elsewhere, for example by hand in the file.
+    fn set(&self, change: impl FnOnce(&mut stored::Settings)) {
+        change(&mut self.keeper.borrow_mut().settings);
+        self.keeper.borrow().show(&self.frame);
+        wait(1);
+    }
+
+    fn resize(&self, width: f32, height: f32) {
+        let size = LogicalSize::new(width, height);
+        send(&self.frame, WindowEvent::Resized { size });
+    }
+
+    fn press(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        let down = WindowEvent::KeyPressed { text: text.clone() };
+        send(&self.frame, down);
+        send(&self.frame, WindowEvent::KeyReleased { text });
+    }
+
+    fn type_text(&self, text: &str) {
+        for letter in text.chars() {
+            self.press(letter);
+        }
+    }
+
+    fn click(&self, x: f32, y: f32) {
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        send(&self.frame, WindowEvent::PointerMoved { position });
+        send(
+            &self.frame,
+            WindowEvent::PointerPressed { position, button },
+        );
+        send(
+            &self.frame,
+            WindowEvent::PointerReleased { position, button },
+        );
+        wait(2);
+    }
+
+    fn scroll(&self, by: f32) {
+        let size = self.frame.window().size();
+        let position = LogicalPosition::new(size.width as f32 - 60.0, 80.0);
+        let event = WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y: by,
+        };
+        send(&self.frame, event);
+        wait(500);
+    }
+
+    fn go_to(&self, section: &str) {
+        self.frame
+            .global::<Settings>()
+            .invoke_picked(section.into());
+        wait(1);
+        self.frame.invoke_open();
+        wait(1);
+    }
+
+    /// Goes to a control of the section with Tab.
+    fn tab_to(&self, id: &str, part: &str) {
+        for _ in 0..40 {
+            self.press(Key::Tab);
+            if self.focus() == (id.to_string(), part.to_string()) {
+                return;
+            }
+        }
+        panic!("no {id} {part}");
+    }
+
+    fn kind(&self) -> SettingKind {
+        self.frame.global::<Settings>().get_focused().kind
+    }
+
+    fn focus(&self) -> (String, String) {
+        let focused = self.frame.global::<Settings>().get_focused();
+        (focused.id.into(), focused.part.into())
+    }
+
+    fn by_id(&self, id: &str) -> Vec<ElementHandle> {
+        ElementHandle::find_by_element_id(&self.frame, id).collect()
+    }
+
+    fn page(&self) -> Place {
+        area(&self.by_id("SettingsScreen::page")[0])
+    }
+
+    /// Where the control in focus is on screen.
+    fn spot(&self) -> Place {
+        let subject = self.frame.global::<Describe>().get_subject();
+        Place {
+            x: subject.x,
+            y: subject.y,
+            width: subject.width,
+            height: subject.height,
+        }
+    }
+
+    fn part(&self, role: AccessibleRole, label: &str) -> ElementHandle {
+        let found = by_role(&self.frame, role);
+        let mut found = found
+            .into_iter()
+            .filter(|e| e.accessible_label().is_some_and(|name| name == label));
+        found
+            .next()
+            .unwrap_or_else(|| panic!("no {role:?} {label}"))
+    }
+
+    fn headings(&self) -> Vec<String> {
+        let shown = self.keeper.borrow().shown.clone();
+        let headings = shown.iter().map(|row| String::from(row.heading));
+        headings.filter(|heading| !heading.is_empty()).collect()
+    }
+
+    fn shown_ids(&self) -> Vec<String> {
+        let shown = self.keeper.borrow().shown.clone();
+        shown.iter().map(|row| row.line.id.into()).collect()
+    }
+
+    fn search(&self, typed: &str) {
+        self.frame.set_query(typed.into());
+        self.frame.invoke_searched(typed.into());
+        wait(1);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl Place {
+    fn holds(self, other: Place) -> bool {
+        other.y > self.y - 0.6 && other.y + other.height < self.y + self.height + 0.6
+    }
+}
+
+fn area(element: &ElementHandle) -> Place {
+    let (at, size) = (element.absolute_position(), element.size());
+    Place {
+        x: at.x,
+        y: at.y,
+        width: size.width,
+        height: size.height,
+    }
+}
+
+fn by_role(root: &impl ElementRoot, role: AccessibleRole) -> Vec<ElementHandle> {
+    let found = ElementQuery::from_root(root).match_accessible_role(role);
+    found.find_all()
+}
+
+fn wait(millis: u64) {
+    mock_elapsed_time(Duration::from_millis(millis));
+}
+
+fn send(window: &impl ComponentHandle, event: WindowEvent) {
+    window.window().dispatch_event(event);
+    wait(1);
+}
+
+/// Every stop of the Tab key in a section, the way the logic lists them.
+fn stops(section: &Section) -> Vec<(String, String)> {
+    let mut stops = Vec::new();
+    for item in section.groups.iter().flat_map(|g| &g.items) {
+        let id = item.entry.id;
+        if item.widget != Widget::Table {
+            stops.push((id.to_string(), String::new()));
+        }
+        let parts = item.fields.iter().map(|f| (id.to_string(), f.name.clone()));
+        stops.extend(parts);
+    }
+    stops
+}
+
+#[test]
+fn every_setting_is_shown_once() {
+    let fixture = Fixture::new();
+    let all = fixture.keeper.borrow().all();
+    let left: Vec<_> = by_role(&fixture.frame, AccessibleRole::ListItem)
+        .iter()
+        .map(|e| String::from(e.accessible_label().unwrap()))
+        .collect();
+    let labels: Vec<_> = all.iter().map(|s| s.label.clone()).collect();
+    assert_eq!(left, labels);
+
+    // What is scrolled out of the window cannot be found.
+    fixture.resize(720.0, 3000.0);
+    let mut said = Vec::new();
+    for section in &all {
+        fixture.go_to(section.id);
+        for element in ElementQuery::from_root(&fixture.frame).find_all() {
+            let role = element.accessible_role().unwrap_or(AccessibleRole::None);
+            if role != AccessibleRole::None {
+                said.extend(element.accessible_description());
+            }
+        }
+    }
+    let settings = help::ALL
+        .iter()
+        .filter(|e| e.control != help::Control::None);
+    for entry in settings {
+        let count = said.iter().filter(|text| text.starts_with(entry.text));
+        assert_eq!(count.count(), 1, "{}", entry.id);
+    }
+}
+
+#[test]
+fn the_keyboard_reaches_every_control_and_keeps_it_in_view() {
+    let fixture = Fixture::new();
+    let all = fixture.keeper.borrow().all();
+    for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
+        fixture.resize(width, height);
+        fixture.go_to("history");
+        for (at, section) in all.iter().enumerate() {
+            assert_eq!(fixture.kind(), SettingKind::Sections);
+            let page = fixture.page();
+            for stop in stops(section) {
+                fixture.press(Key::Tab);
+                assert_eq!(fixture.focus(), stop);
+                let spot = fixture.spot();
+                // Of a list that is too high, the line of the keys is in view.
+                let high = spot.height > page.height;
+                let top = spot.y >= page.y - 0.6 || fixture.kind() == SettingKind::List;
+                assert!(
+                    page.holds(spot) || (high && top),
+                    "{stop:?} at {spot:?} in {page:?}"
+                );
+            }
+            // Back the same way.
+            for stop in stops(section).iter().rev().skip(1) {
+                fixture.press(Key::Backtab);
+                assert_eq!(fixture.focus(), *stop);
+                let spot = fixture.spot();
+                assert!(page.holds(spot) || spot.height > page.height, "{stop:?}");
+            }
+            fixture.press(Key::Backtab);
+            assert_eq!(fixture.kind(), SettingKind::Sections);
+            fixture.press(Key::DownArrow);
+            let next = (at + 1).min(all.len() - 1);
+            assert_eq!(fixture.keeper.borrow().section, all[next].id);
+            // The chosen section is in view on the left too.
+            let left = by_role(&fixture.frame, AccessibleRole::ListItem);
+            let chosen = left
+                .iter()
+                .find(|e| e.accessible_item_selected() == Some(true));
+            assert!(page.holds(area(chosen.expect("a chosen section"))));
+        }
+    }
+}
+
+#[test]
+fn every_kind_of_control_is_worked_by_keyboard_and_keeps_the_focus() {
+    let fixture = Fixture::new();
+    let stays = |id: &str, part: &str| {
+        assert_eq!(fixture.focus(), (id.to_string(), part.to_string()));
+    };
+    fixture.tab_to("max-age-days", "");
+    fixture.type_text("50");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_age_days, Some(50));
+    stays("max-age-days", "");
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.settings().max_age_days, Some(51));
+    stays("kind-limits", "image");
+    fixture.type_text("90");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().kind_limits.image, Some(90));
+    stays("kind-limits", "image");
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().kind_limits.image, Some(91));
+
+    fixture.tab_to("clear-on-quit", "");
+    for on in [true, false] {
+        fixture.press(" ");
+        assert_eq!(fixture.settings().clear_on_quit, on);
+        stays("clear-on-quit", "");
+    }
+    fixture.tab_to("compact", "");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["run compact"]);
+    fixture.tab_to("scheduled-backup", "every");
+    fixture.press(Key::RightArrow);
+    fixture.press(Key::RightArrow);
+    assert_eq!(fixture.settings().scheduled_backup.every.name(), "week");
+    fixture.press(Key::Tab);
+    fixture.type_text("D:\\Backup");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().scheduled_backup.folder, "D:\\Backup");
+    stays("scheduled-backup", "folder");
+    fixture.tab_to("file-rules", "");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["open rules for file-rules"]);
+
+    fixture.go_to("privacy");
+    fixture.tab_to("skip-apps", "");
+    fixture.press(Key::Return);
+    fixture.type_text("KeePassXC.exe");
+    fixture.press(Key::Return);
+    fixture.type_text("mstsc.exe");
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().skip_apps, ["KeePassXC.exe", "mstsc.exe"]);
+    stays("skip-apps", "");
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.settings().skip_apps, ["KeePassXC.exe"]);
+    stays("skip-apps", "");
+
+    fixture.go_to("window");
+    fixture.tab_to("hotkey", "");
+    fixture.press(" ");
+    assert_eq!(fixture.calls(), ["open recorder for hotkey"]);
+}
+
+#[test]
+fn a_change_that_touches_other_rows_leaves_the_focus_alone() {
+    let fixture = Fixture::new();
+    fixture.go_to("system");
+    fixture.tab_to("scripts", "");
+    let held = |id: &str| {
+        let shown = fixture.keeper.borrow().shown.clone();
+        let row = shown.iter().find(|row| row.line.id == id).unwrap();
+        String::from(row.line.held)
+    };
+    let before = fixture.spot().y;
+    assert!(held("outside-programs").contains("Scripts"));
+    fixture.press(" ");
+    assert_eq!(held("outside-programs"), "");
+    assert!(held("programs").contains("Let scripts start programs"));
+    assert_eq!(fixture.focus().0, "scripts");
+    assert_eq!(fixture.spot().y, before);
+    fixture.press(" ");
+    assert!(!fixture.settings().scripts);
+
+    // Another language changes every word there is.
+    fixture.go_to("history");
+    fixture.tab_to("kind-limits", "files");
+    fixture.type_text("7");
+    fixture.keeper.borrow_mut().lang = Lang::new("de", &[]);
+    fixture.set(|settings| settings.sync = true);
+    assert_eq!(fixture.focus().1, "files");
+    fixture.type_text("5");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().kind_limits.files, Some(75));
+    fixture.part(AccessibleRole::Spinbox, "Dateien, Tage");
+}
+
+#[test]
+fn a_text_of_their_own_gets_a_field_and_the_focus_is_never_lost() {
+    let fixture = Fixture::new();
+    fixture.go_to("pasting");
+    fixture.tab_to("paste-separator", "");
+    let fields = || {
+        by_role(&fixture.frame, AccessibleRole::TextInput)
+            .iter()
+            .filter(|e| e.accessible_label().is_some_and(|name| name == "Own text"))
+            .count()
+    };
+    assert_eq!(fields(), 0);
+    for want in ["\t", ",", ""] {
+        fixture.press(Key::RightArrow);
+        assert_eq!(fixture.settings().paste_separator, want);
+        assert_eq!(fixture.kind(), SettingKind::Choice);
+    }
+    assert_eq!(fields(), 1);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.kind(), SettingKind::Text);
+    fixture.type_text(" / ");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().paste_separator, " / ");
+    assert_eq!(fixture.kind(), SettingKind::Text);
+
+    // Exactly what one of the choices stands for: the field goes, and the choice has the focus.
+    for _ in 0..3 {
+        fixture.press(Key::Backspace);
+    }
+    fixture.type_text(",");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().paste_separator, ",");
+    assert_eq!(fields(), 0);
+    assert_eq!(fixture.kind(), SettingKind::Choice);
+    fixture.press(Key::LeftArrow);
+    assert_eq!(fixture.settings().paste_separator, "\t");
+}
+
+#[test]
+fn typing_narrows_the_settings_and_says_where_they_belong() {
+    let fixture = Fixture::new();
+    fixture.search("images");
+    assert!(fixture.shown_ids().contains(&"ocr".to_string()));
+    assert_eq!(
+        fixture.headings(),
+        [
+            "History \u{203a} how much is kept",
+            "Pasting and editing \u{203a} editing and tools",
+            "Sync \u{203a} each paired computer",
+            "System \u{203a} start and updates",
+        ][..fixture.headings().len()]
+    );
+    // No section is the one on screen, and those with a hit are told apart.
+    let left = by_role(&fixture.frame, AccessibleRole::ListItem);
+    assert!(
+        left.iter()
+            .all(|e| e.accessible_item_selected() != Some(true))
+    );
+    let found = fixture.keeper.borrow().left.clone();
+    let found: Vec<_> = found.iter().filter(|s| s.found).map(|s| s.id).collect();
+    assert_eq!(found.len(), {
+        let mut sections: Vec<_> = fixture.headings();
+        sections
+            .iter_mut()
+            .for_each(|h| *h = h.split(" \u{203a} ").next().unwrap().to_string());
+        sections.dedup();
+        sections.len()
+    });
+
+    // The limits by kind need their heading when the age is not there.
+    fixture.search("limits by kind");
+    assert_eq!(fixture.shown_ids(), ["kind-limits"]);
+    fixture.part(AccessibleRole::Groupbox, "Limits by kind");
+    let headings = ElementHandle::find_by_element_type_name(&fixture.frame, "Table");
+    assert_eq!(headings.count(), 1);
+
+    // A hit is changed like any other row.
+    fixture.tab_to("kind-limits", "image");
+    fixture.type_text("30");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().kind_limits.image, Some(30));
+    assert_eq!(fixture.focus().1, "image");
+
+    fixture.search("qqqq");
+    let nothing = "No setting matches. Try another word.";
+    fixture.part(AccessibleRole::Text, nothing);
+    assert_eq!(fixture.shown_ids(), [""; 0]);
+
+    // Picking a section ends the search.
+    let sync = area(&fixture.part(AccessibleRole::ListItem, "Sync"));
+    fixture.click(sync.x + 80.0, sync.y + 10.0);
+    assert_eq!(fixture.frame.get_query(), "");
+    assert_eq!(
+        fixture.headings(),
+        ["this computer", "each paired computer"]
+    );
+    assert_eq!(fixture.kind(), SettingKind::Sections);
+}
+
+#[test]
+fn a_click_on_a_section_first_hands_over_what_was_typed() {
+    let fixture = Fixture::new();
+    fixture.tab_to("max-clips", "");
+    fixture.type_text("500");
+    let privacy = area(&fixture.part(AccessibleRole::ListItem, "Privacy"));
+    fixture.click(privacy.x + 80.0, privacy.y + 10.0);
+    assert_eq!(fixture.settings().max_clips, Some(500));
+    assert_eq!(fixture.keeper.borrow().section, "privacy");
+
+    // A screen reader presses it without going there first.
+    fixture.go_to("history");
+    fixture.tab_to("max-clips", "");
+    fixture.type_text("700");
+    let sync = fixture.part(AccessibleRole::ListItem, "Sync");
+    sync.invoke_accessible_default_action();
+    // The timer starts with the next turn.
+    wait(1);
+    wait(2);
+    assert_eq!(fixture.settings().max_clips, Some(700));
+    assert_eq!(fixture.keeper.borrow().section, "sync");
+}
+
+#[test]
+fn a_list_that_changed_underneath_is_not_overwritten() {
+    let fixture = Fixture::with(stored::Settings {
+        skip_apps: vec!["KeePassXC.exe".into(), "mstsc.exe".into()],
+        ..stored::Settings::default()
+    });
+    fixture.go_to("privacy");
+    fixture.tab_to("skip-apps", "");
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::Return);
+    fixture.press(Key::End);
+    fixture.type_text("x");
+    let mut other = fixture.settings();
+    other.skip_apps = vec![
+        "1Password.exe".into(),
+        "KeePassXC.exe".into(),
+        "mstsc.exe".into(),
+    ];
+    fixture.keeper.borrow_mut().intruder = Some(other.clone());
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().skip_apps, other.skip_apps);
+    let said = "Apps to leave out has changed in the meantime. Try again.";
+    fixture.part(AccessibleRole::Text, said);
+}
+
+#[test]
+fn a_number_that_is_refused_says_why_in_view() {
+    let fixture = Fixture::new();
+    fixture.resize(480.0, 260.0);
+    fixture.go_to("look");
+    fixture.tab_to("row-height", "");
+    let page = fixture.page();
+    fixture.type_text("99");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().row_height, 1);
+    let why = "Row height must be a whole number from 1 to 10.";
+    let why = area(&fixture.part(AccessibleRole::Text, why));
+    assert!(page.holds(why), "{why:?} in {page:?}");
+    assert_eq!(fixture.focus().0, "row-height");
+}
+
+#[test]
+fn a_page_scrolls_only_when_it_has_to() {
+    let fixture = Fixture::new();
+    let marks = || fixture.by_id("ScrollMark::mark").len();
+    let shades = || fixture.by_id("Fade::shade").len();
+    fixture.resize(720.0, 900.0);
+    fixture.go_to("sync");
+    assert_eq!((marks(), shades()), (0, 0));
+
+    fixture.resize(720.0, 440.0);
+    fixture.go_to("pasting");
+    assert_eq!((marks(), shades()), (1, 1));
+    let top = || area(&fixture.by_id("SettingsScreen::rows")[0]).y;
+    let start = top();
+    fixture.tab_to("plain-by-default", "");
+    assert_eq!(top(), start);
+    fixture.scroll(-300.0);
+    assert!(top() < start - 200.0, "{} {start}", top());
+    // The keys bring back what they work on.
+    fixture.press(" ");
+    assert!(fixture.settings().plain_by_default);
+    assert!(fixture.page().holds(fixture.spot()));
+
+    // Down at the end the shade is gone, and another section starts at the top.
+    fixture.scroll(-9000.0);
+    assert_eq!((marks(), shades()), (1, 0));
+    fixture.go_to("window");
+    assert_eq!(top(), start);
+}
+
+#[test]
+fn a_click_does_not_move_the_page() {
+    let fixture = Fixture::new();
+    fixture.go_to("pasting");
+    fixture.scroll(-120.0);
+    let page = fixture.page();
+    let top = || area(&fixture.by_id("SettingsScreen::rows")[0]).y;
+    let start = top();
+    let before = fixture.settings();
+    let switches = by_role(&fixture.frame, AccessibleRole::Switch);
+    let switches = switches.iter().map(area);
+    let last = switches
+        .filter(|s| s.y + 20.0 < page.y + page.height)
+        .last();
+    let last = last.unwrap();
+    fixture.click(last.x + last.width - 20.0, last.y + 14.0);
+    assert!(fixture.settings() != before);
+    assert_eq!(fixture.kind(), SettingKind::Switch);
+    assert_eq!(top(), start);
+}
+
+#[test]
+fn a_long_list_keeps_the_line_of_the_keys_in_view() {
+    let apps = (1..=30).map(|n| format!("program-{n}.exe"));
+    let fixture = Fixture::with(stored::Settings {
+        skip_apps: apps.collect(),
+        ..stored::Settings::default()
+    });
+    fixture.go_to("privacy");
+    fixture.tab_to("skip-apps", "");
+    let page = fixture.page();
+    let line = || {
+        let current = by_role(&fixture.frame, AccessibleRole::ListItem);
+        let mut current = current.iter().filter(|e| {
+            let name = e.accessible_label().unwrap_or_default();
+            name.starts_with("program-") && e.accessible_item_selected() == Some(true)
+        });
+        current.next().map(area)
+    };
+    for _ in 1..30 {
+        fixture.press(Key::DownArrow);
+        let line = line().unwrap();
+        assert!(page.holds(line), "{line:?} in {page:?}");
+    }
+    // Writing in it keeps it there, and leaving the list and coming back too.
+    fixture.press(Key::Return);
+    fixture.press("x");
+    assert!(page.holds(line().unwrap()));
+    fixture.press(Key::Escape);
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.focus().0, "skip-apps");
+    assert!(page.holds(line().unwrap()));
+}
+
+#[test]
+fn a_screen_reader_gets_role_state_and_description_once() {
+    let fixture = Fixture::with(stored::Settings {
+        max_age_days: Some(50),
+        clear_on_quit: true,
+        ..stored::Settings::default()
+    });
+    fixture.resize(720.0, 3000.0);
+    let age = fixture.part(AccessibleRole::Spinbox, "Keep history for, days");
+    assert_eq!(age.accessible_value().unwrap(), "50");
+    let quit = fixture.part(AccessibleRole::Switch, "Clear history when quitting");
+    assert_eq!(quit.accessible_checked(), Some(true));
+    let kinds = fixture.part(AccessibleRole::Groupbox, "Limits by kind");
+    let text = help::entry("kind-limits").unwrap().text;
+    let said = format!("{text} Cost: not measured yet.");
+    assert_eq!(kinds.accessible_description().unwrap(), said);
+    fixture.part(AccessibleRole::Button, "Group for new clips, none");
+    fixture.part(AccessibleRole::Text, "14.2 MB");
+    let compact = fixture.part(AccessibleRole::Button, "Compact the history file");
+    let said = compact.accessible_description().unwrap();
+    assert!(said.ends_with(&format!("The history is in {HISTORY}.")));
+    let left = fixture.part(AccessibleRole::List, "Sections");
+    assert_eq!(left.accessible_item_count(), Some(7));
+    let history = fixture.part(AccessibleRole::ListItem, "History");
+    assert_eq!(history.accessible_item_index(), Some(0));
+    assert_eq!(history.accessible_item_selected(), Some(true));
+
+    let all = fixture.keeper.borrow().all();
+    for section in &all {
+        fixture.go_to(section.id);
+        for element in ElementQuery::from_root(&fixture.frame).find_all() {
+            let role = element.accessible_role().unwrap_or(AccessibleRole::None);
+            let name = element.accessible_label().unwrap_or_default();
+            assert!(
+                role == AccessibleRole::None || !name.trim().is_empty(),
+                "{role:?} {:?} without a name",
+                element.id()
+            );
+            let described = help::ALL.iter().any(|e| name.starts_with(e.text));
+            assert!(
+                role == AccessibleRole::None || !described,
+                "read twice: {name}"
+            );
+        }
+    }
+}
+
+fn twice(text: &mut SharedString) {
+    let words = text.split(' ').map(|word| word.repeat(2));
+    *text = words.collect::<Vec<_>>().join(" ").into();
+}
+
+#[test]
+fn long_words_find_room_in_a_small_window() {
+    let fixture = Fixture::new();
+    fixture.keeper.borrow_mut().stretch = Some(|row| {
+        twice(&mut row.heading);
+        twice(&mut row.line.help.label);
+        twice(&mut row.line.help.description);
+        twice(&mut row.line.held);
+        twice(&mut row.line.text);
+    });
+    fixture.resize(480.0, 260.0);
+    let all = fixture.keeper.borrow().all();
+    for section in &all {
+        fixture.go_to(section.id);
+        let page = fixture.page();
+        assert!(page.width > 280.0);
+        let mut below = 0.0;
+        for row in fixture.by_id("SettingsScreen::row") {
+            let row = area(&row);
+            assert!(row.x + row.width <= page.x + page.width, "{}", section.id);
+            assert!(row.y >= below - 0.1);
+            below = row.y + row.height;
+        }
+        for _ in stops(section) {
+            fixture.press(Key::Tab);
+            let spot = fixture.spot();
+            assert!(spot.x + spot.width <= page.x + page.width);
+            assert!(page.holds(spot) || spot.height > page.height);
+        }
+    }
+}
+
+#[test]
+fn a_locked_setting_can_be_seen_but_not_changed() {
+    let fixture = Fixture::new();
+    fixture.keeper.borrow_mut().macos = true;
+    fixture.go_to("window");
+    fixture.tab_to("win-v", "");
+    fixture.press(" ");
+    assert!(!fixture.settings().win_v);
+    let win_v = fixture.part(AccessibleRole::Switch, "Open with Win+V");
+    assert_eq!(win_v.accessible_enabled(), Some(false));
+    let said = win_v.accessible_description().unwrap();
+    assert!(said.ends_with("Windows only."), "{said}");
+}
+
+struct Screen(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Screen {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
+    slint::platform::update_timers_and_animations();
+    screen.request_redraw();
+    let size = screen.size();
+    let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+    screen.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, size.width as usize);
+    });
+    let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    let file = std::fs::File::create(path).unwrap();
+    let mut picture = png::Encoder::new(file, size.width, size.height);
+    picture.set_color(png::ColorType::Rgb);
+    let mut picture = picture.write_header().unwrap();
+    picture.write_image_data(&bytes).unwrap();
+}
+
+fn footer(fixture: &Fixture, keys: &[(&str, &str)]) {
+    let keys: Vec<FooterKey> = keys
+        .iter()
+        .map(|(key, action)| FooterKey {
+            key: (*key).into(),
+            action: (*action).into(),
+        })
+        .collect();
+    fixture.frame.set_keys(ModelRc::new(VecModel::from(keys)));
+}
+
+/// The settings of somebody who has used the app for a while.
+fn used() -> stored::Settings {
+    let rule = |pattern: &str| stored::PatternRule {
+        pattern: pattern.into(),
+        app: None,
+    };
+    let mut settings = stored::Settings {
+        max_age_days: Some(50),
+        max_clips: Some(5000),
+        max_history_mb: Some(500),
+        active_group: vec!["Work".into(), "Invoices".into()],
+        skip_apps: vec!["KeePassXC.exe".into(), "mstsc.exe".into()],
+        skip_pages: vec!["https://bank.example/*".into()],
+        skip_patterns: vec![rule("4[0-9]{15}"), rule("^sk-"), rule("BEGIN PRIVATE KEY")],
+        clear_clipboard_after: Some(45),
+        paste_separator: " / ".into(),
+        clean_links: true,
+        ocr: true,
+        ..stored::Settings::default()
+    };
+    settings.kind_limits.image = Some(90);
+    settings.scheduled_backup.every = stored::Every::Week;
+    settings.scheduled_backup.folder = "D:\\Backup\\Hoardling".into();
+    settings.outside_editor.text = Some("C:\\Program Files\\Notepad++\\notepad++.exe".into());
+    settings
+}
+
+/// PICTURES=<folder> cargo test -p hoardling --test settings_screen -- --ignored
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures() {
+    let folder = std::path::PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+
+    type Set<'a> = &'a dyn Fn(&Fixture);
+    let states: [(&str, &str, (u32, u32), Set); 17] = [
+        ("history", "en", (720, 440), &|_| ()),
+        ("history-end", "en", (720, 440), &|f| f.scroll(-9000.0)),
+        ("history-whole", "en", (720, 1100), &|_| ()),
+        ("privacy", "en", (720, 440), &|f| {
+            f.go_to("privacy");
+            f.tab_to("skip-apps", "");
+            f.press(Key::DownArrow);
+        }),
+        ("privacy-whole", "en", (720, 1200), &|f| f.go_to("privacy")),
+        ("pasting", "en", (720, 440), &|f| f.go_to("pasting")),
+        ("pasting-whole", "en", (720, 1300), &|f| f.go_to("pasting")),
+        ("look", "en", (720, 440), &|f| {
+            f.go_to("look");
+            f.tab_to("theme", "");
+        }),
+        ("window-whole", "en", (720, 1300), &|f| f.go_to("window")),
+        ("sync", "en", (720, 440), &|f| f.go_to("sync")),
+        ("system-whole", "en", (720, 1100), &|f| f.go_to("system")),
+        ("search", "en", (720, 440), &|f| f.search("images")),
+        ("no-hits", "en", (720, 440), &|f| f.search("teapot")),
+        ("number", "en", (720, 440), &|f| {
+            f.tab_to("max-age-days", "");
+            f.type_text("365");
+        }),
+        ("refused", "en", (720, 440), &|f| {
+            f.go_to("look");
+            f.tab_to("row-height", "");
+            f.type_text("99");
+            f.press(Key::Return);
+        }),
+        ("german", "de", (720, 440), &|f| f.go_to("pasting")),
+        ("small", "de", (480, 260), &|_| ()),
+    ];
+    for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
+        for scale in [1, 2] {
+            for (name, lang, (width, height), set) in states {
+                if !name.starts_with(&only) {
+                    continue;
+                }
+                let fixture = Fixture::on_this_platform(used(), lang);
+                let scale_factor = scale as f32;
+                send(
+                    &fixture.frame,
+                    WindowEvent::ScaleFactorChanged { scale_factor },
+                );
+                screen.set_size(PhysicalSize::new(width * scale, height * scale));
+                let german = lang == "de";
+                let hint = if german {
+                    "Einstellungen durchsuchen"
+                } else {
+                    "Search settings"
+                };
+                fixture.frame.set_hint(hint.into());
+                fixture.frame.global::<Theme>().set_wanted(scheme);
+                wait(1);
+                set(&fixture);
+                let move_on = if german { "weiter" } else { "next setting" };
+                let back = if german { "zur\u{fc}ck" } else { "back" };
+                let keys: &[(&str, &str)] = match fixture.kind() {
+                    SettingKind::Switch => &[("Space", "turn on or off")],
+                    SettingKind::Number => {
+                        &[("\u{2191}\u{2193}", "one step"), ("Enter", "take it")]
+                    }
+                    SettingKind::Choice => &[("\u{2190}\u{2192}", "choose")],
+                    SettingKind::List => &[("Enter", "change"), ("Delete", "remove")],
+                    SettingKind::Sections if german => &[("\u{2191}\u{2193}", "Bereich")],
+                    SettingKind::Sections => &[("\u{2191}\u{2193}", "section")],
+                    _ => &[],
+                };
+                let keys = [keys, &[("Tab", move_on), ("Esc", back)]].concat();
+                footer(&fixture, &keys);
+                save(
+                    &screen,
+                    folder.join(format!("{name}-{theme}-{scale}00.png")),
+                );
+            }
+        }
+    }
+}

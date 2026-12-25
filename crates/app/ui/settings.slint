@@ -1,0 +1,577 @@
+import { Theme } from "theme.slint";
+import { Describe, Described, Help } from "describe.slint";
+import { Button, Choice, EntryList, Keys, Label, Link, Number, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Fade, ListView, ScrollMark } from "list.slint";
+
+// The app puts Describe.in-place on while this screen is shown.
+
+export enum SettingKind { nothing, sections, switch, number, choice, text, list, table, link, button }
+
+export struct SettingsSection {
+    id: string,
+    label: string,
+    // It holds a hit of the search.
+    found: bool,
+}
+
+// One control. Only what its kind needs is filled in.
+export struct SettingLine {
+    kind: SettingKind,
+    id: string,
+    // The name of one part of a setting that has several, or empty.
+    part: string,
+    help: Help,
+    held: string,
+    locked: bool,
+    on: bool,
+    value: int,
+    minimum: int,
+    // At most 10,000,000.
+    maximum: int,
+    no-limit: string,
+    unit: string,
+    // Said when a number is not taken.
+    limits: string,
+    // What each option is called in the settings.
+    names: [string],
+    options: [string],
+    chosen: int,
+    // Of a text field, or a few words beside a link or a button.
+    text: string,
+    hint: string,
+    entries: [string],
+    // The last line of a list, "Add an app".
+    add: string,
+    // Where a link leads.
+    screen: string,
+}
+
+export struct SettingRow {
+    // The quiet label above the first row of a group, otherwise empty.
+    heading: string,
+    line: SettingLine,
+    // Stand set in beneath it. Their descriptions are empty, or that of the row would show again.
+    parts: [SettingLine],
+    // Goes on from the row above, so only the parts and the description show.
+    joined: bool,
+}
+
+export struct SettingInFocus {
+    kind: SettingKind,
+    id: string,
+    part: string,
+}
+
+export global Settings {
+    in property <[SettingsSection]> sections;
+    // The row of the section that is shown.
+    in property <int> section;
+    // What stands in the search field. While there is something, the rows are the hits.
+    in property <string> typed;
+    // Change them in place, or the control in focus is built anew and the focus is gone.
+    in property <[SettingRow]> rows;
+
+    in property <string> sections-label;
+    in property <string> no-hits;
+    in property <string> remove;
+    // Why the last text was not taken. To be set before the callback returns false.
+    in property <string> refusal;
+
+    // For the keys in the footer.
+    out property <SettingInFocus> focused: { kind: SettingKind.nothing };
+
+    // Also ends a search.
+    callback picked(section: string);
+    callback switched(id: string, on: bool);
+    callback numbered(id: string, part: string, value: int);
+    callback chosen(id: string, part: string, name: string);
+    callback written(id: string, part: string, text: string) -> bool;
+    callback added(id: string, text: string) -> bool;
+    callback rewritten(id: string, index: int, was: string, text: string) -> bool;
+    callback removed(id: string, index: int, was: string);
+    callback opened(id: string, screen: string);
+    callback run(command: string);
+
+    // The rest is between the components below.
+    // The line that the keys work on in the list in focus.
+    in-out property <int> entry;
+
+    public function enter(what: SettingInFocus) {
+        self.focused = what;
+    }
+
+    public function leave(what: SettingInFocus) {
+        // The next control may have said so first.
+        if self.focused == what {
+            self.focused = { kind: SettingKind.nothing };
+        }
+    }
+}
+
+component Control inherits VerticalLayout {
+    in property <SettingLine> line;
+    // Goes up to put the focus here. Nothing outside can reach what stands behind an `if`.
+    in property <int> calls;
+
+    property <string> id: root.line.id;
+    property <string> part: root.line.part;
+
+    function tell(focused: bool) {
+        let what = { kind: root.line.kind, id: root.id, part: root.part };
+        if focused {
+            Settings.enter(what);
+        } else {
+            Settings.leave(what);
+        }
+    }
+
+    if root.line.kind == SettingKind.switch: Switch {
+        help: root.line.help;
+        held: root.line.held;
+        locked: root.line.locked;
+        on: root.line.on;
+        edited(on) => { Settings.switched(root.id, on); }
+        changed focused => { root.tell(self.focused); }
+    }
+
+    if root.line.kind == SettingKind.number: Number {
+        help: root.line.help;
+        held: root.line.held;
+        locked: root.line.locked;
+        value: root.line.value;
+        minimum: root.line.minimum;
+        maximum: root.line.maximum;
+        no-limit: root.line.no-limit;
+        unit: root.line.unit;
+        limits: root.line.limits;
+        edited(value) => { Settings.numbered(root.id, root.part, value); }
+        changed focused => { root.tell(self.focused); }
+    }
+
+    if root.line.kind == SettingKind.choice: Choice {
+        property <int> calls: root.calls;
+
+        help: root.line.help;
+        held: root.line.held;
+        locked: root.line.locked;
+        options: root.line.options;
+        chosen: root.line.chosen;
+        edited(index) => { Settings.chosen(root.id, root.part, root.line.names[index]); }
+        changed focused => { root.tell(self.focused); }
+        changed calls => { self.focus(); }
+    }
+
+    if root.line.kind == SettingKind.text: TextLine {
+        help: root.line.help;
+        held: root.line.held;
+        locked: root.line.locked;
+        value: root.line.text;
+        hint: root.line.hint;
+        refusal: Settings.refusal;
+        edited(text) => { return Settings.written(root.id, root.part, text); }
+        changed focused => { root.tell(self.focused); }
+    }
+
+    if root.line.kind == SettingKind.list: EntryList {
+        property <int> entry: self.accessible-delegate-focus;
+
+        help: root.line.help;
+        held: root.line.held;
+        locked: root.line.locked;
+        entries: root.line.entries;
+        add: root.line.add;
+        remove: Settings.remove;
+        refusal: Settings.refusal;
+        added(text) => { return Settings.added(root.id, text); }
+        edited(index, was, text) => { return Settings.rewritten(root.id, index, was, text); }
+        removed(index, was) => { Settings.removed(root.id, index, was); }
+        changed focused => {
+            root.tell(self.focused);
+            self.tell-entry();
+        }
+        changed entry => { self.tell-entry(); }
+
+        function tell-entry() {
+            if self.focused {
+                Settings.entry = self.entry;
+            }
+        }
+    }
+
+    if root.line.kind == SettingKind.link: Link {
+        help: root.line.help;
+        held: root.line.held;
+        locked: root.line.locked;
+        state: root.line.text;
+        opened => { Settings.opened(root.id, root.line.screen); }
+        changed focused => { root.tell(self.focused); }
+    }
+
+    if root.line.kind == SettingKind.button: HorizontalLayout {
+        padding: Theme.gap;
+        spacing: 2 * Theme.gap;
+
+        Button {
+            horizontal-stretch: 1;
+            help: root.line.help;
+            held: root.line.held;
+            locked: root.line.locked;
+            chosen => { Settings.run(root.id); }
+            changed focused => { root.tell(self.focused); }
+        }
+
+        if !root.line.text.is-empty: VerticalLayout {
+            alignment: start;
+
+            Label {
+                height: Theme.row;
+                text: root.line.text;
+                color: Theme.quiet;
+            }
+        }
+    }
+}
+
+component Row inherits VerticalLayout {
+    in property <SettingRow> setting;
+    in property <bool> first;
+
+    property <int> parts: root.setting.parts.length;
+    property <bool> is-table: root.setting.line.kind == SettingKind.table;
+    property <int> calls;
+
+    // The field for a text of their own goes when the text is one of the choices.
+    changed parts => {
+        let was = Settings.focused;
+        if root.parts == 0 && was.id == root.setting.line.id && was.kind == SettingKind.text {
+            root.calls += 1;
+        }
+    }
+
+    if !root.setting.heading.is-empty: Rectangle {
+        height: root.first ? Theme.row : Theme.row + 2 * Theme.gap;
+
+        QuietLabel {
+            x: Theme.gap;
+            y: parent.height - self.height;
+            width: parent.width - 2 * Theme.gap;
+            height: Theme.row;
+            text: root.setting.heading;
+        }
+    }
+
+    if root.is-table && !root.setting.joined: Table {
+        help: root.setting.line.help;
+        held: root.setting.line.held;
+
+        for part in root.setting.parts: Control { line: part; }
+    }
+
+    if root.is-table && root.setting.joined: VerticalLayout {
+        padding-left: 2 * Theme.gap;
+        accessible-role: groupbox;
+        accessible-label: root.setting.line.help.label;
+        accessible-description: Describe.text(root.setting.line.help);
+
+        for part in root.setting.parts: Control { line: part; }
+
+        VerticalLayout {
+            padding: Theme.gap;
+            padding-top: 0;
+
+            QuietLabel {
+                text: Describe.text(root.setting.line.help);
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+
+    if !root.is-table: Control {
+        line: root.setting.line;
+        calls: root.calls;
+    }
+
+    if !root.is-table && root.parts > 0: VerticalLayout {
+        padding-left: 2 * Theme.gap;
+
+        for part in root.setting.parts: Control { line: part; }
+    }
+}
+
+component Sections inherits Described {
+    property <bool> searching: !Settings.typed.is-empty;
+    property <string> wanted;
+
+    // As wide as the longest label asks for.
+    out property <length> wide: Theme.edge + names.preferred-width + 2 * Theme.gap + Theme.rail;
+
+    names-itself: true;
+    head: Theme.row;
+    focused: scope.has-focus;
+    forward-focus: scope;
+
+    accessible-role: list;
+    accessible-label: Settings.sections-label;
+    accessible-item-count: Settings.sections.length;
+    accessible-delegate-focus: Settings.section;
+
+    changed focused => {
+        let what = { kind: SettingKind.sections, id: "", part: "" };
+        if self.focused {
+            Settings.enter(what);
+        } else {
+            Settings.leave(what);
+        }
+    }
+
+    // A field in the rows hands over what was typed only after the focus has left it.
+    function pick(id: string) {
+        scope.focus();
+        root.wanted = id;
+        later.running = true;
+    }
+
+    function show-section() {
+        left.ensure-row-visible(Settings.section, ScrollBehavior.instant);
+    }
+
+    property <int> section: Settings.section;
+    changed section => { root.show-section(); }
+    changed height => { root.show-section(); }
+
+    later := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            Settings.picked(root.wanted);
+        }
+    }
+
+    names := VerticalLayout {
+        visible: false;
+
+        for section in Settings.sections: Label {
+            text: section.label;
+            accessible-role: none;
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            let by = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1 : 0;
+            if by == 0 || !Keys.alone(event) {
+                return reject;
+            }
+            let next = Settings.section + by;
+            if next >= 0 && next < Settings.sections.length {
+                Settings.picked(Settings.sections[next].id);
+            }
+            return accept;
+        }
+
+        left := ListView {
+            for section[index] in Settings.sections: VerticalLayout {
+                property <bool> shown: index == Settings.section && !root.searching;
+
+                width: left.width;
+                padding-top: index == 0 ? Theme.gap : 0;
+                padding-bottom: index == Settings.sections.length - 1 ? Theme.gap : 0;
+
+                accessible-role: list-item;
+                accessible-label: section.label;
+                accessible-item-index: index;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.shown;
+                accessible-action-default => { root.pick(section.id); }
+
+                touch := TouchArea {
+                    height: Theme.row;
+                    clicked => { root.pick(section.id); }
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down {
+                            scope.focus();
+                        }
+                    }
+
+                    Rectangle {
+                        x: Theme.gap;
+                        width: parent.width - Theme.gap - Theme.rail;
+                        height: parent.height - 2px;
+                        border-radius: Theme.radius;
+                        // As in the list of clips, except that the focus may be elsewhere.
+                        background: shown && root.focused ? Theme.accent : shown ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+                    }
+
+                    Label {
+                        x: Theme.edge;
+                        width: parent.width - self.x - Theme.gap - Theme.rail;
+                        height: parent.height;
+                        accessible-role: none;
+                        text: section.label;
+                        color: shown && root.focused ? Theme.on-accent : root.searching && !section.found ? Theme.quiet : Theme.text;
+                    }
+                }
+            }
+        }
+    }
+
+    Fade {
+        spare: Theme.gap;
+        content: left.content-height;
+        offset: left.content-y;
+    }
+
+    ScrollMark {
+        height: parent.height - 2 * Theme.gap;
+        inset: 6px;
+        spare: Theme.gap;
+        view: left.height;
+        content: left.content-height;
+        offset <=> left.content-y;
+    }
+}
+
+export component SettingsScreen inherits Rectangle {
+    // The label of a row stands as far from the line as the preview of a clip does.
+    property <length> left: 20px - Theme.gap;
+
+    // Puts the focus where a person starts, and the rows back to the top.
+    public function open() {
+        root.scroll(0px);
+        sections.focus();
+    }
+
+    // The control in focus, which also has the last word of the pointer on keys.
+    property <{ id: int, height: length }> spot: { id: Describe.subject.id, height: Describe.subject.height };
+    property <int> last-id;
+    property <int> moves: Describe.moves;
+    property <int> entry: Settings.entry;
+    property <string> typed: Settings.typed;
+    property <int> section: Settings.section;
+
+    pure function holds-focus() -> bool {
+        let kind = Settings.focused.kind;
+        return kind != SettingKind.nothing && kind != SettingKind.sections && !Describe.for-pointer;
+    }
+
+    // Slint scrolls to a control that gets the focus too, slowly and only to its edge. This ends that,
+    // which a new value for `content-y` does not.
+    function scroll(y: length) {
+        page.scroll-to({ x: 0px, y: -y }, ScrollBehavior.instant);
+    }
+
+    // Scrolls no further than it has to, and leaves something of the neighbours in view.
+    function reveal(y: length, height: length) {
+        let top = y - rows.absolute-position.y;
+        let beside = ((page.height - height) / 2).clamp(0px, Theme.row);
+        let lowest = beside - top;
+        let highest = page.height - beside - height - top;
+        root.scroll(max(min(page.content-y, highest), lowest).clamp(min(0px, page.height - page.content-height), 0px));
+    }
+
+    function reveal-focus() {
+        let control = Describe.subject;
+        if Settings.focused.kind == SettingKind.list && control.height > page.height {
+            root.reveal(control.y + control.head + Settings.entry * Theme.row, Theme.row);
+        } else {
+            root.reveal(control.y, control.height);
+        }
+    }
+
+    // A click never moves the page, because what it hit is in sight and may be hit twice.
+    changed moves => {
+        if Describe.tab-down && Describe.subject.describes-itself {
+            root.reveal-focus();
+        }
+    }
+    changed entry => {
+        if root.holds-focus() {
+            root.reveal-focus();
+        }
+    }
+    // It has grown, for example by the sentence that says why a number was not taken.
+    changed spot => {
+        if root.spot.id == root.last-id && root.holds-focus() {
+            root.reveal-focus();
+        }
+        root.last-id = root.spot.id;
+    }
+    changed typed => { root.scroll(0px); }
+    changed section => { root.scroll(0px); }
+
+    sections := Sections {
+        x: 0;
+        width: round(min(self.wide, 0.4 * root.width) / 1phx) * 1phx;
+    }
+
+    line := Rectangle {
+        x: sections.width;
+        width: 1px;
+        background: Theme.line;
+    }
+
+    pane := FocusScope {
+        x: line.x + line.width;
+        width: parent.width - self.x;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+
+        // The wheel may have taken the control away from under the keys.
+        capture-key-pressed(event) => {
+            if root.holds-focus() {
+                root.reveal-focus();
+            }
+            return reject;
+        }
+
+        page := Flickable {
+            mouse-drag-pan-enabled: false;
+            content-width: self.width;
+            content-height: rows.preferred-height;
+
+            rows := VerticalLayout {
+                x: root.left;
+                // Wider, a value would be too far from its label.
+                width: min(page.width - self.x - Theme.rail, 80 * Theme.gap);
+                height: self.preferred-height;
+                alignment: start;
+                padding-top: Theme.gap;
+                padding-bottom: 2 * Theme.gap;
+
+                for row[index] in Settings.rows: Row {
+                    setting: row;
+                    first: index == 0;
+                }
+            }
+        }
+
+        if Settings.rows.length == 0: Label {
+            x: root.left + Theme.gap;
+            y: Theme.gap;
+            width: parent.width - self.x - Theme.rail;
+            min-height: Theme.row;
+            text: Settings.no-hits;
+            color: Theme.quiet;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+
+        Fade {
+            spare: 2 * Theme.gap;
+            content: page.content-height;
+            offset: page.content-y;
+        }
+
+        ScrollMark {
+            height: parent.height - 2 * Theme.gap;
+            inset: 6px;
+            spare: 2 * Theme.gap;
+            view: page.height;
+            content: page.content-height;
+            offset <=> page.content-y;
+        }
+    }
+}
