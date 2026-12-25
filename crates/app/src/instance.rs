@@ -1,5 +1,4 @@
 use crate::cli::{Command, MAX_TEXT};
-use std::fs;
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -47,7 +46,7 @@ pub(crate) fn elevated() -> bool {
 /// or the process ends. A folder has one instance even if its user is signed in
 /// twice, on the screen and over remote desktop.
 pub fn claim(dir: &Path) -> io::Result<Claim> {
-    fs::create_dir_all(dir)?;
+    crate::data_folder::prepare(dir)?;
     // The same folder can be written in many ways. Some Windows drives cannot
     // resolve their paths, and those have to do with the full one.
     let dir = dir.canonicalize().or_else(|_| std::path::absolute(dir))?;

@@ -1,5 +1,5 @@
 use super::*;
-use std::fs::{DirBuilder, File, Permissions, TryLockError};
+use std::fs::{self, DirBuilder, File, Permissions, TryLockError};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -232,6 +232,7 @@ impl Write for Stream {
 mod tests {
     use super::super::tests::{echo, first, running};
     use super::*;
+    use crate::data_folder::HISTORY;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::os::unix::net::UnixListener;
 
@@ -244,6 +245,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let open = fs::Permissions::from_mode(0o777);
         fs::set_permissions(dir.path(), open.clone()).unwrap();
+        fs::write(dir.path().join(HISTORY), "").unwrap();
         fs::create_dir(dir.path().join("run")).unwrap();
         fs::set_permissions(dir.path().join("run"), open).unwrap();
         let _server = first(dir.path());
@@ -277,6 +279,7 @@ mod tests {
     #[test]
     fn stale_socket_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(HISTORY), "").unwrap();
         fs::create_dir(dir.path().join("run")).unwrap();
         // Dropping a listener leaves its file, as a crash does.
         drop(UnixListener::bind(dir.path().join("run/socket")).unwrap());

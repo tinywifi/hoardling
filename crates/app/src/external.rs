@@ -678,7 +678,7 @@ mod system {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::process::{Child, Command};
     use tempfile::TempDir;
@@ -1214,7 +1214,7 @@ mod tests {
         assert_eq!(sweep(dir.path(), LIMIT).unwrap(), [file]);
     }
 
-    fn link(target: &Path, at: &Path) {
+    pub(crate) fn link(target: &Path, at: &Path) {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, at).unwrap();
         #[cfg(windows)]

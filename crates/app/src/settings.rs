@@ -8,7 +8,7 @@ use toml_edit::{
     Array, ArrayOfTables, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value,
 };
 
-const FILE: &str = "settings.toml";
+pub(crate) const FILE: &str = "settings.toml";
 const MAX_BACKUPS: u32 = 99;
 pub(crate) const MOST_BACKUPS: u32 = 100;
 
