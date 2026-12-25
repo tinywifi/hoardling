@@ -445,7 +445,7 @@ fn what_work_removes_for_good_leaves_the_file_at_once_if_it_asks_for_that() {
         assert_eq!(store.delete_now(&[id]).unwrap(), 1);
         Box::new(|_| {})
     })));
-    worker.send(Job::Compact);
+    worker.send(Job::Purge);
     assert!(matches!(worker.next(), Reply::Then(_)));
     wait_until_gone(dir.path());
 }

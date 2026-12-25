@@ -161,12 +161,15 @@ impl Tidy {
     }
 
     /// Something is gone for good that may be a secret, so it leaves the file at once.
-    pub fn compact_now(&mut self, now: Instant) {
-        match &mut self.under_way {
-            // A purge goes on with it in any case, and a step of it sees what is new.
-            Some(at_work) => at_work.urgent = true,
-            None => self.begin(Chore::Compact, now),
+    pub fn purge_now(&mut self, now: Instant) {
+        if self
+            .under_way
+            .take_if(|w| w.chore == Chore::Expire)
+            .is_some()
+        {
+            self.expire_at = Some(now);
         }
+        self.begin(Chore::Purge, now);
     }
 
     /// The last one has left some. They were too new for it by the clock, which may have been set
@@ -313,15 +316,23 @@ mod tests {
     #[test]
     fn what_was_removed_for_good_leaves_the_file_at_once() {
         let (mut tidy, start) = tidy(false);
-        tidy.compact_now(start);
+        tidy.purge_now(start);
         tidy.disturbed(start);
-        assert_eq!(next(&tidy, start), Some((Chore::Compact, Duration::ZERO)));
+        assert_eq!(next(&tidy, start), Some((Chore::Purge, Duration::ZERO)));
         step(&mut tidy, start, Done);
-        // Also when the usual limits have just been applied.
-        tidy.start_step(start + IDLE);
-        tidy.compact_now(start + IDLE);
-        tidy.step_done(Done, start + IDLE);
-        assert_eq!(next(&tidy, start), Some((Chore::Compact, IDLE)));
+        // Again, since what comes now is not deleted yet for the clean-up that has begun.
+        tidy.purge_now(start);
+        for chore in [Chore::Purge, Chore::Compact] {
+            assert_eq!(next(&tidy, start), Some((chore, Duration::ZERO)));
+            step(&mut tidy, start, Done);
+        }
+        // The limits are applied after it.
+        step(&mut tidy, start + IDLE, More);
+        tidy.purge_now(start + IDLE);
+        for chore in [Chore::Purge, Chore::Compact, Chore::Expire] {
+            assert_eq!(next(&tidy, start), Some((chore, IDLE)));
+            step(&mut tidy, start + IDLE, Done);
+        }
     }
 
     #[test]

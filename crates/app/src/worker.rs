@@ -55,9 +55,9 @@ pub enum Job {
     Delete(Vec<ClipId>),
     /// Applies the limits now instead of at the next idle moment.
     Expire,
-    /// Gets what is gone for good out of the file now. Follows work that called
-    /// `Store::delete_now`, or the text stays in the file for a while.
-    Compact,
+    /// Gets what no undo can bring back out of the file now. Follows work that called
+    /// `Store::delete_now` or `Store::end_undo`, or the text stays in the file for a while.
+    Purge,
     /// Work that one part of the app brings along. What it gives back is called on the UI thread. It
     /// holds up every other job, copies too.
     With(Box<dyn FnOnce(&mut Store) -> Call + Send>),
@@ -221,7 +221,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 Job::Stop => break,
                 Job::Delete(_) => self.tidy.clips_deleted(now),
                 Job::Expire => self.tidy.apply_limits(now),
-                Job::Compact => self.tidy.compact_now(now),
+                Job::Purge => self.tidy.purge_now(now),
                 _ => self.tidy.disturbed(now),
             }
             if let Job::Preview { id, room } = job {
@@ -369,7 +369,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(())
             }
             // `run` has dealt with these.
-            Job::Preview { .. } | Job::Expire | Job::Compact | Job::Stop => Ok(()),
+            Job::Preview { .. } | Job::Expire | Job::Purge | Job::Stop => Ok(()),
         }
     }
 
