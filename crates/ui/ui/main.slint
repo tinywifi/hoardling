@@ -336,6 +336,8 @@ component FoundLabel inherits Rectangle {
         color: root.quiet && root.matches.length == 0 ? Theme.quiet : Theme.text;
         font-size: root.quiet ? Theme.small : Theme.body;
         changed text => { }
+        // Since another label has words of its own for a screen reader, Slint keeps these apart.
+        changed accessible-label => { }
     }
 }
 
