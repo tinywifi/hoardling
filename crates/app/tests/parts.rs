@@ -273,8 +273,10 @@ slint::slint! {
         preferred-width: 480px;
         preferred-height: 200px;
         default-font-size: Theme.body;
+        // Nobody hears of a Tab while nothing has the focus. In the window of the app something has it.
+        forward-focus: around;
 
-        Descriptions {
+        around := Descriptions {
             Flickable {
                 mouse-drag-pan-enabled: true;
                 viewport-height: 600px;
