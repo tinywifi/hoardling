@@ -621,7 +621,7 @@ fn is_kept_filters() {
     let mut store = store_with(&["one", "two", "three", "is:odd"]);
     let ids: Vec<_> = store.recent(10, None).unwrap();
     let id = |name: &str| ids.iter().find(|r| r.preview == name).unwrap().id;
-    store.set_keep(id("one"), true).unwrap();
+    store.set_keep(&[id("one")], true).unwrap();
     store.set_pin(&[id("three")], Some(Pin::Bottom)).unwrap();
     assert_eq!(find(&store, "is:kept"), ["three", "one"]);
     assert_eq!(find(&store, "IS:Kept thr"), ["three"]);

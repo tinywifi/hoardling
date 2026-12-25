@@ -830,7 +830,7 @@ fn clearing_a_history_takes_its_index_apart_in_small_steps() {
             .map(|r| r.id)
             .collect();
         if with_undo {
-            store.set_keep(all[0], true).unwrap();
+            store.set_keep(&[all[0]], true).unwrap();
             assert_eq!(store.clear_history().unwrap(), 1499);
             store.end_undo().unwrap();
         } else {

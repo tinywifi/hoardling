@@ -185,6 +185,17 @@ impl Store {
         Ok(tx.commit()?)
     }
 
+    pub fn set_keep(&mut self, ids: &[ClipId], keep: bool) -> Result<(), Error> {
+        let tx = self.begin()?;
+        set_each(
+            &tx,
+            ids,
+            "UPDATE clips SET keep = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            keep,
+        )?;
+        Ok(tx.commit()?)
+    }
+
     /// The clips pinned to the top in their order, then those at the bottom.
     pub fn pinned(&self) -> Result<Vec<Row>, Error> {
         let mut stmt = self.conn.prepare_cached(&format!(

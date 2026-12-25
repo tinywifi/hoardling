@@ -16,13 +16,6 @@ pub struct Expiry {
 }
 
 impl Store {
-    pub fn set_keep(&mut self, id: ClipId, keep: bool) -> Result<(), Error> {
-        self.conn
-            .prepare_cached("UPDATE clips SET keep = ?2 WHERE id = ?1 AND deleted_at IS NULL")?
-            .execute(params![id.0, keep])?;
-        Ok(())
-    }
-
     /// Removes some clips for good and returns whether there may be more; call it
     /// again until there are not. First go those whose own time has come, whatever
     /// protects them, then those over the limits, oldest first. Clips that are
@@ -179,7 +172,7 @@ mod tests {
         let doomed = store.doomed(&rule, 0).unwrap();
         assert_eq!(doomed.len(), 4);
         // Another connection can do this before the lock is taken.
-        store.set_keep(ClipId(2), true).unwrap();
+        store.set_keep(&[ClipId(2)], true).unwrap();
         store.touch(ClipId(3), 6).unwrap();
         store.set_pin(&[ClipId(4)], Some(Pin::Top)).unwrap();
 

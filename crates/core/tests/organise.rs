@@ -604,7 +604,7 @@ fn editing_into_an_existing_clip_merges() {
     store
         .set_hotkey(HotkeyTarget::Clip(b), Some("Ctrl+1"))
         .unwrap();
-    store.set_keep(b, true).unwrap();
+    store.set_keep(&[b], true).unwrap();
 
     assert_eq!(store.set_text(b, "a").unwrap(), a);
     assert_eq!(list(&store), ["d", "c", "a"]);
@@ -671,7 +671,7 @@ fn deleted_clips_leave_every_list_at_once() {
 
     // Nothing but an undo or a new copy may bring it back.
     store.touch(a, NOW + 5).unwrap();
-    store.set_keep(a, true).unwrap();
+    store.set_keep(&[a], true).unwrap();
     store.set_pin(&[a], Some(Pin::Bottom)).unwrap();
     store.set_group(&[a], None).unwrap();
     assert!(matches!(store.set_title(a, None), Err(Error::Missing)));
@@ -1056,7 +1056,7 @@ fn own_expiry_beats_keep() {
     let (mut store, ids) = store_with(["a", "b", "c", "d", "e", "f"]);
     let [a, b, c, d, e, _] = ids;
     let group = store.add_group(None, "one").unwrap();
-    store.set_keep(a, true).unwrap();
+    store.set_keep(&[a], true).unwrap();
     store.set_pin(&[b], Some(Pin::Top)).unwrap();
     store.set_group(&[c], Some(group)).unwrap();
     store
@@ -1292,10 +1292,37 @@ fn a_template_mark_stays_with_the_clip() {
     assert!(matches!(store.set_template(a, true), Err(Error::Missing)));
 }
 
+#[test]
+fn many_clips_are_kept_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|t| add(&mut store, t));
+    store.delete(&[b]).unwrap();
+    store.set_keep(&[a, b, ClipId(999), c], true).unwrap();
+    assert_eq!(find(&store, "is:kept"), ["c", "a"]);
+    store.undo_delete().unwrap();
+    assert_eq!(find(&store, "is:kept"), ["c", "a"]);
+    store.set_keep(&[], false).unwrap();
+    store.set_keep(&[a, d], false).unwrap();
+    assert_eq!(find(&store, "is:kept"), ["c"]);
+
+    // All or nothing, so it is one transaction.
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch(&format!(
+        "CREATE TRIGGER stop BEFORE UPDATE OF keep ON clips WHEN NEW.id = {}
+         BEGIN SELECT RAISE(ABORT, 'stop'); END",
+        d.0
+    ))
+    .unwrap();
+    store.set_keep(&[a, b, d], true).unwrap_err();
+    assert_eq!(find(&store, "is:kept"), ["c"]);
+}
+
 fn store_with_protected_clips() -> Store {
     let (mut store, [a, b, c, d, e, _]) = store_with(["a", "b", "c", "d", "e", "f"]);
     let group = store.add_group(None, "one").unwrap();
-    store.set_keep(a, true).unwrap();
+    store.set_keep(&[a], true).unwrap();
     store.set_pin(&[b], Some(Pin::Bottom)).unwrap();
     store.set_group(&[c], Some(group)).unwrap();
     store
@@ -1541,13 +1568,13 @@ fn an_edit_brings_no_expiry_to_a_protected_clip() {
     let (mut store, ids) = store_with(["a", "b", "c", "d", "e"]);
     let [kept, pinned, grouped, with_keys, own] = ids;
     let group = store.add_group(None, "one").unwrap();
-    store.set_keep(kept, true).unwrap();
+    store.set_keep(&[kept], true).unwrap();
     store.set_pin(&[pinned], Some(Pin::Top)).unwrap();
     store.set_group(&[grouped], Some(group)).unwrap();
     store
         .set_hotkey(HotkeyTarget::Clip(with_keys), Some("Ctrl+1"))
         .unwrap();
-    store.set_keep(own, true).unwrap();
+    store.set_keep(&[own], true).unwrap();
     store.set_expires_at(&[own], Some(NOW + 50)).unwrap();
     for (id, name, expected) in [
         (kept, "a", None),
@@ -1558,7 +1585,7 @@ fn an_edit_brings_no_expiry_to_a_protected_clip() {
     ] {
         // The edited clip is protected as well, which does not count.
         let edited = add(&mut store, "edited");
-        store.set_keep(edited, true).unwrap();
+        store.set_keep(&[edited], true).unwrap();
         store.set_expires_at(&[edited], Some(NOW + 10)).unwrap();
         store.set_wipe_after_paste(&[edited], true).unwrap();
         assert_eq!(store.set_text(edited, name).unwrap(), id);

@@ -88,7 +88,7 @@ fn kept_clips_never_expire() {
         ids.push(add(&mut store, &format!("clip {i}"), i));
     }
     for id in &ids[0..3] {
-        store.set_keep(*id, true).unwrap();
+        store.set_keep(&[*id], true).unwrap();
     }
     // Nine clips are not kept; the three kept ones sit outside the limit.
     assert_eq!(
@@ -97,7 +97,7 @@ fn kept_clips_never_expire() {
     );
     assert_eq!(previews(&store), ["clip 2", "clip 1", "clip 0"]);
 
-    store.set_keep(ids[0], false).unwrap();
+    store.set_keep(&[ids[0]], false).unwrap();
     assert_eq!(expire_all(&mut store, &rule(None, Some(1)), 400 * DAY), 1);
 }
 
@@ -105,7 +105,7 @@ fn kept_clips_never_expire() {
 fn kept_clips_do_not_count_toward_the_limit() {
     let mut store = Store::in_memory().unwrap();
     let first = add(&mut store, "kept", 0);
-    store.set_keep(first, true).unwrap();
+    store.set_keep(&[first], true).unwrap();
     for i in 1..=5 {
         add(&mut store, &format!("clip {i}"), i);
     }
@@ -128,7 +128,7 @@ fn a_zero_count_limit_removes_every_unkept_clip() {
     let mut store = Store::in_memory().unwrap();
     let a = add(&mut store, "a", 1);
     add(&mut store, "b", 2);
-    store.set_keep(a, true).unwrap();
+    store.set_keep(&[a], true).unwrap();
     assert_eq!(expire_all(&mut store, &rule(Some(0), None), 10), 1);
     assert_eq!(previews(&store), ["a"]);
 }
