@@ -1501,6 +1501,128 @@ fn old_group_names_are_not_in_the_file() {
     assert_eq!(is_in_the_file(&path, &["wqzjvkyx"]), [""; 0]);
 }
 
+fn marks(store: &Store, id: ClipId) -> (Option<i64>, bool) {
+    let details = store.details(id).unwrap().unwrap();
+    (details.expires_at, details.wipe_after_paste)
+}
+
+#[test]
+fn an_edit_brings_no_expiry_to_a_protected_clip() {
+    let (mut store, ids) = store_with(["a", "b", "c", "d", "e"]);
+    let [kept, pinned, grouped, with_keys, own] = ids;
+    let group = store.add_group(None, "one").unwrap();
+    store.set_keep(kept, true).unwrap();
+    store.set_pin(&[pinned], Some(Pin::Top)).unwrap();
+    store.set_group(&[grouped], Some(group)).unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Clip(with_keys), Some("Ctrl+1"))
+        .unwrap();
+    store.set_keep(own, true).unwrap();
+    store.set_expires_at(&[own], Some(NOW + 50)).unwrap();
+    for (id, name, expected) in [
+        (kept, "a", None),
+        (pinned, "b", None),
+        (grouped, "c", None),
+        (with_keys, "d", None),
+        (own, "e", Some(NOW + 50)),
+    ] {
+        // The edited clip is protected as well, which does not count.
+        let edited = add(&mut store, "edited");
+        store.set_keep(edited, true).unwrap();
+        store.set_expires_at(&[edited], Some(NOW + 10)).unwrap();
+        store.set_wipe_after_paste(&[edited], true).unwrap();
+        assert_eq!(store.set_text(edited, name).unwrap(), id);
+        assert_eq!(marks(&store, id), (expected, false), "{name}");
+    }
+}
+
+#[test]
+fn an_expiry_that_only_one_clip_has_survives_a_merge() {
+    for marked in [0, 1] {
+        let (mut store, ids) = store_with(["a", "b"]);
+        store
+            .set_expires_at(&[ids[marked]], Some(NOW + 10))
+            .unwrap();
+        store.set_wipe_after_paste(&[ids[marked]], true).unwrap();
+        store.set_text(ids[1], "a").unwrap();
+        assert_eq!(marks(&store, ids[0]), (Some(NOW + 10), true), "{marked}");
+    }
+}
+
+#[test]
+fn a_merge_takes_the_newer_place_and_time() {
+    for edited in [0, 2] {
+        let mut store = Store::in_memory().unwrap();
+        let mut ids = Vec::new();
+        for (i, word) in ["a", "b", "c"].iter().enumerate() {
+            let mut copied = text(word);
+            copied.at = NOW + i as i64;
+            let Added::New(id) = store.add(&copied).unwrap() else {
+                panic!("not new")
+            };
+            ids.push(id);
+        }
+        let other = ["c", "b", "a"][edited];
+        let merged = store.set_text(ids[edited], other).unwrap();
+        assert_eq!(merged, ids[2 - edited]);
+        assert_eq!(list(&store), [other, "b"], "{edited}");
+        assert_eq!(row(&store, merged).used_at, NOW + 2, "{edited}");
+    }
+}
+
+#[test]
+fn an_edit_into_an_existing_clip_leaves_that_clip_its_formats() {
+    let mut store = Store::in_memory().unwrap();
+    let mut rich = text("rich words");
+    rich.formats.push(format("text/html", "<b>rich words</b>"));
+    let Added::New(first) = store.add(&rich).unwrap() else {
+        panic!("not new")
+    };
+    let Added::New(cleaned) = store.add_cleaned(&rich_link(), CLEAN).unwrap() else {
+        panic!("not new")
+    };
+    let sizes = [row(&store, first).size, row(&store, cleaned).size];
+    let edited = add(&mut store, "edited");
+    store.set_title(edited, Some("name")).unwrap();
+    assert_eq!(store.set_text(edited, "rich words").unwrap(), first);
+    assert_eq!(store.formats(first).unwrap(), rich.formats);
+    assert_eq!(find(&store, "name"), ["rich words"]);
+
+    let edited = add(&mut store, "edited");
+    assert_eq!(store.set_text(edited, CLEAN).unwrap(), cleaned);
+    assert_eq!(store.original(cleaned).unwrap(), rich_link().formats);
+    assert_eq!([row(&store, first).size, row(&store, cleaned).size], sizes);
+    assert!(find(&store, "edited").is_empty());
+
+    // An original brings nothing new to a clip that has all of it and more.
+    let Added::New(plain) = store.add_cleaned(&text("rich words"), "rich").unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(store.restore_original(plain).unwrap(), first);
+    assert_eq!(store.formats(first).unwrap(), rich.formats);
+}
+
+#[test]
+fn a_clip_cannot_be_edited_down_to_nothing() {
+    let (mut store, [a]) = store_with(["a"]);
+    assert!(matches!(store.set_text(a, ""), Err(Error::EmptyText)));
+    assert_eq!(list(&store), ["a"]);
+    // Blanks can be meant, for example a tab to paste.
+    assert_eq!(store.set_text(a, "\t").unwrap(), a);
+}
+
+#[test]
+fn an_empty_hotkey_is_none() {
+    let (mut store, [a, b]) = store_with(["a", "b"]);
+    for (id, keys) in [(a, ""), (b, " ")] {
+        let target = HotkeyTarget::Clip(id);
+        store.set_hotkey(target, Some("Ctrl+1")).unwrap();
+        store.set_hotkey(target, Some(keys)).unwrap();
+        assert_eq!(row(&store, id).hotkey, None);
+    }
+    assert_eq!(expire_all(&mut store), 2);
+}
+
 #[test]
 fn a_hotkey_of_a_deleted_group_is_free() {
     let (mut store, [a]) = store_with(["a"]);

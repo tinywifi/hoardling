@@ -108,6 +108,8 @@ pub enum Error {
     /// The new content is over the size limit for a clip.
     TooLarge,
     NoSuchBuffer(u8),
+    /// A clip cannot be edited down to nothing.
+    EmptyText,
 }
 
 impl fmt::Display for Error {
@@ -126,6 +128,7 @@ impl fmt::Display for Error {
             Error::HotkeyTaken(_) => write!(f, "another clip or group has that hotkey"),
             Error::TooLarge => write!(f, "the clip would be too large"),
             Error::NoSuchBuffer(slot) => write!(f, "there is no copy buffer {slot}"),
+            Error::EmptyText => write!(f, "a clip needs some text"),
         }
     }
 }
@@ -446,21 +449,12 @@ impl Store {
     }
 
     pub fn formats(&self, id: ClipId) -> Result<Vec<Format>, Error> {
-        self.format_set(id, false)
+        Ok(format_set(&self.conn, id, false)?)
     }
 
     /// The formats as copied, if the text was cleaned. Empty if not.
     pub fn original(&self, id: ClipId) -> Result<Vec<Format>, Error> {
-        self.format_set(id, true)
-    }
-
-    fn format_set(&self, id: ClipId, original: bool) -> Result<Vec<Format>, Error> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT f.name, f.data FROM clips c JOIN formats f ON f.clip_id = c.id
-             WHERE c.id = ?1 AND c.deleted_at IS NULL AND f.original = ?2 ORDER BY f.id",
-        )?;
-        let rows = stmt.query_map(params![id.0, original], format_from)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        Ok(format_set(&self.conn, id, true)?)
     }
 
     pub fn touch(&mut self, id: ClipId, at: i64) -> Result<(), Error> {
@@ -610,6 +604,19 @@ pub(crate) fn plain_text(text: &str) -> Format {
 
 pub(crate) fn total_size(formats: &[Format]) -> u64 {
     formats.iter().map(|f| f.data.len() as u64).sum()
+}
+
+pub(crate) fn format_set(
+    conn: &Connection,
+    id: ClipId,
+    original: bool,
+) -> rusqlite::Result<Vec<Format>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.name, f.data FROM clips c JOIN formats f ON f.clip_id = c.id
+         WHERE c.id = ?1 AND c.deleted_at IS NULL AND f.original = ?2 ORDER BY f.id",
+    )?;
+    stmt.query_map(params![id.0, original], format_from)?
+        .collect()
 }
 
 fn has_plain_text(conn: &Connection, id: i64, c: &Capture) -> rusqlite::Result<bool> {
