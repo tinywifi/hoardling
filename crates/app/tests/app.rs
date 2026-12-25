@@ -7,7 +7,7 @@ use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view::{self, Call, View};
 use hoardling_core::{Capture, Format, Source, Store};
 use hoardling_sys::fake::Fake;
-use hoardling_sys::{Blocked, Event};
+use hoardling_sys::{Blocked, Event, Platform};
 use slint::language::KeyboardModifiers;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, SharedString};
@@ -1015,6 +1015,25 @@ fn a_window_that_says_why_it_cannot_run_stays() {
     assert_eq!(ends.get(), 1);
     send(WindowEvent::CloseRequested);
     assert_eq!(ends.get(), 2);
+}
+
+#[test]
+fn after_a_failed_paste_the_next_one_is_for_the_app_in_front() {
+    let app = App::open_with(&["one"]);
+    let paste = |why| {
+        app.fake.block(why);
+        app.press(Key::Return);
+        app.until("the window", |app| {
+            app.view.is_open() && !app.window().get_loading()
+        });
+        app.fake.target()
+    };
+    let first = app.fake.target();
+    app.fake.put_in_front(Some(2));
+    assert_eq!(paste(Blocked::NotInFront), first);
+    let next = paste(Blocked::NoTarget);
+    assert_ne!(next, first);
+    assert!(next.is_some());
 }
 
 #[test]

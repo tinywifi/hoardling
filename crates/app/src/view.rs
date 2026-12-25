@@ -514,7 +514,7 @@ impl View {
             Reply::Preview(id, preview) => self.on_preview(id, preview),
             Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
             Reply::Changed => self.refresh(),
-            Reply::NotPasted(why, chosen) => self.explain(&why, chosen),
+            Reply::NotPasted(why, chosen) => self.explain(&why, chosen, false),
             Reply::Problem(text) => self.tell(&sentence(&text)),
             Reply::Stopped => {
                 let _ = slint::quit_event_loop();
@@ -529,11 +529,11 @@ impl View {
                 if why == Blocked::NeedsPermission && self.permission.get() != Permission::Asked {
                     self.permission.set(Permission::AskNext);
                 }
-                self.explain(only_copied(why), chosen);
+                self.explain(only_copied(why), chosen, why == Blocked::NotInFront);
             }
             Done::TooLate => self.tell(TOO_LATE),
             Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
-            Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen),
+            Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen, false),
             Done::NotRead(e) => {
                 self.tell(&sentence(&format!("The last copy was not saved: {e}")));
             }
@@ -542,11 +542,14 @@ impl View {
     }
 
     // A paste that did not work is told at once. The window was hidden for it, so it comes back,
-    // except when the person may already be typing somewhere else.
-    fn explain(self: &Rc<Self>, text: &str, chosen: Instant) {
+    // except when the person may already be typing somewhere else. The app that was meant can be gone
+    // by now, so the next paste is for the one in front, unless it is only the wrong one.
+    fn explain(self: &Rc<Self>, text: &str, chosen: Instant, same_target: bool) {
         self.tell(&sentence(text));
-        if !is_late(chosen) {
-            self.show();
+        match (is_late(chosen), same_target) {
+            (true, _) => {}
+            (false, true) => self.show(),
+            (false, false) => self.open(),
         }
     }
 
