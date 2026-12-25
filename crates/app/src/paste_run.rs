@@ -7,7 +7,7 @@ use hoardling_core::transform::Transform;
 use hoardling_core::{App, AppList, Capture, ClipId, Format, Kind};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
 use hoardling_sys::type_text::Typed;
-use hoardling_sys::{Blocked, Error};
+use hoardling_sys::{Blocked, Error, Pasted};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -49,9 +49,9 @@ pub trait System {
     fn holds_own_copy(&self) -> bool;
     /// Returns once the window is in front.
     fn bring_forward(&self, window: &Self::Window) -> Result<(), Blocked>;
-    /// Sends keys to the window if it is in front, and never brings it there. The error is
-    /// `Why::Blocked`, or `Why::Keys` if the system has no such keys, and in doubt `Why::Partly`.
-    fn paste_if_in_front(&self, window: &Self::Window, keys: &[Keystroke]) -> Result<(), Why>;
+    /// Sends keys to the window if it is in front, and never brings it there.
+    fn paste_if_in_front(&self, window: &Self::Window, keys: &[Keystroke])
+    -> Result<Pasted, Error>;
     /// Types into the window if it is in front, and never brings it there.
     fn type_text(
         &self,
@@ -170,9 +170,9 @@ pub enum Why {
     Ended,
     /// The person did not let go of the hotkey.
     KeysHeld,
-    /// These keys cannot be sent. The error says what to change.
+    /// These keys cannot be sent, and none was. The error says what to change.
     Keys(Error),
-    /// The system took only some of the key events, so the program may have acted on them.
+    /// The system took only some of the key events, or none. The program may have acted on them.
     Partly(Error),
 }
 
@@ -270,9 +270,12 @@ fn press<S: System>(
     window: &S::Window,
     system: &S,
 ) -> Result<(), Why> {
-    match keys {
-        Ok(keys) => system.paste_if_in_front(window, keys),
-        Err(problem) => Err(Why::Keys(Error::Os(problem.to_string()))),
+    let unknown = |problem: &ParseError| Why::Keys(Error::Keys(problem.to_string()));
+    match system.paste_if_in_front(window, keys.as_ref().map_err(unknown)?) {
+        Ok(Pasted::Sent) => Ok(()),
+        Ok(Pasted::OnlyCopied(blocked)) => Err(Why::Blocked(blocked)),
+        Err(error @ Error::Keys(_)) => Err(Why::Keys(error)),
+        Err(error) => Err(Why::Partly(error)),
     }
 }
 
@@ -1268,7 +1271,7 @@ mod desktop_tests {
         refuses_writes: Cell<Option<fn() -> Error>>,
         /// Another program copies right after each write.
         is_overwritten: Cell<bool>,
-        refuses_keys: RefCell<Option<Why>>,
+        refuses_keys: RefCell<Option<Error>>,
         did: RefCell<Vec<Did>>,
         is_taking: Cell<bool>,
         pasted: RefCell<Vec<Vec<Format>>>,
@@ -1314,17 +1317,19 @@ mod desktop_tests {
             Ok(())
         }
 
-        fn paste_if_in_front(&self, window: &u32, keys: &[Keystroke]) -> Result<(), Why> {
-            if let Some(why) = self.refuses_keys.take() {
-                return Err(why);
+        fn paste_if_in_front(&self, window: &u32, keys: &[Keystroke]) -> Result<Pasted, Error> {
+            if let Some(error) = self.refuses_keys.take() {
+                return Err(error);
             }
-            self.find(Some(*window)).map_err(Why::Blocked)?;
+            if let Err(blocked) = self.find(Some(*window)) {
+                return Ok(Pasted::OnlyCopied(blocked));
+            }
             if self.is_held.get() {
                 self.next_tap_is_a_letter.set(true);
             }
             self.did(Did::Press(keys.to_vec()));
             self.is_taking.set(true);
-            Ok(())
+            Ok(Pasted::Sent)
         }
 
         fn type_text(
@@ -2116,7 +2121,7 @@ mod desktop_tests {
         });
         line.world.blocked.set(None);
 
-        let partly = Why::Partly(Error::Os("3 of 4".into()));
+        let partly = Error::Os("3 of 4".into());
         line.world.refuses_keys.replace(Some(partly));
         again(&mut line, |o| {
             matches!(o, Outcome::OnlyCopied(Why::Partly(_)))
@@ -2140,7 +2145,7 @@ mod desktop_tests {
             assert_eq!(*line.world.clipboard.borrow(), line.clips[3 - left]);
         }
         line.world.blocked.set(None);
-        let no_key = Why::Keys(Error::Os("no such key".into()));
+        let no_key = Error::Keys("no such key".into());
         line.world.refuses_keys.replace(Some(no_key));
         assert_eq!(line.press().unwrap().progress, progress(4, 0, 0, 1));
         let no_format = || Error::Os("nothing to put on the clipboard".into());
