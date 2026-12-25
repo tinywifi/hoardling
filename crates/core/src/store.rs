@@ -1380,7 +1380,9 @@ pub(crate) fn add_formats(
 // Zeroing the pages of a large one takes as long as saving it, half a second for
 // 60 MiB, and so does giving them back at once. They stay as they are until
 // `compact` gives them back. If something else uses one of them before that, less
-// than a page of the large clip can stay behind the end of what is there now.
+// than a page of the large clip can stay behind the end of what is there now. The
+// same goes for a page of the table that becomes free with it, on which the text
+// of small clips can be that were stored beside it.
 pub(crate) fn delete_content(conn: &Connection, of: &str, id: i64) -> rusqlite::Result<usize> {
     let bytes: i64 = conn
         .prepare_cached(&format!(

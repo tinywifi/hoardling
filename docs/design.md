@@ -94,11 +94,12 @@ does, one change in between copies the log each time it has reached 16 MB.
 
 What is deleted for good leaves the file, the log and the index when idle. There
 is one exception: the end of a page, less than 4 KB, can keep a piece of a deleted
-clip of more than 1 MB, for as long as another clip uses that page.
+clip of more than 1 MB, or of a small one that was stored beside it, for as long as
+another clip uses that page.
 
 A damaged history is set aside, and what can be read of it is copied into the new
-one. The new one notes which history that is until all is copied, so this goes on
-after a restart.
+one. The new one notes which history that is and how far the copy has come, so this
+goes on after a restart and leaves alone what a person has changed since.
 
 When a clean-up rule changes a copy, the formats as copied are kept beside the
 cleaned text, so the original can be brought back.
