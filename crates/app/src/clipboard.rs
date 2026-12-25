@@ -28,7 +28,7 @@ pub struct Aim {
 }
 
 enum Request {
-    /// With the number of pauses there had been by then.
+    /// With `Shared::pauses` at that time.
     Read(u64),
     Paste(Vec<Format>, Aim),
     Stop,
@@ -56,15 +56,17 @@ pub struct Requests {
 #[derive(Default)]
 struct Shared {
     read_waits: AtomicBool,
+    /// How often a pause has begun or ended, so an odd number means that recording is paused.
     pauses: AtomicU64,
     openings: AtomicU64,
 }
 
 impl Requests {
-    /// One read is enough for several changes, since it sees what is there by then.
+    /// One read is enough for several changes, since it sees what is there by then. During a pause
+    /// it does nothing.
     pub fn read(&self) {
-        if !self.shared.read_waits.swap(true, Ordering::SeqCst) {
-            let pauses = self.shared.pauses.load(Ordering::SeqCst);
+        let pauses = self.shared.pauses.load(Ordering::SeqCst);
+        if pauses % 2 == 0 && !self.shared.read_waits.swap(true, Ordering::SeqCst) {
             let _ = self.queue.send(Request::Read(pauses));
         }
     }
@@ -72,9 +74,18 @@ impl Requests {
     /// Comes when the recording stops. What has not been read to its end by now is dropped, since
     /// the clipboard can already hold something that was copied during the pause.
     pub fn pause(&self) {
-        self.shared.pauses.fetch_add(1, Ordering::SeqCst);
+        self.shared.pauses.fetch_or(1, Ordering::SeqCst);
         // The one that waits is worthless, so the next copy asks again.
         self.shared.read_waits.store(false, Ordering::SeqCst);
+    }
+
+    /// Comes when the recording goes on.
+    pub fn resume(&self) {
+        // Only the UI thread changes it.
+        let pauses = self.shared.pauses.load(Ordering::SeqCst);
+        if pauses % 2 == 1 {
+            self.shared.pauses.store(pauses + 1, Ordering::SeqCst);
+        }
     }
 
     /// Comes when the window opens. A paste that is still on its way would take the keyboard from
@@ -211,6 +222,30 @@ mod tests {
             name: "text/plain".into(),
             data: b"hi".to_vec(),
         }]
+    }
+
+    #[test]
+    fn nothing_is_read_during_a_pause() {
+        let fake = Fake::default();
+        fake.copy(Capture {
+            formats: clip().to_vec(),
+            source_app: None,
+            at: 0,
+        });
+        let (send, jobs) = mpsc::channel();
+        let requests = spawn(fake.clipboard(), send, |_| {}).unwrap();
+        let read = || {
+            requests.read();
+            jobs.recv_timeout(Duration::from_millis(300)).is_ok()
+        };
+        assert!(read());
+        for _ in 0..2 {
+            requests.pause();
+            assert!(!read());
+        }
+        requests.resume();
+        requests.resume();
+        assert!(read());
     }
 
     #[test]

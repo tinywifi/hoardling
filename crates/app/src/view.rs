@@ -219,12 +219,9 @@ impl View {
     }
 
     /// Puts the entry for the start at login right, once at each start. `found` is what
-    /// `autostart::current` answers, which can take long and so is asked on another thread.
+    /// `autostart::current` answers, which can take long and so is asked on another thread. Not for
+    /// settings that could not be read.
     pub fn on_login_entry(&self, found: Result<LoginEntry, Error>) {
-        // What stands in for settings that cannot be read is not what the person wants.
-        if self.loaded.borrow().pause_recording {
-            return;
-        }
         let wanted = self.loaded.borrow().settings.autostart;
         let checked = check_login_entry(wanted, found, |on| self.platform.set_autostart(on));
         if let Some((what, why)) = checked.failed {
@@ -381,6 +378,7 @@ impl View {
             let _ = self.platform.set_paused(true);
             return;
         }
+        self.clipboard.resume();
         // The person has decided to go on with the settings as they are.
         self.loaded.borrow_mut().pause_recording = false;
         self.paused.set(false);
