@@ -591,7 +591,8 @@ impl KeyFile {
         if bytes.len() as u64 > KEY_FILE_MAX_BYTES {
             return Err(LockError::KeyFileDamaged);
         }
-        let text = String::from_utf8(bytes).map_err(|_| LockError::KeyFileDamaged)?;
+        // A damaged byte must not stop the ways to unlock that are in the other lines.
+        let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<String> = text.lines().map(Into::into).collect();
         if lines.first().is_none_or(|l| l != KEY_FILE_HEADER) {
             return Err(LockError::KeyFileDamaged);

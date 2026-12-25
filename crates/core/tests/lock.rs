@@ -484,21 +484,23 @@ fn the_line_for_the_person_stands_beside_the_others() {
 }
 
 #[test]
-fn a_damaged_line_for_the_person_leaves_the_password_working() {
+fn a_damaged_line_for_the_login_or_the_person_leaves_the_password_working() {
     let dir = tempfile::tempdir().unwrap();
     let (db, _) = encrypted(dir.path());
     let file = dir.path().join("h.db.key");
-    let whole = fs::read_to_string(&file).unwrap();
-    for damaged in ["presence 0g", "presence 012", "presence \u{e4}"] {
-        fs::write(&file, format!("{whole}{damaged}\n")).unwrap();
-        assert!(
-            matches!(presence_blob(&db), Err(LockError::KeyFileDamaged)),
-            "{damaged}"
-        );
-        assert!(unlock(&db, PASSWORD).is_ok());
+    let whole = fs::read(&file).unwrap();
+    // The last one is an "a" with one bit changed, which is no text any more.
+    for value in [&b"0g"[..], b"012", "\u{e4}".as_bytes(), b"\xe1"] {
+        let lines = [&whole, &b"login "[..], value, b"\npresence ", value, b"\n"].concat();
+        fs::write(&file, lines).unwrap();
+        for blob in [login_blob(&db), presence_blob(&db)] {
+            assert!(matches!(blob, Err(LockError::KeyFileDamaged)), "{value:x?}");
+        }
+        assert!(unlock(&db, PASSWORD).is_ok(), "{value:x?}");
     }
+    set_login_blob(&db, None).unwrap();
     set_presence_blob(&db, None).unwrap();
-    assert_eq!(fs::read_to_string(&file).unwrap(), whole);
+    assert_eq!(fs::read(&file).unwrap(), whole);
 }
 
 // Otherwise the file would be too long to be read again, with the password in it.
