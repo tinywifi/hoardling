@@ -1146,6 +1146,12 @@ fn long_words_find_room_in_a_small_window() {
             "{label:?}"
         );
     }
+    for point in fixture.shown.iter() {
+        let mut texts = parts[0].iter();
+        let text = texts.find(|text| text.accessible_label().unwrap_or_default() == point.sentence);
+        // The buttons leave it at least half of the page.
+        assert!(text.unwrap().size().width >= 220.0, "{}", point.sentence);
+    }
     fixture.resize(480.0, 260.0);
     let (above, below) = (49.0, 260.0 - 33.0);
     for _ in 0..6 {
