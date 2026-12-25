@@ -477,6 +477,32 @@ fn newer_schema_is_an_error_not_damage() {
 }
 
 #[test]
+fn a_newer_layout_that_cannot_be_read_is_not_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&text("precious", 1)).unwrap();
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE later (x);
+         PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema SET sql = 'CREATE TABLE later (x) NEWWORD' WHERE name = 'later';
+         PRAGMA user_version = 99;",
+    )
+    .unwrap();
+    drop(conn);
+    let before = files_in(dir.path());
+
+    let result = Store::open(&path).map(|opened| opened.recovered_from);
+    assert!(
+        matches!(result, Err(Error::NewerSchema { found: 99, .. })),
+        "{result:?}"
+    );
+    assert!(files_in(dir.path()) == before);
+}
+
+#[test]
 fn deleting_gives_space_back_in_steps() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");

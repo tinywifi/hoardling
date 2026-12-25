@@ -631,6 +631,9 @@ impl Store {
     }
 
     fn setup(conn: Connection) -> Result<Store, Error> {
+        // First, because it is all that can be read of a layout with something
+        // in it that this SQLite does not know. The rest would call it damage.
+        schema_version(&conn)?;
         // Has to come before anything is written; it cannot be changed later.
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -659,16 +662,24 @@ fn wait_for_lock(tries: i32) -> bool {
     tries < LOCK_POLLS
 }
 
-fn migrate(conn: &Connection) -> Result<(), Error> {
+fn schema_version(conn: &Connection) -> Result<usize, Error> {
     let supported = MIGRATIONS.len() as i64;
     let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if found > supported {
         return Err(Error::NewerSchema { found, supported });
     }
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
-        let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", i as i64 + 1)?;
+    Ok(found as usize)
+}
+
+fn migrate(conn: &Connection) -> Result<(), Error> {
+    while schema_version(conn)? < MIGRATIONS.len() {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        // Another process may have done it while this one waited for the lock.
+        let found = schema_version(&tx)?;
+        if let Some(sql) = MIGRATIONS.get(found) {
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", found as i64 + 1)?;
+        }
         tx.commit()?;
     }
     Ok(())
@@ -869,6 +880,29 @@ mod tests {
             assert_eq!(there.unwrap(), ending);
         }
         assert!(!to.exists() && !with_ending(&to, "-wal").exists());
+    }
+
+    #[test]
+    fn two_starts_at_once_make_one_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let first = Connection::open(&path).unwrap();
+        first
+            .execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;")
+            .unwrap();
+        // The first start is in the middle of making the tables.
+        first.execute_batch("BEGIN IMMEDIATE").unwrap();
+        first.execute_batch(MIGRATIONS[0]).unwrap();
+        first.pragma_update(None, "user_version", 1).unwrap();
+        let second = thread::spawn(move || {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.busy_handler(Some(wait_for_lock)).unwrap();
+            migrate(&conn)
+        });
+        thread::sleep(Duration::from_millis(200));
+        first.execute_batch("COMMIT").unwrap();
+        let second = second.join().unwrap();
+        assert!(second.is_ok(), "{second:?}");
     }
 
     #[test]
