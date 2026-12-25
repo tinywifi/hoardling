@@ -1848,6 +1848,25 @@ fn an_old_text_can_be_there_to_be_typed_over() {
 }
 
 #[test]
+fn a_screen_at_rest_runs_no_timer() {
+    let fixture = Fixture::new();
+    let due = || {
+        wait(3000);
+        wait(1);
+        slint::platform::duration_until_next_timer_update()
+    };
+    assert_eq!(due(), None);
+    // A list that was changed and a control that was used come to rest as well.
+    fixture.go_to_entry(Some(1));
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    fixture.press(Key::Delete);
+    fixture.tab_to("Compact the history file");
+    fixture.press(Key::Return);
+    assert_eq!(due(), None);
+}
+
+#[test]
 fn the_caret_stands_behind_an_old_text() {
     let fixture = Fixture::new();
     let line = || fixture.find("Program for editing");

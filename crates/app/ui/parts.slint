@@ -568,6 +568,8 @@ component Field inherits Rectangle {
     property <int> moves: Describe.moves;
     // Nobody has been here since the text was set.
     property <bool> untouched: true;
+    // By a click, by Tab, which selects everything, or by the arrow keys.
+    property <bool> placed;
 
     property <color> paper: root.wrong ? Theme.refused : root.behind;
 
@@ -613,9 +615,17 @@ component Field inherits Rectangle {
         return !root.refused;
     }
 
-    // With the caret at the end. Slint takes an offset beyond the text for that.
     function set(text: string) {
         input.text = text;
+        root.placed = false;
+        if input.has-focus {
+            root.go-to-end();
+        }
+    }
+
+    // Slint takes an offset beyond the text for its end. Without the focus this would start the timer
+    // of the blinking caret, which then never stops.
+    function go-to-end() {
         input.set-selection-offsets(1000000000, 1000000000);
     }
 
@@ -647,11 +657,13 @@ component Field inherits Rectangle {
         }
     }
     changed has-focus => {
-        if root.has-focus && root.untouched {
-            root.untouched = false;
-            if root.preselected {
+        if root.has-focus {
+            if root.untouched && root.preselected {
                 input.select-all();
+            } else if !root.placed {
+                root.go-to-end();
             }
+            root.untouched = false;
         }
     }
     changed moves => {
@@ -695,6 +707,8 @@ component Field inherits Rectangle {
                 vertical-alignment: center;
 
                 cursor-position-changed(at) => {
+                    // Also called for a text that was set, long after that.
+                    root.placed = self.has-focus;
                     let mark = Theme.body + 5px;
                     self.slid = self.slid.clamp(mark - at.x, view.width - mark - at.x);
                 }
