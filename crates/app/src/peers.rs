@@ -1,7 +1,9 @@
-use crate::settings::replace_private;
+use crate::settings::{replace, replace_private};
 use hoardling_core::{App, AppList, Capture, Kind};
 use hoardling_sync::{Identity, Peer};
-use hoardling_sys::volume::{Links, NotPrivate, create_private_dir, keeps_private, make_private};
+use hoardling_sys::volume::{
+    Links, NotPrivate, create_private_dir, create_private_file, keeps_private, make_private,
+};
 use std::{
     fmt, fs, io,
     net::SocketAddr,
@@ -547,20 +549,26 @@ fn damaged(file: &str, why: &str) -> io::Error {
 
 fn load_key(dir: &Path, may_be_new: bool) -> io::Result<Identity> {
     let path = dir.join(KEY_FILE);
-    let bytes = match fs::read(&path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+    // It may have been copied here from a folder with other permissions.
+    match make_private(&path, Links::Refuse) {
+        Err(NotPrivate::Os(err)) if err.kind() == io::ErrorKind::NotFound => {
             if !may_be_new {
                 let why = "it is missing. Put it back, or delete peers.toml and pair again";
                 return Err(damaged(KEY_FILE, why));
             }
-            let new = Zeroizing::new(Identity::generate().to_bytes());
-            replace_private(&path, &*new)?;
-            Zeroizing::new(new.to_vec())
+            let me = Identity::generate();
+            // A key that others can read must not lie here, or a later start would use it.
+            let create = |path: &Path| Ok(create_private_file(path)?);
+            replace(&path, &*Zeroizing::new(me.to_bytes()), create)?;
+            return Ok(me);
         }
-        bytes => Zeroizing::new(bytes?),
-    };
-    // It may have been copied here from a folder with other permissions.
-    make_private(&path, Links::Follow)?;
+        // An elevated Hoardling would give the user the file that it leads to.
+        Err(NotPrivate::Link) => {
+            return Err(damaged(KEY_FILE, "it is a link. Put the file itself there"));
+        }
+        closed => closed?,
+    }
+    let bytes = Zeroizing::new(fs::read(&path)?);
     let key =
         <&[u8; 32]>::try_from(&bytes[..]).map_err(|_| damaged(KEY_FILE, "a key has 32 bytes"))?;
     Ok(Identity::from_bytes(key))
@@ -1103,6 +1111,31 @@ pub(crate) mod tests {
         let err = Peers::load(dir.path(), Some(&[])).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(dir.path().join(KEY_FILE)).unwrap(), b"short");
+    }
+
+    // An elevated Hoardling could be led to a file that only administrators may change.
+    #[test]
+    fn a_link_in_place_of_the_key_is_refused_and_what_it_leads_to_stays() {
+        use crate::data_folder::tests::of;
+        use hoardling_sys::volume::Access;
+        let dir = tempfile::tempdir().unwrap();
+        let (data, other) = (dir.path().join("data"), dir.path().join("other"));
+        fs::create_dir(&data).unwrap();
+        fs::write(&other, [1; 32]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, data.join(KEY_FILE)).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&other, data.join(KEY_FILE)).unwrap();
+        #[cfg(windows)]
+        icacls(&other, &["/grant", "*S-1-1-0:F"]);
+        let err = Peers::load(&data, &[]).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            err.to_string()
+                .contains("sync.key cannot be used: it is a link"),
+            "{err}"
+        );
+        assert_eq!(of(&other), Access::Open);
     }
 
     // A new key would drop every pairing without a word.
