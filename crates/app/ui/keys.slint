@@ -106,6 +106,7 @@ component Line inherits VerticalLayout {
         focused: root.focused && root.current;
         names-itself: label.preferred-width <= label.width;
         clicked => { root.picked(); }
+        head: Theme.row;
 
         accessible-role: list-item;
         accessible-label: root.data.help.label + ", " + (root.count() == 0 ? KeyList.words.none : root.data.keys[0] + (root.count() > 1 ? ", " + root.data.keys[1] : "")) + (root.recording ? ", " + KeyList.words.press : "");
@@ -170,7 +171,7 @@ component Line inherits VerticalLayout {
                             }
                         }
 
-                        if !root.recording: HorizontalLayout {
+                        if !root.recording && root.count() > 0: HorizontalLayout {
                             spacing: 2 * Theme.gap;
 
                             for key[slot] in root.data.keys: TouchArea {
@@ -214,8 +215,10 @@ component Line inherits VerticalLayout {
                             background: root.recording && KeyList.refused ? Theme.refused : transparent;
 
                             VerticalLayout {
-                                padding-left: root.recording && KeyList.refused ? 4px : 0;
-                                padding-right: 4px;
+                                padding-left: root.recording && KeyList.refused ? 6px : 0;
+                                padding-right: 6px;
+                                padding-top: root.recording && KeyList.refused ? 3px : 0;
+                                padding-bottom: root.recording && KeyList.refused ? 3px : 0;
 
                                 if !root.recording: QuietLabel {
                                     accessible-role: none;
@@ -268,7 +271,9 @@ export component KeysScreen inherits Rectangle {
         if root.count > 0 {
             KeyList.current = to.clamp(0, root.count - 1);
             KeyList.chosen = 0;
-            clips.ensure-row-visible(KeyList.current, ScrollBehavior.instant);
+            // The rows beside it stay in view too, clear of the fade at the lower edge.
+            clips.ensure-row-visible(max(KeyList.current - 1, 0), ScrollBehavior.instant);
+            clips.ensure-row-visible(min(KeyList.current + 1, root.count - 1), ScrollBehavior.instant);
         }
     }
 
