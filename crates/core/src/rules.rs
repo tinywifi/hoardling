@@ -180,7 +180,8 @@ pub enum Reason {
     HasArguments,
     /// macOS gives the identifier of an app and not its path.
     NoPathsOnMac,
-    /// Only `http` and `https` addresses are ever known.
+    /// Only `http` and `https` addresses are ever known, and never with the name of
+    /// a user in front of the host.
     NotAWebAddress,
     /// Neither a name that `Format` has nor one of the short ones.
     UnknownFormat,
@@ -234,7 +235,9 @@ impl fmt::Display for Reason {
             Reason::ShortPath => "short names such as PROGRA~1 are not known, only long ones",
             Reason::HasArguments => "only a program can be named, and nothing that follows it",
             Reason::NoPathsOnMac => "apps have a name or an identifier here, but no path",
-            Reason::NotAWebAddress => "only http and https addresses are known",
+            Reason::NotAWebAddress => {
+                "only http and https addresses are known, and those without a user name"
+            }
             Reason::UnknownFormat => "there is no format with this name",
             Reason::Unfinished => "a part of it is missing",
         })
@@ -912,15 +915,41 @@ fn format_name(typed: String) -> Result<String, Reason> {
 }
 
 fn page_phrase(text: &str) -> Result<Option<Phrase>, Reason> {
+    // Pages of a wiki have names such as `Special:Search`, so a colon alone says little.
+    const SCHEMES: [&str; 10] = [
+        "about",
+        "blob",
+        "chrome",
+        "data",
+        "edge",
+        "http",
+        "https",
+        "javascript",
+        "mailto",
+        "view-source",
+    ];
     let is_part = |c: char| c.is_ascii_alphanumeric() || "+-.:?".contains(c);
-    if let Some((scheme, _)) = text.trim().split_once("://") {
+    let rule = text.trim();
+    let mut rest = rule;
+    if let Some((scheme, after)) = rule.split_once("://") {
+        rest = after;
         let end = letters(scheme.trim_start_matches('*'));
         let fits = |known: &str| glob_match(&[&['*'], &end[..]].concat(), &letters(known));
         if end.iter().all(|&c| is_part(c)) && !fits("http") && !fits("https") {
             return Err(Reason::NotAWebAddress);
         }
     }
-    if letters(text.trim()).starts_with(&letters("about:")) {
+    if let Some((word, after)) = rule.split_once(':') {
+        let word = word.to_ascii_lowercase();
+        let goes_on = after.is_empty() || after.starts_with(['/', '*', '?']);
+        if SCHEMES.contains(&&*word) && !(word.starts_with("http") && goes_on) {
+            return Err(Reason::NotAWebAddress);
+        }
+    }
+    // `/@ann` is a usual page, and a `*` can stand for the slash before it.
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let user = host.split_once('@').map(|(user, _)| user);
+    if user.is_some_and(|user| !user.is_empty() && !user.contains('*')) {
         return Err(Reason::NotAWebAddress);
     }
     // Browsers show `ü` and copy `%C3%BC` or `xn--`, and people type either.
@@ -2543,6 +2572,47 @@ mod tests {
             let expected =
                 fits_all.then(|| problem(RuleList::SkipPatterns, 0, Reason::FitsEverything));
             assert_eq!(problems, Vec::from_iter(expected), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn page_rule_says_that_it_never_matches() {
+        let problems = |rule: &str| {
+            let (_, problems) = compile(RuleSpec {
+                skip_pages: strs(&[rule]),
+                ..Default::default()
+            });
+            problems
+        };
+        for rule in [
+            "ann@bank.example",
+            "ann@bank.example/a",
+            "https://ann@bank.example",
+            "*://ann:x@bank.example/",
+            "data:text/html",
+            "Chrome:settings",
+            "javascript:*",
+            r"https:\\bank.example",
+            "https:bank.example",
+        ] {
+            let expected = problem(RuleList::SkipPages, 0, Reason::NotAWebAddress);
+            assert_eq!(problems(rule), [expected], "{rule}");
+        }
+        for rule in [
+            "@ann",
+            "*@ann",
+            "social.example/@ann",
+            "https://social.example/@ann",
+            "https://a.example#a@b",
+            "a.example?to=ann@b.example",
+            "localhost:8080",
+            "bank.example:8443/a",
+            "Special:Search",
+            "File:Keys.txt",
+            "https:*",
+            "http:",
+        ] {
+            assert_eq!(problems(rule), [], "{rule}");
         }
     }
 
