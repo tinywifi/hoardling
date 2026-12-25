@@ -423,6 +423,7 @@ fn case(name: &str) -> (State, Facts<'static>) {
     };
     let copy = Some(Path::new(COPY));
     let touch_id = Some(Reader::TouchId);
+    let left = |is_open, last_key| Left { is_open, last_key };
     let state = match name {
         "locked" | "wrong" | "checking" | "shown" => State::Locked,
         "login-refused" => {
@@ -532,13 +533,14 @@ fn case(name: &str) -> (State, Facts<'static>) {
             State::Encrypted
         }
         "decrypted" => State::Decrypted { has_backups: true },
-        "failed-full" => State::Failed(Failed::NoRoom, Left::Open),
-        "failed-damaged" => State::Failed(Failed::Damaged(Old::Readable), Left::Open),
-        "failed-closed" => State::Failed(Failed::InUse, Left::Closed),
-        "failed-only-key" => State::Failed(Failed::InUse, Left::OnlyKey),
+        "failed-full" => State::Failed(Failed::NoRoom, left(true, false)),
+        "failed-damaged" => State::Failed(Failed::Damaged(Old::Readable), left(true, false)),
+        "failed-damaged-last-key" => State::Failed(Failed::Damaged(Old::Unknown), left(true, true)),
+        "failed-closed" => State::Failed(Failed::InUse, left(false, false)),
+        "failed-last-key" => State::Failed(Failed::InUse, left(false, true)),
         "failed-copy" => {
             facts.plain_copy = copy;
-            State::Failed(Failed::Copy, Left::Open)
+            State::Failed(Failed::Copy, left(true, false))
         }
         "failed-aside" => State::AsideFailed { open: false },
         "failed-backups" => State::BackupsKept(2),
@@ -1600,8 +1602,8 @@ fn a_lost_key_file_leaves_one_way_out_that_needs_no_password() {
 #[test]
 fn the_last_key_is_tried_again() {
     let fixture = Fixture::new();
-    fixture.show("failed-only-key");
-    for key in ["fail.in-use", "fail.only-key", "not-recording"] {
+    fixture.show("failed-last-key");
+    for key in ["fail.in-use", "fail.last-key", "not-recording"] {
         assert!(fixture.reads(&fixture.say(key)), "{key}");
     }
     let buttons = labels(&fixture.sheet, AccessibleRole::Button);
@@ -2153,7 +2155,8 @@ const STATES: &[&str] = &[
     "failed-full",
     "failed-damaged",
     "failed-closed",
-    "failed-only-key",
+    "failed-damaged-last-key",
+    "failed-last-key",
     "failed-copy",
     "failed-aside",
     "failed-backups",
@@ -2344,7 +2347,7 @@ fn long_words_stay_inside_the_smallest_window_and_every_control_can_be_reached()
         "off-login",
         "encrypted-copy",
         "failed-damaged",
-        "failed-only-key",
+        "failed-last-key",
         "failed-backups",
     ];
     for (state, times) in fullest
@@ -2486,7 +2489,7 @@ fn pictures() {
         "off-login",
         "encrypted-copy",
         "failed-damaged",
-        "failed-only-key",
+        "failed-last-key",
         "failed-backups",
     ];
     for state in warnings {

@@ -441,7 +441,7 @@ locked = "The history is locked. Type its password to open it."
 gone = "The history is gone: its file is missing, or its beginning is damaged. A damaged file was kept in the same folder under another name."
 gone-backup = "If you have a backup, copy it to {file} and press “Try again”. If that backup can be read without a password, the history is not encrypted after that."
 gone-new = "Without a backup, the password of the lost history starts a new, empty one that is encrypted in the same way."
-all-gone = "The history is gone, and its key file too. If you moved them, put both back, so that the history is {file} again, and press “Try again”."
+all-gone = "The history is gone, and its key file too. Connect their drive if it is missing, or put both back if you moved them, so that the history is {file} again. Then press “Try again”."
 all-gone-new = "If you have a backup, choose it. Without one you can start a new, empty history. It is not encrypted, and you can turn encryption on for it afterwards."
 not-recording = "Nothing you copy is recorded until the history is open."
 password = "Password"
@@ -566,7 +566,8 @@ copy = "The new file did not become a complete copy, so it was thrown away. Try 
 link = "The history is only a link to a file in another place, so it was not encrypted. Quit Hoardling, put the file itself where the link is, and try again."
 unexpected = "It did not work. Try again, and check that Hoardling may write to the folder of the history and that its drive has room."
 unchanged = "Nothing was changed. The history is as it was."
-only-key = "The history is closed now and its key file is lost, so only Hoardling still has the key. Do not quit it, or nobody can open the history again."
+last-key = "The history is closed now and its key file is lost, so only Hoardling still has the key. Do not quit it, or nobody can open the history again."
+damaged-last-key = "A part of this history is damaged, so its encryption cannot be turned off, and its key file is lost. Put the right key file back, or export the clips before you quit Hoardling."
 password-unsure = "The password could not be saved. Try the new one at the next start, and the old one if that does not open the history."
 
 [say.unlock.change]

@@ -1066,7 +1066,7 @@ locked = "Der Verlauf ist gesperrt. Geben Sie sein Passwort ein, um ihn zu öffn
 gone = "Der Verlauf ist weg: Seine Datei fehlt, oder ihr Anfang ist beschädigt. Eine beschädigte Datei wurde im selben Ordner unter einem anderen Namen aufgehoben."
 gone-backup = "Wenn Sie eine Sicherung haben, kopieren Sie sie nach {file} und klicken Sie auf „Erneut versuchen“. Lässt sich diese Sicherung ohne Passwort lesen, ist der Verlauf danach nicht verschlüsselt."
 gone-new = "Ohne Sicherung beginnt mit dem Passwort des verlorenen Verlaufs ein neuer, leerer, der genauso verschlüsselt ist."
-all-gone = "Der Verlauf ist weg und seine Schlüsseldatei auch. Falls Sie beide verschoben haben, legen Sie sie zurück, sodass der Verlauf wieder {file} ist, und klicken Sie auf „Erneut versuchen“."
+all-gone = "Der Verlauf ist weg und seine Schlüsseldatei auch. Schließen Sie den Datenträger an, falls er fehlt, oder legen Sie beide zurück, falls Sie sie verschoben haben, sodass der Verlauf wieder {file} ist. Klicken Sie dann auf „Erneut versuchen“."
 all-gone-new = "Wenn Sie eine Sicherung haben, wählen Sie sie aus. Ohne Sicherung können Sie einen neuen, leeren Verlauf beginnen. Er ist nicht verschlüsselt, und Sie können die Verschlüsselung danach für ihn einschalten."
 not-recording = "Solange der Verlauf nicht offen ist, wird nichts aufgezeichnet, was Sie kopieren."
 password = "Passwort"
@@ -1191,7 +1191,8 @@ copy = "Die neue Datei wurde keine vollständige Kopie und deshalb verworfen. Ve
 link = "Der Verlauf ist nur ein Link auf eine Datei an einem anderen Ort und wurde deshalb nicht verschlüsselt. Beenden Sie Hoardling, legen Sie die Datei selbst an die Stelle des Links und versuchen Sie es erneut."
 unexpected = "Das hat nicht geklappt. Versuchen Sie es erneut und prüfen Sie, ob Hoardling in den Ordner des Verlaufs schreiben darf und ob dort noch Platz ist."
 unchanged = "Es wurde nichts geändert. Der Verlauf ist wie vorher."
-only-key = "Der Verlauf ist jetzt geschlossen und seine Schlüsseldatei verloren. Nur Hoardling hat noch den Schlüssel. Beenden Sie es nicht, sonst kann niemand den Verlauf je wieder öffnen."
+damaged-last-key = "Ein Teil dieses Verlaufs ist beschädigt, deshalb lässt sich seine Verschlüsselung nicht ausschalten, und seine Schlüsseldatei ist verloren. Legen Sie die richtige Schlüsseldatei zurück oder exportieren Sie die Clips, bevor Sie Hoardling beenden."
+last-key = "Der Verlauf ist jetzt geschlossen und seine Schlüsseldatei verloren. Nur Hoardling hat noch den Schlüssel. Beenden Sie es nicht, sonst kann niemand den Verlauf je wieder öffnen."
 password-unsure = "Das Passwort konnte nicht gespeichert werden. Versuchen Sie beim nächsten Start das neue, und das alte, falls das neue den Verlauf nicht öffnet."
 
 [say.unlock.change]
