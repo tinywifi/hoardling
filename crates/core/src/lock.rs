@@ -339,7 +339,8 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
 
 /// Finishes or undoes what an interrupted change left, and tells what there is to open. Has to
 /// run before every opening, or a history that lost its name on a drive without hard links would
-/// be taken for a new one. After an error, the history must not be opened.
+/// be taken for a new one. After an error, the history must not be opened. Never while this program
+/// has it open, see `is_encrypted`.
 pub fn clean_up(db: &Path) -> Result<Found, LockError> {
     let _alone = alone(db)?;
     finish_or_undo(db)?;
@@ -395,16 +396,16 @@ fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
     }
     let (plain, encrypted) = (is_plain(db)?, is_encrypted(db)?);
     // The new history never went live, whatever state it is in.
-    let new_is_gone = discard(&new, encrypted);
+    let new_is_gone = discard(&new, !plain);
     if plain || encrypted {
         settle(db)?;
     }
     if plain {
         remove(&beside(db, ".key"))?;
     }
-    // Before the swap, `.old` is the live file under a second name. But then it is as encrypted
-    // as the live one, so this never overwrites a history that is in use.
-    discard(old, encrypted)?;
+    // Before the swap, `.old` is the live file under a second name. But then both are readable or
+    // both are encrypted, so this never overwrites a history that is in use.
+    discard(old, !plain)?;
     settle_folder(db);
     new_is_gone
 }
@@ -580,8 +581,8 @@ impl KeyFile {
     }
 }
 
-// The settings, the salt, the nonce, the encrypted key, its tag and a checksum. The tag covers the settings
-// too, and tells a wrong password from a damaged database, which SQLCipher cannot.
+// The settings, the salt, the nonce, the encrypted key, its tag and a checksum. The tag covers
+// the settings too, and tells a wrong password from a damaged database, which SQLCipher cannot.
 fn wrap(key: &DbKey, password: &str) -> Result<String, LockError> {
     let (mut salt, mut nonce) = ([0; 16], [0; 24]);
     random(&mut salt)?;
