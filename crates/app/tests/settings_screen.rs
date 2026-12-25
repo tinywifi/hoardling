@@ -1846,6 +1846,102 @@ fn an_entry_that_would_stop_recording_is_refused() {
     assert_eq!(fixture.frame.global::<Settings>().get_notice().text, "");
 }
 
+#[test]
+fn paused_recording_is_said_above_the_rows() {
+    let fixture = Fixture::with(stored::Settings {
+        skip_apps: vec!["ok.exe".into(), "tools/a.exe".into()],
+        ..stored::Settings::default()
+    });
+    fixture.resize(480.0, 260.0);
+    fixture.show();
+    let bar = "Recording is paused because of \u{201c}Apps to leave out\u{201d}.";
+    let notice = || fixture.part(AccessibleRole::Button, &format!("{bar} Change"));
+    // It stays in sight, and its keys lead to the entry.
+    let at = area(&notice());
+    fixture.scroll(-9000.0);
+    assert_eq!(area(&notice()), at);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.kind(), SettingKind::Notice);
+    fixture.press(Key::Return);
+    settle();
+    assert_eq!(fixture.keeper.borrow().section, "privacy");
+    assert_eq!(fixture.focus().0, "skip-apps");
+    // The entry and the sentence together are higher than the small page.
+    fixture.resize(720.0, 440.0);
+    let why = "tools/a.exe: Give the whole path, or only the name of the program. Recording is paused until you correct it.";
+    let said = fixture.part(AccessibleRole::Text, why);
+    let polite = Some(slint::language::AccessibleLiveness::Polite);
+    assert_eq!(said.accessible_live_region(), polite);
+    let list = fixture.part(AccessibleRole::List, "Apps to leave out");
+    assert!(list.accessible_description().unwrap().ends_with(why));
+
+    // Corrected, both are gone.
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.settings().skip_apps, ["ok.exe"]);
+    assert!(!fixture.has(AccessibleRole::Text, why));
+    assert!(!fixture.has(AccessibleRole::Button, &format!("{bar} Change")));
+
+    // A file that could not be read is a matter for the status screen.
+    settle();
+    fixture.keeper.borrow_mut().loaded.pause_recording = true;
+    fixture.show();
+    assert!(fixture.page().holds(fixture.spot()));
+    let bar = "Recording is paused, because the settings could not be read whole. Details";
+    fixture.click_on(AccessibleRole::Button, bar);
+    assert_eq!(fixture.calls(), ["open status"]);
+
+    // Without a word it leads nowhere and takes no focus.
+    fixture.keeper.borrow_mut().loaded.pause_recording = false;
+    fixture.keeper.borrow_mut().unsaved = true;
+    fixture.go_to("history");
+    let bar = "The settings could not be saved, so the last changes are lost when Hoardling quits.";
+    fixture.part(AccessibleRole::Text, bar);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.focus().0, "max-age-days");
+}
+
+#[test]
+fn a_notice_leaves_the_control_in_focus_in_view() {
+    let fixture = Fixture::new();
+    fixture.resize(480.0, 260.0);
+    settle();
+    fixture.tab_to("max-history-mb", "");
+    let before = fixture.page().height;
+    fixture.keeper.borrow_mut().loaded.pause_recording = true;
+    fixture.show();
+    let page = fixture.page();
+    assert!(page.height < before - 20.0, "{page:?}");
+    let field = area(&fixture.part(AccessibleRole::Spinbox, "Size of the history, MB"));
+    assert!(page.holds(field), "{field:?} in {page:?}");
+}
+
+#[test]
+fn a_switch_that_the_system_turned_off_says_so() {
+    let fixture = Fixture::with(stored::Settings {
+        autostart: true,
+        ..stored::Settings::default()
+    });
+    let why = "Windows has turned it off.";
+    fixture.keeper.borrow_mut().faults = vec![Fault {
+        id: "autostart",
+        on: Some(false),
+        sentence: why.to_string(),
+    }];
+    fixture.go_to("system");
+    let start = fixture.part(AccessibleRole::Switch, "Start at login");
+    assert_eq!(start.accessible_checked(), Some(false));
+    fixture.part(AccessibleRole::Text, why);
+
+    // The history is not encrypted before there is a password.
+    fixture.go_to("privacy");
+    fixture.tab_to("encrypted-database", "");
+    fixture.press(Key::Return);
+    assert!(!fixture.settings().encrypted_database);
+    assert_eq!(fixture.calls(), ["open encryption for encrypted-database"]);
+}
+
 struct Screen(Rc<MinimalSoftwareWindow>);
 
 impl Platform for Screen {
