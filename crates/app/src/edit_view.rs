@@ -622,6 +622,33 @@ mod tests {
         assert_eq!(qr_picture("hi", 1).unwrap().side as usize, modules);
     }
 
+    /// What a scanner reads from the finished picture.
+    fn scanned(picture: &Picture) -> Vec<u8> {
+        let side = picture.side as usize;
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| {
+            picture.pixels[(y * side + x) * 4]
+        });
+        let grids = image.detect_grids();
+        assert_eq!(grids.len(), 1);
+        let mut bytes = Vec::new();
+        grids[0].decode_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_scanner_reads_back_exactly_the_bytes_of_the_clip() {
+        for text in [
+            "こんにちは世界、これは日本語のテキストです。".to_string(),
+            "Съешь же ещё этих мягких французских булок".into(),
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{1F600}".repeat(20),
+            "aABCDEFGHIJ".repeat(268),
+            "a".repeat(2953),
+        ] {
+            let picture = qr_picture(&text, 800).unwrap();
+            assert_eq!(scanned(&picture), text.as_bytes());
+        }
+    }
+
     #[test]
     fn a_text_too_long_for_a_code_is_told_how_long_it_may_be() {
         assert!(qr_picture(&"a".repeat(2953), 100).is_ok());

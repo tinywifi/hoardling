@@ -56,6 +56,8 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 global-hotkey.workspace = true
 minisign.workspace = true
+rqrr.workspace = true
+tempfile.workspace = true
 
 # The tests start their own executable as the child process, which the
 # standard harness does not allow.
