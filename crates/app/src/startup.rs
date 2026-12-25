@@ -1,8 +1,8 @@
 use crate::cli::Command;
-use crate::instance::{self, Answer, Claim, Server};
+use crate::instance::{self, Answer, Claim, Client, Server};
 use crate::update::{Fetch, Update, UpdateError, latest};
 use hoardling_core::{Opened, Store};
-use hoardling_sys::Error;
+use hoardling_sys::{Error, volume};
 use slint::Timer;
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -13,27 +13,86 @@ const TRY_AGAIN: Duration = Duration::from_secs(1);
 
 pub use hoardling_sys::autostart::Entry as LoginEntry;
 
-/// The place of the first instance, or as an error what the one that has it answered.
-pub fn first_or_sent(dir: &Path, command: &Command) -> Result<Server, Answer> {
+/// `quit` has to arrive also if `instance::claim` refuses the folder, so it does not ask for that.
+pub fn quit(dir: &Path) -> Answer {
+    let send = |client: Client| client.send(&Command::Quit);
+    match instance::running(dir).and_then(|running| running.map(send).transpose()) {
+        Ok(answer) => answer.unwrap_or(Ok(Vec::new())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Lets the copy that started this one as administrator end first. An error is all that is left to
+/// say.
+pub fn wait_for_old(starter: u32) -> Result<(), Answer> {
+    #[cfg(windows)]
+    {
+        use hoardling_sys::windows::elevate::{Starter, wait_for_starter};
+        match wait_for_starter(starter, WAIT_FOR_OLD) {
+            Starter::Ended => Ok(()),
+            Starter::StillRunning => Err(Err(OLD_STAYS.into())),
+            // That one sees it end and tells the person.
+            Starter::NotOurs => Err(Ok(Vec::new())),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = starter;
+        Ok(())
+    }
+}
+
+/// Comes before `first_or_sent`, which already writes to the folder. The error is for the person.
+pub fn check_place(dir: &Path) -> Result<(), String> {
+    let volume = Volume::of(volume::is_remote(dir), || volume::is_removable(dir));
+    may_open_on(volume, dir)
+}
+
+fn may_open_on(volume: Volume, dir: &Path) -> Result<(), String> {
+    let place = history_place(volume);
+    if place.open {
+        return Ok(());
+    }
+    let note = place.note.unwrap_or_default();
+    Err(format!("{note} The data folder is {}", dir.display()))
+}
+
+/// The place of the first instance and its folder, or as an error what the one that has the place
+/// answered. Use only that folder from then on. The text is that of `instance::claim`, for the
+/// person in both cases.
+pub fn first_or_sent(
+    dir: &Path,
+    command: &Command,
+) -> (Result<(Server, PathBuf), Answer>, Option<String>) {
     let opens = matches!(command, Command::Start { hidden: false } | Command::Show);
     if opens {
         allow_to_come_forward();
     }
+    let mut notice = None;
     let mut tries = 0;
-    loop {
+    let first = loop {
         tries += 1;
-        let client = match instance::claim(dir) {
-            Ok((Claim::First(server), ..)) => return Ok(server),
-            Ok((Claim::Running(client), ..)) => client,
-            Err(e) => return Err(Err(format!("{} cannot be used: {e}", dir.display()))),
+        let (claim, place, told) = match instance::claim(dir) {
+            Ok(claimed) => claimed,
+            Err(e) => break Err(Err(format!("{} cannot be used: {e}", dir.display()))),
+        };
+        // The second time the folder is closed already, and there is nothing to tell.
+        notice = notice.or(told);
+        let client = match claim {
+            Claim::First(server) => break Ok((server, place)),
+            Claim::Running(_) if matches!(command, Command::Elevated(..)) => {
+                break Err(Err(OLD_STAYS.into()));
+            }
+            Claim::Running(client) => client,
         };
         match client.send(command) {
-            Ok(answer) => return Err(answer),
+            Ok(answer) => break Err(answer),
             // It was about to end. Only a start can safely be sent twice.
             Err(_) if opens && tries == 1 => {}
-            Err(e) => return Err(Err(e.to_string())),
+            Err(e) => break Err(Err(e.to_string())),
         }
-    }
+    };
+    (first, notice)
 }
 
 /// Opens the history for `then`. As long as that fails in a way that may pass, it tries again until
@@ -578,6 +637,8 @@ pub fn win_v_failed(error: &Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_folder::HISTORY;
+    use crate::data_folder::tests::{not_tested, open_up};
     use minisign::{KeyAlgorithm, KeyPair};
     use std::cell::Cell;
 
@@ -678,7 +739,38 @@ mod tests {
             let open = matches!(volume, Volume::Local | Volume::Removable);
             assert_eq!(place.open, open, "{volume:?}");
             assert_eq!(place.note.is_none(), volume == Volume::Local);
+            let refused = may_open_on(volume, Path::new("shared"));
+            assert_eq!(refused.is_ok(), open);
+            assert!(refused.err().is_none_or(|why| why.ends_with("shared")));
         }
+        assert_eq!(check_place(tempfile::tempdir().unwrap().path()), Ok(()));
+    }
+
+    #[test]
+    fn a_folder_that_was_open_is_told_whoever_has_the_place() {
+        if volume::lends_rights() {
+            not_tested("it needs a start without administrator rights");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(HISTORY), "").unwrap();
+        open_up(dir.path());
+        let (first, notice) = first_or_sent(dir.path(), &Command::Hide);
+        let (server, place) = first.unwrap();
+        assert!(notice.unwrap().contains("open to other accounts"));
+        assert_eq!(place, crate::data_folder::resolve(dir.path()).unwrap());
+
+        server.listen(|| false, |_| Ok(b"hidden".into())).unwrap();
+        open_up(dir.path());
+        let (second, notice) = first_or_sent(dir.path(), &Command::Hide);
+        assert_eq!(second.err(), Some(Ok(b"hidden".into())));
+        assert!(notice.is_some());
+
+        // The one that it waited for has the place still, or another one was faster.
+        let elevated = Command::Elevated(dir.path().into(), 1);
+        let (second, notice) = first_or_sent(dir.path(), &elevated);
+        assert_eq!(second.err(), Some(Err(OLD_STAYS.into())));
+        assert_eq!(notice, None);
     }
 
     #[cfg(unix)]

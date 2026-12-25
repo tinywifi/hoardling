@@ -2,7 +2,7 @@
 
 use hoardling::cli;
 use hoardling::instance::{Claim, claim};
-use hoardling::startup::first_or_sent;
+use hoardling::startup::{first_or_sent, quit};
 use hoardling::view;
 use std::path::Path;
 use std::process::{Child, Command, exit};
@@ -54,18 +54,25 @@ fn start_old_one(dir: &Path) -> Child {
 fn quit_ends_when_the_old_one_has_ended() {
     let dir = tempfile::tempdir().unwrap();
     let mut old = start_old_one(dir.path());
-    let answer = first_or_sent(dir.path(), &cli::Command::Quit).err();
-    assert_eq!(answer, Some(Ok(Vec::new())));
+    assert_eq!(quit(dir.path()), Ok(Vec::new()));
     assert!(matches!(claim(dir.path()), Ok((Claim::First(_), ..))));
     old.wait().unwrap();
 
     // A start that comes before the end takes the place itself.
     let mut old = start_old_one(dir.path());
     thread::scope(|scope| {
-        scope.spawn(|| first_or_sent(dir.path(), &cli::Command::Quit).err());
+        scope.spawn(|| quit(dir.path()));
         thread::sleep(TAKES / 2);
         let start = cli::Command::Start { hidden: false };
-        assert!(first_or_sent(dir.path(), &start).is_ok());
+        assert!(first_or_sent(dir.path(), &start).0.is_ok());
     });
     old.wait().unwrap();
+}
+
+#[test]
+fn quit_without_anybody_to_end_makes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    assert_eq!(quit(&data), Ok(Vec::new()));
+    assert!(!data.exists());
 }

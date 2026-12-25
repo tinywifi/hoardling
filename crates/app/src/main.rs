@@ -2,17 +2,18 @@
 
 use hoardling::cli::{self, Command};
 use hoardling::cli_output;
+use hoardling::data_folder::HISTORY;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
 use hoardling::log;
 use hoardling::settings::{self, Settings};
-use hoardling::startup::{first_or_sent, open_history};
+use hoardling::startup::{self, first_or_sent, open_history};
 use hoardling::view::{self, View};
 use hoardling_core::{Error, Opened};
 use hoardling_sys::autostart;
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, IsTerminal};
-use std::path::Path;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,37 +25,73 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     // For the uninstaller, so it is not in the help.
     if args == ["give-back-win-v"] {
-        return print(give_back_win_v());
+        return print(give_back_win_v(), None);
     }
     let command = match cli::parse(args) {
-        Ok(Command::Help) => return print(Ok(cli::HELP.into())),
-        Ok(Command::Version) => return print(Ok(format!("{}\n", cli::VERSION).into())),
+        Ok(Command::Help) => return print(Ok(cli::HELP.into()), None),
+        Ok(Command::Version) => return print(Ok(format!("{}\n", cli::VERSION).into()), None),
         Ok(command) => command,
-        Err(e) => return print(Err(e)),
+        Err(e) => return print(Err(e), None),
     };
-    let dir = settings::data_dir();
-    match first_or_sent(&dir, &command) {
-        Err(answer) => print(answer),
-        Ok(server) => match command {
-            Command::Start { hidden } => run(&dir, server, hidden),
-            Command::Show => run(&dir, server, false),
-            Command::Hide | Command::Quit => ExitCode::SUCCESS,
-            _ => print(Err("Hoardling is not running".into())),
-        },
+    let (dir, waited) = match &command {
+        // It does not get our environment, so the folder can be another one than ours.
+        Command::Elevated(folder, old) => (folder.clone(), startup::wait_for_old(*old)),
+        _ => (settings::data_dir(), Ok(())),
+    };
+    if command == Command::Quit {
+        return print(startup::quit(&dir), None);
     }
+    let hidden = command == Command::Start { hidden: true };
+    let starts = matches!(
+        command,
+        Command::Start { .. } | Command::Elevated(..) | Command::Show
+    );
+    let may_begin = waited.and_then(|()| startup::check_place(&dir).map_err(Err));
+    let (first, notice) = match may_begin {
+        Ok(()) => first_or_sent(&dir, &command),
+        Err(answer) => (Err(answer), None),
+    };
+    let answer = match first {
+        Ok((server, dir)) if starts => return run(dir, server, hidden, notice),
+        Ok(_) if command == Command::Hide => Ok(Vec::new()),
+        Ok(_) => Err("Hoardling is not running".into()),
+        Err(answer) => answer,
+    };
+    let why = together(answer.as_ref().err(), notice.as_ref());
+    let code = print(answer, notice);
+    // Whoever started it from the desktop sees nothing of what was printed.
+    if starts && !why.is_empty() {
+        let shown = slint::spawn_local(async move { view::give_up(&why, end) });
+        let _ = shown.map(|_| slint::run_event_loop_until_quit());
+    }
+    code
 }
 
-fn run(dir: &Path, server: Server, hidden: bool) -> ExitCode {
-    log::keep_in(dir);
-    let folder = dir.to_path_buf();
+fn together(why: Option<&String>, notice: Option<&String>) -> String {
+    let why = why.map(|why| format!("{}.", why.trim_end_matches('.')));
+    let all: Vec<&str> = why.iter().chain(notice).map(String::as_str).collect();
+    all.join(" ")
+}
+
+/// `folder` is the one that `instance::claim` gave. Nothing may be read or written elsewhere.
+fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) -> ExitCode {
+    log::keep_in(&folder);
     // The system's icons and hotkeys need an event loop that is running.
     let started = slint::spawn_local(async move {
         // Nobody waits in front of the screen for one that starts with the computer.
         let patience = Duration::from_secs(if hidden { 30 } else { 5 });
-        let database = folder.join("hoardling.db");
-        open_history(database, Instant::now() + patience, move |opened| {
-            follow(start(&folder, hidden, opened), server);
-        });
+        open_history(
+            folder.join(HISTORY),
+            Instant::now() + patience,
+            move |opened| {
+                let started = start(&folder, hidden, opened, notice.as_deref());
+                // It may exist only this once.
+                follow(
+                    started.map_err(|why| together(Some(&why), notice.as_ref())),
+                    server,
+                );
+            },
+        );
     });
     let ran = started
         .map_err(|e| e.to_string())
@@ -62,7 +99,10 @@ fn run(dir: &Path, server: Server, hidden: bool) -> ExitCode {
     View::uninstall();
     match ran {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => print(Err(format!("Hoardling cannot open windows here: {e}"))),
+        Err(e) => print(
+            Err(format!("Hoardling cannot open windows here: {e}")),
+            None,
+        ),
     }
 }
 
@@ -99,7 +139,12 @@ fn end_or_explain(command: &Command, why: &str) -> Answer {
 }
 
 /// Says whether the command line may do more than open the window.
-fn start(dir: &Path, hidden: bool, opened: Result<Opened, Error>) -> Result<bool, String> {
+fn start(
+    dir: &Path,
+    hidden: bool,
+    opened: Result<Opened, Error>,
+    notice: Option<&str>,
+) -> Result<bool, String> {
     let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
     let loaded = Settings::load(dir);
     let paused = loaded.pause_recording;
@@ -110,6 +155,9 @@ fn start(dir: &Path, hidden: bool, opened: Result<Opened, Error>) -> Result<bool
     .map_err(|e| format!("Hoardling cannot follow the clipboard: {e}"))?;
     let view = View::new(opened.store, loaded, platform, view::post)
         .map_err(|e| format!("Hoardling cannot start: {e}"))?;
+    if let Some(notice) = notice {
+        view.tell(notice);
+    }
     if let Some(old) = opened.recovered_from {
         view.tell(&format!(
             "The history was damaged, so this is a new one. The damaged file is now {}.",
@@ -146,10 +194,13 @@ fn give_back_win_v() -> Answer {
     Err("Win+V is only there on Windows".into())
 }
 
-fn print(answer: Answer) -> ExitCode {
+fn print(answer: Answer, notice: Option<String>) -> ExitCode {
     #[cfg(windows)]
     cli::attach_console();
     let (mut out, mut err) = (io::stdout(), io::stderr());
+    if let Some(notice) = notice {
+        let _ = writeln!(err, "{notice}");
+    }
     let terminal = out.is_terminal();
     cli_output::report(answer, terminal, &mut out, &mut err).into()
 }

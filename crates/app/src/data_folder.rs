@@ -319,7 +319,7 @@ pub(crate) mod tests {
 
     /// Unlike `eprintln`, this is also shown for a test that passes.
     #[track_caller]
-    fn not_tested(why: &str) {
+    pub(crate) fn not_tested(why: &str) {
         let at = std::panic::Location::caller();
         let _ = writeln!(io::stderr(), "NOT TESTED, because {why}: {at}");
     }
