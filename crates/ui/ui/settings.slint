@@ -223,6 +223,8 @@ component Problem inherits HorizontalLayout {
 component Answer inherits Described {
     in property <string> text;
     in property <string> question;
+    // Tab passes over it, or whoever types one limit after the other says yes with the next Enter.
+    in property <bool> deletes;
     callback chosen();
 
     names-itself: true;
@@ -246,6 +248,7 @@ component Answer inherits Described {
 
         scope := FocusScope {
             focus-on-click: false;
+            focus-on-tab-navigation: !root.deletes;
             key-pressed(event) => {
                 if !Keys.press(event) {
                     return reject;
@@ -435,10 +438,18 @@ component Control inherits VerticalLayout {
     if root.line.kind == SettingKind.number: FocusScope {
         // The answer in focus.
         property <int> at;
+        // Where the last arrow key leads, and how many there were.
+        property <int> to;
+        property <int> steps;
 
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(event) => {
+            if Settings.focused.kind == SettingKind.answer && (event.text == Key.LeftArrow || event.text == Key.RightArrow) && Keys.alone(event) {
+                self.to = event.text == Key.RightArrow ? 1 : 0;
+                self.steps += 1;
+                return accept;
+            }
             if !root.asks || event.text != Key.Escape {
                 return reject;
             }
@@ -502,16 +513,19 @@ component Control inherits VerticalLayout {
                     text: root.line.question;
                 }
 
-                for delete[index] in [true, false]: VerticalLayout {
+                for delete[index] in [false, true]: VerticalLayout {
                     alignment: start;
 
                     Answer {
                         property <SettingInFocus> here: { kind: SettingKind.answer, id: root.id, part: root.part, open: true };
+                        property <int> called: to == index ? steps : 0;
 
                         height: 23px;
+                        deletes: delete;
                         text: delete ? root.line.delete : root.line.keep;
                         question: root.line.question;
                         chosen => { answer(delete); }
+                        changed called => { if self.called > 0 { self.focus(); } }
                         changed focused => {
                             if self.focused {
                                 at = index;

@@ -1681,8 +1681,9 @@ fn a_question_is_answered_by_keyboard_but_not_by_chance() {
     fixture.type_text("5");
     fixture.press(Key::Return);
     assert!(fixture.is_open());
-    // Tab and Enter right after it were meant for something else.
+    // Keys right after it were meant for something else.
     fixture.press(Key::Tab);
+    fixture.press(Key::RightArrow);
     assert_eq!(fixture.kind(), SettingKind::Answer);
     fixture.press(Key::Return);
     fixture.press(" ");
@@ -1697,24 +1698,27 @@ fn a_question_is_answered_by_keyboard_but_not_by_chance() {
     assert_eq!(fixture.focus().0, "max-clips");
     assert!(!fixture.is_open());
 
-    // The second one keeps the old value, and so does Esc, also from the field.
+    // The first one keeps the old value, and so does Esc from anywhere.
     let fixture = hoarder();
-    for keep in 0..3 {
+    let (left, right) = (Key::LeftArrow, Key::RightArrow);
+    let ways: [&[Key]; 6] = [
+        &[Key::Tab, Key::Return],
+        &[Key::Tab, left, Key::Return],
+        &[Key::Tab, right, right, left, Key::Return],
+        &[Key::Tab, Key::Escape],
+        &[Key::Tab, right, Key::Escape],
+        &[Key::Escape],
+    ];
+    for way in ways {
         fixture.tab_to("max-clips", "");
         fixture.type_text("5");
         fixture.press(Key::Return);
         settle();
-        if keep < 2 {
-            fixture.press(Key::Tab);
-            fixture.press(Key::Tab);
-            assert_eq!(fixture.kind(), SettingKind::Answer);
-        }
-        match keep {
-            0 => fixture.press(Key::Return),
-            _ => fixture.press(Key::Escape),
+        for key in way {
+            fixture.press(*key);
         }
         assert_eq!(fixture.settings().max_clips, Some(5000));
-        assert!(!fixture.has(AccessibleRole::Text, LOST), "{keep}");
+        assert!(!fixture.has(AccessibleRole::Text, LOST));
         assert_eq!(fixture.focus().0, "max-clips");
         assert_eq!(fixture.calls(), [""; 0]);
         settle();
@@ -1748,6 +1752,65 @@ fn a_question_is_answered_by_keyboard_but_not_by_chance() {
     assert_eq!(fixture.focus(), ("kind-limits".into(), "image".into()));
 }
 
+/// With 150 ms between the keys, as somebody types who does not look up.
+#[test]
+fn the_next_number_answers_no_question() {
+    i_slint_backend_testing::init_no_event_loop();
+    let type_on = |fixture: &Fixture, keys: &[&str]| {
+        for key in keys {
+            wait(150);
+            fixture.press(*key);
+        }
+    };
+    let (tab, back) = (
+        SharedString::from(Key::Tab),
+        SharedString::from(Key::Backtab),
+    );
+
+    // On to the next limit.
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
+    type_on(&fixture, &["5", "0", "0", "\n", &tab, "2", "0", "0", "\n"]);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+
+    // On to the next field, where the question comes up, and back to put the slip right.
+    let fixture = hoarder();
+    fixture.tab_to("max-clips", "");
+    type_on(&fixture, &["5", &tab, &back, "5", "0", "0", "\n"]);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+
+    // Tab and Shift+Tab pass over the one that deletes.
+    settle();
+    fixture.enter("5");
+    settle();
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.kind(), SettingKind::Answer);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.focus().0, "max-history-mb");
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Backtab);
+    assert_eq!(fixture.focus().0, "max-clips");
+    assert_eq!(fixture.kind(), SettingKind::Number);
+}
+
+#[test]
+fn a_screen_reader_can_give_both_answers() {
+    i_slint_backend_testing::init_no_event_loop();
+    for (answer, limit) in [("Keep 5,000", 5000), ("Delete them", 5)] {
+        let fixture = hoarder();
+        fixture.tab_to("max-clips", "");
+        fixture.enter("5");
+        settle();
+        let answer = fixture.part(AccessibleRole::Button, answer);
+        // It says what is answered, wherever somebody comes from.
+        assert_eq!(answer.accessible_description().unwrap(), LOST);
+        answer.invoke_accessible_default_action();
+        wait(1);
+        assert_eq!(fixture.settings().max_clips, Some(limit));
+        assert!(!fixture.has(AccessibleRole::Text, LOST));
+        assert_eq!(fixture.focus().0, "max-clips");
+    }
+}
 #[test]
 fn leaving_keeps_the_old_limit() {
     i_slint_backend_testing::init_no_event_loop();
@@ -2470,8 +2533,11 @@ fn pictures() {
                     }
                     SettingKind::Choice => &[("\u{2190}\u{2192}", "choose")],
                     SettingKind::List => &[("Enter", "change"), ("Delete", "remove")],
-                    SettingKind::Answer if german => &[("Enter", "w\u{e4}hlen")],
-                    SettingKind::Answer => &[("Enter", "choose")],
+                    SettingKind::Answer if german => &[
+                        ("\u{2190}\u{2192}", "w\u{e4}hlen"),
+                        ("Enter", "\u{fc}bernehmen"),
+                    ],
+                    SettingKind::Answer => &[("\u{2190}\u{2192}", "choose"), ("Enter", "take it")],
                     SettingKind::Sections if german => &[("\u{2191}\u{2193}", "Bereich")],
                     SettingKind::Sections => &[("\u{2191}\u{2193}", "section")],
                     _ => &[],
