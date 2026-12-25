@@ -471,10 +471,9 @@ export component TextScreen inherits Rectangle {
         list.content-y = 0;
     }
 
-    // `Calm` does the same around a page, but the keys of this one come from the search field.
+    // `Calm` does the same around a page, but the keys of this one come from the search field. Every
+    // button still has to hear of a second click, to give the focus back.
     function change() {
-        // For a press that has begun already.
-        Describe.turn-page();
         root.settling = true;
         moment.restart();
     }

@@ -3047,8 +3047,10 @@ fn a_new_clean_up_rule_waits_until_it_is_closed() {
 
 #[test]
 fn a_list_without_a_usable_rule_says_so() {
-    let mut settings = Settings::default();
-    settings.only_apps = strings(&["backup.exe --quiet"]);
+    let settings = Settings {
+        only_apps: strings(&["backup.exe --quiet"]),
+        ..Default::default()
+    };
     let fixture = Fixture::new(settings);
     let sentence = fixture.desk.borrow().lang.say("rules.whole-list", &[]);
     let said = fixture.part(AccessibleRole::Text, &sentence);

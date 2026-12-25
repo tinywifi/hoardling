@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Calm, Dot, Keys, Label, Link, Notice, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Button, Calm, Dot, Keys, Label, Link, Notice, Press, QuietLabel, Switch, Table, TextLine } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 // A line on the left: one of the kinds of rules, or the test of all of them.
@@ -298,9 +298,7 @@ component Kind inherits Rectangle {
 }
 
 // A line of a list of rules.
-component Face inherits TouchArea {
-    // What it stands for. Another rule may come to stand here while the pointer is down.
-    in property <string> subject;
+component Face inherits Press {
     in property <string> name;
     in property <bool> code;
     in property <string> detail;
@@ -311,21 +309,7 @@ component Face inherits TouchArea {
     in property <bool> offered;
     callback chosen();
 
-    property <string> began-on;
-    property <int> began-at;
-
-    pointer-event(event) => {
-        if event.kind == PointerEventKind.down {
-            Describe.close();
-            self.began-on = self.subject;
-            self.began-at = Describe.turns;
-        }
-    }
-    clicked => {
-        if self.began-on == self.subject && self.began-at == Describe.turns {
-            self.chosen();
-        }
-    }
+    acts => { self.chosen(); }
 
     Rectangle {
         height: parent.height - 2px;
