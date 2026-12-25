@@ -1,17 +1,14 @@
-// The app is built without an edition of the Slint language, and so are its parts here. Slint warns
-// about that with a deprecated constant.
-#![allow(deprecated)]
-
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::help::Cost;
 use hoardling::keymap::Keymap;
 use hoardling::lang::Lang;
-use hoardling::palette::{self, Applies, Palette};
+use hoardling::palette::{Applies, Palette};
+use hoardling::screens::commands::pick_rows;
+use hoardling::{Commands, Frame, Hit, KeyHint, MainWindow, PickRow, Theme};
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
 };
@@ -23,217 +20,33 @@ use slint::{
     Rgb8Pixel, SharedString, VecModel,
 };
 
-slint::slint! {
-    import { Theme } from "../../ui/ui/theme.slint";
-    import { Describe, Descriptions } from "../../ui/ui/describe.slint";
-    import { QuietLabel } from "../../ui/ui/parts.slint";
-    import { Commands, CommandsScreen, Hit, PickRow } from "../../ui/ui/commands.slint";
-
-    export { Commands, Describe, Hit, PickRow, Theme }
-
-    export struct KeyHint {
-        key: string,
-        action: string,
-    }
-
-    component Magnifier inherits Rectangle {
-        property <length> stroke: floor(1.1px / 1phx) * 1phx;
-        width: 12px;
-        height: 12px;
-
-        Rectangle {
-            x: 0;
-            y: 0;
-            width: 9px;
-            height: 9px;
-            border-radius: self.width / 2;
-            border-width: root.stroke;
-            border-color: Theme.quiet;
-        }
-
-        for step in ceil(4px / 1phx): Rectangle {
-            x: 7.5px + step * 1phx;
-            y: self.x;
-            width: root.stroke;
-            height: root.stroke;
-            background: Theme.quiet;
-        }
-    }
-
-    // As much of the window as the screen needs around it, with the sizes of main.slint.
-    export component Frame inherits Window {
-        in-out property <string> query <=> input.text;
-        in property <string> count;
-        in property <[KeyHint]> keys;
-        callback search(query: string);
-        callback escaped();
-
-        pure function command(key: string) -> string {
-            return key == Key.UpArrow ? "up" : key == Key.DownArrow ? "down" : key == Key.PageUp ? "page-up" : key == Key.PageDown ? "page-down" : key == Key.Home ? "first" : key == Key.End ? "last" : key == Key.Return ? "paste" : key == Key.F7 ? "scroll-up" : key == Key.F8 ? "scroll-down" : key == Key.F9 ? "scroll-page-up" : key == Key.F10 ? "scroll-page-down" : key == Key.F11 ? "keep" : "";
-        }
-
-        title: "Hoardling";
-        preferred-width: 720px;
-        preferred-height: 440px;
-        min-width: 480px;
-        min-height: 260px;
-        no-frame: true;
-        background: Theme.surface;
-        default-font-size: Theme.body;
-        forward-focus: input;
-
-        Descriptions {
-            VerticalLayout {
-                Rectangle {
-                    height: 48px;
-
-                    Magnifier { x: Theme.edge - 10px - self.width; }
-
-                    count := QuietLabel {
-                        x: parent.width - self.width - 2 * Theme.gap;
-                        width: self.preferred-width;
-                        text: root.count;
-                    }
-
-                    input := TextInput {
-                        x: Theme.edge;
-                        width: count.x - 2 * Theme.gap - self.x;
-                        color: Theme.text;
-                        font-size: 15px;
-                        text-cursor-width: 2px;
-                        vertical-alignment: center;
-                        accessible-label: "Search clips";
-                        edited => { root.search(self.text); }
-                        key-pressed(event) => {
-                            if event.text == Key.Escape {
-                                root.escaped();
-                                return accept;
-                            }
-                            let command = root.command(event.text);
-                            return !command.is-empty && Commands.run(command, event.repeat) ? accept : reject;
-                        }
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: Theme.line;
-                }
-
-                Rectangle {
-                    vertical-stretch: 1;
-
-                    if !root.query.starts-with(">"): clips := Rectangle { }
-
-                    if root.query.starts-with(">"): CommandsScreen {
-                        init => { self.open(); }
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: Theme.line;
-                }
-
-                Rectangle {
-                    height: 32px;
-
-                    HorizontalLayout {
-                        x: Theme.edge;
-                        width: self.preferred-width;
-                        spacing: 2 * Theme.gap;
-
-                        for hint in root.keys: HorizontalLayout {
-                            spacing: 5px;
-
-                            QuietLabel {
-                                text: hint.key;
-                                color: Theme.text;
-                            }
-
-                            QuietLabel { text: hint.action; }
-                        }
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            border-width: 1px;
-            border-color: Theme.mark;
-        }
-    }
-}
-
-/// How `direction::is_rtl` of the window finds out, for the scripts used here.
-fn is_rtl(text: &str) -> bool {
-    let first = text.chars().find(|c| c.is_alphabetic());
-    first.is_some_and(|c| ('\u{590}'..='\u{8ff}').contains(&c))
-}
-
-/// The letters of the label that were typed, as the screen takes them.
-fn hits(label: &str, marks: &[Range<usize>]) -> ModelRc<Hit> {
-    let part =
-        |from: usize, to: usize| label.chars().skip(from).take(to - from).collect::<String>();
-    let hits = marks.iter().map(|mark| Hit {
-        upto: part(0, mark.end).into(),
-        text: part(mark.start, mark.end).into(),
-    });
-    ModelRc::new(VecModel::from(hits.collect::<Vec<_>>()))
-}
-
-fn pick_row(found: &palette::Hit, heading: String, lang: &Lang) -> PickRow {
-    let row = found.row;
-    let note = if row.setting {
-        lang.say("commands.setting", &[])
-    } else {
-        row.key.clone()
+/// The letters of a label that were typed, as the screen takes them.
+fn hits(label: &str, mark: Range<usize>) -> ModelRc<Hit> {
+    let part = |from: usize, to: usize| -> SharedString {
+        let letters = label.chars().skip(from).take(to - from);
+        letters.collect::<String>().into()
     };
-    let spoken = if note.is_empty() {
-        row.label.clone()
-    } else {
-        format!("{}, {note}", row.label)
+    let hit = Hit {
+        upto: part(0, mark.end),
+        text: part(mark.start, mark.end),
     };
-    PickRow {
-        id: row.entry.id.into(),
-        heading: heading.into(),
-        label: row.label.as_str().into(),
-        rtl: is_rtl(&row.label),
-        hits: hits(&row.label, &found.marks),
-        note: note.into(),
-        spoken: spoken.into(),
-        text: row.text.as_str().into(),
-        aside: match row.entry.cost {
-            Cost::None => SharedString::new(),
-            Cost::NotMeasured => lang.say("commands.not-measured", &[]).into(),
-            Cost::Measured(cost) => cost.into(),
-        },
-        ..Default::default()
-    }
+    ModelRc::new(VecModel::from(vec![hit]))
 }
 
-/// With nothing typed, the commands used last stand on top and the others by area. Otherwise a
-/// heading stands above what was found only in a description.
-fn pick_rows(found: &[palette::Hit], typed: &str, recent: &[&str], lang: &Lang) -> Vec<PickRow> {
-    let nothing_typed = typed.trim().is_empty();
-    let is_recent = |hit: &&palette::Hit| recent.contains(&hit.row.entry.id);
-    let on_top = found.iter().take(5).take_while(is_recent).count();
-    let only_about = found.iter().position(|hit| hit.marks.is_empty());
-    let heading = |at: usize| {
-        if !nothing_typed {
-            let first = only_about == Some(at);
-            return first.then(|| lang.say("commands.about", &[]));
-        }
-        if at < on_top {
-            return (at == 0).then(|| lang.say("commands.recent", &[]));
-        }
-        let area = &found[at].row.area;
-        (at == on_top || found[at - 1].row.area != *area).then(|| area.clone())
-    };
-    let rows = found.iter().enumerate();
-    rows.map(|(at, hit)| pick_row(hit, heading(at).unwrap_or_default(), lang))
-        .collect()
-}
+const COMMANDS: [(Key, &str); 12] = [
+    (Key::UpArrow, "up"),
+    (Key::DownArrow, "down"),
+    (Key::PageUp, "page-up"),
+    (Key::PageDown, "page-down"),
+    (Key::Home, "first"),
+    (Key::End, "last"),
+    (Key::Return, "paste"),
+    (Key::F7, "scroll-up"),
+    (Key::F8, "scroll-down"),
+    (Key::F9, "scroll-page-up"),
+    (Key::F10, "scroll-page-down"),
+    (Key::F11, "keep"),
+];
 
 /// What the app holds while the list is open.
 struct List {
@@ -301,22 +114,21 @@ impl List {
             .map(|(key, action)| KeyHint {
                 key: key.into(),
                 action: action.into(),
+                ..KeyHint::default()
             })
             .collect()
     }
 }
 
 /// `state` is not borrowed any more when the screen says where the mark went.
-fn settle(frame: &Frame, state: &RefCell<List>, typing: bool) {
+fn settle(frame: &MainWindow, state: &RefCell<List>, typing: bool) {
     let commands = frame.global::<Commands>();
     let row = state.borrow_mut().fill(&commands.get_marked_id());
-    let count = state.borrow().rows.row_count();
-    frame.set_count(count.to_string().into());
     commands.invoke_settle(row, 0, typing);
 }
 
 struct Fixture {
-    frame: Frame,
+    frame: MainWindow,
     list: Rc<RefCell<List>>,
     calls: Rc<RefCell<Vec<String>>>,
 }
@@ -328,7 +140,7 @@ impl Fixture {
     }
 
     fn on_this_platform(language: &str) -> Self {
-        let frame = Frame::new().unwrap();
+        let frame = MainWindow::new().unwrap();
         let list = Rc::new(RefCell::new(List::new(language)));
         let calls = Rc::new(RefCell::new(Vec::new()));
         let commands = frame.global::<Commands>();
@@ -341,12 +153,16 @@ impl Fixture {
 
         let (weak, state) = (frame.as_weak(), list.clone());
         frame.on_search(move |query| {
+            let frame = weak.unwrap();
             let Some(typed) = query.strip_prefix('>') else {
                 state.borrow_mut().open = false;
-                return;
+                return frame.global::<Frame>().set_shown(hoardling::Screen::Clips);
             };
+            frame
+                .global::<Frame>()
+                .set_shown(hoardling::Screen::Commands);
             state.borrow_mut().typed = typed.into();
-            settle(&weak.unwrap(), &state, true);
+            settle(&frame, &state, true);
         });
         let (weak, state) = (frame.as_weak(), list.clone());
         commands.on_moved(move |id| {
@@ -354,7 +170,20 @@ impl Fixture {
             weak.unwrap().set_keys(ModelRc::new(VecModel::from(hints)));
         });
         let log = calls.clone();
-        frame.on_escaped(move || log.borrow_mut().push("escaped".into()));
+        let weak = frame.as_weak();
+        frame.on_key(move |text, _, repeated| {
+            let of = |key: Key| text == SharedString::from(key);
+            if of(Key::Escape) {
+                log.borrow_mut().push("escaped".into());
+                return true;
+            }
+            let command = COMMANDS.iter().find(|(key, _)| of(*key));
+            command.is_some_and(|(_, id)| {
+                let frame = weak.unwrap();
+                let commands = frame.global::<Commands>();
+                commands.invoke_run((*id).into(), repeated)
+            })
+        });
         let log = calls.clone();
         commands.on_chosen(move |id| log.borrow_mut().push(id.into()));
 
@@ -387,6 +216,7 @@ impl Fixture {
         });
     }
 
+    /// Once the pause after the change of screens is over.
     fn click(&self, element: &ElementHandle) {
         let at = area_of(element);
         let position = LogicalPosition::new(at.x + at.width / 2.0, at.y + at.height / 2.0);
@@ -476,17 +306,14 @@ fn area_of(element: &ElementHandle) -> Area {
 #[test]
 fn the_sign_shows_the_commands_in_the_place_of_the_clips() {
     let fixture = Fixture::new();
-    assert!(!fixture.by_id("Frame::clips").is_empty());
     assert!(fixture.built().is_empty());
 
     fixture.type_text(">");
-    assert!(fixture.by_id("Frame::clips").is_empty());
     assert_eq!(fixture.marked(), "move-to-group");
     assert_eq!(fixture.row("move-to-group").heading, "used last");
     assert_eq!(fixture.row("paste").heading, "Clips");
 
     fixture.press(Key::Backspace);
-    assert!(!fixture.by_id("Frame::clips").is_empty());
     assert!(fixture.built().is_empty());
 }
 
@@ -564,6 +391,7 @@ fn commands_of_the_clips_stay_out_of_the_list() {
 fn a_click_marks_and_a_double_click_runs() {
     let fixture = Fixture::new();
     fixture.type_text(">");
+    wait(501);
     let before = fixture.built();
     let third = fixture.ids()[2].clone();
     fixture.click(&before[2]);
@@ -583,28 +411,17 @@ fn a_click_marks_and_a_double_click_runs() {
 fn the_marked_command_is_described_in_the_place_of_the_preview() {
     let fixture = Fixture::new();
     fixture.type_text(">large prev");
-    let row = fixture.row("preview");
-    assert!(!row.aside.is_empty());
+    // A cost that nobody has measured is not told.
+    assert!(fixture.row("preview").aside.is_empty());
     assert_eq!(
         fixture.beside(),
-        [
-            "Shows the selected clip across the whole window. Use it again to go back.",
-            "Cost: not measured yet.",
-        ]
+        ["Shows the selected clip across the whole window. Use it again to go back."]
     );
     // It starts where a preview does.
     let line = area_of(&fixture.by_id("CommandsScreen::line")[0]);
     assert_eq!((line.x, line.width), (288.0, 1.0));
     let text = ElementHandle::find_by_element_type_name(&fixture.frame, "Paragraph").next();
     assert_eq!(area_of(&text.unwrap()).x, 309.0);
-
-    // The costs of others are nothing worth a line.
-    fixture.press(Key::Home);
-    fixture.frame.set_query(">quit".into());
-    fixture.frame.invoke_search(">quit".into());
-    wait(1);
-    assert_eq!(fixture.marked(), "quit");
-    assert_eq!(fixture.beside().len(), 1);
 }
 
 #[test]
@@ -652,7 +469,7 @@ fn a_mark_follows_a_label_from_the_right() {
     let mut row = fixture.row("paste");
     row.label = "הדבקה כטקסט פשוט".into();
     row.rtl = true;
-    row.hits = hits(&row.label, std::slice::from_ref(&(0..5)));
+    row.hits = hits(&row.label, 0..5);
     row.heading = "".into();
     fixture.list.borrow().rows.set_vec([row]);
     fixture
@@ -1042,7 +859,7 @@ fn pictures() {
             id: label.into(),
             label: label.into(),
             rtl: true,
-            hits: hits(label, &[mark]),
+            hits: hits(label, mark),
             note: note.into(),
             text: "מדביק רק את הטקסט, בלי גופנים, צבעים וקישורים.".into(),
             ..Default::default()

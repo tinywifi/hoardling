@@ -129,6 +129,8 @@ export global Settings {
     callback removed(id: string, index: int, was: string);
     callback opened(id: string, screen: string);
     callback run(command: string);
+    // Where a setting stands.
+    pure callback section-of(setting: string) -> string;
     // The notice leads somewhere, and somebody goes there.
     callback noticed();
     // Everything typed is handed over, and no question got a yes. An entry that was refused stays open in

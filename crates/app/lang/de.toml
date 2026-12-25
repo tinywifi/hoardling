@@ -1910,13 +1910,32 @@ deep = "Dieses JSON ist mehr als {limit} Ebenen tief verschachtelt."
 large = "Das Ergebnis wäre größer als {limit} MB."
 unknown = "Es gibt kein Werkzeug namens „{step}“."
 
+[say.screens]
+back = "zurück"
+close = "schließen"
+choose = "auswählen"
+nothing-fits = "Nichts passt zu Ihrer Eingabe."
+commands = "Befehl oder Einstellung suchen"
+groups = "Gruppe suchen"
+text = "Textwerkzeug suchen"
+settings = "Einstellung suchen"
+keys = "Befehl suchen"
+rules = "Regeln für das Aufzeichnen"
+scripts = "Skripte"
+editor = "Bearbeiten"
+compare = "Vergleichen"
+qr = "QR-Code"
+status = "Status"
+sync = "Synchronisierung"
+transfer = "Import, Export und Sicherungen"
+unlock = "Verschlüsselung"
+
 [say.commands]
 name = "Befehle"
 nothing = "Kein Befehl und keine Einstellung hat das im Namen oder in der Beschreibung. Versuchen Sie ein anderes Wort, oder löschen Sie es, um alle Befehle zu sehen."
 recent = "zuletzt benutzt"
 about = "in der Beschreibung"
 setting = "Einstellung"
-not-measured = "Aufwand: noch nicht gemessen."
 
 [say.commands.key]
 run = "ausführen"

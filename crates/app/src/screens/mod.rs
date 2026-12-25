@@ -1,0 +1,97 @@
+//! What `View` needs to know of the screens that take the place of the clips. Each one fills a global
+//! of the window and is gone, with everything it knew, once it is left.
+
+pub mod commands;
+pub mod compare;
+pub mod editor;
+pub mod groups;
+pub mod keys;
+pub mod qr;
+pub mod rules;
+pub mod scripts;
+pub mod settings;
+pub mod status;
+pub mod sync;
+pub mod text;
+pub mod transfer;
+pub mod unlock;
+
+use crate::lang::Lang;
+use crate::view::View;
+use crate::{KeyHint, MainWindow, Screen};
+use std::any::Any;
+use std::rc::Rc;
+
+/// What stands at the top of the window.
+pub enum Head {
+    Title(String),
+    /// The field searches on this screen too. This is what it says while it is empty.
+    Search(String),
+}
+
+/// Something changed that an open screen may show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    Settings,
+    Clips,
+    Hotkeys,
+    /// Another app came to the front, or ours came back.
+    Front,
+}
+
+/// One screen while it is open. Its callbacks hold it and the view only weakly.
+pub trait Page: Any {
+    fn head(&self, lang: &Lang) -> Head;
+
+    /// Fills the whole global of the screen and sets its callbacks. The screen is drawn after it. `at`
+    /// is what it opens at, or empty.
+    fn show(self: Rc<Self>, view: &Rc<View>, window: &MainWindow, at: &str);
+
+    /// Saves what was written, wipes passwords, ends the recorder and empties the models. Fields have
+    /// handed over what was typed by now. The window can be hidden.
+    fn leave(&self, view: &Rc<View>, window: &MainWindow);
+
+    /// For the footer, the most important first. Esc comes behind them by itself.
+    fn keys(&self, view: &View, window: &MainWindow) -> Vec<KeyHint>;
+
+    /// Esc. `false` when there is nothing to step back from.
+    fn escape(&self, _: &MainWindow) -> bool {
+        false
+    }
+
+    /// Its work goes on after it was left, so it is kept and comes back when the screen opens again.
+    /// It calls `View::let_go` when the work is done.
+    fn stays(&self) -> bool {
+        false
+    }
+
+    fn typed(&self, _: &Rc<View>, _: &MainWindow, _: &str) {}
+
+    /// A command of the key map. `false` when it has no place here.
+    fn run(&self, _: &MainWindow, _id: &str, _held: bool) -> bool {
+        false
+    }
+
+    fn follow(&self, _: &Rc<View>, _: &MainWindow, _: News) {}
+}
+
+/// The clips have none, since they are always there.
+pub(crate) fn page(screen: Screen) -> Option<Rc<dyn Page>> {
+    Some(match screen {
+        Screen::Clips => return None,
+        Screen::Commands => Rc::new(commands::Commands::default()),
+        Screen::Groups => Rc::new(groups::Groups),
+        Screen::Text => Rc::new(text::Text),
+        Screen::Settings => Rc::new(settings::Settings),
+        Screen::Rules => Rc::new(rules::Rules),
+        Screen::Keys => Rc::new(keys::Keys),
+        Screen::Scripts => Rc::new(scripts::Scripts),
+        Screen::Editor => Rc::new(editor::Editor),
+        Screen::Compare => Rc::new(compare::Compare),
+        Screen::Qr => Rc::new(qr::Qr),
+        Screen::Status => Rc::new(status::Status),
+        Screen::Sync => Rc::new(sync::Sync),
+        Screen::Transfer => Rc::new(transfer::Transfer),
+        Screen::Unlock => Rc::new(unlock::Unlock),
+    })
+}
