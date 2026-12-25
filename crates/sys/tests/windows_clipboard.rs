@@ -1442,6 +1442,94 @@ fn copy_by_another_program_after_our_write_is_reported() {
     );
 }
 
+const TAKE: &str = "HOARDLING_TEST_TAKE";
+
+/// Not a test of its own: the next one starts it as the program that pastes.
+#[test]
+fn taker() {
+    if env::var_os(TAKE).is_none() {
+        return;
+    }
+    open_clipboard(None);
+    unsafe {
+        GetClipboardData(CF_UNICODETEXT).unwrap();
+        CloseClipboard().unwrap();
+    }
+}
+
+#[test]
+fn a_delivery_to_another_program_does_not_look_like_a_new_copy() {
+    let _turn = serial();
+    let count = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&count);
+    let _listener = Listener::new(Box::new(move || seen.set(seen.get() + 1))).unwrap();
+    // With the events since the last look.
+    let look = || {
+        let start = Instant::now();
+        pump_until(|| start.elapsed() > Duration::from_millis(500));
+        (clipboard::change_number(), count.take())
+    };
+    let mut is_the_same = true;
+    for (promises_with_ole, takes_with_ole) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        raw_set(&[]);
+        let goes_on = tempfile::NamedTempFile::new().unwrap();
+        let (owner, program) = if promises_with_ole {
+            let script = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 [Windows.Forms.Clipboard]::SetDataObject('promised', $false); \
+                 while (Test-Path '{}') {{ \
+                 [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }}",
+                goes_on.path().display(),
+            );
+            (None, Some(thread::spawn(move || powershell(&script))))
+        } else {
+            let items = vec![(CF_UNICODETEXT, utf16z("promised"))];
+            (Some(Owner::promise(items)), None)
+        };
+        let start = Instant::now();
+        while unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_err() {
+            assert!(start.elapsed() < Duration::from_secs(60), "no promise");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let (promised, _) = look();
+        // Something else on this system could have taken it by now. OLE does not tell.
+        let too_early = owner.as_ref().map(Owner::asked);
+
+        if takes_with_ole {
+            let text = powershell(
+                "Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::GetText()",
+            );
+            assert_eq!(text, "promised");
+        } else {
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "taker"])
+                .env(TAKE, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let (taken, events) = look();
+
+        goes_on.close().unwrap();
+        drop(owner);
+        if let Some(program) = program {
+            program.join().unwrap();
+        }
+        let (ended, last_events) = look();
+        let name = |is_ole| if is_ole { "OLE" } else { "Win32" };
+        report(&format!(
+            "number, promised with {} and taken with {}: {promised} promised (taken \
+             before us: {too_early:?}), {taken} taken ({events} events), {ended} after the end ({last_events} events)",
+            name(promises_with_ole),
+            name(takes_with_ole),
+        ));
+        is_the_same &= (taken, events) == (promised, 0);
+    }
+    assert!(is_the_same, "a delivery changes the number or is told");
+}
+
 // The previous owner gets a message when we empty the clipboard. Here it owns
 // the clipboard but does not pump messages for a while.
 #[test]
