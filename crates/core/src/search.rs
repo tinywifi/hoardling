@@ -617,7 +617,7 @@ pub(crate) fn one_i(text: &str) -> String {
 }
 
 // The same for a regex. No escape sequence in it may hold an i.
-fn any_i(pattern: &str) -> String {
+pub(crate) fn any_i(pattern: &str) -> String {
     pattern.replace(['i', 'I', 'İ', 'ı'], "[iİı]")
 }
 
