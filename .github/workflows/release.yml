@@ -45,7 +45,8 @@ jobs:
         with:
           name: notices
           path: THIRD-PARTY-NOTICES.txt
-          retention-days: 1
+          # The jobs that read it can wait up to 30 days for an approval.
+          retention-days: 30
 
   # No build cache in the jobs below: what is shipped is built from scratch.
   windows:
