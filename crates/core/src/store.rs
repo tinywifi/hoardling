@@ -748,7 +748,14 @@ impl Store {
         self.conn.busy_handler(Some(wait_for_lock))?;
         match done {
             Err(Error::Db(e)) if self.go_on_after(&e, is_locked) => Ok(None),
-            done => restored.and(done.map(Some)),
+            done => {
+                if let Err(Error::Db(e)) = &done
+                    && self.go_on_after(e, is_damage)
+                {
+                    self.ignore(self.note_damage());
+                }
+                restored.and(done.map(Some))
+            }
         }
     }
 

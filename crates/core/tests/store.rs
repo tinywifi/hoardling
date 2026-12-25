@@ -1265,6 +1265,27 @@ fn a_clip_that_damage_keeps_from_being_saved_or_removed_is_noted() {
 }
 
 #[test]
+fn damage_that_stops_an_expiry_or_a_purge_is_noted() {
+    type Step = fn(&mut Store) -> Result<bool, Error>;
+    let expire: Step = |s| s.expire(&Expiry::default(), 10);
+    let purge: Step = |s| s.purge_deleted(0);
+    for (index, step) in [("clips_expires", expire), ("clips_deleted", purge)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = filled_store(&path, 20);
+        store.set_expires_at(&[ClipId(1)], Some(5)).unwrap();
+        store.delete(&[ClipId(2)]).unwrap();
+        drop(store);
+        damage_page(&path, index, 0);
+        let mut store = Store::open(&path).unwrap().store;
+        assert!(!store.is_damaged().unwrap());
+        assert!(step(&mut store).is_err(), "{index}");
+        assert!(store.is_damaged().unwrap(), "{index}: not noted");
+        assert_eq!(compact_to_the_end(&mut store).1, CleanUp::Damaged);
+    }
+}
+
+#[test]
 fn a_search_with_a_nul_is_not_blamed_on_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
