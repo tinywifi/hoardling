@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Help } from "describe.slint";
-import { Button, Dot, Keys, Label, QuietLabel } from "parts.slint";
+import { Button, Calm, Dot, Keys, Label, QuietLabel } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 // Something that does not work, or something that a person chose and that has consequences.
@@ -62,19 +62,11 @@ global Holder {
     // Goes up to ask the button in focus if it is still there.
     in-out property <int> asked;
     in-out property <int> answered;
-    // For a moment after the page has changed. A second click or Enter was meant for what stood there
-    // before, and would work what stands there now.
-    in-out property <bool> early;
-    // Goes up with every change, so that the moment begins again.
+    // Goes up whenever a button came, went or means something else.
     in-out property <int> stirs;
 
-    public function stir() {
-        self.early = true;
-        self.stirs += 1;
-    }
-
     public function look() {
-        self.stir();
+        self.stirs += 1;
         if self.name != "" {
             self.changes += 1;
         }
@@ -87,7 +79,6 @@ component Step inherits Button {
     // What the button is about, for whoever hears only the button.
     in property <string> about;
     callback took-focus();
-    callback worked();
 
     property <int> asked: Holder.asked;
     property <int> moves: Describe.moves;
@@ -97,11 +88,6 @@ component Step inherits Button {
     accessible-description: root.about + (root.about.is-empty || root.spoken.is-empty ? "" : " ") + root.spoken;
 
     init => { Holder.look(); }
-    chosen => {
-        if !Holder.early {
-            root.worked();
-        }
-    }
     changed focused => {
         if root.focused {
             Holder.name = root.name;
@@ -210,7 +196,7 @@ component Point inherits Rectangle {
                 about: root.point.sentence;
                 help: root.point.act;
                 primary: root.point.main;
-                worked => { Condition.act(root.point.id); }
+                chosen => { Condition.act(root.point.id); }
                 took-focus => { root.show(self.absolute-position.y, self.height); }
             }
         }
@@ -222,7 +208,7 @@ component Point inherits Rectangle {
                 name: root.point.id + "/other";
                 about: root.point.sentence;
                 help: root.point.other;
-                worked => { Condition.act-other(root.point.id); }
+                chosen => { Condition.act-other(root.point.id); }
                 took-focus => { root.show(self.absolute-position.y, self.height); }
             }
         }
@@ -271,7 +257,7 @@ component Fact inherits HorizontalLayout {
             name: root.fact.id + "/fact";
             about: root.fact.name + ": " + root.fact.value;
             help: root.fact.act;
-            worked => { Condition.act-on-fact(root.fact.id); }
+            chosen => { Condition.act-on-fact(root.fact.id); }
             took-focus => { root.reveal(self.absolute-position.y, self.height); }
         }
     }
@@ -291,7 +277,7 @@ export component StatusScreen inherits Rectangle {
     // For the frame, whenever the screen is opened. No button has the focus then, so that an Enter
     // that was still meant for the list of commands presses none.
     public function open() {
-        Holder.stir();
+        calm.restart();
         view.content-y = 0;
         root.focus-page();
     }
@@ -325,13 +311,7 @@ export component StatusScreen inherits Rectangle {
     changed changes => { ask.running = true; }
     changed stirs => { calm.restart(); }
     // A sentence with more or fewer lines moves what is below it.
-    changed tall => { Holder.stir(); }
-
-    calm := Timer {
-        interval: 500ms;
-        running: Holder.early;
-        triggered => { Holder.early = false; }
-    }
+    changed tall => { calm.restart(); }
 
     // The buttons are made anew when the window is drawn, so this waits for that.
     ask := Timer {
@@ -355,134 +335,137 @@ export component StatusScreen inherits Rectangle {
         }
     }
 
-    page := FocusScope {
-        focus-on-click: false;
-        focus-on-tab-navigation: false;
-        accessible-role: groupbox;
-        accessible-label: Condition.title;
-        accessible-description: Condition.headline;
+    // A second click or Enter was meant for what stood there before the page changed.
+    calm := Calm {
+        page := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            accessible-role: groupbox;
+            accessible-label: Condition.title;
+            accessible-description: Condition.headline;
 
-        key-pressed(event) => {
-            if !Keys.alone(event) || view.content-height <= view.height {
-                return reject;
+            key-pressed(event) => {
+                if !Keys.alone(event) || view.content-height <= view.height {
+                    return reject;
+                }
+                let at = -view.content-y;
+                if event.text == Key.UpArrow {
+                    root.scroll-to(at - Theme.row);
+                } else if event.text == Key.DownArrow {
+                    root.scroll-to(at + Theme.row);
+                } else if event.text == Key.PageUp {
+                    root.scroll-to(at - view.height + Theme.row);
+                } else if event.text == Key.PageDown {
+                    root.scroll-to(at + view.height - Theme.row);
+                } else if event.text == Key.Home {
+                    root.scroll-to(0);
+                } else if event.text == Key.End {
+                    root.scroll-to(view.content-height);
+                } else {
+                    return reject;
+                }
+                Describe.close();
+                return accept;
             }
-            let at = -view.content-y;
-            if event.text == Key.UpArrow {
-                root.scroll-to(at - Theme.row);
-            } else if event.text == Key.DownArrow {
-                root.scroll-to(at + Theme.row);
-            } else if event.text == Key.PageUp {
-                root.scroll-to(at - view.height + Theme.row);
-            } else if event.text == Key.PageDown {
-                root.scroll-to(at + view.height - Theme.row);
-            } else if event.text == Key.Home {
-                root.scroll-to(0);
-            } else if event.text == Key.End {
-                root.scroll-to(view.content-height);
-            } else {
-                return reject;
-            }
-            Describe.close();
-            return accept;
-        }
 
-        view := Flickable {
-            // Placed by hand, or the page would ask for as much width as its texts have.
-            x: 0;
-            y: 0;
-            width: page.width;
-            height: page.height;
-            mouse-drag-pan-enabled: false;
-            content-width: self.width;
-            content-height: max(self.height, body.preferred-height);
-
-            body := VerticalLayout {
+            view := Flickable {
+                // Placed by hand, or the page would ask for as much width as its texts have.
                 x: 0;
-                width: view.width;
-                alignment: start;
-                padding-left: root.edge;
-                padding-right: Theme.rail;
-                padding-top: 12px;
-                padding-bottom: 2 * Theme.gap;
-                spacing: 3 * Theme.gap;
+                y: 0;
+                width: page.width;
+                height: page.height;
+                mouse-drag-pan-enabled: false;
+                content-width: self.width;
+                content-height: max(self.height, body.preferred-height);
 
-                Label {
-                    text: Condition.headline;
-                    wrap: word-wrap;
-                    accessible-live-region: polite;
-                }
+                body := VerticalLayout {
+                    x: 0;
+                    width: view.width;
+                    alignment: start;
+                    padding-left: root.edge;
+                    padding-right: Theme.rail;
+                    padding-top: 12px;
+                    padding-bottom: 2 * Theme.gap;
+                    spacing: 3 * Theme.gap;
 
-                if root.count > 0: VerticalLayout {
-                    spacing: 12px;
-
-                    for point in Condition.points: Point {
-                        point: point;
-                        reveal(y, height) => { root.reveal(y, height); }
-                    }
-                }
-
-                if root.fact-count > 0: Rectangle {
-                    // As with the points, the layout must not ask for a width.
-                    min-width: 0;
-                    preferred-width: 0;
-                    horizontal-stretch: 1;
-                    min-height: rows.preferred-height;
-                    preferred-height: rows.preferred-height;
-                    vertical-stretch: 0;
-
-                    // Only to know how wide the names are.
-                    names := VerticalLayout {
-                        x: 0;
-                        visible: false;
-
-                        for fact in Condition.facts: Label {
-                            accessible-role: none;
-                            text: fact.name;
-                        }
+                    Label {
+                        text: Condition.headline;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
                     }
 
-                    rows := VerticalLayout {
-                        x: 0;
-                        width: parent.width;
-                        spacing: 6px;
+                    if root.count > 0: VerticalLayout {
+                        spacing: 12px;
 
-                        for fact in Condition.facts: Fact {
-                            fact: fact;
-                            column: min(names.preferred-width, rows.width / 3);
+                        for point in Condition.points: Point {
+                            point: point;
                             reveal(y, height) => { root.reveal(y, height); }
                         }
                     }
-                }
 
-                VerticalLayout {
-                    spacing: Theme.gap;
+                    if root.fact-count > 0: Rectangle {
+                        // As with the points, the layout must not ask for a width.
+                        min-width: 0;
+                        preferred-width: 0;
+                        horizontal-stretch: 1;
+                        min-height: rows.preferred-height;
+                        preferred-height: rows.preferred-height;
+                        vertical-stretch: 0;
 
-                    QuietLabel {
-                        text: Condition.report;
-                        wrap: word-wrap;
-                    }
+                        // Only to know how wide the names are.
+                        names := VerticalLayout {
+                            x: 0;
+                            visible: false;
 
-                    if !Condition.log-place.is-empty: QuietLabel {
-                        text: Condition.log-place;
-                        wrap: char-wrap;
-                    }
-
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: Theme.gap;
-
-                        if root.has-log: Step {
-                            name: "log";
-                            help: Condition.log-help;
-                            worked => { Condition.open-log(); }
-                            took-focus => { root.reveal(self.absolute-position.y, self.height); }
+                            for fact in Condition.facts: Label {
+                                accessible-role: none;
+                                text: fact.name;
+                            }
                         }
 
-                        Step {
-                            name: "copy";
-                            help: Condition.copy-help;
-                            worked => { Condition.copy-facts(); }
-                            took-focus => { root.reveal(self.absolute-position.y, self.height); }
+                        rows := VerticalLayout {
+                            x: 0;
+                            width: parent.width;
+                            spacing: 6px;
+
+                            for fact in Condition.facts: Fact {
+                                fact: fact;
+                                column: min(names.preferred-width, rows.width / 3);
+                                reveal(y, height) => { root.reveal(y, height); }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: Theme.gap;
+
+                        QuietLabel {
+                            text: Condition.report;
+                            wrap: word-wrap;
+                        }
+
+                        if !Condition.log-place.is-empty: QuietLabel {
+                            text: Condition.log-place;
+                            wrap: char-wrap;
+                        }
+
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.gap;
+
+                            if root.has-log: Step {
+                                name: "log";
+                                help: Condition.log-help;
+                                chosen => { Condition.open-log(); }
+                                took-focus => { root.reveal(self.absolute-position.y, self.height); }
+                            }
+
+                            Step {
+                                name: "copy";
+                                help: Condition.copy-help;
+                                chosen => { Condition.copy-facts(); }
+                                took-focus => { root.reveal(self.absolute-position.y, self.height); }
+                            }
                         }
                     }
                 }
