@@ -91,6 +91,7 @@ component Line inherits Described {
     property <color> faint: root.current ? Theme.on-accent : Theme.quiet;
 
     names-itself: name.preferred-width <= name.width;
+    head: Theme.row;
 
     accessible-role: list-item;
     accessible-label: root.data.help.label + ", " + root.data.used + ", " + root.data.state + (root.data.result.is-empty ? "" : ", " + root.data.result);
@@ -177,7 +178,7 @@ component Sentence inherits Label {
     wrap: word-wrap;
 }
 
-// A clip text before and after. A long one scrolls.
+// A clip text before or after.
 component Sheet inherits VerticalLayout {
     in property <string> heading;
     in property <string> text;
@@ -187,21 +188,16 @@ component Sheet inherits VerticalLayout {
     QuietLabel { text: root.heading; }
 
     Rectangle {
-        vertical-stretch: 1;
-        min-height: 2 * Theme.row;
         border-radius: Theme.radius;
         border-width: 1px;
         border-color: Theme.line;
 
-        flick := Flickable {
-            x: Theme.gap;
-            y: 4px;
-            width: parent.width - 2 * Theme.gap;
-            height: parent.height - 8px;
-            viewport-height: words.preferred-height;
+        VerticalLayout {
+            padding: Theme.gap;
+            padding-top: 4px;
+            padding-bottom: 4px;
 
-            words := Text {
-                width: flick.width;
+            Text {
                 text: root.text;
                 color: Theme.text;
                 font-size: Theme.body;
@@ -238,6 +234,7 @@ export component ScriptsScreen inherits Rectangle {
     // The question takes the focus and gives it back.
     changed previewing => {
         Describe.forget();
+        page.content-y = 0;
         later.running = true;
     }
     later := Timer {
@@ -252,7 +249,9 @@ export component ScriptsScreen inherits Rectangle {
     function go(to: int) {
         if root.count > 0 {
             ScriptList.current = to.clamp(0, root.count - 1);
-            clips.ensure-row-visible(ScriptList.current, ScrollBehavior.instant);
+            // The rows beside it stay in view too, clear of the fade at the lower edge.
+            clips.ensure-row-visible(max(ScriptList.current - 1, 0), ScrollBehavior.instant);
+            clips.ensure-row-visible(min(ScriptList.current + 1, root.count - 1), ScrollBehavior.instant);
         }
     }
 
@@ -322,6 +321,7 @@ export component ScriptsScreen inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             visible: root.count > 0;
+            max-height: root.count > 0 ? 100000px : 0;
 
             scope := FocusScope {
                 enabled: root.count > 0 && !root.previewing;
@@ -409,7 +409,8 @@ export component ScriptsScreen inherits Rectangle {
 
                 HorizontalLayout {
                     padding-left: Theme.gap;
-                    spacing: Theme.gap;
+                    // The hidden one must leave no gap either.
+                    spacing: root.count == 0 ? Theme.gap : 0;
                     alignment: start;
 
                     example := Button {
@@ -441,6 +442,13 @@ export component ScriptsScreen inherits Rectangle {
                 }
                 return accept;
             }
+            // The focus stays on the answers, so the arrows are free to scroll.
+            if Keys.alone(event) && (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.PageUp || event.text == Key.PageDown) {
+                let step = event.text == Key.UpArrow || event.text == Key.DownArrow ? Theme.row : page.height - Theme.row;
+                let down = event.text == Key.DownArrow || event.text == Key.PageDown;
+                page.content-y = (page.content-y + (down ? -step : step)).clamp(min(0px, page.height - page.content-height), 0px);
+                return accept;
+            }
             return reject;
         }
 
@@ -452,17 +460,45 @@ export component ScriptsScreen inherits Rectangle {
 
             Sentence { text: ScriptList.preview; }
 
-            for change in ScriptList.changes: VerticalLayout {
-                spacing: 4px;
+            Rectangle {
                 vertical-stretch: 1;
+                min-height: 0;
 
-                Sheet {
-                    heading: change.what + ", " + ScriptList.words.now;
-                    text: change.before;
+                page := Flickable {
+                    content-height: sheets.preferred-height;
+
+                    sheets := VerticalLayout {
+                        x: 0;
+                        y: 0;
+                        width: page.width - Theme.rail;
+                        height: self.preferred-height;
+                        alignment: start;
+                        spacing: Theme.gap;
+
+                        for change in ScriptList.changes: VerticalLayout {
+                            spacing: 4px;
+
+                            Sheet {
+                                heading: change.what + ", " + ScriptList.words.now;
+                                text: change.before;
+                            }
+                            Sheet {
+                                heading: change.what + ", " + ScriptList.words.after;
+                                text: change.after;
+                            }
+                        }
+                    }
                 }
-                Sheet {
-                    heading: change.what + ", " + ScriptList.words.after;
-                    text: change.after;
+
+                Fade {
+                    content: page.content-height;
+                    offset: page.content-y;
+                }
+
+                ScrollMark {
+                    view: page.height;
+                    content: page.content-height;
+                    offset <=> page.content-y;
                 }
             }
 
