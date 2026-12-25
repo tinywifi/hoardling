@@ -1118,6 +1118,13 @@ fn a_rebuild_leaves_out_clips_that_cannot_be_read() {
                 .query_row("SELECT count(*) FROM clip_text_docsize", [], |r| r.get(0))
                 .unwrap();
             assert!((60..300).contains(&indexed), "{table} {at}: {indexed}");
+            for id in 1..=300 {
+                let there = |sql: &str| side.query_row(sql, [id], |r| r.get::<_, bool>(0));
+                let readable = there("SELECT preview != '' FROM clips WHERE id = ?1").is_ok()
+                    && store.formats(ClipId(id)).is_ok_and(|f| !f.is_empty());
+                let indexed = "SELECT EXISTS (SELECT 1 FROM clip_text_docsize WHERE id = ?1)";
+                assert!(!readable || there(indexed).unwrap(), "{table} {at}: {id}");
+            }
         }
     }
 }

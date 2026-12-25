@@ -627,8 +627,10 @@ impl Store {
         while from > INDEX_FILLED && bytes < REFILL_BYTES && started.elapsed() < STEP_TIME {
             let next = self
                 .conn
-                .prepare_cached("SELECT MAX(id) FROM clips WHERE id < ?1")?
-                .query_row([from], |r| r.get::<_, Option<i64>>(0));
+                // With `id < from` the search starts on the page of `from`, and
+                // fails for the last clip before a damaged page.
+                .prepare_cached("SELECT MAX(id) FROM clips WHERE id <= ?1")?
+                .query_row([from - 1], |r| r.get::<_, Option<i64>>(0));
             from = match next {
                 // Every id on a damaged page fails. No list shows those clips.
                 Err(e) if is_damage(&e) => {
