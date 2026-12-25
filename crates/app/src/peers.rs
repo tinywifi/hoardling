@@ -408,6 +408,28 @@ impl Peers {
         id
     }
 
+    /// Gives a machine the name that a person typed, made fit like one that arrives by pairing and
+    /// unlike every other name here. A name with nothing to read is stored empty, and so shown as
+    /// that of a computer without one. Pairing again brings back the name it gives itself.
+    pub fn rename(&self, id: &PeerId, name: &str) {
+        let mut known = self.known();
+        let base = plain_name(name).unwrap_or_default();
+        let taken = |name: &str| {
+            let mut others = known.machines.iter().filter(|m| m.id != *id);
+            others.any(|m| plain_name(&m.name).as_deref() == Some(name))
+        };
+        let mut new = base.clone();
+        let mut number = 1;
+        while !new.is_empty() && taken(&new) {
+            number += 1;
+            let suffix = format!(" ({number})");
+            new = cut(&base, NAME_CHARS - suffix.len()) + suffix.as_str();
+        }
+        if let Some(machine) = known.machines.iter_mut().find(|m| m.id == *id) {
+            machine.name = new;
+        }
+    }
+
     /// Ends the connections of this machine. No clip from it arrives once this has returned, so
     /// it waits for one that is being handed over.
     pub fn remove(&self, id: &PeerId) {
@@ -513,6 +535,33 @@ impl Known {
         doc["machine"] = Item::ArrayOfTables(machines);
         doc.to_string()
     }
+}
+
+/// Longer names are cut.
+pub(crate) const NAME_CHARS: usize = 40;
+
+/// A name fit to stand in a sentence, or `None` if there is nothing in it to read.
+pub(crate) fn plain_name(name: &str) -> Option<String> {
+    // Also characters that take no room or look like a space, some of which count as letters.
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
+    };
+    let shown: String = name.chars().filter(|&c| !hidden(c)).collect();
+    let shown = shown.trim();
+    shown
+        .chars()
+        .any(char::is_alphanumeric)
+        .then(|| cut(shown, NAME_CHARS))
+}
+
+fn cut(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(most - 1).collect();
+    cut.push('\u{2026}');
+    cut
 }
 
 // The messages name the field and not what is in it, since that can be an address.
@@ -679,6 +728,37 @@ pub(crate) mod tests {
         assert!(list[0].address == address("192.168.1.5:4000"));
         assert_eq!(list[0].switches, switches);
         assert_eq!(list[1].switches, Switches::newly_paired());
+    }
+
+    #[test]
+    fn a_new_name_is_cleaned_cut_and_unlike_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
+        let first = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        let second = peers.add(peer("tower", 8), address("192.168.1.6:4000"));
+        let name = |id| peers.find(id).unwrap().name;
+
+        peers.rename(&first, " Mira\u{202e}'s laptop\n ");
+        assert_eq!(name(&first), "Mira's laptop");
+        peers.rename(&second, "Mira's laptop");
+        assert_eq!(name(&second), "Mira's laptop (2)");
+        // Its own name is no other one.
+        peers.rename(&first, "Mira's laptop");
+        assert_eq!(name(&first), "Mira's laptop");
+
+        peers.rename(&first, &"a".repeat(500));
+        assert_eq!(name(&first).chars().count(), 40);
+        peers.rename(&second, &"a".repeat(500));
+        assert_eq!(name(&second).chars().count(), 40);
+        assert!(name(&second).ends_with("\u{2026} (2)"), "{}", name(&second));
+
+        // Nothing to read: it is shown as a computer without a name.
+        peers.rename(&first, "\u{202e} - ");
+        assert_eq!(name(&first), "");
+
+        peers.save(dir.path()).unwrap();
+        let again = Peers::load(dir.path(), Some(&[])).unwrap();
+        assert_eq!(again.find(&second).unwrap().name, name(&second));
     }
 
     #[test]
