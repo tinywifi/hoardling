@@ -253,19 +253,25 @@ fn with_copy<T: Send + 'static>(
         })
     };
     let mut result = attempt();
+    let has_failed = |result: &_| matches!(result, Err(Stuck) | Ok(Err(Error::Busy)));
     // No event comes for this copy again, so look once more unless something newer
     // has been copied since.
-    if matches!(result, Err(Stuck) | Ok(Err(Error::Busy))) && enough().is_none() {
+    if has_failed(&result) && enough().is_none() {
         if !wait(RETRY_AFTER, || is_same_copy(sequence)) {
             return Ok(None);
         }
         result = attempt();
     }
-    result.unwrap_or_else(|Stuck| match enough() {
-        Some(enough) => Ok(Some(enough)),
-        None => Err(Error::Os(
+    // The data of the first try can have arrived after we gave it up.
+    if has_failed(&result)
+        && let Some(enough) = enough()
+    {
+        return Ok(Some(enough));
+    }
+    result.unwrap_or_else(|Stuck| {
+        Err(Error::Os(
             "the program you copied from did not answer, so the copy was not saved".into(),
-        )),
+        ))
     })
 }
 
@@ -398,7 +404,8 @@ impl Arrived {
     fn is_enough(&self) -> bool {
         self.formats.iter().any(|raw| {
             let is_text = raw.id == CF_UNICODETEXT;
-            raw.name == "image/png" || is_text && !convert::utf16_text(&raw.data).trim().is_empty()
+            ["image/png", "text/uri-list"].contains(&&*raw.name)
+                || is_text && !convert::utf16_text(&raw.data).trim().is_empty()
         })
     }
 }

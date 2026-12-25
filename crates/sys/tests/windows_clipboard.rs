@@ -30,6 +30,7 @@ use windows::core::{PCWSTR, w};
 const CF_TEXT: u32 = 1;
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
 const CF_DIBV5: u32 = 17;
 
 // The clipboard belongs to the whole desktop session, so tests take turns.
@@ -642,6 +643,39 @@ fn owner_that_delivers_too_late_is_asked_again() {
     let takes = |_| Duration::from_millis(3300);
     let _owner = Owner::slow(items, Duration::ZERO, takes);
     assert_eq!(read_capture().text(), Some("late"));
+}
+
+#[test]
+fn a_text_that_came_too_late_is_saved_although_the_clipboard_is_busy() {
+    let _turn = serial();
+    let items = vec![(CF_UNICODETEXT, utf16z("late"))];
+    let takes = |_| Duration::from_millis(3500);
+    let _owner = Owner::slow(items, Duration::ZERO, takes);
+    let reader = thread::spawn(read_capture);
+    // It gives up after 3 seconds and looks again one second later. Until the text
+    // is there nobody else can open the clipboard.
+    thread::sleep(Duration::from_millis(3200));
+    let (release, holder) = hold_clipboard(Duration::from_secs(20));
+    let text = reader.join();
+    drop(release);
+    holder.join().unwrap();
+    assert_eq!(text.unwrap().text(), Some("late"));
+}
+
+#[test]
+fn files_are_saved_without_a_format_that_never_ends() {
+    let _turn = serial();
+    let mut files = [20, 0, 0, 0, 1].map(u32::to_le_bytes).concat();
+    files.extend(utf16z("C:\\a.txt\0"));
+    let slow = format_id("Hoardling Test");
+    let items = vec![(CF_HDROP, files), (slow, vec![1])];
+    let takes = move |id| Duration::from_secs(if id == slow { 4 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    let copied = read().unwrap().unwrap();
+    let list = data(&copied.capture, "text/uri-list");
+    assert_eq!(list, Some(b"file:///C:/a.txt".as_slice()));
+    assert_eq!(copied.missing, ["win:Hoardling Test"]);
+    assert_eq!(owner.asked(), [CF_HDROP, slow]);
 }
 
 #[test]
