@@ -105,6 +105,9 @@ are four exceptions:
 To restore a backup from an NTFS drive on another computer, make your account there its owner
 and give it full control first.
 
+A backup holds no text that you have deleted. So Hoardling makes none while clips you deleted can
+still be brought back with undo, or are still being cleared out of the history.
+
 A backup is first written into the data folder as `backup-copy` and copied from there, so that
 somebody who can change files in the backup folder never gets what is in it. The drive with the
 data folder therefore needs free space for one more copy of the history. If there is too little,

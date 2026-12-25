@@ -191,6 +191,8 @@ pub enum Error {
     StillOpen,
     /// The newest clips of a history are still in a log beside its file.
     NotClosed,
+    /// A backup would hold deleted clips, see [`Store::holds_deleted_text`].
+    HoldsDeletedText,
 }
 
 impl fmt::Display for Error {
@@ -220,6 +222,12 @@ impl fmt::Display for Error {
             Error::NotEncrypted => write!(f, "the history is encrypted and the backup is not"),
             Error::StillOpen => write!(f, "that history is still open"),
             Error::NotClosed => write!(f, "the newest clips are still in a log beside that file"),
+            Error::HoldsDeletedText => {
+                write!(
+                    f,
+                    "deleted clips have not been cleared out of the history yet"
+                )
+            }
         }
     }
 }
@@ -936,6 +944,26 @@ impl Store {
         let noted = meta(&self.conn, DAMAGED_KEY);
         // Damage in the notes themselves counts as well.
         Ok(self.past(is_damage, noted)?.is_none_or(|n| n.is_some()))
+    }
+
+    /// Whether the file still holds text of clips or groups that were deleted: they
+    /// wait for an undo or for [`Store::purge_deleted`], or [`Store::compact`] has not
+    /// taken them out of the search index yet. [`Store::backup`] is refused until this
+    /// says no. That is so once `compact` was [`CleanUp::Done`] or
+    /// [`CleanUp::Damaged`], if nothing was deleted since.
+    pub fn holds_deleted_text(&self) -> Result<bool, Error> {
+        let waits: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM clips WHERE deleted_at IS NOT NULL)
+                OR EXISTS (SELECT 1 FROM clip_groups WHERE deleted_at IS NOT NULL)",
+            [],
+            |r| r.get(0),
+        )?;
+        if waits || meta(&self.conn, SCRUB_KEY)?.is_none() {
+            return Ok(waits);
+        }
+        // A copy that was only made again is noted there too, and leaves nothing.
+        let in_index = self.past(may_be_the_index, self.index_has_deleted_text())?;
+        Ok(!self.index_is_whole()? || in_index.unwrap_or(true))
     }
 
     pub(crate) fn index_has_gaps(&self) -> rusqlite::Result<bool> {

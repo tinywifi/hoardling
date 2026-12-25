@@ -705,11 +705,16 @@ fn a_backup_is_checked_without_the_log_beside_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     let mut store = open(&path);
-    let ids = ["one", "two"].map(|s| add(&mut store, s, 100));
+    add(&mut store, "one", 100);
+    add(&mut store, "two", 100);
     let to = dir.path().join("backup.db");
-    store.delete(&ids[..1]).unwrap();
     store.backup(&to).unwrap();
-    // Those that wait for an undo do not count.
+    assert_eq!(check_backup(&to, None).unwrap(), 2);
+    // Those that wait for an undo do not count, in one from another program.
+    let side = Connection::open(&to).unwrap();
+    side.execute_batch("UPDATE clips SET deleted_at = 1 WHERE preview = 'one'")
+        .unwrap();
+    drop(side);
     assert_eq!(check_backup(&to, None).unwrap(), 1);
 
     // Somebody else has put a log there that brings a trigger along.
@@ -928,6 +933,67 @@ fn a_history_is_known_by_any_of_its_names() {
     assert!(!store.is_at(&dir.path().join("other.db")));
     assert!(!store.is_at(&dir.path().join("missing.db")));
     assert!(!Store::in_memory().unwrap().is_at(&path));
+}
+
+fn settle(store: &mut Store) {
+    while store.compact(200).unwrap() == CleanUp::More {}
+}
+
+#[test]
+fn a_backup_waits_until_no_deleted_text_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir.path().join("clips.db"));
+    for i in 0..300 {
+        add(&mut store, &format!("ordinary clip number {i}"), i);
+    }
+    let secret = "Ω≈ç√∫µ≤Ж";
+    let id = add(&mut store, secret, 1000);
+    for i in 300..600 {
+        add(&mut store, &format!("ordinary clip number {i}"), 1000 + i);
+    }
+    let to = dir.path().join("backup.db");
+    let refused = |store: &Store| {
+        assert!(store.holds_deleted_text().unwrap());
+        assert!(matches!(store.backup(&to), Err(Error::HoldsDeletedText)));
+        assert!(!to.exists());
+    };
+
+    store.delete(&[id]).unwrap();
+    refused(&store);
+    store.end_undo().unwrap();
+    while store.purge_deleted(i64::MAX / 2).unwrap() {}
+    assert_eq!(store.deleted_waiting().unwrap(), 0);
+    refused(&store);
+    settle(&mut store);
+    store.backup(&to).unwrap();
+    // The index holds a text as all the pieces of three letters in it.
+    let bytes = fs::read(&to).unwrap();
+    let letters: Vec<char> = secret.chars().collect();
+    for piece in letters.windows(3) {
+        let piece: String = piece.iter().collect();
+        assert!(!bytes.windows(piece.len()).any(|b| b == piece.as_bytes()));
+    }
+
+    // The same copy once more leaves nothing behind that a backup could hold.
+    add(&mut store, "ordinary clip number 7", 3000);
+    fs::remove_file(&to).unwrap();
+    store.backup(&to).unwrap();
+    fs::remove_file(&to).unwrap();
+    // An old text and the name of a group are deleted text too.
+    let edited = store.recent(1, None).unwrap()[0].id;
+    store.set_text(edited, "something else").unwrap();
+    refused(&store);
+    settle(&mut store);
+    let group = store.add_group(None, "Ω≈ç√").unwrap();
+    store.remove_group(group, true).unwrap();
+    refused(&store);
+    while store.undo_delete().unwrap().is_some() {}
+    // For good at once, and no index holds it.
+    store.remove_group(group, false).unwrap();
+    store.backup(&to).unwrap();
+    let name = "Ω≈ç√".as_bytes();
+    let bytes = fs::read(&to).unwrap();
+    assert!(!bytes.windows(name.len()).any(|b| b == name));
 }
 
 #[test]

@@ -214,9 +214,16 @@ impl Store {
     /// with the same key as the history, and nobody can open it without a copy of
     /// the key file, which this does not write.
     ///
+    /// What a person has deleted must not stay in a backup for months. So this is
+    /// refused with [`Error::HoldsDeletedText`] for as long as
+    /// [`Store::holds_deleted_text`] says yes.
+    ///
     /// After an error `to` is as it was before. A full disk is `StorageFull` once
     /// the error is made an [`io::Error`].
     pub fn backup(&self, to: &Path) -> Result<(), Error> {
+        if self.holds_deleted_text()? {
+            return Err(Error::HoldsDeletedText);
+        }
         let to = std::path::absolute(to)?;
         let name = to
             .to_str()
@@ -730,15 +737,40 @@ mod tests {
         let outcome = outcome.unwrap();
         assert_eq!((outcome.added, outcome.merged, reads), (50, 1, 2));
         assert_eq!(list(&store).len(), 51);
-        // The backup of such a history is as good as any other.
+        // Nobody can tell what is still in the old index.
         let to = dir.path().join("backup.db");
+        assert!(matches!(store.backup(&to), Err(Error::HoldsDeletedText)));
+        while store.compact(1000).unwrap() == CleanUp::More {}
         store.backup(&to).unwrap();
         assert_eq!(check_backup(&to, None).unwrap(), 51);
-        for mut store in [store, open(&to)] {
-            while store.compact(1000).unwrap() == CleanUp::More {}
+        for store in [store, open(&to)] {
             let query = Query::parse("no 17", 0, 0).unwrap();
             assert_eq!(store.search(&query, 10).unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn a_search_index_that_cannot_be_read_may_hold_deleted_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = open(&path);
+        import(&mut store, &[incoming("the first".into(), 1)]).unwrap();
+        assert!(!store.holds_deleted_text().unwrap());
+        let id = store.recent(1, None).unwrap()[0].id;
+        store.set_text(id, "something else").unwrap();
+        let page: i64 = store
+            .conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE name = 'clip_text_data'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        drop(store);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[(page as usize - 1) * 4096] = 0xff;
+        fs::write(&path, bytes).unwrap();
+        assert!(open(&path).holds_deleted_text().unwrap());
     }
 
     #[test]
