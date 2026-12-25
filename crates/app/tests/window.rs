@@ -2,9 +2,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::cues::{hints, row_keys};
+use hoardling::cues::{hints, row_keys, spans, wrap_code};
+use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
-use hoardling::wrap;
 use hoardling::{
     ClipRow, KeyHint, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme,
 };
@@ -41,7 +41,7 @@ impl Fixture {
         let window = MainWindow::new().unwrap();
         window.set_rows(ModelRc::new(VecModel::from(rows)));
         window.set_row_keys(row_keys(&keys));
-        window.on_wrap_code(|text, columns| wrap::code(&text, columns as usize).into());
+        window.on_wrap_code(wrap_code);
 
         let weak = window.as_weak();
         let map = keys.clone();
@@ -1008,6 +1008,7 @@ fn more_below_fades_out() {
         let file = PreviewFile {
             name: "file".into(),
             folder: "".into(),
+            ..Default::default()
         };
         fixture.window.set_preview(PreviewData {
             kind,
@@ -1162,6 +1163,7 @@ fn every_preview_starts_at_the_top() {
         let files = (0..200).map(|n| PreviewFile {
             name: format!("{name} {n}").into(),
             folder: "/tmp".into(),
+            ..Default::default()
         });
         PreviewData {
             kind,
@@ -1197,6 +1199,7 @@ fn keys_scroll_the_preview() {
     let files = (0..200).map(|n| PreviewFile {
         name: format!("file {n}").into(),
         folder: "".into(),
+        ..Default::default()
     });
     let text = "line\n".repeat(200);
     let mut preview = PreviewData {
@@ -1241,9 +1244,9 @@ fn code_goes_on_below_where_its_words_end() {
     };
     let asked = Rc::new(RefCell::new(Vec::new()));
     let log = asked.clone();
-    fixture.window.on_wrap_code(move |text, columns| {
+    fixture.window.on_wrap_code(move |text, matches, columns| {
         log.borrow_mut().push(columns);
-        wrap::code(&text, columns as usize).into()
+        wrap_code(text, matches, columns)
     });
 
     let mut last = 0;
@@ -1258,7 +1261,8 @@ fn code_goes_on_below_where_its_words_end() {
         assert!(columns > last, "{columns} columns after {last}");
         last = columns;
         // Slint found no line that it had to break once more, and one more letter has no room.
-        let rows = wrap::code(&text, columns as usize).split('\n').count();
+        let rows = wrap_code(text.as_str().into(), ModelRc::default(), columns).text;
+        let rows = rows.split('\n').count();
         assert_eq!((size.height / one).round() as usize, rows);
         assert_eq!(
             show(PreviewKind::Code, &"a".repeat(columns as usize)).height,
@@ -1271,6 +1275,283 @@ fn code_goes_on_below_where_its_words_end() {
     asked.take();
     show(PreviewKind::Prose, "Not code");
     assert_eq!(asked.take(), []);
+}
+
+/// From where to where what the search found is marked, and how far down.
+fn marks(fixture: &Fixture) -> Vec<(f32, f32, f32)> {
+    let found = ElementHandle::find_by_element_id(&fixture.window, "Found::mark");
+    let place = |mark: ElementHandle| {
+        let at = mark.absolute_position();
+        (at.x, at.x + mark.size().width, at.y)
+    };
+    found.map(place).collect()
+}
+
+fn row_with(line: &str, part: &str) -> ClipRow {
+    let start = line.find(part).unwrap();
+    ClipRow {
+        line: line.into(),
+        matches: spans(line, &[start..start + part.len()]),
+        ..Default::default()
+    }
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1.5
+}
+
+#[test]
+fn matches_are_marked_in_the_rows() {
+    let fixture = Fixture::new(Vec::new());
+    let of = |line: &str, part: &str| {
+        fixture.set_rows(vec![row_with(line, part)]);
+        let found = marks(&fixture);
+        assert_eq!(found.len(), 1, "{part} in {line}: {found:?}");
+        found[0]
+    };
+    let whole = of("one two three", "one two three");
+    let mut line = ElementHandle::find_by_element_id(&fixture.window, "Clip::line");
+    assert_eq!(whole.0, line.next().unwrap().absolute_position().x);
+    let (one, two, three) = (
+        of("one two three", "one"),
+        of("one two three", "two"),
+        of("one two three", "three"),
+    );
+    assert_eq!(one.0, whole.0);
+    assert!(
+        one.1 < two.0 && two.1 < three.0,
+        "{one:?} {two:?} {three:?}"
+    );
+    assert!(near(three.1, whole.1), "{three:?} in {whole:?}");
+
+    // Hebrew starts at its right end, and a name in it still runs to the right.
+    let whole = of("שלום Leipzig מחר", "שלום Leipzig מחר");
+    let (first, name, last) = (
+        of("שלום Leipzig מחר", "שלום"),
+        of("שלום Leipzig מחר", "Leipzig"),
+        of("שלום Leipzig מחר", "מחר"),
+    );
+    assert!(
+        last.1 < name.0 && name.1 < first.0,
+        "{last:?} {name:?} {first:?}"
+    );
+    assert!(near(first.1, whole.1) && near(last.0, whole.0));
+    let alone = of("Leipzig", "Leipzig");
+    let (width, expected) = (name.1 - name.0, alone.1 - alone.0);
+    assert!(
+        (width - expected).abs() < 3.0,
+        "{width} instead of {expected}"
+    );
+    // One letter knows no other to go by.
+    for letter in ["ל", "e"] {
+        let mark = of("שלום Leipzig מחר", letter);
+        assert!((1.0..12.0).contains(&(mark.1 - mark.0)), "{mark:?}");
+    }
+
+    // Behind the end of the text, for a row that shows only a part of what was searched.
+    let mut row = row_with("one two three", "three");
+    row.line = "one".into();
+    fixture.set_rows(vec![row]);
+    assert_eq!(marks(&fixture), []);
+
+    // The same row for another clip, and for none that matches.
+    fixture.set_rows(vec![
+        row_with("one two three", "one"),
+        of_kind(PreviewKind::Prose),
+    ]);
+    assert_eq!(marks(&fixture), [one]);
+    fixture.set_rows(clips(3));
+    assert_eq!(marks(&fixture), []);
+}
+
+#[test]
+fn a_row_marks_only_what_it_shows() {
+    let fixture = Fixture::new(Vec::new());
+    let mut line = "word ".repeat(40);
+    line.push_str("end");
+    fixture.set_rows(vec![row_with(&line, "end")]);
+    assert_eq!(marks(&fixture), []);
+
+    fixture.set_rows(vec![row_with(&line, &line)]);
+    let found = marks(&fixture);
+    let mut label = ElementHandle::find_by_element_id(&fixture.window, "Clip::line");
+    let label = label.next().unwrap();
+    let (left, right) = {
+        let left = label.absolute_position().x;
+        (left, left + label.size().width)
+    };
+    assert_eq!(found.len(), 1);
+    // The ellipsis is no part of it.
+    assert!(found[0].0 == left && found[0].1 < right && found[0].1 > right - 20.0);
+
+    let line = "שלום ".repeat(40) + "סוף";
+    fixture.set_rows(vec![row_with(&line, "סוף")]);
+    assert_eq!(marks(&fixture), []);
+    fixture.set_rows(vec![row_with(&line, &line)]);
+    let found = marks(&fixture);
+    assert!(near(found[0].1, right) && found[0].0 > left && found[0].0 < left + 20.0);
+}
+
+fn preview_with(kind: PreviewKind, text: &str, part: &str) -> PreviewData {
+    let found: Vec<_> = text
+        .match_indices(part)
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(at, part)| at..at + part.len())
+        .collect();
+    PreviewData {
+        kind,
+        text: text.into(),
+        matches: spans(text, &found),
+        rtl: is_rtl(text),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn matches_are_marked_in_the_preview() {
+    let fixture = Fixture::new(clips(1));
+    let show = |kind, text: &str, part: &str| {
+        fixture.window.set_preview(preview_with(kind, text, part));
+        marks(&fixture)
+    };
+    let edges = || {
+        show(PreviewKind::Prose, "a", "a");
+        let mut found = ElementHandle::find_by_accessible_label(&fixture.window, "a");
+        let text = found.next().unwrap();
+        let left = text.absolute_position().x;
+        (left, left + text.size().width)
+    };
+    let (left, _) = edges();
+
+    let [first, second] = show(PreviewKind::Prose, "le\n\nand eleven", "le")[..] else {
+        panic!("not two")
+    };
+    assert!(first.0 == left && second.0 > left && second.2 > first.2);
+    // A new search in the same clip.
+    assert_eq!(show(PreviewKind::Prose, "le\n\nand eleven", "and").len(), 1);
+
+    // One that goes on below ends with the last word there and goes on at the left.
+    let text = format!("{}twelve letters", "word ".repeat(12));
+    for wide in [480.0, 520.0, 560.0, 600.0, 640.0] {
+        fixture.send(WindowEvent::Resized {
+            size: LogicalSize::new(wide, 440.0),
+        });
+        let (left, right) = edges();
+        let lines = show(PreviewKind::Prose, &text, "word word word twelve letters");
+        assert!(lines.len() <= 2, "{lines:?}");
+        if let [above, below] = lines[..] {
+            let ends = above.1 < right && below.1 < right;
+            assert!(ends && below.0 == left && below.2 > above.2, "{lines:?}");
+        }
+    }
+
+    let (left, right) = edges();
+    for text in [
+        "https://example.org/".repeat(7),
+        "東京都渋谷区".repeat(12),
+        "שלום ".repeat(25),
+    ] {
+        let found = show(PreviewKind::Prose, &text, &text);
+        assert!(found.len() > 1, "{text}: {found:?}");
+        for line in &found[..found.len() - 1] {
+            assert!(
+                line.1 - line.0 > 0.7 * (right - left).min(200.0),
+                "{line:?}"
+            );
+        }
+    }
+
+    // Tabs and a break after "= " move what is behind them.
+    let code = "\tlet everything_that_is_found = \"a longer text than fits in\";";
+    let found = show(
+        PreviewKind::Code,
+        code,
+        "let everything_that_is_found = \"a longer text",
+    );
+    let let_ = show(PreviewKind::Code, code, "let")[0];
+    assert_eq!(found[0].0, let_.0);
+    assert!(let_.0 > left + 20.0);
+
+    // What measured them is gone.
+    let fields = ElementQuery::from_root(&fixture.window).match_inherits("TextInput");
+    assert_eq!(fields.find_all().len(), 1);
+}
+
+#[test]
+fn matches_are_marked_in_files_and_colours() {
+    let fixture = Fixture::new(clips(1));
+    let files = |count: usize, first: usize| {
+        let file = |n: usize| PreviewFile {
+            name: format!("file {n}").into(),
+            name_matches: spans("file", if n >= first { &[0..4] } else { &[] }),
+            folder: "/home/mira".into(),
+            folder_matches: spans("/home", &[1..5]),
+        };
+        fixture.window.set_preview(PreviewData {
+            kind: PreviewKind::Files,
+            files: ModelRc::new((0..count).map(file).collect::<VecModel<_>>()),
+            first_file: first as i32,
+            ..Default::default()
+        });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        marks(&fixture)
+    };
+    // The folder and three names.
+    assert_eq!(files(3, 0).len(), 4);
+    let top = fixture.top_of("file 0");
+
+    let found = files(200, 100);
+    let mark = fixture.top_of("file 100");
+    assert!(
+        mark > top && mark < top + 60.0 && near(found[0].2, mark + 2.0),
+        "{found:?} {mark}"
+    );
+    files(200, 199);
+    assert!(fixture.top_of("file 199") < 400.0);
+    files(200, 0);
+    assert_eq!(fixture.top_of("file 0"), top);
+
+    fixture
+        .window
+        .set_preview(preview_with(PreviewKind::Colour, "#2F6F62", "6F"));
+    assert_eq!(marks(&fixture).len(), 1);
+}
+
+#[test]
+fn the_preview_starts_at_the_first_match() {
+    let fixture = Fixture::new(clips(1));
+    let lines = |name: &str| format!("a line\n{}{name}\n{0}", "\n".repeat(60));
+    let show = |kind, text: &str, part: &str| {
+        fixture.window.set_preview(preview_with(kind, text, part));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        fixture.top_of(text)
+    };
+    let top = show(PreviewKind::Prose, "short", "");
+    for kind in [PreviewKind::Prose, PreviewKind::Code] {
+        let text = lines("needle");
+        assert!(show(kind, &text, "needle") < top);
+        let mark = marks(&fixture)[0].2;
+        assert!(
+            mark > top + 20.0 && mark < top + 100.0,
+            "{mark} below {top}"
+        );
+        // A person can still scroll, and a new size does not go back.
+        fixture.scroll(500.0, 200.0, -100.0);
+        let scrolled = fixture.top_of(&text);
+        fixture.send(WindowEvent::Resized {
+            size: LogicalSize::new(800.0, 440.0),
+        });
+        marks(&fixture);
+        assert_eq!(fixture.top_of(&text), scrolled);
+
+        // Another search in it, one that is found at once, one at the end, and none.
+        assert_eq!(show(kind, &text, "line"), top);
+        assert!(show(kind, &format!("{}end", "\n".repeat(60)), "end") < top);
+        let mark = marks(&fixture)[0].2;
+        assert!(mark > top && mark < 400.0, "{mark}");
+        show(kind, &text, "needle");
+        assert_eq!(show(kind, &lines("other"), ""), top);
+    }
 }
 
 /// Counts how often each row is asked for.
@@ -1405,6 +1686,7 @@ fn text_is_readable_in_both_themes() {
             (theme.get_quiet(), theme.get_hover()),
             (theme.get_text(), theme.get_marked()),
             (theme.get_on_accent(), theme.get_accent()),
+            (theme.get_on_accent(), theme.get_found_on_accent()),
             (theme.get_text(), theme.get_refused()),
         ] {
             let ratio = contrast(text, behind);
@@ -1677,10 +1959,12 @@ fn every_control_has_an_accessible_name() {
                 PreviewFile {
                     name: "a.txt".into(),
                     folder: "".into(),
+                    ..Default::default()
                 },
                 PreviewFile {
                     name: "b.txt".into(),
                     folder: "/tmp".into(),
+                    ..Default::default()
                 },
             ])),
             ..Default::default()

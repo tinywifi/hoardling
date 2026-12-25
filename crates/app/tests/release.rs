@@ -1,8 +1,12 @@
 // The testing backend lets go of everything by itself, so this draws with the real renderer.
 
-use hoardling::{ClipRow, MainWindow, PreviewData, PreviewKind};
+use hoardling::cues::{spans, wrap_code};
+use hoardling::{ClipRow, MainWindow, PreviewData, PreviewKind, Theme};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter, WindowEvent, update_timers_and_animations};
+use slint::platform::{
+    Platform, WindowAdapter, WindowEvent, duration_until_next_timer_update,
+    update_timers_and_animations,
+};
 use slint::{
     ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
     SharedPixelBuffer, VecModel,
@@ -65,6 +69,7 @@ fn open() -> (Screen, MainWindow) {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
     let window = MainWindow::new().unwrap();
+    window.on_wrap_code(wrap_code);
     screen.set_size(PhysicalSize::new(720, 440));
     (Screen(screen), window)
 }
@@ -159,4 +164,54 @@ fn a_hidden_window_lets_go_of_what_it_showed() {
     let (shown, after) = show(&"one line\n".repeat(2000));
     assert!(shown > before + 1_000_000, "{before} bytes, then {shown}");
     assert!(after < before + 50_000, "{before} bytes, then {after}");
+}
+
+#[test]
+fn marks_cost_nothing_once_they_are_gone() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    let marked = window.global::<Theme>().get_marked();
+    let marked = Rgb8Pixel::new(marked.red(), marked.green(), marked.blue());
+
+    let text = "le eleven letters\n".repeat(500);
+    let found: Vec<_> = text.match_indices("le").map(|(at, _)| at..at + 2).collect();
+    assert_eq!(found.len(), 1500);
+    let row = ClipRow {
+        line: "le eleven letters".into(),
+        matches: spans("le eleven letters", &found[..3]),
+        ..Default::default()
+    };
+    let show = |kind, matches: &[std::ops::Range<usize>]| {
+        window.show().unwrap();
+        // The cursor of the search blinks as long as the window has the focus.
+        let away = WindowEvent::WindowActiveChanged(false);
+        window.window().dispatch_event(away);
+        window.set_rows(ModelRc::new(VecModel::from(vec![row.clone(); 20])));
+        window.set_preview(PreviewData {
+            kind,
+            text: text.as_str().into(),
+            matches: spans(&text, matches),
+            ..Default::default()
+        });
+        let pixels = screen.draw();
+        // They are there in the first picture, and without the clock of a cursor.
+        let preview = pixels.iter().enumerate().filter(|(at, _)| at % 720 > 300);
+        let inked = preview.filter(|(_, pixel)| **pixel == marked).count();
+        assert_eq!(duration_until_next_timer_update(), None);
+
+        window.hide().unwrap();
+        window.set_rows(ModelRc::default());
+        window.set_preview(PreviewData::default());
+        update_timers_and_animations();
+        assert_eq!(duration_until_next_timer_update(), None);
+        (inked, IN_USE.load(Ordering::Relaxed))
+    };
+    for kind in [PreviewKind::Prose, PreviewKind::Code] {
+        // The first time also loads the font, which stays.
+        show(kind, &[]);
+        let (none, before) = show(kind, &[]);
+        let (inked, after) = show(kind, &found);
+        assert!(inked > none + 1000, "{none} pixels, then {inked}");
+        assert!(after < before + 50_000, "{before} bytes, then {after}");
+    }
 }

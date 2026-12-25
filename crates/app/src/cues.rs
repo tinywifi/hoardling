@@ -1,7 +1,8 @@
 use crate::help;
 use crate::keymap::{Keymap, readable};
-use crate::{ClipRow, KeyHint, MainWindow, PreviewKind};
+use crate::{ClipRow, KeyHint, MainWindow, PreviewKind, Span, WrappedCode, wrap};
 use slint::{Model, ModelRc, SharedString, VecModel};
+use std::ops::Range;
 use std::time::Duration;
 
 /// The keys that do something for the selected clips, the most important first. Ask again when the
@@ -95,6 +96,36 @@ pub fn set_age(row: &mut ClipRow, age: Duration) {
     row.age = number.to_string().into();
     row.age_unit = unit.into();
     row.spoken_age = format!("{number} {word}{plural} ago").into();
+}
+
+/// Every match has a mark of its own to draw.
+const MOST_MATCHES: usize = 1000;
+
+/// What the window takes as `matches`: the parts of `text` that the search found, in bytes and in
+/// their order. A part that `text` does not have is left out, for a text that was cut.
+pub fn spans(text: &str, found: &[Range<usize>]) -> ModelRc<Span> {
+    let known = found.iter().filter_map(|part| {
+        let (last, _) = text.get(part.clone())?.char_indices().next_back()?;
+        Some(Span {
+            start: part.start as i32,
+            last: (part.start + last) as i32,
+            end: part.end as i32,
+        })
+    });
+    ModelRc::new(known.take(MOST_MATCHES).collect::<VecModel<_>>())
+}
+
+/// The answer to `wrap-code` of the window.
+pub fn wrap_code(text: SharedString, matches: ModelRc<Span>, columns: i32) -> WrappedCode {
+    let found: Vec<_> = matches
+        .iter()
+        .map(|part| part.start as usize..part.end as usize)
+        .collect();
+    let (text, found) = wrap::code(&text, &found, columns.max(0) as usize);
+    WrappedCode {
+        matches: spans(&text, &found),
+        text: text.into(),
+    }
 }
 
 /// Whether a clip is shown in the fixed-width font, given its text on one line, which may be cut.
@@ -311,6 +342,20 @@ mod tests {
             assert_eq!(format!("{}{}", row.age, row.age_unit), age);
             assert_eq!(row.spoken_age, spoken);
         }
+    }
+
+    #[test]
+    fn matches_come_with_their_last_letter() {
+        let of = |text: &str, found: &[Range<usize>]| -> Vec<(i32, i32, i32)> {
+            let spans = spans(text, found);
+            spans.iter().map(|s| (s.start, s.last, s.end)).collect()
+        };
+        assert_eq!(of("one two", &[0..1, 4..7]), [(0, 0, 1), (4, 6, 7)]);
+        assert_eq!(of("\u{5e9}\u{5dc}", &[0..4]), [(0, 2, 4)]);
+        // Nothing to mark, behind the end, and in the middle of a letter.
+        assert_eq!(of("\u{e9}a", &[0..0, 2..9, 1..3, 2..3]), [(2, 2, 3)]);
+        let many: Vec<_> = (0..1500).map(|at| at..at + 1).collect();
+        assert_eq!(of(&"a".repeat(1500), &many).len(), 1000);
     }
 
     #[test]

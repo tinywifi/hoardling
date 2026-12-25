@@ -1,55 +1,108 @@
 //! Where lines of code go on below when they are longer than the preview is wide.
 
+use std::ops::Range;
+
 /// Breaks every line that is longer than `columns` after a space, after a sign if what stands between
 /// two spaces is too long for a line, and inside a word only if the word alone is. What goes on below is indented like its line, and by two more columns.
 /// Tabs become spaces, because Slint gives every one of them the same width.
-pub fn code(text: &str, columns: usize) -> String {
+///
+/// `found` are parts of `text` in their order. They come back as parts of the new text, each within a
+/// line.
+pub fn code(text: &str, found: &[Range<usize>], columns: usize) -> (String, Vec<Range<usize>>) {
     // A window that was never shown has no width.
     let columns = columns.max(20);
     // Without an end, deep lines would leave no room for their words.
     let deepest = columns - 10;
-    let mut shown = String::with_capacity(text.len() + text.len() / 4);
-    for (row, line) in text.split('\n').enumerate() {
-        if row > 0 {
-            shown.push('\n');
+    let mut shown = Shown::default();
+    let mut start = 0;
+    for line in text.split('\n') {
+        if start > 0 {
+            shown.text.push('\n');
         }
-        let mut rest = line.trim_start();
-        let indent = blank(&line[..line.len() - rest.len()], 0);
+        let mut at = start + line.len() - line.trim_start().len();
+        let end = start + line.len();
+        let indent = blank(&text[start..at], 0);
         let below = (indent + 2).min(deepest);
         let mut column = 0;
         let mut gap = indent.min(deepest);
         let mut whole = false;
         // Whether a word starts here, and not what is behind a sign.
         let mut fresh = true;
-        while !rest.is_empty() {
+        while at < end {
             if fresh {
-                whole = fits(rest, columns - below);
+                whole = fits(&text[at..end], columns - below);
             }
-            let (word, further) = rest.split_at(word_end(rest, whole));
+            let word = &text[at..at + word_end(&text[at..end], whole)];
             let letters = word.trim_end();
             let wide: usize = letters.chars().map(width).sum();
             if column > 0 && column + gap + wide > columns {
-                shown.push('\n');
+                shown.text.push('\n');
                 column = 0;
                 gap = below;
             }
-            shown.extend(std::iter::repeat_n(' ', gap));
+            // One space is what it was, and stays marked between two words.
+            if column > 0 && gap == 1 {
+                shown.push(at - 1, " ");
+            } else {
+                shown.blank(gap);
+            }
             column += gap;
-            for letter in letters.chars() {
+            for (offset, letter) in letters.char_indices() {
                 if column + width(letter) > columns {
-                    shown.push('\n');
-                    shown.extend(std::iter::repeat_n(' ', below));
+                    shown.text.push('\n');
+                    shown.blank(below);
                     column = below;
                 }
-                shown.push(letter);
+                shown.push(at + offset, &letters[offset..offset + letter.len_utf8()]);
                 column += width(letter);
             }
             gap = blank(&word[letters.len()..], column);
             fresh = letters.len() < word.len();
-            rest = further;
+            at += word.len();
         }
+        start = end + 1;
     }
-    shown
+    let found = found.iter().flat_map(|part| shown.places(part)).collect();
+    (shown.text, found)
+}
+
+#[derive(Default)]
+struct Shown {
+    text: String,
+    /// Where the text came from, and where it is now. Everything in one of them stands side by side.
+    parts: Vec<(Range<usize>, usize)>,
+}
+
+impl Shown {
+    fn push(&mut self, from: usize, letters: &str) {
+        match self.parts.last_mut() {
+            Some((part, to)) if part.end == from && *to + part.len() == self.text.len() => {
+                part.end += letters.len();
+            }
+            _ => self
+                .parts
+                .push((from..from + letters.len(), self.text.len())),
+        }
+        self.text.push_str(letters);
+    }
+
+    fn blank(&mut self, columns: usize) {
+        self.text.extend(std::iter::repeat_n(' ', columns));
+    }
+
+    fn places<'a>(&'a self, found: &'a Range<usize>) -> impl Iterator<Item = Range<usize>> + 'a {
+        let first = self
+            .parts
+            .partition_point(|(part, _)| part.end <= found.start);
+        let parts = self.parts[first..].iter();
+        parts
+            .take_while(|(part, _)| part.start < found.end)
+            .map(|(part, to)| {
+                let start = found.start.max(part.start) - part.start;
+                let end = found.end.min(part.end) - part.start;
+                to + start..to + end
+            })
+    }
 }
 
 /// Whether `text` has a space within so many columns.
@@ -133,7 +186,9 @@ fn width(letter: char) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    fn code(text: &str, columns: usize) -> String {
+        super::code(text, &[], columns).0
+    }
 
     #[test]
     fn code_goes_on_below_after_a_space_or_a_sign() {
@@ -283,6 +338,30 @@ mod tests {
             assert!(shown.lines().all(|row| row.chars().count() <= columns));
             let letters = |text: &str| text.split_whitespace().collect::<String>();
             assert_eq!(letters(&shown), letters(text));
+        }
+    }
+
+    #[test]
+    fn matches_are_found_again() {
+        for (text, part, shown) in [
+            ("let a = 1;\nlet b = 2;", "let", vec!["let", "let"]),
+            // The indentation below is no part of it.
+            ("aaaaaaaaaaaaaaaa -> bbbbbb", "a -> b", vec!["a ->", "b"]),
+            ("aaaaaaaaaaaaa b c dd", "b c d", vec!["b c d"]),
+            ("a\tb", "a\tb", vec!["a", "b"]),
+            ("\t\tname = 1", "name", vec!["name"]),
+            ("a  b", "a  b", vec!["a", "b"]),
+            ("東京都渋谷区神宮前丁目番号", "丁目", vec!["丁", "目"]),
+            ("xxxxxxxxxxxxxxxxxxxyyxxx", "yy", vec!["y", "y"]),
+            ("a\n\nb", "a\n\nb", vec!["a", "b"]),
+        ] {
+            let found: Vec<_> = text
+                .match_indices(part)
+                .map(|(at, part)| at..at + part.len())
+                .collect();
+            let (now, found) = super::code(text, &found, 20);
+            let found: Vec<&str> = found.into_iter().map(|part| &now[part]).collect();
+            assert_eq!(found, shown, "{text}");
         }
     }
 }

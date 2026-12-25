@@ -6,11 +6,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::cues::{hints, is_code, row_keys, set_age, several_files};
+use hoardling::cues::{hints, is_code, row_keys, set_age, several_files, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
-use hoardling::wrap;
-use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
+use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Span, Theme};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
     Color, ComponentHandle, Image, MapModel, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer,
@@ -45,7 +44,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.global::<Theme>().set_wanted(theme);
     window.set_notice(notice.into());
     window.set_row_keys(row_keys(&Keymap::default()));
-    window.on_wrap_code(|text, columns| wrap::code(&text, columns as usize).into());
+    window.on_wrap_code(wrap_code);
     let mut clips = sample_clips(count);
     for (id, clip) in clips.iter_mut().enumerate() {
         clip.id = id;
@@ -104,15 +103,9 @@ impl Demo {
     }
 
     fn search(&self, query: &str, selected: i32) {
-        let words = query.to_lowercase();
-        let matches = |clip: &&Clip| clip.row.line.to_lowercase().contains(&words);
-        let found: Vec<Clip> = self
-            .clips
-            .borrow()
-            .iter()
-            .filter(matches)
-            .cloned()
-            .collect();
+        let clips = self.clips.borrow();
+        let found = clips.iter().filter_map(|clip| clip.matching(query));
+        let found: Vec<Clip> = found.collect();
         let shown = Rc::new(VecModel::from(found));
         self.shown.replace(shown.clone());
         self.mark_sections();
@@ -329,7 +322,40 @@ fn sample_clips(count: usize) -> Vec<Clip> {
     clips
 }
 
+/// Where `text` has the letters of a search.
+fn places(text: &str, query: &str) -> ModelRc<Span> {
+    let letters = |text: &str| text.to_ascii_lowercase();
+    let (text, query) = (letters(text), letters(query));
+    let found = text.match_indices(&query);
+    let found: Vec<_> = found
+        .filter(|_| !query.is_empty())
+        .map(|(at, part)| at..at + part.len())
+        .collect();
+    spans(&text, &found)
+}
+
 impl Clip {
+    /// With the places of the matches, if it has any.
+    fn matching(&self, query: &str) -> Option<Clip> {
+        let mut clip = self.clone();
+        clip.row.matches = places(&clip.row.line, query);
+        clip.preview.matches = places(&clip.preview.text, query);
+        let files = clip.preview.files.iter().map(|mut file| {
+            file.name_matches = places(&file.name, query);
+            file.folder_matches = places(&file.folder, query);
+            file
+        });
+        let files: Vec<PreviewFile> = files.collect();
+        let has = |file: &PreviewFile| {
+            file.name_matches.row_count() + file.folder_matches.row_count() > 0
+        };
+        let first = files.iter().position(has);
+        clip.preview.first_file = first.unwrap_or(0) as i32;
+        clip.preview.files = ModelRc::new(VecModel::from(files));
+        let count = clip.row.matches.row_count() + clip.preview.matches.row_count();
+        (query.is_empty() || count > 0 || first.is_some()).then_some(clip)
+    }
+
     fn used(&mut self, minutes_ago: usize) {
         let age = Duration::from_secs(minutes_ago as u64 * 60);
         set_age(&mut self.row, age);
@@ -434,6 +460,7 @@ fn files(source: &str, files: &[(&str, &str)]) -> Clip {
     let files = files.iter().map(|(name, folder)| PreviewFile {
         name: (*name).into(),
         folder: (*folder).into(),
+        ..Default::default()
     });
     clip.preview.files = ModelRc::new(files.collect::<VecModel<_>>());
     clip
