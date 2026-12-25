@@ -215,7 +215,7 @@ fn plain_name(name: &str) -> String {
     let name = name.split('\0').next().unwrap_or_default();
     let name = name.to_ascii_lowercase();
     match name.rsplit_once('#') {
-        Some((base, n)) if base.starts_with("mac:") && n.parse::<u8>().is_ok() => base.to_string(),
+        Some((base, n)) if base.starts_with("mac:") && n.parse::<u16>().is_ok() => base.to_string(),
         _ => name,
     }
 }
@@ -710,6 +710,7 @@ mod tests {
                 format("win:uniformresourcelocator", format!("{address}\0")),
                 format("mac:public.url", address),
                 format("mac:public.url#2", address),
+                format("mac:public.url#1024", address),
             ] {
                 assert!(names_other_computer(&format), "{} {address}", format.name);
             }

@@ -1,5 +1,6 @@
 use super::front::Watch;
 use super::origin;
+use crate::clipboard::item_names::{self, MAX_ITEMS};
 use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, reads_for_all, wait};
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
@@ -37,7 +38,6 @@ pub(super) const PRIVATE_TYPES: [&str; 3] = [
 const FILE_URL: &str = "public.file-url";
 const TIFF: &str = "public.tiff";
 const TEXT: &str = "public.utf8-plain-text";
-const MAX_ITEMS: usize = 1024;
 const PNG: &str = "public.png";
 
 // The same picture once more, for programs that know no PNG or TIFF.
@@ -312,10 +312,6 @@ pub(super) fn read_pasteboard(
         return Ok(None);
     };
 
-    let mut offers = offers(&types);
-    // The limit is reached by the last ones, so the useful ones go first.
-    offers.sort_by_key(|offer| (offer.ty != TEXT, !is_text(&offer.ty), offer.ty != PNG));
-    let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
     let mut wants = Vec::new();
     for source in &sources {
         let wanted = want(source);
@@ -324,6 +320,16 @@ pub(super) fn read_pasteboard(
         }
         wants.push(wanted);
     }
+    // Part of it would pass for all of it.
+    if items.len() > MAX_ITEMS {
+        let why = format!("the last copy has more than {MAX_ITEMS} items, so it was not saved");
+        return Err(Error::Os(why).into());
+    }
+
+    let mut offers = offers(&types);
+    // The limit is reached by the last ones, so the useful ones go first.
+    offers.sort_by_key(|offer| (offer.ty != TEXT, !is_text(&offer.ty), offer.ty != PNG));
+    let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
     let wanted = reads_for_all(&wants, &names, with.judged);
 
     let mut read: Vec<Vec<(String, Vec<u8>)>> = vec![Vec::new(); items.len()];
@@ -443,15 +449,11 @@ fn offers(types: &[Vec<String>]) -> Vec<Offer> {
                 ty: ty.to_string(),
                 or_tiff: or_tiff && ty == PNG,
                 name,
-                later: is_later.then(|| later_name(ty, item)),
+                later: is_later.then(|| item_names::later(ty, item)),
             });
         }
     }
     offers
-}
-
-fn later_name(ty: &str, item: usize) -> String {
-    format!("mac:{ty}#{}", item + 1)
 }
 
 fn is_text(ty: &str) -> bool {
@@ -540,7 +542,7 @@ fn merge_items(items: Vec<Vec<(String, Vec<u8>)>>) -> Vec<Format> {
                         continue;
                     };
                     let name = if seen.contains(&ty) {
-                        later_name(&ty, n)
+                        item_names::later(&ty, n)
                     } else {
                         name
                     };
@@ -594,7 +596,7 @@ fn format_name(ty: &str) -> Option<String> {
         // Read as a PNG.
         TIFF => return None,
         _ if is_derived(ty) || is_marker(ty) => return None,
-        _ => return Some(format!("mac:{ty}")),
+        _ => return Some(item_names::first(ty)),
     };
     Some(name.to_string())
 }
@@ -631,11 +633,7 @@ fn target_of(name: &str) -> Option<(String, usize)> {
         "text/rtf" => "public.rtf",
         "image/png" => PNG,
         _ => {
-            let raw = name.strip_prefix("mac:")?;
-            let (ty, at) = match raw.rsplit_once('#').map(|(ty, n)| (ty, n.parse::<usize>())) {
-                Some((ty, Ok(n))) if (2..=MAX_ITEMS).contains(&n) => (ty, n - 1),
-                _ => (raw, 0),
-            };
+            let (ty, at) = item_names::parse(name)?;
             let lower = ty.to_ascii_lowercase();
             // A file is only written under the name by which the checks know it.
             let is_unread =
@@ -661,6 +659,8 @@ pub(super) fn items_for(formats: &[Format]) -> Result<Items, Error> {
     if !is_set {
         return Err(Error::Os("nothing to put on the clipboard".into()));
     }
+    // The numbers of a clip can have gaps, and an item without a type is no copy.
+    items.retain(|item| !item.types().is_empty());
     Ok(items)
 }
 
@@ -894,7 +894,7 @@ mod tests {
             Some(("public.png".to_string(), 1))
         );
         assert_eq!(target_of("mac:a#b"), Some(("a#b".to_string(), 0)));
-        assert_eq!(target_of("mac:a#1"), Some(("a#1".to_string(), 0)));
+        assert_eq!(target_of("mac:a#2#1"), Some(("a#2".to_string(), 0)));
         assert_eq!(target_of("win:x"), None);
     }
 

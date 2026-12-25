@@ -262,6 +262,71 @@ fn is_placeholder(capture: &Capture) -> bool {
     })
 }
 
+/// What the types of macOS are called in a clip. A copy there can have several items,
+/// and the same type in each of them.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod item_names {
+    /// More than this are neither read nor written.
+    pub(crate) const MAX_ITEMS: usize = 1024;
+
+    /// The name in the first item that has the type. It only has a number if the type
+    /// itself ends like one.
+    pub(crate) fn first(ty: &str) -> String {
+        match split_number(ty) {
+            Some(_) => later(ty, 0),
+            None => format!("mac:{ty}"),
+        }
+    }
+
+    pub(crate) fn later(ty: &str, item: usize) -> String {
+        format!("mac:{ty}#{}", item + 1)
+    }
+
+    /// The type and the item, counted from 0.
+    pub(crate) fn parse(name: &str) -> Option<(&str, usize)> {
+        let raw = name.strip_prefix("mac:")?;
+        Some(split_number(raw).map_or((raw, 0), |(ty, number)| (ty, number - 1)))
+    }
+
+    fn split_number(raw: &str) -> Option<(&str, usize)> {
+        let (ty, number) = raw.rsplit_once('#')?;
+        let number = number.parse().ok()?;
+        (1..=MAX_ITEMS).contains(&number).then_some((ty, number))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn every_name_leads_back_to_its_type_and_item() {
+            assert_eq!(first("public.png"), "mac:public.png");
+            assert_eq!(later("public.png", 1), "mac:public.png#2");
+            for ty in [
+                "public.png",
+                "a#b",
+                "a#0",
+                "a#1",
+                "a#2",
+                "a#+2",
+                "a#02",
+                "a#2#3",
+                "a#1024",
+                "a#1025",
+                "a#",
+                "#2",
+                "",
+            ] {
+                assert_eq!(parse(&first(ty)), Some((ty, 0)), "{ty}");
+                for item in [1, 2, MAX_ITEMS - 1] {
+                    assert_eq!(parse(&later(ty, item)), Some((ty, item)), "{ty}");
+                }
+            }
+            assert_eq!(parse("win:x#2"), None);
+        }
+    }
+}
+
 /// Keeps a flag up until it is dropped, which a panic does too.
 pub(crate) struct Raised(&'static AtomicBool);
 
