@@ -721,6 +721,15 @@ fn typing_marks_the_best_command_wherever_the_mark_was() {
     assert_eq!(fixture.marked(), fixture.ids()[0]);
 }
 
+/// This screen has no pause, so nothing gets lost between two keys that come right after each other.
+#[test]
+fn a_command_runs_as_soon_as_it_is_typed() {
+    let fixture = Fixture::new();
+    fixture.type_text(">qui");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["quit"]);
+}
+
 /// What can be seen of the list goes by the letters, and the last row may be cut below them.
 #[test]
 fn every_command_comes_into_view_page_by_page() {

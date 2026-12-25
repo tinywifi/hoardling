@@ -44,7 +44,7 @@ export global Groups {
 
     // Goes up when Enter or a click would do something else than a moment ago.
     out property <int> turn;
-    // The last one that a person had the time to see. The screen sets it.
+    // The last one that a person had the time to see, or went on with. The screen sets it.
     in-out property <int> seen;
     // A second click or Enter was still meant for what stood there before, so it does nothing.
     out property <bool> too-soon: self.turn != self.seen;
@@ -111,6 +111,9 @@ export global Groups {
             self.turn += 1;
         }
         self.name-mark(row < 0);
+        if typing {
+            self.go-on();
+        }
     }
 
     // Does a command of the key map by its id. False means that it has no place here, and the frame is
@@ -129,6 +132,10 @@ export global Groups {
         if row >= 0 {
             self.go-to(row);
             self.keys += 1;
+            // A key that is still held was meant for what stood there before.
+            if !held {
+                self.go-on();
+            }
         } else if command == "paste" {
             if !held {
                 self.choose(self.marked-id);
@@ -168,6 +175,11 @@ export global Groups {
         self.by-hand = true;
         self.marked = row;
         self.name-mark(false);
+    }
+
+    // A person did something that only makes sense for what stands there now, so they have seen it.
+    public function go-on() {
+        self.seen = self.turn;
     }
 
     function name-mark(anew: bool) {
@@ -322,7 +334,11 @@ export component GroupsScreen inherits Rectangle {
         focus-on-tab-navigation: false;
         // In the field for a name, a space is a letter.
         capture-key-pressed(event) => {
-            let acts = event.text == Key.Return || (event.text == " " && Groups.step != GroupStep.name);
+            let naming = Groups.step == GroupStep.name;
+            if naming && !event.repeat && event.text != Key.Return && event.text != Key.Tab && event.text != Key.Backtab {
+                Groups.go-on();
+            }
+            let acts = event.text == Key.Return || (event.text == " " && !naming);
             return Groups.too-soon && acts ? accept : reject;
         }
 

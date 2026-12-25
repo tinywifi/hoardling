@@ -2372,8 +2372,6 @@ fn only_what_acts_waits_in_the_pause() {
     assert_eq!(fixture.marked(), "8");
     fixture.type_text("wo");
     assert_eq!(fixture.marked(), "1");
-    fixture.press_at_once(Key::Return);
-    assert!(fixture.calls().is_empty());
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["group 9 into 1"]);
 
@@ -2399,6 +2397,68 @@ fn only_what_acts_waits_in_the_pause() {
     fixture.press(Key::F2);
     fixture.type_text(" 2");
     assert!(fixture.typed_name().starts_with(" 2"));
+}
+
+/// Typing and the arrow keys only make sense for what stands there now. None of these takes as long as
+/// the pause.
+#[test]
+fn whoever_goes_on_with_the_new_step_does_not_wait() {
+    // Clips go into a group by a part of its name.
+    let fixture = Fixture::with(|state| state.pick = Pick::MoveClips(3));
+    fixture.type_text("cli");
+    fixture.press_at_once(Key::Return);
+    assert_eq!(fixture.calls(), ["clips into 2"]);
+
+    show(&fixture.frame, &fixture.state, Pick::Open, Some(8));
+    wait(1);
+    fixture.press(Key::F2);
+    fixture.type_text("My");
+    fixture.press_at_once(Key::Return);
+    assert_eq!(fixture.calls(), ["renamed 8 to MyReplies"]);
+
+    // Out of a question and on to the next group.
+    fixture.press(Key::Delete);
+    fixture.press_at_once(Key::Escape);
+    fixture.press_at_once(Key::DownArrow);
+    fixture.press_at_once(Key::Return);
+    assert_eq!(fixture.calls(), ["open 12"]);
+
+    // One name after the other. What is typed for the second one is not to become a new group.
+    fixture.press(Key::F2);
+    fixture.write("Lisbon");
+    fixture.press_at_once(Key::Return);
+    fixture.press_at_once(Key::DownArrow);
+    fixture.press_at_once(Key::F2);
+    fixture.write("Porto 2027");
+    fixture.press_at_once(Key::Return);
+    let renamed = ["renamed 12 to Lisbon", "renamed 1 to Porto 2027"];
+    assert_eq!(fixture.calls(), renamed);
+    assert_eq!(fixture.frame.get_query(), "");
+}
+
+#[test]
+fn a_held_key_or_tab_does_not_end_the_pause() {
+    let fixture = Fixture::new();
+    fixture.go_to(9);
+    fixture.tab_to("Move group");
+    fixture.press(Key::Return);
+    // It was held down since the step before.
+    let text: SharedString = Key::DownArrow.into();
+    fixture.send(WindowEvent::KeyPressRepeated { text });
+    assert_eq!(fixture.marked(), "8");
+    fixture.press_at_once(Key::Return);
+    assert!(fixture.calls().is_empty());
+
+    fixture.press(Key::Escape);
+    show(&fixture.frame, &fixture.state, Pick::Open, Some(9));
+    wait(1);
+    fixture.press(Key::F2);
+    let text: SharedString = Key::F2.into();
+    fixture.send(WindowEvent::KeyPressRepeated { text });
+    fixture.press_at_once(Key::Tab);
+    assert_eq!(fixture.described(), "Back");
+    fixture.press_at_once(Key::Return);
+    assert_eq!(fixture.screen().get_step(), GroupStep::Name);
 }
 
 #[test]
