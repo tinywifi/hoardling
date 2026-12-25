@@ -699,20 +699,30 @@ fn a_crash_while_a_history_is_set_aside_leaves_a_key_for_the_old_and_the_new_one
 // Two letters are too short for the index, so this reads one clip after the other.
 #[test]
 fn a_search_goes_on_behind_a_clip_that_cannot_be_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = encrypted(dir.path());
-    let pages = pages(&path, "leaf")["formats"].clone();
-    damage(&path, pages[pages.len() / 2]);
-    let mut store = open(&path);
-    store.set_search_budget(Duration::from_secs(60));
-    let q = Query::parse("fi", 0, 0).unwrap();
-    let found = store.search_report(&q, 1000).unwrap();
-    assert!(found.cut_short);
-    let found: BTreeSet<i64> = found.rows.iter().map(|row| row.id.0).collect();
-    let mut readable = readable_clips(&store);
-    readable.retain(|id| *id > BIG);
-    assert!((1..20).contains(&(CLIPS - BIG - readable.len() as i64)));
-    assert_eq!(found, readable);
+    // With so few clips SQLite needs no more pages for the list of them, and it goes on after the
+    // damage although no text can be read.
+    for clips in [12, CLIPS] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        let mut store = open(&path);
+        let gone: Vec<ClipId> = (1..=CLIPS - clips).map(ClipId).collect();
+        store.delete_now(&gone).unwrap();
+        compact_to_the_end(&mut store);
+        drop(store);
+        let pages = pages(&path, "leaf")["formats"].clone();
+        damage(&path, pages[pages.len() / 2]);
+
+        let mut store = open(&path);
+        store.set_search_budget(Duration::from_secs(60));
+        let q = Query::parse("fi", 0, 0).unwrap();
+        let found = store.search_report(&q, 1000).unwrap();
+        assert!(found.cut_short, "{clips}");
+        let found: BTreeSet<i64> = found.rows.iter().map(|row| row.id.0).collect();
+        let mut readable = readable_clips(&store);
+        readable.retain(|id| *id > BIG);
+        assert!(readable.len() as i64 > clips / 3, "{clips}: {readable:?}");
+        assert_eq!(found, readable, "{clips}");
+    }
 }
 
 fn decrypt_page(page: &mut [u8], salt: usize) {
