@@ -208,6 +208,7 @@ fn the_first_enter_after_the_hotkey_pastes_also_after_a_screen() {
         app.go(screen);
         app.view.on_event(HOTKEY);
         app.view.on_event(HOTKEY);
+        app.until("the window", |app| app.view.is_open());
         app.press(Key::Return);
         app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
         assert_eq!(app.fake.written()[0], format("text/plain", "one"));
@@ -607,6 +608,39 @@ fn a_text_typed_in_a_field_is_saved_when_the_window_hides_or_the_screen_is_left(
         leave(&app);
         app.until("the page is left", |app| app.view.shown() == Screen::Clips);
         assert_eq!(*written.borrow(), "ok");
+    }
+}
+
+// As from two quick hotkeys, or from a script.
+#[test]
+fn a_window_that_opens_again_at_once_loses_no_text() {
+    type Way = (fn(&App), Screen);
+    let ways: [Way; 2] = [
+        (|app| app.view.open(), Screen::Clips),
+        (|app| app.view.go(Screen::Rules, ""), Screen::Rules),
+    ];
+    for (open, shown) in ways {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        with_a_name(&app);
+        let saved = Rc::new(RefCell::new(None));
+        let (told, view) = (saved.clone(), Rc::downgrade(&app.view));
+        let settings = app.window();
+        let settings = settings.global::<hoardling::Settings>();
+        settings.on_written(move |_, _, text| {
+            let page = view.upgrade().map(|view| view.shown());
+            told.replace(Some((text.to_string(), page)));
+            true
+        });
+        settle();
+        app.press(Key::Tab);
+        app.type_text("ok");
+        app.view.close();
+        open(&app);
+        app.until("the window", |app| app.view.is_open());
+        app.arrived(shown);
+        let page_was_there = Some(("ok".to_string(), Some(Screen::Settings)));
+        assert_eq!(*saved.borrow(), page_was_there);
     }
 }
 

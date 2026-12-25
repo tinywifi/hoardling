@@ -671,7 +671,17 @@ impl View {
         if !self.is_open() || self.behind.get() {
             self.platform.remember_target();
         }
-        self.show();
+        self.once_left(|view| view.show());
+    }
+
+    /// Now, or when the page of a window that was closed a moment ago has been left. A field in it hands
+    /// over what was typed before that.
+    fn once_left(self: &Rc<Self>, call: impl FnOnce(&Rc<View>) + 'static) {
+        if self.is_open() || self.going.borrow().is_none() {
+            return call(self);
+        }
+        let view = self.clone();
+        Timer::single_shot(Duration::ZERO, move || view.once_left(call));
     }
 
     /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
@@ -686,8 +696,6 @@ impl View {
 
     fn show(self: &Rc<Self>) {
         if !self.is_open() {
-            // The page of the last time may still have to be left.
-            self.arrive();
             self.settling.stop();
             self.clipboard.opened();
             self.look_after_keys();
@@ -862,9 +870,12 @@ impl View {
 
     fn set_out(self: &Rc<Self>, going: Going) {
         if !self.is_open() {
-            self.open();
-            self.going.replace(Some(going));
-            return self.arrive();
+            self.platform.remember_target();
+            return self.once_left(move |view| {
+                view.show();
+                view.going.replace(Some(going));
+                view.arrive();
+            });
         }
         let Some(window) = self.window() else { return };
         let (from, to) = (self.shown(), going.to);
