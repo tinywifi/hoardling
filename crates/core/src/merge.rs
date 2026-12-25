@@ -3,19 +3,18 @@
 
 use crate::archive::{MAX_FORMATS, MAX_GROUP_LEVELS, MAX_NAME_BYTES};
 use crate::buffers::SLOTS;
-use crate::ditto::{TOO_DEEP, TOO_LARGE, private_copy};
+use crate::ditto::{PrivateFolder, TOO_DEEP, TOO_LARGE, private_copy};
 use crate::transfer::vet;
 use crate::{Capture, ClipId, Error, Incoming, Origin, Skipped, Store, lock};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
-use tempfile::TempDir;
 
 pub struct HoardlingDb {
     // Declared before the folder: Windows can't remove a file that is open.
     store: Store,
-    _folder: TempDir,
+    _folder: PrivateFolder,
     clips: u64,
     max_clip_bytes: u64,
     /// Stands in for the date that copy buffers do not have, in Unix milliseconds.

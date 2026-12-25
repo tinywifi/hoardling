@@ -27,6 +27,11 @@ pub(crate) const TOO_LARGE: &str = "it is too large";
 pub(crate) const TOO_DEEP: &str = "it is in too many groups inside each other";
 const LABEL_CHARS: usize = 60;
 
+// How the folder of a private copy begins, the last one in older versions.
+const FOLDER_PREFIXES: [&str; 2] = ["hoardling-copy-", "hoardling-ditto-"];
+// The file in it that is locked while the copy is needed.
+const IN_USE: &str = "in-use";
+
 // Bytes of a database that the slowest disk reads in a second.
 const SLOWEST: u64 = 16 << 20;
 
@@ -146,7 +151,7 @@ struct Group {
 pub struct DittoDb {
     // Declared before the folder: Windows can't remove a file that is open.
     conn: Connection,
-    _folder: TempDir,
+    _folder: PrivateFolder,
     clips: u64,
     groups: HashMap<i64, Group>,
     quick_paste: &'static str,
@@ -261,33 +266,96 @@ fn check_head(head: &[u8], file_len: u64) -> Result<(), DittoError> {
 
 /// Copies a database that another program may have open, with a log or journal
 /// beside it, to where nobody else can read it.
-pub(crate) fn private_copy(path: &Path) -> io::Result<(TempDir, PathBuf)> {
-    let folder = private_folder()?;
-    let copy = folder.path().join("copy.db");
+pub(crate) fn private_copy(path: &Path) -> io::Result<(PrivateFolder, PathBuf)> {
+    let folder = PrivateFolder::new()?;
+    let copy = folder.dir.path().join("copy.db");
     settle(|| stamp(path), || copy_parts(path, &copy))?;
     Ok((folder, copy))
 }
 
-fn private_folder() -> io::Result<TempDir> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("hoardling-copy-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-        builder.tempdir()
+#[derive(Debug)]
+pub(crate) struct PrivateFolder {
+    // Locked for as long as the folder is in use. Declared before it: Windows can't
+    // remove a file that is open.
+    _in_use: File,
+    dir: TempDir,
+}
+
+impl PrivateFolder {
+    fn new() -> io::Result<PrivateFolder> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(FOLDER_PREFIXES[0]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let mut dir = Err(io::ErrorKind::NotFound.into());
+        for place in private_places()? {
+            clear_abandoned(&place, SystemTime::now());
+            if dir.is_err() {
+                dir = builder.tempdir_in(&place);
+            }
+        }
+        let dir = dir?;
+        let in_use = File::create(dir.path().join(IN_USE))?;
+        // Another program can hold it for as long as it takes to look. Where a drive
+        // offers no locks, nobody else gets one either, and that keeps the folder too.
+        let _ = in_use.lock();
+        Ok(PrivateFolder {
+            _in_use: in_use,
+            dir,
+        })
     }
-    // Windows keeps other users out of the profile. %TEMP% is normally inside
-    // it, but may have been moved to a folder everyone can read.
-    #[cfg(windows)]
-    {
-        let local = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("there is no private folder for the copy"))?;
-        builder
-            .tempdir_in(local.join("Temp"))
-            .or_else(|_| builder.tempdir_in(&local))
+}
+
+#[cfg(unix)]
+fn private_places() -> io::Result<Vec<PathBuf>> {
+    Ok(vec![std::env::temp_dir()])
+}
+
+// Windows keeps other users out of the profile. %TEMP% is normally inside it, but
+// may have been moved to a folder everyone can read.
+#[cfg(windows)]
+fn private_places() -> io::Result<Vec<PathBuf>> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("there is no private folder for the copy"))?;
+    Ok(vec![local.join("Temp"), local])
+}
+
+// Removes the copies of programs that were killed. They can hold a whole history that
+// anybody with this account can read.
+fn clear_abandoned(place: &Path, now: SystemTime) {
+    let Ok(files) = fs::read_dir(place) else {
+        return;
+    };
+    for file in files.flatten() {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        if FOLDER_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            && file.file_type().is_ok_and(|kind| kind.is_dir())
+            && is_abandoned(&file.path(), now)
+        {
+            let _ = fs::remove_dir_all(file.path());
+        }
     }
+}
+
+fn is_abandoned(folder: &Path, now: SystemTime) -> bool {
+    let rests = match File::open(folder.join(IN_USE)) {
+        Ok(in_use) if in_use.try_lock().is_err() => return false,
+        // Another program can be about to lock the one that it has just made.
+        Ok(_) => Duration::from_secs(60),
+        // An older version makes none, and may be reading its copy right now.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Duration::from_secs(24 * 60 * 60),
+        Err(_) => return false,
+    };
+    fs::metadata(folder)
+        .and_then(|folder| folder.modified())
+        .is_ok_and(|changed| now.duration_since(changed).is_ok_and(|age| age > rests))
 }
 
 fn part(db: &Path, ending: &str) -> PathBuf {
@@ -695,6 +763,74 @@ mod tests {
             assert_eq!(before.0, after.0, "{mode}");
             assert!(before.1 != after.1, "{mode}");
         }
+    }
+
+    #[test]
+    fn copies_of_programs_that_were_killed_are_cleared_away() {
+        let place = tempfile::tempdir().unwrap();
+        let folder = |name: &str, in_use: bool| {
+            let folder = place.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("copy.db"), "a whole history").unwrap();
+            in_use.then(|| File::create(folder.join(IN_USE)).unwrap())
+        };
+        drop(folder("hoardling-copy-killed", true));
+        folder("hoardling-ditto-older-version", false);
+        folder("hoardling-notes", false);
+        fs::write(place.path().join("hoardling-copy-file"), "").unwrap();
+        let living = folder("hoardling-copy-living", true).unwrap();
+        living.lock().unwrap();
+        let left_after = |minutes: u64| {
+            let now = SystemTime::now() + Duration::from_secs(minutes * 60);
+            clear_abandoned(place.path(), now);
+            let mut left: Vec<String> = fs::read_dir(place.path())
+                .unwrap()
+                .map(|file| file.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            left
+        };
+        let mut all = vec![
+            "hoardling-copy-file",
+            "hoardling-copy-killed",
+            "hoardling-copy-living",
+            "hoardling-ditto-older-version",
+            "hoardling-notes",
+        ];
+        assert_eq!(left_after(0), all);
+        all.remove(1);
+        assert_eq!(left_after(2), all);
+        assert_eq!(left_after(23 * 60), all);
+        all.remove(2);
+        assert_eq!(left_after(25 * 60), all);
+        drop(living);
+        all.remove(1);
+        assert_eq!(left_after(25 * 60), all);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_with_the_name_of_a_copy_leads_nowhere() {
+        let place = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("mine"), "").unwrap();
+        let link = place.path().join("hoardling-copy-link");
+        std::os::unix::fs::symlink(other.path(), &link).unwrap();
+        clear_abandoned(
+            place.path(),
+            SystemTime::now() + Duration::from_secs(1 << 20),
+        );
+        assert!(link.exists() && other.path().join("mine").exists());
+    }
+
+    #[test]
+    fn a_folder_in_use_is_kept_by_the_next_one() {
+        let one = PrivateFolder::new().unwrap();
+        let far = SystemTime::now() + Duration::from_secs(1 << 20);
+        assert!(!is_abandoned(one.dir.path(), far));
+        let path = one.dir.path().to_owned();
+        drop(one);
+        assert!(!path.exists());
     }
 
     #[test]
