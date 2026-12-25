@@ -1033,3 +1033,16 @@ note-no-title = "Der Fenstertitel ist nicht bekannt, daher wurden die Fensterreg
 note-addresses-not-allowed = "Regeln für Webseiten bewirken nichts, bis Sie Hoardling erlauben, Adressen zu lesen."
 note-no-address = "Die Webadresse ist nicht bekannt, daher wurden die Regeln für Webseiten nicht geprüft."
 note-app-only = "Der Pfad der App und die App im Vordergrund sind nicht bekannt, daher ließen sich Regeln dafür nicht so prüfen, wie sie liefen. Eine Kopie von einem anderen Gerät, die keine App nennt, wird von den ausgeschlossenen Apps nicht erfasst."
+
+[say.commands]
+name = "Befehle"
+nothing = "Kein Befehl und keine Einstellung heißt so. Versuchen Sie ein anderes Wort, oder löschen Sie es, um alle Befehle zu sehen."
+recent = "zuletzt benutzt"
+about = "in der Beschreibung"
+setting = "Einstellung"
+not-measured = "Aufwand: noch nicht gemessen."
+
+[say.commands.key]
+run = "ausführen"
+next = "weiter"
+setting = "ändern"

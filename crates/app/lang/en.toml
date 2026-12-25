@@ -407,3 +407,16 @@ note-no-title = "The window title is not known, so window rules were not tried."
 note-addresses-not-allowed = "Web page rules do nothing until you allow Hoardling to read addresses."
 note-no-address = "The web address is not known, so web page rules were not tried."
 note-app-only = "The path of the app and the app in front are not known, so rules for them could not be tried as they ran. A copy from another device that names no app passes the apps to leave out."
+
+[say.commands]
+name = "Commands"
+nothing = "No command or setting is called that. Try another word, or delete it to see every command."
+recent = "used last"
+about = "in the description"
+setting = "setting"
+not-measured = "Cost: not measured yet."
+
+[say.commands.key]
+run = "run"
+next = "go on"
+setting = "change"
