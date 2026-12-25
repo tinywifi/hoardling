@@ -153,7 +153,7 @@ impl Recording {
 mod tests {
     use super::*;
     use crate::settings::{PatternRule, Settings};
-    use hoardling_core::{App, Format};
+    use hoardling_core::{App, Format, Origin};
     use std::path::Path;
 
     fn recording(settings: Settings) -> Recording {
@@ -180,6 +180,7 @@ mod tests {
                 formats: vec![format("text/plain"), format("text/html")],
                 source_app: None,
                 at: 0,
+                origin: Origin::default(),
             },
             source,
             others: vec![other],

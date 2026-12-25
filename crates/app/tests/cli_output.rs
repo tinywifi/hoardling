@@ -17,6 +17,11 @@ fn row(id: i64, kind: Kind, preview: &str, age_in_seconds: i64) -> Row {
         source_app: None,
         used_at: NOW - age_in_seconds * 1000,
         size: preview.len() as u64,
+        keep: false,
+        group: None,
+        pin: None,
+        title: None,
+        hotkey: None,
     }
 }
 

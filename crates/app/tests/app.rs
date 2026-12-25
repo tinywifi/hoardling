@@ -6,7 +6,7 @@ use hoardling::settings::{Loaded, PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view::{self, Call, View};
 use hoardling::{MainWindow, PreviewKind};
-use hoardling_core::{Capture, Format, Source, Store};
+use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
 use slint::language::{ColorScheme, KeyboardModifiers};
@@ -201,6 +201,7 @@ fn capture(text: &str) -> Capture {
         formats: vec![format("text/plain", text), format("text/html", text)],
         source_app: None,
         at: UNIX_EPOCH.elapsed().unwrap().as_millis() as i64,
+        origin: Origin::default(),
     }
 }
 
@@ -743,6 +744,7 @@ fn images_are_made_for_the_room_they_have() {
         }],
         source_app: None,
         at: 0,
+        origin: Origin::default(),
     };
     app.fake.copy(capture, vec![Source::default()]);
     app.view.on_event(Event::ClipboardChanged);
@@ -1648,6 +1650,7 @@ fn the_preview_shows_when_the_clip_was_copied_again() {
         formats: vec![format("text/plain", "one")],
         source_app: None,
         at: 0,
+        origin: Origin::default(),
     };
     app.fake.copy(capture, vec![Source::default()]);
     app.view.on_event(Event::ClipboardChanged);

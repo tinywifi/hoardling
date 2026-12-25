@@ -352,7 +352,7 @@ impl Clipboard for Fake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hoardling_core::App;
+    use hoardling_core::{App, Origin};
     use std::cell::RefCell;
 
     fn text() -> Format {
@@ -395,6 +395,7 @@ mod tests {
             formats: vec![text()],
             source_app: None,
             at: 1,
+            origin: Origin::default(),
         }
     }
 
