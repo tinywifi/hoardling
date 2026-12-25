@@ -1474,7 +1474,12 @@ export component Button inherits Part {
             // Only the button itself, which is as wide as its label.
             face := Press {
                 subject: root.help.label;
-                went-down => { scope.focus(); }
+                went-down => {
+                    // One that does nothing takes nothing away either.
+                    if !root.locked {
+                        scope.focus();
+                    }
+                }
                 acts => { root.choose(); }
 
                 Rectangle {

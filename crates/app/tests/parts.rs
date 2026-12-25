@@ -1912,6 +1912,25 @@ fn a_pattern_stands_in_the_font_for_code() {
 }
 
 #[test]
+fn a_click_on_a_locked_button_leaves_the_focus_alone() {
+    let drawn = Drawn::new(ColorScheme::Light);
+    drawn.samples.set_locked(true);
+    for _ in 0..3 {
+        drawn.press(Key::Tab);
+    }
+    for label in ["Back", "Restore\u{2026}"] {
+        drawn.pointer(&drawn.part(label), Some(true));
+        drawn.pointer(&drawn.part(label), Some(false));
+        drawn.press(Key::Return);
+        assert_eq!(drawn.calls.take(), ["word"], "{label}");
+    }
+    // Tab still gets to it, so that a screen reader can say what it is and why it is locked.
+    drawn.press(Key::Backtab);
+    drawn.press(Key::Return);
+    assert_eq!(drawn.calls.take(), [""; 0]);
+}
+
+#[test]
 fn a_control_acts_only_on_a_press_of_its_own() {
     i_slint_backend_testing::init_no_event_loop();
     let shifting = || {
