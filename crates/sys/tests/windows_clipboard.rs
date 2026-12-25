@@ -5,6 +5,7 @@ use std::env;
 use std::io::Write;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::thread::{self, JoinHandle};
@@ -22,6 +23,8 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE,
     PeekMessageW, RegisterClassW, WM_RENDERFORMAT, WNDCLASSW,
@@ -340,6 +343,21 @@ fn decode_rgba(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let info = reader.next_frame(&mut buf).unwrap();
     assert_eq!(info.color_type, png::ColorType::Rgba);
     (info.width, info.height, buf[..info.buffer_size()].to_vec())
+}
+
+/// A bitmap with 32 bits for a pixel.
+fn bitmap(wide: u32, high: u32, pixel: impl Fn(u32) -> u32) -> Vec<u8> {
+    let mut bitmap = vec![0; 124];
+    for (at, value) in [(0, 124), (4, wide), (8, high), (12, 1 | 32 << 16)] {
+        bitmap[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bitmap.extend((0..wide * high).flat_map(|at| pixel(at).to_le_bytes()));
+    bitmap
+}
+
+/// Its PNG has more than 1000 bytes.
+fn noise() -> Vec<u8> {
+    bitmap(20, 20, |at| at.wrapping_mul(0x9E37_79B9))
 }
 
 const PIXELS: [u8; 16] = [
@@ -988,7 +1006,7 @@ fn broken_bitmap_and_html_header_are_skipped() {
 fn a_picture_over_the_limit_is_asked_for_once() {
     let _turn = serial();
     let read = |mut items: Items| {
-        items.extend([(CF_DIBV5, vec![0; 200]), (CF_DIB, vec![0; 200])]);
+        items.extend([(CF_DIBV5, noise()), (CF_DIB, noise())]);
         let owner = Owner::promise(items);
         let with = Fields {
             max_bytes: 100,
@@ -1008,12 +1026,95 @@ fn a_picture_over_the_limit_is_asked_for_once() {
     assert_eq!(asked, [CF_UNICODETEXT, CF_DIBV5]);
     let copied = copied.unwrap().unwrap();
     assert_eq!(names(&copied.capture), ["text/plain"]);
-    let [TooLarge { format, bytes }] = &copied.too_large[..] else {
-        panic!("{:?}", copied.too_large);
+    // Nobody waits for the end of a PNG that is too large already.
+    let too_large = TooLarge {
+        format: "image/png".into(),
+        bytes: None,
     };
-    assert_eq!(format, "image/png");
+    assert_eq!(copied.too_large, [too_large]);
+}
+
+#[test]
+fn a_bitmap_counts_as_the_png_that_is_made_of_it() {
+    let _turn = serial();
+    let other = format_id("Hoardling Test Other");
+    let screen = bitmap(2000, 1000, |_| 0x00FF_FFFF);
+    let with = Fields {
+        max_bytes: 1 << 20,
+        ..Fields::default()
+    };
+    assert!(screen.len() > 4 * with.max_bytes);
+    let read = |rest: usize| {
+        raw_set(&[
+            (CF_DIBV5, screen.clone()),
+            (CF_UNICODETEXT, utf16z("hi")),
+            (other, vec![7; rest]),
+        ]);
+        let copied = clipboard::read(&|_| Wanted::All, with);
+        copied.unwrap().unwrap()
+    };
+    let small = read(100);
+    let all = ["text/plain", "image/png", "win:Hoardling Test Other"];
+    assert_eq!(names(&small.capture), all);
+    assert_eq!(small.too_large, []);
+
+    // The picture goes before what comes after it.
+    let large = read((1 << 20) - 100);
+    assert_eq!(names(&large.capture), all[..2]);
+    let [TooLarge { format, bytes }] = &large.too_large[..] else {
+        panic!("{:?}", large.too_large);
+    };
+    assert_eq!(format, all[2]);
     // The system can round it up.
-    assert!(bytes.is_some_and(|bytes| bytes >= 200), "{bytes:?}");
+    assert!(*bytes >= Some((1 << 20) - 100), "{bytes:?}");
+}
+
+/// Needs an optimised build to tell how long it takes.
+#[test]
+#[ignore = "takes long, and needs 400 MB"]
+fn a_picture_of_three_4k_screens_is_saved() {
+    let _turn = serial();
+    let in_use = || {
+        let mut counters = PROCESS_MEMORY_COUNTERS::default();
+        let size = size_of_val(&counters) as u32;
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) }.unwrap();
+        counters.WorkingSetSize >> 20
+    };
+    // A window with lines on it in each of them.
+    let line = |at: u32| {
+        if at / 11520 % 24 < 14 && at % 7 < 2 {
+            0
+        } else {
+            0x00F0_F0F0
+        }
+    };
+    raw_set(&[(CF_DIBV5, bitmap(3 * 3840, 2160, line))]);
+    let before = in_use();
+    let is_done = AtomicBool::new(false);
+    let started = Instant::now();
+    let (copied, took, most) = thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let looks = std::iter::repeat_with(|| {
+                thread::sleep(Duration::from_millis(2));
+                in_use()
+            });
+            let looks = looks.take_while(|_| !is_done.load(Ordering::SeqCst));
+            looks.max().unwrap_or_default()
+        });
+        let copied = read();
+        let took = started.elapsed().as_millis();
+        is_done.store(true, Ordering::SeqCst);
+        (copied.unwrap().unwrap(), took, watch.join().unwrap())
+    });
+    assert_eq!(copied.too_large, []);
+    let png = data(&copied.capture, "image/png").unwrap();
+    report(&format!(
+        "three 4K screens: a PNG of {} KB in {took} ms, {before} MB in memory before and {most} MB \
+         at most",
+        png.len() >> 10,
+    ));
+    let info = png::Decoder::new(std::io::Cursor::new(png)).read_info();
+    assert_eq!(info.unwrap().info().size(), (3 * 3840, 2160));
 }
 
 #[test]

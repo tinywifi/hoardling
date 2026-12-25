@@ -3,8 +3,12 @@
 //! is imported and later copied again is recognised as the same one.
 
 use std::fmt::Write as _;
+use std::io::{self, Write};
 
 pub const MAX_PIXELS: u64 = 32 << 20;
+/// The largest bitmap that is worth loading: that many pixels with 32 bits each, and
+/// room for what comes before them.
+pub const MAX_DIB_BYTES: usize = MAX_PIXELS as usize * 4 + (64 << 10);
 pub use crate::is_png;
 
 pub fn trim_nul(data: &[u8]) -> &[u8] {
@@ -155,12 +159,59 @@ fn scale(value: u32, mask: u32) -> u8 {
         return 0;
     }
     let shift = mask.trailing_zeros();
+    // The usual case, for which a division for every pixel of a screen takes long.
+    if mask >> shift == 0xFF {
+        return ((value & mask) >> shift) as u8;
+    }
     let max = (1u64 << (mask >> shift).count_ones()) - 1;
     let part = u64::from((value & mask) >> shift);
     ((part * 255 + max / 2) / max).min(255) as u8
 }
 
-pub fn dib_to_png(d: &[u8]) -> Option<Vec<u8>> {
+/// Why there is no PNG of a bitmap.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoPng {
+    Broken,
+    /// With its unpacked size if it has more than `MAX_PIXELS`. Otherwise the PNG is over
+    /// the limit.
+    TooLarge(Option<u64>),
+}
+
+/// Goes row by row and stops at `limit`, so it needs little more memory than the PNG.
+// shortcut: pure noise comes out a third larger than its pixels, since the encoder cannot
+// start over without packing. Look at that once somebody misses such a picture.
+pub fn dib_to_png(d: &[u8], limit: usize) -> Result<Vec<u8>, NoPng> {
+    if let Some(bytes) = oversized_dib(d) {
+        return Err(NoPng::TooLarge(Some(bytes)));
+    }
+    let dib = read_dib(d).ok_or(NoPng::Broken)?;
+    let mut out = Limited {
+        data: Vec::new(),
+        limit,
+        is_over: false,
+    };
+    // Memory takes everything up to the limit, so nothing else can go wrong. The encoder
+    // drops some errors, so its answer is not enough.
+    match encode_png(&dib, &mut out) {
+        Ok(()) if !out.is_over => Ok(out.data),
+        _ => Err(NoPng::TooLarge(None)),
+    }
+}
+
+/// A bitmap whose header was checked against its size.
+struct Dib<'a> {
+    width: usize,
+    height: usize,
+    top_down: bool,
+    bpp: usize,
+    masks: Masks,
+    palette: &'a [[u8; 4]],
+    /// The rows as they are stored, each filled up to four bytes.
+    pixels: &'a [u8],
+    stride: usize,
+}
+
+fn read_dib(d: &[u8]) -> Option<Dib<'_>> {
     let header = u32_at(d, 0)? as usize;
     if !matches!(header, 40 | 52 | 56 | 108 | 124) {
         return None;
@@ -231,78 +282,71 @@ pub fn dib_to_png(d: &[u8]) -> Option<Vec<u8>> {
     if pixels_at + stride * h > d.len() as u64 {
         return None;
     }
-    let palette: Vec<&[u8]> = if bpp <= 8 {
-        let table = &d[palette_at as usize..pixels_at as usize];
-        table
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .take(1 << bpp)
-            .map(|c| c.as_slice())
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let (w, h) = (w as usize, h as usize);
-    let (stride, pixels_at) = (stride as usize, pixels_at as usize);
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(w * h * 4).ok()?;
-    let mut saw_alpha = false;
-    for y in 0..h {
-        let source = if top_down { y } else { h - 1 - y };
-        let row = &d[pixels_at + source * stride..][..stride];
-        for x in 0..w {
-            let pixel = match bpp {
-                1 | 4 | 8 => {
-                    let bit = x * bpp as usize;
-                    let shift = 8 - bpp as usize - bit % 8;
-                    let index = usize::from(row[bit / 8] >> shift) & ((1 << bpp) - 1);
-                    let c = palette.get(index).copied().unwrap_or(&[0, 0, 0, 0]);
-                    [c[2], c[1], c[0], 255]
-                }
-                24 => [row[x * 3 + 2], row[x * 3 + 1], row[x * 3], 255],
-                _ => {
-                    let value = if bpp == 16 {
-                        u32::from(u16::from_le_bytes([row[x * 2], row[x * 2 + 1]]))
-                    } else {
-                        u32::from_le_bytes([
-                            row[x * 4],
-                            row[x * 4 + 1],
-                            row[x * 4 + 2],
-                            row[x * 4 + 3],
-                        ])
-                    };
-                    let alpha = if masks.alpha != 0 {
-                        scale(value, masks.alpha)
-                    } else {
-                        255
-                    };
-                    saw_alpha |= alpha != 0;
-                    [
-                        scale(value, masks.red),
-                        scale(value, masks.green),
-                        scale(value, masks.blue),
-                        alpha,
-                    ]
-                }
-            };
-            rgba.extend_from_slice(&pixel);
-        }
-    }
-    // Many programs leave the alpha byte of a 32-bit bitmap at zero.
-    if masks.alpha != 0 && !saw_alpha {
-        rgba.as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .for_each(|p| p[3] = 255);
-    }
-    encode_png(w as u32, h as u32, rgba)
+    let palette = &d[palette_at as usize..pixels_at as usize];
+    Some(Dib {
+        width: w as usize,
+        height: h as usize,
+        top_down,
+        bpp: bpp as usize,
+        masks,
+        palette: palette.as_chunks().0,
+        pixels: &d[pixels_at as usize..],
+        stride: stride as usize,
+    })
 }
 
-/// The unpacked size of a bitmap that `dib_to_png` refuses only for having too many
-/// pixels.
-pub fn oversized_dib(d: &[u8]) -> Option<u64> {
+impl Dib<'_> {
+    /// From top to bottom.
+    fn rows(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.height).map(|y| {
+            let at = if self.top_down {
+                y
+            } else {
+                self.height - 1 - y
+            };
+            &self.pixels[at * self.stride..][..self.stride]
+        })
+    }
+
+    fn rgba(&self, row: &[u8], x: usize) -> [u8; 4] {
+        let bpp = self.bpp;
+        let value = match bpp {
+            1 | 4 | 8 => {
+                let bit = x * bpp;
+                let shift = 8 - bpp - bit % 8;
+                let index = usize::from(row[bit / 8] >> shift) & ((1 << bpp) - 1);
+                let c = self.palette.get(index).copied().unwrap_or_default();
+                return [c[2], c[1], c[0], 255];
+            }
+            24 => return [row[x * 3 + 2], row[x * 3 + 1], row[x * 3], 255],
+            16 => u32::from(u16::from_le_bytes([row[x * 2], row[x * 2 + 1]])),
+            _ => u32::from_le_bytes([row[x * 4], row[x * 4 + 1], row[x * 4 + 2], row[x * 4 + 3]]),
+        };
+        let masks = &self.masks;
+        [
+            scale(value, masks.red),
+            scale(value, masks.green),
+            scale(value, masks.blue),
+            if masks.alpha == 0 {
+                255
+            } else {
+                scale(value, masks.alpha)
+            },
+        ]
+    }
+
+    /// Many programs leave the alpha byte of a 32-bit bitmap at zero, so that is none.
+    fn has_alpha(&self) -> bool {
+        let any = |is: fn(u8) -> bool| {
+            let mut rows = self.rows();
+            rows.any(|row| (0..self.width).any(|x| is(self.rgba(row, x)[3])))
+        };
+        self.masks.alpha != 0 && any(|alpha| alpha != 0) && any(|alpha| alpha != 255)
+    }
+}
+
+/// The unpacked size of a bitmap that is refused only for having too many pixels.
+fn oversized_dib(d: &[u8]) -> Option<u64> {
     let [width, height] = [i32_at(d, 4)?, i32_at(d, 8)?].map(i32::unsigned_abs);
     let pixels = u64::from(width) * u64::from(height);
     let bytes = pixels.saturating_mul(u16_at(d, 14)?.into()) / 8;
@@ -310,37 +354,68 @@ pub fn oversized_dib(d: &[u8]) -> Option<u64> {
     (pixels > MAX_PIXELS && bytes <= d.len() as u64).then(|| pixels.saturating_mul(4))
 }
 
-fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<u8>> {
-    let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
-    let (color, data) = if opaque {
-        let rgb = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect();
-        (png::ColorType::Rgb, rgb)
+/// Takes nothing that would make it longer than the limit.
+struct Limited {
+    data: Vec<u8>,
+    limit: usize,
+    is_over: bool,
+}
+
+impl Write for Limited {
+    fn write(&mut self, more: &[u8]) -> io::Result<usize> {
+        if more.len() > self.limit - self.data.len() {
+            self.is_over = true;
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.data.extend_from_slice(more);
+        Ok(more.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_png(dib: &Dib<'_>, out: impl Write) -> Result<(), png::EncodingError> {
+    let (color, channels) = if dib.has_alpha() {
+        (png::ColorType::Rgba, 4)
     } else {
-        (png::ColorType::Rgba, rgba)
+        (png::ColorType::Rgb, 3)
     };
-    let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, width, height);
+    let mut encoder = png::Encoder::new(out, dib.width as u32, dib.height as u32);
     encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
-    let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(&data).ok()?;
-    writer.finish().ok()?;
-    Some(out)
+    let mut writer = encoder.write_header()?;
+    let mut rows = writer.stream_writer_with_size(64 << 10)?;
+    let mut line = vec![0; dib.width * channels];
+    for row in dib.rows() {
+        for (x, pixel) in line.chunks_exact_mut(channels).enumerate() {
+            pixel.copy_from_slice(&dib.rgba(row, x)[..channels]);
+        }
+        rows.write_all(&line)?;
+    }
+    rows.finish()?;
+    writer.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// With 32 bits and without masks, from the lower row up.
+    fn dib(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut dib = vec![0; 40];
+        for (at, value) in [(0, 40), (4, width), (8, height), (12, 1 | 32 << 16)] {
+            dib[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        dib.extend(pixels);
+        dib
+    }
+
     #[test]
     fn a_png_ends_with_its_last_chunk() {
-        let png = encode_png(2, 1, vec![1, 2, 3, 255, 4, 5, 6, 0]).unwrap();
+        let png = dib_to_png(&dib(2, 1, &[1, 2, 3, 0, 4, 5, 6, 0]), 1000).unwrap();
         assert_eq!(trim_png(&png), png);
         let mut roomy = png.clone();
         roomy.extend(b"\0\0\0\0IEND and what was there before");
@@ -374,7 +449,7 @@ mod tests {
             [dib[0], dib[4], dib[8], dib[12]] = [40, wide, 2, 1];
             [dib[14], dib[16], dib[32]] = [bits, packing, colours];
             dib.extend(rest.concat());
-            pixels(&dib_to_png(&dib).unwrap())
+            pixels(&dib_to_png(&dib, 1000).unwrap())
         };
         // The lower row comes first, and every row is filled up to four bytes. With one
         // bit the ninth pixel is in the second byte.
@@ -421,12 +496,43 @@ mod tests {
             dib
         };
         let big = dib(8192, -4097);
-        assert_eq!(dib_to_png(&big), None);
-        assert_eq!(oversized_dib(&big), Some(8192 * 4097 * 4));
-        assert_eq!(oversized_dib(&dib(8192, 4096)), None);
+        let too_large = Err(NoPng::TooLarge(Some(8192 * 4097 * 4)));
+        assert_eq!(dib_to_png(&big, MAX_DIB_BYTES), too_large);
+        assert!(dib_to_png(&dib(8192, 4096), MAX_DIB_BYTES).is_ok());
+        let broken = Err(NoPng::Broken);
         for claim in [(8192, 1 << 20), (i32::MIN, i32::MIN)] {
-            assert_eq!(oversized_dib(&dib(claim.0, claim.1)), None);
+            let dib = dib(claim.0, claim.1);
+            assert_eq!(dib_to_png(&dib, MAX_DIB_BYTES), broken);
         }
-        assert_eq!(oversized_dib(&big[..14]), None);
+        assert_eq!(dib_to_png(&big[..14], MAX_DIB_BYTES), broken);
+    }
+
+    #[test]
+    fn the_limit_counts_for_the_png_and_not_for_the_bitmap() {
+        // Black, so that it packs well.
+        let dib = dib(500, 400, &[0; 500 * 400 * 4]);
+        let png = dib_to_png(&dib, dib.len() / 10).unwrap();
+        assert!(pixels(&png) == [0; 500 * 400 * 3]);
+        assert_eq!(dib_to_png(&dib, png.len()).as_ref(), Ok(&png));
+        for limit in [0, png.len() / 2, png.len() - 1] {
+            assert_eq!(dib_to_png(&dib, limit), Err(NoPng::TooLarge(None)));
+        }
+    }
+
+    #[test]
+    fn an_alpha_counts_only_if_there_is_any() {
+        let png = |alphas: [u8; 2]| {
+            let mut dib = vec![0; 124];
+            [dib[0], dib[4], dib[8], dib[12], dib[14], dib[16]] = [124, 2, 1, 1, 32, 3];
+            // Red, green, blue and alpha.
+            [dib[42], dib[45], dib[48], dib[55]] = [0xFF; 4];
+            dib.extend([3, 2, 1, alphas[0], 6, 5, 4, alphas[1]]);
+            pixels(&dib_to_png(&dib, 1000).unwrap())
+        };
+        assert_eq!(png([0, 7]), [1, 2, 3, 0, 4, 5, 6, 7]);
+        assert_eq!(png([255, 0]), [1, 2, 3, 255, 4, 5, 6, 0]);
+        for none in [0, 255] {
+            assert_eq!(png([none; 2]), [1, 2, 3, 4, 5, 6]);
+        }
     }
 }
