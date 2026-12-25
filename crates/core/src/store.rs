@@ -232,6 +232,9 @@ impl Store {
     /// beside it: that is [`Error::NotPlain`], and [`Store::set_aside`] is there
     /// for a person who wants to start with an empty history.
     ///
+    /// `recovered_from` is where the damaged history is now. It can also be from
+    /// the last start, if that ended before it had made a new history.
+    ///
     /// While a store is open, this process must never read or copy the file by
     /// any other way than the store, not even to back it up. On macOS and Linux
     /// that drops the locks on it when it closes the file. Another program can
@@ -240,11 +243,12 @@ impl Store {
         if !is_plain(path)? {
             return Err(Error::NotPlain);
         }
+        let unsaid = damaged_before(path);
         keep_leftovers(path)?;
         match Self::open_file(path) {
             Ok(store) => Ok(Opened {
                 store,
-                recovered_from: None,
+                recovered_from: unsaid,
             }),
             Err(Error::Db(e)) if is_damage(&e) => {
                 // It may have been replaced since the first look.
@@ -1094,6 +1098,27 @@ fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
     let kept = free_name(path, why);
     move_history(path, &kept, &ENDINGS)?;
     Ok(kept)
+}
+
+// The history that was set aside as damaged when the last start ended before it
+// had made a new one, so that nobody was told.
+fn damaged_before(path: &Path) -> Option<PathBuf> {
+    if std::fs::metadata(path).is_ok_and(|file| file.len() > 0) {
+        return None;
+    }
+    let history = path.file_name()?.to_str()?;
+    let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
+        let name = file.ok()?.file_name().into_string().ok()?;
+        let (why, ms) = name
+            .strip_prefix(history)?
+            .strip_prefix('.')?
+            .split_once('-')?;
+        let known = matches!(why, "damaged" | "kept");
+        let ms: u128 = ms.parse().ok().filter(|_| known)?;
+        Some((ms, why == "damaged", path.with_file_name(&name)))
+    });
+    let (_, damaged, newest) = aside.max()?;
+    damaged.then_some(newest)
 }
 
 // What belongs to a history has to stay when the history itself is missing or

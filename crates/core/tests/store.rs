@@ -237,6 +237,28 @@ fn damaged_file_is_kept_aside() {
 }
 
 #[test]
+fn a_crash_after_setting_a_damaged_history_aside_is_still_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let file = |name: &str| {
+        fs::write(dir.path().join(name), "SQLite format 3\0").unwrap();
+        dir.path().join(name)
+    };
+    file("clips.db.damaged-900");
+    let newest = file("clips.db.damaged-1000");
+    file("clips.db.damaged-1000-wal");
+    file("clips.db.kept-950");
+    file("other.db.damaged-2000");
+    let told = |path: &Path| Store::open(path).unwrap().recovered_from;
+    assert_eq!(told(&path), Some(newest));
+    assert_eq!(told(&path), None, "told twice");
+
+    // The person asked for this one.
+    Store::set_aside(&path).unwrap();
+    assert_eq!(told(&path), None);
+}
+
+#[test]
 fn an_empty_file_starts_a_new_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
