@@ -16,7 +16,9 @@ You need no programming and no tools beyond a text editor.
 2. Name the copy after your language code, such as `fr.toml` or `pt.toml`.
 3. Save it as UTF-8.
 4. Replace the German texts between the quotes with yours. The English texts are in
-   [`help.rs`](../crates/app/src/help.rs) and [`en.toml`](../crates/app/lang/en.toml).
+   [`help.rs`](../crates/app/src/help.rs) and [`en.toml`](../crates/app/lang/en.toml). For
+   `[help.paste]`, search `help.rs` for `"paste"`: the two texts after it are the label and
+   the description. The names of the areas stand near the top.
 5. Open an issue and attach the file.
 
 In the file:
@@ -55,8 +57,10 @@ In the file:
 
 It fails for a key that nothing uses, a value that is not text in quotes, a lost or misspelt
 name in braces and a file that is not valid. It lists missing texts without failing, in the
-form the file uses, with the English text. If a heading in square brackets is already in the
-file, put the lines under that one, because a heading may stand only once.
+form the file uses, with the English text. Put them at the end of the file. If a heading in
+square brackets is already in the file, put the lines under that one, because a heading may
+stand only once. Replace the English before you save, because the check would count it as
+translated.
 
 A key in `[say]` must not end in `.one` or `.other` unless it is a plural form.
 
