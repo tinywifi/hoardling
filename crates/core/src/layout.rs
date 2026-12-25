@@ -36,14 +36,19 @@ fn compare(conn: &Connection) -> Result<bool, Error> {
     Ok(entries(conn)? == entries(&empty)?)
 }
 
-/// Kind, name, table and definition of everything in a database.
+/// Kind, name, table and definition of everything in a database. The builds of
+/// Hoardling did not all break the lines of a definition in the same places.
 /// Far more than a layout has, and no endless list.
 fn entries(conn: &Connection) -> rusqlite::Result<Vec<[String; 4]>> {
     conn.prepare(
         "SELECT type, name, tbl_name, coalesce(sql, '') FROM main.sqlite_schema
          ORDER BY type, name, tbl_name, sql LIMIT 1000",
     )?
-    .query_map([], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]))?
+    .query_map([], |r| {
+        let sql: String = r.get(3)?;
+        let words: Vec<&str> = sql.split_ascii_whitespace().collect();
+        Ok([r.get(0)?, r.get(1)?, r.get(2)?, words.join(" ")])
+    })?
     .collect()
 }
 
