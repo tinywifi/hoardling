@@ -293,7 +293,8 @@ fn sort(error: &NSError, changed: bool) -> PresenceError {
         PresenceError::Cancelled
     } else if has("com.apple.LocalAuthentication", &[-5, -6, -7, -8, -12, -13]) {
         PresenceError::NotNow(why)
-    } else if changed {
+    } else if changed || has("CryptoTokenKit", &[-3]) {
+        // TKErrorCodeCorruptedData comes for a damaged wrapped key, whatever the fingers are.
         PresenceError::Gone(why)
     } else if has("com.apple.LocalAuthentication", &[-1])
         || has("CryptoTokenKit", &[-5])
@@ -343,6 +344,7 @@ mod tests {
         // This one comes for wrong fingers, and could come for a key that has ended.
         assert!(matches!(failed(LA, -1, false), NotNow(_)));
         assert!(matches!(failed(LA, -1, true), Gone(_)));
+        assert!(matches!(failed("CryptoTokenKit", -3, false), Gone(_)));
         assert!(matches!(failed("somewhere", 5, false), Other(_)));
         assert!(matches!(failed("somewhere", 5, true), Gone(_)));
     }
@@ -421,7 +423,9 @@ mod tests {
         let mut damaged = wrapped.clone();
         *damaged.last_mut().unwrap() ^= 1;
         let answer = load(&damaged, &silent()).and_then(|key| open(&key, &sealed));
-        println!("damaged wrapped key: {:?}", answer.unwrap_err());
+        let refused = sort(&answer.unwrap_err(), false);
+        println!("damaged wrapped key: {refused:?}");
+        assert!(matches!(refused, PresenceError::Gone(_)));
     }
     // An update is another program for macOS as long as there is no developer account.
     #[test]
