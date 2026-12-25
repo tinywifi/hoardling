@@ -2703,6 +2703,23 @@ fn a_refusal_stands_above_the_list_until_the_next_key() {
 }
 
 #[test]
+fn a_click_leaves_a_refusal_so_that_no_row_moves_under_it() {
+    let fixture = Fixture::new();
+    fixture.screen().set_notice("Why not.".into());
+    wait(1);
+    let rows = fixture.rows();
+    let row = rows.iter().position(|row| row.id == "12").unwrap();
+    let at = fixture.point_on(&fixture.built()[row]);
+    wait(PAUSE);
+    fixture.click_at(at);
+    assert_eq!(fixture.marked(), "12");
+    assert_eq!(fixture.screen().get_notice(), "Why not.");
+    fixture.click_at(at);
+    assert_eq!(fixture.calls(), ["open 12"]);
+    assert_eq!(fixture.screen().get_notice(), "");
+}
+
+#[test]
 fn a_list_of_no_groups_is_refused() {
     let fixture = Fixture::with(|state| {
         state.groups.clear();

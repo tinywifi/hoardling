@@ -39,7 +39,8 @@ export global Groups {
     // A person moved the mark, and did not only type.
     property <bool> by-hand;
     // Why the last thing was not done. It goes away with the next thing that a person does, and with
-    // another list, so set it after `settle`.
+    // another list, so set it after `settle`. A click that only marks a row leaves it, because the rows
+    // would move up before the second half of a double click.
     in-out property <string> notice;
 
     // Goes up when Enter or a click would do something else than a moment ago.
@@ -132,6 +133,7 @@ export global Groups {
         let row = Moves.row(command, self.marked, self.rows.length, self.page);
         let action = command == "delete" ? "delete-group" : command;
         if row >= 0 {
+            self.notice = "";
             self.go-to(row);
             self.keys += 1;
             // A key that is still held was meant for what stood there before.
@@ -176,7 +178,6 @@ export global Groups {
     }
 
     public function go-to(row: int) {
-        self.notice = "";
         self.by-hand = true;
         self.marked = row;
         self.name-mark(false);
