@@ -927,6 +927,7 @@ no-backups = "Es wurden keine Sicherungen gefunden. Wählen Sie eine andere Date
 none-opens = "Keine dieser Sicherungen lässt sich öffnen. Wählen Sie eine andere Datei."
 unreadable = "lässt sich nicht öffnen"
 question = "Die Sicherung ({age}) mit {clips} wiederherstellen?"
+question-uncounted = "Die Sicherung ({age}) wiederherstellen?"
 present = "Ihr Verlauf enthält jetzt {clips}. Was nach der Sicherung kopiert wurde, ist nicht in ihr enthalten."
 kept = "Dies ersetzt Ihren Verlauf. Der alte wird daneben aufbewahrt."
 

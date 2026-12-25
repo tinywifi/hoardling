@@ -64,7 +64,8 @@ export component Page inherits Rectangle {
     }
 
     changed at => {
-        if Describe.for-pointer || self.at == 0 {
+        // A control higher than the page is a list, which brings its own row into view.
+        if Describe.for-pointer || self.at == 0 || Describe.subject.height > self.height {
             return;
         }
         if root.from-top && !root.arrived {
@@ -192,8 +193,17 @@ component Computers inherits Described {
             root.current = found;
             return;
         }
+        // Only -1 says that it is gone. Any other wrong answer marks nothing, so that no clip goes
+        // to a computer that nobody chose.
+        if root.marked != "" && found != -1 {
+            root.current = -1;
+            return;
+        }
         // It is gone, and the mark goes to its neighbour.
-        root.paused = root.marked != "";
+        if root.marked != "" {
+            root.paused = true;
+            pause.restart();
+        }
         root.current = max(0, min(root.current, root.count - 1));
         root.marked = root.rows[root.current].id;
     }
@@ -207,7 +217,7 @@ component Computers inherits Described {
 
     function pick() {
         root.settle();
-        if !root.paused && root.current < root.count && !root.rows[root.current].off {
+        if !root.paused && root.current >= 0 && root.current < root.count && !root.rows[root.current].off {
             root.marked = root.rows[root.current].id;
             root.picked(root.marked);
         }
@@ -216,7 +226,7 @@ component Computers inherits Described {
     changed astray => { root.settle(); }
     init => { root.settle(); }
 
-    Timer {
+    pause := Timer {
         interval: 500ms;
         running: root.paused;
         triggered => { root.paused = false; }
@@ -419,7 +429,7 @@ export global Syncing {
     in property <Help> forget-help;
     in property <string> forget-question;
     // The one computer a question is about, set together with its text.
-    in property <string> asked;
+    in-out property <string> asked;
     in property <Help> forget-yes-help;
     in property <Help> cancel-help;
     in property <Help> back-help;
@@ -643,6 +653,18 @@ component Computer inherits Page {
         }
     }
 
+    // What "Forget" does, before it is pressed. The button has it for a screen reader.
+    VerticalLayout {
+        padding: Theme.gap;
+        padding-bottom: 0;
+
+        QuietLabel {
+            accessible-role: none;
+            text: Syncing.forget-help.description;
+            wrap: word-wrap;
+        }
+    }
+
     Buttons {
         Button {
             help: Syncing.back-help;
@@ -676,7 +698,8 @@ component Forget inherits Page {
 
         Button {
             help: Syncing.forget-yes-help;
-            chosen => { Syncing.forget(Syncing.asked); }
+            locked: Syncing.computer.id.is-empty;
+            chosen => { Syncing.forget(Syncing.computer.id); }
         }
     }
 }
@@ -696,11 +719,13 @@ component Role inherits Page {
 
             show := Button {
                 help: Syncing.show-help;
+                accessible-description: Syncing.role-words;
                 chosen => { Syncing.show-code(); }
             }
 
             Button {
                 help: Syncing.enter-help;
+                accessible-description: Syncing.role-words;
                 chosen => { Syncing.enter-code(); }
             }
         }
@@ -947,6 +972,7 @@ component Warning inherits Page {
 
         Button {
             help: Syncing.anyway-help;
+            locked: Syncing.asked.is-empty;
             chosen => { Syncing.send-anyway(Syncing.asked); }
         }
     }
@@ -993,6 +1019,9 @@ export component SyncScreen inherits Rectangle {
     init => { Describe.in-place = Syncing.page == SyncPage.computer; }
     changed page => {
         calm.restart();
+        if root.page != SyncPage.warning {
+            Syncing.asked = "";
+        }
         Describe.forget();
         Describe.in-place = Syncing.page == SyncPage.computer;
         if root.page != SyncPage.typing {
@@ -1002,7 +1031,9 @@ export component SyncScreen inherits Rectangle {
 
     // Nothing is confirmed for a moment after the page or its question has changed.
     calm := Calm {
-        page: Syncing.message + Syncing.warning-to + Syncing.warning + Syncing.forget-question;
+        // Also a list that comes while "Send to" is open, which takes the place of the button.
+        page: Syncing.message + Syncing.warning-to + Syncing.warning + Syncing.forget-question
+            + (Syncing.page == SyncPage.send-to && Syncing.targets.length > 0 ? "list" : "");
 
         if Syncing.page == SyncPage.off: Off { }
         if Syncing.page == SyncPage.list: List { }

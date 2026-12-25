@@ -120,7 +120,7 @@ fn backups(
 ) -> (Vec<BackupLine>, i32, String) {
     let restore = transfer_view::restore_list(lang, files, now);
     let proposed = restore.proposed;
-    let lines: Vec<BackupLine> = restore
+    let mut lines: Vec<BackupLine> = restore
         .rows
         .iter()
         .enumerate()
@@ -141,6 +141,7 @@ fn backups(
                 id: row.file.path.to_string_lossy().as_ref().into(),
                 age: row.age.as_str().into(),
                 when: when(lang, row.file.made),
+                file: SharedString::new(),
                 hint: if why {
                     hint(lang, restore.reason).into()
                 } else {
@@ -157,12 +158,21 @@ fn backups(
             }
         })
         .collect();
-    // The reason of the proposed row stands on that row, and nothing above the list.
-    let on_its_row = proposed.is_some() && restore.why == lang.say(restore.reason, &[]);
-    let why = if on_its_row {
-        String::new()
-    } else {
-        restore.why
+    // Two of the same minute are told apart by their files.
+    let whens: Vec<SharedString> = lines.iter().map(|line| line.when.clone()).collect();
+    for (line, row) in lines.iter_mut().zip(&restore.rows) {
+        if whens.iter().filter(|&when| *when == line.when).count() > 1 {
+            let name = row.file.path.file_name().unwrap_or_default();
+            line.file = name.to_string_lossy().as_ref().into();
+        }
+    }
+    // The reason of the proposed row stands on that row. That none opens is not true if one can be
+    // chosen. A sentence that follows the reason stays.
+    let said = lang.say(restore.reason, &[]);
+    let none = restore.reason.ends_with("none-opens") && lines.iter().any(|line| line.opens);
+    let why = match restore.why.strip_prefix(&said) {
+        Some(rest) if proposed.is_some() || none => rest.trim().to_string(),
+        _ => restore.why,
     };
     // One that cannot be restored is not marked for the person.
     let first = || lines.iter().position(|line: &BackupLine| line.opens);
@@ -448,6 +458,7 @@ fn running_work_shows_how_far_it_is_and_can_be_cancelled() {
     fixture.show(TransferPage::Running);
     let bar = &fixture.all(AccessibleRole::ProgressIndicator)[0];
     assert_eq!(bar.accessible_value().unwrap(), "35");
+    assert!(fixture.reads("1,200 of 3,412"));
     assert_eq!(fixture.focused(), "Cancel");
     fixture.press(Key::Return);
     fixture.press(Key::Escape);
@@ -686,6 +697,149 @@ fn a_late_list_marks_the_proposed_backup_wherever_it_was_scrolled_to() {
     wait(5);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["ask D:/Backups/150.db"]);
+}
+
+fn turn() {
+    wait(5);
+    wait(5);
+}
+
+#[test]
+fn a_running_import_can_be_cancelled_while_it_counts() {
+    let fixture = Fixture::new();
+    running(&fixture);
+    fixture.show(TransferPage::Running);
+    let data = fixture.sheet.global::<Transfer>();
+    for done in 0..10 {
+        data.set_lines(strings([format!("{done} clips read")]));
+        wait(50);
+    }
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["cancel"]);
+}
+
+#[test]
+fn a_new_question_cannot_be_answered_at_once() {
+    let fixture = Fixture::new();
+    let data = fixture.sheet.global::<Transfer>();
+    data.set_asked("D:/Backups/a.db".into());
+    data.set_lines(strings(["Restore the first?".to_string()]));
+    fixture.show(TransferPage::Confirm);
+    let button = fixture.all(AccessibleRole::Button).remove(0);
+    let description = button.accessible_description().unwrap();
+    assert!(
+        description.starts_with("Restore the first?"),
+        "{description}"
+    );
+    data.set_lines(strings(["Restore the second?".to_string()]));
+    turn();
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    wait(600);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["restore D:/Backups/a.db []"]);
+}
+
+#[test]
+fn no_old_backup_can_be_restored() {
+    let fixture = Fixture::new();
+    let data = fixture.sheet.global::<Transfer>();
+    data.set_asked("D:/Backups/a.db".into());
+    fixture.show(TransferPage::Confirm);
+    fixture.show(TransferPage::Restore);
+    // The app forgot to say which one this question is about.
+    fixture.show(TransferPage::Confirm);
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert!(
+        !fixture
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("restore")),
+    );
+}
+
+#[test]
+fn esc_does_not_answer_the_offer_that_just_came() {
+    let fixture = Fixture::new();
+    fixture.show(TransferPage::Home);
+    fixture
+        .sheet
+        .global::<Transfer>()
+        .set_page(TransferPage::Offer);
+    turn();
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    wait(600);
+    fixture.press(Key::Escape);
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls().first().map(String::as_str), Some("no"));
+}
+
+#[test]
+fn a_new_visit_of_the_backups_forgets_the_old_mark() {
+    let fixture = Fixture::new();
+    fixture.show(TransferPage::Home);
+    let data = fixture.sheet.global::<Transfer>();
+    data.set_marked("D:/Backups/old.db".into());
+    for _ in 0..5 {
+        fixture.press(Key::Tab);
+    }
+    assert_eq!(fixture.focused(), "Restore a backup");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["open Restore"]);
+    assert_eq!(data.get_marked(), "");
+}
+
+#[test]
+fn what_stands_beside_the_proposed_backup_and_who_can_read_them_is_shown() {
+    let fixture = Fixture::new();
+    let data = fixture.sheet.global::<Transfer>();
+    data.set_why("Files of others were left out.".into());
+    data.set_open_warning("Anyone can read them.".into());
+    fixture.show(TransferPage::Restore);
+    assert!(fixture.reads("Files of others were left out."));
+    fixture.show(TransferPage::Home);
+    assert!(fixture.reads("Anyone can read them."));
+    regular(&fixture, false);
+    fixture.show(TransferPage::Regular);
+    assert!(fixture.reads("Anyone can read them."));
+}
+
+#[test]
+fn an_earlier_password_is_asked_about_without_a_number() {
+    let lang = Lang::new("en", &[]);
+    let now = SystemTime::now();
+    let mut all = files(now);
+    for file in &mut all {
+        file.clips = None;
+    }
+    let restore = transfer_view::restore_list(&lang, all.clone(), now);
+    let question = transfer_view::restore_question(&lang, &restore.rows[0], 7);
+    assert!(!question[0].contains("cannot"), "{question:?}");
+    let (_, _, why) = backups(&lang, all.clone(), now, |_| true, true);
+    assert_eq!(why, "");
+    // Nothing can be chosen: that is still said.
+    let (_, _, why) = backups(&lang, all, now, |_| false, false);
+    assert!(why.starts_with("None of these"), "{why}");
+}
+
+#[test]
+fn two_backups_of_one_minute_show_their_files_and_a_narrow_row_grows() {
+    let fixture = Fixture::new();
+    let lang = &fixture.lang;
+    let now = SystemTime::now();
+    let mut all = files(now);
+    all[1].made = all[0].made;
+    let (lines, ..) = backups(lang, all, now, |_| false, false);
+    assert_eq!(lines[0].file, "hoardling-3.db");
+    assert_eq!(lines[2].file, "");
+    let size = slint::LogicalSize::new(480.0, 260.0);
+    fixture.sheet.window().set_size(size);
+    fixture.show(TransferPage::Restore);
+    let rows = fixture.all(AccessibleRole::ListItem);
+    assert!(rows[0].size().height > rows[1].size().height);
 }
 
 #[test]

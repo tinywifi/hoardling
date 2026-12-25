@@ -298,7 +298,8 @@ impl Import {
             Import::Running { stopping: true, .. } => vec![lang.say("transfer.stopping", &[])],
             Import::Running { done, total, .. } => vec![match total {
                 Some(total) => {
-                    lang.count("transfer.read-of", *total, &[("done", &done.to_string())])
+                    let done = lang.number(*done as u64);
+                    lang.count("transfer.read-of", *total, &[("done", &done)])
                 }
                 None => lang.count("transfer.read", *done, &[]),
             }],
@@ -478,11 +479,13 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
 /// The question before a restore. `present` is the number of clips of the history now.
 pub fn restore_question(lang: &Lang, row: &BackupRow, present: u64) -> Vec<String> {
     let present = lang.count("clips", present, &[]);
+    // `row.clips` says why there is no number, which is not one.
+    let key = match row.file.clips {
+        Some(_) => "transfer.restore.question",
+        None => "transfer.restore.question-uncounted",
+    };
     vec![
-        lang.say(
-            "transfer.restore.question",
-            &[("age", &row.age), ("clips", &row.clips)],
-        ),
+        lang.say(key, &[("age", &row.age), ("clips", &row.clips)]),
         lang.say("transfer.restore.present", &[("clips", &present)]),
         lang.say("transfer.restore.kept", &[]),
     ]

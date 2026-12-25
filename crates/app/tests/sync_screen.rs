@@ -887,6 +887,181 @@ fn the_page_follows_the_focus_down_and_up() {
     assert!(name >= 0.0, "{name}");
 }
 
+/// A change of page or of text without the wait that `show` adds.
+fn turn() {
+    wait(5);
+    wait(5);
+}
+
+#[test]
+fn a_new_page_cannot_be_answered_at_once() {
+    let fixture = Fixture::new();
+    fixture.show(SyncPage::List);
+    let data = fixture.sheet.global::<Syncing>();
+    // As after the first click of a double click on a computer.
+    data.set_page(SyncPage::Computer);
+    turn();
+    fixture.press(Key::Tab);
+    fixture.press(" ");
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    wait(600);
+    fixture.press(" ");
+    assert_eq!(fixture.calls().len(), 1);
+}
+
+#[test]
+fn a_new_question_cannot_be_answered_at_once() {
+    let fixture = Fixture::new();
+    fixture.show(SyncPage::Warning);
+    let data = fixture.sheet.global::<Syncing>();
+    data.set_asked(fixture.id(0).into());
+    data.set_warning_to("Send to Kitchen laptop".into());
+    turn();
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    wait(600);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("anyway {}", fixture.id(0))]);
+}
+
+#[test]
+fn a_question_is_on_its_button_and_no_old_one_can_be_answered() {
+    let fixture = Fixture::new();
+    let data = fixture.sheet.global::<Syncing>();
+    data.set_forget_question("Forget it?".into());
+    data.set_role_words("Which is this one?".into());
+    let description = |name: &str| {
+        let button = fixture.part(AccessibleRole::Button, name);
+        button.accessible_description().unwrap()
+    };
+    fixture.show(SyncPage::Forget);
+    assert_eq!(description("Cancel"), "Forget it?");
+    // "Forget" is about the computer of the page, whatever `asked` says.
+    data.set_asked(fixture.id(2).into());
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("forget {}", fixture.id(0))]);
+    fixture.show(SyncPage::Role);
+    assert_eq!(description("Show a code"), "Which is this one?");
+    // The app forgot to say what this warning is about.
+    fixture.show(SyncPage::Warning);
+    let anyway = fixture.part(AccessibleRole::Button, "Send anyway");
+    assert_eq!(anyway.accessible_enabled(), Some(false));
+}
+
+fn send_to_twelve(fixture: &Fixture) -> Rc<VecModel<SyncRow>> {
+    let row = targets(&fixture.home.lang, &fixture.home.peers, &selection()).remove(0);
+    let all = (0..12).map(|n| SyncRow {
+        id: format!("{n}").into(),
+        title: format!("Computer {n}").into(),
+        ..row.clone()
+    });
+    let rows = Rc::new(VecModel::from(all.collect::<Vec<_>>()));
+    let data = fixture.sheet.global::<Syncing>();
+    data.on_target_place(place(&rows));
+    data.set_targets(rows.clone().into());
+    rows
+}
+
+fn show_slowly(fixture: &Fixture, page: SyncPage) {
+    fixture.sheet.global::<Syncing>().set_page(page);
+    wait(1);
+    fixture.sheet.invoke_open();
+    for _ in 0..80 {
+        wait(10);
+    }
+}
+
+fn row_in_view(fixture: &Fixture, name: &str) -> bool {
+    fixture
+        .all(AccessibleRole::ListItem)
+        .iter()
+        .filter(|row| row.accessible_label().is_some_and(|label| label == name))
+        .any(|row| {
+            let top = row.absolute_position().y;
+            top >= 0.0 && top + row.size().height <= 358.0
+        })
+}
+
+#[test]
+fn the_marked_computer_is_in_view_when_the_list_comes_back() {
+    let fixture = Fixture::new();
+    let size = slint::LogicalSize::new(720.0, 358.0);
+    fixture.sheet.window().set_size(size);
+    send_to_twelve(&fixture);
+    show_slowly(&fixture, SyncPage::SendTo);
+    fixture.press(Key::End);
+    wait(600);
+    show_slowly(&fixture, SyncPage::Warning);
+    show_slowly(&fixture, SyncPage::SendTo);
+    assert!(row_in_view(&fixture, "Computer 11"));
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["pick 11"]);
+}
+
+#[test]
+fn a_list_that_comes_under_the_hand_cannot_be_picked_at_once() {
+    let fixture = Fixture::new();
+    let data = fixture.sheet.global::<Syncing>();
+    data.set_targets(model(Vec::new()));
+    fixture.show(SyncPage::SendTo);
+    let rows = targets(&fixture.home.lang, &fixture.home.peers, &selection());
+    data.set_targets(model(rows));
+    turn();
+    wait(100);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_computer_that_cannot_take_the_clip_cannot_be_picked() {
+    let fixture = Fixture::new();
+    let data = fixture.sheet.global::<Syncing>();
+    let rows = targets(&fixture.home.lang, &fixture.home.peers, &selection());
+    assert!(rows[2].off);
+    let rows = Rc::new(VecModel::from(rows));
+    data.on_target_place(place(&rows));
+    data.set_targets(rows.into());
+    fixture.show(SyncPage::SendTo);
+    fixture.press(Key::End);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_wrong_answer_about_a_place_marks_nothing() {
+    let fixture = Fixture::new();
+    let data = fixture.sheet.global::<Syncing>();
+    // As if `computer-place` were not connected.
+    data.on_computer_place(|_| 0);
+    fixture.show(SyncPage::List);
+    fixture.press(Key::DownArrow);
+    fixture.show(SyncPage::Computer);
+    fixture.show(SyncPage::List);
+    fixture.press(Key::Return);
+    wait(600);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("open {}", fixture.id(0))]);
+}
+
+#[test]
+fn a_second_gone_computer_starts_the_pause_again() {
+    let fixture = Fixture::new();
+    fixture.show(SyncPage::List);
+    fixture.rows.remove(0);
+    turn();
+    wait(450);
+    fixture.rows.remove(0);
+    turn();
+    wait(80);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+}
+
 #[test]
 fn a_typed_code_is_not_kept() {
     let fixture = Fixture::new();

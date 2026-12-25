@@ -302,6 +302,7 @@ no-backups = "No backups were found. Choose another file."
 none-opens = "None of these backups can be opened. Choose another file."
 unreadable = "cannot be opened"
 question = "Restore the backup made {age}, with {clips}?"
+question-uncounted = "Restore the backup made {age}?"
 present = "Your history now has {clips}. Anything copied after the backup was made is not in it."
 kept = "This replaces your history. The old one is kept beside it."
 
