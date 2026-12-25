@@ -209,8 +209,7 @@ fn access_behavior(pb: &NSPasteboard) -> Access {
 enum Verdict {
     Fine,
     Denied,
-    /// The pasteboard changed while we read it. The next poll reads the new clip, or
-    /// it is the same one and marked private by now.
+    /// The pasteboard changed while we read it; the next poll reads the new clip.
     Changed,
 }
 
@@ -247,14 +246,6 @@ fn items_of(pb: &NSPasteboard, count: isize) -> Vec<Retained<NSPasteboardItem>> 
     found
 }
 
-fn types_of(items: &[Retained<NSPasteboardItem>]) -> Vec<Vec<String>> {
-    let types = |item: &Retained<NSPasteboardItem>| {
-        let types = item.types();
-        types.iter().map(|ty| ty.to_string()).collect()
-    };
-    items.iter().map(types).collect()
-}
-
 fn read_pasteboard(
     want: &dyn Fn(&Source) -> Wanted,
     with: Fields,
@@ -266,7 +257,12 @@ fn read_pasteboard(
     }
     let before = pb.changeCount();
     let items = items_of(&pb, before);
-    let types = types_of(&items);
+    let types: Vec<Vec<String>> = items
+        .iter()
+        .map(|item| item.types().iter().map(|t| t.to_string()).collect())
+        .collect();
+    // An app that adds its mark after this look gets past it: that does not raise the
+    // number, and for the same number macOS goes on telling us the same names.
     if items.is_empty() || has_private_item(&types) {
         return Ok(None);
     }
@@ -338,10 +334,7 @@ fn read_pasteboard(
             source.page_address = address.clone();
         }
     }
-    // An app can add its mark after the text, which does not raise the number.
-    let now = pb.pasteboardItems().map(|items| items.iter().collect());
-    let now: Vec<_> = now.unwrap_or_default();
-    let changed = has_private_item(&types_of(&now)) || pb.changeCount() != before;
+    let changed = pb.changeCount() != before;
     match judge(access, reads.tried, reads.got, changed) {
         Verdict::Denied => return Err(access_denied()),
         Verdict::Changed => return Ok(None),

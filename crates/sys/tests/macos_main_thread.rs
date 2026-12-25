@@ -44,6 +44,7 @@ mod macos {
     const PROMISE: &str = "HOARDLING_TEST_PROMISE";
     const COPY_ALWAYS: &str = "HOARDLING_TEST_COPY_ALWAYS";
     const COPY_SLOWLY: &str = "HOARDLING_TEST_COPY_SLOWLY";
+    const SHOW_TYPES: &str = "HOARDLING_TEST_SHOW_TYPES";
     const TEXT: &str = "public.utf8-plain-text";
     const OTHER_TYPES: [&str; 3] = ["public.html", "public.png", "org.chromium.source-url"];
 
@@ -58,6 +59,10 @@ mod macos {
         }
         if std::env::var_os(COPY_SLOWLY).is_some() {
             copy_slowly();
+        }
+        if std::env::var_os(SHOW_TYPES).is_some() {
+            println!("{}", types_seen());
+            return;
         }
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
@@ -333,36 +338,29 @@ mod macos {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let stdin = child.stdin.take().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         assert_eq!(next_line(&mut stdout), "cleared");
         let late = clipboard::read(&|_| Wanted::All, Fields::default());
         let number = clipboard::change_number();
         println!("number {number} once the text was there: {}", types_seen());
 
-        // The mark comes when the names have been looked at already.
-        let said = RefCell::new(Vec::new());
-        let stdout = RefCell::new(stdout);
-        let want = |_: &Source| {
-            (&stdin)
-                .write_all(
-                    b"
-",
-                )
-                .unwrap();
-            said.borrow_mut().push(next_line(&mut *stdout.borrow_mut()));
-            Wanted::All
-        };
-        let marked = clipboard::read(&want, Fields::default());
+        // macOS goes on telling us the names that it told us first, so a mark that
+        // comes now is not seen. Another program that has not looked yet may see it.
+        stdin.write_all(b"\n").unwrap();
+        let said = next_line(&mut stdout);
         let number_after = clipboard::change_number();
         println!("number {number_after} once it was marked: {}", types_seen());
+        let own = std::env::current_exe().unwrap();
+        let other = Command::new(own).env(SHOW_TYPES, "1").output().unwrap();
+        let other = String::from_utf8_lossy(&other.stdout);
+        println!("as a new process sees it: {}", other.trim());
         let _ = child.wait();
 
         let late = late.unwrap().expect("the text that came late");
         assert_eq!(late.capture.text(), Some("late"));
         assert_eq!(late.number, number);
-        assert_eq!(said.into_inner(), ["marked"]);
-        assert_eq!(marked.unwrap(), None);
+        assert_eq!(said, "marked");
     }
 
     /// In both ways that the system has, since either could be an old answer.
