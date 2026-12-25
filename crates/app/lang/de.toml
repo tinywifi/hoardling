@@ -716,7 +716,7 @@ label = "Verlauf aufbewahren"
 text = "Löscht Clips endgültig, die so viele Tage lang nicht benutzt wurden. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.max-history-mb]
 label = "Größe des Verlaufs"
-text = "Löscht die ältesten Clips endgültig, bis der Verlauf nicht mehr größer ist als hier angegeben. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
+text = "Löscht die ältesten Clips oberhalb dieser Datenmenge endgültig und zählt nur solche, die gelöscht werden dürfen. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
 [help.kind-limits]
 label = "Grenzen nach Art"
 text = "Löscht Bilder, Dateien oder andere Clips nach einer eigenen Zahl von Tagen endgültig, die statt „Verlauf aufbewahren“ gilt. Behaltene, angeheftete und gruppierte Clips und Clips mit Tastenkürzel bleiben."
