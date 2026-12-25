@@ -62,6 +62,11 @@ export struct SettingInFocus {
     part: string,
 }
 
+struct SettingPlace {
+    y: length,
+    height: length,
+}
+
 export global Settings {
     in property <[SettingsSection]> sections;
     // The row of the section that is shown.
@@ -95,8 +100,13 @@ export global Settings {
     // The rest is between the components below.
     // The line that the keys work on in the list in focus.
     in-out property <int> entry;
-    // The focus is about to come back to a control without a key or a click on it.
-    in-out property <bool> returns;
+    // The setting that takes the focus as soon as it is there.
+    in-out property <string> wanted;
+    in-out property <int> asks;
+    // Follows, one turn later.
+    in-out property <int> calls;
+    // Where the wanted one is in the window.
+    in-out property <SettingPlace> arrived;
 
     public function enter(what: SettingInFocus) {
         self.focused = what;
@@ -112,11 +122,21 @@ export global Settings {
 
 component Control inherits VerticalLayout {
     in property <SettingLine> line;
-    // Goes up to put the focus here. Nothing outside can reach what stands behind an `if`.
-    in property <int> calls;
+    // The one of its setting that a person starts with.
+    in property <bool> first: true;
 
     property <string> id: root.line.id;
     property <string> part: root.line.part;
+    property <bool> wanted: root.first && Settings.wanted == root.id;
+    // Nothing outside can reach what stands behind an `if`, so each control takes the focus itself.
+    property <int> calls: root.wanted ? Settings.calls : 0;
+
+    // It cannot take the focus while it is being made, so it asks to be called.
+    function built() {
+        if root.wanted {
+            Settings.asks += 1;
+        }
+    }
 
     function tell(focused: bool) {
         let what = { kind: root.line.kind, id: root.id, part: root.part };
@@ -128,15 +148,21 @@ component Control inherits VerticalLayout {
     }
 
     if root.line.kind == SettingKind.switch: Switch {
+        property <int> calls: root.calls;
+
         help: root.line.help;
         held: root.line.held;
         locked: root.line.locked;
         on: root.line.on;
         edited(on) => { Settings.switched(root.id, on); }
+        init => { root.built(); }
+        changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
     }
 
     if root.line.kind == SettingKind.number: Number {
+        property <int> calls: root.calls;
+
         help: root.line.help;
         held: root.line.held;
         locked: root.line.locked;
@@ -147,6 +173,8 @@ component Control inherits VerticalLayout {
         unit: root.line.unit;
         limits: root.line.limits;
         edited(value) => { Settings.numbered(root.id, root.part, value); }
+        init => { root.built(); }
+        changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
     }
 
@@ -159,11 +187,14 @@ component Control inherits VerticalLayout {
         options: root.line.options;
         chosen: root.line.chosen;
         edited(index) => { Settings.chosen(root.id, root.part, root.line.names[index]); }
+        init => { root.built(); }
+        changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
-        changed calls => { self.focus(); }
     }
 
     if root.line.kind == SettingKind.text: TextLine {
+        property <int> calls: root.calls;
+
         help: root.line.help;
         held: root.line.held;
         locked: root.line.locked;
@@ -171,10 +202,13 @@ component Control inherits VerticalLayout {
         hint: root.line.hint;
         refusal: Settings.refusal;
         edited(text) => { return Settings.written(root.id, root.part, text); }
+        init => { root.built(); }
+        changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
     }
 
     if root.line.kind == SettingKind.list: EntryList {
+        property <int> calls: root.calls;
         property <int> entry: self.accessible-delegate-focus;
 
         help: root.line.help;
@@ -187,6 +221,8 @@ component Control inherits VerticalLayout {
         added(text) => { return Settings.added(root.id, text); }
         edited(index, was, text) => { return Settings.rewritten(root.id, index, was, text); }
         removed(index, was) => { Settings.removed(root.id, index, was); }
+        init => { root.built(); }
+        changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => {
             root.tell(self.focused);
             self.tell-entry();
@@ -201,11 +237,15 @@ component Control inherits VerticalLayout {
     }
 
     if root.line.kind == SettingKind.link: Link {
+        property <int> calls: root.calls;
+
         help: root.line.help;
         held: root.line.held;
         locked: root.line.locked;
         state: root.line.text;
         opened => { Settings.opened(root.id, root.line.screen); }
+        init => { root.built(); }
+        changed calls => { if self.calls > 0 { self.focus(); } }
         changed focused => { root.tell(self.focused); }
     }
 
@@ -214,11 +254,15 @@ component Control inherits VerticalLayout {
         spacing: 2 * Theme.gap;
 
         Button {
+            property <int> calls: root.calls;
+
             horizontal-stretch: 1;
             help: root.line.help;
             held: root.line.held;
             locked: root.line.locked;
             chosen => { Settings.run(root.id); }
+            init => { root.built(); }
+            changed calls => { if self.calls > 0 { self.focus(); } }
             changed focused => { root.tell(self.focused); }
         }
 
@@ -240,14 +284,20 @@ component Row inherits VerticalLayout {
 
     property <int> parts: root.setting.parts.length;
     property <bool> is-table: root.setting.line.kind == SettingKind.table;
-    property <int> calls;
+    property <bool> arrived: Settings.wanted == root.setting.line.id && Settings.focused.id == Settings.wanted;
+
+    changed arrived => {
+        if root.arrived {
+            Settings.arrived = { y: root.absolute-position.y, height: root.height };
+        }
+    }
 
     // The field for a text of their own goes when the text is one of the choices.
     changed parts => {
         let was = Settings.focused;
         if root.parts == 0 && was.id == root.setting.line.id && was.kind == SettingKind.text {
-            Settings.returns = true;
-            root.calls += 1;
+            Settings.wanted = was.id;
+            Settings.asks += 1;
         }
     }
 
@@ -267,7 +317,10 @@ component Row inherits VerticalLayout {
         help: root.setting.line.help;
         held: root.setting.line.held;
 
-        for part in root.setting.parts: Control { line: part; }
+        for part[index] in root.setting.parts: Control {
+            line: part;
+            first: index == 0;
+        }
     }
 
     if root.is-table && root.setting.joined: VerticalLayout {
@@ -276,7 +329,10 @@ component Row inherits VerticalLayout {
         accessible-label: root.setting.line.help.label;
         accessible-description: Describe.text(root.setting.line.help);
 
-        for part in root.setting.parts: Control { line: part; }
+        for part[index] in root.setting.parts: Control {
+            line: part;
+            first: index == 0;
+        }
 
         // As far from the next row as the description of a control is.
         VerticalLayout {
@@ -292,16 +348,16 @@ component Row inherits VerticalLayout {
         }
     }
 
-    if !root.is-table: Control {
-        line: root.setting.line;
-        calls: root.calls;
-    }
+    if !root.is-table: Control { line: root.setting.line; }
 
     if !root.is-table && root.parts > 0: VerticalLayout {
         padding-left: 2 * Theme.gap;
         padding-bottom: Theme.gap;
 
-        for part in root.setting.parts: Control { line: part; }
+        for part in root.setting.parts: Control {
+            line: part;
+            first: false;
+        }
     }
 }
 
@@ -443,10 +499,21 @@ component Sections inherits Described {
 }
 
 export component SettingsScreen inherits Rectangle {
+    // For the scroll mark at the right edge.
+    property <length> free: 12px;
+
     // Puts the focus where a person starts, and the rows back to the top.
     public function open() {
+        Settings.wanted = "";
         root.scroll(0px);
         sections.focus();
+    }
+
+    // Puts the focus on a setting and scrolls to it. The rows have to be those of its section by now.
+    public function open-at(setting: string) {
+        root.open();
+        Settings.wanted = setting;
+        Settings.asks += 1;
     }
 
     // The control in focus, which also has the last word of the pointer on keys.
@@ -454,6 +521,8 @@ export component SettingsScreen inherits Rectangle {
     property <int> last-id;
     property <int> moves: Describe.moves;
     property <int> entry: Settings.entry;
+    property <int> asks: Settings.asks;
+    property <SettingPlace> arrived: Settings.arrived;
     property <string> typed: Settings.typed;
     property <int> section: Settings.section;
 
@@ -488,12 +557,19 @@ export component SettingsScreen inherits Rectangle {
 
     // A click never moves the page, because what it hit is in sight and may be hit twice.
     changed moves => {
-        if (Describe.tab-down || Settings.returns) && Describe.subject.describes-itself {
+        if Describe.tab-down && Describe.subject.describes-itself {
             root.reveal-focus();
         } else {
             root.scroll(page.content-y);
         }
-        Settings.returns = false;
+    }
+    changed asks => { Settings.calls = root.asks; }
+    changed arrived => {
+        if root.arrived.height > 0 {
+            root.reveal(root.arrived.y, root.arrived.height);
+            Settings.arrived = { height: 0px };
+            Settings.wanted = "";
+        }
     }
     changed entry => {
         if root.holds-focus() {
@@ -543,7 +619,7 @@ export component SettingsScreen inherits Rectangle {
             rows := VerticalLayout {
                 x: Theme.gap;
                 // Wider, a value would be too far from its label.
-                width: min(page.width - 2 * Theme.gap, 80 * Theme.gap);
+                width: min(page.width - self.x - root.free, 80 * Theme.gap);
                 height: self.preferred-height;
                 alignment: start;
                 padding-top: Theme.gap;
@@ -559,7 +635,7 @@ export component SettingsScreen inherits Rectangle {
         if Settings.rows.length == 0: Label {
             x: 2 * Theme.gap;
             y: Theme.gap;
-            width: parent.width - 2 * self.x;
+            width: parent.width - self.x - Theme.gap - root.free;
             min-height: Theme.row;
             text: Settings.no-hits;
             color: Theme.quiet;
@@ -575,7 +651,7 @@ export component SettingsScreen inherits Rectangle {
 
         ScrollMark {
             height: parent.height - 2 * Theme.gap;
-            inset: 2px;
+            inset: 4px;
             spare: 2 * Theme.gap;
             view: page.height;
             content: page.content-height;

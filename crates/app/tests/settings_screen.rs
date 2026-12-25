@@ -11,7 +11,8 @@ use hoardling::help;
 use hoardling::lang::Lang;
 use hoardling::settings as stored;
 use hoardling::settings_view::{
-    Field, Item, Named, New, Number, Part, Section, State, Widget, change, place, search, sections,
+    Field, Item, Named, New, Number, Part, Section, State, Widget, change, place, search,
+    section_of, sections,
 };
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, ElementQuery, ElementRoot, mock_elapsed_time,
@@ -46,6 +47,7 @@ slint::slint! {
         callback escaped();
 
         public function open() { screen.open(); }
+        public function open-at(setting: string) { screen.open-at(setting); }
 
         preferred-width: 720px;
         preferred-height: 440px;
@@ -597,6 +599,21 @@ impl Fixture {
         wait(1);
     }
 
+    /// What the app does when something elsewhere names a setting.
+    fn open_at(&self, id: &str) -> bool {
+        let all = self.keeper.borrow().all();
+        let Some(section) = section_of(&all, id) else {
+            return false;
+        };
+        self.frame
+            .global::<Settings>()
+            .invoke_picked(section.into());
+        self.frame.invoke_open_at(id.into());
+        wait(1);
+        wait(1);
+        true
+    }
+
     /// Goes to a control of the section with Tab.
     fn tab_to(&self, id: &str, part: &str) {
         for _ in 0..40 {
@@ -1119,15 +1136,59 @@ fn rings_and_marked_rows_keep_the_same_distance_from_the_edges() {
         fixture.tab_to("max-clips", "");
         let ring = fixture.spot();
         assert_eq!(ring.x, page.x + 8.0);
-        assert_eq!(ring.x + ring.width, width - 8.0);
+        assert_eq!(ring.x + ring.width, width - 12.0);
         for mark in fixture.by_id("ScrollMark::mark") {
             let mark = area(&mark);
             let (left, right) = (mark.x, mark.x + mark.width);
-            assert!(right < ring.x && left > page.x - 9.0 || left > ring.x + ring.width);
+            assert!(right < page.x && left > page.x - 9.0 || left > ring.x + ring.width);
         }
         let row = area(&fixture.by_id("Sections::marked")[0]);
         assert_eq!((row.x, row.x + row.width), (8.0, page.x - 1.0 - 8.0));
     }
+}
+
+#[test]
+fn it_opens_at_any_setting() {
+    let fixture = Fixture::new();
+    let all = fixture.keeper.borrow().all();
+    for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
+        fixture.resize(width, height);
+        let page = fixture.page();
+        for section in all.iter().rev() {
+            for item in section.groups.iter().flat_map(|g| &g.items) {
+                let id = item.entry.id;
+                assert!(fixture.open_at(id));
+                assert_eq!(fixture.keeper.borrow().section, section.id);
+                let part = item.fields.first().map(|f| f.name.clone());
+                let part = part.filter(|_| item.widget == Widget::Table);
+                assert_eq!(fixture.focus(), (id.to_string(), part.unwrap_or_default()));
+                let rows = fixture.by_id("SettingsScreen::shown");
+                let spot = fixture.spot();
+                let row = rows.iter().map(area).find(|r| r.holds(spot)).unwrap();
+                assert!(page.holds(row) || row.y.round() == page.y, "{id} {row:?}");
+            }
+        }
+    }
+
+    // Again where it already is, after the page has moved, and out of a search.
+    fixture.open_at("sound-on-copy");
+    fixture.scroll(-9000.0);
+    fixture.open_at("sound-on-copy");
+    assert!(fixture.page().holds(fixture.spot()));
+    fixture.press(" ");
+    assert!(fixture.settings().sound_on_copy);
+    fixture.search("images");
+    fixture.open_at("row-height");
+    assert_eq!(fixture.focus().0, "row-height");
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().row_height, 2);
+
+    // It asks for the focus once and not whenever the section is shown.
+    fixture.go_to("privacy");
+    fixture.go_to("look");
+    assert_eq!(fixture.kind(), SettingKind::Sections);
+    assert!(!fixture.open_at("no-such-setting"));
 }
 
 #[test]

@@ -727,6 +727,16 @@ pub fn item<'a>(sections: &'a [Section], id: &str) -> Option<&'a Item> {
     items.find(|i| i.entry.id == id)
 }
 
+/// The section to show before the screen can open at a setting.
+pub fn section_of(sections: &[Section], id: &str) -> Option<&'static str> {
+    let holds = |s: &&Section| {
+        s.groups
+            .iter()
+            .any(|g| g.items.iter().any(|i| i.entry.id == id))
+    };
+    sections.iter().find(holds).map(|section| section.id)
+}
+
 /// The entries that hold every typed word in their id, label, description, section or group.
 /// Groups and sections without one are left out.
 pub fn search(sections: &[Section], typed: &str) -> Vec<Section> {
