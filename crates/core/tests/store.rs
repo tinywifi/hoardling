@@ -384,6 +384,45 @@ fn a_history_emptied_by_something_else_leaves_its_log_and_key() {
     }
 }
 
+// Puts other bytes at the start of the first page in a log and corrects its
+// checksums, so that SQLite takes the page over as it is.
+fn encrypt_first_page(log: &mut [u8]) {
+    let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+    let sum = |mut s: [u32; 2], bytes: &[u8]| {
+        for pair in bytes.chunks_exact(8) {
+            s[0] = s[0].wrapping_add(word(&pair[..4])).wrapping_add(s[1]);
+            s[1] = s[1].wrapping_add(word(&pair[4..])).wrapping_add(s[0]);
+        }
+        s
+    };
+    let (header, frames) = log.split_at_mut(32);
+    assert_eq!(header[..4], [0x37, 0x7f, 0x06, 0x82]);
+    let mut s = sum([0, 0], &header[..24]);
+    for frame in frames.chunks_exact_mut(24 + 4096) {
+        if frame[..4] == [0, 0, 0, 1] {
+            frame[24..40].fill(0xe5);
+        }
+        s = sum(sum(s, &frame[..8]), &frame[24..]);
+        frame[16..20].copy_from_slice(&s[0].to_be_bytes());
+        frame[20..24].copy_from_slice(&s[1].to_be_bytes());
+    }
+}
+
+#[test]
+fn a_file_that_turns_out_to_be_encrypted_is_not_set_aside() {
+    let [(_, history), (_, mut log), ..] = files_of_a_history();
+    encrypt_first_page(&mut log);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    fs::write(&path, &history).unwrap();
+    fs::write(dir.path().join("clips.db-wal"), &log).unwrap();
+
+    // It starts like a plain file until SQLite closes it and copies the log.
+    let result = Store::open(&path).map(|opened| opened.recovered_from);
+    assert!(matches!(result, Err(Error::NotPlain)), "{result:?}");
+    assert_eq!(files_in(dir.path()).keys().next().unwrap(), "clips.db");
+}
+
 #[test]
 fn setting_aside_never_replaces_an_earlier_one() {
     let dir = tempfile::tempdir().unwrap();

@@ -208,6 +208,10 @@ impl Store {
                 recovered_from: None,
             }),
             Err(Error::Db(e)) if is_damage(&e) => {
+                // It may have been replaced since the first look.
+                if !is_plain(path)? {
+                    return Err(Error::NotPlain);
+                }
                 let kept = set_aside(path, "damaged")?;
                 Ok(Opened {
                     store: Self::open_file(path)?,
