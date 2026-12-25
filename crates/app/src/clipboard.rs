@@ -562,7 +562,7 @@ mod tests {
         };
         pause();
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
-        assert_eq!(desk.saved(), None);
+        assert_eq!((desk.saved(), desk.fake.reads()), (None, 0));
         pause();
         copy(&desk.fake, "one", "Mail");
         assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
