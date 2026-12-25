@@ -821,7 +821,7 @@ mod tests {
     #[rustfmt::skip]
     const WORDS: &[(&str, &str, &str)] = &[
         ("sync.send.not-found", "at its address", "unter seiner Adresse"),
-        ("sync.send.refused", "as files are at first", "wie Dateien am Anfang"),
+        ("sync.send.refused", "as files are at first", "anfangs auch bei Dateien"),
         ("sync.send.no-answer", "did not answer", "nicht geantwortet"),
         ("sync.send.wrong-key", "may not be paired", "nicht mehr gekoppelt"),
         ("sync.send.cancelled", "Sending was cancelled", "Senden wurde abgebrochen"),
