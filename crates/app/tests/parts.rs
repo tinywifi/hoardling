@@ -378,7 +378,7 @@ slint::slint! {
                         Word {
                             text: "Edit";
                             marked: marked;
-                            clicked => { root.did(marked ? "marked" : "plain"); }
+                            chosen => { root.did(marked ? "marked" : "plain"); }
                         }
                         HorizontalLayout {
                             spacing: 4px;
@@ -391,6 +391,38 @@ slint::slint! {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Controls that go, or become another one, while the pointer is down on them.
+    export component Shifting inherits Window {
+        in property <bool> asks: true;
+        in property <string> name: "Rename";
+        callback did(what: string);
+
+        preferred-width: 480px;
+        preferred-height: 200px;
+        default-font-size: Theme.body;
+
+        Descriptions {
+            VerticalLayout {
+                alignment: start;
+
+                if root.asks: Button {
+                    help: { label: root.name };
+                    chosen => { root.did(root.name); }
+                }
+
+                Link {
+                    help: { label: "Work" };
+                    opened => { root.did("work"); }
+                }
+
+                Word {
+                    text: root.name;
+                    chosen => { root.did("word " + root.name); }
                 }
             }
         }
@@ -750,6 +782,12 @@ impl Fixture {
 
 fn wait(millis: u64) {
     mock_elapsed_time(Duration::from_millis(millis));
+}
+
+/// The same after a click in a window that is really drawn, where the clock is the real one.
+fn let_act() {
+    std::thread::sleep(Duration::from_millis(5));
+    slint::platform::update_timers_and_animations();
 }
 
 fn send(window: &impl ComponentHandle, event: WindowEvent) {
@@ -1718,6 +1756,66 @@ fn text_that_is_refused_goes_back() {
 }
 
 #[test]
+fn a_control_acts_only_on_a_press_of_its_own() {
+    i_slint_backend_testing::init_no_event_loop();
+    let shifting = || {
+        let window = Shifting::new().unwrap();
+        let calls = Rc::new(RefCell::new(Vec::<String>::new()));
+        let log = calls.clone();
+        window.on_did(move |what| log.borrow_mut().push(what.into()));
+        window.show().unwrap();
+        send(&window, WindowEvent::WindowActiveChanged(true));
+        (window, calls)
+    };
+    let button = PointerEventButton::Left;
+    let position = LogicalPosition::new(20.0, 14.0);
+
+    // The button goes while the pointer is down on it, and the link moves up into its place.
+    let (window, calls) = shifting();
+    send(&window, WindowEvent::PointerMoved { position });
+    send(&window, WindowEvent::PointerPressed { position, button });
+    window.set_asks(false);
+    wait(20);
+    send(&window, WindowEvent::PointerReleased { position, button });
+    wait(20);
+    assert_eq!(calls.take(), [""; 0]);
+    // The next click is the link's own.
+    send(&window, WindowEvent::PointerPressed { position, button });
+    send(&window, WindowEvent::PointerReleased { position, button });
+    assert_eq!(calls.take(), ["work"]);
+
+    // The same place, but it stands for something else by now.
+    for y in [14.0, 64.0] {
+        let (window, calls) = shifting();
+        let position = LogicalPosition::new(12.0, y);
+        send(&window, WindowEvent::PointerMoved { position });
+        send(&window, WindowEvent::PointerPressed { position, button });
+        window.set_name("Delete".into());
+        send(&window, WindowEvent::PointerReleased { position, button });
+        assert_eq!(calls.take(), [""; 0], "at {y}");
+        send(&window, WindowEvent::PointerPressed { position, button });
+        send(&window, WindowEvent::PointerReleased { position, button });
+        assert_eq!(calls.take().len(), 1, "at {y}");
+    }
+
+    // An entry too, and above all the word that removes it.
+    let fixture = Fixture::on_this_platform();
+    let entry = area_of(&fixture.find("KeePassXC.exe"));
+    fixture.move_to(entry.x + 20.0, entry.y + 10.0);
+    let remove = area_of(&fixture.find("Remove"));
+    for x in [entry.x + 20.0, remove.x + 20.0] {
+        let position = LogicalPosition::new(x, entry.y + 10.0);
+        fixture.sheet.set_entries(names(&["one", "two"]));
+        fixture.send(WindowEvent::PointerMoved { position });
+        fixture.send(WindowEvent::PointerPressed { position, button });
+        fixture.sheet.set_entries(names(&["three", "four"]));
+        fixture.send(WindowEvent::PointerReleased { position, button });
+        assert_eq!(fixture.calls(), [""; 0], "at {x}");
+        assert!(!fixture.is_writing(), "at {x}");
+    }
+}
+
+#[test]
 fn every_text_line_is_as_wide_as_the_others() {
     let fixture = Fixture::new();
     fixture.sheet.set_separator(3);
@@ -2100,6 +2198,7 @@ fn only_a_text_that_was_refused_has_the_colour_for_it() {
     let click = |label: &str| {
         let at = fixture.find(label).absolute_position();
         fixture.click(at.x + 20.0, at.y + 10.0);
+        let_act();
     };
     click("Add an app");
     fixture.type_text("bad");
@@ -3527,9 +3626,7 @@ impl Drawn {
                     &self.samples,
                     WindowEvent::PointerReleased { position, button },
                 );
-                // The clock is the real one here.
-                std::thread::sleep(Duration::from_millis(5));
-                slint::platform::update_timers_and_animations();
+                let_act();
             }
             None => (),
         }

@@ -96,25 +96,81 @@ export component Chord inherits VerticalLayout {
     }
 }
 
-// Something to click inside of a control, which does not hear of the click itself.
-component Touch inherits TouchArea {
+// Something to click that acts only after a field has handed over what was typed, and only on a whole
+// click of its own.
+component Press inherits TouchArea {
+    // What it stands for. A list that changes may give the same control to another entry while the
+    // pointer is down on it.
+    in property <string> subject;
+    // The place to take the focus. A quick tap on a page that scrolls goes down and up in one turn,
+    // so `changed pressed` never runs for it.
+    callback went-down();
+    callback acts();
+
+    property <bool> began;
+    property <string> began-on;
+    property <length> down-x;
+    property <length> down-y;
+
     pointer-event(event) => {
         if event.kind == PointerEventKind.down {
             Describe.close();
         }
+        if event.kind == PointerEventKind.cancel {
+            self.began = false;
+        }
+        if event.button != PointerEventButton.left {
+            return;
+        }
+        let x = self.absolute-position.x + self.mouse-x;
+        let y = self.absolute-position.y + self.mouse-y;
+        if event.kind == PointerEventKind.down {
+            self.began = true;
+            self.began-on = self.subject;
+            self.down-x = x;
+            self.down-y = y;
+            self.went-down();
+        }
+        if event.kind == PointerEventKind.up {
+            // What was handed over may have moved the control away from under a pointer that kept still.
+            let still = abs(x - self.down-x) < 4px && abs(y - self.down-y) < 4px;
+            let inside = self.mouse-x >= 0 && self.mouse-x < self.width && self.mouse-y >= 0 && self.mouse-y < self.height;
+            // Without a press of its own, the pointer went down on something that is gone by now.
+            if self.began && (still || inside) {
+                later.running = true;
+            }
+            self.began = false;
+        }
+    }
+
+    // The field hears of the focus only at the end of the turn.
+    later := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.began-on == root.subject {
+                root.acts();
+            }
+        }
     }
 }
 
-// A small word to click on in a row. It takes no focus, so the row needs a key that does the same.
-export component Word inherits Touch {
+// A small word to click on in a row. It takes no focus, so the row needs a key that does the same. A row
+// that may change under the pointer gives its id as the subject.
+export component Word inherits Press {
     in property <string> text;
     in property <bool> marked;
     // Before and after the word.
     in property <length> room: 4px;
+    callback chosen();
+
+    subject: root.text;
+    acts => { root.chosen(); }
 
     accessible-role: button;
     accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
+    accessible-action-default => { root.chosen(); }
 
     HorizontalLayout {
         padding-left: root.room;
@@ -134,49 +190,6 @@ export component Word inherits Touch {
         width: parent.width - 2 * root.room;
         height: 1px;
         background: Theme.on-accent;
-    }
-}
-
-// Something to click that acts only after a field has handed over what was typed.
-component Press inherits TouchArea {
-    // The place to take the focus. A quick tap on a page that scrolls goes down and up in one turn,
-    // so `changed pressed` never runs for it.
-    callback went-down();
-    callback acts();
-
-    property <length> down-x;
-    property <length> down-y;
-
-    pointer-event(event) => {
-        if event.kind == PointerEventKind.down {
-            Describe.close();
-        }
-        if event.button != PointerEventButton.left {
-            return;
-        }
-        let x = self.absolute-position.x + self.mouse-x;
-        let y = self.absolute-position.y + self.mouse-y;
-        if event.kind == PointerEventKind.down {
-            self.down-x = x;
-            self.down-y = y;
-            self.went-down();
-        }
-        // What was handed over may have moved the control away from under a pointer that kept still.
-        let still = abs(x - self.down-x) < 4px && abs(y - self.down-y) < 4px;
-        let inside = self.mouse-x >= 0 && self.mouse-x < self.width && self.mouse-y >= 0 && self.mouse-y < self.height;
-        if event.kind == PointerEventKind.up && (still || inside) {
-            later.running = true;
-        }
-    }
-
-    // The field hears of the focus only at the end of the turn.
-    later := Timer {
-        interval: 1ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            root.acts();
-        }
     }
 }
 
@@ -295,6 +308,7 @@ export component Switch inherits Part {
     }
 
     Press {
+        subject: root.help.label;
         went-down => { scope.focus(); }
         acts => {
             if line.is-hit(self.pressed-x, self.pressed-y, scope.width) {
@@ -346,6 +360,8 @@ component Option inherits Press {
     in property <string> text;
     in property <bool> chosen;
     in property <bool> locked;
+
+    subject: root.text;
 
     accessible-role: radio-button;
     accessible-label: root.text;
@@ -908,7 +924,8 @@ component Remove inherits Word {
     callback used();
 
     room: Theme.gap;
-    clicked => {
+    subject: root.entry;
+    chosen => {
         if !self.too-soon {
             self.used();
         }
@@ -918,7 +935,7 @@ component Remove inherits Word {
     accessible-action-default => { root.used(); }
 }
 
-component Entry inherits Touch {
+component Entry inherits Press {
     in property <string> text;
     in property <color> ink: Theme.text;
     in property <bool> focused;
@@ -1218,7 +1235,7 @@ export component EntryList inherits Part {
                     text: root.writing && root.adds ? "" : root.add;
                     ink: Theme.quiet;
                     focused: scope.has-focus && root.current < 0;
-                    clicked => {
+                    acts => {
                         if !root.shifted {
                             root.write-new();
                         }
@@ -1247,7 +1264,8 @@ export component EntryList inherits Part {
                         locked: root.locked;
                         focused: scope.has-focus && index == root.current;
                         scroll-event(event) => { return root.turn(event.delta-y); }
-                        clicked => {
+                        subject: entry;
+                        acts => {
                             if !root.shifted {
                                 root.write(index, entry);
                             }
@@ -1408,6 +1426,7 @@ export component Button inherits Part {
 
             // Only the button itself, which is as wide as its label.
             face := Press {
+                subject: root.help.label;
                 went-down => { scope.focus(); }
                 acts => { root.choose(); }
 
@@ -1519,6 +1538,7 @@ export component Notice inherits Part {
     }
 
     if root.opens: Press {
+        subject: root.text;
         went-down => { scope.focus(); }
         acts => { root.opened(); }
 
@@ -1574,6 +1594,7 @@ export component Link inherits Part {
     }
 
     Press {
+        subject: root.help.label;
         went-down => { scope.focus(); }
         acts => {
             if line.is-hit(self.pressed-x, self.pressed-y, scope.width) {
