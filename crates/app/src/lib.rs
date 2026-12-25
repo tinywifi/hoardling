@@ -34,6 +34,7 @@ pub mod settings;
 pub mod settings_file;
 pub mod settings_view;
 pub mod startup;
+pub mod status_view;
 pub mod sync_net;
 pub mod sync_view;
 pub mod themes;

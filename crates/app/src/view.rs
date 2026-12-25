@@ -2,7 +2,7 @@ use crate::cli::Command;
 use crate::clipboard::{self, Done, Requests, is_late};
 use crate::cues;
 use crate::direction::is_rtl;
-use crate::health::{self, Health};
+use crate::health::{self, Health, HotkeyFault, Unlogged};
 use crate::instance::{Answer, wait_for_the_end};
 use crate::lang::Lang;
 use crate::preview::{Content, Preview};
@@ -419,28 +419,31 @@ impl View {
 
     /// Gives the sentences about those that are still missing.
     fn set_missing_keys(&self) -> Vec<String> {
-        let (mut refused, mut other) = (Vec::new(), Vec::new());
+        let mut refused = Vec::new();
         self.missing_keys.borrow_mut().retain(|id| {
-            let (command, name, set) = match *id {
+            let (command, keys, set) = match *id {
                 WINDOW_KEY => {
-                    let keys = &self.loaded.borrow().settings.hotkey;
-                    let set = self.platform.set_hotkey(WINDOW_KEY, keys);
-                    ("hotkey", "The hotkey", set)
+                    let keys = self.loaded.borrow().settings.hotkey.clone();
+                    let set = self.platform.set_hotkey(WINDOW_KEY, &keys);
+                    ("hotkey", keys, set)
                 }
-                _ => ("win-v", "Win+V", self.take_win_v()),
+                _ => ("win-v", "Win+V".into(), self.take_win_v()),
             };
-            match set {
-                Ok(()) => return false,
-                Err(Error::Hotkey(keys, why)) => refused.push((command.into(), keys, why)),
-                Err(e) => other.push(sentence(&format!("{name} does not work: {e}"))),
-            }
+            let Err(why) = set else { return false };
+            refused.push(HotkeyFault {
+                command: command.into(),
+                keys: Unlogged(keys),
+                why: why.into(),
+            });
             true
         });
         let mut health = self.health.borrow_mut();
         health.handle(health::Event::Hotkeys(refused));
+        let lang = self.lang.borrow();
         let problems = health.status().hotkeys.iter();
-        other.extend(problems.map(|p| format!("{} {}", p.sentence, p.todo)));
-        other
+        problems
+            .map(|p| format!("{} {}", p.sentence(&lang), p.todo(&lang)))
+            .collect()
     }
 
     /// The program that had a hotkey may have ended since. Says nothing twice.
