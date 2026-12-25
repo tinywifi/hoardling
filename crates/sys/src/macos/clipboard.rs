@@ -1,7 +1,7 @@
 use super::front::Watch;
 use super::origin;
 use crate::clipboard::item_names::{self, MAX_ITEMS};
-use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, reads_for_all, wait};
+use crate::clipboard::{NoData, NotSaved, Raised, Reads, Taken, assemble, reads_for_all, wait};
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
 use hoardling_core::{Format, Source, Wanted, is_blank_text};
@@ -119,8 +119,8 @@ impl Drop for Listener {
 }
 
 /// Call from a worker thread, not the UI thread. Reading a promised type waits
-/// for the app that offered it, and the first read can wait for the user to
-/// answer the system's paste permission prompt.
+/// for the app that offered it until macOS gives up on that, and the first read can
+/// wait for the user to answer the system's paste permission prompt.
 ///
 /// `want` is asked before any data is, and only about copies that are not marked
 /// private. It is asked about every app that can have made the copy, and does not
@@ -394,12 +394,6 @@ pub(super) fn read_pasteboard(
     assemble(taken, with, source, sources)
 }
 
-#[derive(Default)]
-pub(super) struct Reads {
-    pub(super) tried: usize,
-    pub(super) got: usize,
-}
-
 /// One type of an item that is kept.
 #[derive(Debug, PartialEq, Eq)]
 struct Offer {
@@ -497,22 +491,16 @@ fn read_data(
         return Err(NoData::TooLarge(None));
     }
     if ty == FILE_URL {
-        reads.tried += 1;
-        let url = item.stringForType(&NSString::from_str(ty));
-        let url = url.ok_or(NoData::Missing)?;
-        reads.got += 1;
-        return Ok(url.to_string().into_bytes());
+        let url = reads.ask(|| item.stringForType(&NSString::from_str(ty)));
+        return Ok(url.ok_or(NoData::Missing)?.to_string().into_bytes());
     }
     let data = ask(item, ty, reads)?;
     bytes_within(limit, &data)
 }
 
 fn ask(item: &NSPasteboardItem, ty: &str, reads: &mut Reads) -> Result<Retained<NSData>, NoData> {
-    reads.tried += 1;
-    let data = item.dataForType(&NSString::from_str(ty));
-    let data = data.ok_or(NoData::Missing)?;
-    reads.got += 1;
-    Ok(data)
+    let data = reads.ask(|| item.dataForType(&NSString::from_str(ty)));
+    data.ok_or(NoData::Missing)
 }
 
 fn bytes_within(limit: usize, data: &NSData) -> Result<Vec<u8>, NoData> {

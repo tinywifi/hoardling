@@ -43,6 +43,8 @@ mod macos {
     use std::time::{Duration, Instant};
 
     const PROMISE: &str = "HOARDLING_TEST_PROMISE";
+    /// Instead of keeping the promise.
+    const NEVER: &str = "never";
     const COPY_ALWAYS: &str = "HOARDLING_TEST_COPY_ALWAYS";
     const COPY_SLOWLY: &str = "HOARDLING_TEST_COPY_SLOWLY";
     const SHOW_TYPES: &str = "HOARDLING_TEST_SHOW_TYPES";
@@ -72,7 +74,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 11] = [
+        let tests: [(&str, Test); 12] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -85,6 +87,10 @@ mod macos {
             (
                 "unread_formats_are_never_requested",
                 unread_formats_are_never_requested,
+            ),
+            (
+                "a_promise_that_is_not_kept_is_waited_for_once",
+                a_promise_that_is_not_kept_is_waited_for_once,
             ),
             (
                 "a_write_that_somebody_gets_in_the_way_of_is_busy",
@@ -230,6 +236,11 @@ mod macos {
                 ty: &NSPasteboardType,
             ) {
                 println!("asked {ty}");
+                if std::env::var(PROMISE).is_ok_and(|how| how == NEVER) {
+                    // A program that hangs, without the wait for macOS to give up on it.
+                    thread::sleep(Duration::from_secs(3));
+                    return;
+                }
                 item.setData_forType(&NSData::with_bytes(b"hi"), ty);
             }
         }
@@ -392,8 +403,17 @@ mod macos {
 
     /// What is read of a copy that is only promised, and what was asked of its app.
     fn read_promised(wanted: Wanted, address: bool) -> (Option<Copied>, Vec<String>) {
+        let (read, asked) = read_from(wanted, address, "1");
+        (read.unwrap(), asked)
+    }
+
+    fn read_from(
+        wanted: Wanted,
+        address: bool,
+        how: &str,
+    ) -> (Result<Option<Copied>, Error>, Vec<String>) {
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .env(PROMISE, "1")
+            .env(PROMISE, how)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -424,7 +444,7 @@ mod macos {
         assert_eq!(ready.as_deref(), Ok("ready"));
         assert_eq!(number_after, number, "delivering counted as a change");
         let asked = lines.iter().map(|line| line.replace("asked ", ""));
-        (read.unwrap().unwrap(), asked.collect())
+        (read.unwrap(), asked.collect())
     }
 
     fn unread_formats_are_never_requested(_: &NSApplication) {
@@ -447,6 +467,12 @@ mod macos {
         let (_, asked) = read_promised(Wanted::All, false);
         assert_eq!(asked.len(), 3, "{asked:?}");
         assert!(!asked.iter().any(|ty| ty == OTHER_TYPES[2]));
+    }
+
+    fn a_promise_that_is_not_kept_is_waited_for_once(_: &NSApplication) {
+        let (read, asked) = read_from(Wanted::All, true, NEVER);
+        assert!(matches!(read, Err(Error::Os(_))), "{read:?}");
+        assert_eq!(asked, [TEXT]);
     }
 
     /// As when a copy goes into a buffer, or is pasted over at once.

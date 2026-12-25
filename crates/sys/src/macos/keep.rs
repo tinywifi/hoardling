@@ -7,12 +7,12 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardType};
 use objc2_foundation::{NSArray, NSString};
 
 use super::clipboard::{
-    self, Access, CONCEALED_TYPE, OWN_TYPE, PRIVATE_TYPES, Reads, TRANSIENT_TYPE, Verdict,
+    self, Access, CONCEALED_TYPE, OWN_TYPE, PRIVATE_TYPES, TRANSIENT_TYPE, Verdict,
     access_behavior, access_denied, items_for, items_of, judge, put, set_data,
 };
 use super::origin;
 use super::paste::{self, Target};
-use crate::clipboard::NotSaved;
+use crate::clipboard::{NotSaved, Reads};
 use crate::keep::{Content, MAX_BYTES, Step, Taken, named};
 use crate::keystroke::{Copied, Keystroke};
 use crate::{Error, Fields};
@@ -103,9 +103,7 @@ fn read_all(
 }
 
 fn bytes_of(item: &NSPasteboardItem, ty: &str, limit: usize, reads: &mut Reads) -> Option<Vec<u8>> {
-    reads.tried += 1;
-    let data = item.dataForType(&NSString::from_str(ty))?;
-    reads.got += 1;
+    let data = reads.ask(|| item.dataForType(&NSString::from_str(ty)))?;
     (data.length() <= limit).then(|| data.to_vec())
 }
 

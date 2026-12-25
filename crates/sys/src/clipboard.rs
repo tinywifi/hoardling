@@ -20,6 +20,9 @@ const OTHER_TEXTS: [&str; 3] = ["text/html", "text/rtf", "text/uri-list"];
 const FETCHING: &str = "Retrieving data. Wait a few seconds and try to cut or copy again";
 const MAX_BYTES: usize = 64 << 20;
 const WAIT_STEP: Duration = Duration::from_millis(50);
+/// An app that has nothing for us says so sooner, unless it has stopped answering.
+#[cfg(any(target_os = "macos", test))]
+const NO_ANSWER_AFTER: Duration = Duration::from_secs(2);
 
 /// What else to find out about a copy, and how much of it to take. Leave out what no
 /// rule needs and what is not recorded, since these can hold private text and cost
@@ -327,6 +330,35 @@ pub(crate) mod item_names {
     }
 }
 
+/// What the app that copied was asked for.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub(crate) struct Reads {
+    pub(crate) tried: usize,
+    pub(crate) got: usize,
+    has_no_answer: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Reads {
+    /// If an app never delivers what it has promised, macOS gives up on it, but takes no
+    /// limit from us and does not say after how long. So we wait for that only once, and
+    /// then ask for nothing more.
+    pub(crate) fn ask<T>(&mut self, get: impl FnOnce() -> Option<T>) -> Option<T> {
+        if self.has_no_answer {
+            return None;
+        }
+        self.tried += 1;
+        let started = Instant::now();
+        let data = get();
+        match data {
+            Some(_) => self.got += 1,
+            None => self.has_no_answer = started.elapsed() > NO_ANSWER_AFTER,
+        }
+        data
+    }
+}
+
 /// Keeps a flag up until it is dropped, which a panic does too.
 pub(crate) struct Raised(&'static AtomicBool);
 
@@ -413,6 +445,21 @@ mod tests {
         let go_on = || started.elapsed() < time;
         assert!(!wait(Duration::from_secs(20), go_on));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_app_that_does_not_answer_is_waited_for_once() {
+        let mut reads = Reads::default();
+        assert_eq!(reads.ask(|| None::<u8>), None);
+        // The person can take that long to allow it.
+        let slowly = |data| {
+            thread::sleep(NO_ANSWER_AFTER + Duration::from_millis(1));
+            data
+        };
+        assert_eq!(reads.ask(|| slowly(Some(1))), Some(1));
+        assert_eq!(reads.ask(|| slowly(None)), None);
+        assert_eq!(reads.ask(|| -> Option<u8> { panic!("asked again") }), None);
+        assert_eq!((reads.tried, reads.got), (3, 1));
     }
 
     #[test]
