@@ -1,6 +1,6 @@
 use crate::help::{self, Control, Entry};
 use crate::keymap::{global_hotkey, normalize};
-use crate::settings::{Settings, replace_private};
+use crate::settings::{Settings, replace};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -157,8 +157,8 @@ pub fn export(settings: &Settings, path: &Path) -> Result<(), String> {
         }
     }
     let text = format!("{HEADER}{}\n{doc}", env!("CARGO_PKG_VERSION"));
-    // The file holds rules, which nobody else on this computer has to read.
-    replace_private(path, text.as_bytes()).map_err(|_| {
+    // It is made to be taken along, so like any export it gets the permissions of its folder.
+    replace(path, text.as_bytes(), |path| fs::File::create_new(path)).map_err(|_| {
         "The settings could not be written. Choose another folder and try again.".to_string()
     })
 }
@@ -950,14 +950,17 @@ mod tests {
         assert_eq!(plan_of(fine, &Settings::default()).changes.len(), 2);
     }
 
-    #[cfg(unix)]
+    // Rules for one account only would shut out the other computer that it is meant for.
     #[test]
-    fn an_export_is_only_for_its_owner() {
-        use std::os::unix::fs::PermissionsExt;
+    fn an_export_has_the_permissions_of_any_new_file_there() {
+        use crate::data_folder::tests::{of, open_up};
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("out.toml");
+        open_up(dir.path());
+        let (path, other) = (dir.path().join("out.toml"), dir.path().join("other"));
         export(&Settings::default(), &path).unwrap();
-        let mode = fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        fs::write(&other, "").unwrap();
+        assert_eq!(of(&path), of(&other));
+        #[cfg(windows)]
+        assert_eq!(of(&path), hoardling_sys::volume::Access::Open);
     }
 }
