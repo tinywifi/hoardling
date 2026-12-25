@@ -21,6 +21,7 @@ pub mod keymap;
 pub mod keys;
 pub mod lang;
 pub mod log;
+pub mod notice_queue;
 pub mod notices;
 pub mod opening;
 pub mod palette;
