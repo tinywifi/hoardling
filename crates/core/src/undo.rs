@@ -1,6 +1,7 @@
 use crate::ClipId;
+use crate::before_update;
 use crate::expire::UNPROTECTED;
-use crate::store::{Error, Store, count_deleted, is_damage, now_ms};
+use crate::store::{Error, Store, count_deleted, is_damage, now_ms, path_of};
 use rusqlite::{Connection, Params, Transaction};
 use std::ops::RangeInclusive;
 
@@ -35,6 +36,25 @@ impl Store {
             ))?
             .execute([step])?;
         tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// The same without an undo, also for what was deleted before. This is for a
+    /// history that has to be gone when Hoardling quits. The copy from before an
+    /// update goes at once, because it holds all these clips as well. The clips
+    /// themselves go with `purge_deleted` and `compact`.
+    ///
+    /// After [`Error::Io`] the history is cleared, but the copy is still there.
+    /// Go on as without the error, and call this again to delete the copy.
+    pub fn clear_for_good(&mut self) -> Result<usize, Error> {
+        let deleted = self.clear_history()?;
+        self.end_undo()?;
+        for (copy, _) in path_of(&self.conn)
+            .into_iter()
+            .flat_map(before_update::copies)
+        {
+            Self::delete_set_aside(&copy)?;
+        }
         Ok(deleted)
     }
 
@@ -81,8 +101,7 @@ impl Store {
 
     /// Ends the undo for everything that is deleted by now, so that
     /// `purge_deleted` removes it as well. This is for the start, where it covers
-    /// what earlier sessions deleted, and for a history that has to be gone when
-    /// Hoardling quits.
+    /// what earlier sessions deleted.
     pub fn end_undo(&mut self) -> Result<(), Error> {
         let span = undo_span(now_ms(), self.undo_ended);
         if let Some(step) = last_step(&self.conn, &span)? {

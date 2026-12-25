@@ -231,3 +231,45 @@ fn a_copy_goes_after_7_days_or_with_the_next_one() {
     drop(Store::open(&path).unwrap());
     left(&[&young]);
 }
+
+#[test]
+fn a_copy_goes_when_the_history_is_cleared_for_good() {
+    let (dir, path) = old_history();
+    let opened = Store::open(&path).unwrap();
+    let (mut store, copy) = (opened.store, opened.saved_before_update.unwrap());
+    // How old they are does not count.
+    let of_another = dir.path().join("other.db.before-update-5");
+    for copy in [dir.path().join("clips.db.before-update-5"), of_another] {
+        fs::write(copy, "a copy").unwrap();
+    }
+    let clips = store.clearable().unwrap() as usize;
+    assert!(clips > 0);
+
+    // With an undo it stays.
+    assert_eq!(store.clear_history().unwrap(), clips);
+    assert_eq!(beside(&path).len(), 3);
+    assert_eq!(store.undo_delete().unwrap(), Some(clips));
+
+    assert_eq!(store.clear_for_good().unwrap(), clips);
+    assert!(!copy.exists());
+    let left: Vec<String> = beside(&path).into_keys().collect();
+    assert_eq!(left, ["other.db.before-update-5"]);
+    assert_eq!(store.undo_delete().unwrap(), None);
+    while store.purge_deleted(now() as i64).unwrap() {}
+    assert_eq!(store.deleted_waiting().unwrap(), 0);
+}
+
+#[test]
+fn a_copy_that_cannot_be_deleted_is_reported_and_stops_no_clear() {
+    let (dir, path) = old_history();
+    let mut store = Store::open(&path).unwrap().store;
+    let stuck = dir.path().join("clips.db.before-update-5");
+    fs::create_dir(&stuck).unwrap();
+    assert!(matches!(store.clear_for_good(), Err(Error::Io(_))));
+    assert_eq!(store.clearable().unwrap(), 0);
+    assert_eq!(store.undo_delete().unwrap(), None);
+
+    fs::remove_dir(&stuck).unwrap();
+    assert_eq!(store.clear_for_good().unwrap(), 0);
+    assert!(beside(&path).is_empty());
+}
