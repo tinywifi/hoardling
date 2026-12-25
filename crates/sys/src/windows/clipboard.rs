@@ -61,7 +61,8 @@ pub(super) const MAX_FORMATS: usize = 1024;
 // Process-specific or OLE-only formats that mean nothing once stored. An embedded
 // object can be the whole document, for a few words out of it. They are not written
 // from a clip either: it can come from an imported file or another computer, and
-// "Preferred DropEffect" makes a paste move the files instead of copying them.
+// "Preferred DropEffect" makes a paste move the files instead of copying them. The
+// last three name files, which are only checked in a file list.
 const SKIPPED_NAMES: &[&str] = &[
     "DataObject",
     "Ole Private Data",
@@ -83,6 +84,9 @@ const SKIPPED_NAMES: &[&str] = &[
     "Logical Performed DropEffect",
     "DragContext",
     "DragImageBits",
+    "Shell IDList Array",
+    "FileName",
+    "FileNameW",
 ];
 
 // The same picture once more, for programs that know no PNG.
@@ -100,7 +104,8 @@ pub(super) struct Ids {
     viewer_ignore: u32,
     pub(super) history: u32,
     pub(super) cloud: u32,
-    /// `SKIPPED_NAMES` and the marks. A clip neither gets nor brings these.
+    /// `SKIPPED_NAMES` and the marks, but for `cloud`. A clip neither gets nor brings
+    /// these.
     never: Vec<u32>,
 }
 
@@ -875,7 +880,9 @@ fn prepare(format: &Format, ids: &Ids, items: &mut Items) {
             if let Some(native) = name.strip_prefix("win:").filter(is_name) {
                 // The number counts, since the system does not mind the case of a name.
                 let id = register(native);
-                if REGISTERED.contains(&id) && !ids.never.contains(&id) {
+                // Only a 0 keeps it out of the cloud, and a 1 asks to put it there.
+                let asks_for_cloud = id == ids.cloud && !format.data.starts_with(&[0; 4]);
+                if REGISTERED.contains(&id) && !ids.never.contains(&id) && !asks_for_cloud {
                     items.push((id, format.data.clone()));
                 }
             }

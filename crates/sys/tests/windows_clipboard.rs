@@ -474,6 +474,11 @@ fn formats_that_are_never_read_are_not_written_either() {
         "win:FileContents",
         "win:Embed Source",
         "win:DataObject",
+        "win:Shell IDList Array",
+        "win:FileName",
+        "win:FileNameW",
+        // Only its 0 is, which keeps something out of the cloud.
+        "win:CanUploadToCloudClipboard",
         "win:Hoardling Own",
         "win:ExcludeClipboardContentFromMonitorProcessing",
         "win:CLIPBOARD VIEWER IGNORE",
@@ -498,6 +503,11 @@ fn formats_that_are_never_read_are_not_written_either() {
     // The mark is ours and not the one of the clip.
     let mark = raw.iter().find(|(id, _)| *id == own);
     assert_eq!(mark.and_then(|(_, data)| data.first()), Some(&1));
+
+    let keeps_out = format("win:CanUploadToCloudClipboard", &[0; 4]);
+    clipboard::write(&[text_format("hi"), keeps_out]).unwrap();
+    let cloud = format_id("CanUploadToCloudClipboard");
+    assert!(raw_formats().iter().any(|(id, _)| *id == cloud));
 
     raw_set(&[(CF_UNICODETEXT, utf16z("theirs"))]);
     for name in unwanted {
