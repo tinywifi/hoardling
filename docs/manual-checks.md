@@ -45,6 +45,26 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   second is still on the clipboard.
 - [ ] Turn on wipe after one paste for a clip and paste it. **Expected:** it
   pastes once and is gone from the history.
+- [ ] Keep a second account out of a portable copy:
+  1. As an administrator, make the folder `C:\HoardlingTest`. In a command prompt run
+     `icacls C:\HoardlingTest /grant *S-1-5-32-545:(OI)(CI)M`, so that every account can
+     change it. Unpack the portable zip there.
+  2. In your own account, not as administrator, start it, copy something and quit it. Then
+     run `icacls C:\HoardlingTest\data`. **Expected:** one line of permissions, for your
+     account, ending in `(F)`.
+  3. Sign in to the second account. Open `C:\HoardlingTest\data` in Explorer, and in a
+     command prompt run `type C:\HoardlingTest\data\settings.toml`,
+     `type C:\HoardlingTest\data\hoardling.db` and
+     `echo x > C:\HoardlingTest\data\x.txt`. **Expected:** "Access is denied" each time.
+  4. Still there, start `C:\HoardlingTest\hoardling.exe`. **Expected:** it says that it
+     cannot use the folder, and does not start.
+  5. Still there, make `C:\HoardlingTest\theirs`, and in it a text file `settings.toml`.
+     Back in your account, run `set HOARDLING_DATA=C:\HoardlingTest\theirs` in a command
+     prompt, and start Hoardling from it. **Expected:** it says that the folder belongs to
+     another account, and does not start.
+  6. In your account, run `icacls C:\HoardlingTest\data /grant *S-1-5-32-545:(OI)(CI)M`
+     and start the portable copy twice. **Expected:** the first time it says that the folder
+     was open and is closed now, the second time nothing, and step 3 gives the same again.
 
 ## First: pasting into the right place
 

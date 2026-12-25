@@ -160,7 +160,9 @@ Accepting files is off for a new machine, and sending them is on. When accepting
 
 - Files go into one folder, which only the user can open. It is made when the first file
   arrives. If it is there already, it is made private again when sync starts, before the
-  first connection is taken. It holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
+  first connection is taken, and the user becomes its owner. If it is a link, or on a drive
+  that cannot keep files private, files are refused and the user is told why.
+- The folder holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
   not fit are refused.
 - The name loses its path, characters that Windows does not allow, and characters that
   turn the reading direction. A file that is there already is never replaced.
