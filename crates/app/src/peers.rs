@@ -1,9 +1,11 @@
+use crate::settings::{replace, replace_private};
 use hoardling_core::{App, AppList, Capture, Kind};
 use hoardling_sync::{Identity, Peer};
-use hoardling_sys::volume::{keeps_private, not_private};
+use hoardling_sys::volume::{
+    NotPrivate, create_private_dir, create_private_file, keeps_private, make_private,
+};
 use std::{
-    fmt, fs,
-    io::{self, Write},
+    fmt, fs, io,
     net::SocketAddr,
     path::Path,
     sync::{
@@ -345,12 +347,12 @@ impl Peers {
     pub fn load(dir: &Path, never_send: Option<&[String]>) -> io::Result<Peers> {
         fs::create_dir_all(dir)?;
         if !keeps_private(dir)? {
-            let err = not_private();
+            let err = io::Error::from(NotPrivate::Drive);
             if !dir.join(KEY_FILE).exists() {
                 return Err(err);
             }
             let why = format!(
-                "{err}. Others may have read the key for sync there, so delete {KEY_FILE} and {FILE} and pair again"
+                "{err}. Others may have read the key for sync there, so move {KEY_FILE} and {FILE} out of the data folder and pair again"
             );
             return Err(io::Error::new(err.kind(), why));
         }
@@ -373,7 +375,7 @@ impl Peers {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         let _saving = lock(&self.0.saving);
         let text = self.known().to_toml();
-        replace_private(dir, FILE, text.as_bytes())
+        replace_private(&dir.join(FILE), text.as_bytes())
     }
 
     pub fn list(&self) -> Vec<Machine> {
@@ -513,6 +515,33 @@ impl Known {
     }
 }
 
+/// Longer names are cut.
+pub(crate) const NAME_CHARS: usize = 40;
+
+/// A name fit to stand in a sentence, or `None` if there is nothing in it to read.
+pub(crate) fn plain_name(name: &str) -> Option<String> {
+    // Also characters that take no room or look like a space, some of which count as letters.
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
+    };
+    let shown: String = name.chars().filter(|&c| !hidden(c)).collect();
+    let shown = shown.trim();
+    shown
+        .chars()
+        .any(char::is_alphanumeric)
+        .then(|| cut(shown, NAME_CHARS))
+}
+
+fn cut(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(most - 1).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
 // The messages name the field and not what is in it, since that can be an address.
 fn read_machine(table: &Table) -> Result<Machine, String> {
     let text = |name: &str| {
@@ -547,151 +576,50 @@ fn damaged(file: &str, why: &str) -> io::Error {
 
 fn load_key(dir: &Path, may_be_new: bool) -> io::Result<Identity> {
     let path = dir.join(KEY_FILE);
-    let bytes = match fs::read(&path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+    // It may have been copied here from a folder with other permissions.
+    match make_private(&path) {
+        Err(NotPrivate::Os(err)) if err.kind() == io::ErrorKind::NotFound => {
             if !may_be_new {
-                let why = "it is missing. Put it back, or delete peers.toml and pair again";
+                let why = "it is missing. Put it back, or move peers.toml out of the data folder and pair again";
                 return Err(damaged(KEY_FILE, why));
             }
             let me = Identity::generate();
-            replace_private(dir, KEY_FILE, &*Zeroizing::new(me.to_bytes()))?;
+            // A key that others can read must not lie here, or a later start would use it.
+            let create = |path: &Path| Ok(create_private_file(path)?);
+            replace(&path, &*Zeroizing::new(me.to_bytes()), create)?;
             return Ok(me);
         }
-        bytes => Zeroizing::new(bytes?),
-    };
-    // It may have been copied here from a folder with other permissions.
-    make_private(&path)?;
+        // An elevated Hoardling would give the user the file that it leads to.
+        Err(NotPrivate::Link) => {
+            return Err(damaged(KEY_FILE, "it is a link. Put the file itself there"));
+        }
+        closed => closed?,
+    }
+    let bytes = Zeroizing::new(fs::read(&path)?);
     let key =
         <&[u8; 32]>::try_from(&bytes[..]).map_err(|_| damaged(KEY_FILE, "a key has 32 bytes"))?;
     Ok(Identity::from_bytes(key))
 }
 
-fn replace_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{name}.tmp"));
-    let _ = fs::remove_file(&tmp);
-    let result = write_private(&tmp, bytes).and_then(|()| fs::rename(&tmp, dir.join(name)));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    // Keeps everyone else from opening the file until it is private.
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
-    let mut file = options.open(path)?;
-    make_private(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
 /// Makes a folder that only the user can open. One that is there already may have been moved
 /// here, so it is made private again, but only until `done`, because Windows then goes through
-/// every file in it.
-pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> io::Result<()> {
-    #[cfg(unix)]
-    let made =
-        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path);
-    #[cfg(windows)]
-    let made = fs::create_dir(path);
-    match made {
+/// every file in it. A link is refused, and so is a drive that cannot keep files private.
+pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> Result<(), NotPrivate> {
+    let made = match create_private_dir(path) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             if done.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            make_private(path)?;
+            false
         }
-        made => {
-            made?;
-            make_private(path).inspect_err(|_| {
-                let _ = fs::remove_dir(path);
-            })?;
+        made => made.map(|()| true)?,
+    };
+    make_private(path).inspect_err(|_| {
+        if made {
+            let _ = fs::remove_dir(path);
         }
-    }
+    })?;
     done.store(true, Ordering::Relaxed);
-    Ok(())
-}
-
-#[cfg(unix)]
-fn make_private(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = if path.is_dir() { 0o700 } else { 0o600 };
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    // Some drives take a new mode without an error and keep the old one.
-    if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
-        return Err(not_private());
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn wide(path: &Path) -> Vec<u16> {
-    let text = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str());
-    text.chain(std::iter::once(0)).collect()
-}
-
-/// Leaves the user as the only one on the access list, without what the folder would add. A
-/// portable copy often sits in a folder that everybody can read. What is made in a private
-/// folder gets the same list.
-#[cfg(windows)]
-fn make_private(path: &Path) -> io::Result<()> {
-    use windows::{
-        Win32::{
-            Foundation::{HLOCAL, LocalFree},
-            Security::{
-                ACL,
-                Authorization::{
-                    EXPLICIT_ACCESS_W, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
-                    SetNamedSecurityInfoW, TRUSTEE_IS_NAME, TRUSTEE_IS_USER, TRUSTEE_W,
-                },
-                DACL_SECURITY_INFORMATION, NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION,
-                SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-            },
-            Storage::FileSystem::FILE_ALL_ACCESS,
-        },
-        core::{PCWSTR, PWSTR, w},
-    };
-
-    let only_us = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: FILE_ALL_ACCESS.0,
-        grfAccessMode: SET_ACCESS,
-        grfInheritance: if path.is_dir() {
-            SUB_CONTAINERS_AND_OBJECTS_INHERIT
-        } else {
-            NO_INHERITANCE
-        },
-        Trustee: TRUSTEE_W {
-            TrusteeForm: TRUSTEE_IS_NAME,
-            TrusteeType: TRUSTEE_IS_USER,
-            // Windows puts in whoever runs this process.
-            ptstrName: PWSTR(w!("CURRENT_USER").as_ptr().cast_mut()),
-            ..TRUSTEE_W::default()
-        },
-    };
-    let path = wide(path);
-    let mut list: *mut ACL = std::ptr::null_mut();
-    // SAFETY: the path ends with a zero, both calls only read what they are given, and the
-    // list that the first one makes is freed once, after its last use.
-    unsafe {
-        SetEntriesInAclW(Some(&[only_us]), None, &mut list).ok()?;
-        let set = SetNamedSecurityInfoW(
-            PCWSTR(path.as_ptr()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            Some(list),
-            None,
-        );
-        LocalFree(Some(HLOCAL(list.cast())));
-        set.ok()?;
-    }
     Ok(())
 }
 
@@ -1067,7 +995,7 @@ pub(crate) mod tests {
         assert!(!refused().contains(KEY_FILE));
         assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
         fs::write(dir.join(KEY_FILE), [1; 32]).unwrap();
-        assert!(refused().contains("delete sync.key and peers.toml"));
+        assert!(refused().contains("move sync.key and peers.toml out"));
         fs::remove_file(dir.join(KEY_FILE)).unwrap();
     }
 
@@ -1210,6 +1138,31 @@ pub(crate) mod tests {
         let err = Peers::load(dir.path(), Some(&[])).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(dir.path().join(KEY_FILE)).unwrap(), b"short");
+    }
+
+    // An elevated Hoardling could be led to a file that only administrators may change.
+    #[test]
+    fn a_link_in_place_of_the_key_is_refused_and_what_it_leads_to_stays() {
+        use crate::data_folder::tests::of;
+        use hoardling_sys::volume::Access;
+        let dir = tempfile::tempdir().unwrap();
+        let (data, other) = (dir.path().join("data"), dir.path().join("other"));
+        fs::create_dir(&data).unwrap();
+        fs::write(&other, [1; 32]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, data.join(KEY_FILE)).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&other, data.join(KEY_FILE)).unwrap();
+        #[cfg(windows)]
+        icacls(&other, &["/grant", "*S-1-1-0:F"]);
+        let err = Peers::load(&data, Some(&[])).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            err.to_string()
+                .contains("sync.key cannot be used: it is a link"),
+            "{err}"
+        );
+        assert_eq!(of(&other), Access::Open);
     }
 
     // A new key would drop every pairing without a word.

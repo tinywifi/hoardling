@@ -23,8 +23,8 @@ pub fn first_or_sent(dir: &Path, command: &Command) -> Result<Server, Answer> {
     loop {
         tries += 1;
         let client = match instance::claim(dir) {
-            Ok(Claim::First(server)) => return Ok(server),
-            Ok(Claim::Running(client)) => client,
+            Ok((Claim::First(server), ..)) => return Ok(server),
+            Ok((Claim::Running(client), ..)) => client,
             Err(e) => return Err(Err(format!("{} cannot be used: {e}", dir.display()))),
         };
         match client.send(command) {
@@ -193,7 +193,8 @@ pub fn history_place(volume: Volume) -> HistoryPlace {
 }
 
 /// Makes the folder if needed and writes a file in it. Do not call it for a
-/// folder that `history_place` refused.
+/// folder that `history_place` refused, nor before `instance::claim`, which
+/// closes the folder to other accounts.
 pub fn check_writable(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let probe = dir.join(format!("write-test-{}", std::process::id()));

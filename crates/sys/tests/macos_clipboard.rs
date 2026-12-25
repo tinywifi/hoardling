@@ -359,7 +359,7 @@ fn own_write_is_ignored() {
     }])
     .expect("write");
     assert_eq!(read().expect("read"), None);
-    assert!(first_item_types().contains(&"app.hoardling.own".to_string()));
+    assert!(first_item_types().contains(&"cc.tinywifi.hoardling.own".to_string()));
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn own_copy_is_known_from_a_private_one() {
     assert!(!clipboard::holds_own_copy());
 
     // Our mark alone, on what another app has put back.
-    let marked: &[(&str, &[u8])] = &[("app.hoardling.own", b"1")];
+    let marked: &[(&str, &[u8])] = &[("cc.tinywifi.hoardling.own", b"1")];
     copy_elsewhere(&[marked]);
     assert!(!clipboard::holds_own_copy());
 }
@@ -616,6 +616,56 @@ fn several_images_survive_a_write_back() {
     let png = NSString::from_str("public.png");
     let stored = items.iter().nth(1).and_then(|i| i.dataForType(&png));
     assert_eq!(stored.map(|d| d.to_vec()), Some(second));
+}
+
+#[test]
+fn a_type_that_ends_like_an_item_number_is_not_taken_for_a_second_item() {
+    let _guard = lock();
+    // An item takes no such name, but the clipboard as a whole does.
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    for ty in ["public.utf8-plain-text", "com.example.page#2"] {
+        let data = NSData::with_bytes(b"hi");
+        assert!(pb.setData_forType(Some(&data), &NSString::from_str(ty)));
+    }
+    let capture = read_capture();
+    let names = names(&capture);
+    assert!(!names.contains(&"mac:com.example.page#2"), "{names:?}");
+}
+
+#[test]
+fn gaps_between_the_items_of_a_clip_are_closed() {
+    let _guard = lock();
+    let formats = ["mac:com.example.a", "mac:com.example.a#3"].map(|name| Format {
+        name: name.to_string(),
+        data: name.as_bytes().to_vec(),
+    });
+    let ty = NSString::from_str("com.example.a");
+    for formats in [&formats[..], &formats[1..]] {
+        clipboard::write(formats).expect("write");
+        let items = NSPasteboard::generalPasteboard().pasteboardItems();
+        let items = items.expect("items");
+        let data = items
+            .iter()
+            .map(|item| item.dataForType(&ty).expect("data").to_vec());
+        let expected = formats.iter().map(|format| format.data.clone());
+        assert!(data.eq(expected), "{} items", items.len());
+    }
+}
+
+#[test]
+fn a_copy_with_too_many_items_is_refused_aloud() {
+    let _guard = lock();
+    let file: &[(&str, &[u8])] = &[("public.file-url", b"file:///tmp/one.txt")];
+    copy_elsewhere(&vec![file; 1025]);
+    match read() {
+        Err(Error::Os(message)) => assert!(message.contains("1024 items"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    copy_elsewhere(&vec![file; 1024]);
+    let capture = read_capture();
+    assert_eq!(names(&capture), ["text/uri-list"]);
+    assert_eq!(capture.formats[0].data.split(|b| *b == b'\n').count(), 1024);
 }
 
 #[test]

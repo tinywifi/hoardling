@@ -14,6 +14,7 @@ use hoardling_core::{Capture, Format, Seen, Wanted};
 use hoardling_sys::windows::clipboard::{self, Listener};
 use hoardling_sys::{Copied, Error, Event, Fields, TooLarge};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -25,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE,
     PeekMessageW, RegisterClassW, WM_RENDERFORMAT, WNDCLASSW,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{PCSTR, PCWSTR, w};
 
 #[path = "windows_clipboard/keep.rs"]
 mod keep;
@@ -395,6 +396,12 @@ fn image_round_trip() {
         data(&read_capture(), "image/png"),
         Some(png_bytes.as_slice())
     );
+
+    // The memory can be larger than the picture in it.
+    let mut roomy = png_bytes.clone();
+    roomy.extend([7; 9]);
+    raw_set(&[(format_id("PNG"), roomy)]);
+    assert_eq!(data(&read_capture(), "image/png"), Some(&*png_bytes));
 }
 
 #[test]
@@ -427,6 +434,25 @@ fn files_round_trip() {
         data(&read_capture(), "text/uri-list"),
         Some(list.as_bytes())
     );
+}
+
+#[test]
+fn a_file_list_in_the_code_page_of_the_system_is_read() {
+    let _turn = serial();
+    let paths = "C:\\a b\\one.txt\0C:\\caf\u{e9}.txt\0\0";
+    let paths: Vec<u16> = paths.encode_utf16().collect();
+    let mut ansi = [0; 64];
+    let len =
+        unsafe { WideCharToMultiByte(CP_ACP, 0, &paths, Some(&mut ansi), PCSTR::null(), None) };
+    // Its header says where the names begin, and that they are not Unicode.
+    let mut list = vec![0; 20];
+    list[0] = 20;
+    list.extend(&ansi[..len as usize]);
+    raw_set(&[(CF_HDROP, list)]);
+    let capture = read_capture();
+    let list = data(&capture, "text/uri-list").unwrap();
+    let expected = "file:///C:/a%20b/one.txt\r\nfile:///C:/caf%C3%A9.txt";
+    assert_eq!(String::from_utf8_lossy(list), expected);
 }
 
 #[test]

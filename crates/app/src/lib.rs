@@ -3,6 +3,7 @@ pub mod buffers;
 pub mod cli;
 pub mod cli_output;
 pub mod clipboard;
+pub mod data_folder;
 pub mod direction;
 pub mod edit_view;
 pub mod external;

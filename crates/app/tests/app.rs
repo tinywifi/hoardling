@@ -1108,7 +1108,7 @@ fn a_hotkey_that_is_taken_is_tried_again() {
         app.view.close();
         notice
     };
-    let taken = "The hotkey for \"Hotkey for the window\" does not work: it is already used by another program or hotkey. Choose other keys in the settings.";
+    let taken = "The hotkey for “Hotkey for the window” does not work: it is already used by another program or hotkey. Choose other keys in the settings.";
     assert_eq!(notice(&app), taken);
     // It has been said.
     assert_eq!(notice(&app), "");

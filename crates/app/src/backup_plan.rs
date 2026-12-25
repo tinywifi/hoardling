@@ -6,7 +6,9 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::settings::{Every, ScheduledBackup};
+use hoardling_core::lock::hold_lock;
+
+use crate::settings::{Every, ScheduledBackup, new_private_file};
 
 /// In the data folder: tells our backups from those of another copy, and is locked while we work.
 const ID_FILE: &str = "backup-id";
@@ -111,7 +113,8 @@ impl BackupPlan {
 
     /// Makes a backup if one is due and then removes the ones that are too many.
     ///
-    /// `write` writes the whole history to a path that does not exist yet. `check` gives the
+    /// `write` writes the whole history into an empty file that only the user can open, and must
+    /// not put another file in its place. SQLite's `VACUUM INTO` takes such a file. `check` gives the
     /// number of clips of a path that opens as a history of ours, and must not change it or create
     /// anything.
     pub fn run(
@@ -227,7 +230,12 @@ impl BackupPlan {
         let name = format!("{prefix}{number:06}-{seconds}.db");
         let path = folder.join(&name);
         let temporary = folder.join(format!("{name}.tmp"));
-        let written = write(&temporary).map_err(|e| sentence(&e)).and_then(|()| {
+        // The folder may be open to others. What is in the backup is not for them.
+        let written = new_private_file(&temporary).and_then(|file| {
+            drop(file);
+            write(&temporary)
+        });
+        let written = written.map_err(|e| sentence(&e)).and_then(|()| {
             let clips = check(&temporary).ok_or(NOT_READABLE)?;
             disk.flush(&temporary)
                 .or_else(without_flushing)
@@ -350,30 +358,21 @@ fn is_leftover(name: &str, prefix: &str) -> bool {
             .any(|suffix| name.ends_with(&format!(".db{suffix}")))
 }
 
-/// Unlocks by name: a program that another thread is starting holds a copy of the handle for a
-/// moment, and closing ours alone would leave the lock taken.
-struct Lock(File);
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
 /// `None` when another run holds the lock. The tag depends on the machine and the data folder's
 /// own path too, so that a copy of that folder is a different copy of the app.
-fn lock_and_tag(data_dir: &Path, machine: &str) -> io::Result<Option<(Lock, String)>> {
-    let mut file = OpenOptions::new()
+fn lock_and_tag(data_dir: &Path, machine: &str) -> io::Result<Option<(impl Sized, String)>> {
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(data_dir.join(ID_FILE))?;
-    match file.try_lock() {
-        Ok(()) => {}
+    let lock = match hold_lock(file) {
+        Ok(lock) => lock,
         Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(e)) => return Err(e),
-    }
+    };
+    let mut file = &*lock;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     if bytes.len() != 16 || !bytes.iter().all(u8::is_ascii_hexdigit) {
@@ -388,7 +387,7 @@ fn lock_and_tag(data_dir: &Path, machine: &str) -> io::Result<Option<(Lock, Stri
     // One spelling for each folder, whatever way the app was started.
     bytes.extend_from_slice(data_dir.canonicalize()?.as_os_str().as_encoded_bytes());
     let tag = blake3::hash(&bytes).to_hex()[..16].to_string();
-    Ok(Some((Lock(file), tag)))
+    Ok(Some((lock, tag)))
 }
 
 fn sentence(error: &io::Error) -> &'static str {
@@ -552,6 +551,25 @@ mod tests {
         assert_eq!(s.run(0).again_in, Some(days(1)));
         s.made(1);
         assert_eq!(s.names().len(), 2);
+    }
+
+    // A folder that others use is a fine place for backups, and stays as it is.
+    #[test]
+    fn a_backup_is_only_for_the_user_and_the_folder_stays_open() {
+        use crate::data_folder::tests::{of, open_up};
+        use hoardling_sys::volume::Access;
+        let mut s = Setup::new(5);
+        open_up(s.folder.path());
+        let write = |path: &Path| {
+            assert_eq!(of(path), Access::Private);
+            write(path)
+        };
+        let ran = s.plan.run(&s.settings, at(0), write, check);
+        let Step::Made { path, .. } = ran.step else {
+            panic!("{ran:?}")
+        };
+        assert_eq!(of(&path), Access::Private);
+        assert_eq!(of(s.folder.path()), Access::Open);
     }
 
     #[test]

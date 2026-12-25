@@ -554,8 +554,10 @@ fn a_copy_that_changes_while_it_is_taken_is_busy() {
     assert!(matches!(taken, Err(Error::Busy)), "{taken:?}");
 }
 
-// Only the real file manager can tell which formats it offers.
+// Only the real file manager can tell which formats it offers. On the runners of
+// GitHub it copies nothing.
 #[test]
+#[ignore = "needs a desktop with a file manager"]
 fn files_copied_in_the_file_manager() {
     let _turn = serial();
     let folder = env::temp_dir().join("hoardling-keep-test");

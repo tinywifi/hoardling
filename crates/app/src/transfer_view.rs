@@ -54,7 +54,7 @@ const NEVER_TAKEN: [&str; 38] = [
     "mac:public.utf16-external-plain-text",
     "mac:public.utf16-plain-text",
     "mac:com.apple.traditional-mac-plain-text",
-    "mac:app.hoardling.own",
+    "mac:cc.tinywifi.hoardling.own",
 ];
 // Windows may take `#15` for the number of a standard format.
 const NEVER_TAKEN_STARTS: [&str; 6] = [
@@ -215,7 +215,7 @@ fn plain_name(name: &str) -> String {
     let name = name.split('\0').next().unwrap_or_default();
     let name = name.to_ascii_lowercase();
     match name.rsplit_once('#') {
-        Some((base, n)) if base.starts_with("mac:") && n.parse::<u8>().is_ok() => base.to_string(),
+        Some((base, n)) if base.starts_with("mac:") && n.parse::<u16>().is_ok() => base.to_string(),
         _ => name,
     }
 }
@@ -663,7 +663,7 @@ mod tests {
             "mac:public.file-url",
             "mac:public.tiff",
             "mac:org.nspasteboard.source",
-            "mac:app.hoardling.own",
+            "mac:cc.tinywifi.hoardling.own",
             "win:DataObject",
             "win:link source",
             "win:Embedded Object",
@@ -710,6 +710,7 @@ mod tests {
                 format("win:uniformresourcelocator", format!("{address}\0")),
                 format("mac:public.url", address),
                 format("mac:public.url#2", address),
+                format("mac:public.url#1024", address),
             ] {
                 assert!(names_other_computer(&format), "{} {address}", format.name);
             }

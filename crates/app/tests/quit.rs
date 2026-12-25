@@ -19,7 +19,7 @@ fn old_one() {
         return;
     };
     let dir = Path::new(&dir);
-    let Claim::First(server) = claim(dir).unwrap() else {
+    let (Claim::First(server), ..) = claim(dir).unwrap() else {
         panic!("somebody else was first");
     };
     let end = |_| {
@@ -56,7 +56,7 @@ fn quit_ends_when_the_old_one_has_ended() {
     let mut old = start_old_one(dir.path());
     let answer = first_or_sent(dir.path(), &cli::Command::Quit).err();
     assert_eq!(answer, Some(Ok(Vec::new())));
-    assert!(matches!(claim(dir.path()), Ok(Claim::First(_))));
+    assert!(matches!(claim(dir.path()), Ok((Claim::First(_), ..))));
     old.wait().unwrap();
 
     // A start that comes before the end takes the place itself.
