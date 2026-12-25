@@ -859,6 +859,32 @@ fn a_detour_goes_back_to_where_it_came_from() {
 }
 
 #[test]
+fn a_question_on_a_detour_keeps_the_way_back() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Settings);
+    app.view.go_and_back(Screen::Rules, "", "skip-apps");
+    app.arrived(Screen::Rules);
+    let rows = |_: &str| vec![answer("yes", "Yes", "")];
+    app.view.choose("Which one?", rows, move |view, _, _| {
+        view.choose("Really?", rows, |_, _, _| Ok(()));
+        Ok(())
+    });
+    for asked in ["Which one?", "Really?"] {
+        app.arrived(Screen::Commands);
+        let hint = |app: &App| app.window().global::<Frame>().get_hint();
+        app.until("the question", |app| hint(app) == asked);
+        pause();
+        app.press(Key::Return);
+    }
+    app.arrived(Screen::Rules);
+    for back in [Screen::Settings, Screen::Clips] {
+        pause();
+        app.press(Key::Escape);
+        app.arrived(back);
+    }
+}
+
+#[test]
 fn a_question_takes_one_answer_and_stays_after_a_refusal() {
     let app = App::open_with(&["one"]);
     let answers = Rc::new(RefCell::new(Vec::new()));

@@ -229,8 +229,8 @@ pub struct View {
     settling: Timer,
     /// The search in the list of clips while another screen has the field.
     searched: RefCell<String>,
-    /// The screen that Esc goes back to in place of the clips, and what it opens at.
-    came_from: RefCell<Option<(Screen, String)>>,
+    /// The screens that Esc goes back to before the clips, the next one last, and what each opens at.
+    way_back: RefCell<Vec<(Screen, String)>>,
     /// There are no clips to go back to: the history is locked or cannot be opened.
     no_history: Cell<bool>,
     /// The commands used last in the command list, newest first.
@@ -348,7 +348,7 @@ impl View {
             turns: Cell::default(),
             settling: Timer::default(),
             searched: RefCell::default(),
-            came_from: RefCell::default(),
+            way_back: RefCell::default(),
             no_history: Cell::default(),
             recent: RefCell::default(),
             rows: RefCell::default(),
@@ -800,7 +800,7 @@ impl View {
         self.previewed.take();
         self.waiting.take();
         self.searched.take();
-        self.came_from.take();
+        self.way_back.take();
         window.global::<Describe>().invoke_forget();
         self.going.take();
         if self.page().is_some() {
@@ -828,13 +828,13 @@ impl View {
     /// The only way to another screen, `Screen::Clips` included. Opens the window if it is closed. `at`
     /// is what the screen opens at, or empty.
     pub fn go(self: &Rc<Self>, to: Screen, at: &str) {
-        self.came_from.take();
+        self.way_back.take();
         self.set_out(Going::to(to, at));
     }
 
     /// `go` with a page that was made for this, for example with the clips that it is about.
     pub fn go_with(self: &Rc<Self>, to: Screen, page: Rc<dyn Page>) {
-        self.came_from.take();
+        self.way_back.take();
         self.set_out(Going {
             page: Some(page),
             ..Going::to(to, "")
@@ -843,8 +843,8 @@ impl View {
 
     /// `go` for a detour: Esc comes back to the screen that is open now, at `back_at`.
     pub fn go_and_back(self: &Rc<Self>, to: Screen, at: &str, back_at: &str) {
-        self.came_from
-            .replace(Some((self.shown(), back_at.to_string())));
+        let here = (self.shown(), back_at.to_string());
+        self.way_back.borrow_mut().push(here);
         self.set_out(Going::to(to, at));
     }
 
@@ -857,11 +857,11 @@ impl View {
         rows: impl Fn(&str) -> Vec<PickRow> + 'static,
         then: impl Fn(&Rc<View>, &str, &str) -> Result<(), String> + 'static,
     ) {
-        let back = match self.shown() {
-            Screen::Clips | Screen::Commands => None,
-            screen => Some((screen, String::new())),
-        };
-        self.came_from.replace(back);
+        // The next question goes back to where the first one was asked.
+        let asked = self.shown();
+        if !matches!(asked, Screen::Clips | Screen::Commands) {
+            self.way_back.borrow_mut().push((asked, String::new()));
+        }
         self.set_out(Going {
             page: Some(Rc::new(Choice::new(hint, rows, then))),
             ..Going::to(Screen::Commands, "")
@@ -1061,10 +1061,9 @@ impl View {
     }
 
     fn go_back(self: &Rc<Self>) {
-        match self.came_from.take() {
-            Some((screen, at)) => self.go(screen, &at),
-            None => self.go(Screen::Clips, ""),
-        }
+        let back = self.way_back.borrow_mut().pop();
+        let (screen, at) = back.unwrap_or((Screen::Clips, String::new()));
+        self.set_out(Going::to(screen, &at));
     }
 
     /// The question has its answer. Nothing happens if the answer has led to another screen.
