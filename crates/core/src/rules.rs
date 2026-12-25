@@ -2197,6 +2197,13 @@ mod tests {
             "[\u{200b}\u{feff}]",
             "(\u{200b}|\u{feff})",
             "[^ -~]",
+            r"\u{200B}",
+            r"\U{200B}",
+            r"\p{Cf}",
+            r"a\P{L}b",
+            "[[:^ascii:]]",
+            r"[\W&&\S]",
+            r"[\W--\s]",
         ] {
             assert!(kept_out(pattern, "a\u{200b}b")[0], "{pattern:?}");
             assert!(!kept_out(pattern, "ab")[0], "{pattern:?}");
@@ -2789,6 +2796,8 @@ mod tests {
             "file:///C:/a.txt\r\nfile:///C:/old%20key.txt\r\n",
         );
         assert_ne!(verdict(&[files]), Verdict::Yes);
+        let hidden = ("text/uri-list", "file:///C:/old%C2%A0key.txt");
+        assert_ne!(verdict(&[hidden]), Verdict::Yes);
 
         // The text is not known, so it could be the one to keep out.
         let unknown = Verdict::Unreadable { rule };

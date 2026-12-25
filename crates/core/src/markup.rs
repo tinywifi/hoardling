@@ -757,6 +757,7 @@ mod tests {
             r"{\rtf1\ansi\ansicpg1251 \'ef}",
             r"{\rtf1\mac \'ef}",
             r"{\rtf1\ansi \'ef}",
+            r"{\rtf1{\fonttbl{\f0\fcharset1 A;}}\f0 \'ef}",
         ] {
             let result = from_rtf(file.as_bytes(), LIMIT, &mut clock());
             assert_eq!(result, Err(Unclear), "{file}");
