@@ -42,7 +42,8 @@ fn report(name: &str, runs: u32, mut f: impl FnMut() -> usize) {
 }
 
 // Runs a clean-up to its end; it says whether there is more to do. Nothing can
-// be copied or shown during a step, so none may take long.
+// be copied or shown during a step, so none may take long. The longest say little,
+// because they wait for the drive or for a processor on a busy machine.
 fn in_steps(name: &str, mut step: impl FnMut() -> bool) {
     let mut steps = Vec::new();
     loop {
@@ -54,17 +55,15 @@ fn in_steps(name: &str, mut step: impl FnMut() -> bool) {
         }
     }
     steps.sort();
+    let most = steps[steps.len() * 95 / 100];
     println!(
-        "{name:<22} {:?} in {} steps, middle {:?}, slowest {:?}",
+        "{name:<22} {:?} in {} steps, middle {:?}, 95 % {most:?}, slowest {:?}",
         steps.iter().sum::<Duration>(),
         steps.len(),
         steps[steps.len() / 2],
         &steps[steps.len().saturating_sub(5)..]
     );
-    assert!(
-        steps[steps.len() - 1] < Duration::from_millis(500),
-        "{name}"
-    );
+    assert!(most < Duration::from_millis(50), "{name}");
 }
 
 #[test]

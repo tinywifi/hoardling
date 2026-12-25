@@ -2,7 +2,8 @@ use crate::expire::UNPROTECTED;
 use crate::organise::hotkey_owner;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
-    add_in, format_from, index_clip, is_damage, is_plain, row_from, schema_version, total_size,
+    BRING_BACK, add_in, format_from, index_clip, is_damage, is_plain, now_ms, recovered, row_from,
+    schema_version, set_recovered, total_size,
 };
 use crate::{Capture, ClipId, Format, HotkeyTarget, Origin};
 use rusqlite::types::Value;
@@ -38,21 +39,26 @@ const NOT_COPIED: [&str; 9] = [
 /// comes without one and is marked "keep" instead, or the next expiry could
 /// remove it. Hotkeys of groups and the copy buffers are not copied. The clips
 /// come below those that are in the new history already, the last used first. One
-/// that is there already stays where it is, and gains only what it lacks.
+/// that is there already stays where it is, and gains only what was set for it
+/// and is not set here. If it was deleted here, it comes back.
 ///
 /// The old files are not changed, but SQLite can leave an empty `-wal` and a
 /// `-shm` beside them. They still hold the text of clips that were deleted, so
 /// offer to delete them all afterwards.
 ///
 /// Call [`Rescue::step`] until it returns false, with a pause of 5 ms between
-/// two steps. Dropping this cancels the rest, and what was copied stays. To go
-/// on with it later, also after a restart, open the same history again: only
-/// the rest is copied then.
+/// two steps. Dropping this stops it, and what was copied stays. To go on with it
+/// later, open the same history again: only the rest is copied then. Until the
+/// last step was done, [`Store::open`] returns its name at every start. Call
+/// [`Store::forget_recovered`] if the person does not want the rest.
 pub struct Rescue {
     old: Connection,
     /// Clips that are now whole in the new history, or were there before.
     pub copied: u64,
     /// Clips that cannot be read, or only in part. Such a part is copied too.
+    /// So does a clip count that the new history had already, but without a
+    /// format or the original that it has here: those are not copied. Warn the
+    /// person before the old files are deleted if this is not 0.
     /// A clip of which nothing at all is left is not known and not counted.
     pub unreadable: u64,
     // The tables that are still to be listed, the last one first.
@@ -66,24 +72,34 @@ pub struct Rescue {
     // The clips to copy, by `seq` once all are listed.
     clips: Vec<(i64, i64)>,
     next_seq: i64,
-    columns: Vec<String>,
+    columns: Vec<Column>,
     has_groups: bool,
+}
+
+struct Column {
+    name: String,
+    is_text: bool,
+    can_be_null: bool,
 }
 
 // What a clip has beside its formats.
 struct Rest {
-    hash: Vec<u8>,
-    size: i64,
+    hash: Option<Vec<u8>>,
+    size: Option<i64>,
     group: Option<i64>,
     hotkey: Option<String>,
     values: Vec<Value>,
+    // Something has a value of the wrong kind and is left out.
+    is_whole: bool,
+    // That was one of those that protect the clip from the limits.
+    may_be_protected: bool,
 }
 
 impl Rescue {
     /// `kept` is what [`Store::set_aside`] returned, or `recovered_from`. No
     /// store may be open on it.
     pub fn open(kept: &Path, into: &Store) -> Result<Rescue, Error> {
-        if !is_plain(kept)? {
+        if !is_plain(kept, false)? {
             return Err(Error::NotPlain);
         }
         // SQLite puts the log of a history into it when it closes it, unless
@@ -91,10 +107,10 @@ impl Rescue {
         let old = Connection::open_with_flags(kept, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         schema_version(&old, MIGRATIONS)?;
         let theirs = columns_of_clips(&old)?;
-        let both = |name: &str| theirs.iter().any(|c| c == name);
+        let both = |name: &str| theirs.iter().any(|c| c.name == name);
         let columns = columns_of_clips(&into.conn)?
             .into_iter()
-            .filter(|c| both(c) && !NOT_COPIED.contains(&c.as_str()))
+            .filter(|c| both(&c.name) && !NOT_COPIED.contains(&c.name.as_str()))
             .collect();
         let deleted = if both("deleted_at") {
             "deleted_at IS NOT NULL"
@@ -102,6 +118,7 @@ impl Rescue {
             "0"
         };
         let next_seq = "SELECT COALESCE(MIN(seq), 1) - 1 FROM clips";
+        into.write(|tx| Ok(set_recovered(tx, Some(kept))?))?;
         Ok(Rescue {
             copied: 0,
             unreadable: 0,
@@ -134,12 +151,19 @@ impl Rescue {
                     self.copy(store, id)?;
                     self.clips.pop();
                 } else {
+                    self.end(store)?;
                     return Ok(false);
                 }
             }
             Ok(true)
         })?;
         Ok(more.unwrap_or(true))
+    }
+
+    fn end(&self, store: &Store) -> Result<(), Error> {
+        // The old history can itself have been waiting for the rest of another.
+        let next = readable(recovered(&self.old))?.flatten();
+        store.write(|tx| Ok(set_recovered(tx, next.as_deref().map(Path::new))?))
     }
 
     // Goes through a table by the ids of its rows and without any index, which
@@ -210,8 +234,10 @@ impl Rescue {
                 .prepare_cached(&format!(
                     "SELECT name, data, {} FROM formats NOT INDEXED WHERE id = ?1",
                     if self.has_groups { "original" } else { "0" }
-                ))?
-                .query_row([format], |r| Ok((format_from(r)?, r.get(2)?)));
+                ))
+                .and_then(|mut format_with| {
+                    format_with.query_row([format], |r| Ok((format_from(r)?, r.get(2)?)))
+                });
             match readable(read)? {
                 Some((format, false)) => clip.formats.push(format),
                 Some((format, true)) => original.push(format),
@@ -226,15 +252,17 @@ impl Rescue {
         let size = (total_size(&clip.formats) + total_size(&original)) as i64;
         // Without damage the two can differ as well: when a program has offered
         // two formats of one name, only the first was saved.
-        whole &= !self.formats_missing || size == rest.size;
+        whole &= !self.formats_missing || Some(size) == rest.size;
         // Not every page that was overwritten looks damaged to SQLite.
-        whole &= clip.hash()[..] == rest.hash;
+        whole &= rest.hash.as_deref() == Some(&clip.hash()[..]);
+        whole &= rest.is_whole;
         let path = self.group_path(rest.group)?;
         whole &= path.is_some();
         let path = path.unwrap_or_default();
 
         match store.write(|tx| self.put(tx, &clip, &original, &rest, &path)) {
-            Ok(()) => {
+            Ok(has_all) => {
+                whole &= has_all;
                 self.next_seq -= 1;
                 store.merge_a_little();
             }
@@ -255,20 +283,31 @@ impl Rescue {
         } else {
             "NULL, NULL"
         };
+        let names: Vec<&str> = self.columns.iter().map(|c| c.name.as_str()).collect();
         let sql = format!(
             "SELECT hash, size, {apart}, {} FROM clips NOT INDEXED WHERE id = ?1",
-            self.columns.join(", ")
+            names.join(", ")
         );
         self.old.prepare_cached(&sql)?.query_row([id], |r| {
-            Ok(Rest {
-                hash: r.get(0)?,
-                size: r.get(1)?,
-                group: r.get(2)?,
-                hotkey: r.get(3)?,
-                values: (0..self.columns.len())
-                    .map(|i| r.get(i + 4))
-                    .collect::<Result<_, _>>()?,
-            })
+            let (hash, size, group, hotkey) = (r.get(0), r.get(1), r.get(2), r.get(3));
+            let mut rest = Rest {
+                is_whole: hash.is_ok() && size.is_ok() && group.is_ok() && hotkey.is_ok(),
+                may_be_protected: group.is_err() || hotkey.is_err(),
+                hash: hash.unwrap_or_default(),
+                size: size.unwrap_or_default(),
+                group: group.unwrap_or_default(),
+                hotkey: hotkey.unwrap_or_default(),
+                values: Vec::new(),
+            };
+            for (i, column) in self.columns.iter().enumerate() {
+                let value = r.get(i + 4).ok().filter(|value| column.takes(value));
+                if value.is_none() {
+                    rest.is_whole = false;
+                    rest.may_be_protected |= ["keep", "pin"].contains(&column.name.as_str());
+                }
+                rest.values.push(value.unwrap_or_else(|| column.default()));
+            }
+            Ok(rest)
         })
     }
 
@@ -281,9 +320,12 @@ impl Rescue {
                 .old
                 .prepare_cached(
                     "SELECT name, parent FROM clip_groups WHERE id = ?1 AND deleted_at IS NULL",
-                )?
-                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional();
+                )
+                .and_then(|mut group| {
+                    group
+                        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()
+                });
             match readable(read)? {
                 Some(Some((name, parent))) => {
                     path.push(name);
@@ -296,6 +338,7 @@ impl Rescue {
         Ok(Some(path))
     }
 
+    // Returns whether the new history has every format of the clip now.
     fn put(
         &self,
         tx: &Connection,
@@ -303,14 +346,20 @@ impl Rescue {
         original: &[Format],
         rest: &Rest,
         path: &[String],
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let hash = clip.hash();
         let known: Option<i64> = tx
             .prepare_cached("SELECT id FROM clips WHERE hash = ?1")?
             .query_row([hash], |r| r.get(0))
             .optional()?;
         let id = match known {
-            Some(id) => id,
+            Some(id) => {
+                tx.prepare_cached(&format!(
+                    "UPDATE clips SET {BRING_BACK} WHERE id = ?1 AND deleted_at IS NOT NULL"
+                ))?
+                .execute([id])?;
+                id
+            }
             None => match add_in(
                 tx,
                 clip,
@@ -321,7 +370,7 @@ impl Rescue {
                 &clip.preview(),
             )? {
                 Added::New(id) | Added::Moved(id) => id.0,
-                Added::TooLarge => return Ok(()),
+                Added::TooLarge => return Ok(false),
             },
         };
         let group = group_in(tx, path)?;
@@ -341,7 +390,7 @@ impl Rescue {
             set.push(assign("hotkey", 4, known.is_some()));
         }
         for (i, column) in self.columns.iter().enumerate() {
-            set.push(assign(column, i + 5, known.is_some()));
+            set.push(assign(&column.name, i + 5, known.is_some()));
         }
         let first = [id.into(), self.next_seq.into(), group.into(), hotkey.into()];
         tx.prepare_cached(&format!(
@@ -349,13 +398,13 @@ impl Rescue {
             set.join(", ")
         ))?
         .execute(params_from_iter(first.iter().chain(&rest.values)))?;
-        if taken || (rest.group.is_some() && group.is_none()) {
+        if taken || rest.may_be_protected || (rest.group.is_some() && group.is_none()) {
             // What it has lost here protected it from the limits.
             tx.prepare_cached("UPDATE clips SET keep = 1 WHERE id = ?1 AND hotkey IS NULL")?
                 .execute([id])?;
         }
         let mut set = self.columns.iter().zip(&rest.values);
-        if set.any(|(column, value)| column == "title" && *value != Value::Null) {
+        if set.any(|(column, value)| column.name == "title" && *value != Value::Null) {
             // It went into the search index before it had a title.
             index_clip(tx, id)?;
         }
@@ -364,7 +413,42 @@ impl Rescue {
             "SELECT {ROW_COLUMNS} FROM clips c WHERE c.id = ?1"
         ))?
         .query_row([id], row_from)?;
-        Ok(())
+
+        if known.is_none() {
+            return Ok(true);
+        }
+        let mut has = tx.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM formats
+                WHERE clip_id = ?1 AND original = ?2 AND name = ?3 AND data = ?4)",
+        )?;
+        let wanted = clip.formats.iter().map(|f| (f, false));
+        for (format, of_original) in wanted.chain(original.iter().map(|f| (f, true))) {
+            let key = params![id, of_original, format.name, format.data];
+            if !has.query_row(key, |r| r.get(0))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Column {
+    fn takes(&self, value: &Value) -> bool {
+        match value {
+            Value::Null => self.can_be_null,
+            Value::Integer(_) => !self.is_text,
+            Value::Text(_) => self.is_text,
+            _ => false,
+        }
+    }
+
+    // A clip with a time of 0 would be the first to go over the limits.
+    fn default(&self) -> Value {
+        match self.name.as_str() {
+            _ if self.can_be_null => Value::Null,
+            "created_at" | "used_at" => now_ms().into(),
+            _ => 0.into(),
+        }
     }
 }
 
@@ -375,10 +459,10 @@ fn assign(column: &str, value: usize, known: bool) -> String {
         _ if !known => format!("{column} = ?{value}"),
         "created_at" => format!("{column} = MIN({column}, ?{value})"),
         "keep" | "template" => format!("{column} = MAX({column}, ?{value})"),
+        // A time that was over before the text was copied again is not for it.
         "expires_at" => format!(
-            "{column} = CASE WHEN {UNPROTECTED}
-                THEN MIN(COALESCE({column}, ?{value}), COALESCE(?{value}, {column}))
-                ELSE {column} END"
+            "{column} = CASE WHEN {UNPROTECTED} AND ?{value} > used_at
+                THEN MIN(COALESCE({column}, ?{value}), ?{value}) ELSE {column} END"
         ),
         "wipe_after_paste" => format!(
             "{column} = CASE WHEN {UNPROTECTED}
@@ -416,9 +500,15 @@ fn group_in(conn: &Connection, path: &[String]) -> rusqlite::Result<Option<i64>>
     Ok(group)
 }
 
-fn columns_of_clips(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    conn.prepare("SELECT name FROM pragma_table_info('clips')")?
-        .query_map([], |r| r.get(0))?
+fn columns_of_clips(conn: &Connection) -> rusqlite::Result<Vec<Column>> {
+    conn.prepare("SELECT name, type = 'TEXT', NOT \"notnull\" FROM pragma_table_info('clips')")?
+        .query_map([], |r| {
+            Ok(Column {
+                name: r.get(0)?,
+                is_text: r.get(1)?,
+                can_be_null: r.get(2)?,
+            })
+        })?
         .collect()
 }
 

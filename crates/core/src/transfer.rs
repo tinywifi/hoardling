@@ -4,10 +4,13 @@
 use crate::archive::{Entry, MAX_GROUP_LEVELS, Writer, check_entry};
 use crate::lock::{self, DbKey, Found};
 use crate::store::{
-    self, ENDINGS, Error, Store, add_formats, format_set, index_clip, keep_leftovers, move_history,
-    total_size, with_ending,
+    self, ENDINGS, Error, Store, add_formats, format_set, index_clip, keep_leftovers, last_aside,
+    move_history, total_size, with_ending,
 };
-use crate::{Capture, ClipId, GroupId, Incoming, Skipped, holds_only_ours, organise};
+use crate::{
+    Capture, ClipId, GroupId, Incoming, Skipped, count_clips, holds_only_ours, organise,
+    read_only_address,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -435,27 +438,8 @@ impl Intake<'_> {
 /// many clips it holds. A log beside it is not read, because anybody can have put
 /// that there. `key` is for a backup that is encrypted.
 pub fn check_backup(backup: &Path, key: Option<&DbKey>) -> Result<u64, Error> {
-    let path = std::path::absolute(backup)?;
-    let path = path
-        .to_str()
-        .ok_or(io::Error::from(ErrorKind::InvalidInput))?;
-    let mut address = String::from("file://");
-    // As on Windows, where only the name of a network drive starts with one.
-    if !path.starts_with(['/', '\\']) {
-        address.push('/');
-    }
-    for c in path.chars() {
-        match c {
-            '%' => address.push_str("%25"),
-            '?' => address.push_str("%3f"),
-            '#' => address.push_str("%23"),
-            '\\' if cfg!(windows) => address.push('/'),
-            c => address.push(c),
-        }
-    }
-    address.push_str("?immutable=1");
     let mut conn = Connection::open_with_flags(
-        address,
+        read_only_address(backup),
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -464,14 +448,7 @@ pub fn check_backup(backup: &Path, key: Option<&DbKey>) -> Result<u64, Error> {
         key.apply(&conn)?;
     }
     vet(&mut conn)?;
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let live = if version < 2 {
-        "1"
-    } else {
-        "deleted_at IS NULL"
-    };
-    let clips = format!("SELECT count(*) FROM clips WHERE {live}");
-    Ok(conn.query_row(&clips, [], |r| r.get::<_, i64>(0))? as u64)
+    count_clips(&conn)
 }
 
 // Whether a history from outside is one of ours, and whole. Damage inside the
@@ -552,7 +529,8 @@ fn swap_in(history: &Path) -> Result<Option<PathBuf>, Error> {
             let _ = move_history(kept, history, &ENDINGS);
         }
     })?;
-    Ok(kept)
+    // Without the history itself it is only what was left of an earlier one.
+    Ok(kept.filter(|kept| kept.exists()))
 }
 
 fn is_open(history: &Path) -> bool {
@@ -602,7 +580,7 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 pub(crate) fn finish_restore(history: &Path) -> io::Result<()> {
     let [ready, key] = [READY, READY_KEY].map(|ending| with_ending(history, ending));
     if ready.try_exists()? && !history.try_exists()? {
-        keep_leftovers(history)?;
+        keep_leftovers(history, last_aside(history).as_ref())?;
         // A copy, because this can end before the history itself is in its place.
         if key.try_exists()? {
             copy(&key, &with_ending(history, ".key"))?;
@@ -793,7 +771,7 @@ mod tests {
     fn open_encrypted(path: &Path, key: &DbKey) -> Store {
         let conn = Connection::open(path).unwrap();
         key.apply(&conn).unwrap();
-        Store::setup(conn).unwrap()
+        Store::setup(conn, None).unwrap()
     }
 
     #[test]

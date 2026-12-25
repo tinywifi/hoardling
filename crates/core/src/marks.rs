@@ -138,7 +138,7 @@ fn indexed_pattern(text: &str, between: &str) -> String {
     let letter = |c| match c {
         // SQLite reads the last two as the first.
         '\u{fffd}'..='\u{ffff}' => r"[\x{fffd}-\x{ffff}]".to_string(),
-        c => any_i(&regex::escape(&c.to_string())),
+        c => regex::escape(&c.to_string()),
     };
     any_i(&text.chars().map(letter).collect::<Vec<_>>().join(between))
 }
