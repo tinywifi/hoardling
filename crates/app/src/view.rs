@@ -839,8 +839,8 @@ impl View {
             return true;
         }
         let known = window.invoke_run(id.into());
-        // The window reports a move by key like a click.
-        self.clicked.set(clicked);
+        // The window reports a move by key like a click. A new search has forgotten the click.
+        self.clicked.set(clicked && self.clicked.get());
         known
     }
 
