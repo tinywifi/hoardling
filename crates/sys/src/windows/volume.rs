@@ -293,9 +293,7 @@ pub(crate) fn names_a_share(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::removable;
-    use crate::volume::{
-        Links, NotPrivate, create_private_file, is_remote, is_removable, make_private,
-    };
+    use crate::volume::{NotPrivate, create_private_file, is_remote, is_removable, make_private};
     use std::os::windows::fs::symlink_dir;
     use std::path::Path;
     use std::process::Command;
@@ -345,7 +343,7 @@ mod tests {
 
         let old = shared.join("old");
         std::fs::write(&old, "x").unwrap();
-        let refused = make_private(&old, Links::Refuse);
+        let refused = make_private(&old);
         assert!(matches!(refused, Err(NotPrivate::Drive)), "{refused:?}");
         assert_eq!(std::fs::read(&old).unwrap(), b"x");
     }

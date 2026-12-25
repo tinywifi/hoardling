@@ -2,7 +2,7 @@ use crate::settings::{replace, replace_private};
 use hoardling_core::{App, AppList, Capture, Kind};
 use hoardling_sync::{Identity, Peer};
 use hoardling_sys::volume::{
-    Links, NotPrivate, create_private_dir, create_private_file, keeps_private, make_private,
+    NotPrivate, create_private_dir, create_private_file, keeps_private, make_private,
 };
 use std::{
     fmt, fs, io,
@@ -550,7 +550,7 @@ fn damaged(file: &str, why: &str) -> io::Error {
 fn load_key(dir: &Path, may_be_new: bool) -> io::Result<Identity> {
     let path = dir.join(KEY_FILE);
     // It may have been copied here from a folder with other permissions.
-    match make_private(&path, Links::Refuse) {
+    match make_private(&path) {
         Err(NotPrivate::Os(err)) if err.kind() == io::ErrorKind::NotFound => {
             if !may_be_new {
                 let why = "it is missing. Put it back, or move peers.toml out of the data folder and pair again";
@@ -587,7 +587,7 @@ pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> Result<(), NotPr
         }
         made => made.map(|()| true)?,
     };
-    make_private(path, Links::Refuse).inspect_err(|_| {
+    make_private(path).inspect_err(|_| {
         if made {
             let _ = fs::remove_dir(path);
         }

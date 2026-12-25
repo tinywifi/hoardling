@@ -35,7 +35,7 @@ pub(crate) fn prepare(dir: &Path) -> io::Result<(PathBuf, Option<String>)> {
 }
 
 fn close(dir: &Path) -> Result<(), NotPrivate> {
-    volume::make_private(dir, Links::Follow)
+    volume::make_private(dir)
 }
 
 /// Makes the folder if needed, and says where it is.
@@ -209,7 +209,7 @@ fn close_inside(path: &Path) -> io::Result<()> {
     if look_at(path)? == Access::Private {
         return Ok(());
     }
-    volume::make_private(path, Links::Refuse).map_err(|why| match why {
+    volume::make_private(path).map_err(|why| match why {
         NotPrivate::Link => io::Error::other(format!(
             "{} is a link that other accounts can change. Make the link again, and it gets the permissions of the data folder.",
             path.display()
@@ -478,7 +478,7 @@ pub(crate) mod tests {
             fs::write(&moved, "").unwrap();
             open_up(&moved);
             assert!(holds_open_files(&data).unwrap(), "{name}");
-            volume::make_private(&moved, Links::Refuse).unwrap();
+            volume::make_private(&moved).unwrap();
             assert!(!holds_open_files(&data).unwrap(), "{name}");
         }
     }
@@ -623,7 +623,7 @@ pub(crate) mod tests {
                     if goes {
                         fs::remove_file(&ours).unwrap();
                     } else {
-                        volume::make_private(&ours, Links::Refuse).unwrap();
+                        volume::make_private(&ours).unwrap();
                         #[cfg(unix)]
                         std::os::unix::fs::chown(&ours, Some(0), None).unwrap();
                     }
@@ -633,7 +633,7 @@ pub(crate) mod tests {
         }
         // Also at the short look of every start.
         fs::write(&ours, "").unwrap();
-        volume::make_private(&ours, Links::Refuse).unwrap();
+        volume::make_private(&ours).unwrap();
         give_away(&ours);
         thread::scope(|scope| {
             scope.spawn(|| {
