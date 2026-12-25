@@ -1,6 +1,7 @@
 //! What the import, export and backup screens show and ask, as plain data and functions.
 
 use std::io;
+use std::path::{Path, PathBuf};
 
 use hoardling_core::archive::ArchiveError;
 use hoardling_core::{Format, Incoming, Skipped};
@@ -241,6 +242,31 @@ impl Import {
             Import::Failed(failure) => vec![failure.sentence(lang)],
         }
     }
+}
+
+/// Where Ditto keeps its database, from `%APPDATA%` and the folders in
+/// `%LOCALAPPDATA%\Packages`. Nothing is read.
+pub fn ditto_places(roaming: Option<&Path>, packages: &[PathBuf]) -> Vec<PathBuf> {
+    let installed = roaming.map(|folder| folder.join("Ditto").join("Ditto.db"));
+    let in_package = ["LocalCache", "Local", "Ditto_WindowsApp", "Ditto.db"];
+    let from_store = packages.iter().map(|package| {
+        in_package
+            .iter()
+            .fold(package.clone(), |path, part| path.join(part))
+    });
+    installed.into_iter().chain(from_store).collect()
+}
+
+/// The database to offer at the first start. `is_file` must not open it.
+pub fn ditto_offer(
+    offered_before: bool,
+    places: Vec<PathBuf>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if offered_before {
+        return None;
+    }
+    places.into_iter().find(|path| is_file(path))
 }
 
 /// Whether a line of a list of files stays on this computer. What is not plainly local does not.
@@ -613,5 +639,23 @@ mod tests {
             from(&ArchiveError::Io(K::NotFound.into())),
             Failure::Missing
         );
+    }
+
+    #[test]
+    fn ditto_is_looked_for_in_the_usual_places_and_offered_once() {
+        let places = ditto_places(
+            Some(Path::new("roaming")),
+            &[PathBuf::from("local/Packages/x")],
+        );
+        let in_package = Path::new("local/Packages/x/LocalCache/Local/Ditto_WindowsApp/Ditto.db");
+        assert_eq!(places, [Path::new("roaming/Ditto/Ditto.db"), in_package]);
+        assert!(ditto_places(None, &[]).is_empty());
+        let there = |p: &Path| p == in_package;
+        assert_eq!(
+            ditto_offer(false, places.clone(), there),
+            Some(in_package.into())
+        );
+        assert_eq!(ditto_offer(true, places.clone(), there), None);
+        assert_eq!(ditto_offer(false, places, |_| false), None);
     }
 }
