@@ -1194,7 +1194,12 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("another device that names no app"))
         );
-        assert!(found.notes.iter().any(|n| n.contains("as they ran")));
+        assert!(
+            found
+                .notes
+                .iter()
+                .any(|n| n.contains("could not be tried here"))
+        );
         let remote = Source {
             remote: true,
             ..Default::default()
