@@ -47,8 +47,9 @@ A Cargo workspace with three crates.
 - `hoardling`: the Slint interface, settings, command line and wiring.
 
 The UI thread owns the window. One worker thread owns the database connection and
-handles capture, search and expiry through a channel. OCR and sync threads exist
-only while there is work for them.
+handles capture, search and expiry through a channel. A second thread has a
+connection of its own and only copies SQLite's log, because that waits for the
+drive. OCR and sync threads exist only while there is work for them.
 
 Slint uses its software renderer, so no GPU driver is loaded. Hiding the window
 drops thumbnails, list rows and the preview. What stays resident is the listener,
@@ -87,16 +88,18 @@ only when pasting or previewing. A trigram index covers full text. Copying
 something already stored moves it to the top.
 
 SQLite writes every change into a log first. About one second after the last
-change the log is copied into the history, so that a copy does not have to wait
-for the drive. If changes never stop, one of them does it once the log has 16 MB.
+change, and before a clean-up, the second thread is to copy the log into the
+history, and nothing else waits for that. The app does not do this yet. Until it
+does, one change in between copies the log each time it has reached 16 MB.
 
 What is deleted for good leaves the file, the log and the index when idle. There
 is one exception: the end of a page, less than 4 KB, can keep a piece of a deleted
-clip of more than 1 MB, for as long as another clip uses that page.
+clip of more than 1 MB, or of a small one that was stored beside it, for as long as
+another clip uses that page.
 
 A damaged history is set aside, and what can be read of it is copied into the new
-one. The new one notes which history that is until all is copied, so this goes on
-after a restart.
+one. The new one notes which history that is and how far the copy has come, so this
+goes on after a restart and leaves alone what a person has changed since.
 
 When a clean-up rule changes a copy, the formats as copied are kept beside the
 cleaned text, so the original can be brought back.

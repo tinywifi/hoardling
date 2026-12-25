@@ -260,6 +260,7 @@ foreign = "The backup folder holds files that are named like your backups, but a
 own-folder = "The backup could not be made because Hoardling cannot write to its own data folder. It will be tried again."
 no-room = "The backup could not be made because the drive with Hoardling's data folder has no room for one more copy of the history. Make room there. It will be tried again."
 no-key = "No backup was made, because the .key file of your encrypted history could not be read. Without it nobody can open the history again, so export your clips before you quit Hoardling."
+no-password = "No backup was made, because the password in the .key file of your encrypted history is damaged. Set your password again with “Change the password” before you quit Hoardling, then backups go on."
 
 [say.transfer.ask]
 ditto = "The clips, groups and dates are copied into your history. The Ditto database is only read. Importing it twice adds nothing, and nothing changes if you cancel."
@@ -318,8 +319,10 @@ newest-with-clips = "This is the newest backup that holds clips."
 before-loss = "This backup holds far more clips than the newest one, so it is probably from before clips were lost."
 no-backups = "No backups were found. Choose another folder or file."
 none-opens = "None of these backups can be opened. Choose another folder or file."
+none-without-password = "None of these backups can be opened without a password. Choose an encrypted one and enter the password it was made with."
 foreign = "Some files here are named like backups, but are links or belong to another account, so they are left out. If one is yours from another computer, make your account its owner."
 unreadable = "cannot be opened"
+needs-password = "encrypted, needs its password"
 question = "Restore the backup made {age}, with {clips}?"
 present = "Your history now has {clips}. Anything copied after the backup was made is not in it."
 kept = "This replaces your history. The old one is kept beside it."

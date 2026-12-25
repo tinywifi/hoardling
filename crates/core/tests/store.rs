@@ -503,6 +503,33 @@ fn a_crash_while_a_history_is_set_aside_leaves_its_files_together() {
 }
 
 #[test]
+fn a_history_set_aside_by_a_clock_that_was_ahead_gets_no_files_of_another() {
+    let files = files_of_a_history();
+    let now = std::time::SystemTime::now();
+    let ms = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let dir = tempfile::tempdir().unwrap();
+    let ahead = format!("clips.db.kept-{}", ms + 3_600_000);
+    drop(Store::open(&dir.path().join(&ahead)).unwrap());
+    // The crash came when only the history itself had its new name.
+    for (ending, bytes) in &files {
+        let name = if ending.is_empty() {
+            &format!("clips.db.kept-{ms}")
+        } else {
+            "clips.db"
+        };
+        fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
+    }
+    drop(Store::open(&dir.path().join("clips.db")).unwrap());
+    let after = files_in(dir.path());
+    for ending in ["-wal", ".key"] {
+        assert!(!after.contains_key(&format!("{ahead}{ending}")), "{ending}");
+    }
+}
+
+#[test]
 fn a_history_of_which_only_the_key_is_left_can_be_set_aside() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
@@ -1475,6 +1502,39 @@ fn adding_leaves_the_copy_of_the_log_to_a_quiet_moment() {
     assert!(size("-wal") < 5_000_000, "{}", size("-wal"));
 }
 
+// The history grows while the log is copied into it. An `add` that begins and ends
+// while it has begun to grow and has not reached its end has not waited.
+#[test]
+fn a_second_store_copies_the_log_without_stopping_an_add() {
+    // On a busy machine this thread can sleep through a whole copy.
+    let beside = (0..20).any(|_| {
+        // A new history each time: what is left in the log of the last one could make an `add`
+        // copy it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        let size = || fs::metadata(&path).unwrap().len();
+        for i in 0..30 {
+            store.add(&image(i)).unwrap();
+        }
+        let before = size();
+        let mut added = Vec::new();
+        std::thread::scope(|scope| {
+            let copy = scope.spawn(|| Store::open(&path).unwrap().store.copy_log());
+            while !copy.is_finished() {
+                let begin = size();
+                store.add(&text("moved to the top", 1)).unwrap();
+                added.push((begin, size()));
+            }
+            copy.join().unwrap().unwrap();
+        });
+        let after = size();
+        assert!(after > before + 8_000_000);
+        added.iter().any(|&(a, b)| before < a && b < after)
+    });
+    assert!(beside, "every `add` waited until the log was copied");
+}
+
 #[test]
 fn the_log_does_not_grow_without_end_when_nothing_copies_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -1510,6 +1570,24 @@ fn clips_that_are_only_in_a_long_log_survive_a_crash_and_a_clean_end() {
             assert!(opened.store.formats(row.id).unwrap() == image(i).formats);
         }
     }
+}
+
+#[test]
+fn a_start_after_a_crash_does_not_copy_a_long_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("clips.db")).unwrap().store;
+    for i in 0..30 {
+        store.add(&image(i)).unwrap();
+    }
+    let crashed = tempfile::tempdir().unwrap();
+    for (name, bytes) in files_in(dir.path()) {
+        fs::write(crashed.path().join(name), bytes).unwrap();
+    }
+    let path = crashed.path().join("clips.db");
+    let _store = Store::open(&path).unwrap().store;
+    assert!(fs::metadata(&path).unwrap().len() < 1_000_000);
+    let log = fs::metadata(crashed.path().join("clips.db-wal")).unwrap();
+    assert!(log.len() > 9_000_000);
 }
 
 #[test]

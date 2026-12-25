@@ -21,6 +21,8 @@ use crate::settings::{Every, ScheduledBackup, new_private_file};
 /// for each backup that we made and have not removed. Locked while we work.
 const ID_FILE: &str = "backup-id";
 const ID_LENGTH: usize = 16;
+/// Ends the line of a backup that was not read whole yet.
+const UNREAD: &str = " unread";
 /// In the data folder: the history on its way into a backup.
 const COPY_FILE: &str = "backup-copy";
 const DAY: u64 = 24 * 60 * 60;
@@ -52,6 +54,9 @@ pub enum Trouble {
     NoRoom,
     /// The history is encrypted, and its key file is missing or damaged.
     NoKey,
+    /// Only the password in the key file is damaged. `lock::change_password` writes it anew. The old
+    /// one cannot be checked before that, because `lock::unlock` calls the file damaged.
+    NoPassword,
 }
 
 impl Trouble {
@@ -69,6 +74,7 @@ impl Trouble {
             Trouble::OwnFolder => "own-folder",
             Trouble::NoRoom => "no-room",
             Trouble::NoKey => "no-key",
+            Trouble::NoPassword => "no-password",
         };
         lang.say(&format!("backup.{key}"), &[])
     }
@@ -124,10 +130,11 @@ pub enum Step {
 /// How closely a backup is looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
-    /// It is new, so all of it is read.
+    /// All of it is read: it is new, or nobody has read it whole so far, or it is the last good one
+    /// from before a loss of clips.
     Whole,
-    /// It was read whole when it was new, and each backup would be read again for every new one. Only
-    /// whether it is ours and how many clips it holds.
+    /// It was read whole before, and each backup would be read again for every new one. Only whether it
+    /// is ours and how many clips it holds.
     Quick,
 }
 
@@ -178,7 +185,8 @@ impl BackupPlan {
         self.foreign.as_deref().map(Path::new)
     }
 
-    /// Makes a backup if one is due and then removes the ones that are too many.
+    /// Makes a backup if one is due and then removes the ones that are too many. With a large history
+    /// or a slow drive that takes minutes, so never call it on the thread that draws the window.
     ///
     /// Call it once at every start, also when backups are off, and once more before encryption is
     /// switched on. If Hoardling was ended during a backup, `backup-copy` in the data folder still holds
@@ -213,9 +221,10 @@ impl BackupPlan {
     /// Both close the file before they return. Windows removes no file that is open, and nobody is told
     /// when `backup-copy` stays.
     ///
-    /// Once encryption is switched off, also if it is switched on again, `check` says `None` to every
-    /// encrypted backup from before. Those are neither counted nor removed, because nobody can tell
-    /// what they hold. So up to `keep` of them stay for ever each time.
+    /// Once the history gets another key, `check` says `None` to every encrypted backup with the earlier
+    /// one. That is so after encryption is switched off, also if it is switched on again, and after a
+    /// backup with another key is restored. Those are neither counted nor removed, because nobody can
+    /// tell what they hold. So up to `keep` of them stay for ever each time.
     ///
     /// Only what a list in the data folder names is counted, checked and removed. Whoever can write
     /// to the backup folder can make files with the same names, and a hard link to a file of the
@@ -330,7 +339,7 @@ impl BackupPlan {
         let prefix = format!("hoardling-backup-{tag}-");
         let names = disk.list(folder).map_err(|e| trouble(&e))?;
         let on_list = |name: &str| list.iter().find(|b| b.name() == name);
-        let (mut ours, mut foreign) = (Vec::new(), false);
+        let (mut ours, mut foreign, mut stuck) = (Vec::new(), false, None);
         for name in names.iter().filter(|name| name.starts_with(&prefix)) {
             let path = folder.join(name);
             match (disk.is_foreign(&path), on_list(name)) {
@@ -341,7 +350,11 @@ impl BackupPlan {
                 (_, None) if is_named_like_one(name, &prefix) => foreign = true,
                 // We hold the lock, so it does not belong to a running backup.
                 (Ok(false), None) if is_leftover(name, &names, |b| on_list(b).is_some()) => {
-                    let _ = disk.remove(&path);
+                    if let Err(e) = disk.remove(&path)
+                        && name.ends_with(".tmp")
+                    {
+                        stuck = Some(trouble(&e));
+                    }
                 }
                 (_, None) => {}
             }
@@ -352,18 +365,21 @@ impl BackupPlan {
         let at = |backup: &Backup| folder.join(backup.name());
         let holds_back = |b: &&Backup| {
             due_in(b.made(), settings.every, now) > Some(Duration::ZERO)
-                && check(&at(b), Look::Quick).is_some()
+                && check(&at(b), b.look).is_some()
         };
         let recent = ours.iter().filter(holds_back).filter_map(Backup::made);
         if let Some(wait) = due_in(recent, settings.every, now).filter(|d| !d.is_zero()) {
             return Ok((Step::Waiting, wait));
         }
+        // Where nothing can be deleted, each try would leave one more copy of the history.
+        stuck.map_or(Ok(()), Err)?;
 
         let highest = list.iter().map(|b| b.number).max();
         let mut new = Backup {
             tag,
             number: highest.map_or(1, |number| number.saturating_add(1)),
             seconds: now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+            look: Look::Whole,
         };
         // Others can guess a name and take it, or that of a file which belongs to it.
         while names.iter().any(|n| begins_with(n, &new.name())) {
@@ -383,6 +399,8 @@ impl BackupPlan {
             let history = self.data_dir.join(HISTORY);
             // A key file that is damaged opens nothing either.
             lock::login_blob(&history).map_err(|_| Trouble::NoKey)?;
+            // With this damage the login still opens the history, but no password opens the backup.
+            lock::check_key_file(&history).map_err(|_| Trouble::NoPassword)?;
             Some(File::open(key_file(&history)).map_err(|_| Trouble::NoKey)?)
         } else {
             None
@@ -431,6 +449,11 @@ impl BackupPlan {
                 return Err(trouble);
             }
         };
+        // If this fails, it is read whole again, which harms nobody.
+        if let Some(new) = list.last_mut() {
+            new.look = Look::Quick;
+        }
+        let _ = disk.write_list(&id_file, &list);
 
         // Old ones go only once the new name is on the disk. Some file systems cannot say.
         if disk.flush_folder(folder).or_else(without_flushing).is_err() {
@@ -463,13 +486,21 @@ fn prune(
     };
     let good: Vec<(&Backup, u64)> = ours
         .iter()
-        .filter_map(|b| Some((b, check(&at(b), Look::Quick)?)))
+        .filter_map(|b| Some((b, check(&at(b), b.look)?)))
         .collect();
     // A history that lost most of its clips by mistake must not push out the last backup that
-    // still has them.
-    let before_the_loss = good
-        .iter()
-        .position(|&(_, held)| held > clips.saturating_mul(2) && held >= clips.saturating_add(20));
+    // still has them. Damage in the clips shows only when it is read whole. If all are damaged, the
+    // newest stays, since the drive can be the reason too.
+    let from_before = || {
+        let more = |held| held > clips.saturating_mul(2) && held >= clips.saturating_add(20);
+        good.iter()
+            .enumerate()
+            .filter(move |(_, (_, held))| more(*held))
+    };
+    let before_the_loss = from_before()
+        .find(|(_, (b, _))| check(&at(b), Look::Whole).is_some())
+        .or_else(|| from_before().next())
+        .map(|(place, _)| place);
     let mut removed = Vec::new();
     for (place, (old, _)) in good.iter().enumerate().skip(keep as usize - 1) {
         // One that stays now is tried again after the next backup.
@@ -624,7 +655,7 @@ fn begins_with(name: &str, start: &str) -> bool {
     begins.is_some_and(|begins| begins.eq_ignore_ascii_case(start))
 }
 
-/// A backup on our list. All of this is part of its name.
+/// A backup on our list. All but `look` is part of its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Backup {
     /// One data folder can be used on two computers in turn, and each has its own backups.
@@ -633,10 +664,17 @@ struct Backup {
     number: u64,
     /// When it was made, since 1970.
     seconds: u64,
+    /// `Whole` if it was not read whole when it was new: it was damaged and could not be removed, the
+    /// drive's answer was lost, or Hoardling was ended. A fourth word in the list.
+    look: Look,
 }
 
 impl Backup {
     fn read(line: &str) -> Option<Backup> {
+        let (line, look) = match line.strip_suffix(UNREAD) {
+            Some(line) => (line, Look::Whole),
+            None => (line, Look::Quick),
+        };
         let [tag, number, seconds] = line.split(' ').collect::<Vec<_>>()[..] else {
             return None;
         };
@@ -644,6 +682,7 @@ impl Backup {
             tag: tag.to_string(),
             number: number.parse().ok()?,
             seconds: seconds.parse().ok()?,
+            look,
         })
     }
 
@@ -652,6 +691,7 @@ impl Backup {
             tag,
             number,
             seconds,
+            ..
         } = self;
         format!("hoardling-backup-{tag}-{number:06}-{seconds}.db")
     }
@@ -742,7 +782,10 @@ trait Disk {
     fn write_list(&self, mut file: &File, list: &[Backup]) -> io::Result<()> {
         let lines: String = list
             .iter()
-            .map(|b| format!("\n{} {} {}", b.tag, b.number, b.seconds))
+            .map(|b| {
+                let unread = if b.look == Look::Whole { UNREAD } else { "" };
+                format!("\n{} {} {}{unread}", b.tag, b.number, b.seconds)
+            })
             .collect();
         file.seek(SeekFrom::Start(ID_LENGTH as u64))?;
         file.write_all(lines.as_bytes())?;
@@ -823,14 +866,17 @@ mod tests {
         Duration::from_secs(n * DAY)
     }
 
-    /// A good file says `ours`, and may say how many clips it holds after that.
+    /// A good file says `ours`, and may say how many clips it holds after that. If it says `hurt` at
+    /// its end, only a whole look finds that out.
     fn held(path: &Path) -> Option<u64> {
         let text = fs::read_to_string(path).ok()?;
-        Some(text.strip_prefix(GOOD)?.trim().parse().unwrap_or(0))
+        let clips = text.strip_prefix(GOOD)?.split_whitespace().next();
+        Some(clips.and_then(|n| n.parse().ok()).unwrap_or(0))
     }
 
-    fn check(path: &Path, _: Look) -> Option<u64> {
-        held(path)
+    fn check(path: &Path, look: Look) -> Option<u64> {
+        let hurt = fs::read_to_string(path).ok()?.ends_with("hurt");
+        held(path).filter(|_| look == Look::Quick || !hurt)
     }
 
     fn write(path: &Path) -> io::Result<()> {
@@ -853,6 +899,7 @@ mod tests {
             OwnFolder,
             NoRoom,
             NoKey,
+            NoPassword,
         ];
         let langs = ["en", "de"].map(|code| Lang::new(code, &[]));
         let mut said: Vec<String> = langs
@@ -1090,6 +1137,64 @@ mod tests {
         assert!(made.exists());
     }
 
+    /// Nothing in the folder can be deleted.
+    struct AddOnly {
+        renames: bool,
+    }
+
+    impl Disk for AddOnly {
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if self.renames {
+                return RealDisk.rename(from, to);
+            }
+            Err(ErrorKind::PermissionDenied.into())
+        }
+        fn remove(&self, _: &Path) -> io::Result<()> {
+            Err(ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    // Some shares are set up like this on purpose.
+    #[test]
+    fn a_folder_where_nothing_can_be_deleted_gets_one_unfinished_backup_and_no_more() {
+        let disk = AddOnly { renames: false };
+        let mut s = Setup::new(1);
+        give_key(&s);
+        for day in 0..3 {
+            s.plan.failure = None;
+            let ran = (s.plan).run_on(&disk, &s.settings, at(day), noise, |_, _| Some(1));
+            let tell = Some(Trouble::NotWritable);
+            assert_eq!(ran.step, Step::Failed { tell });
+            assert_eq!(s.names().len(), 2, "{day}: {:?}", s.names());
+        }
+        s.plan.failure = None;
+        let made = s.made(3);
+        assert_eq!(s.names().len(), 1);
+        // Nobody needs to hear of it while no backup is due.
+        fs::write(format!("{}.tmp", made.display()), "half").unwrap();
+        let ran = s.plan.run_on(&disk, &s.settings, at(3), write, check);
+        assert_eq!(ran.step, Step::Waiting);
+    }
+
+    // A virus scanner can have it open at that moment.
+    #[test]
+    fn a_new_backup_that_is_damaged_and_stays_does_not_count() {
+        let mut s = Setup::new(2);
+        let good = s.made(0);
+        let hurt = |path: &Path| fs::write(path, "ours 1 hurt");
+        let disk = AddOnly { renames: true };
+        let ran = s.plan.run_on(&disk, &s.settings, at(1), hurt, check);
+        let tell = Some(Trouble::NotReadable);
+        assert_eq!(ran.step, Step::Failed { tell });
+        assert_eq!(s.names().len(), 2);
+        s.plan.failure = None;
+        s.made(1);
+        assert!(good.exists());
+        s.made(2);
+        assert!(!good.exists());
+        assert_eq!((s.names().len(), s.plan.foreign), (3, None));
+    }
+
     #[test]
     fn missing_folder_is_reported_once() {
         let mut s = Setup::new(5);
@@ -1222,6 +1327,22 @@ mod tests {
         let small: Vec<_> = (2..5).map(|day| s.holding(day, 1)).collect();
         assert!(!older.exists() && newest_big.exists());
         assert!(!small[0].exists() && !small[1].exists() && small[2].exists());
+        assert_eq!(s.names().len(), 2);
+    }
+
+    #[test]
+    fn a_damaged_backup_from_before_a_loss_takes_no_place_of_a_good_one() {
+        let mut s = Setup::new(5);
+        let good = s.holding(0, 100);
+        let damaged = s.holding(1, 90);
+        fs::write(&damaged, "ours 90 hurt").unwrap();
+        s.settings.keep = 1;
+        s.holding(2, 1);
+        assert!(good.exists() && !damaged.exists());
+        // A look can also fail because of the drive, and this one is all there is.
+        fs::write(&good, "ours 100 hurt").unwrap();
+        s.holding(3, 1);
+        assert!(good.exists());
         assert_eq!(s.names().len(), 2);
     }
 
@@ -1646,7 +1767,7 @@ mod tests {
     #[test]
     fn a_drive_that_shows_our_files_as_those_of_others_is_not_filled() {
         let mut s = Setup::new(1);
-        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        give_key(&s);
         for day in 0..3 {
             let ran = (s.plan).run_on(&Theirs(&[""]), &s.settings, at(day), noise, |_, _| Some(1));
             let tell = (day == 0).then_some(Trouble::Replaced);
@@ -1750,7 +1871,7 @@ mod tests {
     fn has_room_for_backups(folder: &Path) {
         let mut s = Setup::new(1);
         s.settings.folder = folder.to_str().unwrap().to_string();
-        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        give_key(&s);
         for day in 0..2 {
             let ran = s.plan.run(&s.settings, at(day), noise, |_, _| Some(1));
             assert!(matches!(ran.step, Step::Made { .. }), "{ran:?}");
@@ -1987,6 +2108,33 @@ mod tests {
         }
     }
 
+    // The login may still open the history, so nobody would notice before the computer is gone.
+    #[test]
+    fn a_damaged_password_in_the_key_file_stops_backups_until_it_is_set_again() {
+        let mut s = Setup::new(1);
+        let (history, key) = encrypted(&s);
+        let write = |path: &Path| fs::copy(&history, path).map(|_| ());
+        let check = |path: &Path, _| lock::unlock_with_login(path, key.bytes()).ok().map(|_| 1);
+        s.plan.run(&s.settings, at(0), write, check);
+        let before = s.names();
+        assert_eq!(before.len(), 2);
+        let good = fs::read_to_string(key_file(&history)).unwrap();
+        fs::write(key_file(&history), good.replace("password 6", "password 7")).unwrap();
+        let ran = s.plan.run(&s.settings, at(1), write, check);
+        let tell = Some(Trouble::NoPassword);
+        assert_eq!(ran.step, Step::Failed { tell });
+        assert_eq!(s.names(), before);
+
+        lock::change_password(&history, &key, "password").unwrap();
+        s.plan.failure = None;
+        let ran = s.plan.run(&s.settings, at(1), write, check);
+        let Step::Made { path, .. } = ran.step else {
+            panic!("{ran:?}")
+        };
+        assert!(lock::unlock(&path, "password").is_ok());
+        assert_eq!(s.names().len(), 2);
+    }
+
     // They move the large file and leave the small one, which means nothing to them.
     #[test]
     fn a_backup_that_is_moved_without_its_key_file_can_be_opened_when_it_comes_back() {
@@ -2027,18 +2175,25 @@ mod tests {
             }
         }
         let mut s = Setup::new(1);
-        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        give_key(&s);
         let ran = (s.plan).run_on(&Lost, &s.settings, at(0), noise, |_, _| Some(1));
         let tell = Some(Trouble::Failed);
         assert_eq!(ran.step, Step::Failed { tell });
         assert_eq!(s.names().len(), 2);
         s.plan.failure = None;
-        let ran = s.plan.run(&s.settings, at(0), noise, |_, _| Some(1));
+        // Nobody has read it whole yet.
+        let whole = |_: &Path, look| (look == Look::Whole).then_some(1);
+        let ran = s.plan.run(&s.settings, at(0), noise, whole);
         assert_eq!((ran.step, ran.foreign), (Step::Waiting, None));
         assert_eq!(s.names().len(), 2);
     }
 
-    const KEY: &str = "hoardling-key 1\n";
+    /// A key file for the history that looks sound, though nothing opens with it.
+    fn give_key(s: &Setup) {
+        let sum = &blake3::hash(b"x").to_hex()[..16];
+        let key = format!("hoardling-key 1\npassword x {sum}\n");
+        fs::write(key_file(&s.data.path().join(HISTORY)), key).unwrap();
+    }
 
     // Any noise that is long enough counts as encrypted, so that these need no real history.
     fn noise(path: &Path) -> io::Result<()> {
@@ -2064,7 +2219,7 @@ mod tests {
         let cases: [(Act, _); 2] = [(full, Trouble::Full), (swap, Trouble::Replaced)];
         for (act, trouble) in cases {
             let mut s = Setup::new(1);
-            fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+            give_key(&s);
             s.plan.run(&s.settings, at(0), noise, |_, _| Some(1));
             let before = s.names();
             assert_eq!(before.len(), 2);
@@ -2088,7 +2243,7 @@ mod tests {
     fn a_key_file_goes_only_where_it_belongs() {
         let mut s = Setup::new(1);
         // Of a history that was moved away. The present one is not encrypted.
-        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        give_key(&s);
         let made = s.made(0);
         assert_eq!(s.names().len(), 1);
         // A crash after the key file, or between a backup and its key file when both go.

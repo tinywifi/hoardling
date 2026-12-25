@@ -60,8 +60,11 @@ pub fn count_clips(conn: &Connection) -> Result<u64, Error> {
 ///
 /// Every byte is encoded, so nothing in the path can mean something in an address.
 /// Without slashes SQLite sees no server in a path such as `\\server\share`, and
-/// hands it to Windows as it is.
+/// hands it to Windows as it is. Windows takes a long path only in the form that
+/// `canonicalize` gives, and where a drive cannot tell that, the path stays.
 pub fn read_only_address(path: &Path) -> String {
+    #[cfg(windows)]
+    let path = &path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let bytes = path.as_os_str().as_encoded_bytes();
     let encoded: String = bytes.iter().map(|b| format!("%{b:02X}")).collect();
     format!("file:{encoded}?mode=ro&immutable=1")
@@ -232,17 +235,35 @@ mod tests {
         open_by_address(&dir.path().join("missing")).unwrap_err();
     }
 
+    /// A used history with more than the 259 characters that Windows takes in a plain path.
+    fn far_away(dir: &Path) -> PathBuf {
+        let folder = dir.join("x".repeat(200)).join("y".repeat(100));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("history.db");
+        std::fs::copy(used(dir), &path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_history_with_a_long_path_opens_by_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_by_address(&far_away(dir.path())).unwrap();
+        assert!(holds_only_ours(&mut conn).unwrap());
+        assert_eq!(count_clips(&conn).unwrap(), 2);
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "needs the share of the drive with the temporary files, such as \\\\localhost\\C$"]
     fn a_file_on_a_network_drive_opens_by_its_address() {
         let dir = tempfile::tempdir().unwrap();
-        let path = used(dir.path());
-        let shared = path.to_str().unwrap().replacen(':', "$", 1);
-        let shared = PathBuf::from(format!(r"\\localhost\{shared}"));
-        for path in [&shared, &shared.canonicalize().unwrap()] {
-            let mut conn = open_by_address(path).unwrap();
-            assert!(holds_only_ours(&mut conn).unwrap());
+        for path in [far_away(dir.path()), dir.path().join("history.db")] {
+            let shared = path.to_str().unwrap().replacen(':', "$", 1);
+            let shared = PathBuf::from(format!(r"\\localhost\{shared}"));
+            for path in [&shared, &shared.canonicalize().unwrap()] {
+                let mut conn = open_by_address(path).unwrap();
+                assert!(holds_only_ours(&mut conn).unwrap());
+            }
         }
     }
 
