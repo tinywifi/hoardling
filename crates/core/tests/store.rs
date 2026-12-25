@@ -1385,6 +1385,97 @@ fn a_history_whose_notes_cannot_be_read_is_damaged() {
     assert!(opened.store.is_damaged().unwrap());
 }
 
+// Data that nothing can make smaller, like that of an image.
+fn image(i: u64) -> Capture {
+    let mut n = i.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut image = text("", i as i64);
+    image.formats[0].name = "image/png".into();
+    image.formats[0].data = (0..300_000 / 8)
+        .flat_map(|_| {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            n.to_le_bytes()
+        })
+        .collect();
+    image
+}
+
+#[test]
+fn adding_leaves_the_copy_of_the_log_to_a_quiet_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let size = |ending: &str| {
+        let file = dir.path().join(format!("clips.db{ending}"));
+        fs::metadata(file).map_or(0, |f| f.len())
+    };
+    store.copy_log().unwrap();
+    let before = size("");
+    for i in 0..40 {
+        store.add(&image(i)).unwrap();
+    }
+    assert_eq!(size(""), before, "the log was copied by an `add`");
+    assert!(size("-wal") > 12_000_000);
+    store.copy_log().unwrap();
+    assert!(size("") > 12_000_000);
+    // The next one begins at the start of the log again, and shortens it.
+    store.add(&image(40)).unwrap();
+    assert!(size("-wal") < 5_000_000, "{}", size("-wal"));
+}
+
+#[test]
+fn the_log_does_not_grow_without_end_when_nothing_copies_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    for i in 0..150 {
+        store.add(&image(i)).unwrap();
+        let log = fs::metadata(dir.path().join("clips.db-wal")).unwrap();
+        assert!(log.len() < 18 << 20, "{} bytes after {i}", log.len());
+    }
+}
+
+#[test]
+fn clips_that_are_only_in_a_long_log_survive_a_crash_and_a_clean_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let crashed = tempfile::tempdir().unwrap();
+    for i in 0..30 {
+        store.add(&image(i)).unwrap();
+    }
+    for (name, bytes) in files_in(dir.path()) {
+        fs::write(crashed.path().join(name), bytes).unwrap();
+    }
+    drop(store);
+    assert_eq!(files_in(dir.path()).len(), 1, "the log is still there");
+    for dir in [dir, crashed] {
+        let opened = Store::open(&dir.path().join("clips.db")).unwrap();
+        assert_eq!(opened.recovered_from, None);
+        let rows = opened.store.recent(100, None).unwrap();
+        assert_eq!(rows.len(), 30);
+        for (row, i) in rows.iter().rev().zip(0..) {
+            assert!(opened.store.formats(row.id).unwrap() == image(i).formats);
+        }
+    }
+}
+
+#[test]
+fn deleted_text_leaves_a_long_log_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let id = new_id(store.add(&text("жщъэюя gone", 1)).unwrap());
+    for i in 0..30 {
+        store.add(&image(i)).unwrap();
+    }
+    store.delete_now(&[id]).unwrap();
+    assert!(contains(&disk_bytes(&path), "жщъ".as_bytes()));
+    compact_all(&mut store);
+    assert!(!contains(&disk_bytes(&path), "жщъ".as_bytes()));
+}
+
 #[test]
 fn a_search_with_a_nul_is_not_blamed_on_the_index() {
     let dir = tempfile::tempdir().unwrap();

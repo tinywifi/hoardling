@@ -44,9 +44,11 @@ const FREE_PAGES_PER_DELETE: u32 = 256;
 const LARGE_CLIP_BYTES: i64 = 1024 * 1024;
 // How long a step that goes clip by clip holds the write lock before it stops.
 pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
-// Whichever commit takes the log past its limit copies it into the database.
-// The limit is lower during a step, so that `add` is not the one to do it.
-const LOG_PAGES: u32 = 1000;
+// Whichever commit takes the log past its limit copies it into the database, and
+// waits for the drive. `copy_log` does that in a quiet moment, so for `add` the
+// limit only keeps the log from growing without end: 16 MB. It is lower during a
+// step in the background.
+const LOG_PAGES: u32 = 4096;
 const LOG_PAGES_IN_STEPS: u32 = 256;
 const LOCK_POLL: Duration = Duration::from_millis(2);
 const LOCK_POLLS: i32 = 1000;
@@ -785,6 +787,25 @@ impl Store {
         }
     }
 
+    /// Copies the log, in which SQLite writes every change first, into the history.
+    /// Call this about one second after the last `add` or other change. The drive
+    /// can take 0.2 s for 4 MB of it, and nobody waits for that then. An `add` only
+    /// does it once the log has 16 MB.
+    ///
+    /// Nothing is lost if this is never called, also not in a crash. But a power
+    /// cut can take what is only in the log, because no change waits for the drive.
+    pub fn copy_log(&self) -> Result<(), Error> {
+        self.checkpoint("PASSIVE")?;
+        Ok(())
+    }
+
+    // Returns false if another connection was in the way.
+    fn checkpoint(&self, mode: &str) -> rusqlite::Result<bool> {
+        let sql = format!("PRAGMA wal_checkpoint({mode})");
+        self.conn
+            .query_row(&sql, [], |r| Ok(r.get::<_, i64>(0)? == 0))
+    }
+
     fn checkpoint_after(&self, pages: u32) -> Result<(), Error> {
         Ok(self.conn.pragma_update(None, "wal_autocheckpoint", pages)?)
     }
@@ -1067,15 +1088,8 @@ impl Store {
     // Copying the log does not block writers when passive, so what is left for
     // the truncating run, which does, is short.
     fn empty_log(&self) -> Result<bool, Error> {
-        let mut busy = 0;
-        for mode in ["PASSIVE", "TRUNCATE"] {
-            busy = self
-                .conn
-                .query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
-                    r.get::<_, i64>(0)
-                })?;
-        }
-        Ok(busy == 0)
+        self.checkpoint("PASSIVE")?;
+        Ok(self.checkpoint("TRUNCATE")?)
     }
 
     // Returns false if SQLite would have to move a damaged page for it.
@@ -1128,6 +1142,7 @@ impl Store {
         // Has to come before anything is written; it cannot be changed later.
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "wal_autocheckpoint", LOG_PAGES)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         // On macOS a plain fsync leaves the data in the cache of the drive, and
         // a power cut could then damage the file. Does nothing elsewhere.
