@@ -63,6 +63,10 @@ const FINISH_WAIT: Duration = Duration::from_secs(2);
 /// Less than the client on the other side waits for its answer.
 const OBEY_WAIT: Duration = Duration::from_secs(5);
 
+/// A screen reader hears the number of matches this long after the last rows of a search. Sooner it
+/// would break off after every key.
+const SAY_MATCHES: Duration = Duration::from_millis(500);
+
 /// Until then a window that was closed opens again at once. After it the memory counts for more.
 const PUT_AWAY: Duration = Duration::from_secs(60);
 
@@ -205,6 +209,7 @@ pub struct View {
     waiting: RefCell<Vec<SharedString>>,
     /// The person has clicked a row since the search began, so the keys are for the rows they see.
     clicked: Cell<bool>,
+    saying: Timer,
     /// What to say when the window opens.
     notice: RefCell<String>,
     health: RefCell<Health>,
@@ -287,6 +292,7 @@ impl View {
             search: Cell::default(),
             waiting: RefCell::default(),
             clicked: Cell::default(),
+            saying: Timer::default(),
             notice: RefCell::default(),
             health: RefCell::default(),
             missing_keys: RefCell::default(),
@@ -632,6 +638,9 @@ impl View {
         window.set_preview(PreviewData::default());
         window.set_keys(ModelRc::default());
         window.set_query("".into());
+        window.set_count("".into());
+        window.set_status("".into());
+        self.saying.stop();
         // It can name a rule, and that can be a password.
         window.set_notice("".into());
         let post = self.post.clone();
@@ -775,7 +784,8 @@ impl View {
                 ticket,
                 rows,
                 cut_short,
-            } => self.on_rows(ticket, rows, cut_short),
+                clips,
+            } => self.on_rows(ticket, rows, cut_short, clips),
             Reply::NoRows { ticket, why } => self.on_no_rows(ticket, &why),
             Reply::Preview(id, preview) => self.on_preview(id, preview),
             Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
@@ -851,6 +861,7 @@ impl View {
 
     fn on_moved(&self) {
         self.clicked.set(true);
+        self.saying.stop();
         self.preview();
     }
 
@@ -862,6 +873,7 @@ impl View {
         self.search.set(Search::UnderWay);
         self.clicked.set(false);
         self.waiting.take();
+        self.saying.stop();
         self.refresh();
         if let Some(window) = self.window() {
             window.set_notice("".into());
@@ -885,7 +897,7 @@ impl View {
         });
     }
 
-    fn on_rows(&self, ticket: u64, mut rows: Vec<Row>, cut_short: bool) {
+    fn on_rows(&self, ticket: u64, mut rows: Vec<Row>, cut_short: bool, clips: u64) {
         let Some(window) = self.window().filter(|_| ticket == self.ticket.get()) else {
             return;
         };
@@ -901,6 +913,8 @@ impl View {
             let found = kept.and_then(|id| rows.iter().position(|row| row.id == id));
             found.unwrap_or(old.min(rows.len().saturating_sub(1)))
         };
+        let more = cut_short || rows.len() == MOST_ROWS as usize;
+        self.show_count(&window, rows.len() as u64, more, clips, searched);
         self.rows.replace(rows);
         window.set_loading(false);
         // Any other sentence is about something the person did since, so it stays.
@@ -923,6 +937,25 @@ impl View {
         for id in self.waiting.take() {
             window.invoke_run(id);
         }
+    }
+
+    fn show_count(&self, window: &MainWindow, found: u64, more: bool, clips: u64, searched: bool) {
+        let lang = self.lang.borrow();
+        let searches = !window.get_query().is_empty();
+        window.set_count(count(&lang, searches.then_some((found, more)), clips).into());
+        // The window says by itself that there are none.
+        if !searched || !searches || found == 0 {
+            return;
+        }
+        let key = if more { "matches-at-least" } else { "matches" };
+        let said = SharedString::from(lang.count(key, found, &[]));
+        let window = window.as_weak();
+        self.saying
+            .start(TimerMode::SingleShot, SAY_MATCHES, move || {
+                if let Some(window) = window.upgrade() {
+                    window.set_status(said.clone());
+                }
+            });
     }
 
     fn on_no_rows(&self, ticket: u64, why: &str) {
@@ -1012,6 +1045,7 @@ impl View {
         self.model.borrow().remove(at);
         // A list that is under way still has the clip. The deletion asks for a new one.
         self.ticket.set(self.ticket.get() + 1);
+        self.saying.stop();
         window.set_selected(at.min(left.saturating_sub(1)) as i32);
         window.set_notice("".into());
         self.show_keys(&window);
@@ -1042,6 +1076,19 @@ fn dress(window: &MainWindow, settings: &Settings) {
     });
     window.set_settings(cues::key_hint("settings", "", &settings.keys));
     window.set_row_keys(cues::row_keys(&settings.keys));
+}
+
+/// How many clips there are, with those that a search has found in front, and whether there are more.
+fn count(lang: &Lang, found: Option<(u64, bool)>, clips: u64) -> String {
+    let all = lang.number(clips);
+    match found {
+        _ if clips == 0 => String::new(),
+        None => all,
+        Some((found, more)) => {
+            let more = if more { "+" } else { "" };
+            format!("{}{more} / {all}", lang.number(found))
+        }
+    }
 }
 
 fn selected(window: &MainWindow) -> usize {
@@ -1254,7 +1301,7 @@ mod tests {
         let platform = Box::new(Fake::default());
         let view = View::new(Path::new(""), store, loaded, platform, |_| {}).unwrap();
         view.open();
-        view.on_rows(view.ticket.get(), Vec::new(), false);
+        view.on_rows(view.ticket.get(), Vec::new(), false, 0);
         let rows = Rc::downgrade(&view.model.borrow());
         assert!(rows.upgrade().is_some());
         view.close();
@@ -1267,6 +1314,15 @@ mod tests {
         for command in [Command::Pause, Command::Resume] {
             assert!(obey(command, &gate, drop).is_err());
         }
+    }
+
+    #[test]
+    fn a_search_tells_how_many_it_found_of_all() {
+        let lang = Lang::new("en", &[]);
+        assert_eq!(count(&lang, None, 0), "");
+        assert_eq!(count(&lang, None, 14_000), "14,000");
+        assert_eq!(count(&lang, Some((12, false)), 140), "12 / 140");
+        assert_eq!(count(&lang, Some((1000, true)), 14_000), "1,000+ / 14,000");
     }
 
     #[test]

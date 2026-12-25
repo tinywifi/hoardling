@@ -83,6 +83,14 @@ other = "„{group}“ samt {count} Untergruppen gelöscht. Rückgängig holt al
 one = "{count} Clip"
 other = "{count} Clips"
 
+[say.matches]
+one = "{count} Treffer"
+other = "{count} Treffer"
+
+[say.matches-at-least]
+one = "Mindestens {count} Treffer"
+other = "Mindestens {count} Treffer"
+
 [say.choice.hotkey-again]
 close = "Fenster schließen"
 next = "Zum nächsten Clip gehen"

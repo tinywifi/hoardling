@@ -62,6 +62,14 @@ other = "Deleted “{group}” and the {count} groups inside it. Undo brings the
 one = "{count} clip"
 other = "{count} clips"
 
+[say.matches]
+one = "{count} match"
+other = "{count} matches"
+
+[say.matches-at-least]
+one = "At least {count} match"
+other = "At least {count} matches"
+
 [say.choice.hotkey-again]
 close = "Close the window"
 next = "Move to the next clip"

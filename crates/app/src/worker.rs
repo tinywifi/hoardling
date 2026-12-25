@@ -76,6 +76,8 @@ pub enum Reply {
         rows: Vec<Row>,
         /// The search did not get to the end of every clip.
         cut_short: bool,
+        /// How many there are in the whole history.
+        clips: u64,
     },
     /// The list with this ticket could not be made.
     NoRows {
@@ -334,10 +336,11 @@ impl<F: Fn(Reply)> Worker<F> {
                 ticket,
             } => {
                 (self.reply)(match self.search(&input, limit) {
-                    Ok(found) => Reply::Rows {
+                    Ok((found, clips)) => Reply::Rows {
                         ticket,
                         rows: found.rows,
                         cut_short: found.cut_short,
+                        clips,
                     },
                     Err(why) => Reply::NoRows { ticket, why },
                 });
@@ -464,12 +467,13 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    fn search(&self, input: &str, limit: u32) -> Result<Found, String> {
+    fn search(&self, input: &str, limit: u32) -> Result<(Found, u64), String> {
         let store = self.store.as_ref().ok_or("The history is not open")?;
         let now = now_ms();
         let query = Query::parse(input, now, hoardling_sys::utc_offset_minutes(now));
         let query = query.map_err(|e| e.to_string())?;
-        store.search_report(&query, limit).map_err(text)
+        let found = store.search_report(&query, limit).map_err(text)?;
+        Ok((found, store.clips().map_err(text)?))
     }
 
     fn paste(&mut self, id: ClipId, plain: bool, aim: Aim) -> Result<(), String> {

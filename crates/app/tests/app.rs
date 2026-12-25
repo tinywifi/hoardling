@@ -9,6 +9,7 @@ use hoardling::{MainWindow, PreviewKind};
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
+use i_slint_backend_testing::ElementHandle;
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, SharedString};
@@ -1761,6 +1762,64 @@ fn a_row_key_pastes_nothing_after_a_failed_search() {
     app.view.run("paste-row:1");
     app.wait();
     assert_eq!(app.fake.written(), []);
+}
+
+fn spoken(app: &App) -> String {
+    let window = app.window();
+    let mut found = ElementHandle::find_by_element_id(&window, "MainWindow::spoken");
+    let label = found.next().expect("the spoken line").accessible_label();
+    label.unwrap_or_default().into()
+}
+
+fn half_a_second() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
+}
+
+#[test]
+fn after_a_search_a_screen_reader_hears_how_many_matches_there_are() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    assert_eq!(app.window().get_count(), "3");
+    app.press(Key::DownArrow);
+    let before = spoken(&app);
+    assert!(before.starts_with("pear"), "{before}");
+    app.type_text("apple");
+    app.until("the matches", |app| app.window().get_count() == "2 / 3");
+    assert_eq!(spoken(&app), before);
+    half_a_second();
+    assert_eq!(spoken(&app), "2 matches");
+
+    app.press(Key::DownArrow);
+    assert!(spoken(&app).starts_with("apple"), "{}", spoken(&app));
+    app.press(Key::Escape);
+    app.until("everything", |app| app.window().get_count() == "3");
+    half_a_second();
+    assert!(!spoken(&app).contains("match"), "{}", spoken(&app));
+}
+
+#[test]
+fn a_move_right_after_a_search_is_not_talked_over() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.type_text("apple");
+    app.until("the matches", |app| app.lines().len() == 2);
+    app.press(Key::DownArrow);
+    half_a_second();
+    assert_eq!(app.window().get_status(), "");
+}
+
+#[test]
+fn the_matches_are_told_in_the_language_of_the_window() {
+    let settings = Settings {
+        language: "de".into(),
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.on_event(HOTKEY);
+    app.copy("apple");
+    app.until("the copy", |app| app.lines().len() == 1);
+    app.type_text("apple");
+    app.until("the match", |app| app.window().get_count() == "1 / 1");
+    half_a_second();
+    assert_eq!(app.window().get_status(), "1 Treffer");
 }
 
 // The clock of the worker stands still while a Mac sleeps.
