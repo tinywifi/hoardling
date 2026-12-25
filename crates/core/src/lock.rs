@@ -314,12 +314,20 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockE
         .to_str()
         .ok_or(io::ErrorKind::InvalidInput)
         .map_err(io::Error::from)?;
+    // Stays open and locked until the new file takes over, or a clip that another program adds in
+    // between would be lost. Nothing else here may open the history in that time: on Linux and
+    // macOS the lock ends as soon as this program closes the file anywhere.
     let conn = open(db, from)?;
+    conn.execute_batch("PRAGMA main.locking_mode = EXCLUSIVE")?;
     // A log beside the new file would be replayed into it, so it has to be gone, not only empty.
     let mode: String = conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
     if mode != "delete" {
         return Err(sqlite_error(ffi::SQLITE_BUSY));
     }
+    // Changes nothing, but as a write it takes the lock in every mode. It also takes over a
+    // journal that a crash left here, with a readable page, so that closing deletes it.
+    let version: i64 = conn.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
+    conn.execute_batch(&format!("PRAGMA main.user_version = {version}"))?;
     step(1);
     create(&new, db)?;
     conn.execute("ATTACH ?1 AS new KEY ''", [new_name])?;
@@ -337,28 +345,23 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockE
         conn.execute_batch("PRAGMA new.max_page_count = 20")?;
     }
     conn.query_row("SELECT sqlcipher_export('new')", [], |_| Ok(()))?;
-    let version: i64 = conn.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
     conn.execute_batch(&format!("PRAGMA new.user_version = {version}; DETACH new;"))?;
-    let wanted = contents(&conn)?;
-    conn.close().map_err(|(_, e)| e)?;
     step(2);
 
-    // An earlier crash can leave a journal that SQLite no longer needs, with readable pages.
-    remove(&beside(db, "-journal"))?;
-    remove(&beside(db, "-wal"))?;
-
-    let conn = open(&new, to)?;
-    let state: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    if state != "ok" || contents(&conn)? != wanted {
+    let copied = open(&new, to)?;
+    let state: String = copied.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if state != "ok" || contents(&copied)? != contents(&conn)? {
         return Err(LockError::CopyFailed);
     }
-    conn.close().map_err(|(_, e)| e)?;
+    copied.close().map_err(|(_, e)| e)?;
     // Encrypted without its key file, the history would be lost.
     if let Some(key) = to {
         KeyFile::read(db)?.confirm(key)?;
     }
     settle(&new)?;
     step(3);
+    // Windows does not rename an open file, so the lock ends just before the swap.
+    conn.close().map_err(|(_, e)| e)?;
     Ok(())
 }
 
@@ -648,20 +651,29 @@ thread_local! {
     static FAULTS: std::cell::Cell<Faults> = const {
         std::cell::Cell::new(Faults { crash_at: 0, no_links: false, full_disk: false })
     };
+    static MEANWHILE: std::cell::RefCell<Box<dyn Fn(u8)>> = std::cell::RefCell::new(Box::new(|_| {}));
 }
 
-// A test unwinds from here, so that nothing after it runs, as in a crash.
+// A test does something here that comes from another program, or unwinds, so that nothing after it
+// runs, as in a crash.
 fn step(_at: u8) {
     #[cfg(test)]
-    if FAULTS.get().crash_at == _at {
-        std::panic::resume_unwind(Box::new(_at));
+    {
+        MEANWHILE.with_borrow(|run| run(_at));
+        if FAULTS.get().crash_at == _at {
+            std::panic::resume_unwind(Box::new(_at));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::ErrorCode;
+    use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::rc::Rc;
+    use std::time::Duration;
 
     const CLIPS: i64 = 300;
 
@@ -677,6 +689,14 @@ mod tests {
         no_links: false,
         full_disk: false,
     };
+
+    // Runs `other` at every step of a change.
+    fn meanwhile<T>(other: impl Fn(u8) + 'static, run: impl FnOnce() -> T) -> T {
+        MEANWHILE.set(Box::new(other));
+        let result = run();
+        MEANWHILE.set(Box::new(|_| {}));
+        result
+    }
 
     fn history(folder: &Path) -> PathBuf {
         let db = folder.join("h.db");
@@ -778,6 +798,86 @@ mod tests {
             };
             assert_eq!(files(dir.path()), wanted, "{case}");
         }
+    }
+
+    // It would be missing from the new history, or readable in a log beside it.
+    #[test]
+    fn nobody_adds_a_clip_during_a_change() {
+        for (on, no_links) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (dir, crashed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (db, key) = if on {
+                let db = history(dir.path());
+                let key = DbKey::random().unwrap();
+                write_check(&db, &key);
+                (db, key)
+            } else {
+                encrypted(dir.path())
+            };
+            let (path, folder) = (db.clone(), crashed.path().to_owned());
+            let old = (!on).then(|| DbKey::from_bytes(key.bytes()).unwrap());
+            let tries = Rc::new(Cell::new(0));
+            let counted = tries.clone();
+            let add = move |at| {
+                if at > 3 {
+                    return;
+                }
+                let refused = open(&path, old.as_ref()).and_then(|conn| {
+                    conn.busy_timeout(Duration::ZERO)?;
+                    Ok(conn.execute("INSERT INTO clips VALUES (NULL, 'late')", [])?)
+                });
+                let Err(LockError::Db(e)) = refused else {
+                    panic!("on: {on}, no links: {no_links}, step {at}: {refused:?}")
+                };
+                assert_eq!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+                counted.set(counted.get() + 1);
+                // What a crash would leave, with the locked history still open.
+                if at == 3 {
+                    for name in files(path.parent().unwrap()) {
+                        fs::copy(path.with_file_name(&name), folder.join(name)).unwrap();
+                    }
+                }
+            };
+            let (from, to) = if on {
+                (None, Some(&key))
+            } else {
+                (Some(&key), None)
+            };
+            let faults = Faults { no_links, ..FINE };
+            with(faults, || {
+                meanwhile(add, || switch(&db, from, to).unwrap());
+            });
+            assert_eq!(tries.get(), 3);
+            assert_whole(&db, to);
+            let wanted: &[&str] = if on { &["h.db", "h.db.key"] } else { &["h.db"] };
+            assert_eq!(files(dir.path()), wanted);
+
+            let db = crashed.path().join("h.db");
+            clean_up(&db).unwrap();
+            assert_whole(&db, from);
+            if on {
+                write_check(&db, &key);
+            }
+            switch(&db, from, to).unwrap();
+            assert_whole(&db, to);
+            assert_eq!(files(crashed.path()), wanted);
+        }
+    }
+
+    #[test]
+    fn a_copy_that_lacks_a_clip_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, key) = encrypted(dir.path());
+        let new = beside(&db, ".new");
+        let lose = move |at| {
+            if at == 2 {
+                let conn = open(&new, None).unwrap();
+                conn.execute("DELETE FROM clips WHERE id = 5", []).unwrap();
+            }
+        };
+        let refused = meanwhile(lose, || decrypt(&db, &key));
+        assert!(matches!(refused, Err(LockError::CopyFailed)));
+        assert_whole(&db, Some(&key));
+        assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
     }
 
     #[test]
