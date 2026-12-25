@@ -641,6 +641,7 @@ fn a_rebuilt_index_leaves_out_only_the_clips_that_cannot_be_read() {
                 .collect::<Result<_, _>>()
                 .unwrap();
             assert!(indexed.len() < CLIPS as usize, "{what}: not rebuilt");
+            assert!(readable.len() > CLIPS as usize / 2, "{what}: {readable:?}");
             let left_out: Vec<_> = readable.difference(&indexed).collect();
             // It has no text.
             assert!(
@@ -889,14 +890,21 @@ fn a_limit_on_the_size_of_a_file_is_told_as_a_full_drive() {
     for (task, readable, kilobytes) in [
         ("open", true, 16),
         ("open", false, 16),
+        ("start", true, 64),
+        ("start", false, 64),
         ("encrypt", true, 256),
         ("decrypt", false, 256),
     ] {
+        let anew = task == "start";
+        let task = if anew { "open" } else { task };
         let dir = tempfile::tempdir().unwrap();
         let path = encrypted(dir.path());
         if readable {
             fs::write(&path, &sample().plain).unwrap();
             fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+        }
+        if anew {
+            fs::remove_file(&path).unwrap();
         }
         let before = files_in(dir.path());
         let limited = format!(
@@ -917,8 +925,10 @@ fn a_limit_on_the_size_of_a_file_is_told_as_a_full_drive() {
             "{task} {readable}: {said}"
         );
         let left = names(dir.path());
-        assert!(left.iter().eq(before.keys()), "{task} {readable}: {left:?}");
-        if task == "open" {
+        if !anew {
+            assert!(left.iter().eq(before.keys()), "{task} {readable}: {left:?}");
+        }
+        if task == "open" && !anew {
             assert!(files_in(dir.path()) == before, "{readable}");
         }
         let store = if readable {
@@ -926,6 +936,10 @@ fn a_limit_on_the_size_of_a_file_is_told_as_a_full_drive() {
         } else {
             open(&path)
         };
+        if anew {
+            assert!(previews(&store, 1).is_empty(), "{readable}");
+            continue;
+        }
         assert!(everything(&store) == wanted, "{task} {readable}");
     }
 }

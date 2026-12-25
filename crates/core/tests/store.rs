@@ -1,4 +1,4 @@
-use hoardling_core::lock::Found;
+use hoardling_core::lock::{Found, LockError};
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Origin, Query, Rescue, Store,
 };
@@ -638,7 +638,11 @@ fn locked_is_an_error_not_a_reset() {
         .unwrap();
     let before = fs::read(&path).unwrap();
 
-    assert!(Store::open(&path).is_err());
+    let refused = Store::open(&path).err();
+    assert!(
+        matches!(refused, Some(Error::Lock(LockError::Busy))),
+        "{refused:?}"
+    );
 
     let after = fs::read(&path).unwrap();
     assert_eq!(before, after);

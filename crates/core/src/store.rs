@@ -957,12 +957,14 @@ impl Store {
     /// Only one store should do this for a history at a time. Two of them can take
     /// a healthy search index for damaged, and it is then made again.
     pub fn compact(&mut self, pages: u32) -> Result<CleanUp, Error> {
-        let pending = self.meta(SCRUB_KEY)?;
-        if pending.is_none() && (self.free_pages()? == 0 || self.is_damaged()?) {
-            return self.all_done();
-        }
         let pages = pages.min(FREE_PAGES_PER_DELETE);
-        let step = self.background_step(|store| store.compact_step(pending, pages))?;
+        let step = self.background_step(|store| {
+            let pending = store.meta(SCRUB_KEY)?;
+            if pending.is_none() && (store.free_pages()? == 0 || store.is_damaged()?) {
+                return store.all_done();
+            }
+            store.compact_step(pending, pages)
+        })?;
         Ok(step.unwrap_or(CleanUp::Locked))
     }
 
@@ -1338,7 +1340,6 @@ impl Store {
 // All that a connection needs before it is used, also one that is opened again
 // after damage.
 fn set_up(conn: &mut Connection, of: &Conn) -> Result<(), Error> {
-    conn.busy_handler(Some(wait_for_lock))?;
     // First, because it is all that can be read of a layout with something
     // in it that this SQLite does not know. The rest would call it damage.
     schema_version(conn, MIGRATIONS)?;
@@ -1362,8 +1363,7 @@ fn set_up(conn: &mut Connection, of: &Conn) -> Result<(), Error> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     crate::search::add_functions(conn)?;
     of.stop_at.watch(conn)?;
-    migrate(conn, MIGRATIONS, of.aside.as_deref())?;
-    Ok(tune(conn, of.in_step)?)
+    migrate(conn, MIGRATIONS, of.aside.as_deref())
 }
 
 // A step of work that nobody waits for does not wait for a lock either, and
@@ -2047,7 +2047,7 @@ mod tests {
     use super::*;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::collections::BTreeMap;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
     use std::process::{Command, Stdio};
     use std::{env, fs, thread};
 
@@ -2323,25 +2323,28 @@ mod tests {
         assert_eq!(done.plain_copy, None);
     }
 
-    // An encrypted history in which clip 1 cannot be read.
+    // An encrypted history that was started a moment ago, and in which clip 1 cannot be read.
     fn with_a_damaged_page(dir: &Path) -> Store {
         let path = dir.join("clips.db");
-        let mut store = Store::open(&path).unwrap().store;
+        let started = Store::open(&path).unwrap().store.encrypt(PASSWORD);
+        let key = started.store.unwrap().conn.close().unwrap();
+        fs::remove_file(&path).unwrap();
+        let mut store = Store::open_with(&path, &key).unwrap().store;
         for i in 1..CLIPS {
             store
                 .add(&clip(&format!("clip {i} {}", "x".repeat(2000))))
                 .unwrap();
         }
-        let mut store = store.encrypt(PASSWORD).store.unwrap();
         let sql = "SELECT pageno FROM dbstat WHERE name = 'formats' AND pagetype = 'leaf'
                    ORDER BY path";
         let page = store.conn.raw().query_row(sql, [], |r| r.get::<_, i64>(0));
-        let page = page.unwrap() as usize;
-        let key = store.conn.close().unwrap();
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[(page - 1) * 4096..page * 4096].fill(0xa5);
-        fs::write(&path, bytes).unwrap();
-        Store::open_with(&path, &key).unwrap().store
+        let page = page.unwrap() as u64;
+        assert!(store.empty_log().unwrap());
+        store.conn.raw().release_memory().unwrap();
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start((page - 1) * 4096)).unwrap();
+        file.write_all(&[0xa5; 4096]).unwrap();
+        store
     }
 
     // Within a step nobody waits for a lock, and the log is copied sooner.
@@ -2386,6 +2389,17 @@ mod tests {
             assert!(!path.exists());
         }
         fs::rename(&away, &path).unwrap();
+
+        // A step in the background does not wait for another program, and tries it again later.
+        let other = Connection::open(&path).unwrap();
+        store.conn.key().unwrap().apply(&other).unwrap();
+        other
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE; COMMIT")
+            .unwrap();
+        let started = Instant::now();
+        assert_eq!(store.compact(1).unwrap(), CleanUp::Locked);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        other.close().unwrap();
         store.add(&clip("somewhere")).unwrap();
         assert_eq!(previews(&store).len(), CLIPS);
     }

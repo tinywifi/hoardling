@@ -69,6 +69,7 @@ impl Conn {
     }
 
     fn make_ready(&self, conn: &mut Connection) -> Result<(), Error> {
+        tune(conn, self.in_step)?;
         // Closing the last connection copies the log into the history. If that cannot be opened, no
         // file may change.
         let no_copy = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
