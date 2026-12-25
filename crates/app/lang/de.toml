@@ -1134,3 +1134,14 @@ other = "{count} Zeilen"
 [say.edit.bytes]
 one = "{count} Byte"
 other = "{count} Bytes"
+
+[say.external]
+unsupported = "In einem anderen Programm lassen sich nur Text und PNG-Bilder bearbeiten, und nur bis zur maximalen Clipgröße."
+full = "Der Datenträger ist voll, deshalb wurde der Clip nicht geöffnet. Schaffen Sie Platz und versuchen Sie es erneut."
+not-private = "Das Laufwerk kann die Datei nicht vor anderen Konten schützen, deshalb wurde der Clip nicht geöffnet. Dafür braucht es ein Laufwerk mit NTFS unter Windows oder APFS unter macOS."
+no-file = "Der Clip ließ sich nicht in eine Datei schreiben und wurde deshalb nicht geöffnet. Versuchen Sie es erneut."
+no-program = "Der Clip ließ sich nicht in einem anderen Programm öffnen. Wählen Sie in den Einstellungen unter „Programm zum Bearbeiten“ ein Programm aus."
+batch-file = "Eine Batchdatei kann keine Clips bearbeiten. Wählen Sie in den Einstellungen unter „Programm zum Bearbeiten“ das Programm selbst aus."
+not-utf8 = "Was Sie gespeichert haben, ist kein Text in UTF-8, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als UTF-8. Ihre Datei liegt noch hier: {path}"
+not-png = "Was Sie gespeichert haben, ist kein PNG-Bild, deshalb wurde der Clip nicht geändert. Speichern Sie es erneut als PNG. Ihre Datei liegt noch hier: {path}"
+too-large = "Was Sie gespeichert haben, ist größer als die maximale Clipgröße, deshalb wurde der Clip nicht geändert. Verkleinern Sie es und speichern Sie es erneut. Ihre Datei liegt noch hier: {path}"

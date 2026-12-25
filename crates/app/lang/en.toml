@@ -509,3 +509,14 @@ other = "{count} lines"
 [say.edit.bytes]
 one = "{count} byte"
 other = "{count} bytes"
+
+[say.external]
+unsupported = "Only text and PNG images can be edited in another program, and only up to the maximum clip size."
+full = "The disk is full, so the clip was not opened. Free up space, then try again."
+not-private = "The drive cannot keep the file from other accounts, so the clip was not opened. That needs a drive with NTFS on Windows or APFS on macOS."
+no-file = "The clip could not be written to a file, so it was not opened. Try again."
+no-program = "The clip could not be opened in another program. Choose a program in the settings under “Program for editing”."
+batch-file = "A batch file cannot edit clips. Choose the program itself in the settings under “Program for editing”."
+not-utf8 = "What you saved is not UTF-8 text, so the clip was not changed. Save it again as UTF-8. Your file is still here: {path}"
+not-png = "What you saved is not a PNG image, so the clip was not changed. Save it again as PNG. Your file is still here: {path}"
+too-large = "What you saved is larger than the maximum clip size, so the clip was not changed. Make it smaller and save it again. Your file is still here: {path}"
