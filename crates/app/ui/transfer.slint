@@ -314,7 +314,9 @@ component Backups inherits Described {
             Transfer.marked = Transfer.backups[root.current].id;
         }
         let top = root.current * Theme.row;
-        rows.content-y = clamp(rows.content-y, rows.visible-height - top - Theme.row, -top);
+        // As little as it takes to bring the whole row into view.
+        let low = max(-top, rows.visible-height - top - Theme.row);
+        rows.content-y = min(0, clamp(rows.content-y, -top, low));
     }
 
     function pick() {

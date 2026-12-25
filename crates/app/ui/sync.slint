@@ -8,6 +8,7 @@ export component Words inherits VerticalLayout {
     in property <string> text;
     in property <color> ink: Theme.text;
 
+    vertical-stretch: 0;
     padding: Theme.gap;
     padding-top: 4px;
     padding-bottom: 4px;
@@ -21,6 +22,7 @@ export component Words inherits VerticalLayout {
 
 // The buttons under a page, the harmless one first.
 export component Buttons inherits HorizontalLayout {
+    vertical-stretch: 0;
     padding: Theme.gap;
     padding-bottom: 0;
     spacing: Theme.gap;
