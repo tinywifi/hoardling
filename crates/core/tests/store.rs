@@ -1513,6 +1513,24 @@ fn clips_that_are_only_in_a_long_log_survive_a_crash_and_a_clean_end() {
 }
 
 #[test]
+fn a_start_after_a_crash_does_not_copy_a_long_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("clips.db")).unwrap().store;
+    for i in 0..30 {
+        store.add(&image(i)).unwrap();
+    }
+    let crashed = tempfile::tempdir().unwrap();
+    for (name, bytes) in files_in(dir.path()) {
+        fs::write(crashed.path().join(name), bytes).unwrap();
+    }
+    let path = crashed.path().join("clips.db");
+    let _store = Store::open(&path).unwrap().store;
+    assert!(fs::metadata(&path).unwrap().len() < 1_000_000);
+    let log = fs::metadata(crashed.path().join("clips.db-wal")).unwrap();
+    assert!(log.len() > 9_000_000);
+}
+
+#[test]
 fn deleted_text_leaves_a_long_log_too() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");

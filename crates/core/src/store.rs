@@ -1139,10 +1139,11 @@ impl Store {
         // First, because it is all that can be read of a layout with something
         // in it that this SQLite does not know. The rest would call it damage.
         schema_version(&conn, MIGRATIONS)?;
+        // The next line writes, which after a crash would copy a log of 4 MB.
+        conn.pragma_update(None, "wal_autocheckpoint", LOG_PAGES)?;
         // Has to come before anything is written; it cannot be changed later.
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "wal_autocheckpoint", LOG_PAGES)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         // On macOS a plain fsync leaves the data in the cache of the drive, and
         // a power cut could then damage the file. Does nothing elsewhere.
