@@ -284,6 +284,9 @@ too-many = "parts left out because there were too many: {count}"
 formatted = "damaged formatted text: {count}"
 picture = "damaged picture: {count}"
 files = "damaged list of files: {count}"
+damaged = "damaged clips: {count}"
+too-deep = "in too many groups inside each other: {count}"
+soon = "were about to be deleted: {count}"
 other-computer = "lists files on another computer: {count}"
 unknown = "other reasons: {count}"
 
@@ -348,8 +351,8 @@ one = "Added {count} clip."
 other = "Added {count} clips."
 
 [say.transfer.merged]
-one = "Merged {count} clip with one you already had."
-other = "Merged {count} clips with ones you already had."
+one = "Merged {count} clip with one you already had, whose content and formatting stayed as they were."
+other = "Merged {count} clips with ones you already had, whose content and formatting stayed as they were."
 
 [say.transfer.skipped]
 one = "Skipped {count} clip or part of a clip: {reasons}."

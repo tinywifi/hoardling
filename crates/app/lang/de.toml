@@ -909,6 +909,9 @@ too-many = "wegen zu großer Anzahl ausgelassene Teile: {count}"
 formatted = "beschädigter formatierter Text: {count}"
 picture = "beschädigtes Bild: {count}"
 files = "beschädigte Dateiliste: {count}"
+damaged = "beschädigte Clips: {count}"
+too-deep = "in zu vielen ineinander liegenden Gruppen: {count}"
+soon = "sollten bald gelöscht werden: {count}"
 other-computer = "Dateien auf einem anderen Computer: {count}"
 unknown = "andere Gründe: {count}"
 
@@ -973,8 +976,8 @@ one = "{count} Clip hinzugefügt."
 other = "{count} Clips hinzugefügt."
 
 [say.transfer.merged]
-one = "{count} Clip mit einem vorhandenen zusammengeführt."
-other = "{count} Clips mit vorhandenen zusammengeführt."
+one = "{count} Clip mit einem vorhandenen zusammengeführt, dessen Inhalt und Formatierung unverändert blieben."
+other = "{count} Clips mit vorhandenen zusammengeführt, deren Inhalt und Formatierung unverändert blieben."
 
 [say.transfer.skipped]
 one = "{count} Clip oder Teil eines Clips übersprungen: {reasons}."

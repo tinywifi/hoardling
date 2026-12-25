@@ -196,9 +196,9 @@ Any database file can also be picked by hand, which is how it works on macOS.
 The import reads a temporary copy, so the original is never opened for writing
 and Ditto can stay running. It brings over every stored format, the original
 dates, groups and the "never delete" mark. Clips already in Hoardling are merged,
-so importing twice adds nothing. At the end it says how many clips were added,
-merged and skipped, and why. An encrypted or unknown database version is refused
-with a clear message, not half imported.
+so importing twice adds nothing. They keep the formats they have. At the end it
+says how many clips were added, merged and skipped, and why. An encrypted or
+unknown database version is refused with a clear message, not half imported.
 
 An import adds all of its clips or none: if it is cancelled, or the file turns out
 to be cut off, the history is as it was. Each clip goes to the place of its own date

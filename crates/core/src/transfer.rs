@@ -81,9 +81,11 @@ impl Store {
     /// more at the end, and cancels the import by returning false.
     ///
     /// Each clip goes to where its own date belongs in the list. One that is there
-    /// already keeps the later of its two dates, and its group, title and origin.
-    /// It gets a group or a title only if it has none, and is kept if either of
-    /// the two was. One that was deleted a short while ago comes back.
+    /// already keeps the later of its two dates, and its group, title, origin and
+    /// formats. It gets a group or a title only if it has none, and is kept if either
+    /// of the two was. A format that only the arriving one has, such as HTML beside
+    /// the same text, is not taken over, and `skipped` does not tell. One that was
+    /// deleted a short while ago comes back.
     ///
     /// Nobody else can write to the history until this returns: their calls fail
     /// after two seconds. Reading goes on as always.
