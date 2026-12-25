@@ -22,6 +22,11 @@ const TIME_LIMIT: Duration = Duration::from_millis(250);
 /// and each may take 1 MiB. A hundred ordinary ones take less than half of this.
 const MEMORY_LIMIT: usize = 16 << 20;
 
+/// To find out which patterns fit every text, also for all of them together. Without
+/// it a thousand slow ones would hold up every start for a minute. Those after it are
+/// taken as they are, and one that does fit every text then lets nothing be saved.
+const CHECK_LIMIT: Duration = Duration::from_secs(1);
+
 /// An app, by what the system tells about it.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct App {
@@ -478,6 +483,12 @@ struct OnlyApps {
     apps: Vec<AppName>,
 }
 
+/// What is left of the limits that all patterns share.
+struct Left {
+    room: usize,
+    clock: Clock,
+}
+
 struct Pattern {
     rule: String,
     /// The rule as `regex` has it.
@@ -489,11 +500,11 @@ struct Pattern {
 }
 
 impl Pattern {
-    fn new(pattern: &str, app: Option<AppName>, room: &mut usize) -> Result<Pattern, Reason> {
+    fn new(pattern: &str, app: Option<AppName>, left: &mut Left) -> Result<Pattern, Reason> {
         // `R` lets `^` and `$` see the line ends of Windows.
         let mut compile = |pattern: String| {
             let used = format!("(?R){pattern}");
-            let regex = bounded::Pattern::within(room, &used);
+            let regex = bounded::Pattern::within(&mut left.room, &used);
             regex.map(|regex| (used, regex))
         };
         let as_seen = markup::as_seen(pattern);
@@ -501,11 +512,12 @@ impl Pattern {
         let finds_hidden = as_seen.is_some() || by_code.iter().any(|part| pattern.contains(part));
         // Little is left of a pattern for hidden letters without them.
         let as_seen = as_seen.and_then(|seen| compile(seen).ok());
-        let (used, regex) = match as_seen.filter(|(_, regex)| !fits_everything(regex)) {
-            Some(usable) => usable,
-            None => compile(pattern.to_string())
-                .map_err(|e| e.map_or(Reason::TooMuchMemory, Reason::bad_pattern))?,
-        };
+        let (used, regex) =
+            match as_seen.filter(|(_, regex)| !fits_everything(regex, &mut left.clock)) {
+                Some(usable) => usable,
+                None => compile(pattern.to_string())
+                    .map_err(|e| e.map_or(Reason::TooMuchMemory, Reason::bad_pattern))?,
+            };
         if fits_nothing(pattern) {
             return Err(Reason::FitsNothing);
         }
@@ -615,11 +627,10 @@ fn fits_nothing(pattern: &str) -> bool {
 /// The pattern fits an empty text, a short one, one with every sign of a keyboard
 /// and one without any of them. `^\s*$|\d{6}` and `^.{0,20}$` do not, and they are
 /// there to leave out some copies.
-fn fits_everything(pattern: &bounded::Pattern) -> bool {
+fn fits_everything(pattern: &bounded::Pattern, clock: &mut Clock) -> bool {
     let every_letter: String = (' '..='~').chain('\u{e000}'..'\u{e400}').collect();
     let text = [&*every_letter; 3].join("\n");
-    let mut clock = Clock::until(Instant::now() + TIME_LIMIT);
-    let mut fits = |text| pattern.is_match(text, &mut clock) == Ok(true);
+    let mut fits = |text| pattern.is_match(text, clock) == Ok(true);
     fits("") && fits("a") && fits(&text) && fits(&"\u{e000}".repeat(text.len()))
 }
 
@@ -983,11 +994,11 @@ fn page_phrase(text: &str) -> Result<Option<Phrase>, Reason> {
     Ok(phrase)
 }
 
-fn skip_pattern(spec: &PatternSpec, room: &mut usize) -> Result<Option<Pattern>, Reason> {
+fn skip_pattern(spec: &PatternSpec, left: &mut Left) -> Result<Option<Pattern>, Reason> {
     let app = spec.app.as_deref().map_or(Ok(None), AppName::new)?;
     if !spec.pattern.trim().is_empty() {
-        let pattern = Pattern::new(&spec.pattern, app, room)?;
-        if fits_everything(&pattern.regex) {
+        let pattern = Pattern::new(&spec.pattern, app, left)?;
+        if fits_everything(&pattern.regex, &mut left.clock) {
             return Err(Reason::FitsEverything);
         }
         return Ok(Some(pattern));
@@ -1012,11 +1023,11 @@ fn formats_rule(spec: &AppFormats) -> Result<Option<(AppName, Wanted)>, Reason> 
     both(AppName::new(&spec.app)?, wanted)
 }
 
-fn file_rule(spec: &FileRule, room: &mut usize) -> Result<Option<(Test, Vec<String>)>, Reason> {
+fn file_rule(spec: &FileRule, left: &mut Left) -> Result<Option<(Test, Vec<String>)>, Reason> {
     let app = spec.app.as_deref().map_or(Ok(None), AppName::new)?;
     let pattern = spec.pattern.as_deref().filter(|p| !p.trim().is_empty());
     let test = match (pattern, app) {
-        (Some(pattern), app) => Some(Test::Pattern(Pattern::new(pattern, app, room)?)),
+        (Some(pattern), app) => Some(Test::Pattern(Pattern::new(pattern, app, left)?)),
         (None, app) => app.map(Test::App),
     };
     let group = filled(&spec.group);
@@ -1142,10 +1153,14 @@ fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, No
 impl Rules {
     /// Leaves out the rules that cannot be used, and tells which they are.
     pub fn compile(spec: &RuleSpec) -> (Rules, Vec<Problem>) {
-        Rules::compile_within(MEMORY_LIMIT, spec)
+        let left = Left {
+            room: MEMORY_LIMIT,
+            clock: Clock::until(Instant::now() + CHECK_LIMIT),
+        };
+        Rules::compile_within(left, spec)
     }
 
-    fn compile_within(mut room: usize, spec: &RuleSpec) -> (Rules, Vec<Problem>) {
+    fn compile_within(mut left: Left, spec: &RuleSpec) -> (Rules, Vec<Problem>) {
         let mut problems = Vec::new();
         let p = &mut problems;
         let app = |text: &String| AppName::new(text);
@@ -1157,11 +1172,11 @@ impl Rules {
             skip_windows: usable(RuleList::SkipWindows, &spec.skip_windows, p, phrase),
             skip_pages: usable(RuleList::SkipPages, &spec.skip_pages, p, page),
             patterns: usable(RuleList::SkipPatterns, &spec.skip_patterns, p, |spec| {
-                skip_pattern(spec, &mut room)
+                skip_pattern(spec, &mut left)
             }),
             app_formats: usable(RuleList::AppFormats, &spec.app_formats, p, formats_rule),
             file_rules: usable(RuleList::FileRules, &spec.file_rules, p, |spec| {
-                file_rule(spec, &mut room)
+                file_rule(spec, &mut left)
             }),
             time: TIME_LIMIT,
         };
@@ -2914,7 +2929,11 @@ mod tests {
             skip_patterns: many(&ORDINARY, 100),
             ..Default::default()
         };
-        assert_eq!(Rules::compile_within(MEMORY_LIMIT / 2, &ordinary).1, []);
+        let within = |room: usize, spec: &RuleSpec| {
+            let clock = Clock::until(Instant::now() + Duration::from_secs(60));
+            Rules::compile_within(Left { room, clock }, spec)
+        };
+        assert_eq!(within(MEMORY_LIMIT / 2, &ordinary).1, []);
 
         let secret = "x".repeat(16_000);
         let (r, problems) = Rules::compile(&RuleSpec {
@@ -2940,12 +2959,36 @@ mod tests {
                 skip_patterns: many(&[pattern], 5),
                 ..Default::default()
             };
-            let (_, problems) = Rules::compile_within(3 << 20, &spec);
+            let (_, problems) = within(3 << 20, &spec);
             let reasons = problems.into_iter().map(|p| p.reason);
             reasons.map(|r| r == Reason::TooMuchMemory).collect()
         };
         assert_eq!(reasons(r"\w{1000}"), [false, false, false, true, true]);
         assert_eq!(reasons("("), [false; 5]);
+    }
+
+    #[test]
+    fn patterns_share_the_time_to_find_out_what_they_fit() {
+        let slow = pat(r"(?s)^(?:(?:.?){20})*$", None);
+        let started = Instant::now();
+        Rules::compile(&RuleSpec {
+            skip_patterns: vec![slow; 60],
+            ..Default::default()
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // Nobody is told about this one, but it still lets nothing through.
+        let late = Left {
+            room: MEMORY_LIMIT,
+            clock: Clock::until(Instant::now()),
+        };
+        let spec = RuleSpec {
+            skip_patterns: vec![pat(".*", None)],
+            ..Default::default()
+        };
+        let (r, problems) = Rules::compile_within(late, &spec);
+        assert_eq!(problems, []);
+        assert!(!r.allows_text("a", &App::default()));
     }
 
     #[test]
