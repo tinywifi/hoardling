@@ -83,19 +83,20 @@ export global Groups {
 
     // Belongs after every change of the rows. `row` is where the one with `marked-id` stands now, or
     // after a change that a person made here the one to go on with. It is -1 if there is none, and when
-    // the screen or another list opens. `best` is the one to mark if there is no reason for another.
+    // the screen or another list opens. `best` is the one to mark instead, and for whoever types.
     public function settle(row: int, best: int, typing: bool) {
-        if row < 0 || (typing && !self.by-hand) {
-            self.by-hand = false;
-            self.marked = best;
-        } else {
-            self.marked = row;
+        // The line for a new group stays marked while its name is written.
+        let stays = row >= 0 && (!typing || (self.by-hand && self.marked-id == "new"));
+        self.marked = stays ? row : best;
+        self.by-hand = self.by-hand && stays;
+        if typing || row < 0 {
+            self.notice = "";
         }
         if typing {
             self.keys += 1;
-        }
-        if typing || row < 0 {
-            self.notice = "";
+        } else if row < 0 || self.rows[self.marked].id != self.marked-id {
+            // Nobody went to this row, so it has to be seen first.
+            self.keys += 1;
         }
         self.name-mark(row < 0);
     }
@@ -211,10 +212,17 @@ export component GroupsScreen inherits Rectangle {
 
     property <PickRow> now: Groups.rows[Groups.marked];
     property <GroupStep> step: Groups.step;
+    property <string> marked-id: Groups.marked-id;
 
     changed step => {
         if self.step == GroupStep.pick {
             Groups.text-y = 0;
+            root.search();
+        }
+    }
+    // The line in focus may have gone with the group that it was for.
+    changed marked-id => {
+        if self.step == GroupStep.pick {
             root.search();
         }
     }
@@ -268,7 +276,10 @@ export component GroupsScreen inherits Rectangle {
         changed page => { Groups.page = self.page; }
         nothing: Groups.nothing;
         locked: Groups.step != GroupStep.pick;
-        picked(row) => { Groups.go-to(row); }
+        picked(row) => {
+            Groups.go-to(row);
+            root.search();
+        }
         chosen(row) => { Groups.choose(Groups.rows[row].id); }
     }
 

@@ -1689,6 +1689,26 @@ fn clips_move_with_a_part_of_the_name_and_enter() {
 }
 
 #[test]
+fn typing_marks_the_best_group_wherever_the_mark_was() {
+    let fixture = Fixture::with(|state| state.pick = Pick::MoveClips(3));
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::DownArrow);
+    assert_eq!(fixture.marked(), "10");
+    // "re" is in "Recipes" around it too, so it is still in the list.
+    fixture.type_text("re");
+    fixture.row(10);
+    assert_eq!(fixture.marked(), "9");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["clips into 9"]);
+
+    // The line for a new group was only the best one while there was no other.
+    fixture.type_text("x");
+    assert_eq!(fixture.marked(), "new");
+    fixture.press(Key::Backspace);
+    assert_eq!(fixture.marked(), "9");
+}
+
+#[test]
 fn the_best_match_stands_first() {
     let fixture = Fixture::with(|state| {
         state.pick = Pick::Rename;
@@ -2272,6 +2292,74 @@ fn a_held_key_acts_once() {
     hold(Key::Return);
     assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
     assert!(fixture.calls().is_empty());
+}
+
+#[test]
+fn a_click_in_the_list_gives_the_keys_back_to_it() {
+    let fixture = Fixture::with(|state| state.open = Some(2));
+    fixture.resize(720.0, 600.0);
+    fixture.tab_to("New group");
+    // This one has no such line.
+    fixture.click_row("nowhere");
+    assert!(fixture.frame.get_searching());
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["open nowhere"]);
+    // These two have the same lines.
+    fixture.click_row("8");
+    fixture.tab_to("Rename group");
+    fixture.click_row("12");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["open 12"]);
+
+    // The group is gone, and with the last one all the lines.
+    fixture.tab_to("Rename group");
+    fixture.change(|groups| groups.retain(|group| group.id != 12));
+    assert!(fixture.frame.get_searching());
+    fixture.tab_to("Rename group");
+    fixture.change(|groups| groups.clear());
+    fixture.type_text("Work");
+    assert_eq!(fixture.frame.get_query(), "Work");
+}
+
+#[test]
+fn the_mark_is_in_view_wherever_it_goes_by_itself() {
+    let fixture = Fixture::with(|state| state.groups = many_groups());
+    let scroll = |by: f32| {
+        fixture.send(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(100.0, 200.0),
+            delta_x: 0.0,
+            delta_y: by,
+        });
+    };
+    let in_view = || {
+        let row = area_of(&fixture.selected());
+        assert!(row.y >= 49.0 && row.y + row.height <= 408.0, "{row:?}");
+    };
+    // The list of places opens on "Top level", far above what was clicked.
+    scroll(-4000.0);
+    fixture.click(&fixture.built()[5]);
+    fixture.click(&fixture.button("Move group"));
+    assert_eq!(fixture.marked(), "nowhere");
+    in_view();
+
+    // The group around the deleted one is marked, which was scrolled away.
+    show(&fixture.frame, &fixture.state, Pick::Open, None);
+    scroll(-4000.0);
+    let rows = fixture.built();
+    let id = |row: &ElementHandle| {
+        let label = row.accessible_label().unwrap();
+        let name = label.split(", ").next().unwrap().to_string();
+        name.trim_start_matches("Project ").parse::<i64>().unwrap()
+    };
+    let last = rows[3..13].iter().find(|row| id(row) % 10 == 0).unwrap();
+    let last = id(last);
+    fixture.click(rows.iter().find(|row| id(row) == last).unwrap());
+    scroll(-900.0);
+    fixture.press(Key::Delete);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("deleted {last}, clips false")]);
+    assert_eq!(fixture.marked(), (last - 1).to_string());
+    in_view();
 }
 
 #[test]
