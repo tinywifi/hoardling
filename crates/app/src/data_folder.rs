@@ -3,17 +3,22 @@
 
 use crate::settings;
 use hoardling_sys::volume::{self, Access, Links, NotPrivate};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
 pub const HISTORY: &str = "hoardling.db";
 
 /// Lies in the folder while it is closed and looked through, because a start can end halfway.
 const UNCHECKED: &str = "not-checked-yet";
 
+/// The Finder and the Explorer leave these where they have been.
+const LEFT_BY_THE_SYSTEM: [&str; 3] = [".DS_Store", "desktop.ini", "Thumbs.db"];
+
 const CLOSED: &str = "The data folder was open to other accounts of this computer until now. Hoardling has closed it. Look through your settings, scripts and programs, because someone may have changed them.";
-const ELEVATED: &str = "Other accounts of this computer can open it, so Hoardling does not use it as administrator. Start Hoardling once without administrator rights, and it closes the folder.";
+const ELEVATED: &str = "Other accounts of this computer can open it, so Hoardling does not use it as administrator. Start Hoardling once without administrator rights. It then closes the folder, or says what to do.";
 const OPEN: &str =
     "Other accounts of this computer can read your clips and make Hoardling start programs";
 
@@ -21,8 +26,8 @@ const OPEN: &str =
 /// error means that nothing in it may be used. A text is for the person, once for each start.
 ///
 /// The folder may be a link. Do not call this for a folder that `history_place` refused.
-pub fn prepare(dir: &Path) -> io::Result<Option<String>> {
-    prepare_as(dir, lends_rights())
+pub(crate) fn prepare(dir: &Path) -> io::Result<Option<String>> {
+    prepare_as(dir, lends_rights(), close)
 }
 
 fn lends_rights() -> bool {
@@ -32,48 +37,93 @@ fn lends_rights() -> bool {
     false
 }
 
+fn close(dir: &Path) -> Result<(), NotPrivate> {
+    volume::make_private(dir, Links::Follow)
+}
+
 /// While other programs of the person have fewer rights than this one, they could put a link
 /// into the folder and have it open a protected place to them. So nothing is changed then, and an
 /// open folder is refused, because what others wrote there would run as administrator.
-fn prepare_as(dir: &Path, lends_rights: bool) -> io::Result<Option<String>> {
+fn prepare_as(
+    dir: &Path,
+    lends_rights: bool,
+    close: impl Fn(&Path) -> Result<(), NotPrivate>,
+) -> io::Result<Option<String>> {
+    if std::path::absolute(dir)?.parent().is_none() {
+        return Err(io::Error::other(
+            "It is a whole drive, and Hoardling would close all of it to other accounts. Choose a folder on it for the data.",
+        ));
+    }
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
     }
-    match volume::create_private_dir(dir) {
+    let made = if lends_rights {
+        // With the permissions of its place, or the person's programs could write there.
+        fs::create_dir(dir)
+    } else {
+        volume::create_private_dir(dir)
+    };
+    match made {
         Err(error) if !dir.is_dir() => return Err(error),
         _ => {}
     }
-    if !volume::keeps_private(dir)? {
-        return Ok(Some(format!("{OPEN}: {}.", NotPrivate::Drive)));
+    match volume::keeps_private(dir) {
+        Ok(true) => {}
+        Ok(false) => return Ok(Some(format!("{OPEN}: {}.", NotPrivate::Drive))),
+        // Hoardling closes the folder of every account like this.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Err(foreign("The data folder"));
+        }
+        Err(error) => return Err(error),
     }
     let marker = dir.join(UNCHECKED);
     match volume::access(dir, Links::Follow)? {
         Access::Foreign => return Err(foreign("The data folder")),
-        Access::Private if !exists(&marker)? => return Ok(None),
+        // On Unix nobody gets past the closed folder, and new files are not private there.
+        Access::Private if !exists(&marker)? && !(cfg!(windows) && holds_open_files(dir)?) => {
+            return Ok(None);
+        }
         _ if lends_rights => return Err(io::Error::other(ELEVATED)),
         _ => {}
     }
-    let empty = fs::read_dir(dir)?.next().is_none();
+    let mut empty = true;
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        empty &= LEFT_BY_THE_SYSTEM
+            .iter()
+            .any(|known| name.eq_ignore_ascii_case(known));
+    }
     let ours = [settings::FILE, HISTORY, UNCHECKED];
-    if !empty && !ours.iter().any(|name| dir.join(name).is_file()) {
+    if !empty
+        && !ours.iter().any(|name| dir.join(name).is_file())
+        // Another start may have closed it since.
+        && volume::access(dir, Links::Follow)? != Access::Private
+    {
         return Err(io::Error::other(
             "It holds other files, and Hoardling would close all of them to other accounts. Choose a new or empty folder for the data.",
         ));
     }
     mark(&marker)?;
-    let closed = volume::make_private(dir, Links::Follow).and_then(|()| {
+    let closed = close(dir).and_then(|()| {
         // Some drives accept permissions and forget them.
         match volume::access(dir, Links::Follow)? {
             Access::Private => Ok(()),
             _ => Err(NotPrivate::Drive),
         }
     });
-    if let Err(error) = closed {
-        return Ok(Some(format!("{OPEN}: {error}.")));
+    match closed {
+        Ok(()) => {}
+        Err(NotPrivate::Os(error)) => {
+            look_through(dir, false)?;
+            return Ok(Some(format!(
+                "{OPEN}: {error}. Make your account the owner of the data folder, or choose another one."
+            )));
+        }
+        Err(error) => return Ok(Some(format!("{OPEN}: {error}."))),
     }
     // Until here another account could take the mark away.
     mark(&marker)?;
-    check_contents(dir)?;
+    look_through(dir, true)?;
     match fs::remove_file(&marker) {
         // Two starts at the same time.
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -82,24 +132,65 @@ fn prepare_as(dir: &Path, lends_rights: bool) -> io::Result<Option<String>> {
     Ok((!empty).then(|| CLOSED.into()))
 }
 
-/// Finds what another account left in the folder, and closes what has rules of its own.
-fn check_contents(dir: &Path) -> io::Result<()> {
+/// Windows lets others open a file by its full path, whatever the folder says, and a file that was
+/// moved here has kept its permissions. Only places with few files are asked, at every start.
+fn holds_open_files(dir: &Path) -> io::Result<bool> {
+    let inner = ["scripts", "themes"].map(|name| dir.join(name));
+    // A link leads to a place whose permissions are not ours to change.
+    let inner = inner
+        .iter()
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|about| about.is_dir()));
+    for folder in inner.map(|path| path.as_path()).chain([dir]) {
+        for entry in fs::read_dir(folder)? {
+            match volume::access(&entry?.path(), Links::Refuse) {
+                Ok(Access::Private) => {}
+                Ok(_) => return Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Finds what another account left in the folder, and with `close` closes everything in it. The
+/// rules of a closed folder reach neither a file with its own nor, on Unix, any file. There another
+/// account may have given a file a second name, in a folder of its own.
+fn look_through(dir: &Path, close: bool) -> io::Result<()> {
     let mut folders = vec![dir.to_owned()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
             let path = entry.path();
-            match volume::access(&path, Links::Refuse) {
+            let looked = match volume::access(&path, Links::Refuse) {
+                // On Windows a file that is just being deleted can look like that.
+                Ok(Access::Foreign) if cfg!(windows) => {
+                    thread::sleep(Duration::from_millis(100));
+                    volume::access(&path, Links::Refuse)
+                }
+                looked => looked,
+            };
+            let done = match looked {
                 Ok(Access::Foreign) => {
                     return Err(foreign(&format!("{} in the data folder", path.display())));
                 }
-                // On Unix nobody gets past the closed folder.
-                #[cfg(windows)]
-                Ok(Access::Open) => volume::make_private(&path, Links::Refuse)?,
-                Ok(_) => {}
+                Ok(Access::Open) if close => volume::make_private(&path, Links::Refuse),
+                looked => looked.map(drop).map_err(NotPrivate::Os),
+            };
+            match done {
+                Ok(()) => {}
                 // Another Hoardling is running and has put its file away.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
+                Err(NotPrivate::Os(error)) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(why) => {
+                    let why = match why {
+                        NotPrivate::Link => "it is a link that they can change. Make the link again, and it gets the permissions of the folder".into(),
+                        why => format!("{why}. Make your account its owner, or delete it"),
+                    };
+                    return Err(io::Error::other(format!(
+                        "{} in the data folder cannot be closed to other accounts: {why}.",
+                        path.display()
+                    )));
+                }
             }
             if entry.file_type()?.is_dir() {
                 folders.push(path);
@@ -111,7 +202,7 @@ fn check_contents(dir: &Path) -> io::Result<()> {
 
 fn foreign(what: &str) -> io::Error {
     let text = format!(
-        "{what} belongs to another account of this computer, which may have changed it. If it is yours, make your account its owner. If not, delete it or choose another data folder."
+        "{what} belongs to another account of this computer, which may have changed it. If it is yours, make your account its owner and give it full control, with everything in it. If not, delete it or choose another data folder."
     );
     io::Error::new(io::ErrorKind::PermissionDenied, text)
 }
@@ -123,8 +214,9 @@ fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
+// Private from the start, or two starts at the same time would have to close each other's.
 fn mark(marker: &Path) -> io::Result<()> {
-    match File::create_new(marker) {
+    match settings::new_private_file(marker) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         result => result.map(drop),
     }
@@ -136,6 +228,7 @@ pub(crate) mod tests {
     use crate::external::tests::link;
     #[cfg(windows)]
     use crate::peers::tests::icacls;
+    use std::io::Write;
     use tempfile::TempDir;
 
     /// Lets everyone in, also into what is made there later.
@@ -153,10 +246,24 @@ pub(crate) mod tests {
         assert_eq!(of(path), Access::Open);
     }
 
+    /// Unlike `eprintln`, this is also shown for a test that passes.
+    #[track_caller]
+    fn not_tested(why: &str) {
+        let at = std::panic::Location::caller();
+        let _ = writeln!(io::stderr(), "NOT TESTED, because {why}: {at}");
+    }
+
     /// Hands a file to another account, or says that this process may not do that.
+    #[track_caller]
     fn give_away(path: &Path) -> bool {
         #[cfg(unix)]
-        return std::os::unix::fs::lchown(path, Some(12345), None).is_ok();
+        {
+            let given = std::os::unix::fs::lchown(path, Some(12345), None).is_ok();
+            if !given {
+                not_tested("it needs root");
+            }
+            given
+        }
         #[cfg(windows)]
         {
             // The guests, a group that no test runs as.
@@ -172,7 +279,12 @@ pub(crate) mod tests {
 
     /// A start with ordinary rights, whatever this process has.
     fn prepare(dir: &Path) -> io::Result<Option<String>> {
-        prepare_as(dir, false)
+        prepare_as(dir, false, close)
+    }
+
+    /// The same as administrator, while other programs of the person have fewer rights.
+    fn prepare_elevated(dir: &Path) -> io::Result<Option<String>> {
+        prepare_as(dir, true, close)
     }
 
     pub(crate) fn of(path: &Path) -> Access {
@@ -205,17 +317,33 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         open_up(dir.path());
         let data = dir.path().join("Hoardling/data");
-        for elevated in [true, false, false] {
-            assert_eq!(prepare_as(&data, elevated).unwrap(), None);
+        for start in [prepare, prepare_elevated, prepare] {
+            assert_eq!(start(&data).unwrap(), None);
             assert_eq!(of(&data), Access::Private);
         }
         assert!(names(&data).is_empty());
+    }
+
+    // An ordinary program can name the folder, also one in a protected place.
+    #[test]
+    fn an_elevated_start_gives_nobody_a_folder_in_an_open_place() {
+        let dir = tempfile::tempdir().unwrap();
+        open_up(dir.path());
+        let data = dir.path().join("data");
+        let refused = prepare_elevated(&data).unwrap_err().to_string();
+        assert_eq!(refused, ELEVATED);
+        assert_eq!(of(&data), Access::Open);
+        assert_eq!(prepare(&data).unwrap(), None);
+        assert_eq!(prepare_elevated(&data).unwrap(), None);
     }
 
     #[test]
     fn an_empty_folder_is_closed_without_a_word() {
         let dir = tempfile::tempdir().unwrap();
         open_up(dir.path());
+        for name in LEFT_BY_THE_SYSTEM {
+            fs::write(dir.path().join(name), "").unwrap();
+        }
         assert_eq!(prepare(dir.path()).unwrap(), None);
         assert_eq!(of(dir.path()), Access::Private);
     }
@@ -227,16 +355,70 @@ pub(crate) mod tests {
         assert_eq!(of(&data), Access::Private);
         assert_eq!(names(&data), [HISTORY, "scripts"]);
         assert_eq!(fs::read(data.join("scripts/a.rhai")).unwrap(), b"a");
-        #[cfg(windows)]
         for name in [HISTORY, "scripts", "scripts/a.rhai"] {
             assert_eq!(of(&data.join(name)), Access::Private, "{name}");
         }
 
         // Going through every file again would make each start slow.
-        let script = data.join("scripts/a.rhai");
-        open_up(&script);
+        fs::create_dir(data.join("other")).unwrap();
+        let deep = data.join("other/file");
+        fs::write(&deep, "").unwrap();
+        open_up(&deep);
         assert_eq!(prepare(&data).unwrap(), None);
-        assert_eq!(of(&script), Access::Open);
+        assert_eq!(of(&deep), Access::Open);
+    }
+
+    // Closing the folder does not help against a second name that somebody gave a file before.
+    #[cfg(unix)]
+    #[test]
+    fn the_history_is_closed_under_every_name_it_has() {
+        let (dir, data) = open_folder();
+        let theirs = dir.path().join("theirs");
+        fs::hard_link(data.join(HISTORY), &theirs).unwrap();
+        prepare(&data).unwrap();
+        assert_eq!(of(&theirs), Access::Private);
+    }
+
+    #[test]
+    fn an_open_file_in_a_private_folder_is_seen_where_few_files_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        prepare(&data).unwrap();
+        let shared = dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("theirs"), "").unwrap();
+        open_up(&shared.join("theirs"));
+        link(&shared, &data.join("themes"));
+        volume::create_private_dir(&data.join("scripts")).unwrap();
+        drop(volume::create_private_file(&data.join(HISTORY)).unwrap());
+        assert!(!holds_open_files(&data).unwrap());
+        for name in [HISTORY, "scripts/a.rhai"] {
+            let moved = data.join(name);
+            fs::write(&moved, "").unwrap();
+            open_up(&moved);
+            assert!(holds_open_files(&data).unwrap(), "{name}");
+            volume::make_private(&moved, Links::Refuse).unwrap();
+            assert!(!holds_open_files(&data).unwrap(), "{name}");
+        }
+    }
+
+    // A move on the same drive keeps the permissions of the old place.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_was_moved_here_is_closed() {
+        let (_dir, old) = open_folder();
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        assert_eq!(prepare(&data).unwrap(), None);
+        for name in [HISTORY, "scripts"] {
+            fs::rename(old.join(name), data.join(name)).unwrap();
+            assert_eq!(of(&data.join(name)), Access::Open);
+            assert_eq!(prepare_elevated(&data).unwrap_err().to_string(), ELEVATED);
+            assert_eq!(prepare(&data).unwrap().as_deref(), Some(CLOSED));
+            assert_eq!(of(&data.join(name)), Access::Private);
+            assert_eq!(prepare(&data).unwrap(), None);
+        }
+        assert_eq!(of(&data.join("scripts/a.rhai")), Access::Private);
     }
 
     // Handing the list down reaches only what has no rules of its own.
@@ -257,8 +439,8 @@ pub(crate) mod tests {
         if !give_away(&data) {
             return;
         }
-        for elevated in [false, true] {
-            let refused = prepare_as(&data, elevated).unwrap_err();
+        for start in [prepare, prepare_elevated] {
+            let refused = start(&data).unwrap_err();
             assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
             assert!(refused.to_string().contains("belongs to another account"));
         }
@@ -292,9 +474,76 @@ pub(crate) mod tests {
         fs::write(data.join(UNCHECKED), "").unwrap();
         open_up(&data.join("scripts"));
         assert_eq!(prepare(&data).unwrap().as_deref(), Some(CLOSED));
-        #[cfg(windows)]
         assert_eq!(of(&data.join("scripts")), Access::Private);
         assert_eq!(names(&data), [HISTORY, "scripts"]);
+    }
+
+    // Another account could remove the mark until the folder is closed, and then no later start
+    // would look for its files.
+    #[test]
+    fn a_mark_that_is_taken_away_comes_back() {
+        let (_dir, data) = open_folder();
+        fs::create_dir(data.join("other")).unwrap();
+        let theirs = data.join("other/theirs");
+        fs::write(&theirs, "").unwrap();
+        if !give_away(&theirs) {
+            return;
+        }
+        let refused = prepare_as(&data, false, |dir| {
+            fs::remove_file(dir.join(UNCHECKED)).unwrap();
+            close(dir)
+        });
+        assert!(refused.is_err());
+        let refused = prepare(&data).unwrap_err().to_string();
+        assert!(refused.contains("theirs"), "{refused}");
+    }
+
+    #[test]
+    fn a_drive_that_forgets_permissions_is_used_with_a_word() {
+        let (_dir, data) = open_folder();
+        for _ in 0..2 {
+            let told = prepare_as(&data, false, |_| Ok(())).unwrap().unwrap();
+            assert!(
+                told.starts_with(OPEN) && told.contains("cannot keep files private"),
+                "{told}"
+            );
+        }
+    }
+
+    // An administrator made the folder, and everybody may write there but not change its rules.
+    #[test]
+    fn a_folder_that_cannot_be_closed_is_used_only_without_files_of_others() {
+        let refuse = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        let (_dir, data) = open_folder();
+        for _ in 0..2 {
+            let told = prepare_as(&data, false, refuse).unwrap().unwrap();
+            assert!(
+                told.starts_with(OPEN) && told.contains("Make your account the owner"),
+                "{told}"
+            );
+        }
+        assert_eq!(of(&data.join(HISTORY)), Access::Open);
+        let script = data.join("scripts/a.rhai");
+        if !give_away(&script) {
+            return;
+        }
+        for _ in 0..2 {
+            let refused = prepare_as(&data, false, refuse).unwrap_err().to_string();
+            let theirs = "a.rhai in the data folder belongs to another account";
+            assert!(refused.contains(theirs), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_whole_drive_is_refused() {
+        let root = std::env::temp_dir();
+        let root = root.ancestors().last().unwrap();
+        // This is the real drive, so nothing here may close it, whatever goes wrong.
+        let close = |_: &Path| -> Result<(), NotPrivate> { panic!("it would be closed") };
+        for lends_rights in [false, true] {
+            let refused = prepare_as(root, lends_rights, close).unwrap_err();
+            assert!(refused.to_string().contains("whole drive"), "{refused}");
+        }
     }
 
     // `HOARDLING_DATA` can name a folder that a family shares.
@@ -331,7 +580,6 @@ pub(crate) mod tests {
         link(&other, &data.join("themes"));
         assert_eq!(prepare(&data).unwrap().as_deref(), Some(CLOSED));
         assert_eq!(of(&other), Access::Open);
-        #[cfg(windows)]
         assert_eq!(of(&other.join("ours")), Access::Open);
         assert!(data.join("themes/theirs").exists());
     }
@@ -339,12 +587,12 @@ pub(crate) mod tests {
     #[test]
     fn an_open_folder_is_refused_as_administrator() {
         let (_dir, data) = open_folder();
-        let refused = prepare_as(&data, true).unwrap_err().to_string();
+        let refused = prepare_elevated(&data).unwrap_err().to_string();
         assert_eq!(refused, ELEVATED);
         assert_eq!(of(&data), Access::Open);
         assert_eq!(names(&data), [HISTORY, "scripts"]);
         prepare(&data).unwrap();
-        assert_eq!(prepare_as(&data, true).unwrap(), None);
+        assert_eq!(prepare_elevated(&data).unwrap(), None);
     }
 
     #[test]
@@ -361,6 +609,27 @@ pub(crate) mod tests {
         }
     }
 
+    // One start closes the folder and goes on to put its own files there, while another one has
+    // just seen that it was open.
+    #[test]
+    fn many_first_starts_at_once_all_go_well() {
+        for _ in 0..100 {
+            let dir = tempfile::tempdir().unwrap();
+            open_up(dir.path());
+            let gate = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        gate.wait();
+                        prepare(dir.path()).unwrap();
+                        fs::create_dir_all(dir.path().join("run")).unwrap();
+                    });
+                }
+            });
+            assert_eq!(names(dir.path()), ["run"]);
+        }
+    }
+
     #[test]
     fn a_file_in_its_place_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -371,15 +640,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_way_in_closes_the_folder() {
+    fn a_claim_closes_the_folder() {
         if lends_rights() {
+            not_tested("it needs a start without administrator rights");
             return;
         }
         let (_dir, data) = open_folder();
         drop(crate::instance::claim(&data).unwrap());
-        assert_eq!(of(&data), Access::Private);
-        let (_dir, data) = open_folder();
-        crate::startup::check_writable(&data).unwrap();
         assert_eq!(of(&data), Access::Private);
     }
 
@@ -469,6 +736,11 @@ pub(crate) mod tests {
         for (n, result) in denied.into_iter().enumerate() {
             let kind = result.unwrap_err().kind();
             assert_eq!(kind, io::ErrorKind::PermissionDenied, "{n}");
+        }
+        // It starts the same portable copy.
+        for closed in [&data, &new] {
+            let refused = as_another(|| prepare(closed)).unwrap_err().to_string();
+            assert!(refused.contains("belongs to another account"), "{refused}");
         }
 
         // It was there first, and lets everyone in.
