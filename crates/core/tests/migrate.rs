@@ -281,6 +281,34 @@ fn a_copy_that_cannot_be_deleted_is_reported_and_stops_no_clear() {
     assert!(beside(&path).is_empty());
 }
 
+// What the damaged one has lost may only be in the copy.
+#[test]
+fn a_copy_stays_while_a_history_that_was_set_aside_later_lies_beside_it() {
+    let (dir, path) = old_history();
+    let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
+    let old = dir
+        .path()
+        .join(format!("clips.db.before-update-{}", now() - 8 * DAY));
+    fs::rename(copy, &old).unwrap();
+    damage(&path);
+    let damaged = Store::open(&path).unwrap().recovered_from.unwrap();
+    let mut store = Store::open(&path).unwrap().store;
+    store.clear_for_good().unwrap();
+    assert_eq!(rows(&old).len(), 3);
+
+    drop(store);
+    Store::delete_set_aside(&damaged).unwrap();
+    drop(Store::open(&path).unwrap());
+    assert!(beside(&path).is_empty());
+
+    // It was set aside before the copy was made, so the copy has nothing of it.
+    let earlier = dir.path().join("clips.db.damaged-1000");
+    fs::write(&earlier, "damaged").unwrap();
+    fs::write(dir.path().join("clips.db.before-update-2000"), "").unwrap();
+    drop(Store::open(&path).unwrap());
+    assert_eq!(names(&path), ["clips.db.damaged-1000"]);
+}
+
 #[test]
 fn what_a_crash_has_left_of_a_copy_goes_at_the_next_start() {
     let (dir, path) = old_history();

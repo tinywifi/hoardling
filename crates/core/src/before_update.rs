@@ -103,11 +103,14 @@ pub(crate) fn asides(history: &Path) -> Vec<Aside> {
     paths.into_iter().filter_map(aside).collect()
 }
 
-/// The copies that may be deleted.
+/// The copies that may be deleted. One stays as long as a history that was set
+/// aside later lies beside it: what that one has lost may only be in the copy.
 pub(crate) fn deletable(history: &Path) -> Vec<Aside> {
-    let mut asides = asides(history);
-    asides.retain(|aside| aside.is_copy);
-    asides
+    let mut copies = asides(history);
+    let others = copies.iter().filter(|aside| !aside.is_copy);
+    let last = others.filter_map(|aside| aside.made).max();
+    copies.retain(|copy| copy.is_copy && (copy.made.is_none() || copy.made > last));
+    copies
 }
 
 /// Deletes the copies that have had their time, and all earlier ones once there
