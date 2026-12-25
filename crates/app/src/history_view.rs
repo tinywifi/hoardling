@@ -537,7 +537,14 @@ impl Change {
     /// The only place that writes to the store. Returns how many clips it was; `None` after
     /// `Undo` means there was nothing to bring back.
     pub fn apply(&self, store: &mut Store) -> Result<Option<u64>, Error> {
-        let count = |ids: &[ClipId]| Some(ids.len() as u64);
+        // The store skips clips that are gone without saying so.
+        let count = |store: &Store, ids: &[ClipId]| -> Result<Option<u64>, Error> {
+            let mut there = 0;
+            for &id in ids {
+                there += u64::from(store.row(id)?.is_some());
+            }
+            Ok(Some(there))
+        };
         Ok(match self {
             Change::Delete { ids, undo: true } => Some(store.delete(ids)? as u64),
             Change::Delete { ids, undo: false } => Some(store.delete_now(ids)? as u64),
@@ -554,18 +561,21 @@ impl Change {
                 None
             }
             Change::Keep { ids, on } => {
+                let there = count(store, ids)?;
                 for id in ids {
                     store.set_keep(*id, *on)?;
                 }
-                count(ids)
+                there
             }
             Change::Pin { ids, pin } => {
+                let there = count(store, ids)?;
                 store.set_pin(ids, *pin)?;
-                count(ids)
+                there
             }
             Change::Expire { ids, at } => {
+                let there = count(store, ids)?;
                 store.set_expires_at(ids, *at)?;
-                count(ids)
+                there
             }
             Change::Touch { id, at } => {
                 store.touch(*id, *at)?;
@@ -703,7 +713,15 @@ pub fn footer(
     let n = done.unwrap_or(0);
     let counted = |name| Some(Say::counted(name, n));
     match change {
-        Change::Delete { .. } | Change::Clear { .. } if n == 0 => None,
+        Change::Clear { .. } if n == 0 => Some(Say::new("nothing-to-clear")),
+        Change::Delete { .. }
+        | Change::Keep { .. }
+        | Change::Pin { .. }
+        | Change::Expire { .. }
+            if n == 0 =>
+        {
+            Some(clip_gone())
+        }
         Change::Delete { undo, .. } | Change::Clear { undo } => {
             // The store takes a step this far in either direction, for a clock set back.
             if !undo || now.abs_diff(done_at) > UNDO_MS.unsigned_abs() {
@@ -722,15 +740,14 @@ pub fn footer(
             Some(_) => counted("brought-back"),
         },
         Change::Forget { count } => Some(Say::counted("forgotten", *count)),
-        Change::Keep { on, .. } if n > 0 => counted(if *on { "kept" } else { "unkept" }),
-        Change::Pin { pin, .. } if n > 0 => counted(match pin {
+        Change::Keep { on, .. } => counted(if *on { "kept" } else { "unkept" }),
+        Change::Pin { pin, .. } => counted(match pin {
             Some(Pin::Top) => "pinned-top",
             Some(Pin::Bottom) => "pinned-bottom",
             None => "unpinned",
         }),
-        Change::Expire { at: Some(_), .. } if n > 0 => counted("expiry-set"),
-        Change::Expire { at: None, .. } if n > 0 => counted("expiry-removed"),
-        Change::Keep { .. } | Change::Pin { .. } | Change::Expire { .. } => None,
+        Change::Expire { at: Some(_), .. } => counted("expiry-set"),
+        Change::Expire { at: None, .. } => counted("expiry-removed"),
         Change::ShowKept(true) => Some(Say::new("kept-only-on")),
         Change::ShowKept(false) => Some(Say::new("kept-only-off")),
         Change::KeptFirst(true) => Some(Say::new("kept-first-on")),
@@ -1467,6 +1484,44 @@ mod tests {
         assert_eq!(after_apply(&pinned, 1).german(), "1 Clip unten angeheftet.");
         let expiring = Change::Expire { ids, at: Some(1) };
         assert_eq!(after_apply(&expiring, 2).english(), "2 clips will expire.");
+    }
+
+    #[test]
+    fn clips_that_are_gone_are_not_counted() {
+        let (mut store, ids) = stored(&["a", "b"]);
+        store.delete(&ids[..1]).unwrap();
+        let both = ids.clone();
+        let changes = [
+            Change::Keep {
+                ids: both.clone(),
+                on: true,
+            },
+            Change::Pin {
+                ids: both.clone(),
+                pin: Some(Pin::Top),
+            },
+            Change::Expire {
+                ids: both,
+                at: None,
+            },
+        ];
+        for change in &changes {
+            assert_eq!(change.apply(&mut store).unwrap(), Some(1), "{change:?}");
+        }
+        store.delete(&ids[1..]).unwrap();
+        for change in &changes {
+            assert_eq!(change.apply(&mut store).unwrap(), Some(0), "{change:?}");
+            assert_eq!(after_apply(change, 0).key, "clip-gone");
+        }
+        let delete = Change::Delete { ids, undo: true };
+        assert_eq!(delete.apply(&mut store).unwrap(), Some(0));
+        assert_eq!(after_apply(&delete, 0).key, "clip-gone");
+    }
+
+    #[test]
+    fn a_clear_that_removes_nothing_says_so() {
+        let clear = Change::Clear { undo: true };
+        assert_eq!(after_apply(&clear, 0).key, "nothing-to-clear");
     }
 
     #[test]
