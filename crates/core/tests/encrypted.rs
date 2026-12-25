@@ -308,7 +308,10 @@ fn a_missing_history_starts_again_with_the_same_key() {
         );
         assert!(lock::is_encrypted(&path).unwrap(), "{what}");
         assert_eq!(found(Store::open(&path)), Found::Encrypted, "{what}");
-        assert_eq!(previews(&open(&path), 10), ["fresh"], "{what}");
+        // At every start, until the person has seen to it.
+        let again = Store::open_with(&path, &key(&path)).unwrap();
+        assert_eq!(again.recovered_from, damaged, "{what}");
+        assert_eq!(previews(&again.store, 10), ["fresh"], "{what}");
     }
 }
 
@@ -364,8 +367,13 @@ fn a_key_that_does_not_fit_leaves_every_file_where_it_is() {
             );
         }
         assert!(after["clips.db.key"] == before["clips.db.key"]);
-        let store = Store::open_with(&path, &key).unwrap().store;
-        assert_eq!(previews(&store, 10), ["fresh"]);
+        let again = Store::open_with(&path, &key).unwrap();
+        assert_eq!(again.recovered_from, Some(dir.path().join(kept)));
+        assert_eq!(previews(&again.store, 10), ["fresh"]);
+        again.store.forget_recovered().unwrap();
+        drop(again);
+        let again = Store::open_with(&path, &key).unwrap();
+        assert_eq!(again.recovered_from, None);
     }
 }
 
@@ -444,13 +452,19 @@ fn only_damage_met_while_opening_sets_an_encrypted_history_aside() {
     let mut opened = Store::open_with(&path, &key(&path)).unwrap();
     let kept = opened.recovered_from.take().unwrap();
     opened.store.add(&text("fresh", 1)).unwrap();
-    let kept = kept.file_name().unwrap().to_str().unwrap().to_owned();
-    assert!(kept.starts_with("clips.db.damaged-"), "{kept}");
     drop(opened);
+    let name = kept.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(name.starts_with("clips.db.damaged-"), "{name}");
     let after = files_in(dir.path());
-    assert!(after[&kept] == before["clips.db"]);
-    assert!(after[&format!("{kept}.key")] == sample().key_file);
-    assert_eq!(previews(&open(&path), 10), ["fresh"]);
+    assert!(after[&name] == before["clips.db"]);
+    assert!(after[&format!("{name}.key")] == sample().key_file);
+
+    // The name of the old one stays in the new one when the encryption changes.
+    let store = Store::open_with(&path, &key(&path)).unwrap().store;
+    drop(changed(store.decrypt()));
+    let again = Store::open(&path).unwrap();
+    assert_eq!(again.recovered_from, Some(kept));
+    assert_eq!(previews(&again.store, 10), ["fresh"]);
 }
 
 // What the store can still do with a damaged page in it.

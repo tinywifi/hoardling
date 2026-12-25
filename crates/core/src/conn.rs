@@ -10,8 +10,8 @@ use rusqlite::{Connection, MAIN_DB, OpenFlags, ffi};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-// Makes a new connection ready for use. The last value is that of `set_in_step`.
-pub(crate) type SetUp = fn(&mut Connection, &StopAt, bool) -> Result<(), Error>;
+// Makes a new connection ready for use.
+pub(crate) type SetUp = fn(&mut Connection, &Conn) -> Result<(), Error>;
 
 pub(crate) struct Conn {
     // Empty if the history could not be opened again. The next `run` tries it once more.
@@ -23,7 +23,10 @@ pub(crate) struct Conn {
     key: Option<DbKey>,
     flags: OpenFlags,
     set_up: SetUp,
-    in_step: bool,
+    // The damaged history whose place this one takes if it is new.
+    pub(crate) aside: Option<PathBuf>,
+    // Whether what comes next is a step that nobody waits for.
+    pub(crate) in_step: bool,
     pub(crate) stop_at: StopAt,
 }
 
@@ -32,6 +35,7 @@ impl Conn {
         path: Option<&Path>,
         key: Option<DbKey>,
         flags: OpenFlags,
+        aside: Option<PathBuf>,
         set_up: SetUp,
     ) -> Result<Conn, Error> {
         let mut conn = Conn {
@@ -41,6 +45,7 @@ impl Conn {
             key,
             flags,
             set_up,
+            aside,
             in_step: false,
             stop_at: StopAt::default(),
         };
@@ -72,7 +77,7 @@ impl Conn {
             key.apply(conn)?;
         }
         lock::step(11);
-        (self.set_up)(conn, &self.stop_at, self.in_step)?;
+        (self.set_up)(conn, self)?;
         if self.key.is_some() {
             conn.set_db_config(no_copy, false)?;
         }
@@ -124,8 +129,7 @@ impl Conn {
         self.opened.get()
     }
 
-    /// Whether what comes next is a step that nobody waits for. That also goes for a connection
-    /// that is opened again within it.
+    /// Also goes for a connection that is opened again within the step.
     pub(crate) fn set_in_step(&mut self, on: bool) -> Result<(), Error> {
         self.in_step = on;
         if let Some(conn) = self.open.get_mut() {

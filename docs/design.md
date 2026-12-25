@@ -86,6 +86,18 @@ address when those are recorded. Raw formats live in their own table and are rea
 only when pasting or previewing. A trigram index covers full text. Copying
 something already stored moves it to the top.
 
+SQLite writes every change into a log first. About one second after the last
+change the log is copied into the history, so that a copy does not have to wait
+for the drive. If changes never stop, one of them does it once the log has 16 MB.
+
+What is deleted for good leaves the file, the log and the index when idle. There
+is one exception: the end of a page, less than 4 KB, can keep a piece of a deleted
+clip of more than 1 MB, for as long as another clip uses that page.
+
+A damaged history is set aside, and what can be read of it is copied into the new
+one. The new one notes which history that is until all is copied, so this goes on
+after a restart.
+
 When a clean-up rule changes a copy, the formats as copied are kept beside the
 cleaned text, so the original can be brought back.
 

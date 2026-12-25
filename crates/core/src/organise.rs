@@ -1,8 +1,8 @@
 use crate::expire::UNPROTECTED;
 use crate::search::fold;
 use crate::store::{
-    Error, ROW_COLUMNS, Row, Store, add_formats, count_deleted, delete_in, format_set, index_clip,
-    plain_text, row_from, total_size,
+    Error, ROW_COLUMNS, Row, Store, add_formats, count_deleted, delete_content, delete_in,
+    format_set, index_clip, plain_text, row_from, total_size,
 };
 use crate::{Capture, ClipId, Format, Origin};
 use rusqlite::types::Value;
@@ -43,10 +43,11 @@ impl Pin {
     }
 }
 
-// Group ?1 and every group below it.
+// Group ?1 and every group below it, without those that wait for an undo.
 const BRANCH: &str = "WITH RECURSIVE branch(id) AS (
         SELECT ?1
         UNION SELECT g.id FROM clip_groups g JOIN branch ON g.parent = branch.id
+        WHERE g.deleted_at IS NULL
     )";
 
 impl Store {
@@ -157,6 +158,7 @@ impl Store {
             } else {
                 for change in [
                     "UPDATE clips SET group_id = NULL, keep = 1 WHERE group_id",
+                    "UPDATE clip_groups SET parent = NULL WHERE deleted_at IS NOT NULL AND parent",
                     "DELETE FROM clip_groups WHERE id",
                 ] {
                     tx.prepare_cached(&format!("{BRANCH} {change} IN (SELECT id FROM branch)"))?
@@ -441,8 +443,7 @@ fn replace_formats(conn: &Connection, id: ClipId, formats: Vec<Format>) -> Resul
         c.preview(),
         total_size(&c.formats) as i64
     ])?;
-    conn.prepare_cached("DELETE FROM formats WHERE clip_id = ?1")?
-        .execute([target.0])?;
+    delete_content(conn, "formats WHERE clip_id", target.0)?;
     add_formats(conn, target.0, &c.formats, false)?;
     index_clip(conn, target.0)?;
     count_deleted(conn, 1)?;
@@ -514,9 +515,13 @@ pub(crate) fn hotkey_owner(
     conn: &Connection,
     keys: &str,
 ) -> rusqlite::Result<Option<HotkeyTarget>> {
-    for table in ["clips", "clip_groups"] {
+    // After an undo the clip has to be as safe from the limits as it was.
+    for change in [
+        "clips SET hotkey = NULL, keep = 1",
+        "clip_groups SET hotkey = NULL",
+    ] {
         conn.prepare_cached(&format!(
-            "UPDATE {table} SET hotkey = NULL WHERE hotkey = ?1 AND deleted_at IS NOT NULL"
+            "UPDATE {change} WHERE hotkey = ?1 AND deleted_at IS NOT NULL"
         ))?
         .execute([keys])?;
     }
