@@ -49,6 +49,10 @@ export global Describe {
     // a text field about both in the same way.
     out property <int> moves;
 
+    // How long a second click can still belong to the first. The app gives the time that the system
+    // allows for a double click, if that is longer.
+    in property <duration> pause: 500ms;
+
     // Goes up when a page or its question changes. A press that began before is no answer to it.
     out property <int> turns;
     property <duration> turned-at: -1s;
@@ -76,7 +80,7 @@ export global Describe {
     // Whether a press may count. Slint holds a finger back for 100 ms on a page that scrolls and then
     // hands it on past what Calm lays over the page.
     public function is-settled() -> bool {
-        return animation-tick() - self.turned-at >= 500ms;
+        return animation-tick() - self.turned-at >= self.pause;
     }
 
     public function point-at(control: Subject) {

@@ -452,7 +452,7 @@ component Backups inherits Described {
     changed astray => { root.settle(); }
 
     pause := Timer {
-        interval: 500ms;
+        interval: Describe.pause;
         running: root.paused;
         triggered => { root.paused = false; }
     }
@@ -848,7 +848,7 @@ export component TransferScreen inherits Rectangle {
     }
 
     pause := Timer {
-        interval: 500ms;
+        interval: Describe.pause;
         running: Transfer.just-changed;
         triggered => { Transfer.just-changed = false; }
     }
