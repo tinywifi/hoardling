@@ -85,7 +85,7 @@ hotkey-needed-mac = "{key} is needed in other apps; hold Control, Option or Comm
 hotkey-copies = "Other apps use this key to copy, cut or paste, and will no longer get it."
 hotkey-altgr = "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
 hotkey-shortcut = "Other apps lose this shortcut while Hoardling runs."
-hotkey-field = "The search field uses this key to edit, and will no longer get it in Hoardling."
+hotkey-field = "In a text field this key edits the text. Hoardling runs this command instead."
 
 [say.sync.send]
 not-found = "The other computer cannot be reached at its address. Check that it is on and on the same network. If it has a new address, pair it again."
@@ -487,6 +487,7 @@ lost = "The system could not set {new}, and {old} stopped working. Restart Hoard
 not-released = "{keys} could not be released. Restart Hoardling to free the key."
 twice = "There are two hotkeys for {holder}. Only the first one works, so remove one."
 typing = "{keys} is needed for typing; hold Ctrl, Alt or Cmd with it."
+editing = "{keys} is needed for typing. Choose another key."
 enter = "{keys} only pastes, copies or opens."
 
 # The screen with the scripts.

@@ -33,9 +33,6 @@ slint::slint! {
 
     export component Frame inherits Window {
         out property <bool> recording: screen.recording;
-        out property <bool> can-remove: screen.can-remove;
-        out property <bool> can-reset: screen.can-reset;
-        out property <bool> fresh: screen.fresh;
         out property <bool> elsewhere-has-focus <=> other.has-focus;
 
         public function open() { screen.open(); }
@@ -65,6 +62,8 @@ slint::slint! {
 #[derive(Default)]
 struct System {
     refused: RefCell<BTreeMap<String, HotkeyProblem>>,
+    /// The system does not give a key back.
+    stuck: std::cell::Cell<bool>,
 }
 
 impl hotkeys::System for System {
@@ -76,6 +75,9 @@ impl hotkeys::System for System {
     }
 
     fn clear_hotkey(&self, _: u32) -> Result<(), Error> {
+        if self.stuck.get() {
+            return Err(Error::Busy);
+        }
         Ok(())
     }
 }
@@ -175,6 +177,13 @@ impl App {
             (None, Some(said), _) => said.clone(),
             (None, None, Some(warning)) => settings_view::hotkey_warning(warning, &self.lang),
             (None, None, None) => String::new(),
+        };
+        // Also after the screen was left, when the note of the change is gone.
+        let note = if *target == Target::Window && keys.is_none() && said.is_none() {
+            let other = self.window_other();
+            format!("{note} {other}").trim_start().to_owned()
+        } else {
+            note
         };
         let standard = Settings::default().hotkey;
         KeyRow {
@@ -286,6 +295,8 @@ impl App {
         let fits = |row: &KeyRow| {
             row.help.label.to_lowercase().contains(&typed)
                 || row.key.to_lowercase().contains(&typed)
+                // What it says of the key it lost must not leave with it.
+                || row.id == "global/window" && row.key.is_empty()
         };
         let mut rows = Vec::new();
         for (heading, section) in [
@@ -379,9 +390,6 @@ impl App {
 
     fn remove(&mut self, id: &str) {
         self.notes.remove(id);
-        if self.target(id) == Some(Target::Window) {
-            self.notes.insert(id.into(), self.window_other());
-        }
         match self.target(id) {
             Some(target) => {
                 if let Target::Command(command) = &target {
@@ -490,7 +498,10 @@ fn press(frame: &Frame, app: &mut App, press: Press, repeat: bool) {
         return stop(frame, app);
     }
     // A second press of the Enter that opened the recorder is not meant as the key.
-    if bare && matches!(press.code, "Enter" | "NumpadEnter") && frame.get_fresh() {
+    if bare
+        && matches!(press.code, "Enter" | "NumpadEnter")
+        && frame.global::<KeyList>().get_fresh()
+    {
         return;
     }
     // AltGr comes without Ctrl and Alt, as a key of its own.
@@ -516,7 +527,7 @@ fn press(frame: &Frame, app: &mut App, press: Press, repeat: bool) {
         }
         return;
     };
-    let fresh = frame.get_fresh();
+    let fresh = list.get_fresh();
     let again = matches!(&recorded, Ok(r) if app.offered.as_ref() == Some(&r.chord));
     // The second half of a double press answers an offer that nobody has read.
     if again && fresh {
@@ -856,15 +867,15 @@ fn the_keyboard_records_removes_and_goes_back() {
 
     fixture.press(Key::Delete);
     assert_eq!(fixture.key("global/command/pause"), "");
-    assert!(!fixture.frame.get_can_remove());
+    assert!(!fixture.list().get_can_remove());
 
     fixture.go_to("window/paste");
     fixture.press(Key::Delete);
     assert_eq!(fixture.key("window/paste"), "");
-    assert!(fixture.frame.get_can_reset());
+    assert!(fixture.list().get_can_reset());
     fixture.with(Key::Control, "r");
     assert_eq!(fixture.key("window/paste"), "Enter");
-    assert!(!fixture.frame.get_can_reset());
+    assert!(!fixture.list().get_can_reset());
 
     fixture.press(Key::End);
     assert_eq!(
@@ -1535,9 +1546,9 @@ fn a_key_that_the_search_field_edits_with_is_taken_with_a_warning() {
     fixture.go_to("window/delete");
     fixture.press(Key::Return);
     fixture.record_command("KeyV", false);
-    assert!(fixture.list().get_message().contains("search field"));
+    assert!(fixture.list().get_message().contains("text field"));
     fixture.release();
-    assert!(note(&fixture, "window/delete").contains("search field"));
+    assert!(note(&fixture, "window/delete").contains("text field"));
 }
 
 #[test]
@@ -1546,6 +1557,173 @@ fn the_window_row_says_how_to_open_it_once_its_key_is_removed() {
     fixture.press(Key::Delete);
     let said = note(&fixture, "global/window");
     assert!(said.contains("start it again"), "{said}");
+}
+
+#[test]
+fn a_key_that_cannot_be_released_shows_after_a_refused_move() {
+    let fixture = Fixture::new();
+    fixture.app.borrow().system.stuck.set(true);
+    take_the_window_key(&fixture);
+    assert!(fixture.model.row_data(0).unwrap().broken);
+    fixture.record("Escape", false, false, false);
+    assert!(note(&fixture, "global/window").contains("could not be released"));
+}
+
+#[test]
+fn a_key_pressed_right_after_the_recorder_opened_is_recorded() {
+    let fixture = Fixture::new();
+    fixture.go_to("window/preview");
+    fixture.tap(Key::Return);
+    fixture.record("F7", false, false, false);
+    fixture.release();
+    assert_eq!(fixture.key("window/preview"), "F7");
+}
+
+#[test]
+fn a_quick_second_enter_of_the_number_pad_is_not_recorded_either() {
+    let fixture = Fixture::new();
+    fixture.go_to("window/paste");
+    fixture.press(Key::Delete);
+    fixture.go_to("window/paste-plain");
+    fixture.tap(Key::Return);
+    fixture.record("NumpadEnter", false, false, false);
+    fixture.up("NumpadEnter");
+    assert_eq!(fixture.key("window/paste-plain"), "Shift+Enter");
+}
+
+#[test]
+fn a_key_that_does_nothing_says_so_before_any_warning() {
+    let fixture = Fixture::new();
+    let keys = on("Ctrl+V", "Cmd+V");
+    {
+        let app = &mut *fixture.app.borrow_mut();
+        app.keymap.bind("delete", Some(keys)).unwrap();
+        app.settings.command_hotkeys = vec![CommandHotkey {
+            command: "pause".into(),
+            keys: keys.into(),
+        }];
+        let wanted = app.wanted();
+        app.table.fill(&app.system, &wanted);
+    }
+    refill(
+        &fixture.frame,
+        &mut fixture.app.borrow_mut(),
+        &fixture.model,
+    );
+    let said = note(&fixture, "window/delete");
+    assert!(said.contains("does nothing here"), "{said}");
+}
+
+#[test]
+fn a_red_row_without_a_key_offers_remove_to_the_mouse() {
+    let fixture = Fixture::new();
+    let same = |command: &str| CommandHotkey {
+        command: command.into(),
+        keys: "Ctrl+Alt+F1".into(),
+    };
+    {
+        let app = &mut *fixture.app.borrow_mut();
+        app.settings.command_hotkeys = vec![same("pause"), same("skip-next")];
+        let wanted = app.wanted();
+        app.table.fill(&app.system, &wanted);
+    }
+    refill(
+        &fixture.frame,
+        &mut fixture.app.borrow_mut(),
+        &fixture.model,
+    );
+    wait(1);
+    let row = fixture.model.row_data(2).unwrap();
+    assert!(row.broken && row.key.is_empty(), "{} {}", row.key, row.note);
+    let remove = words(&fixture.app.borrow().lang).remove;
+    let at = hover_word(&fixture, 2, &remove);
+    click_at(&fixture, at);
+    assert_eq!(note(&fixture, "global/command/skip-next"), "");
+}
+
+#[test]
+fn a_key_of_the_system_is_refused_while_it_is_held() {
+    let fixture = Fixture::new();
+    fixture.go_to("window/delete");
+    fixture.press(Key::Return);
+    fixture.record("F4", false, true, false);
+    assert!(fixture.list().get_refused());
+    fixture.release();
+    assert_eq!(fixture.key("window/delete"), "Delete");
+}
+
+#[test]
+fn every_key_that_corrects_the_search_is_warned_about() {
+    use hoardling::keymap::Warning::Field;
+    let held = on("Ctrl", "Cmd");
+    let mut silent = Vec::new();
+    for keys in [
+        "Backspace",
+        "Delete",
+        "Left",
+        "Right",
+        "Shift+Z",
+        "Shift+Left",
+    ] {
+        let chord = match keys.strip_prefix("Shift+") {
+            Some(key) => on("Ctrl+Shift+", "Shift+Cmd+").to_string() + key,
+            None => format!("{held}+{keys}"),
+        };
+        if keymap::window_warning("keep", &chord) != Some(Field) {
+            silent.push(chord);
+        }
+    }
+    assert!(silent.is_empty(), "{silent:?}");
+}
+
+#[test]
+fn the_window_row_stays_in_a_narrowed_list_when_it_loses_its_key() {
+    let fixture = Fixture::new();
+    let keys = fixture.key("global/window");
+    fixture.list().set_typed(keys.into());
+    wait(1);
+    fixture.press(Key::Delete);
+    let row = fixture.model.iter().find(|row| row.id == "global/window");
+    assert!(row.is_some_and(|row| row.note.contains("start it again")));
+}
+
+#[test]
+fn a_refused_editing_key_leads_to_no_other_editing_key() {
+    let fixture = Fixture::new();
+    fixture.go_to("window/delete");
+    fixture.press(Key::Return);
+    fixture.record("Backspace", false, false, false);
+    let said = fixture.list().get_message();
+    assert!(said.ends_with("Choose another key."), "{said}");
+    assert!(!said.contains("Ctrl") && !said.contains("Cmd"), "{said}");
+}
+
+#[test]
+fn the_window_row_says_how_to_open_it_after_the_screen_was_left() {
+    let fixture = Fixture::new();
+    fixture.press(Key::Delete);
+    fixture.app.borrow_mut().notes.clear();
+    refill(
+        &fixture.frame,
+        &mut fixture.app.borrow_mut(),
+        &fixture.model,
+    );
+    let said = note(&fixture, "global/window");
+    assert!(said.contains("start it again"), "{said}");
+}
+
+#[test]
+fn the_footer_is_told_when_the_marked_row_changes() {
+    let fixture = Fixture::new();
+    let told = Rc::new(std::cell::Cell::new(0));
+    let count = told.clone();
+    fixture
+        .list()
+        .on_marked_changed(move || count.set(count.get() + 1));
+    fixture.press(Key::DownArrow);
+    assert_eq!(told.get(), 1);
+    fixture.press(Key::Delete);
+    assert!(told.get() > 1);
 }
 
 fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
@@ -1604,7 +1782,7 @@ fn pictures() {
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
 
     type Set = fn(&Fixture);
-    let states: [(&str, &str, u32, u32, Set); 13] = [
+    let states: [(&str, &str, u32, u32, Set); 17] = [
         ("clips", "en", 720, 360, |f| f.go_to("global/group/3")),
         ("replaced", "en", 720, 360, |f| replace_the_window_key(f)),
         ("german-replaced", "de", 720, 360, |f| {
@@ -1651,6 +1829,26 @@ fn pictures() {
         }),
         ("german", "de", 720, 360, |f| {
             f.go_to("global/command/buffer-copy:2")
+        }),
+        ("german-stuck", "de", 480, 260, |f| {
+            f.app.borrow().system.stuck.set(true);
+            take_the_window_key(f);
+            f.record("Escape", false, false, false);
+            f.go_to("global/window");
+        }),
+        ("german-field", "de", 480, 260, |f| {
+            f.go_to("window/delete");
+            f.press(Key::Return);
+            f.record_command("KeyV", false);
+            f.release();
+        }),
+        ("german-editing", "de", 480, 260, |f| {
+            f.go_to("window/delete");
+            f.press(Key::Return);
+            f.record("Tab", false, false, false);
+        }),
+        ("german-no-window-key", "de", 480, 180, |f| {
+            f.press(Key::Delete);
         }),
     ];
     for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {

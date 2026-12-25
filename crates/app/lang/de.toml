@@ -105,7 +105,7 @@ hotkey-needed-mac = "{key} wird in anderen Apps gebraucht; halten Sie dazu die C
 hotkey-copies = "Andere Apps verwenden diese Taste zum Kopieren, Ausschneiden oder Einfügen und bekommen sie dann nicht mehr."
 hotkey-altgr = "Auf vielen Tastaturen zählt AltGr als Strg+Alt, sodass sich ein Zeichen vielleicht nicht mehr tippen lässt."
 hotkey-shortcut = "Andere Apps verlieren dieses Tastenkürzel, solange Hoardling läuft."
-hotkey-field = "Das Suchfeld braucht diese Taste zum Bearbeiten und bekommt sie in Hoardling dann nicht mehr."
+hotkey-field = "In einem Textfeld bearbeitet diese Taste den Text. Hoardling führt stattdessen diesen Befehl aus."
 
 [help.paste]
 label = "Einfügen"
@@ -1112,6 +1112,7 @@ lost = "Das System konnte {new} nicht einrichten, und {old} wirkt nicht mehr. St
 not-released = "{keys} konnte nicht freigegeben werden. Starten Sie Hoardling neu, um die Taste freizugeben."
 twice = "Es gibt zwei Tastenkürzel für {holder}. Nur das erste wirkt, entfernen Sie also eines."
 typing = "{keys} wird zum Schreiben gebraucht; halten Sie dazu Strg, Alt oder die Befehlstaste gedrückt."
+editing = "Bearbeiten und Ansehen"
 enter = "{keys} darf nur einfügen, kopieren oder öffnen."
 
 # Die Seite mit den Skripten.
