@@ -1561,10 +1561,17 @@ fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
         .optional()
 }
 
+// Only a name that `set_aside` gives, and no folder in it: a backup from somebody
+// else could otherwise lead to any file, on Windows also on another computer.
 pub(crate) fn recovered(conn: &Connection) -> rusqlite::Result<Option<String>> {
-    conn.prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+    let name: Option<String> = conn
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
         .query_row([RECOVERED_KEY], |r| r.get(0))
-        .optional()
+        .optional()?;
+    Ok(name.filter(|name| {
+        let path = Path::new(name);
+        path.file_name() == Some(path.as_os_str()) && aside_name(path).is_some()
+    }))
 }
 
 pub(crate) fn set_recovered(conn: &Connection, kept: Option<&Path>) -> rusqlite::Result<()> {

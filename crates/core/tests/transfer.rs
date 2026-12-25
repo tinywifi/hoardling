@@ -1022,6 +1022,46 @@ fn two_backups_to_one_name_do_not_spoil_each_other() {
     }
 }
 
+fn to_rescue(path: &Path) -> Option<PathBuf> {
+    Store::open(path).unwrap().recovered_from
+}
+
+#[test]
+fn a_backup_cannot_name_a_file_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let names = ["clips.db.kept-1", "elsewhere/clips.db.kept-1", "notes.txt"];
+    for name in names {
+        fs::write(dir.path().join(name), "").unwrap();
+    }
+    let absolute = elsewhere.join("clips.db.kept-1");
+    for (name, counts) in [
+        (absolute.to_str().unwrap(), false),
+        (names[1], false),
+        ("../clips.db.kept-1", false),
+        (names[2], false),
+        (names[0], true),
+    ] {
+        let side = Connection::open(&to).unwrap();
+        side.execute(
+            "INSERT OR REPLACE INTO meta VALUES ('recovered', ?1)",
+            [name],
+        )
+        .unwrap();
+        drop(side);
+        restore(&to, None, &path).unwrap();
+        assert_eq!(to_rescue(&path).is_some(), counts, "{name}");
+        if counts {
+            continue;
+        }
+        // It leads no further when it is given up either.
+        open(&path).forget_recovered().unwrap();
+        assert_eq!(to_rescue(&path), None, "{name}");
+    }
+}
+
 #[test]
 fn a_history_can_be_restored_from_itself_and_from_what_was_set_aside() {
     let dir = tempfile::tempdir().unwrap();
