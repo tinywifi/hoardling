@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard,
 };
@@ -15,7 +16,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE,
 };
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use crate::Error;
 
@@ -127,7 +128,7 @@ pub(super) fn process_of(window: HWND) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
-/// Full path of the program.
+/// Full path of the program, in its long form.
 pub(super) fn executable(pid: u32) -> Option<String> {
     let mut buf = vec![0u16; MAX_PATH_UNITS];
     let mut len = buf.len() as u32;
@@ -144,10 +145,72 @@ pub(super) fn executable(pid: u32) -> Option<String> {
         let _ = CloseHandle(process);
         queried.ok()?;
     }
-    Some(String::from_utf16_lossy(buf.get(..len as usize)?))
+    Some(long_path(String::from_utf16_lossy(
+        buf.get(..len as usize)?,
+    )))
+}
+
+/// Rules name `C:\Program Files` and not `C:\PROGRA~1`. Asking for it reads the
+/// disk, so only paths that could be short ones are asked about.
+fn long_path(path: String) -> String {
+    if !path.contains('~') {
+        return path;
+    }
+    let mut buf = vec![0u16; MAX_PATH_UNITS];
+    // SAFETY: the string and the buffer outlive the call.
+    let len = unsafe { GetLongPathNameW(&HSTRING::from(&path), Some(&mut buf)) };
+    match buf.get(..len as usize) {
+        Some(long) if !long.is_empty() => String::from_utf16_lossy(long),
+        _ => path,
+    }
 }
 
 pub(super) fn file_name(path: &str) -> Option<String> {
     let name = path.rsplit('\\').next()?;
     (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    use windows::Win32::System::Threading::CREATE_SUSPENDED;
+
+    fn short_path(path: &str) -> String {
+        let mut buf = vec![0u16; MAX_PATH_UNITS];
+        // SAFETY: the string and the buffer outlive the call.
+        let len = unsafe { GetShortPathNameW(&HSTRING::from(path), Some(&mut buf)) };
+        assert_ne!(len, 0, "no short path");
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
+
+    #[test]
+    fn program_started_by_its_short_path_is_told_by_its_long_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("a folder with a long name");
+        std::fs::create_dir(&folder).unwrap();
+        let exe = folder.join("a long program name.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let exe = exe.to_str().unwrap();
+        let short = short_path(exe);
+        // A disk can be set up without short names, and then there is nothing to see.
+        println!("short names: {}", short.contains('~'));
+
+        let mut child = Command::new(&short)
+            .creation_flags(CREATE_SUSPENDED.0)
+            .spawn()
+            .unwrap();
+        let told = executable(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        let told = told.unwrap();
+        assert!(
+            told.ends_with(r"\a folder with a long name\a long program name.exe"),
+            "{told}"
+        );
+        assert_eq!(told, long_path(short));
+        assert_eq!(long_path(r"C:\no~1\such.exe".into()), r"C:\no~1\such.exe");
+    }
 }

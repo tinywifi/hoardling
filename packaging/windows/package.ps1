@@ -52,6 +52,6 @@ try {
 
 # The settings code looks for this file. It must not reach the installer.
 foreach ($arch in $stages.Keys) {
-    Set-Content "$($stages[$arch])\portable" 'While this file is here, Hoardling keeps your clips in the data folder beside it.'
+    Set-Content "$($stages[$arch])\portable" 'While this file is here, Hoardling keeps your clips in the data folder beside it. Put this folder inside your own user folder, not at the root of a drive, where other accounts of the computer can often read and change it.'
     Compress-Archive $stages[$arch] "$dist\Hoardling-$Version-$arch-portable.zip" -Force
 }

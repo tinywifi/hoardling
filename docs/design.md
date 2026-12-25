@@ -206,6 +206,12 @@ the kind of machine. A feature that has not been measured says "not measured yet
   position need the same permission.
 - On Windows a normal process cannot paste into an elevated window. An opt-in
   elevated mode covers that.
+- That mode does not work with the data folder on a `subst` drive letter, which an
+  elevated program does not see.
+- An elevated shell inside an ordinary window, such as `sudo` in Windows Terminal,
+  is not noticed, so Hoardling asks nothing before it pastes there.
+- The old and the new copy compare accounts only while the old one still runs,
+  which it does for at least five seconds.
 - An elevated Hoardling takes only show, hide and quit from the command line, so
   that a normal program cannot drive it. With User Account Control turned off,
   Windows elevates every program, and the other commands never work there.

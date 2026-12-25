@@ -87,6 +87,11 @@ ahead, and the sender sends no part of the clip until then. A frame can never ho
 more than the receiver still expects. Memory grows as data comes in, whatever was
 announced. A clip has at most 1,000 formats.
 
+**Refused early.** The app can look at the size of the clip, and then at the name and the
+length of each format, before the receiver reads any further. If it does not want the
+clip, the connection ends there. By then the sender has shown that it holds the key of
+a paired machine, which a recorded message cannot do.
+
 **Cut short.** The size is encrypted and authenticated like everything else, so an
 early end is an error. The receiver returns nothing until it has the whole clip.
 The sender reports success only after message 6.
@@ -116,14 +121,49 @@ these functions away from the thread that draws the window.
 - Make a new code only when the user asks for one, never after a failed attempt, and
   never store one.
 - Keep the private key somewhere only the user can read, and wipe the copy that
-  `to_bytes` gives.
-- Limit how many connections it handles at once.
+  `to_bytes` gives. A stick with FAT or exFAT has no access lists, and Windows reports no
+  error when one is set there. macOS ignores the owner of a file on external drives until
+  the user changes that. Hoardling looks at the drive first and does not start sync on such
+  a one. For a folder on a network share it believes what the server says about access lists,
+  and whoever runs that server can read the key in any case.
+- Limit how many connections it handles at once, and let one that has not shown whose it
+  is never keep a paired machine out.
 - Treat a received clip as untrusted. Nothing here is written to disk, and names of
   formats and machines are plain text that may hold slashes or `..`. Code that saves
   a received file must choose the path itself and use no part of these as one.
 - Not put a received list of file paths on the clipboard unchanged. The paths belong
   to the other machine. Here they can point at different files, or at a network
   share that gets the user's Windows login when it is opened.
+
+## Files
+
+A copied file travels as a format named `file:` and the name of the file, with the
+contents as its data. A clip holds either files or the formats `text/plain`,
+`text/html`, `text/rtf` and `image/png`. Anything else is dropped. A list of paths is
+never sent, and a clip that has one without files is refused.
+
+Accepting files is off for a new machine, and sending them is on. When accepting is turned on:
+
+- Files go into one folder, which only the user can open. It is made when the first file
+  arrives. If it is there already, it is made private again when sync starts, before the
+  first connection is taken. It holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
+  not fit are refused.
+- The name loses its path, characters that Windows does not allow, and characters that
+  turn the reading direction. A file that is there already is never replaced.
+- Each file is marked as coming from another computer, with a `Zone.Identifier` stream
+  for zone 3 on Windows and with `com.apple.quarantine` on macOS. The system can then ask
+  before it runs a program. If the drive cannot store the mark, the files are refused, and
+  the user is told why.
+- Some kinds are never sent or accepted, on any system. Windows can load an icon that such
+  a file names while it only shows the folder. If the icon is on a network share, the
+  share gets the user's login. They are `desktop.ini`, `autorun.inf` and files that end in
+  `.appref-ms`, `.deskthemepack`, `.library-ms`, `.lnk`, `.pif`, `.scf`, `.search-ms`,
+  `.searchconnector-ms`, `.settingcontent-ms`, `.shb`, `.theme`, `.themepack`, `.url`,
+  `.website` or `.xnk`. Not every one of them is known to do this. The others are
+  shortcuts or themes, which name other files in the same way.
+
+An archive that holds such a file is accepted, so unpacking one from an untrusted machine
+is still a risk.
 
 ## What this does not protect against
 

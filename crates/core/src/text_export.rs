@@ -168,8 +168,8 @@ pub fn safe_name(text: &str) -> String {
     }
 }
 
-// Windows opens a device for these names, whatever the extension.
-fn is_reserved(name: &str) -> bool {
+/// Whether Windows opens a device for this name, whatever the extension.
+pub fn is_reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
     let stem = stem.trim_end().to_ascii_uppercase();
     if matches!(

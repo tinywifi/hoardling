@@ -20,6 +20,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Look for the update key
+        run: |
+          if ! tr -d '\r' < packaging/update.pub | grep -qx 'RW[A-Za-z0-9+/]\{54\}'; then
+            echo "::error::packaging/update.pub is missing or holds no public key, so no release is built. See docs/releasing.md."
+            exit 1
+          fi
       - id: version
         name: Read the version
         # Named, bash also stops when the first half of a pipe fails.
@@ -32,12 +38,6 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Look for the update key
-        if: vars.HOARDLING_UPDATE_KEY == ''
-        run: >
-          echo "::warning title=No update check in this release::The repository variable
-          HOARDLING_UPDATE_KEY is empty. People who install this build will never be told
-          about a newer one. See docs/releasing.md."
       - name: Collect the licences
         run: python3 packaging/notices.py THIRD-PARTY-NOTICES.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -55,7 +55,6 @@ jobs:
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      HOARDLING_UPDATE_KEY: ${{ vars.HOARDLING_UPDATE_KEY }}
     defaults:
       run:
         shell: pwsh
@@ -118,7 +117,6 @@ jobs:
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      HOARDLING_UPDATE_KEY: ${{ vars.HOARDLING_UPDATE_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

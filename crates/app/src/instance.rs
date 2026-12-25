@@ -37,6 +37,11 @@ pub struct Server(os::Server);
 
 pub struct Client(os::Client);
 
+/// Whether this process has more rights than the person's other programs.
+pub(crate) fn elevated() -> bool {
+    os::elevated()
+}
+
 /// Finds out whether a Hoardling with this data folder is already running, and
 /// takes its place if not. The place is free again when the server is dropped
 /// or the process ends. A folder has one instance even if its user is signed in

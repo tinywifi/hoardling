@@ -8,7 +8,8 @@ use std::io::{Read, Write};
 
 const PATTERN: &str = "Noise_IK_25519_ChaChaPoly_SHA256";
 const MAX_CHUNK: usize = u16::MAX as usize - keys::TAG;
-const MAX_FORMATS: usize = 1000;
+/// A clip with more formats is `SyncError::TooLarge`.
+pub const MAX_FORMATS: usize = 1000;
 
 const GO: &[u8] = &[1];
 const DONE: &[u8] = &[2];
@@ -38,11 +39,36 @@ pub fn receive<S: Read + Write>(
     known: &[Peer],
     max_bytes: u64,
 ) -> Result<(usize, Vec<Format>), SyncError> {
+    receive_if(s, me, known, max_bytes, |_, _| true)
+}
+
+/// What a sender says will come, before any of it is read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Announced<'a> {
+    /// The size of the whole clip. By now the sender has shown that it holds the key of a known
+    /// machine, which a recorded message cannot do.
+    Clip(u64),
+    /// One format, with the length of its data.
+    Format { name: &'a str, size: u64 },
+}
+
+/// Like `receive`, but asks `accept` about the clip and about each of its formats. It gets the
+/// place of the sender in `known`. The first `false` ends the transfer.
+pub fn receive_if<S: Read + Write>(
+    s: S,
+    me: &Identity,
+    known: &[Peer],
+    max_bytes: u64,
+    mut accept: impl FnMut(usize, Announced<'_>) -> bool,
+) -> Result<(usize, Vec<Format>), SyncError> {
     let (from, mut channel) = answer(s, me, known)?;
     let size = channel.read(8)?;
     let size = u64::from_be_bytes(size.try_into().map_err(|_| SyncError::Rejected)?);
     if size > max_bytes {
         return Err(SyncError::TooLarge);
+    }
+    if !accept(from, Announced::Clip(size)) {
+        return Err(SyncError::Refused);
     }
     channel.write(GO)?;
 
@@ -58,7 +84,7 @@ pub fn receive<S: Read + Write>(
         if formats.len() == MAX_FORMATS {
             return Err(SyncError::TooLarge);
         }
-        formats.push(body.format()?);
+        formats.push(body.format(|format| accept(from, format))?);
     }
     body.channel.write(DONE)?;
     Ok((from, formats))
@@ -184,12 +210,15 @@ impl<S: Read + Write> Body<S> {
         self.unread + (self.chunk.len() - self.used) as u64
     }
 
-    fn format(&mut self) -> Result<Format, SyncError> {
+    fn format(&mut self, accept: impl FnOnce(Announced<'_>) -> bool) -> Result<Format, SyncError> {
         let name_len = u16::from_be_bytes(self.array()?);
         let name = self.take(name_len.into())?;
         let name = String::from_utf8(name).map_err(|_| SyncError::Rejected)?;
-        let data_len = u64::from_be_bytes(self.array()?);
-        let data = self.take(data_len)?;
+        let size = u64::from_be_bytes(self.array()?);
+        if !accept(Announced::Format { name: &name, size }) {
+            return Err(SyncError::Refused);
+        }
+        let data = self.take(size)?;
         Ok(Format { name, data })
     }
 
@@ -412,6 +441,49 @@ mod tests {
         assert!(matches!(sending, Err(SyncError::Closed)), "{sending:?}");
         assert!(matches!(received, Err(SyncError::TooLarge)), "{received:?}");
         assert!(sent.lock().unwrap().len() < 200);
+    }
+
+    #[test]
+    fn unwanted_clip_is_refused_before_reading_it() {
+        let mut m = Pair::new();
+        let long = vec![b'x'; 5 * MAX_CHUNK];
+        m.clip = vec![format("text/plain", b"hi"), format("file:a", &long)];
+        let known = [peer("phone", &Identity::generate()), peer("desk", &m.desk)];
+        let run = |refuse: usize| {
+            let ends = pipe();
+            let sent = ends.0.sent();
+            let mut asked = Vec::new();
+            let accept = |from: usize, what: Announced<'_>| {
+                assert_eq!(from, 1);
+                asked.push(format!("{what:?}"));
+                asked.len() != refuse
+            };
+            let (sending, received) = both(
+                ends,
+                |s| send(s, &m.desk, &peer("laptop", &m.laptop), &m.clip),
+                |s| receive_if(s, &m.laptop, &known, PLENTY, accept),
+            );
+            let sent = sent.lock().unwrap().len();
+            (sending, received, asked, sent)
+        };
+
+        let (sending, received, asked, _) = run(0);
+        sending.unwrap();
+        assert_eq!(received.unwrap().1, m.clip);
+        let expect = [
+            format!("Clip({})", 22 + 16 + long.len()),
+            r#"Format { name: "text/plain", size: 2 }"#.to_string(),
+            format!(r#"Format {{ name: "file:a", size: {} }}"#, long.len()),
+        ];
+        assert_eq!(asked, expect);
+
+        for refuse in 1..=3 {
+            let (sending, received, asked, sent) = run(refuse);
+            assert!(matches!(sending, Err(SyncError::Closed)), "{sending:?}");
+            assert!(matches!(received, Err(SyncError::Refused)), "{received:?}");
+            assert_eq!(asked, expect[..refuse]);
+            assert!(refuse > 1 || sent < 200, "{sent}");
+        }
     }
 
     #[test]

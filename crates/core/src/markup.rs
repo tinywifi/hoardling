@@ -1,30 +1,76 @@
 //! Takes the text out of HTML and RTF, so that rules can look at copies without
 //! plain text. A text that cannot be told for certain is refused, because a rule
 //! that is there to keep it out has to know.
+//!
+//! A browser or Word can still show text that is missing here. In HTML that is the
+//! value of an `<input>`, the `alt` of an `<img>`, what is in `<noscript>`, SVG and
+//! MathML, and what comes after a script that holds another one. In RTF it is
+//! `\header`, `\footer`, `\annotation`, `\listtext`, `\pntxta`, `\dptxbxtext` and
+//! `\upr`. Text that a style sheet hides is read like any other, so it can split a
+//! word that people see as one.
 
 use std::collections::HashMap;
+
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
 use crate::bounded::{Clock, Exceeded};
 
 const MAX_DEPTH: usize = 1000;
 
-/// The text cannot be told, or not in time.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Unreadable;
+/// Why there is no text to judge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoText {
+    /// It took too long to find it.
+    Late,
+    /// It cannot be told for certain.
+    Unclear,
+}
 
-impl From<Exceeded> for Unreadable {
-    fn from(_: Exceeded) -> Unreadable {
-        Unreadable
+impl From<Exceeded> for NoText {
+    fn from(_: Exceeded) -> NoText {
+        NoText::Late
     }
 }
 
+/// Nobody can see these to type them into a rule. Most only say where a word may
+/// be broken, or which way it is written.
+pub(crate) fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// A space that does not break, or of another width.
+fn is_odd_space(c: char) -> bool {
+    c.is_whitespace() && c > '\u{85}' && !matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 fn push(out: &mut String, c: char) {
-    match c {
-        '\u{a0}' => out.push(' '),
-        // They only say where a word may be broken, and would hide it.
-        '\u{ad}' | '\u{200b}' | '\u{2060}' | '\u{feff}' => {}
-        c => out.push(c),
+    if is_odd_space(c) {
+        out.push(' ');
+    } else if matches!(c, '\u{2010}' | '\u{2011}') {
+        out.push('-');
+    } else if !is_invisible(c) {
+        out.push(c);
     }
+}
+
+/// The text as it looks to people, or `None` if it is that already. An accent can
+/// be a letter of its own, and nobody can see that either.
+pub(crate) fn as_seen(text: &str) -> Option<String> {
+    if text.is_ascii() {
+        return None;
+    }
+    let is_odd = |c| is_invisible(c) || is_odd_space(c) || matches!(c, '\u{2010}' | '\u{2011}');
+    if !text.contains(is_odd) && is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    text.chars().for_each(|c| push(&mut out, c));
+    let out: String = out.nfc().collect();
+    (out != text).then_some(out)
 }
 
 fn end_line(out: &mut String) {
@@ -48,11 +94,12 @@ pub(crate) fn from_html(
     html: &[u8],
     limit: usize,
     clock: &mut Clock,
-) -> Result<(String, bool), Unreadable> {
-    let html = String::from_utf8_lossy(html);
+) -> Result<(String, bool), NoText> {
+    let html = std::str::from_utf8(html).map_err(|_| NoText::Unclear)?;
+    clock.check()?;
     let mut rest = html.trim_end_matches('\0');
     if rest.contains('\0') {
-        return Err(Unreadable);
+        return Err(NoText::Unclear);
     }
     let mut out = String::new();
     let mut pre = 0usize;
@@ -62,16 +109,18 @@ pub(crate) fn from_html(
         }
         clock.tick()?;
         let (c, len) = match c {
-            '<' => match tag_len(rest)? {
+            '<' => match tag_len(rest, clock)? {
                 Some(len) => {
                     let (tag, after) = rest.split_at(len);
                     rest = after;
-                    apply_tag(tag, &mut rest, &mut out, &mut pre)?;
+                    apply_tag(tag, &mut rest, &mut out, &mut pre, clock)?;
                     continue;
                 }
                 None => (c, 1),
             },
             '&' => reference(rest)?.unwrap_or((c, 1)),
+            // Somebody has put it in place of a letter that could not be read.
+            '\u{fffd}' => return Err(NoText::Unclear),
             _ => (c, c.len_utf8()),
         };
         rest = &rest[len..];
@@ -94,10 +143,13 @@ fn apply_tag(
     rest: &mut &str,
     out: &mut String,
     pre: &mut usize,
-) -> Result<(), Unreadable> {
-    let name = tag[1..].trim_start_matches('/');
-    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == ':';
-    let end = name.find(|c| !is_part(c)).unwrap_or(name.len());
+    clock: &mut Clock,
+) -> Result<(), NoText> {
+    // Tags and comments can be long, and this has no clock. The longest name that
+    // counts here has ten letters.
+    let name = tag[1..].strip_prefix('/').unwrap_or(&tag[1..]);
+    let end = name.bytes().take(11).position(|b| ends_name(b.into()));
+    let Some(end) = end else { return Ok(()) };
     let name = name[..end].to_ascii_lowercase();
     let opens = !tag.starts_with("</");
     match name.as_str() {
@@ -106,14 +158,14 @@ fn apply_tag(
                 out.push('\t');
             }
         }
-        "script" | "style" | "title" if opens => {
-            let closing = |at: &usize| {
-                let found = rest.as_bytes().get(at + 2..at + 2 + name.len());
-                found.is_some_and(|found| found.eq_ignore_ascii_case(name.as_bytes()))
-            };
-            let mut ends = rest.match_indices("</").map(|(at, _)| at);
-            *rest = &rest[ends.find(closing).ok_or(Unreadable)?..];
+        "script" | "style" | "title" | "iframe" | "noembed" | "noframes" if opens => {
+            *rest = &rest[end_of_raw(rest, &name, clock)?..];
         }
+        // Tags are text in there.
+        "textarea" if opens && rest[..end_of_raw(rest, &name, clock)?].contains('<') => {
+            return Err(NoText::Unclear);
+        }
+        "xmp" | "plaintext" => return Err(NoText::Unclear),
         "pre" | "listing" | "textarea" => {
             *pre = if opens {
                 *pre + 1
@@ -133,49 +185,90 @@ fn apply_tag(
     Ok(())
 }
 
+fn ends_name(c: char) -> bool {
+    c.is_ascii_whitespace() || c == '/' || c == '>'
+}
+
+/// Where the end tag of an element is whose content is no markup.
+fn end_of_raw(rest: &str, name: &str, clock: &mut Clock) -> Result<usize, NoText> {
+    for (at, _) in rest.match_indices("</") {
+        clock.tick()?;
+        let found = rest.as_bytes().get(at + 2..at + 3 + name.len());
+        if let Some((&last, found)) = found.and_then(<[u8]>::split_last)
+            && found.eq_ignore_ascii_case(name.as_bytes())
+            && ends_name(last.into())
+        {
+            return Ok(at);
+        }
+    }
+    Err(NoText::Unclear)
+}
+
 /// The length of the tag or comment that `rest` begins with, if it is one.
-fn tag_len(rest: &str) -> Result<Option<usize>, Unreadable> {
+fn tag_len(rest: &str, clock: &mut Clock) -> Result<Option<usize>, NoText> {
     let after = &rest[1..];
+    let is_name = |text: &str| text.starts_with(|c: char| c.is_ascii_alphabetic());
     let len = if after.starts_with("!--") {
-        rest[2..].find("-->").map(|at| at + 5)
-    } else if after.starts_with(['!', '?']) {
+        end_of_comment(rest, clock)?
+    } else if is_name(after.strip_prefix('/').unwrap_or(after)) {
+        end_of_tag(rest, clock)?
+    } else if after.starts_with(['!', '?', '/']) {
         rest.find('>').map(|at| at + 1)
-    } else if after.starts_with(|c: char| c == '/' || c.is_ascii_alphabetic()) {
-        end_of_tag(rest)
     } else {
         return Ok(None);
     };
-    len.map(Some).ok_or(Unreadable)
+    len.map(Some).ok_or(NoText::Unclear)
 }
 
-// Quotes count only at the beginning of a value, and there `>` does not end the tag.
-fn end_of_tag(tag: &str) -> Option<usize> {
+fn end_of_comment(comment: &str, clock: &mut Clock) -> Result<Option<usize>, NoText> {
+    for (at, _) in comment.match_indices('>') {
+        clock.tick()?;
+        // `<!-->` is a whole one, but `<!--!>` is not.
+        let inside = &comment.as_bytes()[2..at];
+        if inside.ends_with(b"--") || inside.len() > 4 && inside.ends_with(b"--!") {
+            return Ok(Some(at + 1));
+        }
+    }
+    Ok(None)
+}
+
+// Quotes count only at the beginning of a value, and there `>` does not end the
+// tag. Anywhere else they are a part of a name.
+fn end_of_tag(tag: &str, clock: &mut Clock) -> Result<Option<usize>, NoText> {
     enum At {
+        Tag,
+        Before,
         Name,
         Value,
         Bare,
         Quoted(u8),
     }
-    let mut state = At::Name;
-    for (at, b) in tag.bytes().enumerate() {
-        state = match (state, b) {
-            (At::Quoted(quote), b) if b == quote => At::Name,
-            (At::Quoted(quote), _) => At::Quoted(quote),
-            (_, b'>') => return Some(at + 1),
-            (At::Value, b'"' | b'\'') => At::Quoted(b),
-            (At::Value, b) if b.is_ascii_whitespace() => At::Value,
-            (At::Value, _) => At::Bare,
-            (At::Bare, b) if !b.is_ascii_whitespace() => At::Bare,
-            (At::Name, b'=') => At::Value,
-            _ => At::Name,
+    let mut state = At::Tag;
+    // Before that are `<` and a letter or a slash.
+    for (at, b) in tag.bytes().enumerate().skip(2) {
+        clock.tick()?;
+        let is_space = b.is_ascii_whitespace();
+        state = match state {
+            At::Quoted(quote) if b == quote => At::Before,
+            At::Quoted(quote) => At::Quoted(quote),
+            _ if b == b'>' => return Ok(Some(at + 1)),
+            At::Value if is_space => At::Value,
+            At::Value if b == b'"' || b == b'\'' => At::Quoted(b),
+            At::Value => At::Bare,
+            At::Bare if !is_space => At::Bare,
+            At::Name if b == b'=' => At::Value,
+            At::Name if b != b'/' => At::Name,
+            At::Tag if !is_space && b != b'/' => At::Tag,
+            At::Before if !is_space && b != b'/' => At::Name,
+            _ => At::Before,
         };
     }
-    None
+    Ok(None)
 }
 
 /// The letter that a reference such as `&amp;` stands for, and its length. An
 /// unknown name could be any letter, so the text cannot be told.
-fn reference(rest: &str) -> Result<Option<(char, usize)>, Unreadable> {
+fn reference(rest: &str) -> Result<Option<(char, usize)>, NoText> {
     let body = &rest[1..];
     let (c, end) = if let Some(number) = body.strip_prefix('#') {
         let (digits, radix) = match number.strip_prefix(['x', 'X']) {
@@ -196,17 +289,32 @@ fn reference(rest: &str) -> Result<Option<(char, usize)>, Unreadable> {
     } else {
         let len = body.find(|c: char| !c.is_ascii_alphanumeric());
         let (name, after) = body.split_at(len.unwrap_or(body.len()));
-        match named(name) {
-            Some(c) => (c, rest.len() - after.len()),
-            None if !name.is_empty() && after.starts_with(';') => return Err(Unreadable),
-            None => return Ok(None),
+        if !name.is_empty() && after.starts_with(';') {
+            let c = named(name).ok_or(NoText::Unclear)?;
+            return Ok(Some((c, name.len() + 2)));
         }
+        // Old names work without the semicolon, even in the midst of a word.
+        let starts = (2..=name.len().min(6)).rev().map(|len| &name[..len]);
+        let mut known = starts.filter_map(|start| Some((old_name(start)?, start.len() + 1)));
+        return Ok(known.next());
     };
     let closed = rest[end..].starts_with(';');
     Ok(Some((c, end + usize::from(closed))))
 }
 
-fn named(name: &str) -> Option<char> {
+fn old_name(name: &str) -> Option<char> {
+    const FIRST: [(&str, char); 10] = [
+        ("amp", '&'),
+        ("AMP", '&'),
+        ("lt", '<'),
+        ("LT", '<'),
+        ("gt", '>'),
+        ("GT", '>'),
+        ("quot", '"'),
+        ("QUOT", '"'),
+        ("COPY", '©'),
+        ("REG", '®'),
+    ];
     // The letters from U+00A0 on.
     const LATIN: &str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy \
         reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 \
@@ -215,11 +323,13 @@ fn named(name: &str) -> Option<char> {
         Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil \
         egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde \
         ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml";
+    let latin = LATIN.split_whitespace().zip('\u{a0}'..);
+    let mut all = FIRST.into_iter().chain(latin);
+    all.find(|(known, _)| *known == name).map(|(_, c)| c)
+}
+
+fn named(name: &str) -> Option<char> {
     const OTHERS: &[(&str, char)] = &[
-        ("amp", '&'),
-        ("lt", '<'),
-        ("gt", '>'),
-        ("quot", '"'),
         ("apos", '\''),
         ("Tab", '\t'),
         ("NewLine", '\n'),
@@ -288,9 +398,8 @@ fn named(name: &str) -> Option<char> {
         ("le", '≤'),
         ("ge", '≥'),
     ];
-    let latin = LATIN.split_whitespace().zip('\u{a0}'..);
-    let mut all = OTHERS.iter().copied().chain(latin);
-    all.find(|(known, _)| *known == name).map(|(_, c)| c)
+    let other = OTHERS.iter().find(|(known, _)| *known == name);
+    old_name(name).or(other.map(|(_, c)| *c))
 }
 
 #[derive(Clone, Copy)]
@@ -317,14 +426,15 @@ struct Rtf {
 }
 
 /// Stops after `limit` bytes of text, and tells if it had to. Bytes that belong to another code page than
-/// 1252 are refused. Most programs write such letters by their number as well.
+/// 1252 are refused, and so are those of an unknown one. Most programs write such
+/// letters by their number as well.
 pub(crate) fn from_rtf(
     rtf: &[u8],
     limit: usize,
     clock: &mut Clock,
-) -> Result<(String, bool), Unreadable> {
+) -> Result<(String, bool), NoText> {
     if !rtf.starts_with(br"{\rtf") {
-        return Err(Unreadable);
+        return Err(NoText::Unclear);
     }
     let mut groups = Vec::new();
     let mut starred = false;
@@ -338,7 +448,7 @@ pub(crate) fn from_rtf(
             fallback: 1,
         },
         foreign_fonts: HashMap::new(),
-        foreign: false,
+        foreign: true,
         first_font: 0,
         defined_font: 0,
         to_skip: 0,
@@ -347,34 +457,36 @@ pub(crate) fn from_rtf(
     let mut rest = rtf;
     while state.out.len() < limit {
         clock.tick()?;
-        let (&first, after) = rest.split_first().ok_or(Unreadable)?;
+        let (&first, after) = rest.split_first().ok_or(NoText::Unclear)?;
         rest = after;
+        let after_star = std::mem::take(&mut starred);
         match first {
             b'{' if groups.len() < MAX_DEPTH => {
                 groups.push(state.group);
                 state.to_skip = 0;
             }
-            b'{' => return Err(Unreadable),
+            b'{' => return Err(NoText::Unclear),
             b'}' => {
-                state.group = groups.pop().ok_or(Unreadable)?;
+                state.group = groups.pop().ok_or(NoText::Unclear)?;
                 state.to_skip = 0;
                 if groups.is_empty() {
                     break;
                 }
             }
             b'\\' => {
-                let (&symbol, after) = rest.split_first().ok_or(Unreadable)?;
+                let (&symbol, after) = rest.split_first().ok_or(NoText::Unclear)?;
                 if symbol.is_ascii_alphabetic() {
                     let (word, number, after) = control_word(rest);
                     rest = after;
                     if word == b"bin" {
                         let len = usize::try_from(number.unwrap_or(0)).unwrap_or(0);
-                        rest = rest.get(len..).ok_or(Unreadable)?;
+                        rest = rest.get(len..).ok_or(NoText::Unclear)?;
                     } else {
-                        state.group.skip |= starred;
+                        // Word knows these, so the star does not hide them.
+                        let is_known = matches!(word, b"cs" | b"moMath" | b"moMathPara");
+                        state.group.skip |= after_star && !is_known;
                         state.apply(word, number);
                     }
-                    starred = false;
                     continue;
                 }
                 rest = after;
@@ -383,7 +495,7 @@ pub(crate) fn from_rtf(
                     b'\'' => {
                         let digits = rest.get(..2).and_then(|d| std::str::from_utf8(d).ok());
                         let byte = digits.and_then(|d| u8::from_str_radix(d, 16).ok());
-                        state.byte(byte.ok_or(Unreadable)?)?;
+                        state.byte(byte.ok_or(NoText::Unclear)?)?;
                         rest = &rest[2..];
                     }
                     b'\\' | b'{' | b'}' => state.byte(symbol)?,
@@ -393,7 +505,7 @@ pub(crate) fn from_rtf(
                     _ => {}
                 }
             }
-            b'\r' | b'\n' | 0 => {}
+            b'\r' | b'\n' | 0 => starred = after_star,
             _ if state.group.skip => {
                 let is_special = |b: &u8| matches!(b, b'\\' | b'{' | b'}');
                 let len = rest.iter().position(is_special);
@@ -426,7 +538,7 @@ impl Rtf {
         }
     }
 
-    fn byte(&mut self, byte: u8) -> Result<(), Unreadable> {
+    fn byte(&mut self, byte: u8) -> Result<(), NoText> {
         if self.to_skip > 0 {
             self.to_skip -= 1;
             return Ok(());
@@ -434,7 +546,7 @@ impl Rtf {
         let foreign = self.foreign_fonts.get(&self.group.font);
         let shown = !self.group.skip && !self.group.hidden;
         if shown && byte >= 0x80 && *foreign.unwrap_or(&self.foreign) {
-            return Err(Unreadable);
+            return Err(NoText::Unclear);
         }
         self.push(windows_1252(byte));
         Ok(())
@@ -512,6 +624,7 @@ impl Rtf {
 
 #[cfg(test)]
 mod tests {
+    use super::NoText::*;
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -521,13 +634,13 @@ mod tests {
         Clock::until(Instant::now() + Duration::from_secs(60))
     }
 
-    fn html(text: &str) -> Result<String, Unreadable> {
+    fn html(text: &str) -> Result<String, NoText> {
         let (text, stopped) = from_html(text.as_bytes(), LIMIT, &mut clock())?;
         assert!(!stopped);
         Ok(text)
     }
 
-    fn rtf(body: &str) -> Result<String, Unreadable> {
+    fn rtf(body: &str) -> Result<String, NoText> {
         let start = r"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fnil\fcharset0 Calibri;}{\f1\fnil\fcharset204 Arial;}{\f2 Symbol;}}{\colortbl ;\red0\green0\blue0;}{\*\generator Riched20;}\uc1 ";
         let file = format!("{start}{body}}}\r\n\0");
         let (text, stopped) = from_rtf(file.as_bytes(), LIMIT, &mut clock())?;
@@ -569,6 +682,17 @@ mod tests {
             ("Schl\u{fc}ssel \u{1f511}", "Schl\u{fc}ssel \u{1f511}"),
             ("", ""),
             ("<img src=x>", ""),
+            ("a<!-- <b> --!>b<!--!>-->c<!---!>-->d", "abcd"),
+            (
+                "hun&shyter2 hun&zwnj;ter2 &ltb&gt &COPY; &notin &euro 5",
+                "hunter2 hunter2 <b> © ¬in &euro 5",
+            ),
+            ("<a =\">x<b title=\"y\">y</b>", "xy"),
+            ("<a\">x<b a = \">\" b\">y</ =\">z\"", "xyz\""),
+            ("<script=\"\">x<script>a</scripts><b></script>y", "xy"),
+            ("<iframe><script></iframe>x<noembed><b></noembed>", "x"),
+            ("<textarea>a &amp;\nb</textarea>", "a &\nb"),
+            ("<b title='\u{fffd}'>x", "x"),
         ] {
             assert_eq!(html(markup).as_deref(), Ok(text), "{markup}");
         }
@@ -583,9 +707,15 @@ mod tests {
             "<!-- a",
             "<style>a",
             "a\0b",
+            "a\u{fffd}b",
+            "<xmp>a",
+            "<plaintext>a",
+            "<textarea><script></textarea>a<script></script>",
         ] {
-            assert_eq!(html(markup), Err(Unreadable), "{markup}");
+            assert_eq!(html(markup), Err(Unclear), "{markup}");
         }
+        let latin = from_html(b"Schl\xfcssel", LIMIT, &mut clock());
+        assert_eq!(latin, Err(Unclear));
     }
 
     #[test]
@@ -610,6 +740,9 @@ mod tests {
             (r"{\pntext\f2\'B7\tab}item", "item"),
             (r"{\shp{\*\shpinst{\sp{\sn a}{\sv b}}{\shptxt box}}}", "box"),
             (r"a\cell b\cell\row c\cell\row", "a\tb\nc"),
+            (r"{\*\cs15 a}{\* b\b c}{\*}\b d", "a bcd"),
+            (r"{\*\moMathPara{\*\moMath{\mr\mscr0 x}}}", "x"),
+            ("{\\*\r\n\\unknown a}b", "b"),
             ("", ""),
         ] {
             assert_eq!(rtf(body).as_deref(), Ok(text), "{body}");
@@ -620,29 +753,38 @@ mod tests {
     fn rtf_that_cannot_be_told_is_refused() {
         for body in [r"{\f1 \'ef}", r"\'zz", "{", r"\bin99 x"] {
             let result = rtf(body);
-            assert_eq!(result, Err(Unreadable), "{body}");
+            assert_eq!(result, Err(Unclear), "{body}");
         }
         for file in [
             r"plain",
             r"{\rtf1\ansi\ansicpg1251 \'ef}",
             r"{\rtf1\mac \'ef}",
+            r"{\rtf1\ansi \'ef}",
+            r"{\rtf1{\fonttbl{\f0\fcharset1 A;}}\f0 \'ef}",
         ] {
             let result = from_rtf(file.as_bytes(), LIMIT, &mut clock());
-            assert_eq!(result, Err(Unreadable), "{file}");
+            assert_eq!(result, Err(Unclear), "{file}");
         }
-        assert_eq!(rtf(&"{".repeat(MAX_DEPTH + 1)), Err(Unreadable));
+        assert_eq!(rtf(&"{".repeat(MAX_DEPTH + 1)), Err(Unclear));
+        for (file, text) in [
+            (r"{\rtf1 a}", "a"),
+            (r"{\rtf1{\fonttbl{\f0\fcharset0 A;}}\f0 \'ef}", "ï"),
+        ] {
+            let result = from_rtf(file.as_bytes(), LIMIT, &mut clock());
+            assert_eq!(result, Ok((text.into(), false)), "{file}");
+        }
     }
 
     #[test]
     fn both_stop_in_time_and_at_the_limit() {
         let mut late = Clock::until(Instant::now());
         let page = "<b>a</b>".repeat(5000);
-        assert_eq!(
-            from_html(page.as_bytes(), LIMIT, &mut late),
-            Err(Unreadable)
-        );
+        assert_eq!(from_html(page.as_bytes(), LIMIT, &mut late), Err(Late));
         let file = format!(r"{{\rtf1 {}", r"\b a".repeat(5000));
-        assert_eq!(from_rtf(file.as_bytes(), LIMIT, &mut late), Err(Unreadable));
+        assert_eq!(from_rtf(file.as_bytes(), LIMIT, &mut late), Err(Late));
+
+        // Short enough to be read before the clock is looked at again.
+        assert_eq!(from_html(b"a", LIMIT, &mut late), Err(Late));
 
         let mut clock = clock();
         let text = from_html(page.as_bytes(), 100, &mut clock).unwrap();
@@ -650,5 +792,26 @@ mod tests {
         // The end of the file is missing, but was not needed.
         let text = from_rtf(file.as_bytes(), 100, &mut clock).unwrap();
         assert_eq!(text, ("a".repeat(100), true));
+    }
+
+    #[test]
+    fn clock_runs_inside_of_long_parts() {
+        let mut late = Clock::until(Instant::now());
+        let many = |part: &str| part.repeat(5000);
+        let tag = format!("<a {}>", many("b "));
+        assert_eq!(tag_len(&tag, &mut late), Err(Late));
+        let comment = format!("<!--a{}-->", many(">"));
+        assert_eq!(tag_len(&comment, &mut late), Err(Late));
+        let style = format!("{}</style>", many("</a>"));
+        assert_eq!(end_of_raw(&style, "style", &mut late), Err(Late));
+
+        // Nothing else may look at every letter of them. That would take seconds.
+        for start in ["<!--", "</"] {
+            let part = &start[start.len() - 1..];
+            let page = format!("{start}{}-->x", part.repeat(32 << 20));
+            let started = Instant::now();
+            assert_eq!(html(&page).as_deref(), Ok("x"));
+            assert!(started.elapsed() < Duration::from_millis(500), "{start}");
+        }
     }
 }

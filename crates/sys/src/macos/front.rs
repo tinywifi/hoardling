@@ -73,7 +73,7 @@ fn activated_app(note: &NSNotification) -> Option<Retained<NSRunningApplication>
     note.userInfo()?.objectForKey(key)?.downcast().ok()
 }
 
-fn names_of(app: &NSRunningApplication) -> App {
+pub(super) fn names_of(app: &NSRunningApplication) -> App {
     App {
         program: app.localizedName().map(|name| name.to_string()),
         path: app

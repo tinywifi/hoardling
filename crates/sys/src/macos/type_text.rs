@@ -1,5 +1,5 @@
 use super::paste::{
-    Desktop, Step, System, TYPING, Typing, input_method_composes as composing, lock_target, reach,
+    Desktop, Step, System, TYPING, Target, Typing, in_front, input_method_composes as composing,
     releases,
 };
 use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
@@ -31,15 +31,20 @@ const MAIN_ANSWER: Duration = Duration::from_secs(1);
 /// A key event and the text it carries, if it types a character.
 type Stroke = (Step, Option<Vec<u16>>);
 
-/// Types into the app remembered by `remember_target`, bringing it forward
-/// first. Call it from a worker thread, after `give_way` as for a paste. An
-/// error before the first key means nothing was typed.
+/// Types into `target` if it is in front, and never brings it there. Call it from
+/// a worker thread, after `give_way` as for a paste and `bring_forward`. An error
+/// before the first key means nothing was typed.
 ///
 /// Typing is refused while an input method composes. The main thread is asked,
 /// so its run loop must be running, or nothing is typed. Some input methods do not
 /// show that they compose, and may rewrite the text: tools that work through an
 /// event tap, such as EVKey and OpenKey, and possibly Vietnamese Telex and VNI.
-pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed, Error> {
+pub fn type_text(
+    target: &Target,
+    text: &str,
+    delay: Duration,
+    stop: &AtomicBool,
+) -> Result<Typed, Error> {
     let _alone = only_one()?;
     autoreleasepool(|_| {
         let layout = TYPING.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -49,17 +54,21 @@ pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed
                 "the keyboard layout cannot type every character of this text".into(),
             ));
         }
-        let target = *lock_target();
-        reach(&System, target).map_err(refused)?;
-        let pid = target.ok_or_else(|| refused(Blocked::NoTarget))?;
-        let window = focused_window(pid).ok_or_else(|| refused(Blocked::NoTarget))?;
         let mut keyboard = Keyboard {
-            pid,
-            window: Some(window),
+            pid: target.pid,
+            window: Some(window_to_type_into(&System, target)?),
             layout,
         };
         drive(text, delay, stop, &mut keyboard)
     })
+}
+
+pub(super) fn window_to_type_into(
+    desktop: &dyn Desktop,
+    target: &Target,
+) -> Result<CFRetained<CFType>, Error> {
+    in_front(desktop, Some(target)).map_err(refused)?;
+    focused_window(target.pid).ok_or_else(|| refused(Blocked::NoTarget))
 }
 
 struct Keyboard {

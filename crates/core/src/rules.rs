@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 
 use regex_automata::util::syntax;
 use serde::{Deserialize, Serialize};
-use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::bounded::{self, Clock, Exceeded, Replacer};
-use crate::markup::{self, Unreadable};
-use crate::{Capture, clip};
+use crate::markup::{self, NoText};
+use crate::{Capture, Format, Origin, address, clip};
 
 const SCAN_LIMIT: usize = 256 * 1024;
 // Where patterns look for text. The others count only without plain text.
@@ -17,6 +17,15 @@ const TEXTS: [&str; 4] = ["text/plain", "text/html", "text/rtf", "text/uri-list"
 /// For all patterns together, however long the text is. Copies are judged on a
 /// worker where nobody waits for them, and one that is not judged in time is lost.
 const TIME_LIMIT: Duration = Duration::from_millis(250);
+
+/// For all patterns together. A settings file from somebody else can hold a thousand,
+/// and each may take 1 MiB. A hundred ordinary ones take less than half of this.
+const MEMORY_LIMIT: usize = 16 << 20;
+
+/// To find out which patterns fit every text, also for all of them together. Without
+/// it a thousand slow ones would hold up every start for a minute. Those after it are
+/// taken as they are, and one that does fit every text then lets nothing be saved.
+const CHECK_LIMIT: Duration = Duration::from_secs(1);
 
 /// An app, by what the system tells about it.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -73,23 +82,33 @@ pub struct Source {
     /// The program or the title was taken from the window in front, because the
     /// owner of the clipboard could not tell it.
     pub guessed: bool,
+    /// It was copied on another device of the person, which only macOS tells. The
+    /// app in front has nothing to do with it then.
+    pub remote: bool,
 }
 
-/// Everywhere but in patterns, `*` and `?` stand for any letters and case does not matter.
+/// Everywhere but in patterns, `*` and `?` stand for any letters, case does not matter
+/// and `ß` counts as `ss`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleSpec {
     /// Names of apps, or full paths if they contain a slash. A folder stands for
     /// every app in it. On macOS an app also goes by its bundle identifier. The
     /// app in front counts as well as the one that owns the clipboard. If neither
-    /// is known, every entry counts as a match.
+    /// is known, every entry counts as a match, and so does a name if only the
+    /// identifier of one is known. A copy from another device goes only by the app
+    /// that it names, and is not left out if it names none.
     pub skip_apps: Vec<String>,
     /// The app in front counts only if the owner is unknown or a helper of it.
+    /// Copies from another device are left out.
     pub only_apps: Vec<String>,
     /// Found anywhere in the title.
     pub skip_windows: Vec<String>,
-    /// Found anywhere in the address.
+    /// Found anywhere in the address, as it is copied or as browsers show it.
     pub skip_pages: Vec<String>,
+    /// These look at the plain text. HTML and RTF that come with it are saved
+    /// without being judged, even if they say something else. They are judged, like
+    /// the names of copied files, only if the plain text is missing or blank.
     pub skip_patterns: Vec<PatternSpec>,
     /// The first one for an app is used.
     pub app_formats: Vec<AppFormats>,
@@ -100,9 +119,12 @@ pub struct RuleSpec {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternSpec {
     /// A regular expression. The line break at the end of a copy is not looked
-    /// at, so that `$` fits in front of it.
+    /// at, so that `$` fits in front of it. Letters that nobody sees, such as soft
+    /// hyphens, count only for patterns that name them. `(?i)` does not take `ß` for
+    /// `SS`, `i` for `İ` or `ı` for `I`, so a pattern has to name both.
     pub pattern: String,
-    /// The pattern is also tried when nobody can tell which app it was.
+    /// The pattern is also tried when nobody can tell which app it was, and on
+    /// copies from another device.
     #[serde(default)]
     pub app: Option<String>,
 }
@@ -158,11 +180,21 @@ pub enum Reason {
     BadPattern(String),
     /// There is no text that the pattern fits.
     FitsNothing,
+    /// The patterns up to this one take all of the memory that patterns may have.
+    TooMuchMemory,
+    /// It fits an empty piece of any text, such as `secret|`, so that no text at
+    /// all would be saved.
+    FitsEverything,
     /// A path that lacks its beginning, such as `Apps\notes.exe`.
     NotAFullPath,
+    /// The short form of a name, such as `PROGRA~1`. Programs are known by the long one.
+    ShortPath,
+    /// More than the program, such as `notes.exe --hidden`.
+    HasArguments,
     /// macOS gives the identifier of an app and not its path.
     NoPathsOnMac,
-    /// Only `http` and `https` addresses are ever known.
+    /// Only `http` and `https` addresses are ever known, and never with the name of
+    /// a user in front of the host.
     NotAWebAddress,
     /// Neither a name that `Format` has nor one of the short ones.
     UnknownFormat,
@@ -211,9 +243,21 @@ impl fmt::Display for Reason {
             Reason::NamesNoApp => "it names no app",
             Reason::BadPattern(reason) => reason,
             Reason::FitsNothing => "no text fits the pattern",
+            Reason::TooMuchMemory => {
+                "all patterns together need too much memory. Remove some, or lower counts such \
+                 as {1000}"
+            }
+            Reason::FitsEverything => "every text fits the pattern",
             Reason::NotAFullPath => "the path has to be a full one",
+            Reason::ShortPath => {
+                "short names such as PROGRA~1 never match, only long ones do. If the long one \
+                 has a tilde, write ? for the ~"
+            }
+            Reason::HasArguments => "only a program can be named, and nothing that follows it",
             Reason::NoPathsOnMac => "apps have a name or an identifier here, but no path",
-            Reason::NotAWebAddress => "only http and https addresses are known",
+            Reason::NotAWebAddress => {
+                "only http and https addresses are known, and those without a user name"
+            }
             Reason::UnknownFormat => "there is no format with this name",
             Reason::Unfinished => "a part of it is missing",
         })
@@ -248,7 +292,7 @@ impl Wanted {
         };
         let offered = offered.iter().copied();
         offered
-            .filter(|format| self.keeps(format) || judged.contains(format))
+            .filter(|format| self.keeps(format) || judged.contains(&kind_of(format)))
             .collect()
     }
 
@@ -274,10 +318,15 @@ pub enum Verdict {
     No {
         rule: String,
     },
-    /// The pattern took too long, or there was no telling what the text is. The
-    /// copy must not be saved, since it may be one that the pattern is there to
-    /// keep out.
+    /// Time ran out, in the pattern or before it, while the text was taken out of
+    /// HTML or RTF. The copy must not be saved, since it may be one that the pattern
+    /// is there to keep out.
     Stopped {
+        rule: String,
+    },
+    /// There was no telling what the text is, so the copy must not be saved either.
+    /// The rule is the first of the patterns that had to look at it.
+    Unreadable {
         rule: String,
     },
 }
@@ -316,7 +365,8 @@ pub enum RulePart {
     /// The app, the title, the address or the text of the copy could not be found
     /// out. That counts as a match.
     Unreadable,
-    /// The pattern took too long. It leaves a copy out all the same, but files nothing.
+    /// Time ran out, in the pattern or while the text was taken out of HTML or RTF.
+    /// The rule leaves a copy out all the same, but files nothing.
     Stopped,
 }
 
@@ -355,6 +405,7 @@ show_counts! {
         window_title: s.window_title,
         page_address: s.page_address,
         guessed: s.guessed,
+        remote: s.remote,
     }
     RuleSpec |s| {
         skip_apps: s.skip_apps.len(),
@@ -402,6 +453,7 @@ impl fmt::Debug for Verdict {
             Verdict::Partly => "Partly",
             Verdict::No { .. } => "No",
             Verdict::Stopped { .. } => "Stopped",
+            Verdict::Unreadable { .. } => "Unreadable",
         })
     }
 }
@@ -431,26 +483,49 @@ struct OnlyApps {
     apps: Vec<AppName>,
 }
 
+/// What is left of the limits that all patterns share.
+struct Left {
+    room: usize,
+    clock: Clock,
+}
+
 struct Pattern {
     rule: String,
+    /// The rule as `regex` has it.
+    used: String,
     regex: bounded::Pattern,
+    /// It may be there to find letters that nobody sees.
+    finds_hidden: bool,
     app: Option<AppName>,
 }
 
 impl Pattern {
-    fn new(pattern: &str, app: Option<AppName>) -> Result<Pattern, Reason> {
-        // `R` lets `^` and `$` see the line ends of Windows. The second try is
-        // for a reason that shows the pattern as it was written.
-        let composed: String = pattern.nfc().collect();
-        let regex = bounded::Pattern::new(&format!("(?R){composed}"))
-            .or_else(|_| bounded::Pattern::new(&composed))
-            .map_err(Reason::bad_pattern)?;
+    fn new(pattern: &str, app: Option<AppName>, left: &mut Left) -> Result<Pattern, Reason> {
+        // `R` lets `^` and `$` see the line ends of Windows.
+        let mut compile = |pattern: String| {
+            let used = format!("(?R){pattern}");
+            let regex = bounded::Pattern::within(&mut left.room, &used);
+            regex.map(|regex| (used, regex))
+        };
+        let as_seen = markup::as_seen(pattern);
+        let by_code = [r"\x", r"\u", r"\U", r"\p", r"\P", "[^", "[:^", "&&", "--"];
+        let finds_hidden = as_seen.is_some() || by_code.iter().any(|part| pattern.contains(part));
+        // Little is left of a pattern for hidden letters without them.
+        let as_seen = as_seen.and_then(|seen| compile(seen).ok());
+        let (used, regex) =
+            match as_seen.filter(|(_, regex)| !fits_everything(regex, &mut left.clock)) {
+                Some(usable) => usable,
+                None => compile(pattern.to_string())
+                    .map_err(|e| e.map_or(Reason::TooMuchMemory, Reason::bad_pattern))?,
+            };
         if fits_nothing(pattern) {
             return Err(Reason::FitsNothing);
         }
         Ok(Pattern {
             rule: pattern.to_string(),
+            used,
             regex,
+            finds_hidden,
             app,
         })
     }
@@ -461,37 +536,40 @@ impl Pattern {
 
     /// For patterns that keep something out, which have to be tried in doubt.
     fn may_be_for(&self, s: &Source) -> bool {
-        let app = self.app.as_ref();
-        self.is_for(s) || app.is_some_and(|a| a.cannot_tell(s) || a.find_front(s).is_some())
+        let may_be = |a: &AppName| {
+            s.remote || a.cannot_tell(&s.program, &s.path) || a.find_front(s).is_some()
+        };
+        self.is_for(s) || self.app.as_ref().is_some_and(may_be)
     }
 
-    fn find<'a>(
-        &self,
-        texts: &'a [Judged],
-        clock: &mut Clock,
-    ) -> Result<Option<&'a Judged<'a>>, Exceeded> {
+    fn fits(&self, texts: &[Judged], clock: &mut Clock) -> Result<bool, Exceeded> {
         for text in texts {
-            if self.regex.is_match(&text.text, clock)? {
-                return Ok(Some(text));
+            if (self.finds_hidden || !text.has_hidden) && self.regex.is_match(&text.text, clock)? {
+                return Ok(true);
             }
         }
-        Ok(None)
+        Ok(false)
     }
 
     fn explain(
         &self,
-        texts: &Result<Vec<Judged>, Unreadable>,
+        texts: &Result<Vec<Judged>, NoText>,
         s: &Source,
         effect: RuleEffect,
         time: Duration,
     ) -> Option<Matched> {
         let mut clock = Clock::until(Instant::now() + time);
-        let part = match texts.as_ref().map(|texts| self.find(texts, &mut clock)) {
-            Ok(Ok(None)) => return None,
-            Ok(Ok(Some(found))) if found.as_copied => RulePart::Text(self.place(&found.text, time)),
-            Ok(Ok(Some(_))) => RulePart::Text(None),
-            Ok(Err(Exceeded)) => RulePart::Stopped,
-            Err(Unreadable) => RulePart::Unreadable,
+        let part = match texts {
+            Err(NoText::Unclear) => RulePart::Unreadable,
+            Err(NoText::Late) => RulePart::Stopped,
+            Ok(texts) => match self.fits(texts, &mut clock) {
+                Ok(false) => return None,
+                Ok(true) => {
+                    let copied = texts.iter().find(|text| text.as_copied);
+                    RulePart::Text(copied.and_then(|text| self.place(&text.text, time)))
+                }
+                Err(Exceeded) => RulePart::Stopped,
+            },
         };
         Some(Matched {
             rule: self.rule.clone(),
@@ -506,8 +584,7 @@ impl Pattern {
     fn place(&self, text: &str, time: Duration) -> Option<Range<usize>> {
         let mark = ('\u{e000}'..='\u{f8ff}').find(|&c| !text.contains(c))?;
         let mut clock = Clock::until(Instant::now() + time);
-        let pattern: String = "(?R)".chars().chain(self.rule.nfc()).collect();
-        let marks = Replacer::new(&pattern, &format!("{mark}$0{mark}"));
+        let marks = Replacer::new(&self.used, &format!("{mark}$0{mark}"));
         let marked = marks.ok()?.replace_all(text, usize::MAX, &mut clock).ok()?;
         let start = marked.find(mark)?;
         let len = marked[start + mark.len_utf8()..].find(mark)?;
@@ -525,15 +602,13 @@ impl Test {
     fn fits(&self, texts: &[Judged], s: &Source, clock: &mut Clock) -> bool {
         match self {
             Test::App(app) => app.find(s).is_some(),
-            Test::Pattern(pattern) => {
-                pattern.is_for(s) && matches!(pattern.find(texts, clock), Ok(Some(_)))
-            }
+            Test::Pattern(pattern) => pattern.is_for(s) && pattern.fits(texts, clock) == Ok(true),
         }
     }
 
     fn explain(
         &self,
-        texts: &Result<Vec<Judged>, Unreadable>,
+        texts: &Result<Vec<Judged>, NoText>,
         s: &Source,
         time: Duration,
     ) -> Option<Matched> {
@@ -549,11 +624,23 @@ fn fits_nothing(pattern: &str) -> bool {
     syntax::parse(pattern).is_ok_and(|p| p.properties().minimum_len().is_none())
 }
 
+/// The pattern fits an empty text, a short one, one with every sign of a keyboard
+/// and one without any of them. `^\s*$|\d{6}` and `^.{0,20}$` do not, and they are
+/// there to leave out some copies.
+fn fits_everything(pattern: &bounded::Pattern, clock: &mut Clock) -> bool {
+    let every_letter: String = (' '..='~').chain('\u{e000}'..'\u{e400}').collect();
+    let text = [&*every_letter; 3].join("\n");
+    let mut fits = |text| pattern.is_match(text, clock) == Ok(true);
+    fits("") && fits("a") && fits(&text) && fits(&"\u{e000}".repeat(text.len()))
+}
+
 struct AppName {
     rule: String,
     /// The ways to write it, of which one has to fit.
     globs: Vec<Vec<char>>,
     is_path: bool,
+    /// It looks like `com.example.notes`.
+    is_identifier: bool,
 }
 
 impl AppName {
@@ -562,18 +649,20 @@ impl AppName {
         if rule.is_empty() {
             return Ok(None);
         }
-        // Explorer's "Copy as path" puts quotes around it.
-        let name = rule.trim_matches('"').trim();
+        // Explorer's "Copy as path" puts quotes around it, and the properties of a
+        // file have an invisible letter in front of the path.
+        let name: String = rule.chars().filter(|c| !markup::is_invisible(*c)).collect();
+        let name = name.trim().trim_matches('"').trim();
         if name.is_empty() {
             return Err(Reason::NamesNoApp);
+        }
+        if let Some(reason) = why_no_app_fits(name) {
+            return Err(reason);
         }
         let is_path = name.contains(['\\', '/']);
         let mut base = letters(name);
         let mut endings = vec!["", ".exe"];
         if is_path {
-            if let Some(reason) = why_no_path_fits(&plain_path(name)) {
-                return Err(reason);
-            }
             base = path_letters(name);
             if base.ends_with(&['\\']) {
                 base.pop();
@@ -583,14 +672,26 @@ impl AppName {
         }
         let with = |ending: &&str| base.iter().copied().chain(ending.chars()).collect();
         let mut globs: Vec<Vec<char>> = endings.iter().map(with).collect();
-        // Finder shows apps with it, but their names come without it.
-        if let Some(name) = base.strip_suffix(&['.', 'a', 'p', 'p']) {
-            globs.push(name.to_vec());
+        let is_file =
+            base.ends_with(&['.', 'a', 'p', 'p']) || base.ends_with(&['.', 'e', 'x', 'e']);
+        let dots = base.iter().filter(|c| **c == '.').count();
+        let is_identifier = !is_path && !is_file && dots >= 2 && !base.contains(&' ');
+        // Finder shows apps with their ending, but macOS tells their names without
+        // it. The other one is for rules that come from Windows.
+        for ending in [['.', 'a', 'p', 'p'], ['.', 'e', 'x', 'e']] {
+            let plain = base.strip_suffix(&ending).map(<[char]>::to_vec);
+            globs.extend(
+                plain
+                    .clone()
+                    .map(|name| [name, ".exe".chars().collect()].concat()),
+            );
+            globs.extend(plain);
         }
         Ok(Some(AppName {
             rule: rule.to_string(),
             globs,
             is_path,
+            is_identifier,
         }))
     }
 
@@ -603,11 +704,12 @@ impl AppName {
         found.map(|_| RulePart::Front)
     }
 
-    fn cannot_tell(&self, s: &Source) -> bool {
-        if self.is_path {
-            s.path.is_none()
+    /// What is known of an app is not what the rule goes by.
+    fn cannot_tell(&self, program: &Option<String>, path: &Option<String>) -> bool {
+        if self.is_path || self.is_identifier {
+            path.is_none()
         } else {
-            s.program.is_none()
+            program.is_none()
         }
     }
 
@@ -668,27 +770,44 @@ fn is_helper_of_front(s: &Source) -> bool {
     path_letters(owner).starts_with(&home)
 }
 
-fn why_no_path_fits(rule: &str) -> Option<Reason> {
-    let is_slash = |c| c == '\\' || c == '/';
+fn why_no_app_fits(name: &str) -> Option<Reason> {
+    let on_mac = cfg!(target_os = "macos");
+    let is_path = name.contains(['\\', '/']);
+    if on_mac && is_path {
+        return Some(Reason::NoPathsOnMac);
+    }
+    if name.to_ascii_lowercase().contains(".exe ") || !on_mac && name.contains('"') {
+        return Some(Reason::HasArguments);
+    }
+    if on_mac {
+        return None;
+    }
+    let mut after_tildes = name.split('~').skip(1);
+    if after_tildes.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) {
+        return Some(Reason::ShortPath);
+    }
+    let path = plain_path(name);
+    let is_slash = |c| c == '\\';
     let start_fits = |start: &[fn(char) -> bool]| {
-        let known = rule.chars().take_while(|&c| c != '*');
+        let known = path.chars().take_while(|&c| c != '*');
         known.zip(start).all(|(c, fits)| c == '?' || fits(c))
     };
-    if cfg!(target_os = "macos") {
-        Some(Reason::NoPathsOnMac)
-    } else if !start_fits(&[|c| c.is_ascii_alphabetic(), |c| c == ':', is_slash])
-        && !start_fits(&[is_slash, is_slash])
-    {
-        Some(Reason::NotAFullPath)
+    let is_full = start_fits(&[|c| c.is_ascii_alphabetic(), |c| c == ':', is_slash])
+        || start_fits(&[is_slash, is_slash]);
+    // The names of files have no colon, but `C:` does.
+    let is_cut = if is_path {
+        !is_full
     } else {
-        None
-    }
+        name.contains(':')
+    };
+    is_cut.then_some(Reason::NotAFullPath)
 }
 
 /// Words that may stand anywhere in a title or an address.
 struct Phrase {
     rule: String,
-    glob: Vec<char>,
+    /// The ways to write it, of which one has to fit.
+    globs: Vec<Vec<char>>,
 }
 
 impl Phrase {
@@ -696,43 +815,55 @@ impl Phrase {
         let rule = text.trim();
         (!rule.is_empty()).then(|| Phrase {
             rule: rule.to_string(),
-            glob: letters(&format!("*{rule}*")),
+            globs: vec![letters(&format!("*{rule}*"))],
         })
     }
 }
 
+/// `forms` gives the ways in which the text can be written.
 fn find_phrases<'a>(
     phrases: &'a [Phrase],
     seen: &Seen,
     part: RulePart,
+    forms: fn(&str) -> Vec<Vec<char>>,
 ) -> impl Iterator<Item = (String, RulePart)> + use<'a> {
     let (text, part) = match seen {
-        Seen::Text(text) => (Some(letters(text)), Some(part)),
+        Seen::Text(text) => (Some(forms(text)), Some(part)),
         Seen::Unreadable => (None, Some(RulePart::Unreadable)),
         Seen::Missing | Seen::NotAllowed => (None, None),
     };
     phrases.iter().filter_map(move |phrase| {
         let part = part.clone()?;
-        let found = text.as_ref().is_none_or(|t| glob_match(&phrase.glob, t));
+        let fits = |form: &Vec<char>| phrase.globs.iter().any(|glob| glob_match(glob, form));
+        let found = text.as_ref().is_none_or(|forms| forms.iter().any(fits));
         found.then(|| (phrase.rule.clone(), part))
     })
 }
 
 // Edge has a zero-width space in its window titles, some apps use spaces that do
-// not break, and macOS can give an accent as a letter of its own. Nobody can see
-// any of them to type it into a rule.
+// not break, and macOS can give an accent as a letter of its own. The dots of the
+// Turkish `İ` and `ı` get lost between small and capital letters, and so does `ß`.
 fn letters(text: &str) -> Vec<char> {
-    text.to_lowercase()
-        .nfc()
-        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}'))
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .collect()
+    let mut letters = Vec::with_capacity(text.len());
+    for c in text.to_lowercase().nfc() {
+        match c {
+            '\u{307}' if letters.last() == Some(&'i') => {}
+            'ı' => letters.push('i'),
+            'ß' => letters.extend(['s', 's']),
+            '\u{2010}' | '\u{2011}' => letters.push('-'),
+            c if c.is_whitespace() => letters.push(' '),
+            c if markup::is_invisible(c) => {}
+            c => letters.push(c),
+        }
+    }
+    letters
 }
 
-/// Without the start that Windows gives to long paths.
+/// Without the start that Windows gives to long paths, or to any path of a device.
 fn plain_path(path: &str) -> String {
     let path = path.replace('/', "\\");
-    let Some(long) = path.strip_prefix(r"\\?\") else {
+    let starts = [r"\\?\", r"\\.\"];
+    let Some(long) = starts.iter().find_map(|start| path.strip_prefix(start)) else {
         return path;
     };
     match long.split_at_checked(4) {
@@ -788,6 +919,16 @@ const FORMATS: [(&str, &str); 5] = [
     ("files", "text/uri-list"),
 ];
 
+/// On macOS a copy can have several items. Their texts and files are joined, and
+/// the others get a number from the second item on.
+fn kind_of(format: &str) -> &str {
+    match format.split_once('#') {
+        Some(("mac:public.html", _)) => "text/html",
+        Some(("mac:public.rtf", _)) => "text/rtf",
+        _ => format,
+    }
+}
+
 fn format_name(typed: String) -> Result<String, Reason> {
     let glob = letters(&typed);
     for (short, name) in FORMATS {
@@ -807,21 +948,60 @@ fn format_name(typed: String) -> Result<String, Reason> {
 }
 
 fn page_phrase(text: &str) -> Result<Option<Phrase>, Reason> {
+    // Pages of a wiki have names such as `Special:Search`, so a colon alone says little.
+    const SCHEMES: [&str; 10] = [
+        "about",
+        "blob",
+        "chrome",
+        "data",
+        "edge",
+        "http",
+        "https",
+        "javascript",
+        "mailto",
+        "view-source",
+    ];
     let is_part = |c: char| c.is_ascii_alphanumeric() || "+-.:?".contains(c);
-    if let Some((scheme, _)) = text.trim().split_once("://") {
+    let rule = text.trim();
+    let mut rest = rule;
+    if let Some((scheme, after)) = rule.split_once("://") {
+        rest = after;
         let end = letters(scheme.trim_start_matches('*'));
         let fits = |known: &str| glob_match(&[&['*'], &end[..]].concat(), &letters(known));
         if end.iter().all(|&c| is_part(c)) && !fits("http") && !fits("https") {
             return Err(Reason::NotAWebAddress);
         }
     }
-    Ok(Phrase::new(text))
+    if let Some((word, after)) = rule.split_once(':') {
+        let word = word.to_ascii_lowercase();
+        let goes_on = after.is_empty() || after.starts_with(['/', '*', '?']);
+        if SCHEMES.contains(&&*word) && !(word.starts_with("http") && goes_on) {
+            return Err(Reason::NotAWebAddress);
+        }
+    }
+    // `/@ann` is a usual page, and a `*` can stand for the slash before it.
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let user = host.split_once('@').map(|(user, _)| user);
+    if user.is_some_and(|user| !user.is_empty() && !user.contains('*')) {
+        return Err(Reason::NotAWebAddress);
+    }
+    // Browsers show `ü` and copy `%C3%BC` or `xn--`, and people type either.
+    let mut phrase = Phrase::new(text);
+    if let Some(phrase) = &mut phrase {
+        let shown = address::decoded(&format!("*{}*", phrase.rule));
+        phrase.globs.push(letters(&shown));
+    }
+    Ok(phrase)
 }
 
-fn skip_pattern(spec: &PatternSpec) -> Result<Option<Pattern>, Reason> {
+fn skip_pattern(spec: &PatternSpec, left: &mut Left) -> Result<Option<Pattern>, Reason> {
     let app = spec.app.as_deref().map_or(Ok(None), AppName::new)?;
     if !spec.pattern.trim().is_empty() {
-        return Pattern::new(&spec.pattern, app).map(Some);
+        let pattern = Pattern::new(&spec.pattern, app, left)?;
+        if fits_everything(&pattern.regex, &mut left.clock) {
+            return Err(Reason::FitsEverything);
+        }
+        return Ok(Some(pattern));
     }
     match app {
         Some(_) => Err(Reason::Unfinished),
@@ -843,11 +1023,11 @@ fn formats_rule(spec: &AppFormats) -> Result<Option<(AppName, Wanted)>, Reason> 
     both(AppName::new(&spec.app)?, wanted)
 }
 
-fn file_rule(spec: &FileRule) -> Result<Option<(Test, Vec<String>)>, Reason> {
+fn file_rule(spec: &FileRule, left: &mut Left) -> Result<Option<(Test, Vec<String>)>, Reason> {
     let app = spec.app.as_deref().map_or(Ok(None), AppName::new)?;
     let pattern = spec.pattern.as_deref().filter(|p| !p.trim().is_empty());
     let test = match (pattern, app) {
-        (Some(pattern), app) => Some(Test::Pattern(Pattern::new(pattern, app)?)),
+        (Some(pattern), app) => Some(Test::Pattern(Pattern::new(pattern, app, left)?)),
         (None, app) => app.map(Test::App),
     };
     let group = filled(&spec.group);
@@ -887,7 +1067,7 @@ fn usable<S, T>(
     list: RuleList,
     specs: &[S],
     problems: &mut Vec<Problem>,
-    new: impl Fn(&S) -> Result<Option<T>, Reason>,
+    mut new: impl FnMut(&S) -> Result<Option<T>, Reason>,
 ) -> Vec<T> {
     let mut rules = Vec::new();
     for (at, spec) in specs.iter().enumerate() {
@@ -908,72 +1088,79 @@ struct Judged<'a> {
     text: Cow<'a, str>,
     /// It is the plain text as it stands in the copy.
     as_copied: bool,
+    /// It has letters that nobody sees. The next one is the same without them.
+    has_hidden: bool,
     /// There is more of it.
     cut: bool,
 }
 
-impl<'a> Judged<'a> {
-    fn new(text: Cow<'a, str>, cut: bool) -> Judged<'a> {
-        // An accent can be a letter of its own, which nobody can see.
-        let composed = (is_nfc_quick(text.chars()) != IsNormalized::Yes)
-            .then(|| text.nfc().collect::<String>())
-            .filter(|composed| *composed != text);
-        Judged {
-            as_copied: composed.is_none(),
-            text: composed.map_or(text, Cow::Owned),
-            cut,
-        }
-    }
-
-    fn taken_out((text, cut): (String, bool)) -> Judged<'a> {
-        Judged {
-            as_copied: false,
-            ..Judged::new(text.into(), cut)
-        }
-    }
+/// There is nothing to see, even if a picture or an old program left a sign.
+fn is_blank(text: &str) -> bool {
+    let is_blank = |c: char| c.is_whitespace() || c.is_control() || c == '\u{fffc}';
+    text.chars().all(is_blank)
 }
 
-fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, Unreadable> {
-    let [plain, html, rtf, files] = TEXTS.map(|name| {
-        let format = c.formats.iter().find(|f| f.name == name);
-        format.map(|f| &f.data[..]).filter(|data| !data.is_empty())
-    });
+fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, NoText> {
+    let formats = c.formats.iter().filter(|f| !f.data.is_empty());
+    let formats = formats.map(|f| (kind_of(&f.name), &f.data[..]));
     let start = |data: &'a [u8]| {
         let cut = data.len() > SCAN_LIMIT;
         (if cut { &data[..SCAN_LIMIT] } else { data }, cut)
     };
+    let taken_out = |text: String, cut| Judged {
+        text: text.into(),
+        as_copied: false,
+        has_hidden: false,
+        cut,
+    };
     let mut texts = Vec::new();
-    if let Some(data) = plain {
+    if let Some((_, data)) = formats.clone().find(|(kind, _)| *kind == TEXTS[0]) {
         let (data, cut) = start(data);
         let data = data.strip_suffix(b"\n").unwrap_or(data);
         let data = data.strip_suffix(b"\r").unwrap_or(data);
-        let text = Judged::new(String::from_utf8_lossy(data), cut);
-        let is_blank = text.text.trim().is_empty();
-        texts.push(text);
+        let text = String::from_utf8_lossy(data);
+        let seen = markup::as_seen(&text);
+        let is_blank = is_blank(seen.as_deref().unwrap_or(&text));
+        texts.push(Judged {
+            text,
+            as_copied: true,
+            has_hidden: seen.is_some(),
+            cut,
+        });
+        texts.extend(seen.map(|seen| taken_out(seen, cut)));
         if !is_blank {
             return Ok(texts);
         }
     }
-    let mut others = Vec::new();
-    if let Some(html) = html {
-        others.push(markup::from_html(html, SCAN_LIMIT, clock)?);
+    for (kind, data) in formats {
+        let (text, cut) = match kind {
+            "text/html" => markup::from_html(data, SCAN_LIMIT, clock)?,
+            "text/rtf" => markup::from_rtf(data, SCAN_LIMIT, clock)?,
+            "text/uri-list" => {
+                let (files, cut) = start(data);
+                let files = String::from_utf8_lossy(files);
+                (clip::percent_decode(&files), cut)
+            }
+            _ => continue,
+        };
+        if !text.is_empty() {
+            texts.push(taken_out(markup::as_seen(&text).unwrap_or(text), cut));
+        }
     }
-    if let Some(rtf) = rtf {
-        others.push(markup::from_rtf(rtf, SCAN_LIMIT, clock)?);
-    }
-    if let Some(files) = files {
-        let (files, cut) = start(files);
-        let files = String::from_utf8_lossy(files);
-        others.push((clip::percent_decode(&files), cut));
-    }
-    let others = others.into_iter().filter(|(text, _)| !text.is_empty());
-    texts.extend(others.map(Judged::taken_out));
     Ok(texts)
 }
 
 impl Rules {
     /// Leaves out the rules that cannot be used, and tells which they are.
     pub fn compile(spec: &RuleSpec) -> (Rules, Vec<Problem>) {
+        let left = Left {
+            room: MEMORY_LIMIT,
+            clock: Clock::until(Instant::now() + CHECK_LIMIT),
+        };
+        Rules::compile_within(left, spec)
+    }
+
+    fn compile_within(mut left: Left, spec: &RuleSpec) -> (Rules, Vec<Problem>) {
         let mut problems = Vec::new();
         let p = &mut problems;
         let app = |text: &String| AppName::new(text);
@@ -984,9 +1171,13 @@ impl Rules {
             only_apps: OnlyApps::new(&spec.only_apps, p),
             skip_windows: usable(RuleList::SkipWindows, &spec.skip_windows, p, phrase),
             skip_pages: usable(RuleList::SkipPages, &spec.skip_pages, p, page),
-            patterns: usable(RuleList::SkipPatterns, &spec.skip_patterns, p, skip_pattern),
+            patterns: usable(RuleList::SkipPatterns, &spec.skip_patterns, p, |spec| {
+                skip_pattern(spec, &mut left)
+            }),
             app_formats: usable(RuleList::AppFormats, &spec.app_formats, p, formats_rule),
-            file_rules: usable(RuleList::FileRules, &spec.file_rules, p, file_rule),
+            file_rules: usable(RuleList::FileRules, &spec.file_rules, p, |spec| {
+                file_rule(spec, &mut left)
+            }),
             time: TIME_LIMIT,
         };
         (rules, problems)
@@ -1042,21 +1233,49 @@ impl Rules {
         if let Some(found) = self.left_out_by(s).next() {
             return Verdict::No { rule: found.rule };
         }
+        self.patterns_allow(c, s)
+    }
+
+    /// Whether the patterns let a text pass that is no copy of its own, such as one
+    /// read from a picture that `app` copied. Those for other apps are tried, too, if
+    /// nobody can tell which app it was. No other rules are asked. A text that is not
+    /// judged in time, or not to its end, does not pass.
+    pub fn allows_text(&self, text: &str, app: &App) -> bool {
+        let c = Capture {
+            formats: vec![Format {
+                name: TEXTS[0].into(),
+                data: text.into(),
+            }],
+            source_app: None,
+            at: 0,
+            origin: Origin::default(),
+        };
+        let s = Source {
+            program: app.program.clone(),
+            path: app.path.clone(),
+            ..Source::default()
+        };
+        self.patterns_allow(&c, &s) == Verdict::Yes
+    }
+
+    fn patterns_allow(&self, c: &Capture, s: &Source) -> Verdict {
         let patterns: Vec<_> = self.patterns.iter().filter(|p| p.may_be_for(s)).collect();
         let Some(first) = patterns.first() else {
             return Verdict::Yes;
         };
         // The rest of the time is for `group_for`.
         let mut clock = Clock::until(Instant::now() + self.time * 3 / 4);
-        let Ok(texts) = texts_of(c, &mut clock) else {
-            let rule = first.rule.clone();
-            return Verdict::Stopped { rule };
+        let rule = first.rule.clone();
+        let texts = match texts_of(c, &mut clock) {
+            Ok(texts) => texts,
+            Err(NoText::Late) => return Verdict::Stopped { rule },
+            Err(NoText::Unclear) => return Verdict::Unreadable { rule },
         };
         for pattern in patterns {
             let rule = || pattern.rule.clone();
-            match pattern.find(&texts, &mut clock) {
-                Ok(None) => {}
-                Ok(Some(_)) => return Verdict::No { rule: rule() },
+            match pattern.fits(&texts, &mut clock) {
+                Ok(false) => {}
+                Ok(true) => return Verdict::No { rule: rule() },
                 Err(Exceeded) => return Verdict::Stopped { rule: rule() },
             }
         }
@@ -1106,23 +1325,32 @@ impl Rules {
     }
 
     fn left_out_by(&self, s: &Source) -> impl Iterator<Item = Matched> {
+        // What is in front here says nothing about a copy from another device.
+        let front = (!s.remote).then_some(&s.front);
         // Any app could be the one to leave out if nobody can tell which it was.
-        let nowhere = owner_is_unknown(s) && s.front == App::default();
-        let in_doubt = nowhere.then_some(RulePart::Unreadable);
+        let nowhere = owner_is_unknown(s) && front == Some(&App::default());
         let apps = self.skip_apps.iter().filter_map(move |a| {
-            let part = a.find(s).or_else(|| a.find_front(s));
-            Some((a.rule.clone(), part.or(in_doubt.clone())?))
+            let part = a.find(s).or_else(|| front.and(a.find_front(s)));
+            let is_nameless =
+                |program, path: &Option<String>| path.is_some() && a.cannot_tell(program, path);
+            let in_doubt = nowhere
+                || is_nameless(&s.program, &s.path)
+                || front.is_some_and(|f| is_nameless(&f.program, &f.path));
+            let part = part.or(in_doubt.then_some(RulePart::Unreadable))?;
+            Some((a.rule.clone(), part))
         });
         apps.chain(self.missing_from_only_apps(s))
             .chain(find_phrases(
                 &self.skip_windows,
                 &s.window_title,
                 RulePart::Title,
+                |title| vec![letters(title)],
             ))
             .chain(find_phrases(
                 &self.skip_pages,
                 &s.page_address,
                 RulePart::Address,
+                |address| vec![letters(address), letters(&address::decoded(address))],
             ))
             .map(|(rule, part)| Matched {
                 rule,
@@ -1136,7 +1364,7 @@ impl Rules {
         let only = self.only_apps.as_ref()?;
         let front_counts = owner_is_unknown(s) || is_helper_of_front(s);
         let fits = |a: &AppName| a.find(s).is_some() || front_counts && a.find_front(s).is_some();
-        let listed = only.apps.iter().any(fits);
+        let listed = !s.remote && only.apps.iter().any(fits);
         (!listed).then(|| (only.rule.clone(), RulePart::OtherApp))
     }
 }
@@ -1144,7 +1372,6 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Format, Origin};
 
     fn clip(text: &str, app: Option<&str>) -> Capture {
         Capture {
@@ -1237,7 +1464,7 @@ mod tests {
         });
         assert!(!saved(&r, &clip("x", Some("KeePass.exe"))));
         assert!(!saved(&r, &clip("x", Some("1password.exe"))));
-        assert!(saved(&r, &clip("x", Some("1Password"))));
+        assert!(!saved(&r, &clip("x", Some("1Password"))));
         assert!(saved(&r, &clip("x", Some("notepad.exe"))));
     }
 
@@ -1301,7 +1528,8 @@ mod tests {
         let quotes = problem(RuleList::OnlyApps, 0, Reason::NamesNoApp);
         for (entry, problems) in [
             (" ", vec![whole.clone()]),
-            ("\"\"", vec![quotes, whole.clone()]),
+            ("\"\"", vec![quotes.clone(), whole.clone()]),
+            ("\u{202a}", vec![quotes, whole.clone()]),
         ] {
             let (r, found) = compile(RuleSpec {
                 only_apps: strs(&[entry]),
@@ -1362,6 +1590,129 @@ mod tests {
     }
 
     #[test]
+    fn copy_from_another_device_goes_only_by_the_app_it_names() {
+        let skip = rules(RuleSpec {
+            skip_apps: strs(&["keepass"]),
+            skip_patterns: vec![pat("hunter2", Some("chrome"))],
+            ..Default::default()
+        });
+        let only = rules(RuleSpec {
+            only_apps: strs(&["keepass"]),
+            ..Default::default()
+        });
+        let keepass = || app("KeePass.exe", r"C:\KeePass.exe");
+        let notes = || app("Notes", "com.apple.Notes");
+        let nameless = App {
+            program: None,
+            path: Some("com.example.passwords".into()),
+        };
+        let left_out = |rule: &str| Wanted::Nothing { rule: rule.into() };
+        for (owner, front, saved) in [
+            (App::default(), App::default(), true),
+            (App::default(), keepass(), true),
+            (notes(), keepass(), true),
+            (keepass(), App::default(), false),
+            (keepass(), notes(), false),
+            // The rule has a name and the copy an identifier, so it could be the one.
+            (nameless, App::default(), false),
+        ] {
+            let s = Source {
+                program: owner.program,
+                path: owner.path,
+                front,
+                remote: true,
+                ..Default::default()
+            };
+            assert_eq!(only.before_reading(&s), left_out("keepass"), "{s:?}");
+            let no = |rule: &str| Verdict::No { rule: rule.into() };
+            let (wanted, verdict, secret) = if saved {
+                (Wanted::All, Verdict::Yes, no("hunter2"))
+            } else {
+                (left_out("keepass"), no("keepass"), no("keepass"))
+            };
+            assert_eq!(skip.before_reading(&s), wanted, "{s:?}");
+            assert_eq!(skip.allows(&clip("x", None), &s), verdict, "{s:?}");
+            assert_eq!(skip.allows(&clip("hunter2", None), &s), secret, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn text_from_a_picture_is_judged_by_patterns_alone() {
+        let r = rules(RuleSpec {
+            skip_apps: strs(&["paint"]),
+            only_apps: strs(&["word"]),
+            skip_patterns: vec![
+                pat("secret", None),
+                pat("hunter2", Some("chrome")),
+                pat("token", Some("com.google.Chrome")),
+            ],
+            ..Default::default()
+        });
+        let named = |program: &str| App {
+            program: Some(program.into()),
+            path: None,
+        };
+        for (text, from, passes) in [
+            ("x", named("paint.exe"), true),
+            ("x", App::default(), true),
+            ("a secret", named("paint.exe"), false),
+            ("hunter2", named("paint.exe"), true),
+            ("hunter2", named("chrome.exe"), false),
+            ("hunter2", App::default(), false),
+            // A stored clip has the name of its app, but not the identifier.
+            ("token", named("Google Chrome"), false),
+            ("token", app("Notes", "com.apple.Notes"), true),
+        ] {
+            assert_eq!(r.allows_text(text, &from), passes, "{text} {from:?}");
+        }
+        let long = "x".repeat(SCAN_LIMIT + 1);
+        assert!(!r.allows_text(&long, &App::default()));
+        let late = Rules {
+            time: Duration::ZERO,
+            ..r
+        };
+        assert!(!late.allows_text("x", &App::default()));
+    }
+
+    #[test]
+    fn name_is_a_match_if_only_the_identifier_is_known() {
+        let nameless = |identifier: &str| App {
+            program: None,
+            path: Some(identifier.into()),
+        };
+        let part = |rule: &str, owner: App, front: App| {
+            let r = rules(RuleSpec {
+                skip_apps: strs(&[rule]),
+                ..Default::default()
+            });
+            let s = Source {
+                program: owner.program,
+                path: owner.path,
+                front,
+                ..Default::default()
+            };
+            let found = r.explain(&clip("x", None), &s);
+            assert_eq!(r.before_reading(&s) == Wanted::All, found.is_empty());
+            found.into_iter().next().map(|m| m.part)
+        };
+        let notes = || app("Notes", "com.apple.Notes");
+        for rule in ["Microsoft Remote Desktop", "Battle.net", "Foo.app"] {
+            let desktop = || nameless("com.microsoft.rdc.macos");
+            let unknown = Some(RulePart::Unreadable);
+            assert_eq!(part(rule, desktop(), App::default()), unknown, "{rule}");
+            assert_eq!(part(rule, notes(), desktop()), unknown, "{rule}");
+            assert_eq!(part(rule, notes(), notes()), None, "{rule}");
+        }
+        for rule in ["org.keepassxc.keepassxc", "com.1password.*"] {
+            let desktop = nameless("com.microsoft.rdc.macos");
+            assert_eq!(part(rule, desktop, notes()), None, "{rule}");
+        }
+        let rule = "org.keepassxc.*";
+        let keepass = nameless("org.keepassxc.keepassxc");
+        assert_eq!(part(rule, keepass, notes()), Some(RulePart::Path));
+    }
+
+    #[test]
     fn pattern_limited_to_app() {
         let r = rules(RuleSpec {
             skip_patterns: vec![pat(r"^sk-[a-z0-9]+$", Some("chrome"))],
@@ -1398,6 +1749,14 @@ mod tests {
             ..Default::default()
         };
         assert_ne!(by_name.allows(&secret, &only_identifier), Verdict::Yes);
+        let by_identifier = rules(RuleSpec {
+            skip_patterns: vec![pat("hunter2", Some("com.apple.Notes"))],
+            ..Default::default()
+        });
+        let verdict = by_identifier.allows(&secret, &only_identifier);
+        assert_eq!(verdict, Verdict::Yes);
+        // A stored clip has the name of its app, but not the identifier.
+        assert!(!saved(&by_identifier, &clip("hunter2", Some("Notes"))));
 
         let in_front = Source {
             front: app("chrome.exe", r"C:\chrome.exe"),
@@ -1704,7 +2063,7 @@ mod tests {
             origin: Origin::default(),
         };
         let r = rules(RuleSpec {
-            skip_patterns: vec![pat(".*", None)],
+            skip_patterns: vec![pat(".", None)],
             ..Default::default()
         });
         assert!(saved(&r, &image));
@@ -1849,6 +2208,62 @@ mod tests {
     }
 
     #[test]
+    fn plain_text_and_html_are_judged_alike() {
+        let kept_out = |pattern: &str, text: &str| {
+            let r = rules(RuleSpec {
+                skip_patterns: vec![pat(pattern, None)],
+                ..Default::default()
+            });
+            let html = copy(&[("text/html", text)]);
+            [clip(text, None), html].map(|c| is_kept_out(&r, &c))
+        };
+        for (pattern, text) in [
+            ("hunter2", "hun\u{200b}ter2"),
+            ("hunter2", "hun\u{ad}ter2"),
+            ("hunter2", "\u{2068}hun\u{2060}ter2\u{2069}"),
+            ("my key", "my\u{a0}key"),
+            ("mot de passe :", "mot de\u{a0}passe\u{202f}: x"),
+            ("mot de\u{a0}passe", "mot de passe"),
+            ("123-45", "123\u{2011}45"),
+            ("hunter2", "hun\u{fe0f}ter2"),
+            ("mot de\u{a0}passe", "mot de\u{a0}passe"),
+            ("hun\u{200b}ter2", "hunter2"),
+            ("Schlu\u{308}ssel", "Schlu\u{200b}\u{308}ssel"),
+        ] {
+            assert_eq!(kept_out(pattern, text), [true; 2], "{pattern:?} {text:?}");
+        }
+        // Some look for the hidden letters themselves.
+        for pattern in [
+            r"\x{200B}",
+            "[\u{200b}\u{feff}]",
+            "(\u{200b}|\u{feff})",
+            "[^ -~]",
+            r"\u{200B}",
+            r"\U{200B}",
+            r"\p{Cf}",
+            r"a\P{L}b",
+            "[[:^ascii:]]",
+            r"[\W&&\S]",
+            r"[\W--\s]",
+        ] {
+            assert!(kept_out(pattern, "a\u{200b}b")[0], "{pattern:?}");
+            assert!(!kept_out(pattern, "ab")[0], "{pattern:?}");
+        }
+
+        let r = rules(RuleSpec {
+            skip_patterns: vec![pat("hun\u{ad}ter2", None)],
+            ..Default::default()
+        });
+        let part = |text: &str| {
+            let found = r.explain(&clip(text, None), &Source::default());
+            found.into_iter().next().map(|m| m.part)
+        };
+        let place = Some(RulePart::Text(Some(3..10)));
+        assert_eq!(part("a\u{a0}hunter2"), place);
+        assert_eq!(part("hun\u{200b}ter2"), Some(RulePart::Text(None)));
+    }
+
+    #[test]
     #[cfg(not(target_os = "macos"))]
     fn path_rule_needs_the_whole_path() {
         let skips = |rule: &str, path: &str| {
@@ -1866,6 +2281,8 @@ mod tests {
         assert!(skips(r"*\keepass.exe", path));
         assert!(skips(r"\\server\apps\*", r"\\server\apps\KeePass.exe"));
         assert!(skips(&format!("\"{path}\""), path));
+        // As copied from the properties of a file.
+        assert!(skips(&format!("\u{202a}{path}"), path));
         assert!(!skips(r"D:\Program Files\KeePass\KeePass.exe", path));
         assert!(!skips(r"C:\Program Files\KeePass\KeePas", path));
         assert!(skips("keepass", path));
@@ -1915,7 +2332,7 @@ mod tests {
             program: None,
             ..known.clone()
         };
-        for rule in ["KeePassXC.app", "KeePassXC", "keepass*"] {
+        for rule in ["KeePassXC.app", "KeePassXC.exe", "KeePassXC", "keepass*"] {
             assert!(skips(rule, &known), "{rule}");
             assert!(skips(rule, &only_identifier), "{rule}");
         }
@@ -1923,17 +2340,20 @@ mod tests {
             "notes.app",
             &from("Notes.app.exe", r"C:\Notes.app.exe")
         ));
+        assert!(skips("Notes.app", &from("Notes.exe", r"C:\Notes.exe")));
         // The end of an identifier is no name when the app has another one.
         assert!(!skips("desktop", &from("Docker", "com.docker.desktop")));
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn path_rule_without_a_known_path_does_not_match() {
-        let r = rules(RuleSpec {
+        let (r, problems) = compile(RuleSpec {
             skip_apps: strs(&[r"*\keepass.exe"]),
             ..Default::default()
         });
+        let on_mac = cfg!(target_os = "macos");
+        let expected = on_mac.then(|| problem(RuleList::SkipApps, 0, Reason::NoPathsOnMac));
+        assert_eq!(problems, Vec::from_iter(expected));
         assert!(saved(&r, &clip("x", Some("keepass.exe"))));
         let mac = from("KeePassXC", "org.keepassxc.keepassxc");
         assert_eq!(r.before_reading(&mac), Wanted::All);
@@ -2004,6 +2424,12 @@ mod tests {
             "InPrivate - Microsoft Edge",
             "News - InPrivate - Microsoft\u{200b}\u{a0}Edge"
         ));
+        assert!(skips("a - b", "\u{2068}a\u{2069} -\u{2060} b"));
+        assert!(skips("e-mail", "My E\u{2011}Mail"));
+        assert!(skips("Großbank", "GROSSBANK") && skips("GROSSBANK", "Großbank"));
+        for rule in ["iş bankası", "İş Bankası", "İŞ BANKASI"] {
+            assert!(skips(rule, "Giriş - İş Bankası"), "{rule}");
+        }
         assert!(!skips("private browsing", "Private notes"));
     }
 
@@ -2020,6 +2446,41 @@ mod tests {
         let rule = "bank.example/*".to_string();
         assert_eq!(r.before_reading(&s), Wanted::Nothing { rule: rule.clone() });
         assert_eq!(r.allows(&clip("x", None), &s), Verdict::No { rule });
+    }
+
+    #[test]
+    fn address_rule_can_be_written_as_the_browser_shows_it() {
+        let skips = |rule: &str, address: &str| {
+            let r = rules(RuleSpec {
+                skip_pages: strs(&[rule]),
+                ..Default::default()
+            });
+            let s = Source {
+                page_address: Seen::Text(address.into()),
+                ..Default::default()
+            };
+            r.before_reading(&s) != Wanted::All
+        };
+        for (rule, address) in [
+            ("bücher.example", "https://xn--bcher-kva.example/"),
+            ("BÜCHER.example/*", "https://www.xn--bcher-kva.example/a"),
+            ("xn--bcher-kva.example", "https://xn--bcher-kva.example/"),
+            ("xn--bcher-kva.example", "https://bücher.example/"),
+            ("wiki/Schlüssel", "https://a.example/wiki/Schl%C3%BCssel"),
+            (
+                "wiki/Schl%c3%bcssel",
+                "https://a.example/wiki/Schl%C3%BCssel",
+            ),
+            ("wiki/Schl%C3%BCssel", "https://a.example/wiki/Schlüssel"),
+            ("my bank", "https://a.example/my%20bank"),
+            (
+                "bücher.example/my%20bank",
+                "https://xn--bcher-kva.example/my%20bank",
+            ),
+        ] {
+            assert!(skips(rule, address), "{rule} {address}");
+            assert!(!skips(rule, "https://bucher.example/wiki/mybank"), "{rule}");
+        }
     }
 
     #[test]
@@ -2086,6 +2547,7 @@ mod tests {
                 "chrome-extension://*",
                 "*-extension://*",
                 "view-source:http://a",
+                " About:blank",
                 "https://bank.example/*",
                 "*://bank.example",
                 "http*://bank.example",
@@ -2104,12 +2566,124 @@ mod tests {
                 problem(RuleList::SkipPages, 0, Reason::NotAWebAddress),
                 problem(RuleList::SkipPages, 1, Reason::NotAWebAddress),
                 problem(RuleList::SkipPages, 2, Reason::NotAWebAddress),
+                problem(RuleList::SkipPages, 3, Reason::NotAWebAddress),
                 problem(RuleList::SkipPatterns, 0, Reason::FitsNothing),
                 problem(RuleList::SkipPatterns, 1, Reason::NotAFullPath),
                 problem(RuleList::FileRules, 0, Reason::NotAFullPath),
             ]
         );
         assert!(!saved(&r, &clip("x", Some("keepass.exe"))));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn app_that_no_program_can_be_says_so() {
+        for (rule, reason) in [
+            (r"C:\PROGRA~1\KeePass", Some(Reason::ShortPath)),
+            ("KEEPAS~1.EXE", Some(Reason::ShortPath)),
+            (r"C:\Program Files\Bitwarden_1.0~x\*", None),
+            (r"C:\Apps\app-4.1.0\a.exe", None),
+            ("C:", Some(Reason::NotAFullPath)),
+            ("C:keepass.exe", Some(Reason::NotAFullPath)),
+            (r"\\.\C:\Apps\a.exe", None),
+            (r"\\.\pipe\a", Some(Reason::NotAFullPath)),
+            (r"C:\Apps\a.exe --hidden", Some(Reason::HasArguments)),
+            ("\"C:\\Apps\\a\" \"C:\\b.kdbx\"", Some(Reason::HasArguments)),
+            ("keepass.EXE /x", Some(Reason::HasArguments)),
+        ] {
+            let (_, problems) = compile(RuleSpec {
+                skip_apps: strs(&[rule]),
+                ..Default::default()
+            });
+            let expected = reason.map(|reason| problem(RuleList::SkipApps, 0, reason));
+            assert_eq!(problems, Vec::from_iter(expected), "{rule}");
+        }
+        let r = rules(RuleSpec {
+            skip_apps: strs(&[r"\\.\C:\Apps\a.exe"]),
+            ..Default::default()
+        });
+        assert_ne!(
+            r.before_reading(&from("a.exe", r"C:\Apps\a.exe")),
+            Wanted::All
+        );
+        // What the sentence offers for a name that has a tilde.
+        assert!(Reason::ShortPath.to_string().contains("? for the ~"));
+        let r = rules(RuleSpec {
+            skip_apps: strs(&[r"C:\foo?2\a.exe"]),
+            ..Default::default()
+        });
+        assert_ne!(
+            r.before_reading(&from("a.exe", r"C:\foo~2\a.exe")),
+            Wanted::All
+        );
+    }
+
+    #[test]
+    fn pattern_that_fits_every_text_says_so() {
+        for (pattern, fits_all) in [
+            ("hunter2|", true),
+            (".*", true),
+            ("x?", true),
+            (r"(?s)^.*$", true),
+            (r"^\s*$", false),
+            ("(?m)^$", false),
+            ("^.{0,20}$", false),
+            (r"^\d*$", false),
+            (r"^\s*$|\d{6}", false),
+            (r"^\s*$|[^\x00-\x7f]", false),
+            ("^$|.{500}", false),
+            (".+", false),
+        ] {
+            let (_, problems) = compile(RuleSpec {
+                skip_patterns: vec![pat(pattern, None)],
+                file_rules: vec![file(None, Some(pattern), &["All"])],
+                ..Default::default()
+            });
+            let expected =
+                fits_all.then(|| problem(RuleList::SkipPatterns, 0, Reason::FitsEverything));
+            assert_eq!(problems, Vec::from_iter(expected), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn page_rule_says_that_it_never_matches() {
+        let problems = |rule: &str| {
+            let (_, problems) = compile(RuleSpec {
+                skip_pages: strs(&[rule]),
+                ..Default::default()
+            });
+            problems
+        };
+        for rule in [
+            "ann@bank.example",
+            "ann@bank.example/a",
+            "https://ann@bank.example",
+            "*://ann:x@bank.example/",
+            "data:text/html",
+            "Chrome:settings",
+            "javascript:*",
+            r"https:\\bank.example",
+            "https:bank.example",
+        ] {
+            let expected = problem(RuleList::SkipPages, 0, Reason::NotAWebAddress);
+            assert_eq!(problems(rule), [expected], "{rule}");
+        }
+        for rule in [
+            "@ann",
+            "*@ann",
+            "social.example/@ann",
+            "https://social.example/@ann",
+            "https://a.example#a@b",
+            "a.example?to=ann@b.example",
+            "localhost:8080",
+            "bank.example:8443/a",
+            "Special:Search",
+            "File:Keys.txt",
+            "https:*",
+            "http:",
+        ] {
+            assert_eq!(problems(rule), [], "{rule}");
+        }
     }
 
     #[test]
@@ -2221,6 +2795,8 @@ mod tests {
             excel.reads(&offered[1..]),
             ["text/html", "text/rtf", "image/png"]
         );
+        let items = ["text/html", "mac:public.html#2", "image/png", "mac:x#2"];
+        assert_eq!(excel.reads(&items), items[..3]);
         let word_only = rules(RuleSpec {
             skip_patterns: vec![pat("other", Some("word"))],
             app_formats: vec![formats("excel", &["image"], &[])],
@@ -2247,7 +2823,12 @@ mod tests {
             &[rtf],
             &[("text/plain", ""), html],
             &[("text/plain", " \r\n"), rtf],
+            &[("text/plain", "\u{fffc}"), html],
+            &[("text/plain", "\u{200b}\u{a0}\u{feff}\n"), html],
+            &[("text/plain", "\0"), html],
             &[("text/html", "<img>"), rtf],
+            &[("text/html", "<p>x"), ("mac:public.html#2", html.1)],
+            &[("text/rtf", r"{\rtf1 x}"), ("mac:public.rtf#3", rtf.1)],
             &[("image/png", ""), html],
         ] {
             assert_eq!(verdict(secret), no, "{secret:?}");
@@ -2257,9 +2838,11 @@ mod tests {
             "file:///C:/a.txt\r\nfile:///C:/old%20key.txt\r\n",
         );
         assert_ne!(verdict(&[files]), Verdict::Yes);
+        let hidden = ("text/uri-list", "file:///C:/old%C2%A0key.txt");
+        assert_ne!(verdict(&[hidden]), Verdict::Yes);
 
         // The text is not known, so it could be the one to keep out.
-        let unknown = Verdict::Stopped { rule };
+        let unknown = Verdict::Unreadable { rule };
         assert_eq!(verdict(&[("text/html", "x &unheard; y")]), unknown);
         assert_eq!(verdict(&[("text/rtf", "x")]), unknown);
 
@@ -2270,7 +2853,7 @@ mod tests {
         for harmless in [
             &[("text/html", ""), ("image/png", "x")][..],
             &[("text/plain", "fine"), ("text/rtf", "x")],
-            &[("win:x", "hunter2")],
+            &[("win:x", "hunter2"), ("mac:public.url#2", "hunter2")],
             &[],
         ] {
             assert_eq!(verdict(harmless), Verdict::Yes, "{harmless:?}");
@@ -2328,6 +2911,90 @@ mod tests {
     }
 
     const HOSTILE: &str = "(a|aa|aaa|aaaa){1,1000}b";
+    const ORDINARY: [&str; 10] = [
+        r"\b(?:\d[ -]?){13,16}\b",
+        r"sk-[a-zA-Z0-9]{20,}",
+        r"(?i)password\s*[:=]",
+        r"^[A-Z]{2}\d{2}[A-Z0-9 ]{11,30}$",
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+        r"[\w.+-]+@example\.com",
+        r"eyJ[\w-]+\.[\w-]+\.[\w-]+",
+        r"\b\d{3}-\d{2}-\d{4}\b",
+        r"(?m)^secret",
+        r"ghp_\w{36}",
+    ];
+
+    #[test]
+    fn patterns_share_their_memory() {
+        let many = |patterns: &[&str], count: usize| -> Vec<PatternSpec> {
+            let patterns = patterns.iter().cycle().take(count);
+            patterns.map(|p| pat(p, None)).collect()
+        };
+        let ordinary = RuleSpec {
+            skip_patterns: many(&ORDINARY, 100),
+            ..Default::default()
+        };
+        let within = |room: usize, spec: &RuleSpec| {
+            let clock = Clock::until(Instant::now() + Duration::from_secs(60));
+            Rules::compile_within(Left { room, clock }, spec)
+        };
+        assert_eq!(within(MEMORY_LIMIT / 2, &ordinary).1, []);
+
+        let secret = "x".repeat(16_000);
+        let (r, problems) = Rules::compile(&RuleSpec {
+            skip_patterns: many(&["first", &secret], 200),
+            file_rules: vec![file(None, Some("last"), &["Work"])],
+            ..Default::default()
+        });
+        let beyond = |p: &&Problem| p.list == RuleList::SkipPatterns;
+        let left_out: Vec<_> = problems.iter().filter(beyond).collect();
+        assert_eq!(left_out.len() + r.patterns.len(), 200);
+        assert!(r.patterns.len() > 20 && left_out.len() > 20);
+        assert_eq!(left_out[0].at, Some(r.patterns.len()));
+        assert!(left_out[0].is_privacy());
+        // The rules after them get nothing, either.
+        let last = problem(RuleList::FileRules, 0, Reason::TooMuchMemory);
+        assert_eq!(problems.last(), Some(&last));
+        assert!(problems.iter().all(|p| p.reason == Reason::TooMuchMemory));
+
+        // Finding out that one is too large takes memory and time as well. One that
+        // is only written wrong takes nothing.
+        let reasons = |pattern: &str| -> Vec<bool> {
+            let spec = RuleSpec {
+                skip_patterns: many(&[pattern], 5),
+                ..Default::default()
+            };
+            let (_, problems) = within(3 << 20, &spec);
+            let reasons = problems.into_iter().map(|p| p.reason);
+            reasons.map(|r| r == Reason::TooMuchMemory).collect()
+        };
+        assert_eq!(reasons(r"\w{1000}"), [false, false, false, true, true]);
+        assert_eq!(reasons("("), [false; 5]);
+    }
+
+    #[test]
+    fn patterns_share_the_time_to_find_out_what_they_fit() {
+        let slow = pat(r"(?s)^(?:(?:.?){20})*$", None);
+        let started = Instant::now();
+        Rules::compile(&RuleSpec {
+            skip_patterns: vec![slow; 60],
+            ..Default::default()
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // Nobody is told about this one, but it still lets nothing through.
+        let late = Left {
+            room: MEMORY_LIMIT,
+            clock: Clock::until(Instant::now()),
+        };
+        let spec = RuleSpec {
+            skip_patterns: vec![pat(".*", None)],
+            ..Default::default()
+        };
+        let (r, problems) = Rules::compile_within(late, &spec);
+        assert_eq!(problems, []);
+        assert!(!r.allows_text("a", &App::default()));
+    }
 
     #[test]
     fn copy_that_cannot_be_judged_in_time_is_refused() {
@@ -2340,7 +3007,12 @@ mod tests {
             ..Rules::compile(&spec).0
         };
         let s = Source::default();
-        for c in [clip("x", None), copy(&[("text/html", "<p>x")])] {
+        let page = "<p>x".repeat(5000);
+        for c in [
+            clip("x", None),
+            copy(&[("text/html", "<p>x")]),
+            copy(&[("text/html", &page)]),
+        ] {
             let rule = "first".to_string();
             let verdict = limited(Duration::ZERO).allows(&c, &s);
             assert!(verdict == Verdict::Stopped { rule });
@@ -2417,21 +3089,9 @@ mod tests {
     fn rule_time() {
         let prose = "Mail a.b@c.de or see https://a.com/p?id=1 on 25/12/2026, costs 12.50.\n";
         let prose = prose.repeat(SCAN_LIMIT / prose.len() + 1);
-        let every = [
-            r"\b(?:\d[ -]?){13,16}\b",
-            r"sk-[a-zA-Z0-9]{20,}",
-            r"(?i)password\s*[:=]",
-            r"^[A-Z]{2}\d{2}[A-Z0-9 ]{11,30}$",
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-            r"[\w.+-]+@example\.com",
-            r"eyJ[\w-]+\.[\w-]+\.[\w-]+",
-            r"\b\d{3}-\d{2}-\d{4}\b",
-            r"(?m)^secret",
-            r"ghp_\w{36}",
-        ];
-        let mut cases: Vec<(&str, &[&str], &str)> = vec![("all ten", &every, &prose)];
+        let mut cases: Vec<(&str, &[&str], &str)> = vec![("all ten", &ORDINARY, &prose)];
         cases.extend(
-            every
+            ORDINARY
                 .iter()
                 .map(|p| (*p, std::slice::from_ref(p), &prose[..])),
         );
@@ -2440,6 +3100,7 @@ mod tests {
         let html = format!("<p>{}</p>", prose.replace(" on ", " <b>on</b>&nbsp;"));
         let rtf = format!(r"{{\rtf1 {}}}", prose.replace(" on ", r" {\b on}\'20"));
         let accents = "u\u{308}".repeat(SCAN_LIMIT / 3);
+        let hard_spaces = prose.replace(" on ", "\u{a0}on ");
         let copies = cases
             .into_iter()
             .map(|(name, patterns, text)| (name, patterns, clip(text, None)));
@@ -2447,8 +3108,9 @@ mod tests {
             ("all ten, html", copy(&[("text/html", &html)])),
             ("all ten, rtf", copy(&[("text/rtf", &rtf)])),
             ("all ten, accents", clip(&accents, None)),
+            ("all ten, hard spaces", clip(&hard_spaces, None)),
         ];
-        let others = others.map(|(name, c)| (name, &every[..], c));
+        let others = others.map(|(name, c)| (name, &ORDINARY[..], c));
         for (name, patterns, c) in copies.chain(others) {
             let (r, _) = Rules::compile(&RuleSpec {
                 skip_patterns: patterns.iter().map(|p| pat(p, None)).collect(),
@@ -2509,6 +3171,7 @@ mod tests {
             format!("{:?}", rules.app_formats[0].1),
             format!("{:?}", Verdict::No { rule: rule() }),
             format!("{:?}", Verdict::Stopped { rule: rule() }),
+            format!("{:?}", Verdict::Unreadable { rule: rule() }),
         ];
         for text in &shown {
             assert!(!text.to_lowercase().contains("typed"), "{text}");

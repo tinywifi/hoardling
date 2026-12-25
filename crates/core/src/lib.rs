@@ -1,3 +1,4 @@
+mod address;
 pub mod archive;
 pub mod bounded;
 #[cfg(feature = "store")]
@@ -29,7 +30,7 @@ mod undo;
 #[cfg(feature = "windows-formats")]
 pub mod windows_formats;
 
-pub use clip::{Capture, ClipId, Format, Kind, Origin};
+pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, png_size};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};

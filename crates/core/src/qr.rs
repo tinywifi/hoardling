@@ -1,4 +1,4 @@
-use qrcode::{EcLevel, QrCode, types::QrError};
+use qrcode::{EcLevel, QrCode, Version, bits::Bits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLong;
@@ -18,12 +18,33 @@ pub struct Qr {
     pub dark: Vec<bool>,
 }
 
-pub fn qr(text: &str) -> Result<Qr, TooLong> {
-    let code = match QrCode::with_error_correction_level(text, EcLevel::M) {
-        Err(QrError::DataTooLong) => QrCode::with_error_correction_level(text, EcLevel::L),
-        other => other,
+/// The most bytes the largest code holds, at level L.
+const MOST_BYTES: usize = 2_953;
+
+/// The whole text as one byte segment in the smallest version that fits. Left to
+/// choose, the encoder puts parts of UTF-8 text in Kanji mode, which a scanner shows
+/// as other characters.
+fn bits(text: &str) -> Result<(Bits, EcLevel), TooLong> {
+    if text.len() > MOST_BYTES {
+        return Err(TooLong);
     }
-    .map_err(|_| TooLong)?;
+    for level in [EcLevel::M, EcLevel::L] {
+        for version in 1..=40 {
+            let mut bits = Bits::new(Version::Normal(version));
+            let fits = bits
+                .push_byte_data(text.as_bytes())
+                .and_then(|()| bits.push_terminator(level));
+            if fits.is_ok() {
+                return Ok((bits, level));
+            }
+        }
+    }
+    Err(TooLong)
+}
+
+pub fn qr(text: &str) -> Result<Qr, TooLong> {
+    let (bits, level) = bits(text)?;
+    let code = QrCode::with_bits(bits, level).map_err(|_| TooLong)?;
     let size = code.width();
     let dark = code
         .to_colors()
@@ -43,6 +64,38 @@ mod tests {
         assert!(code.size >= 21);
         assert_eq!(code.dark.len(), code.size * code.size);
         assert!(code.dark.iter().any(|&d| d));
+    }
+
+    /// The mode and the bytes of the first segment, read as a scanner reads them.
+    fn first_segment(text: &str) -> (usize, Vec<u8>) {
+        let (bits, _) = bits(text).unwrap();
+        let wide = !matches!(bits.version(), Version::Normal(1..=9));
+        let data = bits.into_bytes();
+        let read = |from: usize, len: usize| {
+            (from..from + len).fold(0, |value, i| {
+                value << 1 | usize::from(data[i / 8] >> (7 - i % 8) & 1)
+            })
+        };
+        let count_bits = if wide { 16 } else { 8 };
+        let start = 4 + count_bits;
+        let bytes = (0..read(4, count_bits))
+            .map(|i| read(start + i * 8, 8) as u8)
+            .collect();
+        (read(0, 4), bytes)
+    }
+
+    #[test]
+    fn the_whole_text_is_one_byte_segment() {
+        for text in [
+            "こんにちは世界、これは日本語のテキストです。".to_string(),
+            "Съешь же ещё этих мягких французских булок".into(),
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{1F600}".repeat(20),
+            "aABCDEFGHIJ".repeat(268),
+            "a".repeat(2953),
+        ] {
+            assert_eq!(first_segment(&text), (0b0100, text.into_bytes()));
+        }
+        assert_eq!(qr(&"a".repeat(2954)), Err(TooLong));
     }
 
     #[test]

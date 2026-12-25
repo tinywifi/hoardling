@@ -1,5 +1,5 @@
 use crate::help;
-use crate::keymap::{GlobalHotkey, global_hotkey};
+use crate::keymap::{GlobalHotkey, Warning, global_hotkey};
 use crate::settings::Settings;
 use hoardling_core::ClipId;
 use hoardling_sys::{Error, HotkeyProblem};
@@ -409,7 +409,7 @@ fn sentence(keys: &str, error: &Error) -> String {
         Error::Hotkey(_, HotkeyProblem::NotAKey) => {
             format!("{keys} cannot be used as a hotkey. Choose another key.")
         }
-        Error::Busy | Error::Os(_) => {
+        Error::Busy | Error::Keys(_) | Error::Os(_) => {
             format!("The system could not set {keys}. Try again or choose another key.")
         }
     }
@@ -483,7 +483,7 @@ pub struct Recorded {
     pub chord: String,
     /// What a person reads.
     pub name: String,
-    pub warning: Option<&'static str>,
+    pub warning: Option<Warning>,
 }
 
 /// `None` while only modifiers are down, so the recorder goes on waiting.
@@ -1118,7 +1118,7 @@ mod tests {
             typed: "q",
             ..press("KeyQ")
         });
-        let warned = altgr.warning.is_some_and(|w| w.contains("AltGr"));
+        let warned = altgr.warning == Some(Warning::AltGr);
         assert_eq!(warned, !cfg!(target_os = "macos"));
         assert!(BOTH_SIDES.contains("left") && BOTH_SIDES.contains("right"));
         assert_eq!(BOTH_SIDES.contains("AltGr"), !cfg!(target_os = "macos"));
