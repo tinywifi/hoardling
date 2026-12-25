@@ -42,6 +42,13 @@ export global Groups {
     // another list, so set it after `settle`.
     in-out property <string> notice;
 
+    // Goes up when Enter or a click would do something else than a moment ago.
+    out property <int> turn;
+    // The last one that a person had the time to see. The screen sets it.
+    in-out property <int> seen;
+    // A second click or Enter was still meant for what stood there before, so it does nothing.
+    out property <bool> too-soon: self.turn != self.seen;
+
     in property <GroupStep> step;
     // What the step is about: "Move 3 clips to a group".
     in property <string> title;
@@ -81,6 +88,10 @@ export global Groups {
     callback answered(id: string, with-clips: bool);
     callback left();
 
+    changed step => { self.turn += 1; }
+    changed title => { self.turn += 1; }
+    changed asked => { self.turn += 1; }
+
     // Belongs after every change of the rows. `row` is where the one with `marked-id` stands now, or
     // after a change that a person made here the one to go on with. It is -1 if there is none, and when
     // the screen or another list opens. `best` is the one to mark instead, and for whoever types.
@@ -97,6 +108,7 @@ export global Groups {
         } else if row < 0 || self.rows[self.marked].id != self.marked-id {
             // Nobody went to this row, so it has to be seen first.
             self.keys += 1;
+            self.turn += 1;
         }
         self.name-mark(row < 0);
     }
@@ -132,21 +144,23 @@ export global Groups {
     }
 
     public function choose(id: string) {
-        if !id.is-empty {
+        if !self.too-soon && !id.is-empty {
             self.notice = "";
             self.chosen(id);
         }
     }
 
     public function do(action: string) {
-        if !self.marked-id.is-empty {
+        if !self.too-soon && !self.marked-id.is-empty {
             self.notice = "";
             self.act(action, self.marked-id);
         }
     }
 
     public function answer(with-clips: bool) {
-        self.answered(self.asked-id, with-clips);
+        if !self.too-soon {
+            self.answered(self.asked-id, with-clips);
+        }
     }
 
     public function go-to(row: int) {
@@ -213,6 +227,7 @@ export component GroupsScreen inherits Rectangle {
     property <PickRow> now: Groups.rows[Groups.marked];
     property <GroupStep> step: Groups.step;
     property <string> marked-id: Groups.marked-id;
+    property <int> turn: Groups.turn;
 
     changed step => {
         if self.step == GroupStep.pick {
@@ -226,6 +241,7 @@ export component GroupsScreen inherits Rectangle {
             root.search();
         }
     }
+    changed turn => { pause.restart(); }
 
     // The other steps take the focus themselves.
     public function open() {
@@ -233,6 +249,12 @@ export component GroupsScreen inherits Rectangle {
         if Groups.step == GroupStep.pick {
             root.search();
         }
+    }
+
+    pause := Timer {
+        interval: 500ms;
+        running: Groups.too-soon;
+        triggered => { Groups.seen = Groups.turn; }
     }
 
     // Pushes the rest down for as long as there is something to say.
@@ -291,11 +313,18 @@ export component GroupsScreen inherits Rectangle {
         background: Theme.line;
     }
 
-    side := Rectangle {
+    side := FocusScope {
         x: line.x + line.width + 20px;
         y: list.y + Theme.gap;
         width: parent.width - self.x;
         height: parent.height - self.y;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // In the field for a name, a space is a letter.
+        capture-key-pressed(event) => {
+            let acts = event.text == Key.Return || (event.text == " " && Groups.step != GroupStep.name);
+            return Groups.too-soon && acts ? accept : reject;
+        }
 
         pane := PickPane {
             source: Groups.title;
@@ -490,5 +519,8 @@ export component GroupsScreen inherits Rectangle {
                 }
             }
         }
+
+        // Clicks end here until the pause is over, and one that began in it does not act after it.
+        TouchArea { enabled: Groups.too-soon || self.pressed; }
     }
 }

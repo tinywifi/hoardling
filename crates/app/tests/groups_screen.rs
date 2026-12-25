@@ -2162,6 +2162,288 @@ fn one_clip_and_one_group_are_asked_about_in_the_singular() {
 }
 
 #[test]
+fn a_group_without_clips_is_deleted_at_once() {
+    let fixture = Fixture::with(|state| {
+        state.groups = vec![
+            group(1, 0, "Old", 0),
+            group(2, 1, "Older", 0),
+            group(3, 0, "Unused", 0),
+            group(4, 0, "Trips", 5),
+        ];
+    });
+    fixture.press(Key::Delete);
+    // Deleted with its clips, of which it has none, because only that can be undone.
+    assert_eq!(fixture.calls(), ["deleted 1, clips true"]);
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+    // The next one took its place. Nobody has read yet that it did.
+    assert_eq!(fixture.marked(), "3");
+    fixture.press_at_once(Key::Delete);
+    fixture.press_at_once(Key::Return);
+    assert!(fixture.calls().is_empty());
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.calls(), ["deleted 3, clips true"]);
+}
+
+/// Goes through the places where the second click of a double click on "Delete group" can land.
+fn double_click_on_delete(language: &str, widths: &[f32], ids: &[i64]) {
+    let twice = |fixture: &Fixture, width: f32| {
+        fixture.resize(width, 440.0);
+        let delete = help::entry("delete-group").unwrap();
+        let line = format!("{}, Delete", fixture.now().lang.label(delete));
+        for &id in ids {
+            fixture.go_to(id);
+            let line = fixture.button(&line);
+            let end = area_of(&line).y + area_of(&line).height;
+            assert!(end < 408.0, "{id} at {width}: {end}");
+            let at = fixture.point_on(&line);
+            wait(PAUSE);
+            fixture.click_at(at);
+            assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
+            fixture.click_at(at);
+            assert_eq!(fixture.calls(), [""; 0], "{id} at {width}");
+            assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
+            // Nor does it get ready to answer when the pause is over.
+            let keep = fixture.screen().get_keep_clips().label.to_string();
+            assert_eq!(fixture.described(), keep, "{id} at {width}");
+            fixture.press_at_once(Key::Escape);
+            assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+        }
+    };
+    let fixture = Fixture::on_this_platform(language, |_| ());
+    for width in widths {
+        twice(&fixture, *width);
+    }
+    let longer = |state: &mut State| {
+        for group in &mut state.groups {
+            group.name = format!("{} about the roof and the heating", group.name);
+        }
+    };
+    twice(&Fixture::on_this_platform(language, longer), 720.0);
+}
+
+#[test]
+fn a_double_click_on_delete_only_asks() {
+    i_slint_backend_testing::init_no_event_loop();
+    for language in ["en", "de"] {
+        double_click_on_delete(language, &[480.0, 580.0, 680.0], &[13, 2, 6]);
+    }
+}
+
+#[test]
+#[ignore = "takes minutes, and only shows more places of the same"]
+fn a_double_click_on_delete_only_asks_at_every_width() {
+    i_slint_backend_testing::init_no_event_loop();
+    let widths: Vec<f32> = (480..=960).step_by(20).map(|width| width as f32).collect();
+    let ids: Vec<i64> = some_groups().iter().map(|group| group.id).collect();
+    for language in ["en", "de"] {
+        double_click_on_delete(language, &widths, &ids);
+    }
+}
+
+/// Does everything that leads to another step, and does it twice.
+fn nothing_reaches_the_next_step(twice: &dyn Fn(&Fixture, &str)) {
+    let fixture = Fixture::new();
+    let is_at = |step: GroupStep, title: &str, calls: &[&str]| {
+        assert_eq!(fixture.calls(), calls, "{title}");
+        assert!(fixture.screen().get_step() == step, "{title}");
+        let shown = fixture.screen().get_title();
+        assert!(shown.starts_with(title), "{shown}, not {title}");
+    };
+    let start = || {
+        show(&fixture.frame, &fixture.state, Pick::Open, Some(12));
+        wait(1);
+    };
+    start();
+    twice(&fixture, "New group");
+    is_at(GroupStep::Pick, "Where should the new", &[]);
+    fixture.press(Key::Return);
+    fixture.type_text("Porto");
+    twice(&fixture, "Make the group");
+    is_at(GroupStep::Pick, "Open a group", &["made Porto in Some(12)"]);
+
+    start();
+    twice(&fixture, "Move group");
+    is_at(GroupStep::Pick, "Move “", &[]);
+    fixture.go_to(9);
+    twice(&fixture, "Move it here, Enter");
+    is_at(GroupStep::Pick, "Open a group", &["group 12 into 9"]);
+
+    start();
+    twice(&fixture, "Rename group, F2");
+    is_at(GroupStep::Name, "New name", &[]);
+    fixture.write("Lisbon");
+    twice(&fixture, "Back");
+    is_at(GroupStep::Pick, "Open a group", &[]);
+    fixture.press(Key::F2);
+    fixture.write("Lisbon");
+    twice(&fixture, "Rename");
+    is_at(GroupStep::Pick, "Open a group", &["renamed 12 to Lisbon"]);
+
+    twice(&fixture, "Delete group, Delete");
+    is_at(GroupStep::Ask, "Delete group", &[]);
+    twice(&fixture, "Back");
+    is_at(GroupStep::Pick, "Open a group", &[]);
+    fixture.press(Key::Delete);
+    twice(&fixture, "Keep the clips");
+    is_at(
+        GroupStep::Pick,
+        "Open a group",
+        &["deleted 12, clips false"],
+    );
+    fixture.go_to(9);
+    fixture.press(Key::Delete);
+    twice(&fixture, "Delete the clips too");
+    is_at(GroupStep::Pick, "Open a group", &["deleted 9, clips true"]);
+}
+
+#[test]
+fn a_second_click_does_nothing_in_the_step_after_it() {
+    nothing_reaches_the_next_step(&|fixture, label| {
+        let at = fixture.point_on(&fixture.button(label));
+        wait(PAUSE);
+        fixture.click_at(at);
+        fixture.click_at(at);
+    });
+}
+
+#[test]
+fn a_second_enter_does_nothing_in_the_step_after_it() {
+    nothing_reaches_the_next_step(&|fixture, label| {
+        fixture.tab_to(label.split(", ").next().unwrap());
+        fixture.press(Key::Return);
+        fixture.press_at_once(Key::Return);
+    });
+}
+
+#[test]
+fn a_second_space_does_nothing_in_the_step_after_it() {
+    nothing_reaches_the_next_step(&|fixture, label| {
+        fixture.tab_to(label.split(", ").next().unwrap());
+        fixture.press(" ");
+        fixture.press_at_once(" ");
+        // In the search field it is only a letter.
+        if fixture.frame.get_searching() {
+            fixture.press_at_once(Key::Backspace);
+        }
+    });
+}
+
+#[test]
+fn the_screen_does_nothing_for_half_a_second_after_it_opens() {
+    // The Enter may still be for the list of commands that it was opened from.
+    let fixture = Fixture::with(|state| state.pick = Pick::MoveClips(3));
+    fixture.press_at_once(Key::Return);
+    assert!(fixture.calls().is_empty());
+    wait(PAUSE);
+    fixture.press_at_once(Key::Return);
+    assert_eq!(fixture.calls(), ["clips into 13"]);
+}
+
+#[test]
+fn a_screen_reader_acts_like_a_key() {
+    let fixture = Fixture::new();
+    fixture.go_to(8);
+    let act = |label: &str| {
+        fixture.button(label).invoke_accessible_default_action();
+        wait(1);
+    };
+    // The focus stays in the field for it.
+    fixture.press(Key::F2);
+    fixture.write("Answers");
+    act("Rename");
+    assert_eq!(fixture.calls(), ["renamed 8 to Answers"]);
+    wait(PAUSE);
+    act("Delete group, Delete");
+    act("Keep the clips");
+    act("Delete the clips too");
+    assert!(fixture.calls().is_empty());
+    wait(PAUSE);
+    act("Keep the clips");
+    assert_eq!(fixture.calls(), ["deleted 8, clips false"]);
+}
+
+#[test]
+fn only_what_acts_waits_in_the_pause() {
+    let fixture = Fixture::new();
+    fixture.go_to(9);
+    fixture.tab_to("Move group");
+    fixture.press(Key::Return);
+    fixture.press_at_once(Key::DownArrow);
+    assert_eq!(fixture.marked(), "8");
+    fixture.type_text("wo");
+    assert_eq!(fixture.marked(), "1");
+    fixture.press_at_once(Key::Return);
+    assert!(fixture.calls().is_empty());
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["group 9 into 1"]);
+
+    fixture.press(Key::Delete);
+    // Nothing looks as if it could not be used.
+    let answer = |label: &str| fixture.button(label).accessible_enabled();
+    assert_eq!(answer("Keep the clips"), Some(true));
+    assert_eq!(answer("Delete the clips too"), Some(true));
+    fixture.press_at_once(Key::Tab);
+    assert_eq!(fixture.described(), "Delete the clips too");
+    fixture.press_at_once(Key::Escape);
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+
+    fixture.press(Key::Delete);
+    wait(480);
+    fixture.press_at_once(Key::Return);
+    assert!(fixture.calls().is_empty());
+    wait(20);
+    fixture.press_at_once(Key::Return);
+    assert_eq!(fixture.calls(), ["deleted 9, clips false"]);
+
+    // A space in a name is a letter.
+    fixture.press(Key::F2);
+    fixture.type_text(" 2");
+    assert!(fixture.typed_name().starts_with(" 2"));
+}
+
+#[test]
+fn a_click_that_began_in_the_pause_does_nothing_after_it() {
+    let fixture = Fixture::new();
+    fixture.go_to(8);
+    fixture.press(Key::Delete);
+    let position = fixture.point_on(&fixture.button("Delete the clips too"));
+    let button = PointerEventButton::Left;
+    fixture.send(WindowEvent::PointerMoved { position });
+    fixture.send(WindowEvent::PointerPressed { position, button });
+    wait(PAUSE);
+    fixture.send(WindowEvent::PointerReleased { position, button });
+    wait(10);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.described(), "Keep the clips");
+    fixture.click_at(position);
+    assert_eq!(fixture.calls(), ["deleted 8, clips true"]);
+}
+
+#[test]
+fn a_question_that_does_not_hold_any_more_is_asked_again() {
+    let fixture = Fixture::new();
+    fixture.resize(480.0, 260.0);
+    fixture.go_to(8);
+    fixture.press(Key::Delete);
+    fixture.press(Key::Tab);
+    // Another computer put a clip into it.
+    fixture.change(|groups| groups[3].clips += 1);
+    fixture.press(Key::Return);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.question()[1], "It holds 32 clips.");
+    assert_eq!(fixture.described(), "Keep the clips");
+    wait(10);
+    let keep = area_of(&fixture.button("Keep the clips"));
+    assert!(keep.y > 49.0 && keep.y + 28.0 <= 260.0 - 33.0, "{keep:?}");
+    // The second Enter was still for the first question.
+    fixture.press_at_once(Key::Return);
+    assert!(fixture.calls().is_empty());
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["deleted 8, clips true"]);
+}
+
+#[test]
 fn an_answer_is_for_the_group_that_the_question_names() {
     let fixture = Fixture::new();
     fixture.go_to(12);
@@ -2200,6 +2482,38 @@ fn a_click_into_the_search_field_leaves_a_name_and_a_question() {
     fixture.type_text("i");
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
     assert_eq!(fixture.screen().get_title(), "Open a group");
+}
+
+#[test]
+fn a_step_ends_when_its_group_is_gone() {
+    let fixture = Fixture::new();
+    let gone = "That group is not there any more. Choose another one.";
+    for (id, key) in [(12, Key::Delete), (8, Key::F2)] {
+        fixture.go_to(id);
+        fixture.press(key);
+        fixture.change(|groups| groups.retain(|group| group.id != id));
+        assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+        fixture.part(AccessibleRole::Text, gone);
+        fixture.press_at_once(Key::Return);
+        assert!(fixture.calls().is_empty());
+        assert!(fixture.frame.get_searching());
+    }
+    // It was only found out with the answer.
+    fixture.go_to(9);
+    fixture.press(Key::Delete);
+    fixture.state.borrow_mut().groups.drain(1..3);
+    fixture.press(Key::Return);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+    fixture.part(AccessibleRole::Text, gone);
+
+    // So does a list of places for a group.
+    fixture.go_to(13);
+    fixture.tab_to("Move group");
+    fixture.press(Key::Return);
+    fixture.change(|groups| groups.retain(|group| group.id != 13));
+    assert_eq!(fixture.screen().get_title(), "Open a group");
+    fixture.part(AccessibleRole::Text, gone);
 }
 
 #[test]
@@ -2292,6 +2606,40 @@ fn a_held_key_acts_once() {
     hold(Key::Return);
     assert_eq!(fixture.screen().get_step(), GroupStep::Ask);
     assert!(fixture.calls().is_empty());
+}
+
+#[test]
+fn an_action_is_for_the_group_and_not_for_its_row() {
+    let fixture = Fixture::new();
+    fixture.go_to(8);
+    // Another computer sent a group that stands above it.
+    fixture.change(|groups| groups.insert(0, group(50, 0, "Aquarium", 2)));
+    assert_eq!(fixture.marked(), "8");
+    assert_eq!(fixture.selected().accessible_label().unwrap(), "Replies");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["open 8"]);
+
+    // The same while a line on the right has the focus, which keeps it.
+    fixture.tab_to("Rename group");
+    fixture.change(|groups| groups.insert(0, group(51, 0, "Allotment", 1)));
+    assert_eq!(fixture.described(), "Rename group");
+    assert!(!fixture.frame.get_searching());
+    fixture.press(Key::Return);
+    assert_eq!(fixture.screen().get_old_name(), "Replies");
+
+    // And while the name is being written.
+    fixture.write("Answers");
+    fixture.change(|groups| groups.retain(|group| group.id != 50));
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["renamed 8 to Answers"]);
+
+    // The group itself is gone, so the first one is marked and nothing is done to it.
+    fixture.change(|groups| groups.retain(|group| group.id != 8));
+    assert_eq!(fixture.marked(), "51");
+    fixture.press_at_once(Key::Return);
+    fixture.press_at_once(Key::Delete);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
 }
 
 #[test]
