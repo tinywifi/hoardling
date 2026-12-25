@@ -168,7 +168,7 @@ struct Seen {
     /// The reasons for files and clips from there that have been said, and when.
     refused: Vec<(Refusal, SystemTime)>,
     too_large: Option<SystemTime>,
-    /// Why the last clip of a kind did not arrive there. Said or not, it is so until one does.
+    /// Why clips of a kind do not arrive there. Said or not, it is so until one does.
     not_sent: Vec<(Kind, SendError)>,
     /// Why the last clip of a kind from there was not kept, and when.
     not_kept: Vec<(Refusal, SystemTime)>,
@@ -233,9 +233,11 @@ impl Reach {
             return None;
         }
         let seen = self.0.entry(*id).or_default();
-        // This says more about the way there than anything before. Only a refusal is about its kind.
+        // This says more about the way there than anything before. Only a refusal is about its kind,
+        // and lasts until there is another answer about that.
+        let is_answer = matches!(result, Ok(()) | Err(SendError::Refused));
         seen.not_sent
-            .retain(|(of, error)| *of != kind && *error == SendError::Refused);
+            .retain(|(of, error)| *error == SendError::Refused && !(is_answer && *of == kind));
         let error = match result {
             Ok(()) => {
                 seen.at = Some(now);
@@ -1697,6 +1699,12 @@ mod tests {
         send(&mut reach, Kind::Text, Err(NoAnswer));
         let both = [lost(&english, Refused), lost(&english, NoAnswer)];
         assert_eq!(said(&reach, &english), both);
+        // No answer says nothing about pictures, and neither does a text that arrives.
+        send(&mut reach, Kind::Image, Err(NoAnswer));
+        assert_eq!(said(&reach, &english), both);
+        send(&mut reach, Kind::Text, Ok(()));
+        assert_eq!(said(&reach, &english), both[..1]);
+        send(&mut reach, Kind::Text, Err(NoAnswer));
         let ids: Vec<String> = reach
             .faults(&english, &peers, at(9))
             .into_iter()
