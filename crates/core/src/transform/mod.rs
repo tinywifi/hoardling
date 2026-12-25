@@ -10,7 +10,7 @@ mod stamp;
 use std::fmt;
 
 use case::{
-    camel_line, invert_case, join_words, keeps_letters, sentence_case, slug_line, title_case,
+    camel_line, invert_case, join_words, keep_letters, sentence_case, slug_line, title_case,
     to_ascii,
 };
 pub use colour::hex_colour;
@@ -188,8 +188,14 @@ impl Transform {
             Transform::JoinWrapped => join_wrapped(input),
             Transform::OneBreakBetween => join_non_empty(input, 1),
             Transform::TwoBreaksBetween => join_non_empty(input, 2),
-            Transform::Slug => keeps_letters(input, per_line(input, slug_line))?,
-            Transform::Ascii => keeps_letters(input, to_ascii(input))?,
+            Transform::Slug => {
+                keep_letters(input, slug_line)?;
+                per_line(input, slug_line)
+            }
+            Transform::Ascii => {
+                keep_letters(input, to_ascii)?;
+                to_ascii(input)
+            }
             Transform::ForwardSlashes => input.replace('\\', "/"),
             Transform::BackSlashes => input.replace('/', "\\"),
             Transform::PosixPath => convert_paths(input, to_posix)?,

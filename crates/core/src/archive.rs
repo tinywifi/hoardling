@@ -534,7 +534,7 @@ mod tests {
             largest: &largest,
         };
         assert!(Reader::new(watched).unwrap().next().unwrap().is_err());
-        // A buffer of the claimed size would be offered to the reader whole.
+        // Catches `vec![0; claimed]`, which the reader would be asked to fill, but not a capacity.
         assert!(largest.get() < 1 << 20, "{}", largest.get());
 
         // claims just under the limit but supplies 4 bytes

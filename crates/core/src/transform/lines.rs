@@ -22,9 +22,14 @@ pub(super) fn segments(input: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+// A lone return or line separator inside a text with ordinary breaks must not take their place.
 fn line_ending(input: &str) -> &str {
-    let first = segments(input).next().map_or("", |(_, ending)| ending);
-    if first.is_empty() { "\n" } else { first }
+    let mut endings = segments(input).map(|(_, ending)| ending).peekable();
+    let first = endings.peek().copied().filter(|ending| !ending.is_empty());
+    endings
+        .find(|ending| ending.ends_with('\n'))
+        .or(first)
+        .unwrap_or("\n")
 }
 
 // Unlike `segments`, this also gives the empty line after a last break.
@@ -115,7 +120,9 @@ fn joins_without_space(before: &str, after: &str) -> bool {
     let mut back = before.chars().rev();
     let last = back.next();
     // In "in- and outgoing" the hyphen stands for the rest of a word, and the space stays.
-    let next = after.split(char::is_whitespace).next();
+    let next = after
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | ','))
+        .next();
     let hyphenated = matches!(last, Some('-' | '\u{2010}'))
         && back.next().is_some_and(char::is_alphabetic)
         && after.starts_with(char::is_alphabetic)
@@ -426,6 +433,7 @@ mod tests {
             ("in-\nand out", "in- and out"),
             ("pre-\nor post-war", "pre- or post-war"),
             ("Haupt-\nund Nebensache", "Haupt- und Nebensache"),
+            ("Ein-\nund/oder Ausgang", "Ein- und/oder Ausgang"),
             ("drag-\nand-drop", "drag-and-drop"),
             ("an-\ndroid", "an-droid"),
         ];
@@ -437,6 +445,11 @@ mod tests {
     #[test]
     fn a_lone_return_and_a_line_separator_end_a_line() {
         assert_eq!(run(Transform::SortLines, "c\rb\ra\r"), "a\rb\rc\r");
+        assert_eq!(run(Transform::SortLines, "2%\r1%\nend\n"), "1%\n2%\nend\n");
+        assert_eq!(
+            run(Transform::OneBreakBetween, "a\u{2028}b\r\nc"),
+            "a\r\nb\r\nc"
+        );
         assert_eq!(run(Transform::UniqueLines, "a\u{2028}a"), "a");
         assert_eq!(run(Transform::UniqueLines, "a\n\n"), "a\n\n");
         assert_eq!(

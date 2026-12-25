@@ -1,4 +1,5 @@
 use super::TransformError;
+use super::lines::segments;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::canonical_combining_class;
 
@@ -78,7 +79,7 @@ pub(super) fn sentence_case(input: &str) -> String {
         out.push(c);
         match c {
             '.' | '!' | '?' => after_stop = true,
-            '\n' | '\r' => capital_next = true,
+            '\n' | '\r' | '\u{2028}' => capital_next = true,
             // A stop inside a number or an address does not end a sentence.
             _ => capital_next |= after_stop && c.is_whitespace(),
         }
@@ -218,14 +219,14 @@ pub(super) fn to_ascii(input: &str) -> String {
 }
 
 // A line in another alphabet would come back empty or as its digits alone, and be pasted over.
-pub(super) fn keeps_letters(input: &str, output: String) -> Result<String, TransformError> {
+pub(super) fn keep_letters(
+    input: &str,
+    convert: impl Fn(&str) -> String,
+) -> Result<(), TransformError> {
     let letters = |line: &str| line.chars().any(char::is_alphabetic);
-    let mut lines = input
-        .lines()
-        .zip(output.lines().chain(std::iter::repeat("")));
-    match lines.position(|(before, after)| letters(before) && !letters(after)) {
+    match segments(input).position(|(line, _)| letters(line) && !letters(&convert(line))) {
         Some(at) => Err(TransformError::NoAscii { line: at + 1 }),
-        None => Ok(output),
+        None => Ok(()),
     }
 }
 
@@ -262,6 +263,7 @@ mod tests {
             ),
             "Hello NASA. I'm on iPhone? Ok!\nHttps://x/Y"
         );
+        assert_eq!(run(Transform::Sentence, "a\u{2028}b"), "A\u{2028}B");
     }
 
     #[test]
@@ -354,8 +356,14 @@ mod tests {
     #[test]
     fn a_line_that_would_lose_every_letter_is_refused() {
         for t in [Transform::Ascii, Transform::Slug] {
-            for text in ["Привет", "Γειά σου 2024", "ok\n中文\n"] {
-                assert!(t.apply(text).is_err(), "{} {text}", t.id());
+            for text in [
+                "Привет",
+                "Γειά σου 2024",
+                "ok\n中文\n",
+                "ok\rПривет",
+                "ok\u{2028}Привет",
+            ] {
+                assert!(t.apply(text).is_err(), "{} {text:?}", t.id());
             }
             for text in ["", "—", "😀", "Привет, world"] {
                 assert!(t.apply(text).is_ok(), "{} {text}", t.id());
