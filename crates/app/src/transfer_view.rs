@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use hoardling_core::archive::ArchiveError;
 use hoardling_core::{Format, Incoming, Skipped};
 
-use crate::backup_plan::is_foreign;
+use crate::backup_plan::{is_foreign, key_file};
 use crate::lang::Lang;
 
 const ARCHIVE_MAGIC: &[u8] = b"HOARDLNG";
@@ -422,7 +422,7 @@ pub struct BackupFile {
     pub clips: Option<u64>,
     /// What `backup_plan::is_foreign` says. Such a file is not listed, whatever its name says.
     pub foreign: bool,
-    /// Its key file lies beside it, so restoring needs the password from that time.
+    /// A key file of our own lies beside it, so restoring needs the password from that time.
     pub encrypted: bool,
 }
 
@@ -435,14 +435,12 @@ impl BackupFile {
         check: impl Fn(&Path) -> Option<u64>,
     ) -> io::Result<BackupFile> {
         let foreign = is_foreign(&path)?;
-        let mut key = path.clone().into_os_string();
-        key.push(".key");
         Ok(BackupFile {
             made,
             size: path.symlink_metadata()?.len(),
             clips: if foreign { None } else { check(&path) },
             foreign,
-            encrypted: Path::new(&key).try_exists()?,
+            encrypted: matches!(is_foreign(&key_file(&path)), Ok(false)),
             path,
         })
     }
@@ -1169,8 +1167,13 @@ mod tests {
         std::fs::write(dir.path().join("hoardling-backup-2.db.key"), "").unwrap();
         let encrypted = || BackupFile::look(path.clone(), SystemTime::now(), |_| None);
         assert!(!encrypted().unwrap().encrypted);
-        std::fs::write(dir.path().join("hoardling-backup-1.db.key"), "").unwrap();
+        let key = dir.path().join("hoardling-backup-1.db.key");
+        std::fs::write(&key, "").unwrap();
         assert!(encrypted().unwrap().encrypted);
+        // Anybody could make a plain backup ask for a password with one.
+        if give_away(&key) {
+            assert!(!encrypted().unwrap().encrypted);
+        }
     }
 
     #[test]
