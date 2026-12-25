@@ -48,6 +48,11 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "Welche Gruppe löschen?",
     ),
     (
+        "group-title-delete-ask",
+        "Delete group “{group}”",
+        "Gruppe „{group}“ löschen",
+    ),
+    (
         "group-title-move-clips.one",
         "Move {count} clip to a group",
         "{count} Clip in eine Gruppe verschieben",
@@ -139,8 +144,18 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "group-delete-ask",
-        "Delete the group “{group}”? Press Esc to keep it.",
-        "Die Gruppe „{group}“ löschen? Mit Esc bleibt sie erhalten.",
+        "Delete the group “{group}”?",
+        "Die Gruppe „{group}“ löschen?",
+    ),
+    (
+        "group-delete-clips.one",
+        "It holds {count} clip.",
+        "Sie enthält {count} Clip.",
+    ),
+    (
+        "group-delete-clips.other",
+        "It holds {count} clips.",
+        "Sie enthält {count} Clips.",
     ),
     (
         "group-delete-inside.one",
@@ -153,34 +168,29 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "Ihre {count} Untergruppen werden mitgelöscht.",
     ),
     (
-        "group-delete-clips.one",
-        "Should its clip be deleted too?",
-        "Soll auch ihr Clip gelöscht werden?",
+        "group-delete-keep.one",
+        "It is marked Keep, and the group is gone for good.",
+        "Er wird als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht.",
     ),
     (
-        "group-delete-clips.other",
-        "Should its {count} clips be deleted too?",
-        "Sollen auch ihre {count} Clips gelöscht werden?",
+        "group-delete-keep.other",
+        "They are marked Keep, and the group is gone for good.",
+        "Sie werden als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht.",
     ),
     (
-        "group-delete-no.one",
-        "“No” keeps the clip and marks it Keep. This cannot be undone.",
-        "„Nein“ behält den Clip und markiert ihn als „Behalten“. Das lässt sich nicht rückgängig machen.",
+        "group-delete-keep-inside.one",
+        "It is marked Keep, and the groups are gone for good.",
+        "Er wird als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht.",
     ),
     (
-        "group-delete-no.other",
-        "“No” keeps the clips and marks them Keep. This cannot be undone.",
-        "„Nein“ behält die Clips und markiert sie als „Behalten“. Das lässt sich nicht rückgängig machen.",
+        "group-delete-keep-inside.other",
+        "They are marked Keep, and the groups are gone for good.",
+        "Sie werden als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht.",
     ),
     (
-        "group-delete-yes.one",
-        "“Yes” deletes the clip too, and you can undo all of it for 10 minutes or until Hoardling quits.",
-        "„Ja“ löscht auch den Clip. Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen.",
-    ),
-    (
-        "group-delete-yes.other",
-        "“Yes” deletes the clips too, and you can undo all of it for 10 minutes or until Hoardling quits.",
-        "„Ja“ löscht auch die Clips. Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen.",
+        "group-delete-all",
+        "You can undo all of it for 10 minutes or until Hoardling quits.",
+        "Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen.",
     ),
     (
         "group-deleted-clips.one",
@@ -342,7 +352,8 @@ pub enum Step {
         then: Named,
         start: String,
     },
-    /// Show the sentences with "No" and "Yes", "No" chosen, then call `answered`. Esc asks nothing.
+    /// Show the sentences under `Groups::delete_title`, then call `answered`. The last two say what
+    /// the two answers do, first the one that keeps the clips, which is chosen. Esc does nothing.
     Ask {
         question: Vec<Say>,
         id: GroupId,
@@ -610,6 +621,19 @@ impl Groups {
         }
     }
 
+    /// The title of the question. The question itself has the path.
+    pub fn delete_title(&self, id: GroupId) -> Say {
+        let name = self.node(id).and_then(|n| n.line.last());
+        let shown = name.map_or_else(String::new, |name| short_name(name));
+        Say::new("group-title-delete-ask").with("group", shown)
+    }
+
+    /// Clips in the group and in the groups inside it, as in `Choice::clips`. The words on the
+    /// answers depend on it.
+    pub fn clips(&self, id: GroupId) -> u64 {
+        self.node(id).map_or(0, |n| n.total)
+    }
+
     /// The first step of a command. `selected` are the chosen clips.
     pub fn start(&self, command: Command, selected: &[Clip]) -> Result<Step, Say> {
         let ids = || selected.iter().map(|c| c.id).collect::<Vec<_>>();
@@ -818,14 +842,19 @@ impl Groups {
                 with_clips: true,
             });
         }
-        let mut question = vec![Say::new("group-delete-ask").with("group", short_path(&node.line))];
+        let mut question = vec![
+            Say::new("group-delete-ask").with("group", short_path(&node.line)),
+            Say::new("group-delete-clips").counted(node.total),
+        ];
         let inside = self.inside(node);
-        if inside > 0 {
+        let keep = if inside > 0 {
             question.push(Say::new("group-delete-inside").counted(inside));
-        }
-        question.push(Say::new("group-delete-clips").counted(node.total));
-        question.push(Say::new("group-delete-no").counted(node.total));
-        question.push(Say::new("group-delete-yes").counted(node.total));
+            "group-delete-keep-inside"
+        } else {
+            "group-delete-keep"
+        };
+        question.push(Say::new(keep).counted(node.total));
+        question.push(Say::new("group-delete-all"));
         Step::Ask { question, id }
     }
 
@@ -1548,6 +1577,11 @@ mod tests {
             visible(&groups.title(&Pick::MoveInto(damage)).english()),
             "Move “Flat in the old town › Damage in the bathroom” into"
         );
+        // The title of the question does not scroll, so it has only the group.
+        assert_eq!(
+            groups.delete_title(answers).english(),
+            format!("Delete group “{}”", kept_apart("Answers"))
+        );
     }
 
     #[test]
@@ -1557,9 +1591,13 @@ mod tests {
         let long = format!("{} 2027", "Photos and letters ".repeat(8));
         let id = f.group(&format!("Work/{long}"));
         let groups = f.groups();
-        let title = groups.name_title(&Named::Rename(id)).values.remove(0).1;
-        let name = kept_apart("Photos and letters Photos and…etters Photos and letters 2027");
-        assert_eq!(title, format!("… › {name}"));
+        let title = groups.delete_title(id).values.remove(0).1;
+        assert_eq!(
+            title,
+            kept_apart("Photos and letters Photos and…etters Photos and letters 2027")
+        );
+        let path = groups.title(&Pick::MoveInto(id)).values.remove(0).1;
+        assert_eq!(path, format!("… › {title}"));
         // The row has all of it.
         let choices = groups.choices(&Pick::Rename, "", &Chosen::default());
         assert_eq!(choices[1].label, Label::Group(one_line(&long)));
@@ -1589,16 +1627,13 @@ mod tests {
         let (a, b) = (f.clip(Some(work)), f.clip(Some(inside)));
         let question = asked(&f.groups(), work);
         let said = joined(&question);
-        for part in [
-            "“Work”",
-            "2 clips",
-            "The 2 groups inside it",
-            "keeps the clips",
-            "cannot be undone",
-            "“Yes” deletes the clips too",
-        ] {
-            assert!(said.contains(part), "{part}: {said}");
-        }
+        assert_eq!(
+            said,
+            "Delete the group “Work”? It holds 2 clips. The 2 groups inside it are deleted too. \
+             They are marked Keep, and the groups are gone for good. \
+             You can undo all of it for 10 minutes or until Hoardling quits."
+        );
+        assert_eq!(f.groups().clips(work), 2);
 
         const { assert!(!DELETE_CLIPS_BY_DEFAULT) };
         let change = done(
@@ -1621,10 +1656,46 @@ mod tests {
         let inside = f.group("Work/Inside");
         f.clip(Some(inside));
         let said = joined(&asked(&f.groups(), work));
-        assert!(said.contains("The group inside it"), "{said}");
-        assert!(said.contains("Should its clip be deleted too?"), "{said}");
-        assert!(said.contains("keeps the clip and marks it"), "{said}");
-        assert!(said.contains("deletes the clip too"), "{said}");
+        assert_eq!(
+            said,
+            "Delete the group “Work”? It holds 1 clip. The group inside it is deleted too. \
+             It is marked Keep, and the groups are gone for good. \
+             You can undo all of it for 10 minutes or until Hoardling quits."
+        );
+        // Nothing is said about groups inside where there are none.
+        let one = joined(&asked(&f.groups(), inside));
+        let start = "Delete the group “Work › Inside”? It holds 1 clip. It is marked Keep,";
+        assert!(one.starts_with(start), "{one}");
+        assert!(one.contains("and the group is gone for good."), "{one}");
+        f.clip(Some(inside));
+        let two = joined(&asked(&f.groups(), inside));
+        let part = "It holds 2 clips. They are marked Keep, and the group is gone for good.";
+        assert!(two.contains(part), "{two}");
+        assert_eq!(f.groups().clips(work), 2);
+    }
+
+    #[test]
+    fn an_answer_for_a_group_that_is_gone_deletes_nothing() {
+        let mut f = Fixture::new();
+        let (work, inside) = (f.group("Work"), f.group("Work/Inside"));
+        let stays = f.group("Other");
+        f.clip(Some(inside));
+        f.clip(Some(stays));
+        let question = asked(&f.groups(), inside);
+        // Something else deletes the group around it, before the answer comes.
+        f.store.remove_group(work, true).unwrap();
+        for with_clips in [false, true] {
+            let answer = f.groups().answered(inside, &question, with_clips);
+            assert_eq!(refused(answer), "group-gone");
+        }
+        assert_eq!(f.groups().clips(inside), 0);
+        assert_eq!(f.groups().clips(stays), 1);
+        // Undo brings it back, and then the question holds again.
+        f.store.undo_delete().unwrap();
+        assert_eq!(
+            done(f.groups().answered(inside, &question, true)),
+            delete(inside, true)
+        );
     }
 
     #[test]
@@ -1818,6 +1889,7 @@ mod tests {
             for say in [
                 groups.footer(Some(id)).unwrap(),
                 groups.deleted(&delete(id, true)).unwrap(),
+                groups.delete_title(id),
                 groups.title(&Pick::MoveInto(id)),
                 groups.name_title(&Named::Rename(id)),
             ] {
@@ -2057,6 +2129,7 @@ mod tests {
             Pick::Active,
         ];
         let mut said: Vec<Say> = picks.iter().map(|p| groups.title(p)).collect();
+        said.push(groups.delete_title(work));
         said.push(groups.name_title(&Named::New(None)));
         said.push(groups.name_title(&Named::Rename(work)));
         for say in said {
