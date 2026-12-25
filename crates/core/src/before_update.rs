@@ -155,7 +155,9 @@ pub(crate) fn asides(history: &Path) -> io::Result<Vec<Aside>> {
             (true, None)
         } else {
             let (_, why, ms) = aside_name(&path).filter(|(of, ..)| Some(*of) == name)?;
-            (is_copy(why), path.exists().then_some(ms))
+            // One that cannot be looked at now, as on a network drive, is there.
+            let is_there = path.try_exists().unwrap_or(true);
+            (is_copy(why), is_there.then_some(ms))
         };
         Some(Aside {
             path,
@@ -283,6 +285,20 @@ mod tests {
         drop(Store::setup(conn, None).unwrap());
         assert_eq!(lock::plain_copy(&path), None);
         assert!(asides(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_copy_that_cannot_be_looked_at_is_no_leftover() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("clips.db");
+        let conn = Store::open(&history).unwrap().store.conn;
+        // A link to itself.
+        let copy = with_ending(&history, &format!(".{WHY}-{}", crate::store::now_ms()));
+        std::os::unix::fs::symlink(&copy, &copy).unwrap();
+        assert!(copy.try_exists().is_err());
+        delete_leftovers(&conn);
+        assert!(copy.symlink_metadata().is_ok());
     }
 
     // An encryption was cut short right after the key file, and later the history was
