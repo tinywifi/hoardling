@@ -12,7 +12,7 @@
 //!   `IDLE_LIMIT`.
 
 use hoardling_core::{Kind, is_png};
-use hoardling_sys::volume::{Links, make_private};
+use hoardling_sys::volume::make_private;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -411,7 +411,7 @@ fn is_whole_png(bytes: &[u8]) -> bool {
 fn private_folder(dir: &Path) -> io::Result<PathBuf> {
     let folder = std::path::absolute(dir)?.join(FOLDER);
     fs::create_dir_all(&folder)?;
-    make_private(&folder, Links::Refuse)?;
+    make_private(&folder)?;
     Ok(folder)
 }
 
