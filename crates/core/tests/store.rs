@@ -1,6 +1,9 @@
-use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, Kind, Origin, Query, Store};
+use hoardling_core::{
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Origin, Query, Store,
+};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -146,6 +149,47 @@ fn delete_removes_formats() {
         .unwrap();
     assert_eq!(indexed, 1);
     assert_eq!(store.delete_now(&[]).unwrap(), 0);
+}
+
+#[test]
+fn text_beside_an_image_is_found_as_it_was_copied_last() {
+    let mut store = Store::in_memory().unwrap();
+    for word in ["firstword", "secondword"] {
+        let mut image = text("same picture", 1);
+        image.formats[0].name = "image/png".into();
+        // Not valid UTF-8, or it would be a text clip.
+        image.formats.push(Format {
+            name: "text/plain".into(),
+            data: [b"\xff ", word.as_bytes()].concat(),
+        });
+        store.add(&image).unwrap();
+    }
+    assert_eq!(store.recent(10, None).unwrap().len(), 1);
+    assert_eq!(hits(&store, "firstword"), 0);
+    assert_eq!(hits(&store, "secondword"), 1);
+}
+
+#[test]
+fn a_delete_is_no_failure_when_pages_cannot_be_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    store_with_secrets(&path);
+    // Giving pages back has to move this one sooner or later, and the note
+    // that it cannot be moved is refused, as on a full disk.
+    damage_page(&path, "formats", 100);
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON meta WHEN NEW.key = 'stuck'
+         BEGIN SELECT RAISE(FAIL, 'no room'); END",
+    )
+    .unwrap();
+    let mut store = Store::open(&path).unwrap().store;
+    for id in 1..=30 {
+        assert_eq!(store.delete_now(&[ClipId(id)]).unwrap(), 1, "clip {id}");
+    }
+    let next = side.query_row("PRAGMA incremental_vacuum(1)", [], |_| Ok(()));
+    let next = next.unwrap_err().to_string();
+    assert!(next.contains("malformed"), "{next}");
 }
 
 #[test]
@@ -299,6 +343,144 @@ fn a_history_set_aside_on_request_keeps_its_key_and_log() {
     }
 }
 
+// Without this lock another program can take itself for the last one that uses
+// the history, and delete its log.
+#[cfg(target_os = "linux")]
+#[test]
+fn opening_twice_keeps_the_lock_on_the_file() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&text("first", 1)).unwrap();
+    let inode = format!(":{} ", fs::metadata(&path).unwrap().ino());
+    let locks = || {
+        let all = fs::read_to_string("/proc/locks").unwrap();
+        all.lines().filter(|l| l.contains(&inode)).count()
+    };
+    assert_eq!(locks(), 1);
+    let _second = Store::open(&path).unwrap().store;
+    assert_eq!(locks(), 1, "after opening it again");
+}
+
+// The files of a history with a clip that is only in its log.
+fn files_of_a_history() -> [(&'static str, Vec<u8>); 4] {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&text("in the log", 1)).unwrap();
+    let files = files_in(dir.path());
+    [
+        ("", files["clips.db"].clone()),
+        ("-wal", files["clips.db-wal"].clone()),
+        (".key", b"wrapped key".to_vec()),
+        ("-journal", b"journal".to_vec()),
+    ]
+}
+
+#[test]
+fn a_crash_while_a_history_is_set_aside_loses_nothing() {
+    let files = files_of_a_history();
+    // The files are renamed in this order, and back again if one fails.
+    for moved in 1..files.len() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (ending, bytes)) in files.iter().enumerate() {
+            let name = if i < moved {
+                "clips.db.kept-1"
+            } else {
+                "clips.db"
+            };
+            fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
+        }
+        let mut opened = Store::open(&dir.path().join("clips.db")).unwrap();
+        assert!(opened.recovered_from.is_none());
+        assert!(opened.store.recent(10, None).unwrap().is_empty());
+        opened.store.add(&text("fresh", 1)).unwrap();
+        drop(opened);
+
+        let after = files_in(dir.path());
+        for (ending, bytes) in &files {
+            let kept = after
+                .iter()
+                .any(|(name, b)| name != &format!("clips.db{ending}") && b == bytes);
+            assert!(
+                kept,
+                "{moved} moved: {ending:?} is gone, {:?}",
+                after.keys()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_history_emptied_by_something_else_leaves_its_log_and_key() {
+    let [_, log, key, _] = files_of_a_history();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("clips.db"), b"").unwrap();
+    for (ending, bytes) in [&log, &key] {
+        fs::write(dir.path().join(format!("clips.db{ending}")), bytes).unwrap();
+    }
+    drop(Store::open(&dir.path().join("clips.db")).unwrap());
+    let after = files_in(dir.path());
+    for (ending, bytes) in [log, key] {
+        let kept = after
+            .iter()
+            .find(|(name, _)| name.contains(".left-") && name.ends_with(ending));
+        assert!(kept.is_some_and(|k| *k.1 == bytes), "{:?}", after.keys());
+    }
+}
+
+// Puts other bytes at the start of the first page in a log and corrects its
+// checksums, so that SQLite takes the page over as it is.
+fn encrypt_first_page(log: &mut [u8]) {
+    let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+    let sum = |mut s: [u32; 2], bytes: &[u8]| {
+        for pair in bytes.as_chunks::<8>().0 {
+            s[0] = s[0].wrapping_add(word(&pair[..4])).wrapping_add(s[1]);
+            s[1] = s[1].wrapping_add(word(&pair[4..])).wrapping_add(s[0]);
+        }
+        s
+    };
+    let (header, frames) = log.split_at_mut(32);
+    assert_eq!(header[..4], [0x37, 0x7f, 0x06, 0x82]);
+    let mut s = sum([0, 0], &header[..24]);
+    for frame in frames.as_chunks_mut::<{ 24 + 4096 }>().0 {
+        if frame[..4] == [0, 0, 0, 1] {
+            frame[24..40].fill(0xe5);
+        }
+        s = sum(sum(s, &frame[..8]), &frame[24..]);
+        frame[16..20].copy_from_slice(&s[0].to_be_bytes());
+        frame[20..24].copy_from_slice(&s[1].to_be_bytes());
+    }
+}
+
+#[test]
+fn a_file_that_turns_out_to_be_encrypted_is_not_set_aside() {
+    let [(_, history), (_, mut log), ..] = files_of_a_history();
+    encrypt_first_page(&mut log);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    fs::write(&path, &history).unwrap();
+    fs::write(dir.path().join("clips.db-wal"), &log).unwrap();
+
+    // It starts like a plain file until SQLite closes it and copies the log.
+    let result = Store::open(&path).map(|opened| opened.recovered_from);
+    assert!(matches!(result, Err(Error::NotPlain)), "{result:?}");
+    assert_eq!(files_in(dir.path()).keys().next().unwrap(), "clips.db");
+}
+
+#[test]
+fn setting_aside_never_replaces_an_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    // Many of these fall into the same millisecond.
+    for i in 0..200 {
+        fs::write(&path, format!("history {i}")).unwrap();
+        Store::set_aside(&path).unwrap();
+    }
+    assert_eq!(files_in(dir.path()).len(), 200);
+}
+
 #[test]
 fn locked_is_an_error_not_a_reset() {
     let dir = tempfile::tempdir().unwrap();
@@ -341,6 +523,32 @@ fn newer_schema_is_an_error_not_damage() {
 }
 
 #[test]
+fn a_newer_layout_that_cannot_be_read_is_not_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&text("precious", 1)).unwrap();
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE later (x);
+         PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema SET sql = 'CREATE TABLE later (x) NEWWORD' WHERE name = 'later';
+         PRAGMA user_version = 99;",
+    )
+    .unwrap();
+    drop(conn);
+    let before = files_in(dir.path());
+
+    let result = Store::open(&path).map(|opened| opened.recovered_from);
+    assert!(
+        matches!(result, Err(Error::NewerSchema { found: 99, .. })),
+        "{result:?}"
+    );
+    assert!(files_in(dir.path()) == before);
+}
+
+#[test]
 fn deleting_gives_space_back_in_steps() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
@@ -364,7 +572,7 @@ fn deleting_gives_space_back_in_steps() {
 
     // 4,096 pages, 200 at a time.
     let before = free();
-    assert!(store.compact(200).unwrap());
+    assert_eq!(store.compact(200).unwrap(), CleanUp::More);
     assert_eq!(before - free(), 200);
     let steps = compact_all(&mut store);
     assert!((15..40).contains(&steps), "cleared in {steps} steps");
@@ -391,8 +599,12 @@ fn deleting_a_large_clip_does_not_write_it_again() {
     assert!(wal < 2 << 20, "deleting 16 MiB wrote {wal} bytes");
 
     // Its bytes may stay on free pages, but not once the clean-up is done.
-    assert!(store.compact(0).unwrap());
-    assert!(store.compact(0).unwrap(), "zero pages must leave work");
+    assert_eq!(store.compact(0).unwrap(), CleanUp::More);
+    assert_eq!(
+        store.compact(0).unwrap(),
+        CleanUp::More,
+        "zero pages must leave work"
+    );
     compact_all(&mut store);
     assert!(!contains(&disk_bytes(&path), b"qjzxkwvq"));
 }
@@ -409,7 +621,7 @@ fn clip_ids_are_never_reused() {
 
 fn compact_all(store: &mut Store) -> usize {
     let mut steps = 1;
-    while store.compact(200).unwrap() {
+    while store.compact(200).unwrap() != CleanUp::Done {
         steps += 1;
         assert!(steps < 5000, "the clean-up never ends");
     }
@@ -469,7 +681,11 @@ fn a_pending_clean_up_survives_a_restart() {
     drop(store);
 
     let mut store = Store::open(&path).unwrap().store;
-    assert!(store.compact(200).unwrap(), "work must be left");
+    assert_eq!(
+        store.compact(200).unwrap(),
+        CleanUp::More,
+        "work must be left"
+    );
     compact_all(&mut store);
     let after = disk_bytes(&path);
     assert!(!contains(&after, b"zzq"));
@@ -517,13 +733,14 @@ fn clean_up_leaves_room_for_adds_and_deletes_between_steps() {
     let mut other = Store::open(&path).unwrap().store;
     store.delete_now(&[first]).unwrap();
     let mut steps = 0;
-    while store.compact(200).unwrap() {
+    while store.compact(200).unwrap() != CleanUp::Done {
         steps += 1;
         assert!(steps < 1000, "adds keep the clean-up from finishing");
         let word = format!("between-{steps}-");
         other.add(&text(&word, 2000 + steps)).unwrap();
         assert_eq!(hits(&store, &word), 1);
         assert_eq!(hits(&store, "filler").min(1), 1);
+        assert_eq!(index_state(&path), None, "a whole index was taken apart");
         if steps == 5 {
             other.delete_now(&[second]).unwrap();
         }
@@ -559,7 +776,7 @@ fn one_compact_step_writes_little() {
     loop {
         side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); BEGIN; SELECT count(*) FROM clips;")
             .unwrap();
-        let more = store.compact(u32::MAX).unwrap();
+        let more = store.compact(u32::MAX).unwrap() != CleanUp::Done;
         side.execute_batch("COMMIT").unwrap();
         let wrote = fs::metadata(&wal).unwrap().len();
         if !more || wrote == 0 {
@@ -586,17 +803,89 @@ fn an_add_during_the_clean_up_does_not_do_its_work() {
     let side = rusqlite::Connection::open(&path).unwrap();
     let wal = dir.path().join("clips.db-wal");
     let mut i = 5000;
-    while store.compact(200).unwrap() {
+    while store.compact(200).unwrap() != CleanUp::Done {
         side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
             .unwrap();
         let long: String = (i..i + 10).map(filler).collect();
         other.add(&text(&long, i as i64)).unwrap();
         let pages = fs::metadata(&wal).unwrap().len() / 4096;
         assert!(pages < 100, "add {i} wrote {pages} pages");
+        assert_eq!(index_state(&path), None, "a whole index was taken apart");
         i += 1;
         assert!(i < 6000, "the clean-up never ends");
     }
     assert!(i > 5010);
+}
+
+#[test]
+fn clearing_a_history_takes_its_index_apart_in_small_steps() {
+    for with_undo in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = filled_store(&path, 1500);
+        let all: Vec<ClipId> = store
+            .recent(1500, None)
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        if with_undo {
+            store.set_keep(all[0], true).unwrap();
+            assert_eq!(store.clear_history().unwrap(), 1499);
+            store.end_undo().unwrap();
+        } else {
+            store.delete_now(&all[1..]).unwrap();
+        }
+
+        let side = rusqlite::Connection::open(&path).unwrap();
+        let rows = || -> i64 {
+            side.query_row("SELECT count(*) FROM clip_text_data", [], |r| r.get(0))
+                .unwrap()
+        };
+        let mut before = rows();
+        let mut fewer = |what: &str| {
+            let gone = before - rows();
+            assert!(gone < 100, "{what} went through {gone} rows");
+            before -= gone;
+        };
+        while store.purge_deleted(0).unwrap() {
+            fewer("a step of the purge");
+        }
+        // An `add` must not do it all at once either.
+        store.add(&text("filler new", 2000)).unwrap();
+        fewer("an add");
+        let mut steps = 0;
+        while store.compact(200).unwrap() != CleanUp::Done {
+            fewer("a step");
+            steps += 1;
+            assert!(steps < 1000, "the clean-up never ends");
+            assert_eq!(hits(&store, "filler"), 2);
+        }
+        assert_index_is_whole(&path, "filler", 2);
+        assert!(!contains(&disk_bytes(&path), b"filler 7 "));
+    }
+}
+
+#[test]
+fn adds_with_a_clean_up_that_nobody_does_stay_small() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 20);
+    store.delete_now(&[ClipId(1)]).unwrap();
+
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let wal = dir.path().join("clips.db-wal");
+    let mut most = 0;
+    for i in 1..300 {
+        side.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let long: String = (i * 100..i * 100 + 10).map(filler).collect();
+        store.add(&text(&long, i as i64)).unwrap();
+        most = most.max(fs::metadata(&wal).unwrap().len() / 4096);
+    }
+    assert!(most < 150, "one add wrote {most} pages");
+    compact_all(&mut store);
+    assert_index_is_whole(&path, "filler", 318);
 }
 
 #[test]
@@ -703,7 +992,9 @@ fn assert_index_is_whole(path: &Path, word: &str, clips: i64) {
         "SELECT count(*) FROM clip_text WHERE clip_text MATCH '{word}'"
     ));
     assert_eq!(found, clips, "clips the index finds");
-    assert_eq!(count("SELECT count(*) FROM meta"), 0, "work left");
+    // This one stays when damage keeps free pages in the file.
+    let left = count("SELECT count(*) FROM meta WHERE key != 'stuck' OR value != 0");
+    assert_eq!(left, 0, "work left");
 }
 
 #[test]
@@ -726,9 +1017,9 @@ fn a_damaged_index_loses_no_clip_and_is_rebuilt() {
         assert_eq!(store.delete_now(&[doomed]).unwrap(), 1);
 
         // Clips come and go while it is rebuilt, too.
-        assert!(store.compact(200).unwrap());
+        assert_eq!(store.compact(200).unwrap(), CleanUp::More);
         new_id(store.add(&text("filler during", 102)).unwrap());
-        assert!(store.compact(200).unwrap());
+        assert_eq!(store.compact(200).unwrap(), CleanUp::More);
         assert_eq!(hits(&store, "filler during"), 1);
         compact_all(&mut store);
 
@@ -772,7 +1063,9 @@ fn whatever_meets_a_damaged_index_first_has_it_rebuilt() {
             assert_eq!(hits(s, "filler 12"), 1);
         }),
         ("search", |s, _| assert_eq!(hits(s, "filler 12"), 1)),
-        ("compact", |s, _| assert!(s.compact(200).unwrap())),
+        ("compact", |s, _| {
+            assert_eq!(s.compact(200).unwrap(), CleanUp::More)
+        }),
     ];
     for (name, work) in first {
         let dir = tempfile::tempdir().unwrap();
@@ -795,6 +1088,271 @@ fn whatever_meets_a_damaged_index_first_has_it_rebuilt() {
     }
 }
 
+// Overwrites a page of a table or an index with zeros: its first leaf, the one
+// in the middle or its last for 0, 50 and 100. No store may be open.
+fn damage_page(path: &Path, table: &str, percent: usize) {
+    let side = rusqlite::Connection::open(path).unwrap();
+    let pages: Vec<i64> = side
+        .prepare("SELECT pageno FROM dbstat WHERE name = ?1 AND pagetype = 'leaf' ORDER BY path")
+        .unwrap()
+        .query_map([table], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    drop(side);
+    let page = pages[(pages.len() - 1) * percent / 100];
+    let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start((page as u64 - 1) * 4096))
+        .unwrap();
+    file.write_all(&[0; 4096]).unwrap();
+}
+
+fn index_state(path: &Path) -> Option<i64> {
+    let side = rusqlite::Connection::open(path).unwrap();
+    let mut stmt = side
+        .prepare("SELECT value FROM meta WHERE key = 'reindex'")
+        .unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    rows.next().unwrap().map(|r| r.get(0).unwrap())
+}
+
+#[test]
+fn damage_to_the_clips_is_not_blamed_on_the_index() {
+    for table in ["formats", "clips", "formats_clip", "clips_seq"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(filled_store(&path, 700));
+        damage_page(&path, table, 0);
+
+        let mut opened = Store::open(&path).unwrap();
+        assert!(opened.recovered_from.is_none());
+        let store = &mut opened.store;
+        assert!(store.delete_now(&[ClipId(1)]).is_err(), "{table}");
+        assert_eq!(index_state(&path), None, "{table}: the index was blamed");
+        assert_eq!(hits(store, &filler(699)), 1, "{table}");
+        // This one has to read the damaged page.
+        assert!(hits(store, &filler(0)) <= 1, "{table}");
+        assert_eq!(index_state(&path), None, "{table}: the index was blamed");
+
+        new_id(store.add(&text("filler new", 1000)).unwrap());
+        let gone = store.recent(1, None).unwrap()[0].id;
+        assert_eq!(store.delete_now(&[gone]).unwrap(), 1);
+        compact_all(store);
+        assert_eq!(index_state(&path), None, "{table}: the index was blamed");
+    }
+}
+
+#[test]
+fn a_rebuild_leaves_out_clips_that_cannot_be_read() {
+    for table in ["formats", "clips", "formats_clip"] {
+        for at in [0, 50, 100] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("clips.db");
+            drop(filled_store(&path, 300));
+            damage_page(&path, table, at);
+            break_index(&path, BROKEN_INDEX[0]);
+
+            let mut store = Store::open(&path).unwrap().store;
+            hits(&store, "filler");
+            assert!(index_state(&path).is_some(), "{table} {at}: not noticed");
+            compact_all(&mut store);
+            assert_eq!(index_state(&path), None, "{table} {at}: not rebuilt");
+            // One page holds the text of 7 clips, the rows of 30 or the names of 200.
+            let side = rusqlite::Connection::open(&path).unwrap();
+            let indexed: i64 = side
+                .query_row("SELECT count(*) FROM clip_text_docsize", [], |r| r.get(0))
+                .unwrap();
+            assert!((60..300).contains(&indexed), "{table} {at}: {indexed}");
+        }
+    }
+}
+
+// A new clip is saved, deleted text leaves the disk, and nothing is written for
+// ever. Returns the state of the index at the end.
+fn assert_store_goes_on(path: &Path, what: &str) -> Option<i64> {
+    let mut opened = Store::open(path).unwrap();
+    assert!(opened.recovered_from.is_none(), "{what}");
+    let store = &mut opened.store;
+    let added = store.add(&text("filler new", 1000));
+    assert!(matches!(added, Ok(Added::New(_))), "{what}: {added:?}");
+    let deleted = store.delete_now(&[ClipId(1), ClipId(2)]);
+    assert!(matches!(deleted, Ok(2)), "{what}: {deleted:?}");
+    compact_all(store);
+    let disk = disk_bytes(path);
+    for secret in [&b"qjzxkwvq"[..], b"wzzyxqjv", b"qjz"] {
+        let shown = String::from_utf8_lossy(secret).into_owned();
+        assert!(!contains(&disk, secret), "{what}: {shown} is on disk");
+    }
+    assert_eq!(store.compact(200).unwrap(), CleanUp::Done);
+    assert!(disk == disk_bytes(path), "{what}: still writing");
+    assert_eq!(hits(store, "filler new"), 1, "{what}");
+    assert_eq!(hits(store, "qjzxkwvq"), 0, "{what}");
+    index_state(path)
+}
+
+// Clips 1 and 2 are the ones that `assert_store_goes_on` deletes.
+fn store_with_secrets(path: &Path) {
+    let mut store = Store::open(path).unwrap().store;
+    store.add(&text("qjzxkwvq secret", 0)).unwrap();
+    let mut big = text("", 0);
+    big.formats[0].name = "win:Big".into();
+    big.formats[0].data = b"wzzyxqjv".repeat(250_000);
+    store.add(&big).unwrap();
+    drop(store);
+    drop(filled_store(path, 400));
+}
+
+#[test]
+fn a_damaged_page_of_the_index_is_replaced() {
+    for table in ["data", "idx", "docsize", "config"] {
+        for at in [0, 50, 100] {
+            let what = format!("{table} {at}");
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("clips.db");
+            store_with_secrets(&path);
+            damage_page(&path, &format!("clip_text_{table}"), at);
+            assert_eq!(assert_store_goes_on(&path, &what), None, "{what}");
+            assert_index_is_whole(&path, "filler", 401);
+        }
+    }
+}
+
+#[test]
+fn an_index_without_its_version_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    store_with_secrets(&path);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DELETE FROM clip_text_config WHERE k = 'version'")
+        .unwrap();
+    assert_eq!(assert_store_goes_on(&path, "no version"), None);
+    assert_index_is_whole(&path, "filler", 401);
+}
+
+#[test]
+fn marks_of_deleted_rows_that_never_go_do_not_keep_the_clean_up_going() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    store_with_secrets(&path);
+    // For a segment that does not exist, so no merge drops them.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO clip_text_data (id, block) VALUES (?1, zeroblob(4096))",
+            [(65_536i64 + 1900) << 37],
+        )
+        .unwrap();
+    assert_eq!(assert_store_goes_on(&path, "marks"), None);
+    assert_index_is_whole(&path, "filler", 401);
+}
+
+#[test]
+fn an_index_damaged_again_during_its_rebuild_is_given_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    store_with_secrets(&path);
+    break_index(&path, BROKEN_INDEX[0]);
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&text("found damaged", 1000)).unwrap();
+    while index_state(&path).unwrap() > 300 {
+        assert_eq!(store.compact(200).unwrap(), CleanUp::More);
+    }
+    drop(store);
+    break_index(&path, BROKEN_INDEX[0]);
+
+    let given_up = assert_store_goes_on(&path, "damaged again");
+    assert!(given_up.is_some());
+    // It works without the index from here on.
+    let mut store = Store::open(&path).unwrap().store;
+    let id = new_id(store.add(&text("zzqjxk gone", 2000)).unwrap());
+    assert_eq!(hits(&store, "zzqjxk"), 1);
+    assert_eq!(store.delete_now(&[id]).unwrap(), 1);
+    compact_all(&mut store);
+    assert!(!contains(&disk_bytes(&path), b"zzq"));
+    assert_eq!(index_state(&path), given_up);
+}
+
+#[test]
+fn a_scan_goes_past_clips_that_cannot_be_read() {
+    for table in ["formats", "clips", "formats_clip", "clips_seq"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(filled_store(&path, 600));
+        damage_page(&path, table, 50);
+
+        let mut store = Store::open(&path).unwrap().store;
+        store.set_search_budget(Duration::from_secs(60));
+        for query in ["/^filler/", "kind:text /^filler/", "fi"] {
+            let q = Query::parse(query, 0, 0).unwrap();
+            let found = store.search_report(&q, 1000).unwrap();
+            assert!(found.cut_short, "{table} {query}");
+            assert!(found.rows.len() < 600);
+            assert_eq!(found.rows[0].id, ClipId(600), "{table} {query}");
+            // The order itself is lost where its index is damaged.
+            if table != "clips_seq" {
+                assert_eq!(found.rows.last().unwrap().id, ClipId(1), "{table} {query}");
+                assert!(found.rows.len() > 300, "{table}: {}", found.rows.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn expiry_and_purge_go_past_clips_that_cannot_be_removed() {
+    type Prepare = fn(&mut Store, &[ClipId]);
+    type Step = fn(&mut Store) -> bool;
+    let limits: Step = |s| {
+        let rule = Expiry {
+            max_clips: Some(50),
+            max_age_days: None,
+        };
+        s.expire(&rule, 0).unwrap()
+    };
+    let own_time: Step = |s| s.expire(&Expiry::default(), 10).unwrap();
+    let purge: Step = |s| s.purge_deleted(0).unwrap();
+    let group: Prepare = |s, old| {
+        let group = s.add_group(None, "one").unwrap();
+        s.set_group(old, Some(group)).unwrap();
+        s.remove_group(group, true).unwrap();
+    };
+    let cases: [(&str, &str, Prepare, Step); 4] = [
+        ("limits", "formats", |_, _| {}, limits),
+        (
+            "own time",
+            "formats",
+            |s, old| s.set_expires_at(old, Some(5)).unwrap(),
+            own_time,
+        ),
+        ("purge", "formats", group, purge),
+        ("purge of rows", "clips", group, purge),
+    ];
+    for (what, table, prepare, step) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = filled_store(&path, 400);
+        let old: Vec<ClipId> = (1..=350).map(ClipId).collect();
+        prepare(&mut store, &old);
+        drop(store);
+        damage_page(&path, table, 0);
+
+        let mut store = Store::open(&path).unwrap().store;
+        store.end_undo().unwrap();
+        let mut steps = 0;
+        while step(&mut store) {
+            steps += 1;
+            assert!(steps < 500, "{what}: it never ends");
+        }
+        // What is left has the text of a handful of clips, or the rows of some.
+        let side = rusqlite::Connection::open(&path).unwrap();
+        let left: i64 = side
+            .query_row("SELECT count(*) FROM clip_text_docsize", [], |r| r.get(0))
+            .unwrap();
+        assert!((51..110).contains(&left), "{what}: {left} clips left");
+        assert_eq!(index_state(&path), None, "{what}: the index was blamed");
+    }
+}
+
 #[test]
 fn compact_gives_up_at_once_when_it_cannot_get_a_lock() {
     let dir = tempfile::tempdir().unwrap();
@@ -808,17 +1366,20 @@ fn compact_gives_up_at_once_when_it_cannot_get_a_lock() {
         .unwrap();
     store.delete_now(&[id]).unwrap();
     let mut slowest = Duration::ZERO;
+    let mut last = CleanUp::More;
     for _ in 0..10 {
         let t = Instant::now();
-        assert!(store.compact(200).unwrap(), "the log still has the text");
+        last = store.compact(200).unwrap();
         slowest = slowest.max(t.elapsed());
+        assert_ne!(last, CleanUp::Done, "the log still has the text");
     }
+    assert_eq!(last, CleanUp::Locked, "by the reader");
     side.execute_batch("COMMIT").unwrap();
 
     // A writer keeps every step out.
     side.execute_batch("BEGIN IMMEDIATE").unwrap();
     let t = Instant::now();
-    assert!(store.compact(200).unwrap());
+    assert_eq!(store.compact(200).unwrap(), CleanUp::Locked, "the writer");
     slowest = slowest.max(t.elapsed());
     side.execute_batch("COMMIT").unwrap();
     assert!(slowest < Duration::from_millis(1000), "took {slowest:?}");
@@ -842,7 +1403,7 @@ fn compact_with_nothing_to_do_writes_nothing() {
     let path = dir.path().join("clips.db");
     let mut store = filled_store(&path, 3);
     let before = disk_bytes(&path);
-    assert!(!store.compact(200).unwrap());
+    assert_eq!(store.compact(200).unwrap(), CleanUp::Done);
     assert!(before == disk_bytes(&path));
 }
 
@@ -995,7 +1556,9 @@ fn compact_speed() {
     // An old clip, so the largest segment of the index has to be rewritten.
     let doomed = store.recent(1, Some(1000)).unwrap()[0].id;
     store.delete_now(&[doomed]).unwrap();
-    work("clean-up", &mut || store.compact(256).unwrap());
+    work("clean-up", &mut || {
+        store.compact(256).unwrap() != CleanUp::Done
+    });
 
     let mut image = text("", 1);
     image.formats[0].name = "win:Big".into();
@@ -1004,7 +1567,9 @@ fn compact_speed() {
     work("deleting 60 MiB", &mut || {
         store.delete_now(&[image]).unwrap() == 0
     });
-    work("clean-up after 60 MiB", &mut || store.compact(256).unwrap());
+    work("clean-up after 60 MiB", &mut || {
+        store.compact(256).unwrap() != CleanUp::Done
+    });
 
     let clips = store.recent(u32::MAX, None).unwrap().len() as u32;
     let rule = Expiry {
@@ -1014,16 +1579,20 @@ fn compact_speed() {
     work("expiry of 10,000 clips", &mut || {
         store.expire(&rule, 0).unwrap()
     });
-    work("clean-up after it", &mut || store.compact(256).unwrap());
+    work("clean-up after it", &mut || {
+        store.compact(256).unwrap() != CleanUp::Done
+    });
 
     break_index(&path, BROKEN_INDEX[0]);
     store.add(&text("found damaged", 1)).unwrap();
-    work("rebuild of the index", &mut || store.compact(256).unwrap());
+    work("rebuild of the index", &mut || {
+        store.compact(256).unwrap() != CleanUp::Done
+    });
 
     compact_all(&mut store);
     let t = Instant::now();
     for _ in 0..10_000 {
-        assert!(!store.compact(256).unwrap());
+        assert_eq!(store.compact(256).unwrap(), CleanUp::Done);
     }
     println!("nothing to do: {:?} a call", t.elapsed() / 10_000);
 }

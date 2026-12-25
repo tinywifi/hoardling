@@ -42,6 +42,6 @@ pub use rules::{
 #[cfg(feature = "store")]
 pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
-pub use store::{Added, Details, Error, Opened, Row, Store};
+pub use store::{Added, CleanUp, Details, Error, Opened, Row, Store};
 #[cfg(feature = "store")]
 pub use undo::UNDO_MS;

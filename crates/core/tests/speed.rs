@@ -1,4 +1,4 @@
-use hoardling_core::{Capture, ClipId, Format, Origin, Pin, Query, Store};
+use hoardling_core::{Capture, CleanUp, ClipId, Format, Origin, Pin, Query, Store};
 use std::time::{Duration, Instant};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -134,7 +134,9 @@ fn list_and_search_speed() {
         1
     });
     // A copy that is moved must not have the whole index written again.
-    in_steps("compact after a copy", || store.compact(1000).unwrap());
+    in_steps("compact after a copy", || {
+        store.compact(1000).unwrap() != CleanUp::Done
+    });
     drop(store);
     let t = Instant::now();
     let mut store = Store::open(&path).unwrap().store;
@@ -181,6 +183,8 @@ fn list_and_search_speed() {
     once("open, all deleted", t);
     store.end_undo().unwrap();
     in_steps("purge all", || store.purge_deleted(0).unwrap());
-    in_steps("compact after it", || store.compact(1000).unwrap());
+    in_steps("compact after it", || {
+        store.compact(1000).unwrap() != CleanUp::Done
+    });
     assert_eq!(store.recent(1000, None).unwrap().len(), 60);
 }

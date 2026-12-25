@@ -1,6 +1,6 @@
 use crate::ClipId;
-use crate::store::{Error, STEP_TIME, Store, delete_in};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use crate::store::{Error, STEP_TIME, Store, delete_in, is_damage};
+use rusqlite::{Connection, params};
 use std::time::Instant;
 
 const DAY_MS: i64 = 86_400_000;
@@ -38,28 +38,26 @@ impl Store {
     /// as this has returned false: such clips are often secrets. It rewrites the
     /// whole search index even for one clip, so after the limits start it at most
     /// once an hour and never after each copy, and do not call `expire` again
-    /// until it has returned false.
+    /// until it is done. After an error stop, as with `compact`.
     pub fn expire(&mut self, rule: &Expiry, now: i64) -> Result<bool, Error> {
-        self.background_step(|store| store.expire_step(rule, now))
+        let left = self.background_step(|store| {
+            // These go first, or they would count toward the limit on the number.
+            // Clips that are waiting for an undo go as well.
+            if store.remove_where("expires_at", "<=", now)? {
+                return Ok(true);
+            }
+            // This can take a while in a long history, so it runs before the lock.
+            let doomed = store.doomed(rule, now)?;
+            store.remove_over_limits(&doomed)
+        })?;
+        Ok(left.unwrap_or(true))
     }
 
-    fn expire_step(&self, rule: &Expiry, now: i64) -> Result<bool, Error> {
-        // These go first, or they would count toward the limit on the number.
-        if self.next_expiry()?.is_some_and(|at| at <= now) {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-            // Picked with the lock held, so none has got more time since. Clips
-            // that are waiting for an undo go as well.
-            delete_for_a_step(&tx, "expires_at <= ?1 ORDER BY expires_at", now)?;
-            tx.commit()?;
-            return Ok(true);
-        }
-
+    fn doomed(&self, rule: &Expiry, now: i64) -> rusqlite::Result<Vec<Doomed>> {
         let cutoff = rule.max_age_days.map_or(i64::MIN, |days| {
             now.saturating_sub(i64::from(days).saturating_mul(DAY_MS))
         });
-        // This can take a while in a long history, so it runs before the lock.
-        let doomed: Vec<(i64, i64)> = self
-            .conn
+        self.conn
             .prepare_cached(&format!(
                 "SELECT id, seq FROM clips
                  WHERE {UNPROTECTED} AND (used_at < ?1 OR (?2 IS NOT NULL AND seq <=
@@ -70,32 +68,61 @@ impl Store {
             .query_map(params![cutoff, rule.max_clips, CLIPS_PER_STEP], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
-            .collect::<Result<_, _>>()?;
+            .collect()
+    }
+
+    fn remove_over_limits(&self, doomed: &[Doomed]) -> Result<bool, Error> {
+        self.remove(doomed, &format!("seq = ?2 AND {UNPROTECTED}"))
+    }
+
+    // Removes some of the clips whose time in `column` is over the limit, the
+    // earliest first. Returns whether there may be more to remove.
+    pub(crate) fn remove_where(&self, column: &str, over: &str, limit: i64) -> Result<bool, Error> {
+        let doomed = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT id, ?1 FROM clips WHERE {column} {over} ?1 ORDER BY {column} LIMIT ?2"
+            ))?
+            .query_map([limit, CLIPS_PER_STEP.into()], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<Vec<Doomed>, _>>()?;
+        self.remove(&doomed, &format!("{column} {over} ?2"))
+    }
+
+    // `still` is the condition under which a clip has to go, with its value as
+    // ?2. Returns whether there may be more to remove.
+    fn remove(&self, doomed: &[Doomed], still: &str) -> Result<bool, Error> {
         if doomed.is_empty() {
             return Ok(false);
         }
-
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let started = Instant::now();
-        let mut left = doomed.len() == CLIPS_PER_STEP as usize;
-        for (id, seq) in doomed {
-            if started.elapsed() >= STEP_TIME {
-                left = true;
-                break;
+        let in_time = self.write(|tx| {
+            let started = Instant::now();
+            for clip in doomed {
+                if started.elapsed() >= STEP_TIME {
+                    return Ok(false);
+                }
+                remove_unchanged(tx, *clip, still)?;
             }
-            // It may have been used or protected since it was picked.
-            let unchanged: bool = tx
-                .prepare_cached(&format!(
-                    "SELECT EXISTS (SELECT 1 FROM clips
-                     WHERE id = ?1 AND seq = ?2 AND {UNPROTECTED})"
-                ))?
-                .query_row([id, seq], |r| r.get(0))?;
-            if unchanged {
-                delete_in(&tx, &[ClipId(id)])?;
+            Ok(true)
+        });
+        let full = doomed.len() == CLIPS_PER_STEP as usize;
+        match in_time {
+            Err(Error::Db(e)) if is_damage(&e) => {}
+            in_time => return Ok(!in_time? || full),
+        }
+        // One of them lies on a damaged page and cannot be removed. The others
+        // can, each on its own. The first step that removes none is the last.
+        // shortcut: 100 such clips at the old end stop all expiry. A file with
+        // that much damage is better set aside.
+        let mut stuck = 0;
+        for clip in doomed {
+            match self.write(|tx| Ok(remove_unchanged(tx, *clip, still)?)) {
+                Err(Error::Db(e)) if is_damage(&e) => stuck += 1,
+                done => done?,
             }
         }
-        tx.commit()?;
-        Ok(left)
+        Ok(full && stuck < doomed.len())
     }
 
     /// When the next clip expires on its own, so that a timer for `expire` is
@@ -108,21 +135,65 @@ impl Store {
     }
 }
 
-// Deletes the first of these clips until the time for one step is up, and
-// returns whether there were any.
-pub(crate) fn delete_for_a_step(tx: &Connection, which: &str, at: i64) -> rusqlite::Result<bool> {
-    let doomed: Vec<ClipId> = tx
+// The id of a clip, and the value it was picked for.
+type Doomed = (i64, i64);
+
+fn remove_unchanged(conn: &Connection, (id, value): Doomed, still: &str) -> rusqlite::Result<()> {
+    // It may have been used, protected or brought back since it was picked.
+    let unchanged: bool = conn
         .prepare_cached(&format!(
-            "SELECT id FROM clips WHERE {which} LIMIT {CLIPS_PER_STEP}"
+            "SELECT EXISTS (SELECT 1 FROM clips WHERE id = ?1 AND {still})"
         ))?
-        .query_map([at], |r| r.get(0).map(ClipId))?
-        .collect::<Result<_, _>>()?;
-    let started = Instant::now();
-    for id in &doomed {
-        delete_in(tx, &[*id])?;
-        if started.elapsed() >= STEP_TIME {
-            break;
-        }
+        .query_row([id, value], |r| r.get(0))?;
+    if unchanged {
+        delete_in(conn, &[ClipId(id)])?;
     }
-    Ok(!doomed.is_empty())
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Capture, Format, Origin, Pin};
+
+    #[test]
+    fn a_clip_kept_or_used_after_it_was_picked_stays() {
+        let mut store = Store::in_memory().unwrap();
+        for i in 1..=5 {
+            let formats = vec![Format {
+                name: "text/plain".into(),
+                data: format!("clip {i}").into(),
+            }];
+            let clip = Capture {
+                formats,
+                source_app: None,
+                at: i,
+                origin: Origin::default(),
+            };
+            store.add(&clip).unwrap();
+        }
+        let rule = Expiry {
+            max_clips: Some(1),
+            max_age_days: None,
+        };
+        let doomed = store.doomed(&rule, 0).unwrap();
+        assert_eq!(doomed.len(), 4);
+        // Another connection can do this before the lock is taken.
+        store.set_keep(ClipId(2), true).unwrap();
+        store.touch(ClipId(3), 6).unwrap();
+        store.set_pin(&[ClipId(4)], Some(Pin::Top)).unwrap();
+
+        assert!(!store.remove_over_limits(&doomed).unwrap());
+        let left: Vec<i64> = store
+            .recent(10, None)
+            .unwrap()
+            .iter()
+            .map(|r| r.id.0)
+            .collect();
+        assert_eq!(left, [3, 5, 4, 2]);
+
+        // The same for a purge, when an undo came first.
+        assert!(!store.remove(&[(5, 100)], "deleted_at < ?2").unwrap());
+        assert!(store.row(ClipId(5)).unwrap().is_some());
+    }
 }

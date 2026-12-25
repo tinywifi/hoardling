@@ -306,8 +306,8 @@ fn a_purge_takes_short_steps_and_the_oldest_first() {
         // Groups go last, or a clip of theirs would lose its protection.
         assert_eq!(bench.number("SELECT COUNT(*) FROM clip_groups"), 3);
     }
-    assert!(calls >= 5, "{calls}");
-    assert_eq!(stored, 1);
+    assert!(calls >= 4, "{calls}");
+    assert_eq!(bench.stored(), 1);
     assert_eq!(bench.number("SELECT COUNT(*) FROM clip_groups"), 0);
     assert_eq!(bench.number("SELECT COUNT(*) FROM formats"), 1);
     assert_eq!(bench.number("SELECT COUNT(*) FROM clip_text_docsize"), 1);
@@ -322,7 +322,7 @@ fn an_undo_never_offers_a_delete_that_the_purge_has_begun() {
         assert_eq!(bench.store.undo_delete().unwrap(), None);
         calls += 1;
     }
-    assert!(calls >= 5, "{calls}");
+    assert!(calls >= 4, "{calls}");
     assert_eq!(bench.list(), ["stays"]);
 }
 

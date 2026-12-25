@@ -1,7 +1,7 @@
 use crate::ClipId;
-use crate::expire::{UNPROTECTED, delete_for_a_step};
-use crate::store::{Error, Store, count_delete, now_ms};
-use rusqlite::{Connection, Params, Transaction, TransactionBehavior};
+use crate::expire::UNPROTECTED;
+use crate::store::{Error, Store, count_deleted, is_damage, now_ms};
+use rusqlite::{Connection, Params, Transaction};
 use std::ops::RangeInclusive;
 
 /// How long a delete can be undone.
@@ -83,24 +83,26 @@ impl Store {
     /// take true as well to mean that another connection held the lock.
     ///
     /// The removed text stays in the file until `compact` has run. Start that
-    /// after the last step, because it goes through the whole search index.
+    /// after the last step, because it goes through the whole search index. After
+    /// an error stop, as with `compact`.
     pub fn purge_deleted(&mut self, now: i64) -> Result<bool, Error> {
-        self.background_step(|store| store.purge_step(now))
+        let left = self.background_step(|store| store.purge_step(now))?;
+        Ok(left.unwrap_or(true))
     }
 
     fn purge_step(&self, now: i64) -> Result<bool, Error> {
         let span = undo_span(now, self.undo_ended);
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        // Picked with the lock held, so none of them can have come back since.
-        let old = "deleted_at < ?1 ORDER BY deleted_at";
-        let ahead = "deleted_at > ?1 ORDER BY deleted_at";
-        let some = delete_for_a_step(&tx, old, *span.start())?
-            || delete_for_a_step(&tx, ahead, *span.end())?;
-        if !some {
-            purge_groups(&tx, &span)?;
+        if self.remove_where("deleted_at", "<", *span.start())?
+            || self.remove_where("deleted_at", ">", *span.end())?
+        {
+            return Ok(true);
         }
-        tx.commit()?;
-        Ok(some)
+        match self.write(|tx| Ok(purge_groups(tx, &span)?)) {
+            // A clip of theirs lies on a damaged page. The groups stay, too.
+            Err(Error::Db(e)) if is_damage(&e) => {}
+            purged => purged?,
+        }
+        Ok(false)
     }
 
     // A delete is known by its time, so two of them may not share one.
@@ -147,7 +149,7 @@ fn purge_groups(conn: &Connection, span: &RangeInclusive<i64>) -> rusqlite::Resu
         .prepare_cached(&format!("DELETE FROM clip_groups WHERE {due}"))?
         .execute(span)?;
     if removed > 0 {
-        count_delete(conn)?;
+        count_deleted(conn, removed)?;
     }
     Ok(())
 }

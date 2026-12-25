@@ -1,6 +1,6 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Origin, Pin, Query, Row,
-    Store,
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Origin, Pin,
+    Query, Row, Store,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -491,7 +491,7 @@ fn purge(store: &mut Store) {
 }
 
 fn clean_up(store: &mut Store) {
-    while store.compact(1000).unwrap() {}
+    while store.compact(1000).unwrap() != CleanUp::Done {}
 }
 
 #[test]

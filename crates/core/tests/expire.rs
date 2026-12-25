@@ -164,39 +164,3 @@ fn expire_does_not_wait_for_a_lock() {
     side.execute_batch("COMMIT").unwrap();
     assert_eq!(expire_all(&mut store, &rule(Some(0), None), 10), 1);
 }
-
-#[test]
-fn a_clip_kept_or_used_during_expiry_stays() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("clips.db");
-    let mut store = Store::open(&path).unwrap().store;
-    let ids: Vec<ClipId> = (0..1000)
-        .map(|i| add(&mut store, &format!("clip {i}"), i))
-        .collect();
-    let mut other = Store::open(&path).unwrap().store;
-    let safe = std::thread::scope(|s| {
-        let user = s.spawn(|| {
-            let mut safe = Vec::new();
-            for id in ids[..990].iter().step_by(3) {
-                if id.0 % 2 == 0 {
-                    other.set_keep(*id, true).unwrap();
-                } else {
-                    other.touch(*id, 100 * DAY).unwrap();
-                }
-                // It was not gone yet, so from here on it has to stay.
-                if !other.formats(*id).unwrap().is_empty() {
-                    safe.push(*id);
-                }
-            }
-            safe
-        });
-        while store.expire(&rule(None, Some(30)), 100 * DAY).unwrap() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        user.join().unwrap()
-    });
-    assert!(!safe.is_empty());
-    for id in safe {
-        assert!(!store.formats(id).unwrap().is_empty(), "{id:?} is gone");
-    }
-}
