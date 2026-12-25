@@ -705,3 +705,64 @@ text = "Schreibt eine Kopie des Verlaufs."
 text = "Gibt den Speicherplatz gelöschter Clips an den Datenträger zurück."
 [help.cli-quit]
 text = "Beendet Hoardling."
+
+[say.transfer.ask]
+ditto = "Die Clips, Gruppen und Zeitangaben werden in Ihren Verlauf kopiert. Die Datenbank von Ditto wird nur gelesen. Ein zweiter Import fügt nichts hinzu, und wenn Sie abbrechen, ändert sich nichts."
+history = "Die Clips dieses Verlaufs kommen zu Ihrem hinzu. Clips, die Sie schon haben, werden zusammengeführt. Wenn Sie abbrechen, ändert sich nichts."
+export = "Die Clips aus dieser Datei kommen zu Ihrem Verlauf hinzu. Clips, die Sie schon haben, werden zusammengeführt. Wenn Sie abbrechen, ändert sich nichts."
+
+[say.transfer]
+other-computers = "Auch Dateilisten von anderen Computern übernehmen. Wenn Sie eine öffnen oder einfügen, verbindet sich Ihr Computer mit dem anderen, und dieser kann versuchen, Ihre Anmeldung zu missbrauchen. Schalten Sie dies nur ein, wenn Sie wissen, woher die Datei stammt."
+stopping = "Wird angehalten. Ihr Verlauf bleibt, wie er war."
+cancelled = "Der Import wurde abgebrochen. Ihr Verlauf ist wie vorher."
+again = "Um die Dateilisten von anderen Computern zu übernehmen, importieren Sie dieselbe Datei noch einmal und schalten Sie diese Auswahl ein."
+
+[say.transfer.why]
+too-large = "zu groß: {count}"
+nothing = "ohne Inhalt: {count}"
+empty = "leer: {count}"
+name = "unbrauchbarer Formatname: {count}"
+too-many = "zu viele Formate: {count}"
+formatted = "beschädigter formatierter Text: {count}"
+picture = "beschädigtes Bild: {count}"
+files = "beschädigte Dateiliste: {count}"
+other-computer = "Dateien auf einem anderen Computer: {count}"
+unknown = "andere Gründe: {count}"
+
+[say.transfer.fail]
+missing = "Die Datei oder der Ordner wurde nicht gefunden. Prüfen Sie, ob sie vorhanden sind und das Laufwerk angeschlossen ist, und versuchen Sie es erneut."
+full = "Der Datenträger ist voll. Schaffen Sie Platz oder wählen Sie einen anderen Ort, und versuchen Sie es erneut."
+locked = "Ein anderes Programm verwendet die Datei. Schließen Sie es und versuchen Sie es erneut."
+not-allowed = "Hoardling darf dort nicht lesen oder schreiben. Wählen Sie einen anderen Ort oder ändern Sie die Berechtigungen."
+not-ours = "Diese Datei kann Hoardling nicht importieren. Wählen Sie eine Datenbank von Ditto, einen Export oder einen Verlauf von Hoardling."
+settings-file = "Dies ist eine Einstellungsdatei. Übernehmen Sie sie mit „Einstellungen importieren“."
+too-new = "Diese Datei stammt von einer neueren Version von Hoardling. Aktualisieren Sie Hoardling und versuchen Sie es erneut."
+damaged = "Die Datei ist beschädigt, deshalb wurde nichts geändert. Verwenden Sie eine andere Kopie oder eine ältere Sicherung."
+encrypted = "Diese Datei scheint verschlüsselt zu sein und kann nicht gelesen werden. Exportieren Sie die Clips auf dem Computer, auf dem sie entstanden ist, und importieren Sie den Export."
+ditto-encrypted = "Diese Datenbank von Ditto ist verschlüsselt. Schalten Sie die Verschlüsselung in Ditto aus und importieren Sie sie erneut."
+ditto-version = "Diese Datenbank stammt von einer Version von Ditto, die Hoardling nicht kennt. Aktualisieren Sie Ditto und Hoardling und versuchen Sie es erneut."
+unexpected = "Das hat nicht geklappt. Versuchen Sie es erneut oder wählen Sie eine andere Datei oder einen anderen Ordner."
+
+[say.transfer.found]
+one = "{count} Clip gefunden."
+other = "{count} Clips gefunden."
+
+[say.transfer.read]
+one = "{count} Clip gelesen"
+other = "{count} Clips gelesen"
+
+[say.transfer.read-of]
+one = "{done} von {count} Clip gelesen"
+other = "{done} von {count} Clips gelesen"
+
+[say.transfer.added]
+one = "{count} Clip hinzugefügt."
+other = "{count} Clips hinzugefügt."
+
+[say.transfer.merged]
+one = "{count} Clip mit einem vorhandenen zusammengeführt."
+other = "{count} Clips mit vorhandenen zusammengeführt."
+
+[say.transfer.skipped]
+one = "{count} Clip oder Teil eines Clips übersprungen: {reasons}."
+other = "{count} Clips oder Teile von Clips übersprungen: {reasons}."

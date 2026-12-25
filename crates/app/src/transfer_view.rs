@@ -1,0 +1,617 @@
+//! What the import, export and backup screens show and ask, as plain data and functions.
+
+use std::io;
+
+use hoardling_core::archive::ArchiveError;
+use hoardling_core::{Format, Incoming, Skipped};
+
+use crate::lang::Lang;
+
+const ARCHIVE_MAGIC: &[u8] = b"HOARDLNG";
+const ARCHIVE_VERSION: u16 = 1;
+const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
+const SETTINGS_HEADER: &[u8] = b"# Hoardling settings, written by version ";
+/// The reason of a clip that `screen` leaves out.
+pub const ON_ANOTHER_COMPUTER: &str = "it lists files on another computer";
+/// Lists that the shell reads and that we cannot check. `text/uri-list` carries the files.
+const UNREAD_LISTS: [&str; 7] = [
+    "win:Shell IDList Array",
+    "win:FileName",
+    "win:FileNameW",
+    "win:FileGroupDescriptor",
+    "win:FileGroupDescriptorW",
+    "win:FileContents",
+    "mac:NSFilenamesPboardType",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    /// A history or a Ditto database: `database_kind` tells which.
+    Database,
+    Export,
+    Settings,
+    Encrypted,
+    TooNew,
+    Other,
+}
+
+/// From the first 4096 bytes of a file, or all of a shorter one, and its length.
+pub fn file_kind(head: &[u8], len: u64) -> FileKind {
+    let text = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
+    if text.starts_with(SETTINGS_HEADER) {
+        return FileKind::Settings;
+    }
+    if head.starts_with(SQLITE_MAGIC) {
+        return FileKind::Database;
+    }
+    if let Some(&[low, high, ..]) = head.strip_prefix(ARCHIVE_MAGIC) {
+        return match u16::from_le_bytes([low, high]) {
+            0 => FileKind::Other,
+            1..=ARCHIVE_VERSION => FileKind::Export,
+            _ => FileKind::TooNew,
+        };
+    }
+    // As in the Ditto reader: an encrypted database is whole pages of noise.
+    let mut seen = [false; 256];
+    head.iter().for_each(|b| seen[usize::from(*b)] = true);
+    if seen.iter().filter(|s| **s).count() > 200 && len.is_multiple_of(512) {
+        FileKind::Encrypted
+    } else {
+        FileKind::Other
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Database {
+    Ditto,
+    History,
+    Other,
+}
+
+/// From the names of the tables of a database.
+pub fn database_kind(tables: &[&str]) -> Database {
+    let has = |name: &str| tables.iter().any(|t| t.eq_ignore_ascii_case(name));
+    if has("Main") && has("Data") {
+        Database::Ditto
+    } else if has("clips") && has("formats") && has("meta") {
+        Database::History
+    } else {
+        Database::Other
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Missing,
+    Full,
+    Locked,
+    NotAllowed,
+    NotOurs,
+    SettingsFile,
+    TooNew,
+    Damaged,
+    Encrypted,
+    DittoEncrypted,
+    DittoUnknownVersion,
+    Unexpected,
+}
+
+impl Failure {
+    pub fn from_io(error: &io::Error) -> Failure {
+        use io::ErrorKind::*;
+        // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION have no kind of their own.
+        if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) {
+            return Failure::Locked;
+        }
+        match error.kind() {
+            NotFound | NotADirectory => Failure::Missing,
+            StorageFull | QuotaExceeded | FileTooLarge => Failure::Full,
+            ResourceBusy | WouldBlock => Failure::Locked,
+            PermissionDenied | ReadOnlyFilesystem => Failure::NotAllowed,
+            InvalidData | UnexpectedEof => Failure::Damaged,
+            _ => Failure::Unexpected,
+        }
+    }
+
+    pub fn from_archive(error: &ArchiveError) -> Failure {
+        match error {
+            ArchiveError::NotAnArchive => Failure::NotOurs,
+            ArchiveError::NewerVersion(_) => Failure::TooNew,
+            ArchiveError::Truncated
+            | ArchiveError::Checksum
+            | ArchiveError::TooLarge(_)
+            | ArchiveError::Corrupt(_) => Failure::Damaged,
+            ArchiveError::Io(e) => Failure::from_io(e),
+        }
+    }
+
+    pub fn sentence(self, lang: &Lang) -> String {
+        let key = match self {
+            Failure::Missing => "missing",
+            Failure::Full => "full",
+            Failure::Locked => "locked",
+            Failure::NotAllowed => "not-allowed",
+            Failure::NotOurs => "not-ours",
+            Failure::SettingsFile => "settings-file",
+            Failure::TooNew => "too-new",
+            Failure::Damaged => "damaged",
+            Failure::Encrypted => "encrypted",
+            Failure::DittoEncrypted => "ditto-encrypted",
+            Failure::DittoUnknownVersion => "ditto-version",
+            Failure::Unexpected => "unexpected",
+        };
+        lang.say(&format!("transfer.fail.{key}"), &[])
+    }
+}
+
+/// Whether a list of files makes this computer connect to another one when it is used.
+pub fn names_other_computer(format: &Format) -> bool {
+    // Windows takes format names in any case and ends them at a NUL.
+    let name = format.name.split('\0').next().unwrap_or_default();
+    let name = name.to_ascii_lowercase();
+    let list = name == "text/uri-list"
+        || name == "mac:public.file-url"
+        || name.starts_with("mac:public.file-url#");
+    list && String::from_utf8_lossy(&format.data)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .any(|line| !is_local(line))
+}
+
+/// Every clip read from a file goes through this before the store sees it.
+pub fn screen(mut clip: Incoming, other_computers: bool) -> Result<Incoming, Skipped> {
+    let formats = &mut clip.capture.formats;
+    formats.retain(|f| {
+        let name = f.name.split('\0').next().unwrap_or_default();
+        !UNREAD_LISTS
+            .iter()
+            .any(|list| list.eq_ignore_ascii_case(name))
+    });
+    let why = if formats.is_empty() {
+        "nothing is stored for it"
+    } else if !other_computers && formats.iter().any(names_other_computer) {
+        ON_ANOTHER_COMPUTER
+    } else {
+        return Ok(clip);
+    };
+    // Never the title: it may be clip text.
+    Err(Skipped {
+        what: "a list of files".to_string(),
+        why,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Ditto,
+    History,
+    Export,
+}
+
+/// The step an import is at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Import {
+    Ask {
+        source: Source,
+        clips: Option<u64>,
+        /// The person's answer to `say.transfer.other-computers`, off at first.
+        other_computers: bool,
+    },
+    Running {
+        done: u64,
+        total: Option<u64>,
+        stopping: bool,
+    },
+    Cancelled,
+    Done {
+        added: u64,
+        merged: u64,
+        /// The `why` of each skipped entry.
+        skipped: Vec<&'static str>,
+    },
+    Failed(Failure),
+}
+
+impl Import {
+    pub fn lines(&self, lang: &Lang) -> Vec<String> {
+        match self {
+            Import::Ask { source, clips, .. } => {
+                let key = match source {
+                    Source::Ditto => "transfer.ask.ditto",
+                    Source::History => "transfer.ask.history",
+                    Source::Export => "transfer.ask.export",
+                };
+                let found = clips.map(|n| lang.count("transfer.found", n, &[]));
+                found.into_iter().chain([lang.say(key, &[])]).collect()
+            }
+            Import::Running { stopping: true, .. } => vec![lang.say("transfer.stopping", &[])],
+            Import::Running { done, total, .. } => vec![match total {
+                Some(total) => {
+                    lang.count("transfer.read-of", *total, &[("done", &done.to_string())])
+                }
+                None => lang.count("transfer.read", *done, &[]),
+            }],
+            Import::Cancelled => vec![lang.say("transfer.cancelled", &[])],
+            Import::Done {
+                added,
+                merged,
+                skipped,
+            } => summary(lang, *added, *merged, skipped),
+            Import::Failed(failure) => vec![failure.sentence(lang)],
+        }
+    }
+}
+
+/// Whether a line of a list of files stays on this computer. What is not plainly local does not.
+fn is_local(line: &str) -> bool {
+    let line = line.replace('\\', "/");
+    let path = match line.get(..5) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file:") => {
+            let rest = &line[5..];
+            let path = match rest.strip_prefix("//") {
+                Some(rest) => {
+                    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+                    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                        return false;
+                    }
+                    path
+                }
+                None => rest,
+            };
+            percent_decode(path).replace('\\', "/")
+        }
+        _ => {
+            let b = line.as_bytes();
+            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":/";
+            if !drive && !line.starts_with('/') {
+                return false;
+            }
+            line
+        }
+    };
+    // `/??/` is how Windows itself spells a path that can lead to a share.
+    !path.starts_with("//") && !path.starts_with("/??/")
+}
+
+/// An escape that is not one stays as it is.
+fn percent_decode(text: &str) -> String {
+    let mut parts = text.split('%');
+    let mut out = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let hex = part
+            .get(..2)
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+        match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            Some(byte) => {
+                out.push(byte);
+                out.extend_from_slice(&part.as_bytes()[2..]);
+            }
+            None => {
+                out.push(b'%');
+                out.extend_from_slice(part.as_bytes());
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// The reasons of the Ditto reader and of `screen`, in the order they are told.
+const REASONS: [(&str, &str); 9] = [
+    ("it is too large", "too-large"),
+    ("nothing is stored for it", "nothing"),
+    ("it is empty", "empty"),
+    ("its name is missing or too long", "name"),
+    ("there are too many", "too-many"),
+    ("the formatted text is damaged", "formatted"),
+    ("the picture is damaged or of an unknown type", "picture"),
+    ("the list of files is damaged", "files"),
+    (ON_ANOTHER_COMPUTER, "other-computer"),
+];
+
+fn summary(lang: &Lang, added: u64, merged: u64, skipped: &[&str]) -> Vec<String> {
+    let added = lang.count("transfer.added", added, &[]);
+    let mut lines = vec![match merged {
+        0 => added,
+        n => format!("{added} {}", lang.count("transfer.merged", n, &[])),
+    }];
+    if skipped.is_empty() {
+        return lines;
+    }
+    let count = |wanted: Option<&str>| {
+        let same = |why: &&&str| {
+            let known = REASONS.iter().find(|(reason, _)| reason == *why);
+            known.map(|(_, key)| *key) == wanted
+        };
+        skipped.iter().filter(same).count()
+    };
+    let known = REASONS.iter().map(|(_, key)| Some(*key));
+    let reasons: Vec<String> = known
+        .chain([None])
+        .filter_map(|key| {
+            let n = count(key);
+            let key = format!("transfer.why.{}", key.unwrap_or("unknown"));
+            (n > 0).then(|| lang.say(&key, &[("count", &n.to_string())]))
+        })
+        .collect();
+    let reasons = reasons.join("; ");
+    lines.push(lang.count(
+        "transfer.skipped",
+        skipped.len() as u64,
+        &[("reasons", &reasons)],
+    ));
+    if skipped.contains(&ON_ANOTHER_COMPUTER) {
+        lines.push(lang.say("transfer.again", &[]));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use hoardling_core::Capture;
+
+    use super::*;
+
+    fn en() -> Lang {
+        Lang::new("en", &[])
+    }
+
+    fn files(data: &str) -> Format {
+        Format {
+            name: "text/uri-list".into(),
+            data: data.into(),
+        }
+    }
+
+    fn clip(formats: Vec<Format>) -> Incoming {
+        Incoming {
+            capture: Capture {
+                formats,
+                source_app: None,
+                at: 0,
+            },
+            group: Vec::new(),
+            keep: false,
+            title: Some("secret title".into()),
+        }
+    }
+
+    #[test]
+    fn a_file_is_known_by_its_first_bytes() {
+        let kind = |head: &[u8]| file_kind(head, head.len() as u64);
+        assert_eq!(kind(b"HOARDLNG\x01\0\0\0"), FileKind::Export);
+        assert_eq!(kind(b"HOARDLNG\x02\0\0\0"), FileKind::TooNew);
+        assert_eq!(kind(b"HOARDLNG\0\0\0\0"), FileKind::Other);
+        assert_eq!(kind(b"HOARDLNG"), FileKind::Other);
+        assert_eq!(kind(b"SQLite format 3\0rest"), FileKind::Database);
+        let settings = b"# Hoardling settings, written by version 1.0.0\n";
+        assert_eq!(kind(settings), FileKind::Settings);
+        assert_eq!(
+            kind(&[b"\xef\xbb\xbf", &settings[..]].concat()),
+            FileKind::Settings
+        );
+        assert_eq!(kind(b""), FileKind::Other);
+        assert_eq!(kind(b"hello"), FileKind::Other);
+        let noise: Vec<u8> = (0..=255).cycle().take(4096).collect();
+        assert_eq!(file_kind(&noise, 8192), FileKind::Encrypted);
+        assert_eq!(file_kind(&noise, 8191), FileKind::Other);
+    }
+
+    #[test]
+    fn a_database_is_known_by_its_tables() {
+        assert_eq!(database_kind(&["Main", "Data", "Types"]), Database::Ditto);
+        let ours = ["clips", "formats", "meta", "clip_text"];
+        assert_eq!(database_kind(&ours), Database::History);
+        assert_eq!(database_kind(&["clips"]), Database::Other);
+        assert_eq!(database_kind(&[]), Database::Other);
+    }
+
+    #[test]
+    fn server_names_are_found_however_they_are_written() {
+        for list in [
+            r"\\server\share",
+            "//server/share",
+            r"\/server\share",
+            "file://server/share/a.txt",
+            "FILE://Server/a",
+            "file:////server/share",
+            r"file:\\server\share",
+            r"file:///\\server\share",
+            "file:///%5C%5Cserver/a",
+            "file:///%2F%2Fserver/a",
+            "file://localhost//server/a",
+            r"file:///\??\UNC\server\a",
+            "file://%6cocalhost/a",
+            "smb://server/share",
+            "file:///C:/ok\r\n  file://server/x  ",
+            "# c\nfile:///tmp/a\n//server/x",
+        ] {
+            assert!(names_other_computer(&files(list)), "{list}");
+        }
+    }
+
+    #[test]
+    fn local_lists_of_both_systems_pass() {
+        for list in [
+            "file:///C:/Users/a/b.txt\r\nfile:///D:/x%20y",
+            "file:///Users/a/b.txt",
+            "file://localhost/tmp/a",
+            "FILE:///tmp/a%2",
+            "file:/tmp/a",
+            r"C:\a\b",
+            "/home/a",
+            "# file://server/comment\n",
+            "",
+        ] {
+            assert!(!names_other_computer(&files(list)), "{list}");
+        }
+        let other = Format {
+            name: "text/plain".into(),
+            data: r"\\server\share".into(),
+        };
+        assert!(!names_other_computer(&other));
+        let mac = Format {
+            name: "Mac:Public.File-URL#3".into(),
+            data: "file://server/a".into(),
+        };
+        assert!(names_other_computer(&mac));
+    }
+
+    #[test]
+    fn a_clip_naming_a_server_is_left_out_unless_wanted() {
+        let remote = clip(vec![files("file://server/a")]);
+        let skipped = screen(remote.clone(), false).unwrap_err();
+        assert_eq!(skipped.why, ON_ANOTHER_COMPUTER);
+        assert!(!skipped.what.contains("secret"));
+        assert_eq!(screen(remote.clone(), true), Ok(remote));
+    }
+
+    #[test]
+    fn lists_that_cannot_be_checked_are_never_taken() {
+        let shell = Format {
+            name: "win:shell idlist array\0x".into(),
+            data: vec![1],
+        };
+        let both = clip(vec![files("file:///tmp/a"), shell.clone()]);
+        let kept = screen(both, true).unwrap();
+        assert_eq!(kept.capture.formats, [files("file:///tmp/a")]);
+        assert!(screen(clip(vec![shell]), true).is_err());
+    }
+
+    #[test]
+    fn import_says_what_will_happen_and_how_far_it_is() {
+        let ask = Import::Ask {
+            source: Source::Ditto,
+            clips: Some(1),
+            other_computers: false,
+        };
+        let lines = ask.lines(&en()).join("\n");
+        assert!(lines.contains("1 clip"), "{lines}");
+        assert!(lines.contains("only read"), "{lines}");
+        let running = |total, stopping| {
+            Import::Running {
+                done: 3,
+                total,
+                stopping,
+            }
+            .lines(&en())
+            .join(" ")
+        };
+        assert_eq!(running(Some(10), false), "3 of 10 clips read");
+        assert_eq!(running(None, false), "3 clips read");
+        assert!(running(None, true).starts_with("Stopping"));
+        assert!(Import::Cancelled.lines(&en())[0].contains("as it was"));
+    }
+
+    #[test]
+    fn import_shows_counts_and_reasons() {
+        let done = Import::Done {
+            added: 2,
+            merged: 1,
+            skipped: vec![
+                "it is too large",
+                "the picture is damaged or of an unknown type",
+                "it is too large",
+                "something new",
+                ON_ANOTHER_COMPUTER,
+            ],
+        };
+        let lines = done.lines(&en());
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "Added 2 clips. Merged 1 clip with one you already had."
+        );
+        assert_eq!(
+            lines[1],
+            "Skipped 5 clips or parts of clips: too large: 2; damaged picture: 1; \
+             lists files on another computer: 1; other reasons: 1."
+        );
+        assert!(
+            lines[2].contains("import the same file again"),
+            "{}",
+            lines[2]
+        );
+        let clean = Import::Done {
+            added: 0,
+            merged: 0,
+            skipped: Vec::new(),
+        };
+        assert_eq!(clean.lines(&en()).len(), 1);
+    }
+
+    #[test]
+    fn every_reason_of_the_reader_has_words() {
+        for why in [
+            "it is too large",
+            "nothing is stored for it",
+            "it is empty",
+            "its name is missing or too long",
+            "there are too many",
+            "the formatted text is damaged",
+            "the picture is damaged or of an unknown type",
+            "the list of files is damaged",
+        ] {
+            let done = Import::Done {
+                added: 0,
+                merged: 0,
+                skipped: vec![why],
+            };
+            let lines = done.lines(&Lang::new("de", &[])).join(" ");
+            assert!(
+                !lines.contains("transfer.") && !lines.contains("Andere"),
+                "{lines}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_failure_has_its_own_sentence_in_both_languages() {
+        use Failure::*;
+        let all = [
+            Missing,
+            Full,
+            Locked,
+            NotAllowed,
+            NotOurs,
+            SettingsFile,
+            TooNew,
+            Damaged,
+            Encrypted,
+            DittoEncrypted,
+            DittoUnknownVersion,
+            Unexpected,
+        ];
+        for lang in [en(), Lang::new("de", &[])] {
+            let mut said: Vec<String> = all.iter().map(|f| f.sentence(&lang)).collect();
+            assert!(said.iter().all(|s| !s.contains("transfer.")), "{said:?}");
+            said.sort();
+            said.dedup();
+            assert_eq!(said.len(), all.len());
+        }
+        assert_eq!(Import::Failed(Full).lines(&en()), [Full.sentence(&en())]);
+    }
+
+    #[test]
+    fn errors_become_failures() {
+        use io::ErrorKind as K;
+        for (kind, failure) in [
+            (K::NotFound, Failure::Missing),
+            (K::StorageFull, Failure::Full),
+            (K::ResourceBusy, Failure::Locked),
+            (K::PermissionDenied, Failure::NotAllowed),
+            (K::InvalidData, Failure::Damaged),
+            (K::Other, Failure::Unexpected),
+        ] {
+            assert_eq!(Failure::from_io(&kind.into()), failure);
+        }
+        let from = Failure::from_archive;
+        assert_eq!(from(&ArchiveError::NotAnArchive), Failure::NotOurs);
+        assert_eq!(from(&ArchiveError::NewerVersion(2)), Failure::TooNew);
+        assert_eq!(from(&ArchiveError::Truncated), Failure::Damaged);
+        assert_eq!(
+            from(&ArchiveError::Io(K::NotFound.into())),
+            Failure::Missing
+        );
+    }
+}
