@@ -311,8 +311,8 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
 }
 
 /// A readable copy beside the encrypted history that could not be deleted, for example because
-/// another program has it open. To be asked after `encrypt`, and after a `decrypt` that failed.
-/// `clean_up` tries again to delete it.
+/// another program has it open. To be asked after `encrypt`, after a `decrypt` that failed, and
+/// after every `clean_up` that does not say `Plain`, which has tried again to delete it.
 pub fn plain_copy(db: &Path) -> Option<PathBuf> {
     [".old", ".new"]
         .map(|suffix| beside(db, suffix))
