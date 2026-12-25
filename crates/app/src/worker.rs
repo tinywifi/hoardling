@@ -655,6 +655,14 @@ fn is_missed(job: &Job) -> bool {
     }
 }
 
+/// Whether another history can follow.
+pub(crate) fn reopens(job: &Job) -> bool {
+    match job {
+        Job::OrElse(job, _) => reopens(job),
+        job => matches!(job, Job::Reopen(_)),
+    }
+}
+
 fn is_outdated(job: &Job, later: &VecDeque<Job>) -> bool {
     let is_list = |job: &Job| matches!(job, Job::List { .. });
     is_list(job) && later.iter().any(is_list) || is_preview(job) && later.iter().any(is_preview)

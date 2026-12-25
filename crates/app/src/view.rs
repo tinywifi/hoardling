@@ -1066,9 +1066,13 @@ impl View {
     }
 
     fn go_back(self: &Rc<Self>) {
+        self.set_out(self.one_back());
+    }
+
+    fn one_back(&self) -> Going {
         let back = self.way_back.borrow_mut().pop();
         let (screen, at) = back.unwrap_or((Screen::Clips, String::new()));
-        self.set_out(Going::to(screen, &at));
+        Going::to(screen, &at)
     }
 
     /// The question has its answer. Nothing happens if the answer has led to another screen.
@@ -1772,8 +1776,37 @@ impl View {
         self.show_keys(&window);
     }
 
-    /// To the thread of the history. A change that failed has to be told by the job itself.
+    /// Another history can follow, in which the numbers of these clips belong to others.
+    fn forget_clips(&self) {
+        let going = self.going.borrow().as_ref().map(|going| going.to);
+        if going.unwrap_or(self.shown()) == Screen::Commands {
+            // The command list or the question can be about such a clip. Nothing is chosen on the way.
+            self.going.replace(Some(self.one_back()));
+            self.later(|view| view.arrive());
+        }
+        self.ticket.set(self.ticket.get() + 1);
+        self.rows.take();
+        self.model.borrow().set_vec(Vec::new());
+        self.previewed.take();
+        self.waiting.take();
+        self.clicked.set(false);
+        // No key waits for the next rows, which can take minutes, and they start at the top.
+        self.search.set(Search::Failed);
+        self.saying.stop();
+        if let Some(window) = self.window() {
+            window.set_selected(0);
+            window.set_preview(PreviewData::default());
+            window.set_count("".into());
+            window.set_loading(true);
+        }
+    }
+
+    /// To the thread of the history. A change that failed has to be told by the job itself. With a
+    /// `Job::Reopen` the clips leave the window until the next history is there.
     pub fn send(&self, job: Job) {
+        if worker::reopens(&job) {
+            self.forget_clips();
+        }
         // The worker outlives the window, and at the very end nobody waits for an answer.
         let _ = self.jobs.send(job);
     }

@@ -17,7 +17,7 @@ use hoardling::{
     Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine, SettingRow,
 };
 use hoardling::{SettingsSection, help::Control};
-use hoardling_core::Store;
+use hoardling_core::{ClipId, Store};
 use hoardling_sys::{Event, Platform};
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -780,6 +780,51 @@ fn a_page_hears_that_its_work_was_refused() {
     ));
     app.wait();
     assert_eq!(*page.answers.borrow(), ["the question", "the change"]);
+}
+
+// Such as after a backup was restored: the first clip of both has the same number.
+#[test]
+fn nothing_meant_for_a_clip_of_the_old_history_reaches_the_new_one() {
+    let in_the_list = |_: &App| {};
+    let in_the_command_list = |app: &App| {
+        app.type_text(">delete");
+        app.arrived(Screen::Commands);
+    };
+    let in_a_question = |app: &App| {
+        app.go(Screen::Rules);
+        let rows = |_: &str| vec![answer("yes", "Yes", "")];
+        app.view.choose("Really?", rows, |view, _, _| {
+            view.send(Job::Delete(vec![ClipId(1)]));
+            Ok(())
+        });
+        app.arrived(Screen::Commands);
+    };
+    type Way = (fn(&App), Screen);
+    let ways: [Way; 3] = [
+        (in_the_list, Screen::Clips),
+        (in_the_command_list, Screen::Clips),
+        (in_a_question, Screen::Rules),
+    ];
+    for (at, (before, back_at)) in ways.into_iter().enumerate() {
+        let app = App::open_with(&["of the old one"]);
+        let previewed = |app: &App| app.window().get_preview().text;
+        app.until("the preview", |app| previewed(app) == "of the old one");
+        before(&app);
+        pause();
+        let mut other = Store::in_memory().unwrap();
+        other.add(&capture("of the new one")).unwrap();
+        let reopen = Job::Reopen(Box::new(move || (Some(other), Box::new(|_| {}))));
+        app.view
+            .send(Job::OrElse(Box::new(reopen), Box::new(|_| {})));
+        assert_eq!((app.lines(), previewed(&app)), (vec![], "".into()));
+        app.hold(Key::Return);
+        app.hold(Key::Delete);
+        app.wait();
+        assert_eq!((app.view.shown(), app.pastes()), (back_at, 0), "{at}");
+        app.go(Screen::Clips);
+        app.until("the new history", |app| app.lines() == ["of the new one"]);
+        app.until("its preview", |app| previewed(app) == "of the new one");
+    }
 }
 
 #[test]
