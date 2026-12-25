@@ -513,12 +513,14 @@ fn closing_frees_the_rows_and_later_the_window() {
         !app.window().get_preview().text.is_empty()
     });
     let window = app.window();
+    app.view.tell("Something.");
     // What is still on its way must not bring anything back.
     app.copy("three");
     app.view.close();
     app.wait();
     assert_eq!(window.get_rows().row_count(), 0);
     assert_eq!(window.get_preview().text, "");
+    assert_eq!(window.get_notice(), "");
     assert!(app.fake.reads() == 3 && app.view.window().is_none());
 
     let weak = window.as_weak();

@@ -625,6 +625,8 @@ impl View {
         window.set_preview(PreviewData::default());
         window.set_keys(ModelRc::default());
         window.set_query("".into());
+        // It can name a rule, and that can be a password.
+        window.set_notice("".into());
         let post = self.post.clone();
         self.put_away
             .start(TimerMode::SingleShot, PUT_AWAY, move || {
