@@ -27,6 +27,7 @@ fn main() -> ExitCode {
         [] => with_window(whole_trial),
         ["available"] => {
             println!("This computer has: {:?}", presence::available());
+            println!("A PC without a TPM: {}", presence::weak_on_this_pc());
             Ok(())
         }
         ["keep", file] => with_window(|window| Ok(std::fs::write(file, make(window)?)?)),

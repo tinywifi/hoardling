@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
 };
 use windows::core::{
-    Error, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Result as WinResult, RuntimeType,
+    Error, HRESULT, HSTRING, IUnknown, Interface, PCSTR, PCWSTR, Result as WinResult, RuntimeType,
     factory, init_mta, interface_decl, s, w,
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -269,23 +269,46 @@ fn is_of_windows(question: HWND) -> bool {
 // Older systems do not have the function, and there the question belongs to no window.
 fn window_id(window: NonZeroIsize) -> Option<WindowId> {
     type Convert = unsafe extern "system" fn(HWND, *mut WindowId) -> HRESULT;
+    let library = w!("ext-ms-win-windowing-external-l1-1-0.dll");
     // SAFETY: the type is that of GetWindowIdFromWindow in windows.ui.interop.h. It fails for a
     // window that is gone.
     unsafe {
-        let library = LoadLibraryExW(
-            w!("ext-ms-win-windowing-external-l1-1-0.dll"),
-            None,
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-        .ok()?;
-        let id = GetProcAddress(library, s!("GetWindowIdFromWindow")).and_then(|function| {
+        with_function(library, s!("GetWindowIdFromWindow"), |function| {
             let convert: Convert = std::mem::transmute(function);
             let mut id = WindowId::default();
             let done = convert(HWND(window.get() as *mut _), &mut id);
             done.is_ok().then_some(id)
-        });
+        })?
+    }
+}
+
+pub(crate) fn weak_on_this_pc() -> bool {
+    ask_for_tpm() != Some(0)
+}
+
+// Windows answers 0 if there is one.
+fn ask_for_tpm() -> Option<u32> {
+    type Ask = unsafe extern "system" fn(u32, *mut [u32; 4]) -> u32;
+    // SAFETY: the type is the documented one of Tbsi_GetDeviceInfo, which fills in four numbers.
+    unsafe {
+        with_function(w!("tbs.dll"), s!("Tbsi_GetDeviceInfo"), |function| {
+            let ask: Ask = std::mem::transmute(function);
+            ask(16, &mut [0; 4])
+        })
+    }
+}
+
+// SAFETY: `call` has to use the function as what it is, and only until it returns.
+unsafe fn with_function<T>(
+    library: PCWSTR,
+    name: PCSTR,
+    call: impl FnOnce(unsafe extern "system" fn() -> isize) -> T,
+) -> Option<T> {
+    unsafe {
+        let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        let result = GetProcAddress(library, name).map(call);
         let _ = FreeLibrary(library);
-        id
+        result
     }
 }
 
@@ -366,6 +389,9 @@ mod tests {
             assert!(id.is_some_and(|id| id.Value != 0));
             assert_eq!(manager, Ok(()));
         }
+        // Every Windows has the function, with or without a TPM.
+        let tpm = ask_for_tpm().unwrap();
+        println!("the answer about a TPM, where 0 means that there is one: {tpm:#x}");
         // The name of a key that nobody made.
         let blob = join(MARK, &[b"Hoardling history of no key", &[1; 32], &[2; 72]]);
         println!("a key that is not there: {:?}", unguard(&blob, "", None));

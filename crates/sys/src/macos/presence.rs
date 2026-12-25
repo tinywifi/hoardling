@@ -94,6 +94,10 @@ pub(crate) fn available() -> Option<Kind> {
     })
 }
 
+pub(crate) fn weak_on_this_pc() -> bool {
+    false
+}
+
 pub(crate) fn guard(
     key: &[u8],
     _name: &str,

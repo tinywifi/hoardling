@@ -54,6 +54,13 @@ pub fn available() -> Option<Kind> {
     system::available()
 }
 
+/// Whether Windows found no TPM. It then protects its key with nothing but the PIN, so whoever takes
+/// the disk could guess that and open the history. `false` does not promise that the key is in the
+/// TPM. A Mac that has Touch ID always has a Secure Enclave.
+pub fn weak_on_this_pc() -> bool {
+    system::weak_on_this_pc()
+}
+
 /// Returns what `unguard` needs to give the key back, which is not a secret. It is only certain to
 /// work after `unguard` gave the key back once. `name` has to be different every time.
 ///
@@ -182,6 +189,10 @@ mod system {
 
     pub fn available() -> Option<Kind> {
         None
+    }
+
+    pub fn weak_on_this_pc() -> bool {
+        false
     }
 
     pub fn guard(
