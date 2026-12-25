@@ -533,7 +533,8 @@ mod tests {
             panic!("not a failure");
         };
         assert!(sentence.contains("language"), "{sentence}");
-        assert!(sentence.contains("settings"), "{sentence}");
+        // Windows writes it with a capital.
+        assert!(sentence.to_lowercase().contains("settings"), "{sentence}");
         let Outcome::Failed(sentence) = outcome_of(Err(OcrError::BadImage)) else {
             panic!("not a failure");
         };
