@@ -245,6 +245,14 @@ fn a_nul_inside_a_word_is_passed_over_like_in_the_index() {
         assert_eq!(found(&store, &q).contains(&ids[0]), place.is_some());
         assert_eq!(all(input, text), Vec::from_iter(place), "{input}");
     }
+    // The first NUL comes long after the first look.
+    let late = format!("{}ab\0cd", "x".repeat(100 * KIB));
+    assert_eq!(all("abcd", &late), [100 * KIB..100 * KIB + 5]);
+}
+
+#[test]
+fn a_match_that_the_index_does_not_know_hides_none_after_it() {
+    assert_eq!(all("ააა", "\u{1c90}ააა"), [3..12]);
 }
 
 #[test]

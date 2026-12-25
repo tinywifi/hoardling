@@ -56,7 +56,8 @@ impl Marker {
     /// nothing, as of `x*`, are left out.
     ///
     /// shortcut: a text that starts easy and turns hard can overrun `until`, as
-    /// in a search. Worth fixing if a pattern people type does this.
+    /// in a search. A pattern made for that took 13 s for 1 MB, so pass no more
+    /// than the search reads. Worth fixing if a pattern people type does this.
     pub fn marks(&self, text: &str, most: usize, until: Instant) -> Marks {
         let mut marks = Marks::default();
         let Some(re) = &self.re else { return marks };
