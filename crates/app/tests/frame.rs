@@ -870,6 +870,27 @@ fn the_window_knows_every_key_that_the_recorder_takes() {
     }
 }
 
+// The key with a Y on it on a German keyboard, where a Mac has no other name for it than its place.
+#[test]
+fn a_key_does_what_is_printed_on_it() {
+    let mut settings = Settings::default();
+    settings.keys.bind("delete", Some("Ctrl+Z")).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    app.copy("one");
+    app.until("the copy", |app| app.lines() == ["one"]);
+    let press = Press {
+        typed: "y",
+        ctrl: true,
+        ..plain("KeyZ")
+    };
+    app.hold(Key::Control);
+    app.view.on_press(press, false);
+    app.press("y");
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
+}
+
 #[test]
 fn a_held_key_repeats_only_moves() {
     let app = App::open_with(&["one", "two", "three"]);
