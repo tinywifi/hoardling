@@ -505,6 +505,7 @@ fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
 
     // From here on the window says that nothing is recorded.
     worker.send(copy(&[("text/plain", b"a password")]));
+    assert!(matches!(worker.next(), Reply::NoHistory));
     worker.send(Job::Reopen(Box::new(|| (None, nothing()))));
     assert!(matches!(worker.next(), Reply::Then(_)));
     assert!(matches!(worker.next(), Reply::Changed));
@@ -525,6 +526,8 @@ fn work_that_breaks_off_does_not_take_the_worker_with_it() {
     worker.send(Job::Reopen(Box::new(|| panic!("on purpose"))));
     assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("broke off")));
     assert!(matches!(worker.next(), Reply::Changed));
+    worker.send(copy(&[("text/plain", b"lost")]));
+    assert!(matches!(worker.next(), Reply::NoHistory));
     worker.send(Job::Stop);
     assert!(matches!(worker.next(), Reply::Stopped));
 }

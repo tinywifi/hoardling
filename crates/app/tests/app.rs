@@ -6,11 +6,12 @@ use desk::*;
 use hoardling::PreviewKind;
 use hoardling::cli::Command;
 use hoardling::commands;
-use hoardling::health::{self, Action};
+use hoardling::health::{self, Action, NotSaved, Problem};
 use hoardling::instance::Answer;
 use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view;
+use hoardling::worker::Job;
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
@@ -1481,6 +1482,28 @@ fn a_read_without_a_copy_leaves_no_copy_missed() {
     // Without an event it is one.
     app.fake.write(&[]).unwrap();
     assert_eq!(shown(&app), Action::RestartListener);
+}
+
+#[test]
+fn a_copy_that_a_closed_history_does_not_get_is_told() {
+    let app = App::open_with(&["one"]);
+    let stays_closed = || -> (Option<Store>, view::Call) { (None, Box::new(|_| {})) };
+    app.view.send(Job::Reopen(Box::new(stays_closed)));
+    app.wait();
+    app.window().set_notice("".into());
+    // Somebody has locked it, and the window asks for the key.
+    app.view.set_no_history(true);
+    app.copy("two");
+    app.wait();
+    assert_eq!(app.window().get_notice(), "");
+    assert_eq!(app.view.health.borrow().status().saving, None);
+
+    app.view.set_no_history(false);
+    app.copy("three");
+    let lost = "The last copy was not saved: the history is not open.";
+    app.until("the reason", |app| app.window().get_notice() == lost);
+    let saving = app.view.health.borrow().status().saving.clone();
+    assert_eq!(saving, Some(Problem::NotSaved(NotSaved::Other)));
 }
 
 #[test]

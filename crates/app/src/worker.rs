@@ -1,4 +1,5 @@
 use crate::clipboard::Aim;
+use crate::health::NotSaved;
 use crate::log;
 use crate::preview::Preview;
 use crate::recording::{Judged, Recording};
@@ -96,6 +97,10 @@ pub enum Reply {
     /// Something else to say, mostly that it went wrong. One plain sentence without anything out of
     /// a clip, like the other two. It can name a rule, so it never goes into the log.
     Problem(String),
+    /// The same, for copies that are lost.
+    NotSaved(NotSaved, String),
+    /// A copy is lost, because the history is closed and nothing is at work on it.
+    NoHistory,
     /// The database is closed and nothing follows.
     Stopped,
 }
@@ -315,9 +320,10 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         let not_kept = mem::take(&mut self.not_kept);
         if not_kept > 0 {
-            (self.reply)(Reply::Problem(format!(
+            let lost = format!(
                 "While the history was closed too much was copied to keep it all. Copies that are lost: {not_kept}"
-            )));
+            );
+            (self.reply)(Reply::NotSaved(NotSaved::Other, lost));
         }
     }
 
@@ -404,7 +410,7 @@ impl<F: Fn(Reply)> Worker<F> {
     fn capture(&mut self, clip: Capture, remarks: Vec<String>) {
         let keeps = self.at_work.as_ref().is_some_and(|w| w.keeps_copies);
         if self.store.is_none() && !keeps {
-            return;
+            return (self.reply)(Reply::NoHistory);
         }
         let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
         let unsaved: usize = self.unsaved.iter().map(|one| size(&one.clip)).sum();
@@ -1030,6 +1036,8 @@ mod tests {
         for _ in 0..3 {
             assert!(matches!(next(), Reply::Changed));
         }
-        assert!(matches!(next(), Reply::Problem(why) if why.ends_with("lost: 2")));
+        assert!(
+            matches!(next(), Reply::NotSaved(NotSaved::Other, why) if why.ends_with("lost: 2"))
+        );
     }
 }

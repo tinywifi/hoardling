@@ -3,7 +3,7 @@ use crate::clipboard::{self, Done, Requests, is_late};
 use crate::commands::{self, Here};
 use crate::cues;
 use crate::direction::is_rtl;
-use crate::health::{self, Health, HotkeyFault, Unlogged};
+use crate::health::{self, Health, HotkeyFault, NotSaved, Unlogged};
 use crate::help;
 use crate::hotkeys::Press;
 use crate::instance::{Answer, wait_for_the_end};
@@ -1194,10 +1194,23 @@ impl View {
             Reply::Then(call) => call(self),
             Reply::NotPasted(why, chosen) => self.explain(&why, chosen, false),
             Reply::Problem(text) => self.tell(&sentence(&text)),
+            Reply::NotSaved(why, text) => self.not_saved(why, &text),
+            // A locked history says so in the window, for as long as it is locked.
+            Reply::NoHistory if self.no_history.get() => {}
+            Reply::NoHistory => {
+                let text = "The last copy was not saved: the history is not open";
+                self.not_saved(NotSaved::Other, text);
+            }
             Reply::Stopped => {
                 let _ = slint::quit_event_loop();
             }
         }
+    }
+
+    fn not_saved(&self, why: NotSaved, text: &str) {
+        let event = health::Event::NotSaved(why);
+        self.health.borrow_mut().handle(event);
+        self.tell(&sentence(text));
     }
 
     fn on_clipboard(self: &Rc<Self>, done: Done) {
