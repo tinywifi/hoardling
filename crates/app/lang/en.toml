@@ -515,6 +515,17 @@ what-title = "Title"
 what-group = "Group"
 elevated = "Scripts cannot start programs while Hoardling runs as administrator."
 no-programs = "Scripts cannot start programs while “Let scripts start programs” is off."
+apply-drop = "Delete the clip"
+apply-drop-text = "Deletes the clip. You can undo this for 10 minutes or until Hoardling quits."
+text-new = "The clip gets a text:"
+text-removed = "The text is removed."
+long-line = "A line is too long to be shown whole."
+nothing = "(none)"
+selected = "Selected clip: {name}"
+without-text = "a clip without text"
+no-clip = "No clip is selected."
+meanwhile = "The clip has changed meanwhile, so nothing was done."
+switched-off = "off"
 
 [say.scripts.use]
 copy = "on copy"
@@ -527,12 +538,15 @@ copy = "Runs on every copy."
 paste = "Runs on every paste."
 demand = "Runs when you ask for it."
 unknown = "Never runs, because its first line does not say when."
+demand-programs = "Runs when you ask for it. Programs that it uses start at once, before you are asked."
 
 [say.scripts.result]
 changed = "changed"
 unchanged = "no change"
 dropped = "dropped"
 failed = "failed"
+running = "Running"
+kept = "left as it was"
 
 [say.scripts.fault]
 rename = "Rename the file so that its name ends in .rhai, not .rhai.txt."

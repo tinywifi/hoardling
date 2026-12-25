@@ -1140,6 +1140,17 @@ what-title = "Titel"
 what-group = "Gruppe"
 elevated = "Skripte können keine Programme starten, solange Hoardling als Administrator läuft."
 no-programs = "Skripte können keine Programme starten, solange „Skripte dürfen Programme starten“ ausgeschaltet ist."
+apply-drop = "Clip löschen"
+apply-drop-text = "Löscht den Clip. Sie können das 10 Minuten lang rückgängig machen, oder bis Hoardling beendet wird."
+text-new = "Der Clip bekommt einen Text:"
+text-removed = "Der Text wird entfernt."
+long-line = "Eine Zeile ist zu lang, um ganz angezeigt zu werden."
+nothing = "(keine Angabe)"
+selected = "Ausgewählter Clip: {name}"
+without-text = "ein Clip ohne Text"
+no-clip = "Es ist kein Clip ausgewählt."
+meanwhile = "Der Clip hat sich inzwischen geändert, deshalb ist nichts geschehen."
+switched-off = "aus"
 
 [say.scripts.use]
 copy = "beim Kopieren"
@@ -1152,12 +1163,15 @@ copy = "Läuft bei jedem Kopieren."
 paste = "Läuft bei jedem Einfügen."
 demand = "Läuft, wenn Sie es verlangen."
 unknown = "Läuft nie, weil die erste Zeile nicht sagt, wann."
+demand-programs = "Läuft, wenn Sie es verlangen. Programme, die es benutzt, starten sofort, bevor Sie gefragt werden."
 
 [say.scripts.result]
 changed = "geändert"
 unchanged = "unverändert"
 dropped = "verworfen"
 failed = "Fehler"
+running = "Läuft"
+kept = "unverändert gelassen"
 
 [say.scripts.fault]
 rename = "Benennen Sie die Datei so um, dass ihr Name auf .rhai endet, nicht auf .rhai.txt."

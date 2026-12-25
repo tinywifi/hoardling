@@ -4,14 +4,16 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use changes::ChangeRows;
-use hoardling::edit_view::{Comparison, comparison};
+use hoardling::edit_view::{Comparison, Row, Rows, Save, comparison};
 use hoardling::lang::Lang;
 use hoardling::scripts::{Listed, Report, Said, Scripts, Switches, Use};
+use hoardling_core::compare::Change;
 use hoardling_core::script::{Outcome, ScriptClip};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::language::ColorScheme;
@@ -77,14 +79,52 @@ struct App {
     /// What the settings allow. The names of the scripts that are off are in `off`.
     switches: Switches<'static>,
     off: Vec<String>,
-    /// The selected clip.
-    clip: ScriptClip,
-    /// How the last run of a script ended, and what it told.
-    last: HashMap<String, (String, Option<Report>)>,
+    /// The clips of the store by their id, and which of them is selected.
+    clips: HashMap<u32, ScriptClip>,
+    selected: Option<u32>,
+    /// The selected clip has other formats than its text.
+    formatted: bool,
+    /// Deleted clips, which can be brought back.
+    deleted: Vec<(u32, ScriptClip)>,
+    /// How the last run of a script ended, what it told, and the file as it was then.
+    last: HashMap<String, Ended>,
+    /// The file of each script that is listed.
+    paths: HashMap<String, std::path::PathBuf>,
     /// The settings that a notice asked to open.
     opened: Vec<&'static str>,
+    /// The script thread has a run that it has not answered. With `slow` the test answers it.
+    running: Option<Run>,
+    slow: bool,
     /// A run that waits for a yes.
-    pending: Option<(String, ScriptClip)>,
+    pending: Option<Pending>,
+}
+
+type Stamp = Option<(u64, std::time::SystemTime)>;
+
+#[derive(Clone)]
+struct Ended {
+    /// The key of the word on the row, empty if only `said` counts.
+    result: &'static str,
+    said: Option<Report>,
+    file: Stamp,
+}
+
+/// A script and what it was given.
+struct Run {
+    name: String,
+    id: u32,
+    given: ScriptClip,
+}
+
+struct Pending {
+    run: Run,
+    /// `None` drops the clip.
+    becomes: Option<ScriptClip>,
+}
+
+fn stamp(path: Option<&std::path::PathBuf>) -> Stamp {
+    let file = std::fs::metadata(path?).ok()?;
+    Some((file.len(), file.modified().ok()?))
 }
 
 /// The longest text of a clip that the question shows.
@@ -109,6 +149,7 @@ fn words(lang: &Lang) -> ScriptWords {
         now: say("scripts.now"),
         after: say("scripts.after"),
         change: say("scripts.change"),
+        switched_off: say("scripts.switched-off"),
     }
 }
 
@@ -117,26 +158,44 @@ impl App {
         self.lang.say(key, &[])
     }
 
-    fn row(&self, listed: Listed) -> ScriptRow {
-        let used = match listed.used {
-            Some(Use::Copy) => "copy",
-            Some(Use::Paste) => "paste",
-            Some(Use::Demand) => "demand",
-            None => "unknown",
+    fn row(&mut self, listed: Listed) -> ScriptRow {
+        let programs = self.switches.outside_programs && !self.switches.elevated;
+        let (used, runs) = match listed.used {
+            Some(Use::Copy) => ("copy", "copy"),
+            Some(Use::Paste) => ("paste", "paste"),
+            Some(Use::Demand) if programs => ("demand", "demand-programs"),
+            Some(Use::Demand) => ("demand", "demand"),
+            None => ("unknown", "unknown"),
         };
         let problem = listed.problem.map(|fault| fault.sentence(&self.lang));
-        let (result, said) = self.last.get(&listed.name).cloned().unwrap_or_default();
+        // An edited file is another script, so what the last run ended in says nothing of it.
+        let now = stamp(Some(&listed.path));
+        if self.last.get(&listed.name).is_some_and(|e| e.file != now) {
+            self.last.remove(&listed.name);
+        }
+        let ended = self.last.get(&listed.name);
+        let said = ended.and_then(|e| e.said.as_ref());
         let said = said.map_or_else(String::new, |report| report.sentence(&self.lang));
-        let failed = result == self.say("scripts.result.failed");
+        let failed = ended.is_some_and(|e| e.result == "failed");
+        let mut result = ended.map(|e| e.result).unwrap_or_default();
+        if self.running.as_ref().is_some_and(|r| r.name == listed.name) {
+            result = "running";
+        }
+        let result = match result {
+            "" => String::new(),
+            key => self.say(&format!("scripts.result.{key}")),
+        };
         let cannot_run = problem.is_some().then(|| self.say("scripts.cannot-run"));
+        self.paths.insert(listed.name.clone(), listed.path);
         ScriptRow {
-            help: help(listed.name, self.say(&format!("scripts.runs.{used}"))),
+            help: help(listed.name, self.say(&format!("scripts.runs.{runs}"))),
             used: self.say(&format!("scripts.use.{used}")).into(),
             state: cannot_run.clone().unwrap_or_default().into(),
             result: result.into(),
             wrong: cannot_run.is_some() || failed,
             on: listed.on,
             can_run: self.switches.scripts
+                && self.selected.is_some()
                 && listed.on
                 && problem.is_none()
                 && listed.used == Some(Use::Demand),
@@ -147,6 +206,21 @@ impl App {
     fn rows(&mut self) -> Result<Vec<ScriptRow>, Said> {
         let listed = self.scripts.list(Instant::now(), &self.off)?;
         Ok(listed.into_iter().map(|listed| self.row(listed)).collect())
+    }
+
+    /// The line that names the selected clip.
+    fn selected_clip(&self) -> String {
+        let Some(clip) = self.selected.and_then(|id| self.clips.get(&id)) else {
+            return self.say("scripts.no-clip");
+        };
+        let name = [&clip.title, &clip.text]
+            .into_iter()
+            .flatten()
+            .filter_map(|text| text.lines().find(|line| !line.trim().is_empty()))
+            .map(|line| line.chars().take(40).collect::<String>())
+            .next()
+            .unwrap_or_else(|| self.say("scripts.without-text"));
+        self.lang.say("scripts.selected", &[("name", &name)])
     }
 
     /// What the settings and the process allow, in words.
@@ -164,12 +238,14 @@ impl App {
 }
 
 /// Changes the rows in place, so that the focus stays. The marked script keeps the mark.
+/// The line under the list is left with why the folder could not be read, or empty.
 fn refill(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
     let list = frame.global::<ScriptList>();
     let marked = model.row_data(list.get_current() as usize);
     list.set_off(!app.switches.scripts);
     list.set_notice(app.notice().into());
     list.set_notice_opens(app.switches.scripts && !app.switches.elevated);
+    list.set_selected(app.selected_clip().into());
     match app.rows() {
         Ok(rows) => {
             let current = marked.and_then(|marked| {
@@ -178,95 +254,210 @@ fn refill(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
             });
             model.set_vec(rows);
             list.set_current(current.map_or(0, |at| at as i32));
+            list.set_message("".into());
         }
         Err(why) => list.set_message(why.sentence(&app.lang).into()),
     }
 }
 
-fn shown(text: Option<String>) -> String {
+fn shown(app: &App, text: Option<&str>) -> String {
     let text = text.unwrap_or_default();
+    if text.is_empty() {
+        return app.say("scripts.nothing");
+    }
     match text.char_indices().nth(SHOWN) {
         Some((end, _)) => format!("{}\u{2026}", &text[..end]),
-        None => text,
+        None => text.into(),
     }
 }
 
-/// Runs a script on a copy of the selected clip and asks before anything changes.
+/// A line that differs is not shown from its start or to its end.
+fn cut_short(rows: &Rows) -> bool {
+    (0..rows.len()).any(|at| {
+        matches!(
+            rows.row(at),
+            Some(Row::Line { change, cut_start, cut_end, .. })
+                if change != Change::Same && (cut_start || cut_end)
+        )
+    })
+}
+
+/// Starts a script on a copy of the selected clip. One at a time.
 fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
+    let Some(id) = app.selected else { return };
+    let Some(given) = app.clips.get(&id).cloned() else {
+        return;
+    };
+    if app.running.is_some() {
+        return;
+    }
+    app.last.remove(name);
+    app.running = Some(Run {
+        name: name.into(),
+        id,
+        given,
+    });
+    refill(frame, app, model);
+    if !app.slow {
+        answer(frame, app, model);
+    }
+}
+
+/// The screen was left, so what is still running is not asked about.
+fn leave(app: &mut App) {
+    app.running = None;
+    app.pending = None;
+}
+
+/// The answer of the script thread. Asks before anything changes.
+fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
     let list = frame.global::<ScriptList>();
+    let Some(run) = app.running.take() else {
+        return;
+    };
+    let name = run.name.clone();
     let programs = |_: &str, _: &str| Err("the program could not be started".to_string());
-    let clip = app.clip.clone();
     let switches = Switches {
         off: &app.off,
         ..app.switches
     };
     let ran = app
         .scripts
-        .on_demand(name, clip.clone(), switches, &programs, &Instant::now);
-    let named = |key: &str| app.lang.say(key, &[("name", name)]);
+        .on_demand(&name, run.given.clone(), switches, &programs, &Instant::now);
+    let named = |app: &App, key: &str| app.lang.say(key, &[("name", &name)]);
     let mut changes = Vec::new();
     let mut lines = None;
-    let mut drops = false;
+    let mut says = Vec::new();
     let mut heading = String::new();
+    let mut apply = ("scripts.apply", "scripts.apply-text");
+    let mut drops = false;
     // An error stands on the row, so the line under the list does not say it again.
     let mut message = String::new();
-    let mut result = "failed";
-    if !ran.failed && ran.error.is_none() {
+    let mut ended = None;
+    if ran.failed || ran.error.is_some() {
+        ended = Some("failed");
+    } else {
         match ran.outcome {
             Outcome::Skip => {
                 drops = true;
-                heading = named("scripts.would-drop");
-                result = "dropped";
-                app.pending = None;
+                apply = ("scripts.apply-drop", "scripts.apply-drop-text");
+                heading = named(app, "scripts.would-drop");
+                app.pending = Some(Pending { run, becomes: None });
             }
             Outcome::Keep(changed) => {
-                if clip.text != changed.text
-                    && let Comparison::Rows(rows) =
-                        comparison(clip.text.as_deref(), changed.text.as_deref())
-                {
-                    lines = Some(ChangeRows::new(rows, Lang::new(&app.language, &[])));
-                }
+                let text = |clip: &ScriptClip| clip.text.clone().unwrap_or_default();
+                let (old, new) = (text(&run.given), text(&changed));
                 for (what, before, after) in [
-                    ("scripts.what-title", &clip.title, &changed.title),
-                    ("scripts.what-group", &clip.group, &changed.group),
+                    ("scripts.what-title", &run.given.title, &changed.title),
+                    ("scripts.what-group", &run.given.group, &changed.group),
                 ] {
-                    if before != after {
+                    if before.as_deref().unwrap_or_default() != after.as_deref().unwrap_or_default()
+                    {
                         changes.push(ScriptChange {
                             what: app.say(what).into(),
-                            before: shown(before.clone()).into(),
-                            after: shown(after.clone()).into(),
+                            before: shown(app, before.as_deref()).into(),
+                            after: shown(app, after.as_deref()).into(),
                         });
                     }
                 }
-                if changes.is_empty() && clip.text == changed.text {
-                    message = named("scripts.no-change");
-                    result = "unchanged";
+                if old != new {
+                    if old.is_empty() {
+                        says.push(app.say("scripts.text-new"));
+                    } else if new.is_empty() {
+                        says.push(app.say("scripts.text-removed"));
+                    }
+                    match comparison(Some(&old), Some(&new)) {
+                        Comparison::Rows(rows) => {
+                            if cut_short(&rows) {
+                                says.push(app.say("scripts.long-line"));
+                            }
+                            let rows = ChangeRows::new(rows, Lang::new(&app.language, &[]));
+                            says.extend(rows.note());
+                            lines = Some(rows);
+                        }
+                        Comparison::NoRows(why) => says.push(why.sentence(&app.lang)),
+                    }
+                    if app.formatted {
+                        says.extend(Save::LosesFormatting.warning(&app.lang));
+                    }
+                }
+                if old == new && changes.is_empty() {
+                    message = named(app, "scripts.no-change");
+                    ended = Some("unchanged");
                 } else {
-                    heading = named("scripts.would-change");
-                    result = "changed";
-                    app.pending = Some((name.into(), changed));
+                    heading = named(app, "scripts.would-change");
+                    app.pending = Some(Pending {
+                        run,
+                        becomes: Some(changed),
+                    });
                 }
             }
         }
     }
-    let result = app.say(&format!("scripts.result.{result}"));
-    app.last.insert(name.into(), (result, ran.error));
+    if let Some(result) = ended {
+        let file = stamp(app.paths.get(&name));
+        let said = ran.error.clone();
+        app.last.insert(name.clone(), Ended { result, said, file });
+    }
     refill(frame, app, model);
-    list.set_message(message.into());
+    // A script whose file is gone has no row that could say what happened.
+    if let Some(report) = &ran.error
+        && !model.iter().any(|row| row.help.label == name.as_str())
+    {
+        message = report.sentence(&app.lang);
+    }
+    if !message.is_empty() {
+        list.set_message(message.into());
+    }
+    list.set_blocked(!drops && lines.is_none() && changes.is_empty());
+    list.set_drops(drops);
+    list.set_apply_help(help(app.say(apply.0), app.say(apply.1)));
     list.set_changes(ModelRc::new(VecModel::from(changes)));
+    let says: Vec<SharedString> = says.into_iter().map(Into::into).collect();
+    list.set_says(ModelRc::new(VecModel::from(says)));
     let firsts = lines.as_ref().map(|rows| rows.firsts().to_vec());
     list.set_line_changes(ModelRc::new(VecModel::from(firsts.unwrap_or_default())));
     list.set_lines(lines.map_or_else(ModelRc::default, ModelRc::new));
-    list.set_drops(drops);
     list.set_preview(heading.into());
 }
 
-fn close_question(frame: &Frame) {
+/// Answers the question. Only the clip that was asked about is changed, and only as it was then.
+fn finish(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, yes: bool) {
     let list = frame.global::<ScriptList>();
     list.set_preview("".into());
     list.set_changes(ModelRc::default());
+    list.set_says(ModelRc::default());
     list.set_line_changes(ModelRc::default());
     list.set_lines(ModelRc::default());
+    let Some(Pending { run, becomes }) = app.pending.take() else {
+        return;
+    };
+    let mut message = String::new();
+    let result = if !yes {
+        "kept"
+    } else if app.clips.get(&run.id) != Some(&run.given) {
+        message = app.say("scripts.meanwhile");
+        ""
+    } else if let Some(clip) = becomes {
+        // The other formats would no longer say what the text says.
+        if clip.text != run.given.text {
+            app.formatted = false;
+        }
+        app.clips.insert(run.id, clip);
+        "changed"
+    } else {
+        app.clips.remove(&run.id);
+        app.deleted.push((run.id, run.given));
+        app.selected = app.selected.filter(|id| *id != run.id);
+        "dropped"
+    };
+    let file = stamp(app.paths.get(&run.name));
+    let said = None;
+    app.last.insert(run.name, Ended { result, said, file });
+    refill(frame, app, model);
+    if !message.is_empty() {
+        list.set_message(message.into());
+    }
 }
 
 /// The script that the example button writes.
@@ -285,7 +476,6 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>
         list.set_words(words(&app.lang));
         list.set_folder_help(help(say("scripts.folder"), say("scripts.folder-text")));
         list.set_example_help(help(say("scripts.example"), say("scripts.example-text")));
-        list.set_apply_help(help(say("scripts.apply"), say("scripts.apply-text")));
         list.set_lines_help(help(say("scripts.what-text"), String::new()));
         list.set_discard_help(help(say("scripts.discard"), say("scripts.discard-text")));
         let entry = hoardling::help::entry("scripts").unwrap();
@@ -299,20 +489,10 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>
 
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
     list.on_run(move |name| run(&weak.unwrap(), &mut a.borrow_mut(), &m, &name));
-    let weak = frame.as_weak();
-    let a = app.clone();
-    list.on_apply(move || {
-        let mut app = a.borrow_mut();
-        if let Some((_, clip)) = app.pending.take() {
-            app.clip = clip;
-        }
-        close_question(&weak.unwrap());
-    });
-    let (weak, a) = (frame.as_weak(), app.clone());
-    list.on_discard(move || {
-        a.borrow_mut().pending = None;
-        close_question(&weak.unwrap());
-    });
+    let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
+    list.on_apply(move || finish(&weak.unwrap(), &mut a.borrow_mut(), &m, true));
+    let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
+    list.on_discard(move || finish(&weak.unwrap(), &mut a.borrow_mut(), &m, false));
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
     list.on_switch(move |name, on| {
         let mut app = a.borrow_mut();
@@ -334,14 +514,16 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>
     list.on_add_example(move || {
         let mut app = a.borrow_mut();
         let file = app.folder.join("trim.rhai");
-        let written =
-            std::fs::create_dir_all(&app.folder).and_then(|()| std::fs::write(file, EXAMPLE));
-        match written {
-            Ok(()) => refill(&weak.unwrap(), &mut app, &m),
-            Err(error) => weak
-                .unwrap()
+        // One that was saved a moment ago is not written over.
+        let written = std::fs::create_dir_all(&app.folder)
+            .and_then(|()| std::fs::File::create_new(file))
+            .and_then(|mut file| file.write_all(EXAMPLE.as_bytes()));
+        let frame = weak.unwrap();
+        refill(&frame, &mut app, &m);
+        if let Err(error) = written {
+            frame
                 .global::<ScriptList>()
-                .set_message(error.to_string().into()),
+                .set_message(error.to_string().into());
         }
     });
 }
@@ -412,13 +594,22 @@ impl Fixture {
                 off: &[],
             },
             off: Vec::new(),
-            clip: ScriptClip {
-                text: Some(CLIP.into()),
-                app: None,
-                title: None,
-                group: None,
-            },
+            clips: HashMap::from([(
+                1,
+                ScriptClip {
+                    text: Some(CLIP.into()),
+                    app: None,
+                    title: None,
+                    group: None,
+                },
+            )]),
+            selected: Some(1),
+            formatted: false,
+            deleted: Vec::new(),
             last: HashMap::new(),
+            paths: HashMap::new(),
+            running: None,
+            slow: false,
             pending: None,
             opened: Vec::new(),
         }));
@@ -427,7 +618,13 @@ impl Fixture {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let list = frame.global::<ScriptList>();
         let log = asked.clone();
-        list.on_edit(move |name| log.borrow_mut().push(format!("edit {name}")));
+        let paths = app.clone();
+        list.on_edit(move |name| {
+            let paths = &paths.borrow().paths;
+            let file = paths.get(name.as_str()).and_then(|path| path.file_name());
+            let file = file.unwrap_or_default().to_string_lossy();
+            log.borrow_mut().push(format!("edit {file}"))
+        });
         let log = asked.clone();
         list.on_open_folder(move || log.borrow_mut().push("folder".into()));
         let log = asked.clone();
@@ -442,8 +639,29 @@ impl Fixture {
         };
         fixture.send(WindowEvent::WindowActiveChanged(true));
         fixture.frame.invoke_open();
-        wait(1);
+        fixture.settle();
         fixture
+    }
+
+    fn clip(&self) -> ScriptClip {
+        self.app.borrow().clips[&1].clone()
+    }
+
+    fn set_text(&self, text: impl Into<String>) {
+        let mut app = self.app.borrow_mut();
+        app.clips.get_mut(&1).unwrap().text = Some(text.into());
+    }
+
+    /// Longer than the pause in which nothing answers what has only just appeared.
+    fn settle(&self) {
+        wait(1);
+        wait(600);
+        wait(1);
+    }
+
+    fn refill(&self) {
+        refill(&self.frame, &mut self.app.borrow_mut(), &self.model);
+        self.settle();
     }
 
     fn list(&self) -> ScriptList<'_> {
@@ -459,6 +677,7 @@ impl Fixture {
         let text = key.into();
         self.send(WindowEvent::KeyPressed { text: text.clone() });
         self.send(WindowEvent::KeyReleased { text });
+        self.settle();
     }
 
     fn click(&self, element: &ElementHandle) {
@@ -468,6 +687,7 @@ impl Fixture {
         self.send(WindowEvent::PointerMoved { position });
         self.send(WindowEvent::PointerPressed { position, button });
         self.send(WindowEvent::PointerReleased { position, button });
+        self.settle();
     }
 
     fn find(&self, label: &str) -> Option<ElementHandle> {
@@ -570,12 +790,12 @@ fn a_run_asks_before_it_changes_the_clip() {
     assert!(spoken[0].starts_with("Changed: Could"), "{}", spoken[0]);
     assert!(spoken[0].contains("> Could"), "{}", spoken[0]);
     assert_eq!(fixture.list().get_changes().row_count(), 0);
-    assert_eq!(fixture.app.borrow().clip.text.as_deref(), Some(CLIP));
+    assert_eq!(fixture.clip().text.as_deref(), Some(CLIP));
 
     // The focus is on the answer that changes nothing.
     fixture.press(Key::Return);
     assert!(!fixture.frame.get_previewing());
-    assert_eq!(fixture.app.borrow().clip.text.as_deref(), Some(CLIP));
+    assert_eq!(fixture.clip().text.as_deref(), Some(CLIP));
 
     // And the list has the focus again.
     fixture.press(Key::Return);
@@ -583,7 +803,7 @@ fn a_run_asks_before_it_changes_the_clip() {
     fixture.press(Key::Tab);
     fixture.press(Key::Return);
     assert!(!fixture.frame.get_previewing());
-    let text = fixture.app.borrow().clip.text.clone().unwrap();
+    let text = fixture.clip().text.unwrap();
     assert!(text.starts_with("> Could"));
 }
 
@@ -631,7 +851,7 @@ fn the_keyboard_and_the_mouse_edit_and_open_the_folder() {
     fixture.press(Key::Return);
     assert_eq!(
         *fixture.asked.borrow(),
-        ["edit 10-drop-passwords", "folder"]
+        ["edit 10-drop-passwords.rhai", "folder"]
     );
 
     let row = &fixture.rows_in_view()[1];
@@ -643,7 +863,7 @@ fn the_keyboard_and_the_mouse_edit_and_open_the_folder() {
     fixture.click(&edit);
     assert_eq!(
         fixture.asked.borrow().last().unwrap(),
-        "edit 20-clean-links"
+        "edit 20-clean-links.rhai"
     );
 }
 
@@ -729,7 +949,7 @@ fn a_changed_model_keeps_the_focus_and_the_marked_script() {
 #[test]
 fn the_keys_scroll_a_long_question() {
     let fixture = Fixture::new(&FILES);
-    fixture.app.borrow_mut().clip.text = Some(CLIP.repeat(30));
+    fixture.set_text(CLIP.repeat(30));
     fixture.go_to("quote for mail");
     fixture.press(Key::Return);
     let shown = || {
@@ -742,25 +962,6 @@ fn the_keys_scroll_a_long_question() {
     assert_ne!(shown(), start);
     fixture.press(Key::PageUp);
     assert_eq!(shown(), start);
-}
-
-#[test]
-fn a_change_of_the_title_alone_is_one_line_and_a_dropped_clip_is_not_the_filled_answer() {
-    let fixture = Fixture::new(&[
-        ("name.rhai", "// use: demand\nclip.title = \"Mail\";\n"),
-        ("throw away.rhai", "// use: demand\nskip();\n"),
-    ]);
-    fixture.go_to("name");
-    fixture.press(Key::Return);
-    let change = fixture.list().get_changes().row_data(0).unwrap();
-    assert_eq!((&*change.before, &*change.after), ("", "Mail"));
-    assert_eq!(fixture.list().get_lines().row_count(), 0);
-    assert!(!fixture.list().get_drops());
-    fixture.press(Key::Escape);
-    wait(2);
-    fixture.go_to("throw away");
-    fixture.press(Key::Return);
-    assert!(fixture.list().get_drops());
 }
 
 #[test]
@@ -794,7 +995,329 @@ impl Platform for Screen {
     }
 }
 
-fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
+/// A script on demand, to be run from the list.
+const fn demand(name: &'static str, text: &'static str) -> (&'static str, &'static str) {
+    (name, text)
+}
+
+fn asking(script: &'static str) -> Fixture {
+    let fixture = Fixture::on_this_platform("en", &[demand("s.rhai", script)], true);
+    fixture.press(Key::Return);
+    fixture
+}
+
+fn says(fixture: &Fixture) -> Vec<String> {
+    let says = fixture.list().get_says();
+    says.iter().map(String::from).collect()
+}
+
+fn run_again(fixture: &Fixture, text: Option<&str>, formatted: bool) {
+    fixture.press(Key::Escape);
+    let mut app = fixture.app.borrow_mut();
+    app.clips.get_mut(&1).unwrap().text = text.map(str::to_owned);
+    app.formatted = formatted;
+    drop(app);
+    fixture.press(Key::Return);
+}
+
+fn filled_answer_enabled(fixture: &Fixture) -> bool {
+    let apply = fixture.find("Change the clip").unwrap();
+    apply.accessible_enabled() != Some(false)
+}
+
+#[test]
+fn an_empty_question_is_never_offered_with_a_filled_button() {
+    i_slint_backend_testing::init_no_event_loop();
+    // A picture gets a text, and a text is taken away.
+    let fixture = asking("// use: demand\nclip.text = \"caption\";\n");
+    run_again(&fixture, None, false);
+    assert_eq!(says(&fixture), ["The clip gets a text:"]);
+    assert!(fixture.list().get_lines().row_count() > 0);
+    assert!(filled_answer_enabled(&fixture));
+    let fixture = asking("// use: demand\nclip.text = \"\";\n");
+    assert_eq!(says(&fixture), ["The text is removed."]);
+    assert!(fixture.list().get_lines().row_count() > 0);
+
+    // Nothing to show: only the end of the last line differs.
+    let fixture = asking("// use: demand\nclip.text = \"a\";\n");
+    run_again(&fixture, Some("a\n"), false);
+    assert_eq!(fixture.list().get_lines().row_count(), 0);
+    assert_eq!(
+        says(&fixture),
+        ["The lines are the same. Only the line endings differ."]
+    );
+    assert!(!filled_answer_enabled(&fixture));
+    fixture.click(&fixture.find("Change the clip").unwrap());
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.clip().text.as_deref(), Some("a\n"));
+}
+
+#[test]
+fn a_line_that_goes_on_and_lost_formatting_are_said() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = asking("// use: demand\nclip.text += \"SECRET\";\n");
+    run_again(&fixture, Some(&"a".repeat(100_000)), true);
+    assert_eq!(
+        says(&fixture),
+        [
+            "A line is too long to be shown whole.",
+            "Saving keeps only the plain text, so this clip loses its formatting."
+        ]
+    );
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert!(!fixture.app.borrow().formatted);
+}
+
+#[test]
+fn title_and_group_are_said_now_and_afterwards_each_on_a_line() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = asking("// use: demand\nclip.title = \"Mail\";\nclip.group = \"Work\";\n");
+    for line in [
+        "Title, now: (none)",
+        "Title, afterwards: Mail",
+        "Group, now: (none)",
+        "Group, afterwards: Work",
+    ] {
+        assert!(fixture.find(line).is_some(), "{line}");
+    }
+    // A title that goes from none to empty is no change.
+    let fixture = asking("// use: demand\nclip.title = \"\";\n");
+    assert!(!fixture.frame.get_previewing());
+    assert_eq!(fixture.marked().result, "no change");
+}
+
+#[test]
+fn a_clip_that_changed_meanwhile_is_left_as_it_is() {
+    let fixture = Fixture::new(&FILES);
+    fixture.go_to("quote for mail");
+    fixture.press(Key::Return);
+    fixture.set_text("another");
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.clip().text.as_deref(), Some("another"));
+    let said = "The clip has changed meanwhile, so nothing was done.";
+    assert!(fixture.find(said).is_some());
+    assert_eq!(fixture.marked().result, "");
+}
+
+#[test]
+fn a_dropped_clip_is_deleted_by_its_own_button() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = asking("// use: demand\nskip();\n");
+    assert!(fixture.find("Change the clip").is_none());
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    let app = fixture.app.borrow();
+    assert!(app.clips.is_empty());
+    assert_eq!(app.deleted[0].1.text.as_deref(), Some(CLIP));
+    drop(app);
+    assert_eq!(fixture.marked().result, "dropped");
+    assert!(!fixture.frame.get_can_run());
+    assert!(fixture.find("No clip is selected.").is_some());
+}
+
+#[test]
+fn only_the_answer_that_changes_the_clip_is_filled() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    for (script, answer, filled) in [
+        (
+            "// use: demand\nclip.text = \"x\";\n",
+            "Change the clip",
+            true,
+        ),
+        ("// use: demand\nskip();\n", "Delete the clip", false),
+    ] {
+        let fixture = Fixture::on_this_platform("en", &[demand("s.rhai", script)], true);
+        screen.set_size(PhysicalSize::new(720, 360));
+        let theme = fixture.frame.global::<Theme>();
+        theme.set_wanted(ColorScheme::Light);
+        fixture.press(Key::Return);
+        let pixels = draw(&screen);
+        let ground = |label: &str| {
+            let button = fixture.find(label).unwrap();
+            let (at, size) = (button.absolute_position(), button.size());
+            let y = (at.y + size.height / 2.0) as usize;
+            pixels[y * 720 + at.x as usize + 5]
+        };
+        assert_eq!(ground(answer) != ground("Leave it"), filled, "{answer}");
+    }
+}
+
+#[test]
+fn the_row_says_what_became_of_the_clip() {
+    let fixture = Fixture::new(&FILES);
+    fixture.go_to("quote for mail");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.marked().result, "");
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.marked().result, "left as it was");
+    fixture.press(Key::Return);
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.marked().result, "changed");
+}
+
+#[test]
+fn a_second_press_or_click_does_not_answer_what_has_just_appeared() {
+    let fixture = Fixture::new(&FILES);
+    fixture.go_to("quote for mail");
+    let enter = || {
+        for text in [Key::Return, Key::Return] {
+            let text = SharedString::from(text);
+            fixture.send(WindowEvent::KeyPressed { text: text.clone() });
+            fixture.send(WindowEvent::KeyReleased { text });
+            wait(100);
+        }
+    };
+    enter();
+    assert!(fixture.frame.get_previewing());
+    fixture.settle();
+    fixture.press(Key::Tab);
+    enter();
+    assert!(!fixture.frame.get_previewing());
+    assert!(fixture.clip().text.unwrap().starts_with("> Could"));
+    assert!(!fixture.clip().text.unwrap().starts_with("> >"));
+
+    // "Leave it" stands where "Open the folder" does.
+    fixture.settle();
+    fixture.press(Key::Return);
+    let leave = fixture.find("Leave it").unwrap();
+    let (at, size) = (leave.absolute_position(), leave.size());
+    let position = LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+    let button = PointerEventButton::Left;
+    for _ in 0..2 {
+        fixture.send(WindowEvent::PointerMoved { position });
+        fixture.send(WindowEvent::PointerPressed { position, button });
+        fixture.send(WindowEvent::PointerReleased { position, button });
+        wait(100);
+    }
+    assert!(!fixture.frame.get_previewing());
+    assert!(fixture.asked.borrow().is_empty());
+}
+
+#[test]
+fn a_held_enter_runs_a_script_once() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = asking("// use: demand\n");
+    assert_eq!(fixture.marked().result, "no change");
+    let text = SharedString::from(Key::Return);
+    fixture.send(WindowEvent::KeyPressed { text: text.clone() });
+    fixture.app.borrow_mut().last.clear();
+    fixture.refill();
+    fixture.send(WindowEvent::KeyPressRepeated { text: text.clone() });
+    fixture.send(WindowEvent::KeyReleased { text });
+    // The press ran it, and the repeat did not.
+    assert_eq!(fixture.marked().result, "");
+}
+
+#[test]
+fn a_run_is_said_started_once_and_dropped_when_the_screen_is_left() {
+    let fixture = Fixture::new(&FILES);
+    fixture.app.borrow_mut().slow = true;
+    fixture.go_to("quote for mail");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.marked().result, "Running");
+    fixture.go_to("sort lines");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.marked().result, "");
+    leave(&mut fixture.app.borrow_mut());
+    answer(
+        &fixture.frame,
+        &mut fixture.app.borrow_mut(),
+        &fixture.model,
+    );
+    fixture.settle();
+    assert!(!fixture.frame.get_previewing());
+}
+
+#[test]
+fn failures_are_said_and_do_not_stay_for_good() {
+    let fixture = Fixture::new(&FILES);
+    let scripts = fixture.folder.path().join("scripts");
+
+    // The file is gone before Enter.
+    fixture.go_to("sort lines");
+    std::fs::remove_file(scripts.join("sort lines.rhai")).unwrap();
+    fixture.press(Key::Return);
+    let message = fixture.list().get_message();
+    assert!(message.contains("no script with this name"), "{message}");
+    // And the message goes with the next look at the folder.
+    fixture.refill();
+    assert_eq!(fixture.list().get_message(), "");
+
+    // A result of another file is not kept.
+    fixture.go_to("quote for mail");
+    fixture.press(Key::Return);
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.marked().result, "left as it was");
+    write(
+        fixture.folder.path(),
+        &[demand("quote for mail.rhai", "// use: demand\n")],
+    );
+    fixture.refill();
+    assert_eq!(fixture.marked().result, "");
+
+    // The folder cannot be read during a run.
+    std::fs::remove_dir_all(&scripts).unwrap();
+    std::fs::write(&scripts, "").unwrap();
+    fixture.press(Key::Return);
+    let message = fixture.list().get_message();
+    assert!(!message.is_empty());
+}
+
+#[test]
+fn the_keyboard_keeps_its_place_when_scripts_come() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::on_this_platform("en", &FILES, false);
+    // The switch has the focus, after the buttons under the list.
+    let switch = ElementQuery::from_root(&fixture.frame)
+        .match_accessible_role(AccessibleRole::Switch)
+        .find_first()
+        .unwrap();
+    switch.invoke_accessible_default_action();
+    fixture.settle();
+    fixture.press(Key::DownArrow);
+    assert_eq!(fixture.list().get_current(), 1);
+
+    let fixture = Fixture::on_this_platform("en", &[], true);
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    assert!(fixture.frame.get_previewing() || !fixture.marked().result.is_empty());
+}
+
+#[test]
+fn the_example_does_not_write_over_a_file() {
+    let fixture = Fixture::new(&[]);
+    write(fixture.folder.path(), &[demand("trim.rhai", "mine")]);
+    fixture.press(Key::Return);
+    let file = fixture.folder.path().join("scripts/trim.rhai");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "mine");
+    assert_eq!(fixture.model.row_count(), 1);
+    assert!(!fixture.list().get_message().is_empty());
+}
+
+#[test]
+fn a_run_says_that_programs_start_before_the_question() {
+    let fixture = Fixture::new(&FILES);
+    fixture.app.borrow_mut().switches.outside_programs = true;
+    fixture.refill();
+    fixture.go_to("sort lines");
+    assert_eq!(
+        fixture.marked().help.description,
+        "Runs when you ask for it. Programs that it uses start at once, before you are asked."
+    );
+    fixture.press(" ");
+    let row = &fixture.rows_in_view()[3];
+    assert_eq!(
+        row.accessible_label().unwrap(),
+        "sort lines, on demand, off"
+    );
+}
+
+fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
     slint::platform::update_timers_and_animations();
     screen.request_redraw();
     let size = screen.size();
@@ -802,6 +1325,12 @@ fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
     screen.draw_if_needed(|renderer| {
         renderer.render(&mut pixels, size.width as usize);
     });
+    pixels
+}
+
+fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
+    let size = screen.size();
+    let pixels = draw(screen);
     let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
     let file = std::fs::File::create(path).unwrap();
     let mut picture = png::Encoder::new(file, size.width, size.height);
@@ -859,7 +1388,7 @@ fn pictures() {
             f.go_to("quote for mail");
         }),
         ("question-long", "en", 480, 260, &FILES, true, |f| {
-            f.app.borrow_mut().clip.text = Some(CLIP.repeat(8));
+            f.set_text(CLIP.repeat(8));
             f.go_to("quote for mail");
             f.press(Key::Return);
         }),

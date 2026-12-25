@@ -31,6 +31,8 @@ pub enum Use {
 pub struct Listed {
     /// The file name without `.rhai`.
     pub name: String,
+    /// The file itself, for whoever edits it. The name alone does not tell it.
+    pub path: PathBuf,
     /// `None` if the first line does not say it.
     pub used: Option<Use>,
     pub problem: Option<Fault>,
@@ -245,6 +247,8 @@ pub struct Scripts {
 
 struct Loaded {
     seen: Vec<Seen>,
+    /// The names that were off, which do not count towards the limit.
+    off: Vec<String>,
     items: Vec<Item>,
 }
 
@@ -260,12 +264,15 @@ struct Seen {
 
 struct Item {
     name: String,
+    path: PathBuf,
     used: Option<Use>,
     script: Result<Script, Fault>,
     /// Whether the log was told that this one has no use.
     told: bool,
     /// The file was there and could not be read, so it is read again next time.
     unread: bool,
+    /// Whether it is one of the first `MAX_SCRIPTS`.
+    within: bool,
 }
 
 impl Item {
@@ -289,10 +296,11 @@ impl Scripts {
         self.loaded = None;
         self.last_used = Some(now);
         Ok(self
-            .load()?
+            .load(off)?
             .iter()
             .map(|s| Listed {
                 name: s.name.clone(),
+                path: s.path.clone(),
                 used: s.used,
                 problem: s.fault().cloned(),
                 on: !off.contains(&s.name),
@@ -359,7 +367,7 @@ impl Scripts {
         }
         let start = clock();
         self.last_used = Some(start);
-        let items = match self.load() {
+        let items = match self.load(switches.off) {
             Ok(items) => items,
             Err(e) => {
                 let ran = unchanged(clip, Some(Report(vec![e, Said::Left])));
@@ -471,20 +479,31 @@ impl Scripts {
     }
 
     /// Looks at the folder, and reads the files again if anything in it differs.
-    fn load(&mut self) -> Result<&mut [Item], Said> {
+    fn load(&mut self, off: &[String]) -> Result<&mut [Item], Said> {
         let seen = look(&self.folder).map_err(|e| Said::Folder(e.to_string()))?;
-        if self.loaded.as_ref().is_none_or(|l| l.seen != seen) {
+        if self
+            .loaded
+            .as_ref()
+            .is_none_or(|l| l.seen != seen || l.off != off)
+        {
+            let mut counted = 0;
             let items = seen
                 .iter()
-                .enumerate()
-                .map(|(at, entry)| read_script(entry, at < MAX_SCRIPTS))
+                .map(|entry| {
+                    let within = off.contains(&entry.name) || {
+                        counted += 1;
+                        counted <= MAX_SCRIPTS
+                    };
+                    read_script(entry, within)
+                })
                 .collect();
-            self.loaded = Some(Loaded { seen, items });
+            let off = off.to_vec();
+            self.loaded = Some(Loaded { seen, off, items });
         } else if let Some(loaded) = &mut self.loaded {
             // Whoever held a file can let go of it without changing size or time.
-            for (at, (entry, item)) in loaded.seen.iter().zip(&mut loaded.items).enumerate() {
+            for (entry, item) in loaded.seen.iter().zip(&mut loaded.items) {
                 if item.unread {
-                    let mut again = read_script(entry, at < MAX_SCRIPTS);
+                    let mut again = read_script(entry, item.within);
                     again.told = item.told && again.fault() == item.fault();
                     *item = again;
                 }
@@ -545,6 +564,8 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
     {
         return Item {
             name: entry.name.clone(),
+            path: entry.path.clone(),
+            within: within_count,
             used: None,
             script: Err(Fault::Rename),
             told: false,
@@ -588,6 +609,8 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
     };
     Item {
         name: entry.name.clone(),
+        path: entry.path.clone(),
+        within: within_count,
         used,
         script,
         told: false,
@@ -896,6 +919,27 @@ mod tests {
         let listed = s.list(Instant::now(), &[]).unwrap();
         assert_eq!(listed.iter().filter(|l| l.problem.is_none()).count(), 32);
         assert!(problem(&listed[32]).contains("first 32"));
+        assert!(copy(&mut s, "a").error.is_some());
+    }
+
+    #[test]
+    fn a_script_that_is_off_does_not_use_up_the_limit() {
+        let names: Vec<String> = (0..=MAX_SCRIPTS).map(|i| format!("{i:03}.rhai")).collect();
+        let files: Vec<(&str, &str)> = names
+            .iter()
+            .map(|n| (n.as_str(), "// use: copy\n"))
+            .collect();
+        let (_dir, mut s) = folder(&files);
+        assert!(s.list(Instant::now(), &[]).unwrap()[32].problem.is_some());
+        let off = ["000".to_string()];
+        let listed = s.list(Instant::now(), &off).unwrap();
+        assert_eq!(listed[32].problem, None);
+        let switches = Switches { off: &off, ..ON };
+        assert_eq!(
+            s.on_copy(clip("a"), switches, &no_programs, &Instant::now)
+                .error,
+            None
+        );
         assert!(copy(&mut s, "a").error.is_some());
     }
 

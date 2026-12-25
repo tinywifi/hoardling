@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Dot, Keys, Label, Notice, QuietLabel, Switch, Word } from "parts.slint";
+import { Button, Calm, Dot, Keys, Label, Notice, QuietLabel, Switch, Word } from "parts.slint";
 import { ChangeRow, Changes } from "changes.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
@@ -39,6 +39,8 @@ export struct ScriptWords {
     after: string,
     // At the end of the notice, if it names a setting.
     change: string,
+    // What a screen reader hears of a script that is switched off.
+    switched-off: string,
 }
 
 export global ScriptList {
@@ -57,12 +59,18 @@ export global ScriptList {
     in property <string> message;
     // A run that waits for a yes. Nothing is shown while the heading is empty.
     in property <string> preview;
-    // Title and group, a line each.
+    // Title and group.
     in property <[ScriptChange]> changes;
     // The text, with what differs. Empty if the text stays.
     in property <[ChangeRow]> lines;
     in property <[int]> line-changes;
     in property <Help> lines-help;
+    // What the lines do not show, a sentence each.
+    in property <[string]> says;
+    // Nothing shows what would change, so it cannot be answered with a yes.
+    in property <bool> blocked;
+    // Names the selected clip, or says that there is none.
+    in property <string> selected;
     // The answer "apply" would drop the clip.
     in property <bool> drops;
     in property <Help> apply-help;
@@ -144,7 +152,7 @@ component Line inherits Described {
     head: Theme.row;
 
     accessible-role: list-item;
-    accessible-label: root.data.help.label + ", " + root.data.used + (root.data.state.is-empty ? "" : ", " + root.data.state) + (root.data.result.is-empty ? "" : ", " + root.data.result);
+    accessible-label: root.data.help.label + ", " + root.data.used + (root.data.on ? "" : ", " + ScriptList.words.switched-off) + (root.data.state.is-empty ? "" : ", " + root.data.state) + (root.data.result.is-empty ? "" : ", " + root.data.result);
     accessible-description: root.spoken + (root.data.problem.is-empty ? "" : " " + root.data.problem);
     accessible-item-selectable: true;
     accessible-item-selected: root.current;
@@ -173,9 +181,11 @@ component Line inherits Described {
                         text: root.data.help.label;
                         color: root.ink;
                     }
+                    // The name is cut before these words are.
                     QuietLabel {
                         accessible-role: none;
                         horizontal-stretch: 1;
+                        min-width: self.preferred-width;
                         text: root.data.used;
                         color: root.faint;
                     }
@@ -258,13 +268,25 @@ export component ScriptsScreen inherits Rectangle {
 
     background: Theme.surface;
 
-    changed count => {
-        ScriptList.current = max(min(ScriptList.current, root.count - 1), 0);
-    }
-    // The question takes the focus and gives it back.
+    // The question takes the focus and gives it back. One that comes late does not take it
+    // from somewhere else.
     changed previewing => {
         Describe.forget();
-        later.running = true;
+        head.content-y = 0;
+        if !root.previewing || scope.has-focus {
+            later.running = true;
+        }
+    }
+    // What had the focus is gone once scripts are on, or once there is a first one.
+    property <bool> all-off: ScriptList.off;
+    changed all-off => { later.running = true; }
+    property <bool> had-none: true;
+    changed count => {
+        if root.had-none && root.count > 0 {
+            later.running = true;
+        }
+        root.had-none = root.count == 0;
+        ScriptList.current = max(min(ScriptList.current, root.count - 1), 0);
     }
     later := Timer {
         interval: 1ms;
@@ -286,6 +308,17 @@ export component ScriptsScreen inherits Rectangle {
 
     function page() -> int {
         return max(1, floor(clips.height / Theme.row) - 1);
+    }
+
+    // The head of the question scrolls before the lines do. False if it is at that end.
+    function scroll-head(way: length) -> bool {
+        let lowest = min(0px, head.height - head.content-height);
+        let to = (head.content-y - way).clamp(lowest, 0px);
+        if abs((to - head.content-y) / 1px) < 1 {
+            return false;
+        }
+        head.content-y = to;
+        return true;
     }
 
     function handle(event: KeyEvent) -> EventResult {
@@ -322,228 +355,274 @@ export component ScriptsScreen inherits Rectangle {
         return accept;
     }
 
-    VerticalLayout {
-        visible: !root.previewing;
-        padding-top: Theme.gap;
-        padding-bottom: Theme.gap;
-        spacing: Theme.gap;
-
-        if ScriptList.off: VerticalLayout {
-            padding-left: Theme.edge - Theme.gap;
-            padding-right: Theme.rail;
-
-            VerticalLayout {
-                padding-left: Theme.gap;
-
-                Sentence { text: ScriptList.words.off; }
-            }
-            Switch {
-                help: ScriptList.switch-help;
-                on: false;
-                edited => { ScriptList.turn-on(); }
-            }
-        }
-
-        if !ScriptList.notice.is-empty: VerticalLayout {
-            padding-left: Theme.gap;
-            padding-right: Theme.rail;
-
-            Notice {
-                text: ScriptList.notice;
-                word: ScriptList.notice-opens ? ScriptList.words.change : "";
-                opened => { ScriptList.open-setting(); }
-            }
-        }
-
-        Rectangle {
-            vertical-stretch: 1;
-            visible: root.count > 0;
-            max-height: root.count > 0 ? 100000px : 0;
-
-            scope := FocusScope {
-                enabled: root.count > 0 && !root.previewing;
-                focus-on-click: false;
-                key-pressed(event) => { return root.handle(event); }
-
-                clips := ListView {
-                    accessible-role: list;
-                    accessible-label: ScriptList.words.list;
-                    accessible-item-count: root.count;
-
-                    for item[index] in ScriptList.rows: Line {
-                        width: clips.width;
-                        data: item;
-                        help: item.help;
-                        current: index == ScriptList.current;
-                        all-off: ScriptList.off;
-                        switch(on) => {
-                            scope.focus();
-                            ScriptList.current = index;
-                            ScriptList.switch(item.help.label, on);
-                        }
-                        focused: scope.has-focus && index == ScriptList.current;
-                        clicked => {
-                            scope.focus();
-                            ScriptList.current = index;
-                        }
-                        accessible-action-default => {
-                            ScriptList.current = index;
-                            if item.can-run {
-                                ScriptList.run(item.help.label);
-                            }
-                        }
-                        run => {
-                            scope.focus();
-                            ScriptList.current = index;
-                            ScriptList.run(item.help.label);
-                        }
-                        edit => {
-                            scope.focus();
-                            ScriptList.current = index;
-                            ScriptList.edit(item.help.label);
-                        }
-                    }
-                }
-
-                Fade {
-                    content: clips.content-height;
-                    offset: clips.content-y;
-                }
-
-                ScrollMark {
-                    inset: 6px;
-                    view: clips.height;
-                    content: clips.content-height;
-                    offset <=> clips.content-y;
-                }
-            }
-        }
-
-        empty := FocusScope {
-            public function focus-first() { example.focus(); }
-
-            vertical-stretch: root.count > 0 ? 0 : 1;
-            focus-on-click: false;
-            focus-on-tab-navigation: false;
-
-            VerticalLayout {
-                alignment: start;
-                padding-left: Theme.edge - Theme.gap;
-                padding-right: Theme.rail;
-                spacing: Theme.gap;
-
-                if !ScriptList.message.is-empty: VerticalLayout {
-                    padding-left: Theme.gap;
-
-                    Sentence {
-                        text: ScriptList.message;
-                        accessible-live-region: polite;
-                    }
-                }
-
-                if root.count == 0: VerticalLayout {
-                    padding-left: Theme.gap;
-
-                    Sentence {
-                        text: ScriptList.words.empty;
-                        color: Theme.quiet;
-                    }
-                }
-
-                HorizontalLayout {
-                    padding-left: Theme.gap;
-                    // The hidden one must leave no gap either.
-                    spacing: root.count == 0 ? Theme.gap : 0;
-                    alignment: start;
-
-                    example := Button {
-                        visible: root.count == 0;
-                        width: self.visible ? self.preferred-width : 0;
-                        help: ScriptList.example-help;
-                        chosen => { ScriptList.add-example(); }
-                    }
-
-                    Button {
-                        help: ScriptList.folder-help;
-                        chosen => { ScriptList.open-folder(); }
-                    }
-                }
-            }
-        }
-    }
-
-    question := FocusScope {
-        visible: root.previewing;
-        enabled: root.previewing;
-        focus-on-click: false;
-        focus-on-tab-navigation: false;
-        // Esc leaves the clip as it is, and only the question is left.
-        capture-key-pressed(event) => {
-            if event.text == Key.Escape && Keys.alone(event) {
-                if !event.repeat {
-                    ScriptList.discard();
-                }
-                return accept;
-            }
-            // The focus stays on the answers, so the arrows are free for the text.
-            if Keys.alone(event) && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
-                if ScriptList.lines.length > 0 {
-                    lines.go(event.text == Key.UpArrow ? -1 : 1);
-                }
-                return accept;
-            }
-            if Keys.alone(event) && (event.text == Key.PageUp || event.text == Key.PageDown) {
-                if ScriptList.lines.length > 0 {
-                    lines.scroll-by((event.text == Key.PageUp ? -1 : 1) * (lines.height - Theme.row));
-                }
-                return accept;
-            }
-            return reject;
-        }
+    // Nothing that has only just appeared is answered by a second press or click.
+    Calm {
+        page: ScriptList.preview;
 
         VerticalLayout {
+            visible: !root.previewing;
             padding-top: Theme.gap;
             padding-bottom: Theme.gap;
             spacing: Theme.gap;
 
-            VerticalLayout {
-                padding-left: Theme.edge;
+            if ScriptList.off: VerticalLayout {
+                padding-left: Theme.edge - Theme.gap;
                 padding-right: Theme.rail;
-                spacing: 4px;
 
-                Sentence { text: ScriptList.preview; }
-                for change in ScriptList.changes: Label {
-                    text: change.what + ", " + ScriptList.words.now + ": " + change.before + ", " + ScriptList.words.after + ": " + change.after;
+                VerticalLayout {
+                    padding-left: Theme.gap;
+
+                    Sentence { text: ScriptList.words.off; }
+                }
+                Switch {
+                    help: ScriptList.switch-help;
+                    on: false;
+                    edited => { ScriptList.turn-on(); }
                 }
             }
 
-            if ScriptList.lines.length == 0: Rectangle {
-                vertical-stretch: 1;
-            }
-            lines := Changes {
-                visible: ScriptList.lines.length > 0;
-                vertical-stretch: ScriptList.lines.length > 0 ? 1 : 0;
-                max-height: ScriptList.lines.length > 0 ? 100000px : 0;
-                help: ScriptList.lines-help;
-                rows: ScriptList.lines;
-                changes: ScriptList.line-changes;
-            }
-
-            HorizontalLayout {
+            if !ScriptList.selected.is-empty && root.count > 0: VerticalLayout {
                 padding-left: Theme.edge;
                 padding-right: Theme.rail;
-                alignment: space-between;
+
+                QuietLabel { text: ScriptList.selected; }
+            }
+
+            if !ScriptList.notice.is-empty: VerticalLayout {
+                padding-left: Theme.gap;
+                padding-right: Theme.rail;
+
+                Notice {
+                    text: ScriptList.notice;
+                    word: ScriptList.notice-opens ? ScriptList.words.change : "";
+                    opened => { ScriptList.open-setting(); }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                visible: root.count > 0;
+                max-height: root.count > 0 ? 100000px : 0;
+
+                scope := FocusScope {
+                    enabled: root.count > 0 && !root.previewing;
+                    focus-on-click: false;
+                    key-pressed(event) => { return root.handle(event); }
+
+                    clips := ListView {
+                        accessible-role: list;
+                        accessible-label: ScriptList.words.list;
+                        accessible-item-count: root.count;
+
+                        for item[index] in ScriptList.rows: Line {
+                            width: clips.width;
+                            data: item;
+                            help: item.help;
+                            current: index == ScriptList.current;
+                            all-off: ScriptList.off;
+                            switch(on) => {
+                                scope.focus();
+                                ScriptList.current = index;
+                                ScriptList.switch(item.help.label, on);
+                            }
+                            focused: scope.has-focus && index == ScriptList.current;
+                            clicked => {
+                                scope.focus();
+                                ScriptList.current = index;
+                            }
+                            accessible-action-default => {
+                                scope.focus();
+                                ScriptList.current = index;
+                                if item.can-run {
+                                    ScriptList.run(item.help.label);
+                                }
+                            }
+                            run => {
+                                scope.focus();
+                                ScriptList.current = index;
+                                ScriptList.run(item.help.label);
+                            }
+                            edit => {
+                                scope.focus();
+                                ScriptList.current = index;
+                                ScriptList.edit(item.help.label);
+                            }
+                        }
+                    }
+
+                    Fade {
+                        content: clips.content-height;
+                        offset: clips.content-y;
+                    }
+
+                    ScrollMark {
+                        inset: 6px;
+                        view: clips.height;
+                        content: clips.content-height;
+                        offset <=> clips.content-y;
+                    }
+                }
+            }
+
+            empty := FocusScope {
+                public function focus-first() { example.focus(); }
+
+                vertical-stretch: root.count > 0 ? 0 : 1;
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+
+                VerticalLayout {
+                    alignment: start;
+                    padding-left: Theme.edge - Theme.gap;
+                    padding-right: Theme.rail;
+                    spacing: Theme.gap;
+
+                    if !ScriptList.message.is-empty: VerticalLayout {
+                        padding-left: Theme.gap;
+
+                        Sentence {
+                            text: ScriptList.message;
+                            accessible-live-region: polite;
+                        }
+                    }
+
+                    if root.count == 0: VerticalLayout {
+                        padding-left: Theme.gap;
+
+                        Sentence {
+                            text: ScriptList.words.empty;
+                            color: Theme.quiet;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: Theme.gap;
+                        // The hidden one must leave no gap either.
+                        spacing: root.count == 0 ? Theme.gap : 0;
+                        alignment: start;
+
+                        example := Button {
+                            visible: root.count == 0;
+                            width: self.visible ? self.preferred-width : 0;
+                            help: ScriptList.example-help;
+                            chosen => { ScriptList.add-example(); }
+                        }
+
+                        Button {
+                            help: ScriptList.folder-help;
+                            chosen => { ScriptList.open-folder(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        question := FocusScope {
+            visible: root.previewing;
+            enabled: root.previewing;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            // Esc leaves the clip as it is, and only the question is left.
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape && Keys.alone(event) {
+                    if !event.repeat {
+                        ScriptList.discard();
+                    }
+                    return accept;
+                }
+                // The focus stays on the answers, so the arrows are free for the text.
+                if Keys.alone(event) && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    if ScriptList.lines.length > 0 {
+                        lines.go(event.text == Key.UpArrow ? -1 : 1);
+                    } else {
+                        root.scroll-head(event.text == Key.UpArrow ? -Theme.row : Theme.row);
+                    }
+                    return accept;
+                }
+                if Keys.alone(event) && (event.text == Key.PageUp || event.text == Key.PageDown) {
+                    let by = (event.text == Key.PageUp ? -1 : 1) * max(Theme.row / 2, head.height - Theme.row / 2);
+                    if !root.scroll-head(by) && ScriptList.lines.length > 0 {
+                        lines.scroll-by((event.text == Key.PageUp ? -1 : 1) * (lines.height - Theme.row));
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+
+            VerticalLayout {
+                padding-top: Theme.gap;
+                padding-bottom: Theme.gap;
                 spacing: Theme.gap;
 
-                // The one that changes nothing stands at the left and has the focus.
-                leave := Button {
-                    help: ScriptList.discard-help;
-                    chosen => { ScriptList.discard(); }
+                Rectangle {
+                    vertical-stretch: ScriptList.lines.length > 0 ? 0 : 1;
+                    // With lines below, a long title leaves them their room.
+                    min-height: ScriptList.lines.length > 0 ? min(asked.preferred-height, Theme.row * 3) : Theme.row;
+                    max-height: ScriptList.lines.length > 0 ? self.min-height : 100000px;
+
+                    head := Flickable {
+                        content-width: self.width;
+                        content-height: asked.preferred-height;
+
+                        asked := VerticalLayout {
+                            y: 0;
+                            width: head.width;
+                            height: self.preferred-height;
+                            padding-left: Theme.edge;
+                            padding-right: Theme.rail;
+                            spacing: 4px;
+
+                            Sentence {
+                                text: ScriptList.preview;
+                                accessible-live-region: polite;
+                            }
+                            for change in ScriptList.changes: VerticalLayout {
+                                Sentence { text: change.what + ", " + ScriptList.words.now + ": " + change.before; }
+                                Sentence { text: change.what + ", " + ScriptList.words.after + ": " + change.after; }
+                            }
+                            for sentence in ScriptList.says: Sentence { text: sentence; }
+                        }
+                    }
+
+                    Fade {
+                        content: head.content-height;
+                        offset: head.content-y;
+                    }
+
+                    ScrollMark {
+                        inset: 4px;
+                        view: head.height;
+                        content: head.content-height;
+                        offset <=> head.content-y;
+                    }
                 }
-                Button {
-                    help: ScriptList.apply-help;
-                    primary: !ScriptList.drops;
-                    chosen => { ScriptList.apply(); }
+
+                lines := Changes {
+                    visible: ScriptList.lines.length > 0;
+                    vertical-stretch: ScriptList.lines.length > 0 ? 1 : 0;
+                    max-height: ScriptList.lines.length > 0 ? 100000px : 0;
+                    help: ScriptList.lines-help;
+                    rows: ScriptList.lines;
+                    changes: ScriptList.line-changes;
+                }
+
+                HorizontalLayout {
+                    padding-left: Theme.edge;
+                    padding-right: Theme.rail;
+                    alignment: space-between;
+                    spacing: Theme.gap;
+
+                    // The one that changes nothing stands at the left and has the focus.
+                    leave := Button {
+                        help: ScriptList.discard-help;
+                        chosen => { ScriptList.discard(); }
+                    }
+                    Button {
+                        help: ScriptList.apply-help;
+                        primary: !ScriptList.drops;
+                        locked: ScriptList.blocked;
+                        chosen => { ScriptList.apply(); }
+                    }
                 }
             }
         }

@@ -63,6 +63,9 @@ The script has one variable, `clip`:
 clears a field. Assigning any other type (a number, say) is an error that names the
 line.
 
+A script sees only the plain text. When it changes the text, the other formats of the clip,
+such as HTML and RTF, no longer fit and are removed.
+
 ## Functions
 
 - `skip()` drops the clip and stops the script.
