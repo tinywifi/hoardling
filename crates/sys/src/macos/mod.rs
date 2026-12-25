@@ -8,6 +8,7 @@ pub(crate) mod keep;
 pub mod language;
 pub mod notice;
 pub mod ocr;
+pub(crate) mod open;
 mod origin;
 pub mod paste;
 pub mod place;

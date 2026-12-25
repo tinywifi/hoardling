@@ -51,6 +51,14 @@ pub enum LockError {
     /// Another Hoardling is changing the encryption or the key file, or cleans up. Nothing was
     /// done here.
     InUse,
+    /// A program has the history open.
+    Busy,
+    /// A second file does not fit on the drive.
+    DriveFull,
+    /// A part of the history cannot be read, or its search index is broken.
+    Damaged,
+    /// The name of the history leads to a file in another place.
+    OnlyALink,
 }
 
 impl fmt::Display for LockError {
@@ -68,6 +76,10 @@ impl fmt::Display for LockError {
             LockError::KeyFileDamaged => write!(f, "the key file of the history is damaged"),
             LockError::CopyFailed => write!(f, "the history could not be copied completely"),
             LockError::InUse => write!(f, "another Hoardling is working on the history"),
+            LockError::Busy => write!(f, "another program has the history open"),
+            LockError::DriveFull => write!(f, "the drive is full"),
+            LockError::Damaged => write!(f, "the history is damaged"),
+            LockError::OnlyALink => write!(f, "the history is only a link"),
         }
     }
 }
@@ -84,13 +96,26 @@ impl std::error::Error for LockError {
 
 impl From<rusqlite::Error> for LockError {
     fn from(e: rusqlite::Error) -> Self {
-        LockError::Db(e)
+        // While SQLCipher copies, an error keeps its message and loses its code.
+        let says = |words: &str| e.to_string().contains(words);
+        match e.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => LockError::Busy,
+            Some(ErrorCode::DiskFull) => LockError::DriveFull,
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => LockError::Damaged,
+            _ if says("disk is full") => LockError::DriveFull,
+            _ if says("malformed") => LockError::Damaged,
+            _ => LockError::Db(e),
+        }
     }
 }
 
 impl From<io::Error> for LockError {
     fn from(e: io::Error) -> Self {
-        LockError::Io(e)
+        use io::ErrorKind::{FileTooLarge, QuotaExceeded, StorageFull};
+        match e.kind() {
+            StorageFull | QuotaExceeded | FileTooLarge => LockError::DriveFull,
+            _ => LockError::Io(e),
+        }
     }
 }
 
@@ -282,8 +307,7 @@ pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
     }
     // The change would replace the link, and leave the readable history where it leads to.
     if !is_ordinary(db) {
-        let link = io::Error::new(io::ErrorKind::InvalidInput, "the history is only a link");
-        return Err(link.into());
+        return Err(LockError::OnlyALink);
     }
     let key = DbKey::random()?;
     let mut file = KeyFile(vec![KEY_FILE_HEADER.into()]);
@@ -463,7 +487,7 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connectio
     // A log beside the new file would be replayed into it, so it has to be gone, not only empty.
     let mode: String = conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
     if mode != "delete" {
-        return Err(sqlite_error(ffi::SQLITE_BUSY));
+        return Err(LockError::Busy);
     }
     // Changes nothing, but as a write it takes the lock in every mode. It also takes over a
     // journal that a crash left here, with a readable page, so that closing deletes it.
@@ -490,9 +514,13 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connectio
     step(2);
 
     let copied = open(&new, to)?;
-    let state: String = copied.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    if state != "ok" || contents(&copied)? != contents(&conn)? {
-        return Err(LockError::CopyFailed);
+    if !is_sound(&copied)? || contents(&copied)? != contents(&conn)? {
+        // Trying again does not help if the copy only took over what is broken in the history.
+        return Err(if is_sound(&conn)? {
+            LockError::CopyFailed
+        } else {
+            LockError::Damaged
+        });
     }
     copied.close().map_err(|(_, e)| e)?;
     // Encrypted without its key file, the history would be lost.
@@ -532,6 +560,11 @@ fn open(db: &Path, key: Option<&DbKey>) -> Result<Connection, LockError> {
         key.apply(&conn)?;
     }
     Ok(conn)
+}
+
+fn is_sound(conn: &Connection) -> rusqlite::Result<bool> {
+    let state: String = conn.query_row("PRAGMA main.quick_check", [], |r| r.get(0))?;
+    Ok(state == "ok")
 }
 
 type Entry = (String, String, i64);
@@ -1078,16 +1111,19 @@ mod tests {
                     conn.busy_timeout(Duration::ZERO)?;
                     Ok(conn.execute("INSERT INTO clips VALUES (NULL, 'late')", [])?)
                 });
-                let Err(LockError::Db(e)) = refused else {
-                    panic!("on: {on}, no links: {no_links}, step {at}: {refused:?}")
-                };
                 // Without hard links, the history has no name just before the swap.
-                let wanted = if at == 4 && no_links {
-                    ErrorCode::CannotOpen
-                } else {
-                    ErrorCode::DatabaseBusy
+                let is_gone = at == 4 && no_links;
+                let is_expected = match &refused {
+                    Err(LockError::Busy) => !is_gone,
+                    Err(LockError::Db(e)) => {
+                        is_gone && e.sqlite_error_code() == Some(ErrorCode::CannotOpen)
+                    }
+                    _ => false,
                 };
-                assert_eq!(e.sqlite_error_code(), Some(wanted));
+                assert!(
+                    is_expected,
+                    "on: {on}, no links: {no_links}, step {at}: {refused:?}"
+                );
                 counted.set(counted.get() + 1);
                 // What a crash would leave, with the locked history still open.
                 if at == 3 {
@@ -1191,10 +1227,7 @@ mod tests {
 
     #[test]
     fn full_disk_leaves_the_old_history() {
-        // SQLCipher keeps the message and loses the code.
-        let full = |e: LockError| {
-            assert!(e.to_string().contains("disk is full"), "{e:?}");
-        };
+        let full = |e: LockError| assert!(matches!(e, LockError::DriveFull), "{e:?}");
         let faults = Faults {
             full_disk: true,
             ..FINE
@@ -1212,6 +1245,25 @@ mod tests {
         full(with(faults, || decrypt(&db, &key)).unwrap_err());
         assert_whole(&db, Some(&key));
         assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+    }
+
+    #[test]
+    fn a_full_drive_is_the_same_wherever_it_shows_up() {
+        use io::ErrorKind::{PermissionDenied, QuotaExceeded, StorageFull};
+        for kind in [StorageFull, QuotaExceeded] {
+            let e = io::Error::from(kind).into();
+            assert!(matches!(e, LockError::DriveFull), "{e:?}");
+        }
+        assert!(matches!(
+            sqlite_error(ffi::SQLITE_FULL),
+            LockError::DriveFull
+        ));
+        let e = io::Error::from(PermissionDenied).into();
+        assert!(matches!(e, LockError::Io(_)), "{e:?}");
+        assert!(matches!(
+            sqlite_error(ffi::SQLITE_READONLY),
+            LockError::Db(_)
+        ));
     }
 
     #[test]
@@ -1245,8 +1297,29 @@ mod tests {
         write_check(&db, &key);
         assert!(matches!(
             switch(&db, None, Some(&key)),
-            Err(LockError::CopyFailed)
+            Err(LockError::Damaged)
         ));
+        assert!(is_plain(&db).unwrap());
+        assert_eq!(files(dir.path()), ["h.db"]);
+    }
+
+    // SQLite notices this one while it copies.
+    #[test]
+    fn a_page_that_cannot_be_read_counts_as_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = history(dir.path());
+        let conn = open(&db, None).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(conn);
+        let mut bytes = fs::read(&db).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle..].fill(0xff);
+        fs::write(&db, bytes).unwrap();
+        let key = DbKey::random().unwrap();
+        write_check(&db, &key);
+        let refused = switch(&db, None, Some(&key));
+        assert!(matches!(refused, Err(LockError::Damaged)), "{refused:?}");
         assert!(is_plain(&db).unwrap());
         assert_eq!(files(dir.path()), ["h.db"]);
     }

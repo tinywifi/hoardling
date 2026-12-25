@@ -8,6 +8,10 @@ fn main() {
         eprintln!("{error}");
         process::exit(1);
     }
+    // The tests that draw their own window need it too.
+    if debug {
+        println!("cargo:rustc-env=SLINT_EMIT_DEBUG_INFO=1");
+    }
     write_update_key();
 }
 

@@ -10,6 +10,7 @@ pub mod language;
 pub(crate) mod memory;
 pub mod notice;
 pub mod ocr;
+pub(crate) mod open;
 mod origin;
 mod owner;
 pub mod paste;

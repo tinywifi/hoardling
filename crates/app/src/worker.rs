@@ -3,8 +3,10 @@ use crate::log;
 use crate::preview::Preview;
 use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
-use crate::tidy::{Chore, Tidy};
-use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, Found, Query, Row, Store};
+use crate::tidy::{self, Chore, Tidy};
+use hoardling_core::{
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Found, Query, Row, Store,
+};
 use hoardling_sys::Copied;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -82,24 +84,46 @@ pub fn spawn(
     settings: &Settings,
     reply: impl Fn(Reply) + Send + 'static,
 ) -> io::Result<Sender<Job>> {
-    spawn_with(store, settings, IDLE, KEEP_TRYING, reply)
+    spawn_with(store, settings, Pace::default(), reply)
+}
+
+/// How long the worker waits for what. Only tests change it.
+struct Pace {
+    idle: Duration,
+    keep_trying: Duration,
+    undo: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace {
+            idle: IDLE,
+            keep_trying: KEEP_TRYING,
+            undo: tidy::UNDO,
+        }
+    }
 }
 
 fn spawn_with(
     mut store: Store,
     settings: &Settings,
-    idle: Duration,
-    keep_trying: Duration,
+    pace: Pace,
     reply: impl Fn(Reply) + Send + 'static,
 ) -> io::Result<Sender<Job>> {
     store.set_max_clip_bytes(u64::from(settings.max_clip_mb) << 20);
     let worker = Worker {
         store,
         reply,
-        tidy: Tidy::new(idle, settings.max_age_days.is_some(), Instant::now()),
+        tidy: Tidy::new(
+            pace.idle,
+            pace.undo,
+            settings.max_age_days.is_some(),
+            Instant::now(),
+        ),
+        told_of_damage: false,
         unsaved: VecDeque::new(),
         try_at: None,
-        keep_trying,
+        keep_trying: pace.keep_trying,
         settings: settings.clone(),
     };
     let (jobs, queue) = mpsc::channel();
@@ -113,6 +137,7 @@ struct Worker<F> {
     store: Store,
     reply: F,
     tidy: Tidy,
+    told_of_damage: bool,
     /// The copies that are not in the history yet.
     unsaved: VecDeque<Unsaved>,
     try_at: Option<Instant>,
@@ -130,10 +155,15 @@ struct Unsaved {
 impl<F: Fn(Reply)> Worker<F> {
     fn run(mut self, queue: &Receiver<Job>) {
         let mut waiting = VecDeque::new();
+        // What earlier runs deleted is not brought back. If this fails, so does the purge that
+        // comes next, and that one tells.
+        let _ = self.store.end_undo();
         loop {
             waiting.extend(queue.try_iter());
             let Some(job) = waiting.pop_front() else {
-                match next(queue, self.try_at.into_iter().chain(self.tidy.due()).min()) {
+                self.look_for_own_times();
+                let tidy_at = self.tidy.due().map(|(_, at)| at);
+                match next(queue, self.try_at.into_iter().chain(tidy_at).min()) {
                     Ok(job) => waiting.push_back(job),
                     Err(RecvTimeoutError::Timeout) => match self.try_at {
                         Some(at) if at <= Instant::now() => self.save(),
@@ -321,24 +351,45 @@ impl<F: Fn(Reply)> Worker<F> {
         Ok(())
     }
 
+    // Asked anew before every wait, since any job can have given a clip a time, or taken it away.
+    fn look_for_own_times(&mut self) {
+        let next = self.store.next_expiry().unwrap_or_default().map(|at| {
+            let left = at.saturating_sub(now_ms()).max(0);
+            Instant::now() + Duration::from_millis(left as u64)
+        });
+        self.tidy.expires_next(next);
+    }
+
     // One short step. The jobs that came in the meantime go before the next one.
     fn tidy_up(&mut self) {
-        let step = match self.tidy.chore() {
+        let Some(chore) = self.tidy.start_step(Instant::now()) else {
+            return;
+        };
+        let more = |left| if left { CleanUp::More } else { CleanUp::Done };
+        let step = match chore {
+            Chore::Purge => self.store.purge_deleted(now_ms()).map(more),
             Chore::Expire => {
                 let limits = Expiry {
                     max_clips: self.settings.max_clips,
                     max_age_days: self.settings.max_age_days,
                 };
-                let expired = self.store.expire(&limits, now_ms());
-                if expired.as_ref().is_ok_and(|removed| *removed > 0) {
-                    (self.reply)(Reply::Changed);
-                }
-                expired.map(|removed| removed > 0)
+                self.store.expire(&limits, now_ms()).map(more)
             }
             Chore::Compact => self.store.compact(PAGES_AT_ONCE),
         };
         match step {
-            Ok(left) => self.tidy.step_done(left, Instant::now()),
+            Ok(step) => {
+                self.tidy.step_done(step, Instant::now());
+                // It does not say whether it removed any.
+                if chore == Chore::Expire && step == CleanUp::Done {
+                    (self.reply)(Reply::Changed);
+                }
+                if step == CleanUp::Damaged && !self.told_of_damage {
+                    self.told_of_damage = true;
+                    let problem = "The file of the history is damaged, so deleted text can stay in it and searches can miss clips.";
+                    (self.reply)(Reply::Problem(problem.into()));
+                }
+            }
             Err(e) if e.may_pass() => self.tidy.try_later(Instant::now()),
             Err(e) => {
                 self.tidy.give_up();
@@ -374,7 +425,7 @@ pub(crate) fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use crate::lang::Lang;
-    use hoardling_core::Source;
+    use hoardling_core::{Origin, Source};
     use hoardling_sys::TooLarge;
     use std::path::Path;
 
@@ -389,6 +440,7 @@ mod tests {
                 }],
                 source_app: None,
                 at: now_ms(),
+                origin: Origin::default(),
             },
             source: Source::default(),
             others: Vec::new(),
@@ -397,6 +449,13 @@ mod tests {
             missing: Vec::new(),
         };
         Job::Capture(Box::new(copied), Arc::new(recording))
+    }
+
+    fn after(idle: Duration) -> Pace {
+        Pace {
+            idle,
+            ..Pace::default()
+        }
     }
 
     #[test]
@@ -411,7 +470,11 @@ mod tests {
             let _ = send.send(reply);
         };
         let keep_trying = 2 * TRY_AGAIN;
-        let jobs = spawn_with(store, &Settings::default(), IDLE, keep_trying, reply).unwrap();
+        let pace = Pace {
+            keep_trying,
+            ..Pace::default()
+        };
+        let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
         let start = Instant::now();
         jobs.send(copy("one")).unwrap();
         match replies.recv_timeout(Duration::from_secs(20)) {
@@ -434,7 +497,7 @@ mod tests {
         let reply = move |reply| {
             let _ = send.send(reply);
         };
-        let jobs = spawn_with(store, &Settings::default(), IDLE, KEEP_TRYING, reply).unwrap();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
         let Job::Capture(mut copied, recording) = copy("one") else {
             panic!("no copy");
         };
@@ -467,7 +530,7 @@ mod tests {
         let reply = move |reply| {
             let _ = send.send(reply);
         };
-        let jobs = spawn_with(store, &Settings::default(), IDLE, KEEP_TRYING, reply).unwrap();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
         // Most of it stays below the limit for a single clip.
         for letter in ["a", "b", "c"] {
             jobs.send(copy(&letter.repeat(MOST_UNSAVED / 5 * 2)))
@@ -493,7 +556,7 @@ mod tests {
         };
         let store = Store::in_memory().unwrap();
         let idle = Duration::from_millis(50);
-        let jobs = spawn_with(store, &settings, idle, KEEP_TRYING, reply).unwrap();
+        let jobs = spawn_with(store, &settings, after(idle), reply).unwrap();
         for text in ["one", "two"] {
             jobs.send(copy(text)).unwrap();
         }
@@ -511,7 +574,7 @@ mod tests {
         };
         let store = Store::in_memory().unwrap();
         let idle = Duration::from_millis(300);
-        let jobs = spawn_with(store, &Settings::default(), idle, KEEP_TRYING, reply).unwrap();
+        let jobs = spawn_with(store, &Settings::default(), after(idle), reply).unwrap();
         for text in ["one", "two"] {
             jobs.send(copy(text)).unwrap();
         }
@@ -556,7 +619,7 @@ mod tests {
             ..Settings::default()
         };
         let idle = Duration::from_millis(300);
-        let jobs = spawn_with(store, &settings, idle, KEEP_TRYING, reply).unwrap();
+        let jobs = spawn_with(store, &settings, after(idle), reply).unwrap();
         for text in ["one", "two", "three"] {
             jobs.send(copy(text)).unwrap();
         }
@@ -566,17 +629,77 @@ mod tests {
         }
         let other = rusqlite::Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
-        // Longer than the store waits for the lock.
-        thread::sleep(idle + Duration::from_secs(3));
+        thread::sleep(idle + Duration::from_secs(1));
         assert!(replies.try_recv().is_err(), "it was told");
         other.execute_batch("COMMIT").unwrap();
-        // The next try is minutes away, but a delete begins the clean-up at once.
-        jobs.send(Job::Delete(Vec::new())).unwrap();
-        for _ in 0..2 {
-            assert!(matches!(next(), Ok(Reply::Changed)));
-        }
+        // Said once it is done, and not for every step.
+        assert!(matches!(next(), Ok(Reply::Changed)));
         let count = "SELECT count(*) FROM clips";
         let left: u32 = other.query_row(count, [], |row| row.get(0)).unwrap();
         assert_eq!(left, 1);
+    }
+    #[test]
+    fn a_deleted_clip_leaves_the_file_when_no_undo_can_bring_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let store = Store::open(&path).unwrap().store;
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let undo = Duration::from_secs(1);
+        let pace = Pace {
+            undo,
+            ..Pace::default()
+        };
+        let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
+        jobs.send(copy("one")).unwrap();
+        let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(next(), Reply::Changed));
+        jobs.send(Job::Delete(vec![ClipId(1)])).unwrap();
+        assert!(matches!(next(), Reply::Changed));
+
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let count = |what: &str| -> u32 {
+            let sql = format!("SELECT count(*) FROM {what}");
+            other.query_row(&sql, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(count("clips WHERE deleted_at IS NOT NULL"), 1);
+        // As if it was deleted that long ago.
+        let long_ago = "UPDATE clips SET deleted_at = 1";
+        other.execute(long_ago, []).unwrap();
+        let start = Instant::now();
+        while count("clips") > 0 || count("meta WHERE key = 'scrub'") > 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "it is still there"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_clip_goes_at_its_own_time_and_not_only_when_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let Job::Capture(copied, _) = copy("secret") else {
+            panic!("no copy");
+        };
+        store.add(&copied.capture).unwrap();
+        store
+            .set_expires_at(&[ClipId(1)], Some(now_ms() + 500))
+            .unwrap();
+        let _jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let gone = replies.recv_timeout(IDLE / 2).unwrap();
+        assert!(matches!(gone, Reply::Changed));
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let count = "SELECT count(*) FROM clips";
+        let left: u32 = other.query_row(count, [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 }

@@ -6,12 +6,12 @@ use hoardling::settings::{Loaded, PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view::{self, Call, View};
 use hoardling::{MainWindow, PreviewKind};
-use hoardling_core::{Capture, Format, Source, Store};
+use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, Model, PhysicalSize, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, SharedString};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::Path;
@@ -201,6 +201,7 @@ fn capture(text: &str) -> Capture {
         formats: vec![format("text/plain", text), format("text/html", text)],
         source_app: None,
         at: UNIX_EPOCH.elapsed().unwrap().as_millis() as i64,
+        origin: Origin::default(),
     }
 }
 
@@ -754,6 +755,7 @@ fn images_are_made_for_the_room_they_have() {
         }],
         source_app: None,
         at: 0,
+        origin: Origin::default(),
     };
     app.fake.copy(capture, vec![Source::default()]);
     app.view.on_event(Event::ClipboardChanged);
@@ -1123,6 +1125,17 @@ fn broken_rule() -> Settings {
 }
 
 #[test]
+fn a_preview_of_code_is_not_empty() {
+    let app = App::open_with(&["one"]);
+    let code = "let one = 1;";
+    // What the window shows is the answer to this.
+    let shown = app
+        .window()
+        .invoke_wrap_code(code.into(), ModelRc::default(), 40);
+    assert_eq!(shown.text, code);
+}
+
+#[test]
 fn changed_settings_count_at_once() {
     let app = App::open_with(&["one"]);
     app.until("its preview", |app| {
@@ -1141,8 +1154,19 @@ fn changed_settings_count_at_once() {
         ..Settings::default()
     };
     settings.keys.bind("delete", Some("F8")).unwrap();
+    settings.keys.bind("settings", Some("F9")).unwrap();
+    settings.keys.bind("paste-row:2", Some("F10")).unwrap();
+    let held = if cfg!(target_os = "macos") {
+        "Cmd+,"
+    } else {
+        "Ctrl+,"
+    };
+    assert_eq!(app.window().get_settings().key, held);
+    assert_eq!(app.window().get_row_keys().row_data(1).unwrap(), "2");
     app.view.change_settings(settings.clone());
 
+    assert_eq!(app.window().get_settings().key, "F9");
+    assert_eq!(app.window().get_row_keys().row_data(1).unwrap(), "");
     assert!(gate.control_on.load(Ordering::SeqCst));
     assert_eq!(app.fake.hotkeys()[&1], "Ctrl+Alt+H");
     let wanted = app.window().global::<hoardling::Theme>().get_wanted();
@@ -1455,7 +1479,7 @@ fn a_hotkey_that_is_taken_is_tried_again() {
         app.view.close();
         notice
     };
-    let taken = "The hotkey for “Hotkey for the window” does not work: it is already used by another program or hotkey. Choose other keys in the settings.";
+    let taken = "The hotkey for “Hotkey for the window” does not work: another program or hotkey already uses it. Choose other keys in the settings.";
     assert_eq!(notice(&app), taken);
     // It has been said.
     assert_eq!(notice(&app), "");
@@ -1493,7 +1517,7 @@ fn app_that_cannot(call: &'static str) -> App {
 fn win_v_that_cannot_be_had_is_told() {
     let app = app_that_cannot("take_win_v");
     app.view.open();
-    let why = "Win+V does not work: refused for a test.";
+    let why = "The hotkey for “Open with Win+V” does not work: the system did not accept it. Turn “Open with Win+V” off and on again in the settings, then sign in to Windows again.";
     assert_eq!(app.window().get_notice(), why);
 }
 
@@ -1678,6 +1702,7 @@ fn the_preview_shows_when_the_clip_was_copied_again() {
         formats: vec![format("text/plain", "one")],
         source_app: None,
         at: 0,
+        origin: Origin::default(),
     };
     app.fake.copy(capture, vec![Source::default()]);
     app.view.on_event(Event::ClipboardChanged);

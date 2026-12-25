@@ -2,7 +2,7 @@
 
 use hoardling::settings::Settings;
 use hoardling::view::{self, View};
-use hoardling_core::{Capture, Format, Source, Store};
+use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::Event;
 use hoardling_sys::fake::Fake;
 use std::path::Path;
@@ -23,6 +23,7 @@ fn copy_and_quit(fake: &Fake, history: &Path) -> Duration {
         }],
         source_app: None,
         at: 0,
+        origin: Origin::default(),
     };
     fake.copy(capture, vec![Source::default()]);
     view.on_event(Event::ClipboardChanged);

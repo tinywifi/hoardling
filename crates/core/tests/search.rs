@@ -1,4 +1,6 @@
-use hoardling_core::{Added, Capture, Expiry, Format, Kind, Match, Query, QueryError, Store};
+use hoardling_core::{
+    Added, Capture, Expiry, Format, Kind, Match, Origin, Pin, Query, QueryError, Store,
+};
 
 use std::time::{Duration, Instant};
 
@@ -13,6 +15,7 @@ fn clip(text: &str, app: Option<&str>, at: i64) -> Capture {
         }],
         source_app: app.map(str::to_string),
         at,
+        origin: Origin::default(),
     }
 }
 
@@ -149,6 +152,7 @@ fn filters_combine() {
         }],
         source_app: Some("firefox.exe".into()),
         at: NOW - DAY,
+        origin: Origin::default(),
     };
     assert!(matches!(store.add(&png).unwrap(), Added::New(_)));
 
@@ -218,7 +222,7 @@ fn deleted_and_expired_clips_are_not_found() {
         max_clips: None,
         max_age_days: Some(1),
     };
-    assert_eq!(store.expire(&rule, NOW).unwrap(), 1);
+    assert!(!store.expire(&rule, NOW).unwrap());
     assert_eq!(find(&store, "unique"), ["gamma unique"]);
     assert!(find(&store, "beta").is_empty());
     assert!(find(&store, "/beta/").is_empty());
@@ -241,6 +245,7 @@ fn file_lists_are_searched_by_name() {
         }],
         source_app: None,
         at: NOW,
+        origin: Origin::default(),
     };
     store.add(&files).unwrap();
     assert_eq!(find(&store, "budget-2026").len(), 1);
@@ -598,5 +603,184 @@ fn only_clips_the_search_asked_about_count_as_cut() {
         assert!(!cut("since:1d", 10), "{word}");
         // Two newer clips fill the list before the long one is reached.
         assert!(!cut("", 2), "{word}");
+    }
+}
+
+fn clip_from(text: &str, window: &str, page: &str) -> Capture {
+    Capture {
+        origin: Origin {
+            window_title: Some(window.into()),
+            page_address: Some(page.into()),
+        },
+        ..clip(text, Some("Проводник.exe"), NOW)
+    }
+}
+
+#[test]
+fn is_kept_filters() {
+    let mut store = store_with(&["one", "two", "three", "is:odd"]);
+    let ids: Vec<_> = store.recent(10, None).unwrap();
+    let id = |name: &str| ids.iter().find(|r| r.preview == name).unwrap().id;
+    store.set_keep(&[id("one")], true).unwrap();
+    store.set_pin(&[id("three")], Some(Pin::Bottom)).unwrap();
+    assert_eq!(find(&store, "is:kept"), ["three", "one"]);
+    assert_eq!(find(&store, "IS:Kept thr"), ["three"]);
+    assert_eq!(find(&store, "is:kept /o/"), ["one"]);
+    // Anything else after "is:" is ordinary text.
+    assert_eq!(find(&store, "is:odd"), ["is:odd"]);
+    assert!(find(&store, "is:pinned").is_empty());
+}
+
+#[test]
+fn window_filter_ignores_case_in_cyrillic() {
+    let mut store = Store::in_memory().unwrap();
+    store
+        .add(&clip_from(
+            "one",
+            "Входящие — Почта",
+            "https://a.example/Путь",
+        ))
+        .unwrap();
+    store
+        .add(&clip_from("two", "ΟΔΥΣΣΕΑΣ 100%", "https://b.example/x_y"))
+        .unwrap();
+    store
+        .add(&clip_from("three", "DİYARBAKIR", "https://c.example/xzy"))
+        .unwrap();
+    for (query, expected) in [
+        ("window:ПОЧТА", "one"),
+        ("window:\"входящие — п\"", "one"),
+        ("window:οδυσσεας", "two"),
+        ("window:Οδυσσεασ", "two"),
+        ("window:100%", "two"),
+        ("window:diyarbakır", "three"),
+        ("window:diyarbakir", "three"),
+        ("page:ПУТЬ", "one"),
+        ("page:B.EXAMPLE", "two"),
+        ("page:x_y", "two"),
+        ("window:почта page:a.ex o", "one"),
+    ] {
+        assert_eq!(find(&store, query), [expected], "{query}");
+    }
+    assert_eq!(find(&store, "app:ПРОВОД").len(), 3);
+    for query in ["window:0_", "page:почта", "window:%%"] {
+        assert!(find(&store, query).is_empty(), "{query}");
+    }
+    store.add(&clip("no origin", None, NOW)).unwrap();
+    assert!(find(&store, "window:o page:o app:o").is_empty());
+}
+
+#[test]
+fn since_accepts_a_time() {
+    let q = Query::parse("since:2026-12-25T14:30 until:2026-12-25T15:00", NOW, 420).unwrap();
+    let midnight = 1_798_131_600_000;
+    let hour = 3_600_000;
+    assert_eq!(q.after, Some(midnight + 14 * hour + hour / 2));
+    assert_eq!(q.before, Some(midnight + 15 * hour));
+    let q = Query::parse("since:2026-12-25t00:00", NOW, 420).unwrap();
+    assert_eq!(q.after, Some(midnight));
+    for bad in [
+        "since:2026-12-25T24:00",
+        "since:2026-12-25T14:60",
+        "since:2026-12-25T14",
+        "since:2026-12-25T",
+        "since:2026-12-25T-1:00",
+        "since:2026-13-25T14:30",
+        "since:T14:30",
+        "until:2026-12-25T1:2:3",
+    ] {
+        assert!(
+            matches!(Query::parse(bad, NOW, 0), Err(QueryError::Filter { .. })),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn letters_match_in_every_case() {
+    let store = store_with(&["Входящие", "ΟΔΥΣΣΕΑΣ", "İstanbul", "ISPARTA", "ılık çay"]);
+    for (word, queries) in [
+        ("Входящие", ["ВХОДЯЩИЕ", "вх", "вход*ИЕ", "/ВХОД/"]),
+        ("ΟΔΥΣΣΕΑΣ", ["οδυσσεας", "ας", "οδ*ας", "/εας/"]),
+        ("İstanbul", ["istanbul", "ıSTANBUL", "ist*UL", "İSTANBUL"]),
+        ("ISPARTA", ["ısparta", "isparta", "İSP*ta", "ıSPA"]),
+        ("ılık çay", ["ILIK", "ilik", "İL", "ıl*ÇAY"]),
+    ] {
+        for query in queries {
+            assert_eq!(find(&store, query), [word], "{query}");
+        }
+    }
+}
+
+#[test]
+fn an_empty_filter_does_not_panic() {
+    let mut store = store_with(&["one"]);
+    store.add(&clip("two", Some("app"), NOW)).unwrap();
+    let mut q = Query::parse("", NOW, 0).unwrap();
+    q.app = Some(String::new());
+    assert_eq!(store.search(&q, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn filters_inside_a_pattern_belong_to_it() {
+    let store = store_with(&["/x in:y z", "see in:y/ app:q", "other"]);
+    assert_eq!(find(&store, "/x in:y/"), ["/x in:y z"]);
+    assert_eq!(find(&store, "  /in:y. app:q/ "), ["see in:y/ app:q"]);
+    let q = Query::parse("/x in:y window:z/", NOW, 0).unwrap();
+    assert_eq!((q.group, q.window), (None, None));
+    // Outside the slashes they are filters as before.
+    assert_eq!(find(&store, "/x/ kind:text"), ["/x in:y z"]);
+    assert!(find(&store, "kind:image /x/").is_empty());
+}
+
+#[test]
+fn a_filter_alone_keeps_to_the_time_budget() {
+    let mut store = Store::in_memory().unwrap();
+    for i in 0..2000 {
+        store
+            .add(&clip_from(&format!("clip {i}"), "a", "b"))
+            .unwrap();
+    }
+    let filters = ["app:none", "window:none", "page:none", "window:none /x/"];
+    store.set_search_budget(std::time::Duration::from_secs(60));
+    for input in filters {
+        let q = Query::parse(input, NOW, 0).unwrap();
+        let found = store.search_report(&q, 10).unwrap();
+        assert!(found.rows.is_empty() && !found.cut_short, "{input}");
+    }
+    assert_eq!(find(&store, "window:A page:B").len(), 100);
+
+    store.set_search_budget(std::time::Duration::ZERO);
+    for input in filters {
+        let q = Query::parse(input, NOW, 0).unwrap();
+        assert!(store.search_report(&q, 10).unwrap().cut_short, "{input}");
+    }
+    // The limit is only for that search. What follows has all the time it needs.
+    assert_eq!(store.recent(2000, None).unwrap().len(), 2000);
+    assert_eq!(find(&store, "clip 1999").len(), 1);
+}
+
+#[test]
+fn kept_clips_are_found_through_their_own_index() {
+    let store = store_with(&["a"]);
+    let q = Query::parse("is:kept", NOW, 0).unwrap();
+    let plan = store.explain_scan(&q).unwrap().join("\n");
+    assert!(plan.contains("clips_kept"), "{plan}");
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+}
+
+#[test]
+fn debug_output_hides_where_a_clip_came_from() {
+    let mut store = Store::in_memory().unwrap();
+    let copied = clip_from("one", "Inbox", "https://a.example/");
+    let Added::New(id) = store.add(&copied).unwrap() else {
+        panic!("not new")
+    };
+    let details = store.details(id).unwrap().unwrap();
+    assert_eq!(details.origin, copied.origin);
+    for shown in [format!("{details:?}"), format!("{copied:?}")] {
+        assert!(shown.contains("Origin"), "{shown}");
+        assert!(!shown.contains("Inbox"), "{shown}");
+        assert!(!shown.contains("a.example"), "{shown}");
     }
 }

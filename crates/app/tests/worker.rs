@@ -4,8 +4,9 @@ use hoardling::preview::Content;
 use hoardling::recording::Recording;
 use hoardling::settings::Settings;
 use hoardling::worker::{self, Job, Reply};
-use hoardling_core::{Capture, ClipId, Format, Row, Source, Store};
+use hoardling_core::{Capture, ClipId, Format, Origin, Row, Source, Store};
 use hoardling_sys::Copied;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -80,6 +81,7 @@ fn capture(formats: &[(&str, &[u8])]) -> Capture {
         formats: formats.collect(),
         source_app: None,
         at: now(),
+        origin: Origin::default(),
     }
 }
 
@@ -372,7 +374,11 @@ const SECRET: &str = "correct horse battery staple";
 
 fn holds_secret(dir: &Path) -> bool {
     // The third file holds only page numbers, and Windows refuses to read it while it is locked.
-    let contents = ["clips.db", "clips.db-wal"].map(|name| fs::read(dir.join(name)).unwrap());
+    let contents = ["clips.db", "clips.db-wal"].map(|name| match fs::read(dir.join(name)) {
+        // The log is gone while no history is open.
+        Err(e) if e.kind() == ErrorKind::NotFound && name != "clips.db" => Vec::new(),
+        data => data.unwrap(),
+    });
     contents
         .iter()
         .any(|data| data.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()))
@@ -387,14 +393,19 @@ fn wait_until_gone(dir: &Path) {
 }
 
 #[test]
-fn deleted_text_soon_leaves_the_file() {
+fn text_that_was_deleted_leaves_the_file_with_the_next_start() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("clips.db")).unwrap().store;
-    let worker = Worker::with(store, &Settings::default());
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
     worker.store(&[("text/plain", SECRET.as_bytes())]);
-    assert!(holds_secret(dir.path()));
     let id = worker.list("")[0].id;
     worker.send(Job::Delete(vec![id]));
+    assert!(matches!(worker.next(), Reply::Changed));
+    worker.send(Job::Stop);
+    assert!(matches!(worker.next(), Reply::Stopped));
+    // Until then the person can take it back.
+    assert!(holds_secret(dir.path()));
+    let _worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
     wait_until_gone(dir.path());
 }
 

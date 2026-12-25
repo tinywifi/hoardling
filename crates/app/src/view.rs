@@ -1,8 +1,8 @@
 use crate::cli::Command;
 use crate::clipboard::{self, Done, Requests, is_late};
+use crate::cues;
 use crate::direction::is_rtl;
-use crate::footer;
-use crate::health::{self, Health};
+use crate::health::{self, Health, HotkeyFault, Unlogged};
 use crate::instance::{Answer, wait_for_the_end};
 use crate::lang::Lang;
 use crate::preview::{Content, Preview};
@@ -367,7 +367,7 @@ impl View {
             }));
         }
         if let Some(window) = &*self.window.borrow() {
-            set_theme(window, settings.theme);
+            dress(window, &settings);
         }
         if let Some(window) = self.window() {
             self.show_keys(&window);
@@ -419,28 +419,31 @@ impl View {
 
     /// Gives the sentences about those that are still missing.
     fn set_missing_keys(&self) -> Vec<String> {
-        let (mut refused, mut other) = (Vec::new(), Vec::new());
+        let mut refused = Vec::new();
         self.missing_keys.borrow_mut().retain(|id| {
-            let (command, name, set) = match *id {
+            let (command, keys, set) = match *id {
                 WINDOW_KEY => {
-                    let keys = &self.loaded.borrow().settings.hotkey;
-                    let set = self.platform.set_hotkey(WINDOW_KEY, keys);
-                    ("hotkey", "The hotkey", set)
+                    let keys = self.loaded.borrow().settings.hotkey.clone();
+                    let set = self.platform.set_hotkey(WINDOW_KEY, &keys);
+                    ("hotkey", keys, set)
                 }
-                _ => ("win-v", "Win+V", self.take_win_v()),
+                _ => ("win-v", "Win+V".into(), self.take_win_v()),
             };
-            match set {
-                Ok(()) => return false,
-                Err(Error::Hotkey(keys, why)) => refused.push((command.into(), keys, why)),
-                Err(e) => other.push(sentence(&format!("{name} does not work: {e}"))),
-            }
+            let Err(why) = set else { return false };
+            refused.push(HotkeyFault {
+                command: command.into(),
+                keys: Unlogged(keys),
+                why: why.into(),
+            });
             true
         });
         let mut health = self.health.borrow_mut();
         health.handle(health::Event::Hotkeys(refused));
+        let lang = self.lang.borrow();
         let problems = health.status().hotkeys.iter();
-        other.extend(problems.map(|p| format!("{} {}", p.sentence, p.todo)));
-        other
+        problems
+            .map(|p| format!("{} {}", p.sentence(&lang), p.todo(&lang)))
+            .collect()
     }
 
     /// The program that had a hotkey may have ended since. Says nothing twice.
@@ -577,7 +580,9 @@ impl View {
 
     fn build(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
         let window = MainWindow::new()?;
-        set_theme(&window, self.loaded.borrow().settings.theme);
+        dress(&window, &self.loaded.borrow().settings);
+        // Without an answer a preview of code stays empty.
+        window.on_wrap_code(cues::wrap_code);
         if let Some(size) = self.size.get() {
             window.window().set_size(size);
         }
@@ -845,7 +850,7 @@ impl View {
     }
 
     fn show_keys(&self, window: &MainWindow) {
-        window.set_keys(footer::hints(window, &self.loaded.borrow().settings.keys));
+        window.set_keys(cues::hints(window, &self.loaded.borrow().settings.keys));
     }
 
     fn on_search(&self) {
@@ -1023,12 +1028,15 @@ fn language(settings: &Settings) -> Arc<Lang> {
     Arc::new(Lang::new(&settings.language, &ui_languages()))
 }
 
-fn set_theme(window: &MainWindow, theme: settings::Theme) {
-    window.global::<Theme>().set_wanted(match theme {
+/// What the window shows of the settings whatever is in it.
+fn dress(window: &MainWindow, settings: &Settings) {
+    window.global::<Theme>().set_wanted(match settings.theme {
         settings::Theme::System => ColorScheme::Unknown,
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
+    window.set_settings(cues::key_hint("settings", "", &settings.keys));
+    window.set_row_keys(cues::row_keys(&settings.keys));
 }
 
 fn selected(window: &MainWindow) -> usize {
@@ -1135,6 +1143,7 @@ fn preview_data(row: &Row, preview: Preview, fixed_width: bool) -> PreviewData {
             let files = files.into_iter().map(|file| PreviewFile {
                 name: file.name.into(),
                 folder: file.folder.into(),
+                ..Default::default()
             });
             data.files = ModelRc::new(files.collect::<VecModel<_>>());
         }

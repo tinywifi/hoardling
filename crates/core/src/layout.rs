@@ -1,0 +1,195 @@
+//! Tells a history that only Hoardling has written from one that holds something else as well.
+
+use crate::Error;
+use crate::limit::{LIMIT, within};
+use crate::store::MIGRATIONS;
+use rusqlite::Connection;
+
+/// Whether the history holds the tables and indexes that Hoardling makes, each
+/// as Hoardling makes it, and nothing more. A trigger in a file from outside
+/// would change later clips, and a condition in a table can take hours to check.
+///
+/// A history of an older layout is compared with that layout, and one of a newer
+/// Hoardling is [`Error::NewerSchema`]. This says nothing about the clips
+/// themselves or about damage.
+///
+/// No history of ours takes long, however many clips it holds. After 10 seconds
+/// this gives up with the error code `OperationInterrupted`.
+pub fn holds_only_ours(conn: &mut Connection) -> Result<bool, Error> {
+    within(conn, LIMIT, compare)?
+}
+
+fn compare(conn: &Connection) -> Result<bool, Error> {
+    let found: i64 = conn.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
+    let supported = MIGRATIONS.len();
+    if found > supported as i64 {
+        let supported = supported as i64;
+        return Err(Error::NewerSchema { found, supported });
+    }
+    if found < 1 {
+        return Ok(false);
+    }
+    let empty = Connection::open_in_memory()?;
+    for sql in &MIGRATIONS[..found as usize] {
+        empty.execute_batch(sql)?;
+    }
+    Ok(entries(conn)? == entries(&empty)?)
+}
+
+/// Kind, name, table and definition of everything in a database. The builds of
+/// Hoardling did not all break the lines of a definition in the same places.
+/// Far more than a layout has, and no endless list.
+fn entries(conn: &Connection) -> rusqlite::Result<Vec<[String; 4]>> {
+    conn.prepare(
+        "SELECT type, name, tbl_name, coalesce(sql, '') FROM main.sqlite_schema
+         ORDER BY type, name, tbl_name, sql LIMIT 1000",
+    )?
+    .query_map([], |r| {
+        let sql: String = r.get(3)?;
+        let words: Vec<&str> = sql.split_ascii_whitespace().collect();
+        Ok([r.get(0)?, r.get(1)?, r.get(2)?, words.join(" ")])
+    })?
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::limit::tests::make_endless;
+    use crate::{Capture, Format, Origin, Store, lock};
+    use rusqlite::ErrorCode;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// A history that has been in use, and is closed.
+    fn used(dir: &Path) -> PathBuf {
+        let path = dir.join("history.db");
+        let mut store = Store::open(&path).unwrap().store;
+        for text in ["first words", "second words"] {
+            let formats = vec![Format {
+                name: "text/plain".into(),
+                data: text.into(),
+            }];
+            let capture = Capture {
+                formats,
+                source_app: None,
+                at: 1000,
+                origin: Origin::default(),
+            };
+            store.add(&capture).unwrap();
+        }
+        path
+    }
+
+    /// The same history with `sql` run on it.
+    fn with(sql: &str) -> Connection {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = Connection::open_in_memory().unwrap();
+        let from = used(dir.path());
+        let from = Connection::open(from).unwrap();
+        copy.execute_batch(MIGRATIONS[0]).unwrap();
+        for sql in &MIGRATIONS[1..] {
+            copy.execute_batch(sql).unwrap();
+        }
+        let version = MIGRATIONS.len() as i64;
+        copy.pragma_update(None, "user_version", version).unwrap();
+        assert_eq!(entries(&copy).unwrap(), entries(&from).unwrap());
+        copy.execute_batch(sql).unwrap();
+        copy
+    }
+
+    #[test]
+    fn a_history_of_ours_passes_also_as_a_copy_and_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = used(dir.path());
+        let copy = dir.path().join("copy.db");
+        let mut conn = Connection::open(&path).unwrap();
+        assert!(holds_only_ours(&mut conn).unwrap());
+        conn.execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+            .unwrap();
+        drop(conn);
+        assert!(holds_only_ours(&mut Connection::open(&copy).unwrap()).unwrap());
+
+        let key = lock::encrypt(&path, "password").unwrap();
+        let mut conn = Connection::open(&path).unwrap();
+        key.apply(&conn).unwrap();
+        assert!(holds_only_ours(&mut conn).unwrap());
+        conn.execute_batch("CREATE TRIGGER t AFTER DELETE ON clips BEGIN SELECT 1; END;")
+            .unwrap();
+        assert!(!holds_only_ours(&mut conn).unwrap());
+        drop(conn);
+        lock::decrypt(&path, &key).unwrap();
+        assert!(!holds_only_ours(&mut Connection::open(&path).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn anything_else_in_the_file_is_noticed() {
+        assert!(holds_only_ours(&mut with("")).unwrap());
+        for sql in [
+            "CREATE TRIGGER t AFTER INSERT ON formats BEGIN
+                 UPDATE formats SET data = 'other' WHERE id = new.id;
+             END;",
+            "CREATE VIEW v AS SELECT * FROM clips;",
+            "CREATE TABLE kept (data BLOB);",
+            "CREATE INDEX i ON clips(preview);",
+            "CREATE VIRTUAL TABLE more USING fts5(text);",
+            "DROP INDEX clips_hash;",
+            "DROP INDEX clips_hash; CREATE INDEX clips_hash ON clips(hash);",
+            "DROP TABLE meta;
+             CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL CHECK (value > 0))
+             WITHOUT ROWID;",
+            // Names that belong to SQLite itself hide nothing.
+            "PRAGMA writable_schema = ON;
+             INSERT INTO sqlite_schema VALUES ('trigger', 'sqlite_sequence', 'formats', 0,
+                 'CREATE TRIGGER t AFTER INSERT ON formats BEGIN SELECT 1; END');",
+            "PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET sql = replace(sql, 'INTEGER NOT NULL', 'INTEGER')
+                 WHERE name = 'clips';",
+            // SQLite takes this kind of space for a letter.
+            "PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET sql = replace(sql, 'kind INTEGER', 'kind' || char(160) || 'INTEGER')
+                 WHERE name = 'clips';",
+        ] {
+            assert!(!holds_only_ours(&mut with(sql)).unwrap(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn an_endless_list_of_tables_is_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = used(dir.path());
+        make_endless(&path);
+        let mut conn = Connection::open(&path).unwrap();
+        let started = Instant::now();
+        let given_up = within(&mut conn, Duration::from_millis(200), compare).unwrap();
+        assert!(
+            matches!(&given_up, Err(Error::Db(e))
+                if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)),
+            "{given_up:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(9));
+    }
+
+    // A backup of an older Hoardling can be restored, and the store then changes its layout.
+    #[test]
+    fn every_layout_is_compared_with_itself() {
+        for version in 1..=MIGRATIONS.len() {
+            let mut conn = Connection::open_in_memory().unwrap();
+            for sql in &MIGRATIONS[..version] {
+                conn.execute_batch(sql).unwrap();
+            }
+            let set =
+                |conn: &Connection, n: i64| conn.pragma_update(None, "user_version", n).unwrap();
+            set(&conn, version as i64);
+            assert!(holds_only_ours(&mut conn).unwrap(), "{version}");
+            for not_a_layout in [0, -1] {
+                set(&conn, not_a_layout);
+                assert!(!holds_only_ours(&mut conn).unwrap());
+            }
+            let newer = MIGRATIONS.len() as i64 + 1;
+            set(&conn, newer);
+            let refused = holds_only_ours(&mut conn);
+            assert!(matches!(refused, Err(Error::NewerSchema { found, .. }) if found == newer));
+        }
+    }
+}

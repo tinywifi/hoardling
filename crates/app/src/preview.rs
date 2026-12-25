@@ -1,5 +1,5 @@
 use hoardling_core::transform::hex_colour;
-use hoardling_core::{Capture, Format, Kind, percent_decode};
+use hoardling_core::{Capture, Format, Kind, Origin, percent_decode};
 use png::Transformations;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::borrow::Cow;
@@ -50,6 +50,7 @@ impl Preview {
             formats,
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         };
         Some(match clip.kind() {
             Kind::Text => text(&data(&clip, "text/plain")),

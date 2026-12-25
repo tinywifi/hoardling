@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hoardling_core::{Capture, Format, Source, Wanted, is_blank_text};
+use hoardling_core::{Capture, Format, Origin, Source, Wanted, is_blank_text};
 
 use crate::Error;
 
@@ -215,6 +215,7 @@ pub(crate) fn assemble(
         formats,
         source_app: source_app(&source, cfg!(target_os = "macos")),
         at: now_ms(),
+        origin: Origin::default(),
     };
     if capture.formats.iter().all(|format| format.data.is_empty()) || is_placeholder(&capture) {
         return Ok(None);

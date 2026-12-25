@@ -341,7 +341,7 @@ mod tests {
     use super::*;
     use crate::lang::Lang;
     use crate::settings::Settings;
-    use hoardling_core::Capture;
+    use hoardling_core::{Capture, Origin};
     use hoardling_sys::fake::Fake;
     use hoardling_sys::{Copied, Fields, Platform};
     use std::path::Path;
@@ -358,6 +358,7 @@ mod tests {
             formats: clip(text).to_vec(),
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         };
         let source = Source {
             program: Some(program.into()),

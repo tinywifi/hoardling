@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const FILE: &str = "log.txt";
+pub(crate) const FILE: &str = "log.txt";
 const MOST_LINES: usize = 200;
 const LONGEST_NOTE: usize = 500;
 const MOST_BYTES: u64 = 256 * 1024;
