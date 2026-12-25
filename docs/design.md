@@ -97,7 +97,8 @@ of those win over "keep". History can be cleared when Hoardling quits.
 
 An encrypted history is a SQLCipher file with a random key. `<history>.key` beside
 it holds that key, wrapped with the password, and with the login as well if that is
-switched on. A new password rewrites only this small file. Turning encryption on or
+switched on. A new password rewrites only this small file, and the one of a copy from
+before an update, which has the same key. Turning encryption on or
 off writes a second history, checks it and swaps it in, so a crash or a full disk
 leaves the old one in place. The readable file is then overwritten and deleted,
 and so is a readable copy from before an update, except where such a copy has to

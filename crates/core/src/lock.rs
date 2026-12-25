@@ -254,20 +254,22 @@ pub fn set_login_blob(db: &Path, blob: Option<&[u8]>) -> Result<(), LockError> {
     let _alone = alone(db)?;
     let mut file = KeyFile::read(db)?;
     file.set("login", blob.map(hex));
-    file.write(db)
+    file.write_all(db)
 }
 
-/// Rewrites the key file only. The key itself stays, so whoever has an old copy of the key file
-/// and the old password can still open the history.
+/// Rewrites the key file, and those of the copies from before an update. The key itself stays, so
+/// whoever has an old copy of the key file from elsewhere, for example from a backup, and the old
+/// password can still open the history.
 ///
 /// After an error, the new password can already be the valid one, because the file is flushed once
-/// more after it took its place. `unlock` tells which one it is.
+/// more after it took its place. `unlock` tells which one it is. If that says the new one, all the
+/// others have it, too.
 pub fn change_password(db: &Path, key: &DbKey, password: &str) -> Result<(), LockError> {
     let _alone = alone(db)?;
     let mut file = KeyFile::read(db)?;
     file.confirm(key)?;
     file.set("password", Some(wrap(key, password)?));
-    file.write(db)
+    file.write_all(db)
 }
 
 /// Needs a closed history and free space for a second one. If it fails, the old history is still
@@ -619,6 +621,27 @@ impl KeyFile {
             Some(check) if check == key.check() => Ok(()),
             _ => Err(LockError::WrongKey),
         }
+    }
+
+    // Also beside all of this history that was set aside or copied. They have the same key, so an
+    // old password that opens one of them opens the history of today. This comes last: after an
+    // error or a crash the old password counts, and nobody takes it for changed.
+    fn write_all(&self, db: &Path) -> Result<(), LockError> {
+        for aside in before_update::asides(db) {
+            match KeyFile::read(&aside.path) {
+                Ok(its)
+                    if self
+                        .0
+                        .iter()
+                        .any(|l| l.starts_with("check ") && its.0.contains(l)) =>
+                {
+                    self.write(&aside.path)?;
+                }
+                Err(LockError::Io(e)) => return Err(e.into()),
+                _ => {}
+            }
+        }
+        self.write(db)
     }
 
     fn write(&self, db: &Path) -> Result<(), LockError> {

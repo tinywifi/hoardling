@@ -679,6 +679,46 @@ fn a_history_with_a_damaged_beginning_keeps_its_copy() {
     assert_eq!(plain_copy(&db), Some(copy));
 }
 
+// The key of the copy opens the history of today as well.
+#[test]
+fn a_new_password_counts_for_the_copies_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    set_login_blob(&db, Some(b"from the login")).unwrap();
+    let copy = dir.path().join("h.db.before-update-1");
+    let key_of = |db: &Path| dir.path().join(format!("{}.key", db.display()));
+    fs::copy(&db, &copy).unwrap();
+    fs::copy(key_of(&db), key_of(&copy)).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let of_another = dir.path().join("h.db.before-update-2");
+    encrypted(other.path());
+    fs::copy(other.path().join("h.db"), &of_another).unwrap();
+    fs::copy(other.path().join("h.db.key"), key_of(&of_another)).unwrap();
+
+    // Refused as a whole if one of them cannot be read or written.
+    for in_the_way in ["1.key-new", "3.key"] {
+        let in_the_way = dir.path().join(format!("h.db.before-update-{in_the_way}"));
+        fs::create_dir(&in_the_way).unwrap();
+        assert!(change_password(&db, &key, "a new one").is_err());
+        assert!(set_login_blob(&db, None).is_err());
+        assert!(unlock(&db, PASSWORD).is_ok() && login_blob(&db).unwrap().is_some());
+        fs::remove_dir(&in_the_way).unwrap();
+    }
+
+    change_password(&db, &key, "a new one").unwrap();
+    for file in [&db, &copy] {
+        assert!(matches!(
+            unlock(file, PASSWORD),
+            Err(LockError::WrongPassword)
+        ));
+        assert_whole(file, Some(&unlock(file, "a new one").unwrap()));
+        assert!(login_blob(file).unwrap().is_some());
+    }
+    set_login_blob(&db, None).unwrap();
+    assert_eq!(login_blob(&copy).unwrap(), None);
+    assert!(unlock(&of_another, PASSWORD).is_ok());
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn asking_for_a_readable_copy_keeps_the_locks_of_the_history() {
