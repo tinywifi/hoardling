@@ -23,14 +23,15 @@ mod macos {
     use objc2::{AnyThread, MainThreadMarker, define_class, msg_send};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification,
-        NSEventMask, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
-        NSPasteboardType, NSPasteboardWriting, NSRunningApplication, NSStatusWindowLevel,
-        NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
-        NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
-        NSWorkspaceDidWakeNotification,
+        NSEventMask, NSEventTrackingRunLoopMode, NSPasteboard, NSPasteboardItem,
+        NSPasteboardItemDataProvider, NSPasteboardType, NSPasteboardWriting, NSRunningApplication,
+        NSStatusWindowLevel, NSWorkspace,
+        NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceApplicationKey,
+        NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidWakeNotification,
     };
     use objc2_foundation::{
-        NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotificationCenter, NSString,
+        NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotificationCenter,
+        NSRunLoopMode, NSString,
     };
     use std::cell::{Cell, RefCell};
     use std::io::{self, BufRead, BufReader, Write};
@@ -42,6 +43,8 @@ mod macos {
     use std::time::{Duration, Instant};
 
     const PROMISE: &str = "HOARDLING_TEST_PROMISE";
+    /// Instead of keeping the promise.
+    const NEVER: &str = "never";
     const COPY_ALWAYS: &str = "HOARDLING_TEST_COPY_ALWAYS";
     const COPY_SLOWLY: &str = "HOARDLING_TEST_COPY_SLOWLY";
     const SHOW_TYPES: &str = "HOARDLING_TEST_SHOW_TYPES";
@@ -71,7 +74,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 10] = [
+        let tests: [(&str, Test); 12] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -86,6 +89,10 @@ mod macos {
                 unread_formats_are_never_requested,
             ),
             (
+                "a_promise_that_is_not_kept_is_waited_for_once",
+                a_promise_that_is_not_kept_is_waited_for_once,
+            ),
+            (
                 "a_write_that_somebody_gets_in_the_way_of_is_busy",
                 a_write_that_somebody_gets_in_the_way_of_is_busy,
             ),
@@ -96,6 +103,10 @@ mod macos {
             (
                 "every_app_in_front_since_the_last_poll_is_judged",
                 every_app_in_front_since_the_last_poll_is_judged,
+            ),
+            (
+                "a_copy_is_seen_while_a_menu_is_open",
+                a_copy_is_seen_while_a_menu_is_open,
             ),
             (
                 "a_copy_that_is_read_before_its_event_is_waited_for",
@@ -120,12 +131,15 @@ mod macos {
     }
 
     fn run(app: &NSApplication, time: Duration) {
+        // SAFETY: the mode is a constant.
+        run_in(unsafe { NSDefaultRunLoopMode }, app, time);
+    }
+
+    fn run_in(mode: &NSRunLoopMode, app: &NSApplication, time: Duration) {
         let end = Instant::now() + time;
         while Instant::now() < end {
             autoreleasepool(|_| {
                 let soon = NSDate::dateWithTimeIntervalSinceNow(0.02);
-                // SAFETY: the mode is a constant.
-                let mode = unsafe { NSDefaultRunLoopMode };
                 let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(
                     NSEventMask::Any,
                     Some(&soon),
@@ -222,6 +236,11 @@ mod macos {
                 ty: &NSPasteboardType,
             ) {
                 println!("asked {ty}");
+                if std::env::var(PROMISE).is_ok_and(|how| how == NEVER) {
+                    // A program that hangs, without the wait for macOS to give up on it.
+                    thread::sleep(Duration::from_secs(3));
+                    return;
+                }
                 item.setData_forType(&NSData::with_bytes(b"hi"), ty);
             }
         }
@@ -384,8 +403,17 @@ mod macos {
 
     /// What is read of a copy that is only promised, and what was asked of its app.
     fn read_promised(wanted: Wanted, address: bool) -> (Option<Copied>, Vec<String>) {
+        let (read, asked) = read_from(wanted, address, "1");
+        (read.unwrap(), asked)
+    }
+
+    fn read_from(
+        wanted: Wanted,
+        address: bool,
+        how: &str,
+    ) -> (Result<Option<Copied>, Error>, Vec<String>) {
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .env(PROMISE, "1")
+            .env(PROMISE, how)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -416,7 +444,7 @@ mod macos {
         assert_eq!(ready.as_deref(), Ok("ready"));
         assert_eq!(number_after, number, "delivering counted as a change");
         let asked = lines.iter().map(|line| line.replace("asked ", ""));
-        (read.unwrap().unwrap(), asked.collect())
+        (read.unwrap(), asked.collect())
     }
 
     fn unread_formats_are_never_requested(_: &NSApplication) {
@@ -439,6 +467,16 @@ mod macos {
         let (_, asked) = read_promised(Wanted::All, false);
         assert_eq!(asked.len(), 3, "{asked:?}");
         assert!(!asked.iter().any(|ty| ty == OTHER_TYPES[2]));
+    }
+
+    fn a_promise_that_is_not_kept_is_waited_for_once(_: &NSApplication) {
+        let (read, asked) = read_from(Wanted::All, true, NEVER);
+        let Err(Error::Os(why)) = read else {
+            panic!("{read:?}");
+        };
+        // The app is to blame, and not only the settings of macOS.
+        assert!(!why.contains("not letting"), "{why}");
+        assert_eq!(asked, [TEXT]);
     }
 
     /// As when a copy goes into a buffer, or is pasted over at once.
@@ -470,6 +508,20 @@ mod macos {
         assert_eq!(copied.capture.text(), Some("hi"));
         assert_eq!(copied.number, clipboard::change_number());
         assert_eq!(count.get(), 2);
+    }
+
+    fn a_copy_is_seen_while_a_menu_is_open(app: &NSApplication) {
+        let count = Rc::new(Cell::new(0));
+        let counter = count.clone();
+        let _listener = Listener::new(Box::new(move || counter.set(counter.get() + 1))).unwrap();
+        write(text_item());
+        // SAFETY: the mode is a constant. An open menu runs the loop in it.
+        let mode = unsafe { NSEventTrackingRunLoopMode };
+        let until = Instant::now() + Duration::from_secs(3);
+        while count.get() == 0 && Instant::now() < until {
+            run_in(mode, app, Duration::from_millis(50));
+        }
+        assert_eq!(count.get(), 1);
     }
 
     fn every_app_in_front_since_the_last_poll_is_judged(app: &NSApplication) {

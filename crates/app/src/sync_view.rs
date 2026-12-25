@@ -11,7 +11,9 @@ use hoardling_sync::SyncError;
 
 use crate::{
     lang::Lang,
-    peers::{AppCheck, Kinds, Machine, Outgoing, PeerId, Peers, Switches, WhyNot, may_go},
+    peers::{
+        AppCheck, Kinds, Machine, Outgoing, PeerId, Peers, Switches, WhyNot, may_go, plain_name,
+    },
     sync_net::{PORT, PairError, Refusal, SendError, is_local},
 };
 
@@ -70,6 +72,8 @@ sentences!(refusal_key, refusal_keys, Refusal {
     Refusal::FolderFull => Refusal::FolderFull => "sync.refusal.folder-full",
     Refusal::DriveFull => Refusal::DriveFull => "sync.refusal.drive-full",
     Refusal::NoMark => Refusal::NoMark => "sync.refusal.no-mark",
+    Refusal::Link => Refusal::Link => "sync.refusal.link",
+    Refusal::NotPrivate => Refusal::NotPrivate => "sync.refusal.not-private",
     Refusal::NotSaved => Refusal::NotSaved => "sync.refusal.not-saved",
 });
 
@@ -124,27 +128,9 @@ pub fn pair_error(lang: &Lang, error: &PairError) -> String {
     }
 }
 
-/// Longer names are cut.
-const NAME_CHARS: usize = 40;
-
 /// The name another computer gave itself, made fit to stand in a sentence.
 pub fn clean_name(lang: &Lang, name: &str) -> String {
-    // Also characters that take no room or look like a space, some of which count as letters.
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
-    };
-    let shown: String = name.chars().filter(|&c| !hidden(c)).collect();
-    let shown = shown.trim();
-    if !shown.chars().any(char::is_alphanumeric) {
-        return lang.say("sync.nameless", &[]);
-    }
-    if shown.chars().count() <= NAME_CHARS {
-        return shown.to_string();
-    }
-    let mut cut: String = shown.chars().take(NAME_CHARS - 1).collect();
-    cut.push('…');
-    cut
+    plain_name(name).unwrap_or_else(|| lang.say("sync.nameless", &[]))
 }
 
 pub fn name_of(lang: &Lang, peers: &Peers, id: &PeerId) -> Option<String> {
@@ -412,7 +398,11 @@ fn reached(lang: &Lang, last: Option<SystemTime>, now: SystemTime) -> String {
 pub fn open_folder_button(lang: &Lang, refused: Refusal) -> Option<String> {
     let in_the_folder = match refused {
         Refusal::FolderFull | Refusal::DriveFull | Refusal::NotSaved => true,
-        Refusal::KindOff(_) | Refusal::FileKind | Refusal::NoMark => false,
+        Refusal::KindOff(_)
+        | Refusal::FileKind
+        | Refusal::NoMark
+        | Refusal::Link
+        | Refusal::NotPrivate => false,
     };
     in_the_folder.then(|| lang.say("sync.button.open-folder", &[]))
 }
@@ -783,7 +773,7 @@ mod tests {
     use hoardling_sync::Peer;
 
     use super::*;
-    use crate::peers::app_in_history;
+    use crate::peers::{NAME_CHARS, app_in_history};
 
     fn lang(code: &str) -> Lang {
         Lang::new(code, &[])
@@ -816,7 +806,7 @@ mod tests {
     #[rustfmt::skip]
     const WORDS: &[(&str, &str, &str)] = &[
         ("sync.send.not-found", "at its address", "unter seiner Adresse"),
-        ("sync.send.refused", "as files are at first", "wie Dateien am Anfang"),
+        ("sync.send.refused", "as files are at first", "anfangs auch bei Dateien"),
         ("sync.send.no-answer", "did not answer", "nicht geantwortet"),
         ("sync.send.wrong-key", "may not be paired", "nicht mehr gekoppelt"),
         ("sync.send.cancelled", "Sending was cancelled", "Senden wurde abgebrochen"),
@@ -827,7 +817,7 @@ mod tests {
         ("sync.why.kind-off-images", "Sending images", "von Bildern an den anderen"),
         ("sync.why.kind-off-files", "Sending files", "von Dateien an den anderen"),
         ("sync.why.app", "all its clips can be sent", "alle ihre Clips"),
-        ("sync.why.app-unknown", "cannot be told", "nicht erkennen"),
+        ("sync.why.app-unknown", "cannot tell", "nicht erkennen"),
         ("sync.why.received", "came from another computer", "kam von einem anderen"),
         ("sync.why.only-by-hand", "to the other computer only when you send", "nur dann an den anderen Computer"),
         ("sync.why.wipe", "stay on both computers", "auf beiden Computern bleiben"),
@@ -844,6 +834,8 @@ mod tests {
         ("sync.refusal.folder-full", "2 GB", "2 GB"),
         ("sync.refusal.drive-full", "is full", "ist voll"),
         ("sync.refusal.no-mark", "cannot mark", "kennzeichnen"),
+        ("sync.refusal.link", "is a link", "eine Verknüpfung zu"),
+        ("sync.refusal.not-private", "from other accounts", "vor anderen Konten"),
         ("sync.refusal.not-saved", "could not be saved", "nicht im Ordner"),
         ("sync.pair.not-found", "No computer can be reached", "kein Computer erreichbar"),
         ("sync.pair.refused", "Nothing is waiting", "wartet nichts"),
@@ -1677,10 +1669,15 @@ mod tests {
             let button = open_folder_button(&lang, why);
             assert_eq!(button.as_deref(), Some("Open the folder"), "{why:?}");
         }
-        for why in [Refusal::FileKind, Refusal::NoMark] {
+        for why in [
+            Refusal::FileKind,
+            Refusal::NoMark,
+            Refusal::Link,
+            Refusal::NotPrivate,
+        ] {
             assert_eq!(open_folder_button(&lang, why), None, "{why:?}");
         }
-        let large = "A clip from Desk was larger than your limit and was not kept. Raise \"Largest clip\" to keep such clips.";
+        let large = "A clip from Desk was larger than your limit and was not kept. Raise “Maximum clip size” to keep such clips.";
         assert_eq!(
             Reach::default()
                 .too_large(&lang, &peers, &id, at(0))
@@ -1785,7 +1782,7 @@ mod tests {
         let id = machine.id;
         let mut reach = Reach::default();
         let told = reach.too_large(&lang, &peers, &id, at(0)).unwrap();
-        assert!(told.contains("Largest clip"), "{told}");
+        assert!(told.contains("Maximum clip size"), "{told}");
         assert_eq!(reach.too_large(&lang, &peers, &id, at(60)), None);
         assert!(reach.too_large(&lang, &peers, &id, at(61)).is_some());
     }
@@ -1797,12 +1794,18 @@ mod tests {
         for (code, words) in [
             (
                 "en",
-                ["cannot be told", "wiped", "64 MB", "folder", "shortcut"],
+                [
+                    "excluded or unknown",
+                    "wiped",
+                    "64 MB",
+                    "folder",
+                    "shortcut",
+                ],
             ),
             (
                 "de",
                 [
-                    "nicht erkennen",
+                    "ausgeschlossen oder unbekannt",
                     "gelöscht",
                     "64 MB",
                     "Ordner",

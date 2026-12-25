@@ -1,7 +1,8 @@
 # Sync protocol
 
 Two of a person's own machines are paired once with a short code. After that they
-can send clips to each other over the local network. The code is in `crates/sync`.
+can send clips to each other over the local network, or over a private one such as
+Tailscale. A public address is refused. The code is in `crates/sync`.
 It works over any stream and opens no sockets itself.
 
 Every message is a frame: a length in two bytes, big end first, then that many
@@ -160,7 +161,9 @@ Accepting files is off for a new machine, and sending them is on. When accepting
 
 - Files go into one folder, which only the user can open. It is made when the first file
   arrives. If it is there already, it is made private again when sync starts, before the
-  first connection is taken. It holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
+  first connection is taken, and the user becomes its owner. If it is a link, or on a drive
+  that cannot keep files private, files are refused and the user is told why.
+- The folder holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
   not fit are refused.
 - The name loses its path, characters that Windows does not allow, and characters that
   turn the reading direction. A file that is there already is never replaced.

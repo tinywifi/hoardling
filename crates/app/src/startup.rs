@@ -138,7 +138,8 @@ pub fn history_place(volume: Volume) -> HistoryPlace {
 }
 
 /// Makes the folder if needed and writes a file in it. Do not call it for a
-/// folder that `history_place` refused.
+/// folder that `history_place` refused, nor before `instance::claim`, which
+/// closes the folder to other accounts.
 pub fn check_writable(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let probe = dir.join(format!("write-test-{}", std::process::id()));

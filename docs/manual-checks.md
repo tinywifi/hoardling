@@ -45,6 +45,44 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   second is still on the clipboard.
 - [ ] Turn on wipe after one paste for a clip and paste it. **Expected:** it
   pastes once and is gone from the history.
+- [ ] Keep a second account out of a portable copy:
+  1. As an administrator, make the folder `C:\HoardlingTest`. In a command prompt run
+     `icacls C:\HoardlingTest /grant *S-1-5-32-545:(OI)(CI)M`, so that every account can
+     change it. Unpack the portable zip there.
+  2. In your own account, not as administrator, start it, copy something and quit it. Then
+     run `icacls C:\HoardlingTest\data`. **Expected:** one line of permissions, for your
+     account, ending in `(F)`.
+  3. Sign in to the second account. Open `C:\HoardlingTest\data` in Explorer, and in a
+     command prompt run `type C:\HoardlingTest\data\settings.toml`,
+     `type C:\HoardlingTest\data\hoardling.db` and
+     `echo x > C:\HoardlingTest\data\x.txt`. **Expected:** "Access is denied" each time.
+  4. Still there, start `C:\HoardlingTest\hoardling.exe`. **Expected:** it says that it
+     cannot use the folder, and does not start.
+  5. Still there, make `C:\HoardlingTest\theirs`, and in it a text file `settings.toml`.
+     Back in your account, run `set HOARDLING_DATA=C:\HoardlingTest\theirs` in a command
+     prompt, and start Hoardling from it. **Expected:** it says that the folder belongs to
+     another account, and does not start.
+  6. In your account, run `icacls C:\HoardlingTest\data /grant *S-1-5-32-545:(OI)(CI)M`
+     and start the portable copy twice. **Expected:** the first time it says that the folder
+     was open and is closed now, the second time nothing, and step 3 gives the same again.
+  7. Quit Hoardling. Make a folder `C:\HoardlingOpen`, run
+     `icacls C:\HoardlingOpen /grant *S-1-5-32-545:(OI)(CI)M`, and copy `settings.toml` from
+     `C:\HoardlingTest\data` into it. Then move that copy back over the old file, and start
+     Hoardling. **Expected:** it says again that it closed the folder.
+  8. Let Hoardling run and give everybody access again, as in step 6. From the second
+     account, make the file `C:\HoardlingTest\data\theirs.txt`. In your account, start the
+     portable copy again. **Expected:** it names the file and does not start. Then run
+     `C:\HoardlingTest\hoardling.exe quit`. **Expected:** the Hoardling that ran has ended.
+     Delete `theirs.txt` and start Hoardling. **Expected:** it says that it closed the folder.
+- [ ] Change a link under a Hoardling that runs as administrator. In a command prompt run
+  `mklink /J C:\HoardlingLink C:\HoardlingTest\data` and make the folder
+  `C:\HoardlingOther`. In a command prompt of the administrator, run
+  `set HOARDLING_DATA=C:\HoardlingLink` and start Hoardling. In the first prompt, run
+  `rmdir C:\HoardlingLink` and `mklink /J C:\HoardlingLink C:\HoardlingOther`. Then change a
+  setting. **Expected:** `C:\HoardlingOther` stays empty.
+- [ ] On a shared folder of another computer that is not in the same domain, choose a folder for
+  scheduled backups and wait for one. **Expected:** the backup is made, and you can open and
+  delete the file.
 
 ## First: pasting into the right place
 
@@ -177,6 +215,10 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   **Expected:** the preview names the right program, or says that it is a guess.
 - [ ] Copy a file in Explorer and use paste path, paste name and open folder.
   **Expected:** right results.
+- [ ] Copy a file in Explorer, use a key that pastes a buffer, then paste in
+  another folder. **Expected:** the file arrives there. Also run `cargo test -p
+  hoardling-sys --test windows_clipboard -- --ignored --nocapture file_manager`
+  and write down the formats it lists.
 - [ ] Edit a clip in another program: Notepad from the Store, VS Code that is
   already running, and an image editor. Save twice. Then quit Hoardling while one
   is open. **Expected:** each save comes back; quitting warns.

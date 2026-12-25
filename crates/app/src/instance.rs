@@ -1,8 +1,8 @@
 use crate::cli::{Command, MAX_TEXT};
-use std::fs;
+use crate::data_folder;
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,12 +46,37 @@ pub(crate) fn elevated() -> bool {
 /// takes its place if not. The place is free again when the server is dropped
 /// or the process ends. A folder has one instance even if its user is signed in
 /// twice, on the screen and over remote desktop.
-pub fn claim(dir: &Path) -> io::Result<Claim> {
-    fs::create_dir_all(dir)?;
-    // The same folder can be written in many ways. Some Windows drives cannot
-    // resolve their paths, and those have to do with the full one.
-    let dir = dir.canonicalize().or_else(|_| std::path::absolute(dir))?;
-    os::claim(&dir)
+///
+/// This makes the data folder and closes it to other accounts, so call it before anything
+/// is read from there or written to it. An error means that nothing in it may be used. The
+/// text is for the person, also if another Hoardling is running or the start fails later:
+/// it may be told only this once. Do not call it for a folder that `history_place` refused.
+///
+/// The path is that of the folder without links. Use only this one from then on. Another
+/// program could let a link lead elsewhere, and an elevated Hoardling would write there.
+pub fn claim(dir: &Path) -> io::Result<(Claim, PathBuf, Option<String>)> {
+    let (dir, notice) = data_folder::prepare(dir)?;
+    match os::claim(&dir) {
+        Ok(claim) => Ok((claim, dir, notice)),
+        Err(e) => Err(match notice {
+            Some(notice) => io::Error::new(e.kind(), format!("{e}. {notice}")),
+            None => e,
+        }),
+    }
+}
+
+/// The Hoardling that already runs with this data folder. For `quit`, which has to arrive also
+/// if `claim` refuses the folder, so this makes nothing and changes nothing. One that is only
+/// just starting may be missed.
+pub fn running(dir: &Path) -> io::Result<Option<Client>> {
+    // Written as `claim` does it.
+    let dir = data_folder::resolve(dir).or_else(|_| std::path::absolute(dir))?;
+    let client = os::client(&dir)?;
+    match client.connect(Instant::now() + TURN_LIMIT) {
+        Err(e) if os::nobody(&e) => Ok(None),
+        // If it is busy, `send` waits for its turn.
+        _ => Ok(Some(Client(client))),
+    }
 }
 
 impl Server {
@@ -299,14 +324,14 @@ mod tests {
     use std::sync::{Arc, Barrier, mpsc};
 
     pub fn first(dir: &Path) -> Server {
-        match claim(dir).unwrap() {
+        match claim(dir).unwrap().0 {
             Claim::First(server) => server,
             Claim::Running(_) => panic!("somebody else was first"),
         }
     }
 
     pub fn running(dir: &Path) -> Client {
-        match claim(dir).unwrap() {
+        match claim(dir).unwrap().0 {
             Claim::First(_) => panic!("nobody was first"),
             Claim::Running(client) => client,
         }
@@ -444,7 +469,7 @@ mod tests {
                     .map(|_| {
                         scope.spawn(|| {
                             gate.wait();
-                            claim(dir.path()).unwrap()
+                            claim(dir.path()).unwrap().0
                         })
                     })
                     .collect();
@@ -472,6 +497,30 @@ mod tests {
         first(dir.path()).serve(echo).unwrap();
         let answer = running(dir.path()).send(&Command::Hide).unwrap();
         assert_eq!(answer, Ok("hide".into()));
+    }
+
+    // Setup sends `quit` and waits until Hoardling has ended.
+    #[test]
+    fn a_running_one_is_found_whatever_became_of_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        assert!(super::running(&data).unwrap().is_none());
+        assert!(!data.exists());
+        let server = first(&data);
+        server.serve(echo).unwrap();
+        let quit = || {
+            let client = super::running(&data).unwrap().expect("nobody was found");
+            assert_eq!(client.send(&Command::Quit).unwrap(), Ok("quit".into()));
+        };
+        quit();
+
+        crate::data_folder::tests::open_up(&data);
+        // As in a folder that others share, so every start is refused.
+        std::fs::write(data.join("holiday.jpg"), "sea").unwrap();
+        assert!(claim(&data).is_err());
+        quit();
+        let access = crate::data_folder::tests::of(&data);
+        assert_eq!(access, hoardling_sys::volume::Access::Open);
     }
 
     #[test]

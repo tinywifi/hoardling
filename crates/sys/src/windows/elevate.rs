@@ -1,16 +1,19 @@
 use super::owner::executable;
 use crate::Error;
+use std::io;
 use std::iter::repeat_n;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::time::Duration;
 use windows::Win32::Foundation::{
-    ERROR_CANCELLED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_CANCELLED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
     EqualSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
-    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenElevationType, TokenElevationTypeLimited,
-    TokenUser,
+    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenElevationType, TokenElevationTypeFull,
+    TokenElevationTypeLimited, TokenUser,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -25,7 +28,7 @@ use windows::Win32::UI::Shell::{
     ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 #[derive(Debug)]
 pub enum Asked {
@@ -180,6 +183,35 @@ pub fn can_elevate() -> bool {
 
 fn elevated_or_unknown(answer: Option<TOKEN_ELEVATION>) -> bool {
     answer.is_none_or(|elevation| elevation.TokenIsElevated != 0)
+}
+
+/// Whether other programs of the same person run without rights that this process
+/// has. No where Windows never asks, since all programs have the same ones there.
+/// Yes when that cannot be told.
+pub fn lends_rights() -> bool {
+    of_our_token::<TOKEN_ELEVATION_TYPE>(TokenElevationType)
+        .is_none_or(|kind| kind == TokenElevationTypeFull)
+}
+
+/// The account that this process runs as, the way Windows writes it in rules.
+pub fn user_id() -> io::Result<String> {
+    let account = our_account()?;
+    let mut text = PWSTR::null();
+    // SAFETY: the buffer begins with the `TOKEN_USER` that Windows wrote, and holds
+    // the SID it points to. The text is copied before it is freed, once.
+    unsafe {
+        let user = &*account.as_ptr().cast::<TOKEN_USER>();
+        ConvertSidToStringSidW(user.User.Sid, &mut text)?;
+        let id = text.to_string();
+        LocalFree(Some(HLOCAL(text.0.cast())));
+        id.map_err(io::Error::other)
+    }
+}
+
+/// A buffer that begins with our `TOKEN_USER`.
+pub(super) fn our_account() -> io::Result<Vec<u64>> {
+    // SAFETY: the pseudo handle needs no closing.
+    account(unsafe { GetCurrentProcess() }).ok_or_else(io::Error::last_os_error)
 }
 
 // `T` is the type that Windows writes for `class`.

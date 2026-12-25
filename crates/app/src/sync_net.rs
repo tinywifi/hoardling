@@ -1,8 +1,10 @@
 use crate::peers::{
-    Kinds, Outgoing, PeerId, Peers, Switches, WhyNot, allowed, may_go, private_folder,
+    Kinds, Outgoing, PeerId, Peers, Switches, WhyNot, allowed, may_go, plain_name, private_folder,
 };
 use hoardling_core::{Capture, Format, Kind, Origin};
 use hoardling_sync::{Announced, MAX_FORMATS, Peer, SyncError, accept_pairing, offer_pairing};
+use hoardling_sys::network::{self, Address};
+use hoardling_sys::volume::NotPrivate;
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -131,6 +133,10 @@ pub enum Refusal {
     DriveFull,
     /// The drive cannot store that a file came from another computer.
     NoMark,
+    /// The folder is a link to another place.
+    Link,
+    /// Its drive cannot keep other accounts out of the files.
+    NotPrivate,
     NotSaved,
 }
 
@@ -160,6 +166,12 @@ impl fmt::Display for Refusal {
             }
             Refusal::NoMark => {
                 "this drive cannot mark files as coming from another computer, so none are accepted. Move Hoardling to a drive with NTFS on Windows or APFS on macOS"
+            }
+            Refusal::Link => {
+                "the folder for received files is a link to another place, so none are accepted. Remove the link, and Hoardling makes the folder itself"
+            }
+            Refusal::NotPrivate => {
+                "the drive with the folder for received files cannot keep them from other accounts, so none are accepted. Move Hoardling to a drive with NTFS on Windows or APFS on macOS"
             }
             Refusal::NotSaved => {
                 "the files could not be saved in the folder for received files. Check that this folder can be opened"
@@ -522,7 +534,11 @@ fn save_files(
     }
     let folder = &inbox.folder;
     let not_saved = |e| Refusal::of(&e, Refusal::NotSaved);
-    private_folder(folder, &inbox.private).map_err(not_saved)?;
+    private_folder(folder, &inbox.private).map_err(|why| match why {
+        NotPrivate::Link => Refusal::Link,
+        NotPrivate::Drive => Refusal::NotPrivate,
+        NotPrivate::Os(e) => not_saved(e),
+    })?;
     let held = held_by(folder, stopped).map_err(not_saved)?;
     let more: u64 = files.iter().map(|(_, data)| space(data.len() as u64)).sum();
     if held.saturating_add(more) > MAX_FOLDER {
@@ -921,10 +937,15 @@ fn in_background<T: Send + 'static, F: FnOnce(T) + Send + 'static>(
     }
 }
 
-/// Private, link-local and loopback addresses.
+/// Private, link-local and loopback addresses, and the shared range 100.64.0.0/10. Tailscale and
+/// others use that one for a network between the computers of one person.
 pub(crate) fn is_local(ip: IpAddr) -> bool {
     match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+        IpAddr::V4(ip) => {
+            let [first, second, ..] = ip.octets();
+            let shared = first == 100 && second & 0xc0 == 64;
+            ip.is_private() || ip.is_link_local() || ip.is_loopback() || shared
+        }
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback(),
     }
 }
@@ -1115,11 +1136,10 @@ impl Listener {
         self.port
     }
 
-    /// The addresses of this computer on its local networks.
-    pub fn addresses(&self) -> Vec<IpAddr> {
-        let mut all = own_addresses();
-        all.retain(|ip| ip.is_ipv4() && is_local(*ip) && !ip.is_loopback());
-        all
+    /// The addresses of this computer on its local networks. Each has the name of its connection,
+    /// fit to be shown, or an empty one if there is none.
+    pub fn addresses(&self) -> Vec<Address> {
+        to_show(network::addresses())
     }
 
     /// Connections that are open end, and no clip arrives any more once this has returned. It
@@ -1149,18 +1169,12 @@ impl Drop for Listener {
     }
 }
 
-/// An empty name stands for this computer.
-#[cfg(windows)]
-fn own_addresses() -> Vec<IpAddr> {
-    let all = std::net::ToSocketAddrs::to_socket_addrs(&("", 0));
-    all.map(|all| all.map(|a| a.ip()).collect())
-        .unwrap_or_default()
-}
-
-#[cfg(not(windows))]
-fn own_addresses() -> Vec<IpAddr> {
-    let all = if_addrs::get_if_addrs().unwrap_or_default();
-    all.iter().map(|interface| interface.ip()).collect()
+fn to_show(mut all: Vec<Address>) -> Vec<Address> {
+    all.retain(|one| is_local(one.ip.into()) && !one.ip.is_loopback());
+    for one in &mut all {
+        one.name = plain_name(&one.name).unwrap_or_default();
+    }
+    all
 }
 
 // Only IPv4, so that one socket is enough. A home network always has it.
@@ -1754,7 +1768,10 @@ mod tests {
             ("192.168.255.1", true),
             ("169.254.7.7", true),
             ("127.0.0.1", true),
-            ("100.64.0.1", false),
+            ("100.63.255.255", false),
+            ("100.64.0.1", true),
+            ("100.127.255.255", true),
+            ("100.128.0.0", false),
             ("8.8.8.8", false),
             ("0.0.0.0", false),
             ("255.255.255.255", false),
@@ -2453,11 +2470,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "needs a drive with exFAT, and its path in HOARDLING_EXFAT"]
-    fn drive_without_streams_takes_no_files() {
+    fn drive_without_access_lists_takes_no_files() {
         let drive = std::env::var("HOARDLING_EXFAT").unwrap();
         let dir = tempfile::tempdir_in(drive).unwrap();
         let saved = save_files(&inbox(dir.path()), &[format("file:a", b"1")], &|| false);
-        assert_eq!(saved, Err(Refusal::NoMark));
+        assert_eq!(saved, Err(Refusal::NotPrivate));
         assert!(names_in(dir.path()).is_empty());
     }
 
@@ -2495,6 +2512,37 @@ mod tests {
         got.recv_timeout(LONG).unwrap();
         assert!(private());
         assert_eq!(names_in(&folder), ["old"]);
+    }
+
+    // The person may have linked it to a folder that others use too.
+    #[test]
+    fn a_link_in_place_of_the_folder_takes_no_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (other, link) = (dir.path().join("other"), dir.path().join("received"));
+        fs::create_dir(&other).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&other, &link).unwrap();
+        #[cfg(unix)]
+        let rights = || {
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&other).unwrap().permissions())
+        };
+        #[cfg(windows)]
+        let rights = || crate::peers::tests::icacls(&other, &[]);
+        let before = rights();
+        let saved = save_files(&inbox(&link), &[format("file:a", b"1")], &|| false);
+        assert_eq!(saved, Err(Refusal::Link));
+        assert!(names_in(&other).is_empty());
+        assert_eq!(rights(), before);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_on_a_drive_that_ignores_owners_takes_no_files() {
+        let drive = crate::peers::tests::Image::new("ExFAT", "off");
+        let saved = save_files(&inbox(&drive.path()), &[format("file:a", b"1")], &|| false);
+        assert_eq!(saved, Err(Refusal::NotPrivate));
     }
 
     #[test]
@@ -2731,9 +2779,31 @@ mod tests {
     }
 
     #[test]
+    fn names_of_connections_are_made_fit_to_show() {
+        let long = "x".repeat(500);
+        let all = [
+            ([192, 168, 1, 23], "Wi-Fi"),
+            ([10, 0, 0, 14], " Ether\u{202e}net\r\n2 "),
+            ([172, 16, 0, 1], &long),
+            ([169, 254, 0, 1], "\u{200b} - "),
+            ([127, 0, 0, 1], "lo"),
+            ([203, 0, 113, 5], "Fibre"),
+        ];
+        let all = all.map(|(ip, name)| Address {
+            ip: ip.into(),
+            name: name.to_string(),
+        });
+        let shown = to_show(all.to_vec());
+        let names: Vec<&str> = shown.iter().map(|one| &*one.name).collect();
+        let cut = format!("{}\u{2026}", "x".repeat(39));
+        assert_eq!(names, ["Wi-Fi", "Ethernet2", &cut, ""]);
+        assert_eq!(shown[0].ip, all[0].ip);
+    }
+
+    #[test]
     fn own_addresses_are_local_ones() {
         let (listener, _got) = machine().listen();
-        let own = listener.addresses();
+        let own: Vec<IpAddr> = listener.addresses().iter().map(|a| a.ip.into()).collect();
         assert!(own.iter().all(|ip| is_local(*ip) && !ip.is_loopback()));
         // Choosing a route sends nothing.
         let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();

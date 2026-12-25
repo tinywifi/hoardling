@@ -3,6 +3,8 @@ pub mod archive;
 pub mod bounded;
 #[cfg(feature = "store")]
 mod buffers;
+#[cfg(feature = "sqlite")]
+mod cipher;
 pub mod clean;
 mod clip;
 pub mod compare;
@@ -11,6 +13,8 @@ pub mod ditto;
 #[cfg(feature = "store")]
 mod expire;
 mod incoming;
+#[cfg(feature = "store")]
+pub mod lock;
 mod markup;
 #[cfg(feature = "store")]
 mod organise;

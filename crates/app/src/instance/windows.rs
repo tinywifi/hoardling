@@ -1,4 +1,5 @@
 use super::*;
+use hoardling_sys::windows::elevate::{is_elevated, user_id};
 use std::ffi::c_void;
 use std::fs::File;
 use std::os::windows::fs::OpenOptionsExt;
@@ -13,9 +14,8 @@ use windows::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
-    GetAce, GetSidSubAuthority, GetTokenInformation, LABEL_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    SYSTEM_MANDATORY_LABEL_ACE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetAce, GetSidSubAuthority, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -27,9 +27,7 @@ use windows::Win32::System::Pipes::{
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, WaitForSingleObject,
-};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 const BUFFER: u32 = 64 * 1024;
@@ -53,26 +51,33 @@ pub struct Stream {
     pub until: Instant,
 }
 
-pub fn claim(dir: &Path) -> io::Result<Claim> {
-    let user = current_user()?;
+/// For a Hoardling that may be running with this folder.
+pub fn client(dir: &Path) -> io::Result<Client> {
+    let user = user_id()?;
     let folder = blake3::hash(dir.as_os_str().as_encoded_bytes()).to_hex();
     let name = format!(r"\\.\pipe\hoardling-{user}-{}", &folder[..32]);
+    let mut session = 0;
+    // SAFETY: writes to `session`, which outlives the call.
+    unsafe { ProcessIdToSessionId(std::process::id(), &mut session)? };
+    Ok(Client {
+        name,
+        user,
+        session,
+    })
+}
+
+pub fn claim(dir: &Path) -> io::Result<Claim> {
+    let client = client(dir)?;
     // Names the owner, because the pipe of an elevated process would
     // otherwise belong to all administrators.
-    match create(&name, &format!("O:{user}D:P(A;;GA;;;{user})")) {
+    let rights = format!("O:{user}D:P(A;;GA;;;{user})", user = client.user);
+    match create(&client.name, &rights) {
         Ok(pipe) => {
             let stream = Stream::new(pipe, Instant::now())?;
             Ok(Claim::First(super::Server(Server(stream))))
         }
         Err(e) if is(&e, ERROR_ACCESS_DENIED) || is(&e, ERROR_PIPE_BUSY) => {
-            let mut session = 0;
-            // SAFETY: writes to `session`, which outlives the call.
-            unsafe { ProcessIdToSessionId(std::process::id(), &mut session)? };
-            Ok(Claim::Running(super::Client(Client {
-                name,
-                user,
-                session,
-            })))
+            Ok(Claim::Running(super::Client(client)))
         }
         Err(e) => Err(e),
     }
@@ -183,6 +188,11 @@ pub fn not_ready(e: &io::Error) -> bool {
     is(e, ERROR_PIPE_BUSY)
 }
 
+/// There is no pipe with this name.
+pub fn nobody(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound
+}
+
 impl Stream {
     fn new(pipe: OwnedHandle, until: Instant) -> io::Result<Stream> {
         // SAFETY: the new handle has no other owner.
@@ -259,32 +269,11 @@ fn is(e: &io::Error, code: WIN32_ERROR) -> bool {
     e.raw_os_error() == Some(code.0 as i32)
 }
 
-fn current_user() -> io::Result<String> {
-    let mut token = HANDLE::default();
-    // The account and its longest possible id take 84 bytes. Whole words,
-    // because the answer starts with a pointer.
-    let mut account = [0u64; 16];
-    let mut length = 0;
-    // SAFETY: the size given is that of `account`, which outlives its use.
-    unsafe {
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
-        let token = OwnedHandle::from_raw_handle(token.0);
-        GetTokenInformation(
-            HANDLE(token.as_raw_handle()),
-            TokenUser,
-            Some(account.as_mut_ptr().cast()),
-            size_of_val(&account) as u32,
-            &mut length,
-        )?;
-        id_text((*account.as_ptr().cast::<TOKEN_USER>()).User.Sid)
-    }
-}
-
 /// Whether this process has more rights than the user's normal programs. Those
 /// can still connect, because Windows does not label the pipe. If Windows does
 /// not say, the answer is the careful one.
 pub fn elevated() -> bool {
-    hoardling_sys::windows::elevate::is_elevated()
+    is_elevated()
 }
 
 /// Whether the pipe was made by this user, and not by a program that has fewer

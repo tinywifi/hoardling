@@ -1,6 +1,7 @@
 use super::front::Watch;
 use super::origin;
-use crate::clipboard::{NoData, NotSaved, Taken, assemble, reads_for_all, wait};
+use crate::clipboard::item_names::{self, MAX_ITEMS};
+use crate::clipboard::{NoData, NotSaved, Raised, Reads, Taken, assemble, reads_for_all, wait};
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
 use hoardling_core::{Format, Source, Wanted, is_blank_text};
@@ -12,14 +13,16 @@ use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardAccessBehavior,
     NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardWriting,
 };
-use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSTimer};
+use objc2_foundation::{
+    NSArray, NSData, NSDictionary, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+};
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Duration;
 
-pub(super) const OWN_TYPE: &str = "app.hoardling.own";
+pub(super) const OWN_TYPE: &str = "cc.tinywifi.hoardling.own";
 const SOURCE_TYPE: &str = "org.nspasteboard.source";
 /// On what was copied on the user's iPhone, iPad or another Mac.
 const REMOTE_TYPE: &str = "com.apple.is-remote-clipboard";
@@ -35,7 +38,6 @@ pub(super) const PRIVATE_TYPES: [&str; 3] = [
 const FILE_URL: &str = "public.file-url";
 const TIFF: &str = "public.tiff";
 const TEXT: &str = "public.utf8-plain-text";
-const MAX_ITEMS: usize = 1024;
 const PNG: &str = "public.png";
 
 // The same picture once more, for programs that know no PNG or TIFF.
@@ -96,10 +98,12 @@ impl Listener {
         });
         // SAFETY: the block is only run by the run loop of this thread, so it
         // never has to be Send even though the signature asks for it.
-        let timer = unsafe {
-            NSTimer::scheduledTimerWithTimeInterval_repeats_block(POLL_SECONDS, true, &tick)
-        };
+        let timer =
+            unsafe { NSTimer::timerWithTimeInterval_repeats_block(POLL_SECONDS, true, &tick) };
         timer.setTolerance(POLL_TOLERANCE_SECONDS);
+        // SAFETY: the mode is a constant. It stands for all the usual ones, since in the
+        // default mode alone the timer rests while a menu is open.
+        unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
         Ok(Listener {
             timer,
             _fronts: fronts,
@@ -115,8 +119,8 @@ impl Drop for Listener {
 }
 
 /// Call from a worker thread, not the UI thread. Reading a promised type waits
-/// for the app that offered it, and the first read can wait for the user to
-/// answer the system's paste permission prompt.
+/// for the app that offered it until macOS gives up on that, and the first read can
+/// wait for the user to answer the system's paste permission prompt.
 ///
 /// `want` is asked before any data is, and only about copies that are not marked
 /// private. It is asked about every app that can have made the copy, and does not
@@ -168,12 +172,11 @@ pub fn holds_own_copy() -> bool {
 pub fn clear_if_unchanged(number: i64) -> Result<bool, Error> {
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
-        WRITING.store(true, Ordering::SeqCst);
+        let _writing = Raised::new(&WRITING);
         let is_same = pb.changeCount() as i64 == number;
         if is_same {
             OWN_COUNT.store(pb.clearContents(), Ordering::SeqCst);
         }
-        WRITING.store(false, Ordering::SeqCst);
         Ok(is_same)
     })
 }
@@ -200,6 +203,20 @@ pub(super) fn access_denied() -> Error {
     Error::Os(
         "macOS is not letting Hoardling read the clipboard. Open System Settings, \
          Privacy & Security, Paste from Other Apps, and set Hoardling to Allow."
+            .to_string(),
+    )
+}
+
+/// Nothing came back. Someone who takes a while to say no to the question of macOS cannot be
+/// told from an app that never delivers.
+pub(super) fn nothing_read(reads: &Reads) -> Error {
+    if !reads.has_no_answer {
+        return access_denied();
+    }
+    Error::Os(
+        "the last copy could not be read, so it was not saved. Copy it again. If that does not \
+         help, look in System Settings, Privacy & Security, Paste from Other Apps, if Hoardling \
+         is set to Allow"
             .to_string(),
     )
 }
@@ -309,10 +326,6 @@ pub(super) fn read_pasteboard(
         return Ok(None);
     };
 
-    let mut offers = offers(&types);
-    // The limit is reached by the last ones, so the useful ones go first.
-    offers.sort_by_key(|offer| (offer.ty != TEXT, !is_text(&offer.ty), offer.ty != PNG));
-    let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
     let mut wants = Vec::new();
     for source in &sources {
         let wanted = want(source);
@@ -321,12 +334,24 @@ pub(super) fn read_pasteboard(
         }
         wants.push(wanted);
     }
+    // Part of it would pass for all of it.
+    if items.len() > MAX_ITEMS {
+        let why = format!("the last copy has more than {MAX_ITEMS} items, so it was not saved");
+        return Err(Error::Os(why).into());
+    }
+
+    let mut offers = offers(&types);
+    // The limit is reached by the last ones, so the useful ones go first.
+    offers.sort_by_key(|offer| (offer.ty != TEXT, !is_text(&offer.ty), offer.ty != PNG));
+    let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
     let wanted = reads_for_all(&wants, &names, with.judged);
 
     let mut read: Vec<Vec<(String, Vec<u8>)>> = vec![Vec::new(); items.len()];
     let mut failed: Vec<&str> = Vec::new();
     let mut too_large: Vec<TooLarge> = Vec::new();
     let mut left = with.max_bytes;
+    // Turning a TIFF into a PNG takes time, so once one did not fit, no other is tried.
+    let mut is_full = false;
     for offer in &offers {
         if !offer.names().all(|name| wanted.iter().any(|w| w == name)) {
             continue;
@@ -337,16 +362,20 @@ pub(super) fn read_pasteboard(
         if !offer.names().all(is_kept) && read.iter().flatten().any(shows_text) {
             continue;
         }
-        match read_offer(&items[offer.item], offer, left, &mut reads) {
+        let limit = if is_full && offer.or_tiff { 0 } else { left };
+        match read_offer(&items[offer.item], offer, limit, &mut reads) {
             Ok(data) => {
                 left = left.saturating_sub(data.len());
                 read[offer.item].push((offer.ty.clone(), data));
                 continue;
             }
-            Err(NoData::TooLarge(bytes)) => too_large.push(TooLarge {
-                format: offer.later.as_ref().unwrap_or(&offer.name).clone(),
-                bytes,
-            }),
+            Err(NoData::TooLarge(bytes)) => {
+                is_full |= offer.or_tiff;
+                too_large.push(TooLarge {
+                    format: offer.later.as_ref().unwrap_or(&offer.name).clone(),
+                    bytes,
+                });
+            }
             Err(NoData::Missing) => {}
         }
         failed.push(&offer.ty);
@@ -370,7 +399,7 @@ pub(super) fn read_pasteboard(
     }
     let changed = pb.changeCount() != before;
     match judge(access, reads.tried, reads.got, changed) {
-        Verdict::Denied => return Err(access_denied().into()),
+        Verdict::Denied => return Err(nothing_read(&reads).into()),
         Verdict::Changed => return Ok(None),
         Verdict::Fine => {}
     }
@@ -383,12 +412,6 @@ pub(super) fn read_pasteboard(
     };
     let source = sources.remove(0);
     assemble(taken, with, source, sources)
-}
-
-#[derive(Default)]
-pub(super) struct Reads {
-    pub(super) tried: usize,
-    pub(super) got: usize,
 }
 
 /// One type of an item that is kept.
@@ -440,15 +463,11 @@ fn offers(types: &[Vec<String>]) -> Vec<Offer> {
                 ty: ty.to_string(),
                 or_tiff: or_tiff && ty == PNG,
                 name,
-                later: is_later.then(|| later_name(ty, item)),
+                later: is_later.then(|| item_names::later(ty, item)),
             });
         }
     }
     offers
-}
-
-fn later_name(ty: &str, item: usize) -> String {
-    format!("mac:{ty}#{}", item + 1)
 }
 
 fn is_text(ty: &str) -> bool {
@@ -473,8 +492,13 @@ fn read_offer(
     if !offer.or_tiff {
         return Err(NoData::Missing);
     }
-    let tiff = read_data(item, TIFF, limit, reads)?;
-    tiff_to_png(&tiff)
+    if limit == 0 {
+        return Err(NoData::TooLarge(None));
+    }
+    let tiff = ask(item, TIFF, reads)?;
+    // Only the PNG is kept, so the size of the TIFF does not count.
+    let png = tiff_to_png(&tiff)?;
+    bytes_within(limit, &png)
 }
 
 fn read_data(
@@ -486,15 +510,20 @@ fn read_data(
     if limit == 0 {
         return Err(NoData::TooLarge(None));
     }
-    reads.tried += 1;
-    let ty = NSString::from_str(ty);
-    if ty.to_string() == FILE_URL {
-        let url = item.stringForType(&ty).ok_or(NoData::Missing)?;
-        reads.got += 1;
-        return Ok(url.to_string().into_bytes());
+    if ty == FILE_URL {
+        let url = reads.ask(|| item.stringForType(&NSString::from_str(ty)));
+        return Ok(url.ok_or(NoData::Missing)?.to_string().into_bytes());
     }
-    let data = item.dataForType(&ty).ok_or(NoData::Missing)?;
-    reads.got += 1;
+    let data = ask(item, ty, reads)?;
+    bytes_within(limit, &data)
+}
+
+fn ask(item: &NSPasteboardItem, ty: &str, reads: &mut Reads) -> Result<Retained<NSData>, NoData> {
+    let data = reads.ask(|| item.dataForType(&NSString::from_str(ty)));
+    data.ok_or(NoData::Missing)
+}
+
+fn bytes_within(limit: usize, data: &NSData) -> Result<Vec<u8>, NoData> {
     if data.length() > limit {
         return Err(NoData::TooLarge(Some(data.length())));
     }
@@ -521,7 +550,7 @@ fn merge_items(items: Vec<Vec<(String, Vec<u8>)>>) -> Vec<Format> {
                         continue;
                     };
                     let name = if seen.contains(&ty) {
-                        later_name(&ty, n)
+                        item_names::later(&ty, n)
                     } else {
                         name
                     };
@@ -549,9 +578,8 @@ fn merge_items(items: Vec<Vec<(String, Vec<u8>)>>) -> Vec<Format> {
     formats
 }
 
-fn tiff_to_png(tiff: &[u8]) -> Result<Vec<u8>, NoData> {
-    let data = NSData::with_bytes(tiff);
-    let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data);
+fn tiff_to_png(tiff: &NSData) -> Result<Retained<NSData>, NoData> {
+    let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), tiff);
     let rep = rep.ok_or(NoData::Missing)?;
     // A few packed bytes can stand for a picture of any size.
     let [wide, high] = [rep.pixelsWide(), rep.pixelsHigh()].map(isize::unsigned_abs);
@@ -562,7 +590,7 @@ fn tiff_to_png(tiff: &[u8]) -> Result<Vec<u8>, NoData> {
     let props = NSDictionary::<NSString, AnyObject>::new();
     // SAFETY: an empty property dictionary is valid for any file type.
     let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) };
-    Ok(png.ok_or(NoData::Missing)?.to_vec())
+    png.ok_or(NoData::Missing)
 }
 
 /// Name in a capture for a pasteboard type, or `None` when the type is not kept.
@@ -576,7 +604,7 @@ fn format_name(ty: &str) -> Option<String> {
         // Read as a PNG.
         TIFF => return None,
         _ if is_derived(ty) || is_marker(ty) => return None,
-        _ => return Some(format!("mac:{ty}")),
+        _ => return Some(item_names::first(ty)),
     };
     Some(name.to_string())
 }
@@ -613,11 +641,7 @@ fn target_of(name: &str) -> Option<(String, usize)> {
         "text/rtf" => "public.rtf",
         "image/png" => PNG,
         _ => {
-            let raw = name.strip_prefix("mac:")?;
-            let (ty, at) = match raw.rsplit_once('#').map(|(ty, n)| (ty, n.parse::<usize>())) {
-                Some((ty, Ok(n))) if (2..=MAX_ITEMS).contains(&n) => (ty, n - 1),
-                _ => (raw, 0),
-            };
+            let (ty, at) = item_names::parse(name)?;
             let lower = ty.to_ascii_lowercase();
             // A file is only written under the name by which the checks know it.
             let is_unread =
@@ -643,6 +667,8 @@ pub(super) fn items_for(formats: &[Format]) -> Result<Items, Error> {
     if !is_set {
         return Err(Error::Os("nothing to put on the clipboard".into()));
     }
+    // The numbers of a clip can have gaps, and an item without a type is no copy.
+    items.retain(|item| !item.types().is_empty());
     Ok(items)
 }
 
@@ -659,7 +685,7 @@ pub(super) fn put(items: Items, only_here: bool) -> Result<i64, Error> {
         .map(ProtocolObject::from_retained)
         .collect();
     let pb = NSPasteboard::generalPasteboard();
-    WRITING.store(true, Ordering::SeqCst);
+    let writing = Raised::new(&WRITING);
     // The count clearing returns is ours; a copy by another app after it gets a later one.
     let count = if only_here {
         pb.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly)
@@ -668,7 +694,7 @@ pub(super) fn put(items: Items, only_here: bool) -> Result<i64, Error> {
     };
     let written = writers.is_empty() || pb.writeObjects(&NSArray::from_retained_slice(&writers));
     OWN_COUNT.store(count, Ordering::SeqCst);
-    WRITING.store(false, Ordering::SeqCst);
+    drop(writing);
     if written {
         Ok(count as i64)
     } else if wait(REFUSED_WAIT, || pb.changeCount() == count) {
@@ -802,13 +828,26 @@ mod tests {
 
     #[test]
     fn a_picture_with_too_many_pixels_is_not_unpacked() {
-        assert!(tiff_to_png(&tiff(16, 2)).is_ok());
-        let big = tiff(8192, 4097);
-        let data = NSData::with_bytes(&big);
-        let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data);
+        assert!(tiff_to_png(&NSData::with_bytes(&tiff(16, 2))).is_ok());
+        let big = NSData::with_bytes(&tiff(8192, 4097));
+        let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &big);
         assert!(rep.is_some(), "the system can read it");
         let size = 8192 * 4097 * 4;
         assert!(matches!(tiff_to_png(&big), Err(NoData::TooLarge(Some(bytes))) if bytes == size));
+    }
+
+    #[test]
+    fn the_limit_counts_for_the_png_and_not_for_the_tiff() {
+        let item = NSPasteboardItem::new();
+        let tiff = tiff(8192, 1024);
+        assert!(set_data(&item, &tiff, TIFF));
+        let offers = offers(&[types(&[TIFF])]);
+        let read = |limit| read_offer(&item, &offers[0], limit, &mut Reads::default());
+        let png = read(tiff.len() / 2).ok().expect("the picture");
+        assert!(hoardling_core::is_png(&png));
+        let size = png.len();
+        assert!(matches!(read(size - 1), Err(NoData::TooLarge(Some(bytes))) if bytes == size));
+        assert!(matches!(read(0), Err(NoData::TooLarge(None))));
     }
 
     #[test]
@@ -863,7 +902,7 @@ mod tests {
             Some(("public.png".to_string(), 1))
         );
         assert_eq!(target_of("mac:a#b"), Some(("a#b".to_string(), 0)));
-        assert_eq!(target_of("mac:a#1"), Some(("a#1".to_string(), 0)));
+        assert_eq!(target_of("mac:a#2#1"), Some(("a#2".to_string(), 0)));
         assert_eq!(target_of("win:x"), None);
     }
 

@@ -1,0 +1,604 @@
+use hoardling_core::lock::{
+    DbKey, Found, LockError, change_password, clean_up, decrypt, encrypt, hold_lock, is_encrypted,
+    login_blob, plain_copy, set_login_blob, unlock, unlock_with_login,
+};
+use rusqlite::{Connection, ErrorCode};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+
+const PASSWORD: &str = "correct horse";
+const MARKER: &str = "PLAINTEXTMARKER";
+const CLIPS: i64 = 400;
+
+// The parts of the store's file that a copy could lose: the log, the search index, a number for
+// the next clip that is higher than any clip, the version and the vacuum setting.
+fn fill(conn: &Connection) {
+    conn.execute_batch(&format!(
+        "PRAGMA auto_vacuum = INCREMENTAL;
+         PRAGMA journal_mode = WAL;
+         CREATE TABLE clips (id INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT, data BLOB);
+         CREATE INDEX clips_app ON clips(app);
+         CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE VIRTUAL TABLE clip_text USING fts5(
+             text, content='', contentless_delete=1, tokenize='trigram'
+         );
+         INSERT INTO meta VALUES ('scrub', 3);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {CLIPS})
+         INSERT INTO clips SELECT i, 'code.exe', '{MARKER} number ' || i || ' ' || hex(randomblob(500)) FROM n;
+         INSERT INTO clip_text (rowid, text) SELECT id, data FROM clips;
+         INSERT INTO clips VALUES (9000, 'gone.exe', x'89504E47');
+         DELETE FROM clips WHERE id = 9000;
+         PRAGMA user_version = 7;"
+    ))
+    .unwrap();
+}
+
+fn plain(folder: &Path) -> PathBuf {
+    let db = folder.join("h.db");
+    fill(&Connection::open(&db).unwrap());
+    db
+}
+
+fn encrypted(folder: &Path) -> (PathBuf, DbKey) {
+    let db = plain(folder);
+    let key = encrypt(&db, PASSWORD).unwrap();
+    (db, key)
+}
+
+fn open(db: &Path, key: Option<&DbKey>) -> Connection {
+    let conn = Connection::open(db).unwrap();
+    if let Some(key) = key {
+        key.apply(&conn).unwrap();
+    }
+    conn
+}
+
+fn number(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn assert_whole(db: &Path, key: Option<&DbKey>) {
+    assert_eq!(is_encrypted(db).unwrap(), key.is_some());
+    let conn = open(db, key);
+    assert_eq!(
+        number(&conn, "SELECT count(*) FROM clips WHERE app = 'code.exe'"),
+        CLIPS
+    );
+    let found = "SELECT count(*) FROM clip_text WHERE clip_text MATCH 'plaintextmarker'";
+    assert_eq!(number(&conn, found), CLIPS);
+    assert_eq!(
+        number(&conn, "SELECT value FROM meta WHERE key = 'scrub'"),
+        3
+    );
+    assert_eq!(number(&conn, "PRAGMA user_version"), 7);
+    assert_eq!(number(&conn, "PRAGMA auto_vacuum"), 2);
+    assert_eq!(
+        number(
+            &conn,
+            "SELECT seq FROM sqlite_sequence WHERE name = 'clips'"
+        ),
+        9000
+    );
+}
+
+// Without the lock file, which is always there.
+fn files(folder: &Path) -> Vec<String> {
+    let names = fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<String> = names.filter(|n| !n.ends_with(".lock")).collect();
+    names.sort();
+    names
+}
+
+fn holds(path: &Path, word: &str) -> bool {
+    fs::read(path)
+        .unwrap()
+        .windows(word.len())
+        .any(|w| w == word.as_bytes())
+}
+
+#[test]
+fn wrong_password_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    assert!(unlock(&db, PASSWORD).unwrap().bytes() == key.bytes());
+    for wrong in ["", "Correct horse", "correct horse "] {
+        assert!(
+            matches!(unlock(&db, wrong), Err(LockError::WrongPassword)),
+            "{wrong}"
+        );
+    }
+    assert_whole(&db, Some(&key));
+}
+
+// A Mac can hand over é as e and an accent, where Windows has one character.
+#[test]
+fn accents_may_be_typed_either_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    encrypt(&db, "caf\u{e9}").unwrap();
+    assert!(unlock(&db, "cafe\u{301}").is_ok());
+    assert!(matches!(unlock(&db, "cafe"), Err(LockError::WrongPassword)));
+}
+
+#[test]
+fn damaged_file_is_not_a_wrong_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    let mut bytes = fs::read(&db).unwrap();
+    // Every page but the first, which the schema is read from.
+    for page in bytes.chunks_mut(4096).skip(1) {
+        page[1000] ^= 1;
+    }
+    fs::write(&db, bytes).unwrap();
+
+    let key = unlock(&db, PASSWORD).unwrap();
+    let conn = open(&db, Some(&key));
+    let read = conn.query_row("SELECT sum(length(data)) FROM clips", [], |r| {
+        r.get::<_, i64>(0)
+    });
+    assert_eq!(
+        read.unwrap_err().sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt)
+    );
+
+    fs::write(dir.path().join("h.db.key"), "hoardling-key 1\nrubbish\n").unwrap();
+    assert!(matches!(
+        unlock(&db, PASSWORD),
+        Err(LockError::KeyFileDamaged)
+    ));
+    fs::write(dir.path().join("h.db.key"), [0xff; 100_000]).unwrap();
+    assert!(matches!(
+        unlock(&db, PASSWORD),
+        Err(LockError::KeyFileDamaged)
+    ));
+}
+
+#[test]
+fn missing_key_file_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    fs::remove_file(dir.path().join("h.db.key")).unwrap();
+    assert!(is_encrypted(&db).unwrap());
+    assert!(matches!(
+        unlock(&db, PASSWORD),
+        Err(LockError::KeyFileMissing)
+    ));
+    assert!(matches!(login_blob(&db), Err(LockError::KeyFileMissing)));
+}
+
+#[test]
+fn weakened_key_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    let path = dir.path().join("h.db.key");
+    let good = fs::read_to_string(&path).unwrap();
+    let ours = "password 65536 3 1 ";
+    assert!(good.contains(ours));
+    // With a checksum that fits, as somebody would write it who wants to do harm.
+    let change = |settings: &str| {
+        let line = good.lines().find_map(|l| l.strip_prefix(ours)).unwrap();
+        let rest = line.rsplit_once(' ').unwrap().0;
+        let changed = format!("{settings}{rest}");
+        let sum = blake3::hash(changed.strip_prefix("password ").unwrap().as_bytes()).to_hex();
+        good.replace(
+            &format!("{ours}{line}"),
+            &format!("{changed} {}", &sum[..16]),
+        )
+    };
+    assert_eq!(change(ours), good);
+    for (settings, damaged) in [
+        ("password 1024 3 1 ", true),
+        ("password 65536 1 1 ", true),
+        ("password 65536 3 0 ", true),
+        // Would need a terabyte, days, or more threads than any computer has.
+        ("password 1073741824 3 1 ", true),
+        ("password 65536 4000000000 1 ", true),
+        ("password 65536 3 16777215 ", true),
+        ("password 99999999999 3 1 ", true),
+        ("password -1 3 1 ", true),
+        // Within the limits, but not what the key was wrapped with.
+        ("password 65536 4 1 ", false),
+    ] {
+        fs::write(&path, change(settings)).unwrap();
+        match unlock(&db, PASSWORD) {
+            Err(LockError::KeyFileDamaged) if damaged => {}
+            Err(LockError::WrongPassword) if !damaged => {}
+            other => panic!("{settings}: {:?}", other.err()),
+        }
+    }
+}
+
+// Whoever hears that the password is wrong tries others for ever, and never looks for a copy of
+// the key file.
+#[test]
+fn a_damaged_key_file_is_not_a_wrong_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    let path = dir.path().join("h.db.key");
+    let good = fs::read_to_string(&path).unwrap();
+    let line = good.lines().find(|l| l.starts_with("password ")).unwrap();
+    let words: Vec<&str> = line.split(' ').collect();
+    assert_eq!(words.len(), 9);
+    // The passes, the salt, the nonce, the key, its tag and the checksum.
+    for at in [2, 4, 5, 6, 7, 8] {
+        let mut words = words.clone();
+        let digit = if words[at].starts_with('4') { "5" } else { "4" };
+        let word = format!("{digit}{}", &words[at][1..]);
+        words[at] = &word;
+        fs::write(&path, good.replace(line, &words.join(" "))).unwrap();
+        let refused = unlock(&db, PASSWORD);
+        assert!(matches!(refused, Err(LockError::KeyFileDamaged)), "{at}");
+    }
+}
+
+// The same salt for everybody would let one table of passwords open every history.
+#[test]
+fn the_same_password_is_stored_differently_each_time() {
+    let words = [(); 2].map(|()| {
+        let dir = tempfile::tempdir().unwrap();
+        encrypted(dir.path());
+        let file = fs::read_to_string(dir.path().join("h.db.key")).unwrap();
+        let line = file.lines().find(|l| l.starts_with("password ")).unwrap();
+        line.split(' ').map(Into::into).collect::<Vec<String>>()
+    });
+    for (at, name) in [(4, "salt"), (5, "nonce"), (6, "key"), (7, "tag")] {
+        assert_ne!(words[0][at], words[1][at], "{name}");
+    }
+}
+
+// The store sets damaged files aside, and this one is fine.
+#[test]
+fn a_key_that_does_not_fit_is_not_damage() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_, key) = encrypted(dir.path());
+    let refused = |db: &Path| key.apply(&Connection::open(db).unwrap());
+    let db = plain(other.path());
+    assert!(matches!(refused(&db), Err(LockError::KeyDoesNotFit)));
+    let its_key = encrypt(&db, PASSWORD).unwrap();
+    assert!(matches!(refused(&db), Err(LockError::KeyDoesNotFit)));
+    assert_whole(&db, Some(&its_key));
+}
+
+#[test]
+fn file_holds_no_plain_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = [
+        MARKER,
+        "code.exe",
+        "CREATE TABLE",
+        "clip_text",
+        "SQLite format",
+    ];
+    // The control: the same search finds everything in a plain history.
+    let db = plain(dir.path());
+    assert!(words.iter().all(|w| holds(&db, w)));
+
+    let key = encrypt(&db, PASSWORD).unwrap();
+    let conn = open(&db, Some(&key));
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL; INSERT INTO clips SELECT NULL, app, data FROM clips",
+    )
+    .unwrap();
+    // Still open, so the log is there and holds the new clips.
+    let mut names = files(dir.path());
+    assert_eq!(names, ["h.db", "h.db-shm", "h.db-wal", "h.db.key"]);
+    assert!(fs::metadata(dir.path().join("h.db-wal")).unwrap().len() > 100_000);
+    for name in names.drain(..) {
+        for word in words {
+            assert!(!holds(&dir.path().join(&name), word), "{word} in {name}");
+        }
+    }
+}
+
+#[test]
+fn turning_it_off_restores_a_plain_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    assert_whole(&db, Some(&key));
+    assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+    assert_eq!(plain_copy(&db), None);
+
+    decrypt(&db, &key).unwrap();
+    assert_whole(&db, None);
+    assert_eq!(files(dir.path()), ["h.db"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn nobody_else_may_open_the_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let mode = |name: &str| {
+        let file = fs::metadata(dir.path().join(name)).unwrap();
+        file.permissions().mode() & 0o777
+    };
+    let key = encrypt(&db, PASSWORD).unwrap();
+    for name in ["h.db", "h.db.key", "h.db.lock"] {
+        assert_eq!(mode(name), 0o600, "{name}");
+    }
+    decrypt(&db, &key).unwrap();
+    assert_eq!(mode("h.db"), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let theirs = plain(other.path());
+    let before = fs::read(&theirs).unwrap();
+    let (db, key) = encrypted(dir.path());
+    let link = |name: &str| symlink(&theirs, dir.path().join(name)).unwrap();
+
+    link("h.db.old");
+    link("h.db.new");
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+    link("h.db.new");
+    link("h.db.key-new");
+    decrypt(&db, &key).unwrap();
+    assert_whole(&db, None);
+
+    // A history behind a link would stay readable there.
+    fs::remove_file(&db).unwrap();
+    link("h.db.old");
+    assert_eq!(clean_up(&db).unwrap(), Found::Plain);
+    assert!(!db.exists());
+    link("h.db");
+    assert!(encrypt(&db, PASSWORD).is_err());
+    assert_eq!(files(dir.path()), ["h.db"]);
+    assert!(fs::read(&theirs).unwrap() == before);
+}
+
+#[test]
+fn old_log_is_not_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    // A log that a crash left behind, with a clip that is not in the database yet.
+    let writer = open(&db, None);
+    writer
+        .execute("INSERT INTO meta VALUES ('late', 1)", [])
+        .unwrap();
+    let crashed = dir.path().join("crashed");
+    fs::create_dir(&crashed).unwrap();
+    for name in ["h.db", "h.db-wal"] {
+        fs::copy(dir.path().join(name), crashed.join(name)).unwrap();
+    }
+    fs::write(crashed.join("h.db-journal"), MARKER).unwrap();
+    drop(writer);
+
+    let db = crashed.join("h.db");
+    let key = encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(files(&crashed), ["h.db", "h.db.key"]);
+    assert_whole(&db, Some(&key));
+    assert_eq!(
+        number(
+            &open(&db, Some(&key)),
+            "SELECT value FROM meta WHERE key = 'late'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_history_in_use_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let other = open(&db, None);
+    number(&other, "SELECT count(*) FROM clips");
+    let refused = encrypt(&db, PASSWORD).err().unwrap();
+    let LockError::Db(e) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+    drop(other);
+    assert_whole(&db, None);
+    assert_eq!(files(dir.path()), ["h.db"]);
+}
+
+// Otherwise the second key file would replace the only one that opens the history.
+#[test]
+fn encrypting_twice_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    assert!(encrypt(&db, "another").is_err());
+    assert!(unlock(&db, PASSWORD).unwrap().bytes() == key.bytes());
+    assert_whole(&db, Some(&key));
+
+    assert!(encrypt(&dir.path().join("none.db"), PASSWORD).is_err());
+    assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+}
+
+#[test]
+fn password_change_leaves_the_database_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    set_login_blob(&db, Some(b"from the login")).unwrap();
+    let before = fs::read(&db).unwrap();
+    change_password(&db, &key, "another").unwrap();
+    assert!(fs::read(&db).unwrap() == before);
+    assert!(matches!(
+        unlock(&db, PASSWORD),
+        Err(LockError::WrongPassword)
+    ));
+    assert!(unlock(&db, "another").unwrap().bytes() == key.bytes());
+    assert_eq!(login_blob(&db).unwrap().unwrap(), b"from the login");
+    assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+}
+
+#[test]
+fn both_ways_unlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    assert_eq!(login_blob(&db).unwrap(), None);
+    set_login_blob(&db, Some(&[0, 255, 16])).unwrap();
+    assert_eq!(login_blob(&db).unwrap().unwrap(), [0, 255, 16]);
+    assert!(unlock(&db, PASSWORD).is_ok());
+    assert_whole(&db, Some(&unlock_with_login(&db, key.bytes()).unwrap()));
+    // What the login kept from an earlier encryption, or something that is no key at all.
+    for other in [&[7; 32][..], &[7; 5], &[]] {
+        assert!(matches!(
+            unlock_with_login(&db, other),
+            Err(LockError::WrongKey)
+        ));
+    }
+
+    set_login_blob(&db, None).unwrap();
+    assert_eq!(login_blob(&db).unwrap(), None);
+    assert!(unlock(&db, PASSWORD).is_ok());
+}
+
+#[test]
+fn backup_stays_encrypted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let backup = dir.path().join("b.db");
+    let conn = open(&db, Some(&key));
+    conn.execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+        .unwrap();
+    assert!(!holds(&backup, MARKER));
+    // It opens with a copy of the key file.
+    fs::copy(dir.path().join("h.db.key"), dir.path().join("b.db.key")).unwrap();
+    assert_whole(&backup, Some(&unlock(&backup, PASSWORD).unwrap()));
+}
+
+#[test]
+fn clean_up_leaves_other_histories_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert_whole(&db, Some(&key));
+
+    // A key file beside a plain history may belong to an encrypted one that is on its way.
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    fs::write(dir.path().join("h.db.key"), "somebody's").unwrap();
+    assert_eq!(clean_up(&db).unwrap(), Found::Plain);
+    assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+
+    for none in ["none.db", "no folder/none.db"] {
+        let found = clean_up(&dir.path().join(none)).unwrap();
+        assert_eq!(found, Found::Plain, "{none}");
+    }
+}
+
+// Otherwise the store would start a new one that anybody can read.
+#[test]
+fn a_lost_history_still_needs_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    for damaged in [&[0; 8192][..], &[7; 15], &[]] {
+        fs::write(&db, damaged).unwrap();
+        assert_eq!(clean_up(&db).unwrap(), Found::KeyOnly);
+    }
+    fs::remove_file(&db).unwrap();
+    assert_eq!(clean_up(&db).unwrap(), Found::KeyOnly);
+
+    let key = unlock(&db, PASSWORD).unwrap();
+    fill(&open(&db, Some(&key)));
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert_whole(&db, Some(&key));
+
+    // Without a key file there never was a password.
+    fs::remove_file(dir.path().join("h.db.key")).unwrap();
+    fs::write(&db, [0; 8192]).unwrap();
+    assert_eq!(clean_up(&db).unwrap(), Found::Plain);
+}
+
+#[test]
+fn only_one_works_on_a_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let other = File::open(dir.path().join("h.db.lock")).unwrap();
+    other.try_lock().unwrap();
+    let before = fs::read(dir.path().join("h.db.key")).unwrap();
+    let refused = [
+        clean_up(&db).map(|_| ()),
+        encrypt(&db, PASSWORD).map(|_| ()),
+        decrypt(&db, &key),
+        change_password(&db, &key, "another"),
+        set_login_blob(&db, Some(b"from the login")),
+    ];
+    for result in refused {
+        assert!(matches!(result, Err(LockError::InUse)), "{result:?}");
+    }
+    assert!(fs::read(dir.path().join("h.db.key")).unwrap() == before);
+    assert_whole(&db, Some(&key));
+
+    drop(other);
+    change_password(&db, &key, "another").unwrap();
+    decrypt(&db, &key).unwrap();
+    assert!(dir.path().join("h.db.lock").exists());
+}
+
+// A program that another thread is starting has a copy of every open file for a moment.
+#[test]
+fn a_lock_ends_although_the_file_is_still_open_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lock");
+    let file = File::create(&path).unwrap();
+    let copy = file.try_clone().unwrap();
+    let lock = hold_lock(file).unwrap();
+    let other = File::open(&path).unwrap();
+    assert!(other.try_lock().is_err());
+    drop(lock);
+    other.try_lock().unwrap();
+    drop(copy);
+}
+
+// Somebody moves the encrypted history away without its key file, and starts again.
+#[test]
+fn a_key_file_of_another_history_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    let moved = dir.path().join("moved.db");
+    fs::rename(&db, &moved).unwrap();
+
+    // The first try fails, because the new history is in use.
+    let other = open(&plain(dir.path()), None);
+    number(&other, "SELECT count(*) FROM clips");
+    assert!(encrypt(&db, "another").is_err());
+    drop(other);
+    let key = encrypt(&db, "another").unwrap();
+    assert_whole(&db, Some(&key));
+
+    let mut kept = files(dir.path());
+    kept.retain(|name| name.starts_with("h.db.key.old-"));
+    assert_eq!(kept.len(), 1);
+    fs::rename(dir.path().join(&kept[0]), dir.path().join("moved.db.key")).unwrap();
+    assert_whole(&moved, Some(&unlock(&moved, PASSWORD).unwrap()));
+}
+
+// An empty file and one full of zeros, as a power cut can leave it, are not encrypted. Otherwise
+// the store would ask for a password that does not exist.
+#[test]
+fn a_file_without_a_beginning_is_not_encrypted() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("h.db");
+    assert!(!is_encrypted(&db).unwrap());
+    for bytes in [&[][..], &[1; 15], &[0; 4096], b"SQLite format 3\0 and more"] {
+        fs::write(&db, bytes).unwrap();
+        assert!(!is_encrypted(&db).unwrap());
+    }
+}
+
+#[test]
+fn errors_hold_no_key_and_no_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let hex: String = key.bytes().iter().map(|b| format!("{b:02x}")).collect();
+    // The history is gone, so every way in fails.
+    fs::write(&db, [1; 8192]).unwrap();
+    let errors = [
+        key.apply(&Connection::open(&db).unwrap()).unwrap_err(),
+        decrypt(&db, &key).unwrap_err(),
+        encrypt(&db, PASSWORD).err().unwrap(),
+    ];
+    for e in errors {
+        let text = format!("{e} {e:?}").to_lowercase();
+        assert!(!text.contains(&hex) && !text.contains(PASSWORD), "{e}");
+    }
+}
