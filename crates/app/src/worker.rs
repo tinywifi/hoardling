@@ -36,6 +36,9 @@ pub(crate) const ENDED_EARLY: &str = "Hoardling ended while work on the history 
 /// or none when that one has to stay closed.
 pub type Reopening = Box<dyn FnOnce() -> (Option<Store>, Call) + Send>;
 
+/// It gets `None` while the history is not open.
+pub type Look = Box<dyn FnOnce(Option<&Store>) -> Call + Send>;
+
 pub enum Job {
     /// With the rules that it was read with.
     Capture(Box<Copied>, Arc<Recording>),
@@ -66,7 +69,10 @@ pub enum Job {
     With(Box<dyn FnOnce(&mut Store) -> Call + Send>),
     /// Work that only looks, for a page that wants to know something. Unlike `With` it does not count as a
     /// change: a page that asks again after each `Changed` would never come to rest.
-    Read(Box<dyn FnOnce(&Store) -> Call + Send>),
+    Read(Look),
+    /// The job in it, for a page that waits until it is done. If the job was refused, mostly because the
+    /// history is not open, the reason is told and then this is called on the UI thread.
+    OrElse(Box<Job>, Call),
     /// Closes the history, does the work on a thread of its own and goes on with the history that
     /// comes out of it. Copies wait for that one.
     Reopen(Reopening),
@@ -228,6 +234,10 @@ impl<F: Fn(Reply)> Worker<F> {
             if is_outdated(&job, &waiting) {
                 continue;
             }
+            let (job, or_else) = match job {
+                Job::OrElse(job, call) => (*job, Some(call)),
+                job => (job, None),
+            };
             let now = Instant::now();
             match job {
                 Job::Stop => break,
@@ -249,6 +259,9 @@ impl<F: Fn(Reply)> Worker<F> {
             }
             if let Err(why) = self.work(job) {
                 (self.reply)(Reply::Problem(why));
+                if let Some(call) = or_else {
+                    (self.reply)(Reply::Then(call));
+                }
             }
         }
         self.end_work();
@@ -393,8 +406,10 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(())
             }
             Job::Read(work) => {
-                let call = work(self.store.as_ref().ok_or_else(not_done)?);
-                (self.reply)(Reply::Then(call));
+                if self.store.is_none() {
+                    (self.reply)(Reply::Problem(not_done()));
+                }
+                (self.reply)(Reply::Then(work(self.store.as_ref())));
                 Ok(())
             }
             Job::Reopen(work) => self.begin_work(work),
@@ -408,7 +423,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 Ok(())
             }
             // `run` has dealt with these.
-            Job::Preview { .. } | Job::Expire | Job::Purge | Job::Stop => Ok(()),
+            Job::Preview { .. } | Job::Expire | Job::Purge | Job::OrElse(..) | Job::Stop => Ok(()),
         }
     }
 
@@ -631,10 +646,13 @@ fn is_preview(job: &Job) -> bool {
 
 /// Whether something is lost if the job is never done.
 fn is_missed(job: &Job) -> bool {
-    matches!(
-        job,
-        Job::Capture(..) | Job::Paste { .. } | Job::Delete(_) | Job::With(_) | Job::Reopen(_)
-    )
+    match job {
+        Job::OrElse(job, _) => is_missed(job),
+        job => matches!(
+            job,
+            Job::Capture(..) | Job::Paste { .. } | Job::Delete(_) | Job::With(_) | Job::Reopen(_)
+        ),
+    }
 }
 
 fn is_outdated(job: &Job, later: &VecDeque<Job>) -> bool {
@@ -1137,7 +1155,7 @@ mod tests {
         // From the clean-up at the start.
         assert!(matches!(next(), Ok(Reply::Changed)));
         jobs.send(Job::Read(Box::new(|store| {
-            store.clips().unwrap();
+            store.unwrap().clips().unwrap();
             Box::new(|_| {})
         })))
         .unwrap();

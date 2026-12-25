@@ -692,7 +692,7 @@ fn an_answer_for_a_screen_that_was_left_is_dropped() {
             page,
             |store| store.recent(9, None).unwrap().len(),
             move |_, page, found| {
-                assert_eq!(found, 1);
+                assert_eq!(found, Some(1));
                 page.answers.borrow_mut().push(what);
             },
         );
@@ -724,7 +724,7 @@ fn an_answer_for_a_screen_that_was_left_is_dropped() {
 fn a_page_with_work_keeps_its_answers_when_its_screen_opens_with_another_page() {
     let app = App::open_with(&["one"]);
     let ask = |page: &Probe, what: &'static str| {
-        let then = move |_: &Rc<View>, page: &Probe, ()| page.answers.borrow_mut().push(what);
+        let then = move |_: &Rc<View>, page: &Probe, _| page.answers.borrow_mut().push(what);
         app.view.ask(page, |_| (), then);
     };
     let first = probe(&app);
@@ -751,6 +751,35 @@ fn a_page_with_work_keeps_its_answers_when_its_screen_opens_with_another_page() 
     app.wait();
     assert_eq!((first.shown.get(), second.shown.get()), (2, 2));
     assert_eq!(first.answers.borrow().last(), Some(&"on the way"));
+}
+
+#[test]
+fn a_page_hears_that_its_work_was_refused() {
+    let app = App::open_with(&["one"]);
+    let page = probe(&app);
+    app.view
+        .send(Job::Reopen(Box::new(|| (None, Box::new(|_| {})))));
+    app.wait();
+    app.window().set_notice("".into());
+    app.view.ask(
+        &*page,
+        |_| (),
+        |view, page, found| {
+            let told = !view.window().unwrap().get_notice().is_empty();
+            assert_eq!((found, told), (None, true));
+            page.answers.borrow_mut().push("the question");
+        },
+    );
+    let serial = app.view.serial(&*page).unwrap();
+    app.view.send(Job::OrElse(
+        Box::new(Job::With(Box::new(|_| panic!("there is no history")))),
+        Box::new(move |view| {
+            let page = view.still_open::<Probe>(serial).unwrap();
+            page.answers.borrow_mut().push("the change");
+        }),
+    ));
+    app.wait();
+    assert_eq!(*page.answers.borrow(), ["the question", "the change"]);
 }
 
 #[test]

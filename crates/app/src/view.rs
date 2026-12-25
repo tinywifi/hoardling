@@ -1098,20 +1098,21 @@ impl View {
         }
     }
 
-    /// Looks something up in the history that only this page wants to know. The answer is dropped if that
-    /// page was left, also when the same screen is open again. A change of the history goes through `send`
-    /// as a `Job::With`, because its failure has to be told in any case.
+    /// Looks something up in the history that only this page wants to know. `then` gets `None` while the
+    /// history is not open, which the person has been told by then. The answer is dropped if that page was
+    /// left, also when the same screen is open again. A change of the history goes through `send` as a
+    /// `Job::With`, because its failure has to be told in any case, in a `Job::OrElse` if the page waits.
     pub fn ask<P: Page, T: Send + 'static>(
         &self,
         page: &P,
         work: impl FnOnce(&Store) -> T + Send + 'static,
-        then: impl FnOnce(&Rc<View>, &P, T) + Send + 'static,
+        then: impl FnOnce(&Rc<View>, &P, Option<T>) + Send + 'static,
     ) {
         let Some(serial) = self.serial(page) else {
             return;
         };
         self.send(Job::Read(Box::new(move |store| {
-            let found = work(store);
+            let found = store.map(work);
             Box::new(move |view| {
                 if let Some(page) = view.still_open::<P>(serial) {
                     then(view, &page, found);

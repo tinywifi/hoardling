@@ -480,6 +480,10 @@ fn copies_wait_while_the_history_is_closed() {
     assert!(matches!(worker.next(), Reply::NotPasted(..)));
     worker.send(Job::With(Box::new(|_| panic!("there is no history"))));
     assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
+    let second = Job::Reopen(Box::new(|| panic!("there is one at work")));
+    worker.send(Job::OrElse(Box::new(second), nothing()));
+    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
+    assert!(matches!(worker.next(), Reply::Then(_)));
     drop(go_on);
     assert!(matches!(worker.next(), Reply::Then(_)));
     for _ in 0..4 {
