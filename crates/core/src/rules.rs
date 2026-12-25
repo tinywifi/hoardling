@@ -644,7 +644,13 @@ impl AppName {
         // Finder shows apps with their ending, but macOS tells their names without
         // it. The other one is for rules that come from Windows.
         for ending in [['.', 'a', 'p', 'p'], ['.', 'e', 'x', 'e']] {
-            globs.extend(base.strip_suffix(&ending).map(<[char]>::to_vec));
+            let plain = base.strip_suffix(&ending).map(<[char]>::to_vec);
+            globs.extend(
+                plain
+                    .clone()
+                    .map(|name| [name, ".exe".chars().collect()].concat()),
+            );
+            globs.extend(plain);
         }
         Ok(Some(AppName {
             rule: rule.to_string(),
@@ -2182,6 +2188,7 @@ mod tests {
             "notes.app",
             &from("Notes.app.exe", r"C:\Notes.app.exe")
         ));
+        assert!(skips("Notes.app", &from("Notes.exe", r"C:\Notes.exe")));
         // The end of an identifier is no name when the app has another one.
         assert!(!skips("desktop", &from("Docker", "com.docker.desktop")));
     }
