@@ -1,7 +1,7 @@
 //! What goes in and out of a history as a whole: an import, an export, a backup,
 //! and a backup that takes the place of the history.
 
-use crate::archive::{Entry, MAX_GROUP_LEVELS, Writer, check_entry};
+use crate::archive::{Entry, MAX_GROUP_LEVELS, MAX_NAME_BYTES, Writer, check_entry};
 use crate::lock::{self, DbKey, Found, LockError};
 use crate::store::{
     self, ENDINGS, Error, Store, add_formats, format_set, index_clip, keep_leftovers, last_aside,
@@ -172,10 +172,19 @@ impl Store {
         Ok(written)
     }
 
-    // The name of every group and what it is in.
+    // The name of every group and what it is in. A broken letter in one of them does
+    // no harm, and one that is far too long is cut, but not to a length that passes.
     pub(crate) fn group_names(&self) -> Result<GroupNames, Error> {
-        let groups = self.groups()?.into_iter();
-        Ok(groups.map(|g| (g.id, (g.parent, g.name))).collect())
+        let mut all = self.conn.prepare(
+            "SELECT id, parent, substr(CAST(name AS BLOB), 1, ?1) FROM clip_groups
+             WHERE deleted_at IS NULL",
+        )?;
+        let groups = all.query_map([MAX_NAME_BYTES + 1], |r| {
+            let name = String::from_utf8_lossy(r.get_ref(2)?.as_bytes()?).into_owned();
+            let parent = r.get::<_, Option<i64>>(1)?.map(GroupId);
+            Ok((GroupId(r.get(0)?), (parent, name)))
+        })?;
+        Ok(groups.collect::<Result<_, _>>()?)
     }
 
     // Pins and hotkeys belong to one history. What they say everywhere is that the

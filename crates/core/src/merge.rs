@@ -1,9 +1,9 @@
 //! Reads the clips of another history of Hoardling, always from a private copy of
 //! it, for [`Store::import`].
 
-use crate::archive::MAX_FORMATS;
+use crate::archive::{MAX_FORMATS, MAX_NAME_BYTES};
 use crate::buffers::SLOTS;
-use crate::ditto::private_copy;
+use crate::ditto::{TOO_LARGE, private_copy};
 use crate::transfer::vet;
 use crate::{Capture, ClipId, Error, Incoming, Origin, Skipped, Store, lock};
 use rusqlite::{Connection, OpenFlags};
@@ -77,7 +77,9 @@ impl HoardlingDb {
     /// Hands over one clip at a time, the oldest first and the copy buffers last,
     /// until `each` returns false. After an error clips are missing.
     ///
-    /// A clip that was to be deleted soon is skipped. Here it would stay.
+    /// A clip that was to be deleted soon is skipped. Here it would stay. So is one
+    /// that cannot be read, or whose title or names are longer than an export file
+    /// takes.
     pub fn clips(
         &self,
         mut each: impl FnMut(Result<Incoming, Skipped>) -> bool,
@@ -89,24 +91,33 @@ impl HoardlingDb {
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for id in ids {
-            let (soon_gone, formats, bytes) = conn
+            let (soon_gone, formats, bytes, longest) = conn
                 .prepare_cached(
                     "SELECT c.expires_at IS NOT NULL OR c.wipe_after_paste, count(f.id),
-                        ifnull(sum(octet_length(f.data)), 0)
+                        ifnull(sum(octet_length(f.data)), 0),
+                        max(octet_length(c.preview), ifnull(octet_length(c.title), 0),
+                            ifnull(octet_length(c.source_app), 0),
+                            ifnull(octet_length(c.window_title), 0),
+                            ifnull(octet_length(c.page_address), 0),
+                            ifnull(max(octet_length(f.name)), 0))
                      FROM clips c LEFT JOIN formats f ON f.clip_id = c.id AND f.original = 0
                      WHERE c.id = ?1",
                 )?
-                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             let why = if soon_gone {
                 Some("it was to be deleted soon")
             } else {
-                self.too_much(formats, bytes)
+                self.too_much(formats, bytes, longest)
             };
             let next = match why {
                 Some(why) => Err(why),
-                None => match self.store.outgoing(ClipId(id), &groups)? {
-                    Some(clip) => Ok(clip),
-                    None => continue,
+                None => match unless_damaged(self.store.outgoing(ClipId(id), &groups))? {
+                    Ok(None) => continue,
+                    Ok(Some(clip)) if clip.group.iter().any(|name| too_long(name.len())) => {
+                        Err(TOO_LARGE)
+                    }
+                    Ok(Some(clip)) => Ok(clip),
+                    Err(why) => Err(why),
                 },
             };
             if !each(next.map_err(|why| Skipped {
@@ -117,33 +128,35 @@ impl HoardlingDb {
             }
         }
         for slot in SLOTS {
-            let (formats, bytes) = conn
+            let (formats, bytes, longest) = conn
                 .prepare_cached(
-                    "SELECT count(*), ifnull(sum(octet_length(data)), 0) FROM buffers
+                    "SELECT count(*), ifnull(sum(octet_length(data)), 0),
+                        ifnull(max(octet_length(name)), 0) FROM buffers
                      WHERE slot = ?1",
                 )?
-                .query_row([slot], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                .query_row([slot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             if formats == 0 {
                 continue;
             }
-            let next = match self.too_much(formats, bytes) {
-                Some(why) => Err(Skipped {
-                    what: format!("copy buffer {slot}"),
-                    why,
-                }),
-                None => Ok(Incoming {
-                    capture: Capture {
-                        formats: self.store.buffer(slot)?,
-                        source_app: None,
-                        at: self.file_date,
-                        origin: Origin::default(),
-                    },
-                    group: Vec::new(),
-                    keep: true,
-                    title: None,
-                }),
+            let read = match self.too_much(formats, bytes, longest) {
+                Some(why) => Err(why),
+                None => unless_damaged(self.store.buffer(slot))?,
             };
-            if !each(next) {
+            let next = read.map(|formats| Incoming {
+                capture: Capture {
+                    formats,
+                    source_app: None,
+                    at: self.file_date,
+                    origin: Origin::default(),
+                },
+                group: Vec::new(),
+                keep: true,
+                title: None,
+            });
+            if !each(next.map_err(|why| Skipped {
+                what: format!("copy buffer {slot}"),
+                why,
+            })) {
                 break;
             }
         }
@@ -151,13 +164,26 @@ impl HoardlingDb {
     }
 
     // Asked before anything is loaded.
-    fn too_much(&self, formats: i64, bytes: i64) -> Option<&'static str> {
-        if bytes as u64 > self.max_clip_bytes {
-            Some("it is too large")
+    fn too_much(&self, formats: i64, bytes: i64, longest: i64) -> Option<&'static str> {
+        if bytes as u64 > self.max_clip_bytes || too_long(longest as usize) {
+            Some(TOO_LARGE)
         } else if formats > MAX_FORMATS as i64 {
             Some("there are too many")
         } else {
             None
         }
+    }
+}
+
+fn too_long(name: usize) -> bool {
+    name > MAX_NAME_BYTES as usize
+}
+
+// The history as a whole has passed `vet`. So an error that is not from SQLite is
+// about a single value, such as a letter that is none, and only costs that clip.
+fn unless_damaged<T>(read: Result<T, Error>) -> Result<Result<T, &'static str>, Error> {
+    match read {
+        Err(Error::Db(e)) if e.sqlite_error_code().is_none() => Ok(Err("it is damaged")),
+        read => read.map(Ok),
     }
 }

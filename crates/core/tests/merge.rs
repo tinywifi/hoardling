@@ -276,3 +276,71 @@ fn what_would_not_fit_or_was_to_be_deleted_soon_is_skipped() {
     let large = Some("it is too large");
     assert_eq!(why, [soon, soon, None, large, Some("there are too many")]);
 }
+
+#[test]
+fn a_clip_that_cannot_be_read_costs_no_other_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = theirs(dir.path());
+    let mut their_store = open(&path);
+    their_store
+        .set_buffer(3, &clip(&[("text/plain", b"another")], 0).formats)
+        .unwrap();
+    drop(their_store);
+    // Clips, a buffer and a group in which a letter is broken.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE clips SET preview = CAST(x'ff41' AS TEXT) WHERE preview = 'plain';
+             UPDATE formats SET name = CAST(x'ff41' AS TEXT) WHERE name = 'image/png';
+             UPDATE buffers SET name = CAST(x'ff41' AS TEXT) WHERE slot = 2;
+             UPDATE clip_groups SET name = CAST(x'ff41' AS TEXT) WHERE name = 'inner';",
+        )
+        .unwrap();
+    let mut store = ours(dir.path());
+    let db = merge::open(&path, None, &store).unwrap();
+    let all = read(&db);
+    let left_out: Vec<(&str, &str)> = all
+        .iter()
+        .filter_map(|next| next.as_ref().err())
+        .map(|skipped| (skipped.what.as_str(), skipped.why))
+        .collect();
+    let why = "it is damaged";
+    assert_eq!(
+        left_out,
+        [("clip 1", why), ("clip 6", why), ("copy buffer 2", why)]
+    );
+    let titled = all.iter().flatten().find(|clip| clip.title.is_some());
+    assert_eq!(titled.unwrap().group, ["outer", "\u{fffd}A"]);
+    let done = store.import(|each| db.clips(each), |_| true).unwrap();
+    assert_eq!((done.added, done.skipped), (5, vec![why; 3]));
+}
+
+#[test]
+fn a_name_without_end_is_not_taken_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("theirs.db");
+    let mut their_store = open(&path);
+    let names = ["title", "window", "app", "group", "format", "fine"];
+    let ids = names.map(|s| add(&mut their_store, s, 100));
+    let group = their_store.add_group(None, "a group").unwrap();
+    their_store.set_group(&ids[3..4], Some(group)).unwrap();
+    drop(their_store);
+    let endless = "hex(zeroblob(40000))";
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE clips SET title = {endless} WHERE preview = 'title';
+             UPDATE clips SET window_title = {endless} WHERE preview = 'window';
+             UPDATE clips SET source_app = {endless} WHERE preview = 'app';
+             UPDATE clip_groups SET name = {endless};
+             UPDATE formats SET name = {endless} WHERE clip_id = {};",
+            ids[4].0
+        ))
+        .unwrap();
+    let store = ours(dir.path());
+    let all = read(&merge::open(&path, None, &store).unwrap());
+    for (next, name) in all.iter().zip(names) {
+        let why = next.as_ref().err().map(|skipped| skipped.why);
+        assert_eq!(why, (name != "fine").then_some("it is too large"), "{name}");
+    }
+}

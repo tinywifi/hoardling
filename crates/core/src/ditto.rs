@@ -23,7 +23,7 @@ pub use crate::{Incoming, Skipped};
 const MAX_CLIP_BYTES: usize = 64 << 20;
 // Windows allows 255 characters, and Ditto's text is UTF-16.
 const MAX_NAME_BYTES: usize = 510;
-const TOO_LARGE: &str = "it is too large";
+pub(crate) const TOO_LARGE: &str = "it is too large";
 const LABEL_CHARS: usize = 60;
 
 // Bytes of a database that the slowest disk reads in a second.
