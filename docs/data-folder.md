@@ -108,19 +108,34 @@ A backup is first written into the data folder as `backup-copy` and copied from 
 somebody who can change files in the backup folder never gets what is in it. The drive with the
 data folder therefore needs free space for one more copy of the history. If there is too little,
 no backup is made, the older ones stay, and Hoardling tells you. `backup-copy` is deleted as soon
-as the backup is done, or at the next one if Hoardling was ended in between.
+as the backup is done, or at the next start if Hoardling was ended in between. The backup folder can
+then hold an unfinished backup that ends in `.db.tmp`, which can be your whole history. It is deleted
+at the next start too, unless you switched backups off or chose another folder before that. Then
+delete it yourself.
 
 Beside a backup of an encrypted history lies its key file, named like the backup with `.key` at
 the end. To restore it you need both files and the password from that time, so always move them
-together. Hoardling deletes a backup and its key file together, and also a key file whose backup
-is gone.
+together. Hoardling deletes a backup and its key file together. If you move or delete only the
+backup, its key file stays where it is.
+
+If you turn encryption off, also if you turn it on again later, Hoardling can no longer look into the
+encrypted backups from before. It does not count them and never deletes them, so delete them yourself
+when you no longer need them.
 
 If others can write to the folder, they can put files there that are named like your backups.
 Hoardling keeps a list of the backups it made, in the file `backup-id` in the data folder. It
 neither counts nor deletes a file that is not on this list, that is a link or that belongs to
-another account, and tells you that there is one. A backup that you delete or move away leaves
-the list. So do all backups in a folder when you choose another one: Hoardling then no longer
-deletes them, even if you choose the old folder again.
+another account, and tells you that there is one.
+
+A backup stays on the list until Hoardling itself deletes it. So you can use two sticks in turn, or
+go back to a folder you had before: the number of backups to keep holds for each folder by itself,
+and Hoardling deletes the older ones there with the next backup it makes there. A backup that you
+move away counts again when you put it back.
+
+If you use one data folder on two computers in turn, such as a portable copy, each computer counts
+and deletes only the backups it made. The same folder with another path counts as another computer
+too, for example when a stick gets another drive letter. Backups from the old path then stay until
+you delete them or the path is the old one again.
 
 When you restore, you can choose any file in the folder that is named like a backup, on the list
 or not. Links and files of another account are left out. But a drive with FAT, such as many USB
