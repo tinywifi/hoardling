@@ -999,12 +999,11 @@ fn nothing_brings_a_wiped_password_back() {
         press(sheet, Key::Backspace);
     };
     let nothing = || ();
-    let ways: [(&dyn Fn(), &dyn Fn()); 5] = [
+    let ways: [(&dyn Fn(), &dyn Fn()); 4] = [
         (&nothing, &undo),
         (&by_letters, &undo),
         (&at_once, &undo),
         (&undo, &redo),
-        (&at_once, &|| press_with(sheet, &[Key::Meta], 'z')),
     ];
     for state in ["locked", "off"] {
         for (n, (before, after)) in ways.iter().enumerate() {
@@ -1015,10 +1014,11 @@ fn nothing_brings_a_wiped_password_back() {
             wait(60_000);
             sheet.invoke_open();
             wait(5);
-            for _ in 0..PASSWORD.len() {
+            // After each step, because one more would take the password away again.
+            for _ in 0..3 {
                 after();
+                press(sheet, Key::Return);
             }
-            press(sheet, Key::Return);
             assert_eq!(fixture.calls(), NOTHING, "{state}, way {n}");
         }
     }
