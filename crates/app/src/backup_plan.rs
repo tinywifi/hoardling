@@ -364,7 +364,7 @@ impl BackupPlan {
             // First, because without it nobody can open the backup.
             let key = key.map(|key| NewFile::copy(disk, key, key_file(&path)));
             let key = key.transpose().map_err(|e| trouble(&e))?;
-            let file = NewFile::copy(disk, source, temporary).map_err(|e| trouble(&e))?;
+            let file = NewFile::copy(disk, source, temporary.clone()).map_err(|e| trouble(&e))?;
             // Before it has its name, because a backup that is not on the list stays for ever.
             list.push(new.clone());
             disk.write_list(&id_file, &list)
@@ -374,13 +374,23 @@ impl BackupPlan {
                     return Err(Trouble::Replaced);
                 }
             }
-            file.rename(&path).map_err(|e| trouble(&e))?;
-            let clips = check(&path, Look::Whole);
-            stays = clips.is_some() || disk.remove(&path).is_err();
+            let clips = match file.rename(&path) {
+                Ok(()) => {
+                    let clips = check(&path, Look::Whole);
+                    stays = clips.is_some() || disk.remove(&path).is_err();
+                    clips.ok_or(Trouble::NotReadable)
+                }
+                Err(e) => {
+                    // If only the answer of a network drive was lost, it has its name all the same.
+                    stays = temporary.symlink_metadata().is_err();
+                    remove_ours(disk, &temporary);
+                    Err(trouble(&e))
+                }
+            };
             if let Some(key) = key.filter(|_| stays) {
                 key.keep();
             }
-            clips.ok_or(Trouble::NotReadable)
+            clips
         })();
         let clips = match made {
             Ok(clips) => clips,
@@ -519,11 +529,7 @@ impl<'a, D: Disk> NewFile<'a, D> {
     fn rename(mut self, to: &Path) -> io::Result<()> {
         // Not every drive renames an open file.
         self.file = None;
-        let renamed = self.disk.rename(&self.at, to);
-        if renamed.is_err() {
-            remove_ours(self.disk, &self.at);
-        }
-        renamed
+        self.disk.rename(&self.at, to)
     }
 }
 
@@ -736,10 +742,11 @@ trait Disk {
         sync(file)
     }
 
-    /// An error if there is a file at `to`.
+    /// An error if there is a file at `to`. The one at `from` stays then.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        let renamed = TempPath::try_from_path(from)?.persist_noclobber(to);
-        renamed.or_else(|failed| {
+        let mut temporary = TempPath::try_from_path(from)?;
+        temporary.disable_cleanup(true);
+        temporary.persist_noclobber(to).or_else(|failed| {
             // Some drives, such as exFAT on macOS, cannot rename without replacing. Looking first
             // leaves only a very short gap there.
             if to.symlink_metadata().is_ok() {
@@ -1614,8 +1621,8 @@ mod tests {
         let refused = RealDisk.rename(&new, &there).unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&there).unwrap(), b"there");
+        assert_eq!(fs::read(&new).unwrap(), b"new");
         fs::remove_file(&there).unwrap();
-        fs::write(&new, "new").unwrap();
         RealDisk.rename(&new, &there).unwrap();
         assert_eq!(fs::read(&there).unwrap(), b"new");
         assert!(!new.exists());
@@ -1879,6 +1886,28 @@ mod tests {
         s.plan.run(&s.settings, at(3), write, check);
         assert_eq!((s.names().len(), s.plan.foreign), (2, None));
         assert!(!path.exists());
+    }
+
+    // A network drive can do it and lose its answer.
+    #[test]
+    fn a_backup_that_got_its_name_in_spite_of_an_error_counts_with_its_key_file() {
+        struct Lost;
+        impl Disk for Lost {
+            fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+                RealDisk.rename(from, to)?;
+                Err(io::Error::other("no answer"))
+            }
+        }
+        let mut s = Setup::new(1);
+        fs::write(key_file(&s.data.path().join(HISTORY)), KEY).unwrap();
+        let ran = (s.plan).run_on(&Lost, &s.settings, at(0), noise, |_, _| Some(1));
+        let tell = Some(Trouble::Failed);
+        assert_eq!(ran.step, Step::Failed { tell });
+        assert_eq!(s.names().len(), 2);
+        s.plan.failure = None;
+        let ran = s.plan.run(&s.settings, at(0), noise, |_, _| Some(1));
+        assert_eq!((ran.step, ran.foreign), (Step::Waiting, None));
+        assert_eq!(s.names().len(), 2);
     }
 
     const KEY: &str = "hoardling-key 1\n";
