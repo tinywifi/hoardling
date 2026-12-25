@@ -5,7 +5,8 @@ import { Fade, ListView, ScrollMark } from "list.slint";
 // The parts show what they are given and never change it themselves. A screen sets the new value in
 // the callback. If it does not, the part goes on showing the old one.
 //
-// `held` says why a setting has no effect or cannot be changed, and `locked` stops every change of it.
+// `held` says why a setting has no effect or cannot be changed, and `locked` stops every change of it. A
+// text that is being typed at that moment is dropped without a word.
 
 export component Label inherits Text {
     color: Theme.text;
@@ -41,11 +42,17 @@ export global Keys {
 // Goes around the pages of a screen. After a change, nothing can be confirmed for half a second, so that
 // the second half of a double click or a second Enter answers no question that nobody has read. Arrow
 // keys, typing, Tab, Esc, the wheel and the actions of a screen reader stay free.
+//
+// The list of clips stays outside, because Enter right after the hotkey has to paste. Only for the first
+// half second after the history was unlocked does it need this too.
 export component Calm inherits FocusScope {
     // Whatever has to be read before it is answered, for example the page and the text of its question.
+    // The id of what is asked about belongs in it too. The same words about the next clip would be no
+    // change, and then there is no pause.
     in property <string> page;
 
-    property <bool> fresh: true;
+    // Also for a frame that takes keys before Slint sees them.
+    out property <bool> fresh: true;
     // The page that the key went down on, or none.
     property <int> began: -1;
 
@@ -55,8 +62,8 @@ export component Calm inherits FocusScope {
         if !event.repeat {
             root.began = root.fresh ? -1 : Describe.turns;
         }
-        // A blank in a text confirms nothing.
-        let confirms = Keys.press(event) && !(event.text == " " && TextInputInterface.text-input-focused);
+        // A blank in a text confirms nothing. A text field takes Enter whatever is held with it.
+        let confirms = event.text == Key.Return || (Keys.press(event) && !TextInputInterface.text-input-focused);
         return confirms && root.began != Describe.turns ? accept : reject;
     }
     changed page => { root.restart(); }
@@ -89,7 +96,6 @@ component Part inherits Described {
 
 // Stands before a short word such as "failed" and never alone.
 export component Dot inherits Rectangle {
-    in property <color> ink: Theme.wrong;
     // On a marked row the ink needs a ground of its own.
     in property <bool> marked;
 
@@ -105,7 +111,7 @@ export component Dot inherits Rectangle {
             width: 6px;
             height: 6px;
             border-radius: self.height / 2;
-            background: root.ink;
+            background: Theme.wrong;
         }
     }
 }
@@ -140,7 +146,7 @@ export component Chord inherits VerticalLayout {
 
 // Something to click that acts only after a field has handed over what was typed, and only on a whole
 // click of its own.
-component Press inherits TouchArea {
+export component Press inherits TouchArea {
     // What it stands for. A list that changes may give the same control to another entry while the
     // pointer is down on it.
     in property <string> subject;
@@ -168,7 +174,7 @@ component Press inherits TouchArea {
         let x = self.absolute-position.x + self.mouse-x;
         let y = self.absolute-position.y + self.mouse-y;
         if event.kind == PointerEventKind.down {
-            self.began = true;
+            self.began = Describe.is-settled();
             self.began-on = self.subject;
             self.began-at = Describe.turns;
             self.down-x = x;
@@ -571,8 +577,11 @@ component Cut inherits Rectangle {
 
 // Says that something can be written here.
 component Underline inherits Rectangle {
+    // `mark` is too faint on the ground that a row has under the pointer.
+    in property <bool> hovered;
+
     height: 1px;
-    background: Theme.mark;
+    background: root.hovered ? Theme.quiet : Theme.mark;
 }
 
 // A line of text that hands over what was typed with Enter, or when the focus moves on. Nothing is
@@ -589,7 +598,8 @@ component Field inherits Rectangle {
     out property <bool> changed-by-hand;
     // The text in the field was not taken.
     out property <bool> refused;
-    // Says so until the focus moves again. The text itself is gone by then.
+    // Says so until the focus moves again. The text itself is gone by then, or else it says so for as
+    // long as the text stands there.
     out property <bool> complains;
     in property <bool> wrong: root.refused;
     // A text that was refused stays when the focus leaves, until it is changed or given up.
@@ -677,6 +687,11 @@ component Field inherits Rectangle {
         root.set(root.stored);
         root.changed-by-hand = false;
         root.refused = false;
+    }
+
+    public function drop-draft() {
+        root.put-back();
+        root.complains = false;
     }
 
     public function finish() {
@@ -774,8 +789,7 @@ component Field inherits Rectangle {
                         return reject;
                     }
                     if event.text == Key.Escape && root.changed-by-hand {
-                        root.put-back();
-                        root.complains = false;
+                        root.drop-draft();
                         root.given-up();
                         return accept;
                     }
@@ -827,7 +841,10 @@ component Field inherits Rectangle {
         }
     }
 
-    if !root.locked && !root.wrong && !root.ringed: Underline { y: parent.height - self.height; }
+    if !root.locked && !root.wrong && !root.ringed: Underline {
+        y: parent.height - self.height;
+        hovered: root.behind == Theme.hover;
+    }
 }
 
 export component Number inherits Part {
@@ -942,6 +959,9 @@ export component TextLine inherits Part {
     in property <string> hint;
     // Why the last text was not taken.
     in property <string> refusal;
+    // What the text belongs to, for a line that shows one thing after another. What was typed for one of
+    // them is dropped when the next one comes.
+    in property <string> subject;
     in property <bool> locked;
     // The old text is selected when the focus first gets here, so that typing replaces it. For a new
     // name in the place of an old one.
@@ -955,6 +975,7 @@ export component TextLine inherits Part {
 
     // The refusal of the text that stands there. Others may share the property.
     property <string> said;
+    changed subject => { field.drop-draft(); }
 
     // The field takes its share of the width, so the layout must not ask for a width.
     min-width: 0;
@@ -1082,6 +1103,7 @@ component Entry inherits Press {
         x: Theme.gap;
         y: parent.height - 5px;
         width: parent.width - 2 * Theme.gap;
+        hovered: root.has-hover;
     }
 }
 
@@ -1113,6 +1135,9 @@ export component EntryList inherits Part {
     in property <string> remove;
     // Why the last text was not taken.
     in property <string> refusal;
+    // Stands in its place when an entry was emptied, for example "Press Delete to remove it." No callback
+    // gets an empty text, so the screen cannot say it then.
+    in property <string> emptied;
     in property <bool> locked;
     // True if the text is taken. An empty one never gets here. The list shows its end after that, so
     // a new entry belongs there.
@@ -1128,6 +1153,8 @@ export component EntryList inherits Part {
     // The key that opened the line is still held, as far as anyone knows.
     property <bool> opening;
     property <string> was;
+    // Why the text that stands there was refused. Others may share the property.
+    property <string> said;
     property <Lately> lately;
     // Gone for a moment after it was used. The next entry moves up under the pointer, which may be in
     // the middle of a double click.
@@ -1140,6 +1167,8 @@ export component EntryList inherits Part {
     // How many lines there are to go through.
     property <int> count: root.entries.length - root.first;
     property <int> open: root.writing && !root.adds ? root.current : -1;
+    // A line whose text was refused stays open when the focus leaves it.
+    property <bool> at-work: root.writing && (field.has-focus || !field.refused);
 
     property <length> all: root.entries.length * Theme.row;
     property <bool> scrolls: root.entries.length > 6;
@@ -1149,12 +1178,10 @@ export component EntryList inherits Part {
     // The scroll mark has it to itself.
     property <length> rail: root.scrolls ? Theme.rail : 0;
     property <length> wide: root.width - 2 * Theme.gap - root.rail;
-    // The wheel goes on to the page.
-    property <bool> passing;
 
     names-itself: true;
     head: heading.height;
-    focused: scope.has-focus || root.writing;
+    focused: scope.has-focus || root.at-work;
     forward-focus: scope;
     clicked => { root.stop(); }
 
@@ -1168,25 +1195,18 @@ export component EntryList inherits Part {
     changed count => {
         root.current = root.writing && root.adds ? -1 : max(min(root.current, root.entries.length - 1), root.first);
     }
-    changed passing => {
-        if root.passing {
-            root.passing = false;
-            rows.content-height = root.all;
-        }
-    }
 
     function offer(text: string) -> bool {
-        if !root.adds {
-            return !text.is-empty && root.edited(root.current, root.was, text);
-        }
-        if text.is-empty {
+        if root.adds && text.is-empty {
             return true;
         }
-        if !root.added(text) {
-            return false;
+        let taken = !text.is-empty && (root.adds ? root.added(text) : root.edited(root.current, root.was, text));
+        if !taken {
+            root.said = text.is-empty && !root.emptied.is-empty ? root.emptied : root.refusal;
+        } else if root.adds {
+            root.show(root.entries.length - 1);
         }
-        root.show(root.entries.length - 1);
-        return true;
+        return taken;
     }
 
     // True if the list had to move for it.
@@ -1203,12 +1223,12 @@ export component EntryList inherits Part {
     }
 
     // Slint would keep the wheel at the end of the list. Only a Flickable with nothing to scroll leaves
-    // it to the one around it, so for this one turn there is nothing.
+    // it to the one around it, so for this one turn there is nothing. After that the list measures itself
+    // again.
     function turn(by: length) -> EventResult {
         let shift = (rows.content-y + by).clamp(-root.hidden, 0);
         if shift == rows.content-y {
             rows.content-height = 0;
-            root.passing = true;
             return reject;
         }
         rows.content-y = shift;
@@ -1224,9 +1244,10 @@ export component EntryList inherits Part {
     function write(index: int, was: string) {
         // A click just beside the text of the open line.
         if index == root.open {
+            field.focus();
             return;
         }
-        field.finish();
+        root.close();
         root.current = min(index, root.entries.length - 1);
         // Handing over the last one may have moved the others.
         if root.locked || index >= root.entries.length || root.entries[index] != was {
@@ -1242,9 +1263,10 @@ export component EntryList inherits Part {
 
     function write-new() {
         if root.writing && root.adds {
+            field.focus();
             return;
         }
-        field.finish();
+        root.close();
         root.current = root.first;
         if root.locked {
             scope.focus();
@@ -1263,6 +1285,13 @@ export component EntryList inherits Part {
         field.focus();
     }
 
+    // Hands over what was typed. There is only one line to write in, so a refused text goes.
+    function close() {
+        field.finish();
+        field.put-back();
+        root.writing = false;
+    }
+
     function stop() {
         field.finish();
         scope.focus();
@@ -1275,7 +1304,8 @@ export component EntryList inherits Part {
 
     function drop(index: int, was: string) {
         if index >= 0 && index < root.entries.length && !root.locked {
-            root.stop();
+            root.close();
+            scope.focus();
             root.current = index;
             root.removed(index, was);
         }
@@ -1291,6 +1321,12 @@ export component EntryList inherits Part {
         focus-on-click: false;
         // Shift and Tab in the field would only come out here.
         focus-on-tab-navigation: !root.writing;
+        // Back to a refused text.
+        changed has-focus => {
+            if self.has-focus && root.writing {
+                field.focus();
+            }
+        }
         key-pressed(event) => {
             if root.writing {
                 if event.text == Key.Escape {
@@ -1326,6 +1362,13 @@ export component EntryList inherits Part {
             return accept;
         }
 
+        // Where a list that is locked and has no entries has nothing else to show the focus on.
+        Highlight {
+            y: 0;
+            height: heading.height;
+            focused: scope.has-focus && root.count == 0;
+        }
+
         VerticalLayout {
             padding-bottom: root.beneath;
 
@@ -1352,7 +1395,7 @@ export component EntryList inherits Part {
                 }
             }
 
-            if field.complains && root.adds && !root.refusal.is-empty: Refusal { note: root.refusal; }
+            if field.complains && root.adds && !root.said.is-empty: Refusal { note: root.said; }
 
             place := Rectangle {
                 height: root.view;
@@ -1390,7 +1433,7 @@ export component EntryList inherits Part {
                 }
             }
 
-            if field.complains && !root.adds && !root.refusal.is-empty: Refusal { note: root.refusal; }
+            if field.complains && !root.adds && !root.said.is-empty: Refusal { note: root.said; }
 
             if !root.held.is-empty: Held { text: root.held; }
         }
@@ -1411,11 +1454,12 @@ export component EntryList inherits Part {
                 height: Theme.row;
 
                 Highlight {
-                    focused: true;
+                    focused: root.at-work;
                     background: Theme.surface;
                 }
 
                 field := Field {
+                    keeps: true;
                     x: Theme.gap;
                     width: (remove.visible ? remove.x : parent.width - Theme.gap) - self.x;
                     stored: root.was;
@@ -1605,13 +1649,15 @@ export component Notice inherits Part {
     in property <string> text;
     // What stands at the end if there is something to open, for example "Change".
     in property <string> word;
-    // The whole bar opens it, with or without a word.
+    // The whole bar opens it, with or without a word. Before this ends or the notice goes, the screen moves
+    // the focus on. Otherwise it is lost with the notice, and no key reaches the screen any more.
     in property <bool> opens: !root.word.is-empty;
     // It appeared just now, so a screen reader says it at once.
     in property <bool> fresh;
     callback opened();
 
     property <bool> has-keys;
+    changed opens => { root.has-keys = false; }
 
     help: { label: root.text };
     names-itself: true;
