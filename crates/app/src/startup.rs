@@ -31,9 +31,9 @@ pub fn check_login_entry(
     };
     let note = match found {
         Ok(LoginEntry::Current) if wanted => return check(true, None),
-        Ok(LoginEntry::Missing) if wanted => {
-            Some("The entry for start at login was missing or led to a program that is gone, so Hoardling wrote it again.")
-        }
+        Ok(LoginEntry::Missing) if wanted => Some(
+            "The entry for start at login was missing or led to a program that is gone, so Hoardling wrote it again.",
+        ),
         Ok(LoginEntry::Other) => {
             return check(
                 false,

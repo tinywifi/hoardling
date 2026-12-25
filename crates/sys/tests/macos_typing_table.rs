@@ -2,16 +2,17 @@
 
 #[cfg(target_os = "macos")]
 fn main() {
-    use hoardling_sys::macos::paste::remember_target;
+    use hoardling_sys::macos::paste::{remember_target, target};
     use hoardling_sys::type_text::type_text;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     remember_target();
+    let target = target().expect("the desktop session has an app in front");
     // Set from the start, so that nothing is typed even where it could be.
     let stop = AtomicBool::new(true);
     let refusal = |text: &str| {
-        let result = type_text(text, Duration::ZERO, &stop);
+        let result = type_text(&target, text, Duration::ZERO, &stop);
         result.map_or_else(|error| error.to_string(), |_| String::new())
     };
     assert!(refusal("\u{1f600}").contains("keyboard layout"));

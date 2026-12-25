@@ -10,8 +10,17 @@ pub use crate::macos::type_text::type_text;
 #[cfg(windows)]
 pub use crate::windows::type_text::type_text;
 
+/// There are no windows to type into here.
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn type_text(_text: &str, _delay: Duration, _stop: &AtomicBool) -> Result<Typed, Error> {
+pub enum Target {}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn type_text(
+    _target: &Target,
+    _text: &str,
+    _delay: Duration,
+    _stop: &AtomicBool,
+) -> Result<Typed, Error> {
     Err(Error::Os(
         "typing a clip works on Windows and macOS only".into(),
     ))

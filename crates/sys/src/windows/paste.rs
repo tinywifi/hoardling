@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
@@ -24,8 +25,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB, VK_UP, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId,
-    IsIconic, IsWindow, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    GW_HWNDNEXT, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
+    GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 /// A key and whether it goes up.
@@ -52,20 +55,46 @@ const MODIFIERS: [VIRTUAL_KEY; 8] = [
 ];
 
 /// Call from the main thread, when the hotkey fires and before our window opens.
-/// Answers `false` when the window in front cannot be a target, such as the
-/// taskbar, the desktop or our own. The target from before is then kept.
+/// Answers `false` when there is no window to paste into, such as with the
+/// desktop in front, and the target from before is then forgotten. With our own
+/// window in front it is kept, and the answer says whether there is one.
 pub fn remember_target() -> bool {
     // SAFETY: plain queries with no pointers.
-    let hwnd = unsafe { GetForegroundWindow() };
-    // SAFETY: plain query.
-    if !is_usable(hwnd, unsafe { GetCurrentProcessId() }) {
-        return false;
+    let (mut hwnd, own_pid) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
+    let mut pid = 0;
+    // SAFETY: `pid` outlives the call.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == own_pid {
+        return lock_target().is_some();
     }
-    let Some(target) = Target::capture(hwnd) else {
-        return false;
+    // Somebody clicked our tray icon, so the app used last is meant.
+    if is_taskbar_class(&class_name(hwnd)) {
+        hwnd = used_last(own_pid).unwrap_or_default();
+    }
+    let target = is_usable(hwnd, own_pid)
+        .then(|| Target::capture(hwnd))
+        .flatten();
+    let found = target.is_some();
+    *lock_target() = target;
+    found
+}
+
+// The first window a person can have been using, from the top of the stack.
+fn used_last(own_pid: u32) -> Option<HWND> {
+    // SAFETY: plain queries, and `cloaked` has the size that is given.
+    let shown = |hwnd| unsafe {
+        let unfit = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
+        let mut cloaked = 0u32;
+        let asked = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & unfit == 0
+            && (asked.is_err() || cloaked == 0)
     };
-    *lock_target() = Some(target);
-    true
+    // SAFETY: plain queries.
+    let first = unsafe { GetTopWindow(None) }.ok();
+    std::iter::successors(first, |&hwnd| unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok())
+        .find(|&hwnd| shown(hwnd) && is_usable(hwnd, own_pid))
 }
 
 /// Blocks for up to 300 ms waiting for the target to come forward, so call it
@@ -76,14 +105,10 @@ pub fn paste() -> Result<Pasted, Error> {
 
 /// `paste_with` for a window that is in front already. It never brings one
 /// forward, and answers `NotInFront` when the person has gone to another.
-pub fn paste_if_in_front(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
-    let target = lock_target().clone();
-    let Some(target) = target else {
-        return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
-    };
+pub fn paste_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     // SAFETY: plain query.
     let own_pid = unsafe { GetCurrentProcessId() };
-    send_after(&target, keystrokes, || in_front(&target, own_pid))
+    send_after(target, keystrokes, || in_front(target, own_pid))
 }
 
 /// Waits up to `limit` until Shift, Ctrl, Alt and the Windows key are all up,
@@ -96,10 +121,9 @@ pub fn wait_for_modifiers_up(limit: Duration) -> bool {
 
 /// Brings the remembered window to the front and sends nothing: the first half
 /// of `paste`, with the same waiting.
-pub fn bring_forward() -> Result<(), Blocked> {
-    let target = lock_target().clone().ok_or(Blocked::NoTarget)?;
+pub fn bring_forward(target: &Target) -> Result<(), Blocked> {
     // SAFETY: plain query.
-    reach(&target, unsafe { GetCurrentProcessId() })
+    reach(target, unsafe { GetCurrentProcessId() })
 }
 
 /// The remembered window, to notice that another one has been remembered and to
@@ -151,7 +175,7 @@ fn counts_as_administrator(level: Option<u32>) -> bool {
 
 // A window handle can be reused by another window after the first closes, so
 // the owning thread, process and process start time are kept with it.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Target {
     hwnd: usize,
     pub(super) thread: u32,
@@ -308,11 +332,19 @@ fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-fn is_shell_class(class: &str) -> bool {
+// The last two hold the hidden tray icons, in Windows 10 and 11.
+fn is_taskbar_class(class: &str) -> bool {
     matches!(
         class,
-        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW"
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
     )
+}
+
+fn is_shell_class(class: &str) -> bool {
+    is_taskbar_class(class) || matches!(class, "Progman" | "WorkerW")
 }
 
 fn is_elevated_relative_to_us(target: HWND) -> bool {
@@ -630,6 +662,7 @@ mod tests {
         GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL, VK_E, VK_OEM_1,
         VK_SHIFT, VK_V,
     };
+    use windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
         PeekMessageW, RegisterClassW, SW_SHOW, WM_KEYDOWN, WNDCLASSW, WS_EX_TOPMOST,
@@ -1023,6 +1056,23 @@ mod tests {
         }
     }
 
+    // Both probes are topmost, so no window of another program is above them.
+    #[test]
+    fn the_window_used_last_is_the_top_one_that_is_not_minimised() {
+        let (below, above) = (open_probe_window(), open_probe_window());
+        let first = used_last(0);
+        // SAFETY: we own the window.
+        unsafe {
+            let _ = ShowWindow(above, SW_MINIMIZE);
+        }
+        let second = used_last(0);
+        close(above);
+        close(below);
+        assert_eq!(first, Some(above));
+        assert_eq!(second, Some(below));
+        assert!(is_shell_class("TopLevelWindowForOverflowXamlIsland"));
+    }
+
     #[test]
     fn desktop_and_taskbar_are_not_targets() {
         // SAFETY: plain queries.
@@ -1057,12 +1107,11 @@ mod tests {
 
     #[test]
     fn another_window_of_the_same_program_is_another_target() {
-        fn can_be_sent<T: Send + Clone + std::hash::Hash>() {}
+        fn can_be_sent<T: Send + Clone>() {}
         can_be_sent::<Target>();
 
         *lock_target() = None;
         assert_eq!(target(), None);
-        assert_eq!(bring_forward(), Err(Blocked::NoTarget));
 
         let (first, second) = (open_probe_window(), open_probe_window());
         *lock_target() = Target::capture(first);
@@ -1071,7 +1120,11 @@ mod tests {
         *lock_target() = Target::capture(second);
         assert_ne!(target().as_ref(), Some(&remembered));
         // Our own window is not one to bring forward.
-        assert_eq!(bring_forward(), Err(Blocked::NoTarget));
+        assert_eq!(bring_forward(&remembered), Err(Blocked::NoTarget));
+        assert_eq!(
+            paste_if_in_front(&remembered, &[Keystroke::PASTE]).unwrap(),
+            Pasted::OnlyCopied(Blocked::NoTarget)
+        );
         let shown = format!("{remembered:?}");
         assert_eq!(
             shown,

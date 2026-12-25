@@ -1,6 +1,5 @@
 use super::paste::{
-    Step, Target, held_keys, is_down, key_input, layout_of, lock_target, reach, send_all,
-    with_releases,
+    Step, Target, held_keys, is_down, key_input, layout_of, reach, send_all, with_releases,
 };
 use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
 use crate::{Blocked, Error};
@@ -59,20 +58,22 @@ impl From<Stroke> for Option<VIRTUAL_KEY> {
     }
 }
 
-/// Types into the window remembered by `remember_target`, bringing it forward
-/// first. It blocks until the end, so call it from a worker thread. An error
+/// Types into `target`, bringing it forward first. It blocks until the end, so call it from a worker thread. An error
 /// before the first key means nothing was typed.
 ///
 /// Typing is refused while an input method composes. Some cannot be asked, and
 /// may rewrite the text: tools that work through a keyboard hook, such as UniKey,
 /// EVKey and OpenKey, and input methods that exist only in the Text Services
 /// Framework.
-pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed, Error> {
+pub fn type_text(
+    target: &Target,
+    text: &str,
+    delay: Duration,
+    stop: &AtomicBool,
+) -> Result<Typed, Error> {
     let _alone = only_one()?;
-    let target = lock_target().clone();
-    let target = target.ok_or_else(|| refused(Blocked::NoTarget))?;
     // SAFETY: plain query.
-    type_into(&target, unsafe { GetCurrentProcessId() }, text, delay, stop)
+    type_into(target, unsafe { GetCurrentProcessId() }, text, delay, stop)
 }
 
 fn type_into(
