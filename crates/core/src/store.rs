@@ -358,7 +358,7 @@ impl Store {
             return Err(Error::NotPlain);
         }
         let last = last_aside(path);
-        keep_leftovers(path)?;
+        keep_leftovers(path, last.as_ref())?;
         // For when the last start ended before it had made a new history.
         let damaged = last.filter(|last| last.damaged).map(|last| last.path);
         let store = match Self::open_file(path, damaged.as_deref()) {
@@ -1642,18 +1642,37 @@ fn last_aside(path: &Path) -> Option<Aside> {
 // What belongs to a history has to stay when the history itself is missing or
 // empty, for example after a crash in the middle of `move_history`. SQLite would
 // delete the log, and the key would be taken for one of the new history.
-fn keep_leftovers(path: &Path) -> std::io::Result<()> {
-    if ENDINGS[1..].iter().all(|e| !with_ending(path, e).exists()) {
+fn keep_leftovers(path: &Path, last: Option<&Aside>) -> std::io::Result<()> {
+    let there = |ending: &&str| with_ending(path, ending).exists();
+    let mut left: Vec<&str> = ENDINGS[1..].iter().copied().filter(there).collect();
+    if left.is_empty() {
         return Ok(());
     }
-    let left = match std::fs::metadata(path) {
+    let to = match std::fs::metadata(path) {
         Ok(file) if file.len() > 0 => return Ok(()),
-        // Another process may be creating the history. It has a journal then.
-        Ok(_) => &ENDINGS[1..4],
-        Err(e) if e.kind() == ErrorKind::NotFound => &ENDINGS[1..],
+        Ok(_) => {
+            // Another process may be creating the history. It has a journal then.
+            left.retain(|ending| *ending != "-journal");
+            None
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            last.filter(|last| left.iter().all(|ending| belongs_to(last, path, ending)))
+        }
         Err(e) => return Err(e),
     };
-    move_history(path, &free_name(path, "left"), left)
+    let to = to.map_or_else(|| free_name(path, "left"), |last| last.path.clone());
+    move_history(path, &to, &left).map(drop)
+}
+
+// Whether a crash can have left this file behind while the history was renamed.
+// One that was written later belongs to a history that something else removed.
+fn belongs_to(last: &Aside, path: &Path, ending: &str) -> bool {
+    let written = std::fs::metadata(with_ending(path, ending)).and_then(|file| file.modified());
+    let before = |at: SystemTime| {
+        at.duration_since(UNIX_EPOCH)
+            .is_ok_and(|at| at.as_millis() <= last.ms)
+    };
+    written.is_ok_and(before) && !with_ending(&last.path, ending).exists()
 }
 
 fn free_name(path: &Path, why: &str) -> PathBuf {

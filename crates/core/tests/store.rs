@@ -473,6 +473,36 @@ fn a_crash_while_a_history_is_set_aside_loses_nothing() {
 }
 
 #[test]
+fn a_crash_while_a_history_is_set_aside_leaves_its_files_together() {
+    let files = files_of_a_history();
+    let now = std::time::SystemTime::now();
+    let ms = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    for moved in 1..files.len() {
+        // The second one was set aside before the log was last written, so the
+        // log belongs to a history that something else has removed.
+        for (aside, together) in [(ms + 60_000, true), (ms - 60_000, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let aside = format!("clips.db.damaged-{aside}");
+            for (i, (ending, bytes)) in files.iter().enumerate() {
+                let name = if i < moved { &aside } else { "clips.db" };
+                fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
+            }
+            let opened = Store::open(&dir.path().join("clips.db")).unwrap();
+            assert_eq!(opened.recovered_from, Some(dir.path().join(&aside)));
+            drop(opened);
+            let after = files_in(dir.path());
+            for (ending, bytes) in &files[moved..] {
+                let there = after.get(&format!("{aside}{ending}")) == Some(bytes);
+                assert_eq!(there, together, "{moved} moved: {ending}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_history_emptied_by_something_else_leaves_its_log_and_key() {
     let [_, log, key, _] = files_of_a_history();
     let dir = tempfile::tempdir().unwrap();
