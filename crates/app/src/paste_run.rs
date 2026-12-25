@@ -4,7 +4,7 @@
 use crate::settings::Settings;
 use hoardling_core::template::{self, MAX_FILLED, TooLarge, Values};
 use hoardling_core::transform::Transform;
-use hoardling_core::{Capture, ClipId, Format, Kind};
+use hoardling_core::{App, AppList, Capture, ClipId, Format, Kind};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error};
@@ -74,20 +74,15 @@ pub struct Target<W> {
 
 impl<W: PartialEq> Target<W> {
     /// `window` and `app` are the answers of `target` and `target_app` at the moment of the
-    /// command. Without a window the clip is only copied. That is also right for a hotkey that
+    /// command, and `app` is empty when nobody can tell which it is. Without a window the clip is only copied. That is also right for a hotkey that
     /// found no window in front, because the remembered one can be from long ago.
     ///
     /// `own_keys` is false for an administrator window while Hoardling is elevated. Any program of
     /// the account can change the settings, and keys from there would act with rights it lacks.
-    pub fn new(
-        window: Option<W>,
-        app: Option<&str>,
-        settings: &Settings,
-        own_keys: bool,
-    ) -> Target<W> {
+    pub fn new(window: Option<W>, app: &App, settings: &Settings, own_keys: bool) -> Target<W> {
         Target {
             window,
-            keys: paste_keys(app.unwrap_or_default(), settings, own_keys),
+            keys: paste_keys(app, settings, own_keys),
             delay: Duration::from_millis(settings.paste_delay.into()),
             type_delay: Duration::from_millis(settings.type_delay.into()),
         }
@@ -105,25 +100,19 @@ impl<W: PartialEq> Target<W> {
 }
 
 fn paste_keys(
-    app: &str,
+    app: &App,
     settings: &Settings,
     own_keys: bool,
 ) -> Result<Vec<Keystroke>, ParseError> {
+    let is_for = |entry: &str| AppList::new(&[entry.to_string()]).0.has(app);
     let mut entries = settings.app_keystrokes.iter().filter(|_| own_keys);
     // Someone who only set the keys for copying still wants the suggested ones for pasting.
-    let entry = entries.find(|entry| !entry.paste.is_empty() && is_same_app(&entry.app, app));
+    let entry = entries.find(|entry| !entry.paste.is_empty() && is_for(&entry.app));
     if let Some(entry) = entry {
         return entry.paste.iter().map(|k| Keystroke::parse(k)).collect();
     }
-    let mut known = SUGGESTIONS.iter();
-    let known = known.find(|known| known.app.eq_ignore_ascii_case(app));
+    let known = SUGGESTIONS.iter().find(|known| is_for(known.app));
     Keystroke::parse(known.map_or(USUAL_KEYS, |known| known.paste)).map(|keys| vec![keys])
-}
-
-// As in the rules, case does not matter and `.exe` can be left out.
-fn is_same_app(entry: &str, app: &str) -> bool {
-    let [entry, app] = [entry, app].map(|name| name.trim().to_lowercase());
-    !entry.is_empty() && (entry == app || app.strip_suffix(".exe") == Some(&entry))
 }
 
 /// Keys to send after the paste.
@@ -1204,7 +1193,7 @@ mod desktop_tests {
     /// Its program takes a paste from the clipboard only once some time has gone by.
     #[derive(Default)]
     struct World {
-        app: Cell<Option<&'static str>>,
+        app: RefCell<App>,
         target: Cell<Option<u32>>,
         front: Cell<Option<u32>>,
         blocked: Cell<Option<Blocked>>,
@@ -1318,7 +1307,7 @@ mod desktop_tests {
     impl World {
         fn new() -> World {
             World {
-                app: Cell::new(Some(NOTEPAD)),
+                app: RefCell::new(app(NOTEPAD, r"C:\Windows\notepad.exe")),
                 target: Cell::new(Some(WINDOW)),
                 ..Default::default()
             }
@@ -1358,7 +1347,7 @@ mod desktop_tests {
         }
 
         fn command(&self, settings: &Settings) -> Target<u32> {
-            Target::new(self.target.get(), self.app.get(), settings, true)
+            Target::new(self.target.get(), &self.app.borrow(), settings, true)
         }
 
         fn paste_clip(&self, clip: &[Format], settings: &Settings) -> Outcome {
@@ -1381,6 +1370,13 @@ mod desktop_tests {
         fn fronts(&self) -> usize {
             let did = self.did.borrow();
             did.iter().filter(|did| **did == Did::Front).count()
+        }
+    }
+
+    fn app(program: &str, path: &str) -> App {
+        App {
+            program: Some(program.into()),
+            path: Some(path.into()),
         }
     }
 
@@ -1483,46 +1479,77 @@ mod desktop_tests {
         );
     }
 
+    fn pressed_in(app: &App, settings: &Settings) -> Vec<Keystroke> {
+        let world = World::new();
+        world.app.replace(app.clone());
+        world.paste_clip(&text("a"), settings);
+        world.pressed().concat()
+    }
+
     #[test]
     fn terminal_gets_its_own_keystroke() {
         let usual = &[USUAL_KEYS][..];
+        let notepad = app(NOTEPAD, r"C:\Windows\notepad.exe");
+        let putty = app("PuTTY.exe", r"C:\Program Files\PuTTY\PuTTY.exe");
         for (app, settings, expected) in [
-            (Some(NOTEPAD), Settings::default(), usual),
-            (Some("PuTTY.exe"), Settings::default(), &["Shift+Insert"]),
+            (&notepad, Settings::default(), usual),
+            (&putty, Settings::default(), &["Shift+Insert"]),
             (
-                Some("putty.exe"),
+                &putty,
                 with_keys("putty.exe", &["Ctrl+B", "]"]),
                 &["Ctrl+B", "]"],
             ),
-            (
-                Some("Cmd.EXE"),
-                with_keys(" cmd ", &["Ctrl+Shift+V"]),
-                &["Ctrl+Shift+V"],
-            ),
-            (Some(NOTEPAD), with_keys("putty.exe", &["F5"]), usual),
+            (&notepad, with_keys("putty.exe", &["F5"]), usual),
             // An empty list stands for keys that were never set.
-            (
-                Some("putty.exe"),
-                with_keys("putty.exe", &[]),
-                &["Shift+Insert"],
-            ),
-            (Some(NOTEPAD), with_keys(NOTEPAD, &[]), usual),
-            (None, with_keys(" ", &["F5"]), usual),
+            (&putty, with_keys("putty.exe", &[]), &["Shift+Insert"]),
+            (&notepad, with_keys(NOTEPAD, &[]), usual),
         ] {
-            let world = World::new();
-            world.app.set(app);
-            world.paste_clip(&text("a"), &settings);
-            assert_eq!(world.pressed(), [keys(expected)], "{app:?}");
+            assert_eq!(pressed_in(app, &settings), keys(expected));
+        }
+    }
+
+    // As in every other list of apps.
+    #[test]
+    fn an_app_can_be_written_in_several_ways() {
+        let putty = app("PuTTY.exe", r"C:\Program Files\PuTTY\PuTTY.exe");
+        let notes = app("Notizen é", "com.example.notes");
+        let only_identifier = App {
+            path: Some("com.example.notes".into()),
+            ..Default::default()
+        };
+        for (app, entry) in [
+            (&putty, " putty "),
+            (&putty, r"C:\Program Files\PuTTY\putty.exe"),
+            (&putty, "\"C:/Program Files/PuTTY\""),
+            (&putty, "*"),
+            (&notes, "notizen e\u{301}"),
+            (&notes, "com.example.notes"),
+            (&notes, "com.example.*"),
+            (&only_identifier, "com.example.notes"),
+        ] {
+            let pressed = pressed_in(app, &with_keys(entry, &["F5"]));
+            assert_eq!(pressed, keys(&["F5"]), "{entry}");
+        }
+        for (app, entry) in [
+            (&putty, r"D:\putty.exe"),
+            (&putty, " "),
+            (&notes, "com.example.mail"),
+            (&App::default(), " "),
+            (&App::default(), "*"),
+        ] {
+            let pressed = pressed_in(app, &with_keys(entry, &["F5"]));
+            assert!(!pressed.is_empty() && pressed != keys(&["F5"]), "{entry}");
         }
     }
 
     #[test]
     fn an_administrator_window_gets_no_keys_from_the_settings() {
-        for (app, expected) in [("putty.exe", "Shift+Insert"), (NOTEPAD, USUAL_KEYS)] {
+        for (program, expected) in [("putty.exe", "Shift+Insert"), (NOTEPAD, USUAL_KEYS)] {
             let world = World::new();
-            let settings = with_keys(app, &["F5"]);
+            let settings = with_keys(program, &["F5"]);
             for (own_keys, expected) in [(true, "F5"), (false, expected)] {
-                let target = Target::new(Some(WINDOW), Some(app), &settings, own_keys);
+                let app = app(program, r"C:\app.exe");
+                let target = Target::new(Some(WINDOW), &app, &settings, own_keys);
                 paste(&text("a"), Then::default(), &target, &world);
                 assert_eq!(world.pressed().pop(), Some(keys(&[expected])));
             }
@@ -1549,7 +1576,7 @@ mod desktop_tests {
 
         // The hotkey found no window, and the one that is remembered is from long ago.
         let old = World::new();
-        let target = Target::new(None, None, &slow(), true);
+        let target = Target::new(None, &App::default(), &slow(), true);
         let second = paste(&text("a"), Then::default(), &target, &old);
 
         let closed = World::new();
@@ -1575,16 +1602,16 @@ mod desktop_tests {
     #[test]
     fn another_window_of_the_same_program_gets_nothing() {
         // The program may also have no name.
-        for app in [Some(NOTEPAD), None] {
+        for app in [app(NOTEPAD, "notepad.exe"), App::default()] {
             let before = World::new();
-            before.app.set(app);
+            before.app.replace(app.clone());
             let target = before.command(&slow());
             before.remember(SECOND);
             let first = paste(&text("a"), Then::default(), &target, &before);
             assert_eq!(before.fronts(), 0);
 
             let during = World::new();
-            during.app.set(app);
+            during.app.replace(app);
             during.then_during_waits(vec![Box::new(|world| world.remember(SECOND))]);
             let second = during.paste_clip(&text("a"), &slow());
 
