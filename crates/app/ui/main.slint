@@ -7,7 +7,8 @@ export { Palette, Theme }
 export enum PreviewKind { nothing, prose, code, colour, image, files }
 
 export struct ClipRow {
-    // "14" and "m". Separate so that digits line up whatever the unit.
+    // "14" and "m". Separate so that digits line up whatever the unit. There is room for a unit of one
+    // letter, in every language.
     age: string,
     age-unit: string,
     // "14 minutes ago", for screen readers.
@@ -965,6 +966,7 @@ export component MainWindow inherits Window {
                 if !root.nothing.is-empty: Label {
                     x: Theme.edge;
                     y: Theme.gap;
+                    width: parent.width - self.x - Theme.gap;
                     height: Theme.row;
                     text: root.nothing;
                     color: Theme.quiet;

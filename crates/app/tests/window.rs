@@ -558,6 +558,15 @@ fn empty_history_says_so() {
     assert!(texts.contains(&"No matches".into()));
     assert!(!texts.contains(&"Nothing copied yet".into()));
 
+    // A translation may be longer, and at this width it would run into the preview.
+    fixture.send(WindowEvent::Resized {
+        size: LogicalSize::new(480.0, 260.0),
+    });
+    let mut found = ElementHandle::find_by_accessible_label(&fixture.window, "No matches");
+    let label = found.next().unwrap();
+    let end = label.absolute_position().x + label.size().width;
+    assert_eq!(end, 0.4 * 480.0 - 8.0);
+
     // It would contradict the notice about a search that cannot be read.
     fixture.window.set_notice("That is not a pattern.".into());
     assert!(!fixture.texts().contains(&"No matches".into()));
