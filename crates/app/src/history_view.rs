@@ -706,11 +706,13 @@ pub fn start(command: Command, chosen: &[Clip], state: &State) -> Result<Step, S
 
 /// The footer after `change`, made at `done_at`; `done` is what `apply` returned. `key` is the
 /// shown name of the key for `Change::taken_back_by`, empty if it has none. Call it again when
-/// the footer is redrawn, so that the way back goes away with the undo time.
+/// the footer is redrawn, so that the way back goes away with the undo time. While the search
+/// field holds text (`typing`), the key may undo typing, so the command is named instead.
 pub fn footer(
     change: &Change,
     done: Option<u64>,
     key: &str,
+    typing: bool,
     done_at: i64,
     now: i64,
 ) -> Option<Say> {
@@ -722,7 +724,7 @@ pub fn footer(
             // The store takes a step this far in either direction, for a clock set back.
             if !undo || now.abs_diff(done_at) > UNDO_MS.unsigned_abs() {
                 counted("deleted")
-            } else if key.is_empty() {
+            } else if key.is_empty() || typing {
                 counted("deleted-command")
             } else {
                 let mut say = Say::counted("deleted-back", n);
@@ -1150,7 +1152,8 @@ mod tests {
             ids: Vec::new(),
             undo: true,
         };
-        let said = |change: &Change, key, now| footer(change, Some(12), key, 0, now).unwrap();
+        let said =
+            |change: &Change, key, now| footer(change, Some(12), key, false, 0, now).unwrap();
         assert_eq!(
             said(&change, "Ctrl+Z", 0).english(),
             "12 clips deleted, Ctrl+Z brings them back."
@@ -1175,7 +1178,7 @@ mod tests {
         );
         assert_eq!(change.taken_back_by(), Some("undo-delete"));
 
-        let back = |done| footer(&Change::Undo, done, "", 0, 0).unwrap().key;
+        let back = |done| footer(&Change::Undo, done, "", false, 0, 0).unwrap().key;
         assert_eq!(back(None), "nothing-to-undo");
         assert_eq!(back(Some(0)), "group-back");
         assert_eq!(back(Some(2)), "brought-back");
@@ -1270,10 +1273,13 @@ mod tests {
         assert!(store.row(ids[1]).unwrap().unwrap().keep);
         assert_eq!(store.pinned().unwrap()[0].id, ids[0]);
 
-        let said = footer(&keep, Some(2), "Ctrl+K", 0, 0).unwrap();
+        let said = footer(&keep, Some(2), "Ctrl+K", false, 0, 0).unwrap();
         assert_eq!(said.english(), "2 clips kept, Ctrl+K removes the mark.");
         assert_eq!(keep.taken_back_by(), Some("keep"));
-        assert_eq!(footer(&pin, Some(1), "", 0, 0).unwrap().key, "pinned-top");
+        assert_eq!(
+            footer(&pin, Some(1), "", false, 0, 0).unwrap().key,
+            "pinned-top"
+        );
     }
 
     #[test]
@@ -1359,7 +1365,10 @@ mod tests {
         );
         assert_eq!(expires(at, at - 1).english(), "Expires in 1 minute");
         assert_eq!(expires(at, at).english(), "Expires now");
-        assert_eq!(footer(&set, Some(1), "", 0, 0).unwrap().key, "expiry-set");
+        assert_eq!(
+            footer(&set, Some(1), "", false, 0, 0).unwrap().key,
+            "expiry-set"
+        );
 
         expiry(chosen, None, 1_000).apply(&mut store).unwrap();
         assert_eq!(store.details(ids[0]).unwrap().unwrap().expires_at, None);
@@ -1447,5 +1456,15 @@ mod tests {
         assert_eq!(toggled(Command::OpenOn), Change::OpenOnLast(true));
         assert_eq!(toggled(Command::ShowKept), Change::ShowKept(true));
         assert_eq!(toggled(Command::KeptFirst), Change::KeptFirst(true));
+    }
+
+    #[test]
+    fn no_key_is_named_while_the_search_field_holds_text() {
+        let change = Change::Delete {
+            ids: Vec::new(),
+            undo: true,
+        };
+        let say = footer(&change, Some(1), "Ctrl+Z", true, 0, 0).unwrap();
+        assert_eq!(say.key, "deleted-command");
     }
 }
