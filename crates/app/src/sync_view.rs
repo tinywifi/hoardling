@@ -70,6 +70,8 @@ sentences!(refusal_key, refusal_keys, Refusal {
     Refusal::FolderFull => Refusal::FolderFull => "sync.refusal.folder-full",
     Refusal::DriveFull => Refusal::DriveFull => "sync.refusal.drive-full",
     Refusal::NoMark => Refusal::NoMark => "sync.refusal.no-mark",
+    Refusal::Link => Refusal::Link => "sync.refusal.link",
+    Refusal::NotPrivate => Refusal::NotPrivate => "sync.refusal.not-private",
     Refusal::NotSaved => Refusal::NotSaved => "sync.refusal.not-saved",
 });
 
@@ -412,7 +414,11 @@ fn reached(lang: &Lang, last: Option<SystemTime>, now: SystemTime) -> String {
 pub fn open_folder_button(lang: &Lang, refused: Refusal) -> Option<String> {
     let in_the_folder = match refused {
         Refusal::FolderFull | Refusal::DriveFull | Refusal::NotSaved => true,
-        Refusal::KindOff(_) | Refusal::FileKind | Refusal::NoMark => false,
+        Refusal::KindOff(_)
+        | Refusal::FileKind
+        | Refusal::NoMark
+        | Refusal::Link
+        | Refusal::NotPrivate => false,
     };
     in_the_folder.then(|| lang.say("sync.button.open-folder", &[]))
 }
@@ -843,6 +849,8 @@ mod tests {
         ("sync.refusal.folder-full", "2 GB", "2 GB"),
         ("sync.refusal.drive-full", "is full", "ist voll"),
         ("sync.refusal.no-mark", "cannot mark", "kennzeichnen"),
+        ("sync.refusal.link", "is a link", "eine Verknüpfung zu"),
+        ("sync.refusal.not-private", "from other accounts", "vor anderen Konten"),
         ("sync.refusal.not-saved", "could not be saved", "nicht im Ordner"),
         ("sync.pair.not-found", "No computer can be reached", "kein Computer erreichbar"),
         ("sync.pair.refused", "Nothing is waiting", "wartet nichts"),
@@ -1676,7 +1684,12 @@ mod tests {
             let button = open_folder_button(&lang, why);
             assert_eq!(button.as_deref(), Some("Open the folder"), "{why:?}");
         }
-        for why in [Refusal::FileKind, Refusal::NoMark] {
+        for why in [
+            Refusal::FileKind,
+            Refusal::NoMark,
+            Refusal::Link,
+            Refusal::NotPrivate,
+        ] {
             assert_eq!(open_folder_button(&lang, why), None, "{why:?}");
         }
         let large = "A clip from Desk was larger than your limit and was not kept. Raise \"Largest clip\" to keep such clips.";

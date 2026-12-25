@@ -77,6 +77,16 @@ another computer can read your clips from an NTFS drive too.
 Two accounts cannot share one data folder. To have the same clips on two accounts or
 computers, use [sync](sync.md).
 
+## If the history is encrypted
+
+Three more files lie beside the history `hoardling.db`:
+
+- `hoardling.db.key` holds the key, wrapped with your password. Without it nobody can open the
+  history, not even with the password, so take it along whenever you copy the history.
+- `hoardling.db.lock` is empty. It keeps a second Hoardling away while the encryption changes.
+- `hoardling.db.key.old-` and a time is a key file that was already there when encryption was
+  turned on. It may belong to a history that was moved away.
+
 ## Backups
 
 Scheduled backups go into a folder you choose. Hoardling does not change who can open that

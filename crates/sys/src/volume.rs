@@ -90,7 +90,7 @@ impl fmt::Display for NotPrivate {
                 "it is a link to another place, whose permissions Hoardling does not change. Remove the link, and Hoardling makes a folder there itself"
             }
             NotPrivate::Drive if cfg!(target_os = "macos") => {
-                "the drive with the data folder cannot keep files private. Turn off \"Ignore ownership on this volume\" in the Finder's info window for that drive, or move the data folder to the internal drive"
+                "the drive with the data folder cannot keep files private. Move the data folder to the internal drive. If this drive has the format APFS, it is enough to turn off \"Ignore ownership on this volume\" in the Finder's info window for it"
             }
             NotPrivate::Drive if cfg!(windows) => {
                 "the drive with the data folder cannot keep files private. Move the data folder to a drive with NTFS"

@@ -1128,7 +1128,7 @@ pub(crate) mod tests {
         std::os::windows::fs::symlink_file(&other, data.join(KEY_FILE)).unwrap();
         #[cfg(windows)]
         icacls(&other, &["/grant", "*S-1-1-0:F"]);
-        let err = Peers::load(&data, &[]).err().unwrap();
+        let err = Peers::load(&data, Some(&[])).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(
             err.to_string()

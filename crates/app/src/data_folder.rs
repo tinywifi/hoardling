@@ -807,7 +807,10 @@ pub(crate) mod tests {
         let mut loaded = Settings::load(&place);
         loaded.settings.max_clips = Some(5);
         loaded.save(&place).unwrap();
-        Peers::load(&place, &[]).unwrap().save(&place).unwrap();
+        Peers::load(&place, Some(&[]))
+            .unwrap()
+            .save(&place)
+            .unwrap();
         assert!(names(&other).is_empty());
         let names = names(&data);
         for name in ["settings.toml", "sync.key", "peers.toml"] {
