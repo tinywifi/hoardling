@@ -15,6 +15,7 @@ use std::{
     thread::{self, ThreadId},
 };
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+use unicode_normalization::UnicodeNormalization as _;
 use zeroize::Zeroizing;
 
 const FILE: &str = "peers.toml";
@@ -132,6 +133,8 @@ impl Switches {
 // Has no `Debug`, because it holds an address.
 #[derive(Clone)]
 pub struct Machine {
+    /// A person typed the name, so pairing again keeps it.
+    pub typed: bool,
     pub id: PeerId,
     pub name: String,
     pub address: SocketAddr,
@@ -389,13 +392,16 @@ impl Peers {
         Some(known.complete(machine))
     }
 
-    /// Adding a machine again gives it the new name and address, and keeps its switches.
+    /// Adding a machine again gives it the new name and address, and keeps its switches and a
+    /// name that a person typed.
     pub fn add(&self, peer: Peer, address: SocketAddr) -> PeerId {
         let id = PeerId::from(&peer);
         let mut known = self.known();
         match known.machines.iter_mut().find(|m| m.id == id) {
             Some(machine) => {
-                machine.name = peer.name;
+                if !machine.typed {
+                    machine.name = peer.name;
+                }
                 machine.address = address;
             }
             None => known.machines.push(Machine {
@@ -403,29 +409,32 @@ impl Peers {
                 name: peer.name,
                 address,
                 switches: Switches::newly_paired(),
+                typed: false,
             }),
         }
         id
     }
 
     /// Gives a machine the name that a person typed, made fit like one that arrives by pairing and
-    /// unlike every other name here. A name with nothing to read is stored empty, and so shown as
-    /// that of a computer without one. Pairing again brings back the name it gives itself.
+    /// unlike every other name shown here. A name with nothing to read is stored empty, and so shown
+    /// as that of a computer without one, until pairing again brings back the name it gives itself.
     pub fn rename(&self, id: &PeerId, name: &str) {
         let mut known = self.known();
         let base = plain_name(name).unwrap_or_default();
-        let taken = |name: &str| {
-            let mut others = known.machines.iter().filter(|m| m.id != *id);
-            others.any(|m| plain_name(&m.name).as_deref() == Some(name))
-        };
-        let mut new = base.clone();
-        let mut number = 1;
-        while !new.is_empty() && taken(&new) {
-            number += 1;
-            let suffix = format!(" ({number})");
-            new = cut(&base, NAME_CHARS - suffix.len()) + suffix.as_str();
+        // As they are shown, where a second one of a name has a number.
+        let mut shown: Vec<String> = Vec::new();
+        let mut others: Vec<String> = Vec::new();
+        for machine in &known.machines {
+            let base = plain_name(&machine.name).unwrap_or_default();
+            let name = unlike(&base, |name| shown.iter().any(|taken| *taken == fold(name)));
+            shown.push(fold(&name));
+            if machine.id != *id {
+                others.push(fold(&name));
+            }
         }
+        let new = unlike(&base, |name| others.contains(&fold(name)));
         if let Some(machine) = known.machines.iter_mut().find(|m| m.id == *id) {
+            machine.typed = !new.is_empty();
             machine.name = new;
         }
     }
@@ -529,6 +538,9 @@ impl Known {
             table["send"] = value(machine.switches.send.to_array());
             table["receive"] = value(machine.switches.receive.to_array());
             table["every_copy"] = value(machine.switches.every_copy);
+            if machine.typed {
+                table["typed"] = value(true);
+            }
             machines.push(table);
         }
         let mut doc = DocumentMut::new();
@@ -545,14 +557,33 @@ pub(crate) fn plain_name(name: &str) -> Option<String> {
     // Also characters that take no room or look like a space, some of which count as letters.
     let hidden = |c: char| {
         c.is_control()
-            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}' | '\u{fe00}'..='\u{fe0f}' | '\u{206a}'..='\u{206f}' | '\u{fff9}'..='\u{fffb}' | '\u{e000}'..='\u{f8ff}')
     };
-    let shown: String = name.chars().filter(|&c| !hidden(c)).collect();
-    let shown = shown.trim();
+    let shown: String = name.chars().filter(|&c| !hidden(c)).nfc().collect();
+    let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
     shown
         .chars()
         .any(char::is_alphanumeric)
-        .then(|| cut(shown, NAME_CHARS))
+        .then(|| cut(&shown, NAME_CHARS))
+}
+
+/// Equal for two names that a person cannot tell apart by capitals, form or spaces.
+pub(crate) fn fold(name: &str) -> String {
+    let same: String = name.nfkc().flat_map(char::to_lowercase).collect();
+    same.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The name, with the first number from 2 on that makes it one that is not taken. An empty one
+/// stays empty.
+pub(crate) fn unlike(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut new = base.to_string();
+    let mut number = 1;
+    while !new.is_empty() && taken(&new) {
+        number += 1;
+        let suffix = format!(" ({number})");
+        new = cut(base, NAME_CHARS - suffix.len()) + suffix.as_str();
+    }
+    new
 }
 
 fn cut(text: &str, most: usize) -> String {
@@ -574,7 +605,9 @@ fn read_machine(table: &Table) -> Result<Machine, String> {
         Some(item) => item.as_bool().ok_or("`every_copy` must be true or false")?,
         None => false,
     };
+    let typed = table.get("typed").and_then(|v| v.as_bool()) == Some(true);
     Ok(Machine {
+        typed,
         id: PeerId::parse(text("key")?).ok_or("`key` is not a public key")?,
         name: text("name")?.to_string(),
         address: text("address")?
@@ -728,6 +761,38 @@ pub(crate) mod tests {
         assert!(list[0].address == address("192.168.1.5:4000"));
         assert_eq!(list[0].switches, switches);
         assert_eq!(list[1].switches, Switches::newly_paired());
+    }
+
+    #[test]
+    fn names_that_look_the_same_are_told_apart_and_a_typed_one_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), Some(&[])).unwrap();
+        let first = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        let second = peers.add(peer("laptop", 8), address("192.168.1.6:4000"));
+        let name = |id| peers.find(id).unwrap().name;
+
+        // The name it already shows: the two do not change places.
+        peers.rename(&first, "laptop");
+        assert_eq!(name(&first), "laptop");
+        peers.rename(&second, "LapTop");
+        assert_eq!(name(&second), "LapTop (2)");
+        peers.rename(&first, "M\u{fc}ller  PC");
+        assert_eq!(name(&first), "M\u{fc}ller PC");
+        peers.rename(&second, "mu\u{308}ller\u{a0}pc\u{fe0f}\u{e000}");
+        assert_eq!(
+            name(&second),
+            "m\u{fc}ller\u{a0}pc (2)".replace('\u{a0}', " ")
+        );
+
+        // Pairing again keeps what a person typed, also after a restart.
+        peers.save(dir.path()).unwrap();
+        let again = Peers::load(dir.path(), Some(&[])).unwrap();
+        again.add(peer("laptop", 7), address("192.168.1.7:4000"));
+        assert_eq!(again.find(&first).unwrap().name, "M\u{fc}ller PC");
+        // An empty name gives the computer's own back.
+        again.rename(&first, "");
+        again.add(peer("tower", 7), address("192.168.1.7:4000"));
+        assert_eq!(again.find(&first).unwrap().name, "tower");
     }
 
     #[test]
