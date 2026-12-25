@@ -33,7 +33,8 @@ fn report(name: &str, runs: u32, mut f: impl FnMut() -> usize) {
     );
 }
 
-// Runs a clean-up to its end; it says whether there is more to do.
+// Runs a clean-up to its end; it says whether there is more to do. Nothing can
+// be copied or shown during a step, so none may take long.
 fn in_steps(name: &str, mut step: impl FnMut() -> bool) {
     let mut steps = Vec::new();
     loop {
@@ -52,6 +53,7 @@ fn in_steps(name: &str, mut step: impl FnMut() -> bool) {
         steps[steps.len() / 2],
         &steps[steps.len().saturating_sub(5)..]
     );
+    assert!(steps[steps.len() - 1] < Duration::from_millis(500), "{name}");
 }
 
 #[test]
