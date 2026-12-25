@@ -1050,9 +1050,12 @@ pub fn after(
     next
 }
 
-// Pasted line breaks and tabs become spaces.
+// Pasted line breaks and tabs become spaces. The characters that turn the direction of the text
+// go, or a name could break out of `isolated` and turn the sentence around it.
 fn one_line(text: &str) -> String {
     let breaks = |c: char| c.is_whitespace() || c.is_control();
+    let turns = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let text = text.replace(turns, "");
     let words: Vec<&str> = text.split(breaks).filter(|w| !w.is_empty()).collect();
     words.join(" ")
 }
@@ -2097,6 +2100,16 @@ mod tests {
             panic!("refused");
         };
         assert_eq!(name, "Two lines of it");
+        // A name cannot turn the sentence around it, also one that is stored already.
+        let turned = "\u{2069}tax\u{202e} 2027";
+        let Ok(Change::Add { name, .. }) = new(None, turned) else {
+            panic!("refused");
+        };
+        assert_eq!(name, "tax 2027");
+        assert_eq!(refused(new(None, "\u{202e}")), "group-name-empty");
+        let stored = f.store.add_group(None, turned).unwrap();
+        let footer = f.groups().footer(Some(stored)).unwrap();
+        assert_eq!(footer.values[0].1, kept_apart("tax 2027"));
         assert_eq!(
             refused(groups.picked(&Pick::Open, &Target::New("x".repeat(MAX_NAME + 1)))),
             "group-name-long"
