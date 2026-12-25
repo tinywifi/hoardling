@@ -711,9 +711,10 @@ impl Store {
         // and says that there is nothing to merge otherwise.
         set_fewest_to_merge(&tx, 2)?;
         add_passing_segment(&tx)?;
-        tx.commit()?;
+        // Not after the commit: ending between the two would look like a
+        // rewrite that is over and has dropped nothing.
         self.merge(-MERGE_PAGES)?;
-        Ok(())
+        tx.commit()
     }
 
     // Returns whether there was a rewrite to end.
@@ -1263,6 +1264,98 @@ mod tests {
         first.execute_batch("COMMIT").unwrap();
         let second = second.join().unwrap();
         assert!(second.is_ok(), "{second:?}");
+    }
+
+    fn numbered(i: i64) -> Capture {
+        let word = i.wrapping_mul(0x9e37_79b9_7f4a_7c15_u64 as i64);
+        let text = format!("filler {i} {}", format!("{word:x} ").repeat(20));
+        Capture {
+            formats: vec![Format {
+                name: "text/plain".into(),
+                data: text.into(),
+            }],
+            source_app: None,
+            at: i,
+        }
+    }
+
+    // Clip 1 was deleted and cleaned up, so the index is one large segment.
+    fn store_with_one_segment(path: &Path) -> Store {
+        let mut store = Store::open(path).unwrap().store;
+        for i in 1..=600 {
+            store.add(&numbered(i)).unwrap();
+        }
+        store.delete(&[ClipId(1)]).unwrap();
+        clean_up_without_a_rebuild(&mut store);
+        store
+    }
+
+    fn clean_up_without_a_rebuild(store: &mut Store) {
+        for _ in 0..5000 {
+            let done = store.compact(200).unwrap() == CleanUp::Done;
+            let state = meta(&store.conn, REINDEX_KEY).unwrap();
+            assert!(state.is_none_or(|s| s == INDEX_FILLED), "taken for damaged");
+            if done {
+                return;
+            }
+        }
+        panic!("the clean-up never ends");
+    }
+
+    // Copies the history at every commit of a clean-up, as a crash would leave
+    // it, and goes on from each copy.
+    fn crash_at_every_commit(path: &Path, mut store: Store) {
+        let copies = tempfile::tempdir().unwrap();
+        let (from, to) = (path.to_owned(), copies.path().to_owned());
+        let mut commits = 0;
+        let hook = move || {
+            let copy = to.join(format!("{commits}.db"));
+            commits += 1;
+            for ending in ["", "-wal"] {
+                std::fs::copy(with_ending(&from, ending), with_ending(&copy, ending)).unwrap();
+            }
+            false
+        };
+        store.conn.commit_hook(Some(hook)).unwrap();
+        clean_up_without_a_rebuild(&mut store);
+        store.conn.commit_hook(None::<fn() -> bool>).unwrap();
+
+        let mut tried = 0;
+        while let copy = copies.path().join(format!("{tried}.db"))
+            && copy.exists()
+        {
+            clean_up_without_a_rebuild(&mut Store::open(&copy).unwrap().store);
+            tried += 1;
+        }
+        assert!(tried > 10, "{tried} commits");
+    }
+
+    #[test]
+    fn a_crash_in_a_clean_up_does_not_cost_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = store_with_one_segment(&path);
+        store.delete(&[ClipId(2)]).unwrap();
+        crash_at_every_commit(&path, store);
+    }
+
+    #[test]
+    fn a_crash_after_a_rebuild_does_not_cost_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = store_with_one_segment(&path);
+        set_meta(&store.conn, REINDEX_KEY, INDEX_DAMAGED).unwrap();
+        store.delete(&[ClipId(2)]).unwrap();
+        while meta(&store.conn, REINDEX_KEY).unwrap() != Some(INDEX_FILLED) {
+            store.compact(200).unwrap();
+        }
+        // Until the index is one segment. Then one more clip goes.
+        store.delete(&[ClipId(500)]).unwrap();
+        while store.index_has_deleted_text().unwrap() {
+            store.compact(200).unwrap();
+        }
+        store.delete(&[ClipId(400)]).unwrap();
+        crash_at_every_commit(&path, store);
     }
 
     #[test]
