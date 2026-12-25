@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = concat!("hoardling ", env!("CARGO_PKG_VERSION"));
 
@@ -33,6 +33,8 @@ Without a command it starts, or shows the window if it is already running.
   --hidden        Start without showing the window
   --help          Show this help
   --version       Show the version
+
+Other programs can see the words of a command, so give a secret to add as input.
 ";
 
 const NAMES: [&str; 15] = [
@@ -50,6 +52,10 @@ pub enum Command {
     Start {
         hidden: bool,
     },
+    /// The visible start of a copy that Hoardling restarted as administrator,
+    /// with the data folder and the process id of the old one. A running copy
+    /// does not take it.
+    Elevated(PathBuf, u32),
     Show,
     Hide,
     Pause,
@@ -109,6 +115,7 @@ impl Command {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Command::Start { .. } => "start",
+            Command::Elevated(..) => "--elevated",
             Command::Show => "show",
             Command::Hide => "hide",
             Command::Pause => "pause",
@@ -257,6 +264,7 @@ fn parse_with(
         "--hidden" => return Ok(Command::Start { hidden: true }),
         "--help" | "-h" | "help" => return Ok(Command::Help),
         "--version" | "-V" => return Ok(Command::Version),
+        "--elevated" => return elevated(rest),
         name if !NAMES.contains(&name) => return Err(unknown(name)),
         _ => {}
     }
@@ -276,6 +284,22 @@ fn parse_with(
         _ => return Err(format!("there are too many words after {name}")),
     };
     Command::from_parts(name, argument)
+}
+
+// A restart as administrator begins in another working folder, so only the
+// full path names the same data.
+fn elevated(rest: &[String]) -> Result<Command, String> {
+    if let [folder, starter] = rest
+        && Path::new(folder).is_absolute()
+        && let Ok(starter @ 1..) = starter.parse()
+    {
+        return Ok(Command::Elevated(folder.into(), starter));
+    }
+    Err(
+        "--elevated needs the full path of the data folder and the number of the process \
+         that started it"
+            .into(),
+    )
 }
 
 fn read_text(input: &mut impl Read) -> Result<String, String> {
@@ -381,6 +405,48 @@ mod tests {
         assert_eq!(parsed(&[]), Ok(Command::Start { hidden: false }));
         // What the login entries on both systems pass.
         assert_eq!(parsed(&["--hidden"]), Ok(Command::Start { hidden: true }));
+    }
+
+    #[test]
+    fn a_restart_names_the_data_folder_and_the_starter() {
+        let folder = here("data");
+        let restarted = parsed(&["--elevated", folder.to_str().unwrap(), "4312"]);
+        assert_eq!(restarted, Ok(Command::Elevated(folder, 4312)));
+        assert!(!HELP.contains("--elevated"));
+    }
+
+    #[test]
+    fn a_restart_with_a_part_missing_or_wrong_is_refused() {
+        let data = here("data");
+        let data = data.to_str().unwrap();
+        for args in [
+            &["--elevated"][..],
+            &["--elevated", data],
+            &["--elevated", "", "4312"],
+            &["--elevated", "relative", "4312"],
+            &["--elevated", "4312"],
+            &["--elevated", data, ""],
+            &["--elevated", data, "0"],
+            &["--elevated", data, "-4"],
+            &["--elevated", data, "quit"],
+            &["--elevated", data, "99999999999"],
+            &["--elevated", data, "4312", "quit"],
+        ] {
+            let message = parsed(args).unwrap_err();
+            assert!(message.contains("folder"), "{args:?}: {message}");
+        }
+    }
+
+    // A running copy builds every command it is sent with `from_parts`.
+    #[test]
+    fn a_running_copy_takes_no_restart() {
+        let command = Command::Elevated(here("data"), 4312);
+        let argument = command.argument().unwrap().into_owned();
+        assert!(Command::from_parts(command.name(), argument).is_err());
+        let folder = here("data").to_str().unwrap().to_owned();
+        for name in ["--elevated", "elevated"] {
+            assert!(Command::from_parts(name, folder.clone()).is_err());
+        }
     }
 
     #[test]

@@ -10,8 +10,17 @@ pub use crate::macos::type_text::type_text;
 #[cfg(windows)]
 pub use crate::windows::type_text::type_text;
 
+/// There are no windows to type into here.
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn type_text(_text: &str, _delay: Duration, _stop: &AtomicBool) -> Result<Typed, Error> {
+pub enum Target {}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn type_text(
+    _target: &Target,
+    _text: &str,
+    _delay: Duration,
+    _stop: &AtomicBool,
+) -> Result<Typed, Error> {
     Err(Error::Os(
         "typing a clip works on Windows and macOS only".into(),
     ))
@@ -80,6 +89,23 @@ const AFTER_A_JUMP: Duration = Duration::from_millis(100);
 // How long to wait for the keys of the shortcut to be let go of.
 const LET_GO: Duration = Duration::from_secs(2);
 
+/// Waits until `held` answers no or `stop` is set, for up to `limit`. False when
+/// the time ran out.
+pub(crate) fn wait_until_up(
+    mut held: impl FnMut() -> bool,
+    limit: Duration,
+    stop: &AtomicBool,
+) -> bool {
+    let from = Instant::now();
+    while held() && !stop.load(Ordering::Relaxed) {
+        if from.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(POLL);
+    }
+    true
+}
+
 pub(crate) fn drive(
     text: &str,
     delay: Duration,
@@ -93,12 +119,8 @@ pub(crate) fn drive(
         ));
     }
     // A key still down from the shortcut would repeat into the target.
-    let from = Instant::now();
-    while keys.holding() && !stop.load(Ordering::Relaxed) {
-        if from.elapsed() >= LET_GO {
-            return Err(Error::Os("let go of all keys and try again".into()));
-        }
-        std::thread::sleep(POLL);
+    if !wait_until_up(|| keys.holding(), LET_GO, stop) {
+        return Err(Error::Os("let go of all keys and try again".into()));
     }
     let mut chars = text.chars().peekable();
     let mut typed = 0;
@@ -259,6 +281,22 @@ mod tests {
         };
         assert!(drive("a", Duration::ZERO, &stop, &mut never).is_err());
         assert!(never.pressed.is_empty());
+    }
+
+    #[test]
+    fn a_wait_ends_when_the_keys_are_up_or_the_time_is() {
+        let stop = AtomicBool::new(false);
+        let mut looks = 3;
+        let held = || {
+            looks -= 1;
+            looks > 0
+        };
+        assert!(wait_until_up(held, LET_GO, &stop));
+        assert_eq!(looks, 0);
+        let from = Instant::now();
+        assert!(!wait_until_up(|| true, Duration::from_millis(30), &stop));
+        assert!(from.elapsed() >= Duration::from_millis(30));
+        assert!(wait_until_up(|| false, Duration::ZERO, &stop));
     }
 
     #[test]

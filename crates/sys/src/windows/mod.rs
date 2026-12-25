@@ -16,3 +16,4 @@ pub mod type_text;
 pub(crate) mod volume;
 pub mod wake;
 pub mod win_v;
+pub(crate) mod window;

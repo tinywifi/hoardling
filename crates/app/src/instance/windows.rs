@@ -15,8 +15,7 @@ use windows::Win32::Security::Authorization::{
 use windows::Win32::Security::{
     GetAce, GetSidSubAuthority, GetTokenInformation, LABEL_SECURITY_INFORMATION,
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    SYSTEM_MANDATORY_LABEL_ACE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-    TokenUser,
+    SYSTEM_MANDATORY_LABEL_ACE, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -285,23 +284,7 @@ fn current_user() -> io::Result<String> {
 /// can still connect, because Windows does not label the pipe. If Windows does
 /// not say, the answer is the careful one.
 pub fn elevated() -> bool {
-    let mut token = HANDLE::default();
-    let mut elevation = TOKEN_ELEVATION::default();
-    let mut length = 0;
-    // SAFETY: the size given is that of `elevation`.
-    let asked = unsafe {
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).and_then(|()| {
-            let token = OwnedHandle::from_raw_handle(token.0);
-            GetTokenInformation(
-                HANDLE(token.as_raw_handle()),
-                TokenElevation,
-                Some((&raw mut elevation).cast()),
-                size_of_val(&elevation) as u32,
-                &mut length,
-            )
-        })
-    };
-    asked.is_err() || elevation.TokenIsElevated != 0
+    hoardling_sys::windows::elevate::is_elevated()
 }
 
 /// Whether the pipe was made by this user, and not by a program that has fewer

@@ -329,7 +329,7 @@ pub const ALL: &[Entry] = &[
     command(Area::CommandLine, "cli-search", "hoardling search <words>", "Prints the clips that match, with the same syntax as the search field."),
     command(Area::CommandLine, "cli-copy", "hoardling copy <n>", "Puts the clip at that place in the list on the clipboard."),
     command(Area::CommandLine, "cli-paste", "hoardling paste <n>", "Pastes the clip at that place in the list."),
-    command(Area::CommandLine, "cli-add", "hoardling add [text]", "Saves text as a new clip, typed after the command or sent by another program."),
+    command(Area::CommandLine, "cli-add", "hoardling add [text]", "Saves text as a new clip, typed after the command or sent by another program. Other programs can see the words of a command, so send a secret through its input."),
     command(Area::CommandLine, "cli-export", "hoardling export <file>", "Writes the history, or one clip with --id, to a file. The file is not encrypted."),
     command(Area::CommandLine, "cli-import", "hoardling import <file>", "Adds the clips from a file."),
     command(Area::CommandLine, "cli-backup", "hoardling backup <file>", "Writes a copy of the history."),

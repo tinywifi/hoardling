@@ -66,6 +66,9 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   **Expected:** the exact text. Escape stops it, and switching windows stops it.
 - [ ] Switch on a Japanese or Chinese input method and type a clip. **Expected:**
   Hoardling refuses before the first key.
+- [ ] On Windows, keep a small window set to stay on top, work in Notepad, click
+  the tray icon (also from the hidden icons) and pick a clip. **Expected:** it
+  arrives in Notepad, not in the window on top.
 - [ ] Press the paste key with an administrator window in front, with elevated
   mode off. **Expected:** the clip is on the clipboard and Hoardling says to press
   Ctrl+V.
@@ -89,6 +92,9 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 
 ## First: elevated mode, Win+V, the installer again
 
+- [ ] In a normal administrator account, the elevated mode switch can be turned
+  on. **Expected:** it is offered, with no note that an administrator account is
+  needed.
 - [ ] Turn elevated mode on and accept the prompt. **Expected:** the prompt is in
   front, the history is the same, and pasting into an administrator window works.
 - [ ] Turn it on again and decline the prompt. **Expected:** Hoardling stays

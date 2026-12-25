@@ -1,6 +1,7 @@
 use hoardling_core::{Capture, Format};
 use std::fmt;
 
+pub mod autostart;
 mod clock;
 pub mod contrast;
 pub mod fake;
@@ -27,6 +28,7 @@ mod strips;
 pub mod type_text;
 pub mod volume;
 pub mod wake;
+pub mod window;
 #[cfg(windows)]
 pub mod windows;
 

@@ -4,6 +4,7 @@ use crate::settings::Stored;
 use slint::language::KeyboardModifiers;
 use slint::platform::Key;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use toml_edit::{InlineTable, Value};
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -215,45 +216,91 @@ pub fn readable(chord: &str) -> String {
 pub struct GlobalHotkey {
     pub chord: String,
     /// What it takes away from other apps, to show before it is set.
-    pub warning: Option<&'static str>,
+    pub warning: Option<Warning>,
+}
+
+/// Why a key cannot work in every app. It prints as the English sentence, without a full stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    NotACombination,
+    NotAHotkeyKey,
+    NumberPadEnter,
+    /// Without a modifier the key is lost to every other app. `shown` is what a person reads.
+    Needed {
+        shown: String,
+    },
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Refused::NotACombination => "This is not a key combination; write it like Ctrl+Shift+V",
+            Refused::NotAHotkeyKey => "This key cannot be used for a hotkey; choose another one",
+            Refused::NumberPadEnter => {
+                "Windows cannot tell Number pad Enter from Enter; choose another key"
+            }
+            Refused::Needed { shown } => {
+                let held = if cfg!(target_os = "macos") {
+                    "Control, Option or Command"
+                } else {
+                    "Ctrl, Alt or the Windows key"
+                };
+                return write!(
+                    f,
+                    "{shown} is needed in other apps; hold {held} with it, or use an F key"
+                );
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Warning {
+    Copies,
+    AltGr,
+    Shortcut,
+}
+
+impl Warning {
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Warning::Copies => {
+                "Other apps use this key to copy, cut or paste, and will no longer get it."
+            }
+            Warning::AltGr => {
+                "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
+            }
+            Warning::Shortcut => "Other programs lose this shortcut while Hoardling runs.",
+        }
+    }
 }
 
 /// Every key that is registered with the system has to pass this: the one for the window, and those
 /// for commands, clips and groups.
-pub fn global_hotkey(text: &str) -> Result<GlobalHotkey, String> {
-    let chord =
-        normalize(text).ok_or("This is not a key combination; write it like Ctrl+Shift+V")?;
+pub fn global_hotkey(text: &str) -> Result<GlobalHotkey, Refused> {
+    let chord = normalize(text).ok_or(Refused::NotACombination)?;
     let (held, key) = split_chord(&chord);
     if !can_be_registered(key) {
-        return Err("This key cannot be used for a hotkey; choose another one".into());
+        return Err(Refused::NotAHotkeyKey);
     }
     // It is registered as the main Enter key there, which would then fire too.
     if cfg!(windows) && key == "Numenter" {
-        return Err("Windows cannot tell Number pad Enter from Enter; choose another key".into());
+        return Err(Refused::NumberPadEnter);
     }
     let holds = |name: &str| held.split('+').any(|part| part == name);
     if !is_function_key(key) && !["Ctrl", "Alt", "Cmd"].into_iter().any(holds) {
         let shown = hotkeys::name(&chord, |_| None);
-        let held = if cfg!(target_os = "macos") {
-            "Control, Option or Command"
-        } else {
-            "Ctrl, Alt or the Windows key"
-        };
-        return Err(format!(
-            "{shown} is needed in other apps; hold {held} with it, or use an F key"
-        ));
+        return Err(Refused::Needed { shown });
     }
     let common = held == if MAC { "Cmd+" } else { "Ctrl+" };
     let copies = common && ["C", "X", "V"].contains(&key);
     let letter = key.len() == 1 && key.starts_with(|c: char| c.is_ascii_alphabetic());
     let warning = if copies {
-        Some("Other apps use this key to copy, cut or paste, and will no longer get it.")
+        Some(Warning::Copies)
     } else if !MAC && holds("Ctrl") && holds("Alt") && key.len() == 1 {
-        Some(
-            "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type.",
-        )
+        Some(Warning::AltGr)
     } else if (common && letter) || (!MAC && chord == "Alt+F4") {
-        Some("Other programs lose this shortcut while Hoardling runs.")
+        Some(Warning::Shortcut)
     } else {
         None
     };
@@ -547,7 +594,7 @@ mod tests {
             "Num5",
             "Shift+NumAdd",
         ] {
-            let why = global_hotkey(bad).unwrap_err();
+            let why = global_hotkey(bad).unwrap_err().to_string();
             let says = ["write", "choose", "hold"];
             assert!(says.iter().any(|word| why.contains(word)), "{why}");
             assert!(why.starts_with(char::is_uppercase), "{why}");
@@ -572,14 +619,14 @@ mod tests {
         };
         for key in ["C", "X", "V"] {
             let warning = global_hotkey(&format!("{copy}+{key}")).unwrap().warning;
-            assert!(warning.is_some_and(|w| w.contains("copy")), "{key}");
+            assert!(warning == Some(Warning::Copies), "{key}");
             let free = global_hotkey(&format!("{copy}+Shift+{key}")).unwrap();
             assert_eq!(free.warning, None);
         }
         for text in ["Ctrl+Alt+E", "Ctrl+Alt+7", "Ctrl+Alt+Shift+Q"] {
             let warning = global_hotkey(text).unwrap().warning;
             let expected = !cfg!(target_os = "macos");
-            assert_eq!(warning.is_some_and(|w| w.contains("AltGr")), expected);
+            assert_eq!(warning == Some(Warning::AltGr), expected);
         }
         assert_eq!(global_hotkey("Ctrl+Alt+F5").unwrap().warning, None);
     }
@@ -590,7 +637,7 @@ mod tests {
         let held = if mac { "Cmd" } else { "Ctrl" };
         let lost = |text: &str| {
             let warning = global_hotkey(text).unwrap().warning;
-            warning.is_some_and(|w| w.contains("lose this shortcut"))
+            warning == Some(Warning::Shortcut)
         };
         assert!(lost(&format!("{held}+A")) && lost(&format!("{held}+Z")));
         for free in ["1", "F5", "Shift+A"] {

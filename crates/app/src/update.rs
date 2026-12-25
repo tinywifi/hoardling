@@ -110,9 +110,15 @@ impl Fetch for System {
 
 /// `None` means this build cannot check for updates, so the feature stays hidden.
 pub fn build_key() -> Option<&'static str> {
-    option_env!("HOARDLING_UPDATE_KEY")
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
+    // The text of packaging/update.pub, put here by build.rs.
+    let file: Option<&str> = include!(concat!(env!("OUT_DIR"), "/update_key.rs"));
+    file.map(key_line)
+}
+
+/// The key in a public key file of minisign, which is a comment and then the key.
+/// A file without one gives an empty key, which every check reports.
+fn key_line(file: &str) -> &str {
+    file.lines().nth(1).unwrap_or_default().trim()
 }
 
 /// A newer release. Only a manifest with a good signature produces one.
@@ -544,6 +550,25 @@ mod tests {
             site.put(&url, bad.as_bytes());
             let result = check(&site, &pair.pk.to_base64(), "1.0.0");
             assert!(matches!(result, Err(UpdateError::BadSignature)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_key_is_the_line_after_the_comment() {
+        let public = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519)
+            .unwrap()
+            .pk;
+        let file = public.to_box().unwrap().into_string();
+        assert_eq!(key_line(&file), public.to_base64());
+        assert_eq!(key_line(&file.replace('\n', "\r\n")), public.to_base64());
+        assert_eq!(key_line("untrusted comment: no key\n"), "");
+    }
+
+    // Fails when the file that was added is not a public key.
+    #[test]
+    fn the_key_of_this_build_is_one() {
+        if let Some(key) = build_key() {
+            assert!(PublicKey::from_base64(key).is_ok());
         }
     }
 

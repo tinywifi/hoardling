@@ -61,12 +61,8 @@ This needs minisign 2.0 or later, where `-E` asks for an Ed25519 key. The secret
 key stays with the owner, with a password and a backup, and is never put in the
 repository or in a build service. Use it for nothing except this manifest.
 
-The public key is the second line of `minisign.pub`. Release builds get it from
-the environment:
-
-```
-HOARDLING_UPDATE_KEY=RW... cargo build --release
-```
+Commit `minisign.pub`, unchanged, as `packaging/update.pub`. Every build reads
+the public key from that file.
 
 There is no way to replace the key in copies that are already installed. If it
 is lost, they stop seeing updates. If it is stolen, whoever has it can sign an

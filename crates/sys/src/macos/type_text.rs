@@ -1,5 +1,5 @@
 use super::paste::{
-    Desktop, Step, System, TYPING, Typing, input_method_composes as composing, lock_target, reach,
+    Desktop, Step, System, TYPING, Target, Typing, input_method_composes as composing, reach,
     releases,
 };
 use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
@@ -31,15 +31,19 @@ const MAIN_ANSWER: Duration = Duration::from_secs(1);
 /// A key event and the text it carries, if it types a character.
 type Stroke = (Step, Option<Vec<u16>>);
 
-/// Types into the app remembered by `remember_target`, bringing it forward
-/// first. Call it from a worker thread, after `give_way` as for a paste. An
+/// Types into `target`, bringing it forward first. Call it from a worker thread, after `give_way` as for a paste. An
 /// error before the first key means nothing was typed.
 ///
 /// Typing is refused while an input method composes. The main thread is asked,
 /// so its run loop must be running, or nothing is typed. Some input methods do not
 /// show that they compose, and may rewrite the text: tools that work through an
 /// event tap, such as EVKey and OpenKey, and possibly Vietnamese Telex and VNI.
-pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed, Error> {
+pub fn type_text(
+    target: &Target,
+    text: &str,
+    delay: Duration,
+    stop: &AtomicBool,
+) -> Result<Typed, Error> {
     let _alone = only_one()?;
     autoreleasepool(|_| {
         let layout = TYPING.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -49,9 +53,8 @@ pub fn type_text(text: &str, delay: Duration, stop: &AtomicBool) -> Result<Typed
                 "the keyboard layout cannot type every character of this text".into(),
             ));
         }
-        let target = *lock_target();
-        reach(&System, target).map_err(refused)?;
-        let pid = target.ok_or_else(|| refused(Blocked::NoTarget))?;
+        reach(&System, Some(target)).map_err(refused)?;
+        let pid = target.pid;
         let window = focused_window(pid).ok_or_else(|| refused(Blocked::NoTarget))?;
         let mut keyboard = Keyboard {
             pid,

@@ -1,0 +1,1127 @@
+use hoardling_core::{App, AppList, Capture, Kind};
+use hoardling_sync::{Identity, Peer};
+use hoardling_sys::volume::{keeps_private, not_private};
+use std::{
+    fmt, fs,
+    io::{self, Write},
+    net::SocketAddr,
+    path::Path,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, ThreadId},
+};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+use zeroize::Zeroizing;
+
+const FILE: &str = "peers.toml";
+const KEY_FILE: &str = "sync.key";
+
+/// The public key of a machine, which is what tells it apart from every other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PeerId([u8; 32]);
+
+impl PeerId {
+    pub fn parse(text: &str) -> Option<PeerId> {
+        if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut key = [0; 32];
+        for (i, byte) in key.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(PeerId(key))
+    }
+}
+
+impl From<&Peer> for PeerId {
+    fn from(peer: &Peer) -> PeerId {
+        PeerId(peer.public)
+    }
+}
+
+impl fmt::Display for PeerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// Which kinds of clips may pass in one direction. A clip that is none of these never does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Kinds {
+    pub text: bool,
+    pub images: bool,
+    pub files: bool,
+}
+
+impl Kinds {
+    pub fn holds(self, kind: Kind) -> bool {
+        match kind {
+            Kind::Text => self.text,
+            Kind::Image => self.images,
+            Kind::Files => self.files,
+            Kind::Other => false,
+        }
+    }
+
+    fn to_array(self) -> Array {
+        [
+            ("text", self.text),
+            ("images", self.images),
+            ("files", self.files),
+        ]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect()
+    }
+
+    // A list that is missing allows nothing.
+    fn read(table: &Table, name: &str) -> Result<Kinds, String> {
+        let mut kinds = Kinds::default();
+        let Some(item) = table.get(name) else {
+            return Ok(kinds);
+        };
+        let wrong = || format!("`{name}` must be a list of text, images and files");
+        for word in item.as_array().ok_or_else(wrong)? {
+            match word.as_str() {
+                Some("text") => kinds.text = true,
+                Some("images") => kinds.images = true,
+                Some("files") => kinds.files = true,
+                _ => return Err(wrong()),
+            }
+        }
+        Ok(kinds)
+    }
+}
+
+/// What may pass between this machine and one other. The default lets nothing through.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Switches {
+    pub send: Kinds,
+    pub receive: Kinds,
+    pub every_copy: bool,
+    /// The same for every machine, so `Peers` fills it in.
+    never_send: Vec<String>,
+}
+
+impl Switches {
+    /// Sending needs a key press each time. Files from the other side are written to this
+    /// disk, so that waits until it is turned on.
+    fn newly_paired() -> Switches {
+        Switches {
+            send: Kinds {
+                text: true,
+                images: true,
+                files: true,
+            },
+            receive: Kinds {
+                text: true,
+                images: true,
+                files: false,
+            },
+            ..Switches::default()
+        }
+    }
+}
+
+// Has no `Debug`, because it holds an address.
+#[derive(Clone)]
+pub struct Machine {
+    pub id: PeerId,
+    pub name: String,
+    pub address: SocketAddr,
+    pub switches: Switches,
+}
+
+impl Machine {
+    pub fn peer(&self) -> Peer {
+        Peer {
+            name: self.name.clone(),
+            public: self.id.0,
+        }
+    }
+}
+
+// Has no `Debug`, because it holds a clip.
+pub struct Outgoing {
+    pub clip: Capture,
+    /// The clip is marked to be wiped after one paste.
+    pub wipe: bool,
+    /// The user chose to send this clip now. It is not on its way only because it was copied.
+    pub by_hand: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNot {
+    /// This machine is not in the list.
+    NotPaired,
+    /// The switch for this kind of clip is off, or the clip is of a kind that is never sent.
+    Kind(Kind),
+    /// The clip comes from an app whose clips are never sent. If it may come from such an app, but
+    /// that cannot be told, it still goes when the user sends it.
+    App,
+    /// The clip was only copied, and that machine does not get every copy.
+    OnlyByHand,
+    /// The clip is marked to be wiped, so no copy of it may stay on another machine.
+    Wipe,
+    /// The address is not on a local network.
+    PublicAddress,
+    TooLarge,
+    TooManyFiles,
+    /// One of the files is of a kind that no machine accepts.
+    FileKind,
+    /// A copied file is gone, cannot be opened or is a folder.
+    Unreadable,
+}
+
+impl fmt::Display for WhyNot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            WhyNot::NotPaired => {
+                "that machine is no longer paired with this one, so pair them again first"
+            }
+            WhyNot::Kind(Kind::Other) => {
+                "only text, images and files can be sent, and this clip has none of them"
+            }
+            WhyNot::Kind(_) => {
+                "sending this kind of clip to that machine is turned off in the settings"
+            }
+            WhyNot::OnlyByHand => "clips only go to that machine when you send them",
+            WhyNot::App => "the clip comes from an app on the list of apps that are never sent",
+            WhyNot::Wipe => "the clip is wiped after one paste, so no copy of it is sent",
+            WhyNot::PublicAddress => "the address of that machine is not on a local network",
+            WhyNot::TooLarge => "the clip is larger than 64 MB",
+            WhyNot::TooManyFiles => "one clip holds at most 1,000 files",
+            WhyNot::FileKind => {
+                "one of the files is a shortcut, a theme or a settings file, and those are never sent"
+            }
+            WhyNot::Unreadable => "one of the files is gone, cannot be read or is a folder",
+        })
+    }
+}
+
+/// Has to be asked before anything is opened for this clip.
+pub fn allowed(sw: &Switches, c: &Outgoing) -> Result<(), WhyNot> {
+    may_go(sw, c.clip.kind(), c)
+}
+
+/// The same for a clip whose formats have been taken out, so that it no longer shows its kind.
+pub(crate) fn may_go(sw: &Switches, kind: Kind, c: &Outgoing) -> Result<(), WhyNot> {
+    if c.wipe {
+        return Err(WhyNot::Wipe);
+    }
+    if !c.by_hand && !sw.every_copy {
+        return Err(WhyNot::OnlyByHand);
+    }
+    match is_from(c.clip.source_app.as_deref(), &sw.never_send) {
+        Some(false) => {}
+        None if c.by_hand => {}
+        _ => return Err(WhyNot::App),
+    }
+    if !sw.send.holds(kind) {
+        return Err(WhyNot::Kind(kind));
+    }
+    Ok(())
+}
+
+/// Whether an app is on the list, or `None` if that cannot be told. A clip knows its app by name,
+/// or by its identifier on macOS, and never by its path. So a program on the list counts by its
+/// name alone, wherever it is. For a folder on the list, the app could be any in it.
+fn is_from(app: Option<&str>, list: &[String]) -> Option<bool> {
+    let app = app.filter(|app| !app.is_empty());
+    let mut unsure = app.is_none() && !list.is_empty();
+    let mut names = Vec::new();
+    for entry in list {
+        let entry = entry.trim().trim_matches('"');
+        let name = entry.rsplit(['\\', '/']).next().unwrap_or_default();
+        let is_program = name.to_ascii_lowercase().ends_with(".exe") && !name.contains(['*', '?']);
+        if name == entry || is_program {
+            names.push(name.to_string());
+        } else {
+            unsure = true;
+        }
+    }
+    let app = App {
+        program: None,
+        path: app.map(String::from),
+    };
+    if AppList::new(&names).0.has(&app) {
+        return Some(true);
+    }
+    (!unsure).then_some(false)
+}
+
+/// The machines this one is paired with, and its own key. Clones share one list, so a change
+/// is seen by a listener that is already running.
+#[derive(Clone)]
+pub struct Peers(Arc<Inner>);
+
+struct Inner {
+    me: Identity,
+    known: Mutex<Known>,
+    /// Held while the list is written, so that an older one never replaces a newer one.
+    saving: Mutex<()>,
+    /// Held while a clip is handed over to the app.
+    turn: Mutex<()>,
+    /// The thread that holds `turn`.
+    handing: Mutex<Option<ThreadId>>,
+}
+
+#[derive(Default)]
+struct Known {
+    machines: Vec<Machine>,
+    never_send: Vec<String>,
+}
+
+impl Peers {
+    /// Makes the key of this machine on first use. A damaged file is an error and is left as it
+    /// is, since a fresh one would drop every pairing. For the same reason a missing key is an
+    /// error if the list has machines in it. `never_send` is the list of apps from the settings.
+    /// It is asked for here so that it cannot be forgotten.
+    pub fn load(dir: &Path, never_send: &[String]) -> io::Result<Peers> {
+        fs::create_dir_all(dir)?;
+        if !keeps_private(dir)? {
+            let err = not_private();
+            if !dir.join(KEY_FILE).exists() {
+                return Err(err);
+            }
+            let why = format!(
+                "{err}. Others may have read the key for sync there, so delete {KEY_FILE} and {FILE} and pair again"
+            );
+            return Err(io::Error::new(err.kind(), why));
+        }
+        let text = match fs::read_to_string(dir.join(FILE)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
+            text => text?,
+        };
+        let mut known = Known::parse(&text).map_err(|why| damaged(FILE, &why))?;
+        known.never_send = never_send.to_vec();
+        let me = load_key(dir, known.machines.is_empty())?;
+        Ok(Peers(Arc::new(Inner {
+            me,
+            known: Mutex::new(known),
+            saving: Mutex::default(),
+            turn: Mutex::default(),
+            handing: Mutex::default(),
+        })))
+    }
+
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        let _saving = lock(&self.0.saving);
+        let text = self.known().to_toml();
+        replace_private(dir, FILE, text.as_bytes())
+    }
+
+    pub fn list(&self) -> Vec<Machine> {
+        let known = self.known();
+        known.machines.iter().map(|m| known.complete(m)).collect()
+    }
+
+    pub fn find(&self, id: &PeerId) -> Option<Machine> {
+        let known = self.known();
+        let machine = known.machines.iter().find(|m| m.id == *id)?;
+        Some(known.complete(machine))
+    }
+
+    /// Adding a machine again gives it the new name and address, and keeps its switches.
+    pub fn add(&self, peer: Peer, address: SocketAddr) -> PeerId {
+        let id = PeerId::from(&peer);
+        let mut known = self.known();
+        match known.machines.iter_mut().find(|m| m.id == id) {
+            Some(machine) => {
+                machine.name = peer.name;
+                machine.address = address;
+            }
+            None => known.machines.push(Machine {
+                id,
+                name: peer.name,
+                address,
+                switches: Switches::newly_paired(),
+            }),
+        }
+        id
+    }
+
+    /// Ends the connections of this machine. No clip from it arrives once this has returned, so
+    /// it waits for one that is being handed over.
+    pub fn remove(&self, id: &PeerId) {
+        self.known().machines.retain(|m| m.id != *id);
+        self.settle();
+    }
+
+    /// For a machine that is not in the list, nothing is allowed.
+    pub fn switches(&self, id: &PeerId) -> Switches {
+        self.find(id).map(|m| m.switches).unwrap_or_default()
+    }
+
+    /// Waits like `remove`, so that nothing arrives any more that is turned off here.
+    pub fn set_switches(&self, id: &PeerId, switches: Switches) {
+        if let Some(machine) = self.known().machines.iter_mut().find(|m| m.id == *id) {
+            machine.switches = switches;
+        }
+        self.settle();
+    }
+
+    pub fn set_never_send(&self, apps: &[String]) {
+        self.known().never_send = apps.to_vec();
+    }
+
+    pub fn identity(&self) -> &Identity {
+        &self.0.me
+    }
+
+    /// Does `work`, which looks at the rules and hands a clip to the app, while no one else does.
+    pub(crate) fn hand_over<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _turn = lock(&self.0.turn);
+        *lock(&self.0.handing) = Some(thread::current().id());
+        let result = work();
+        *lock(&self.0.handing) = None;
+        result
+    }
+
+    /// Waits until a clip that was let through before now has been handed over. The app may
+    /// change the rules while it is given a clip, and that must not wait for itself.
+    pub(crate) fn settle(&self) {
+        if *lock(&self.0.handing) != Some(thread::current().id()) {
+            drop(lock(&self.0.turn));
+        }
+    }
+
+    fn known(&self) -> MutexGuard<'_, Known> {
+        lock(&self.0.known)
+    }
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Known {
+    fn complete(&self, machine: &Machine) -> Machine {
+        let mut machine = machine.clone();
+        machine.switches.never_send = self.never_send.clone();
+        machine
+    }
+
+    fn parse(text: &str) -> Result<Known, String> {
+        let doc: DocumentMut = text
+            .parse()
+            .map_err(|err: toml_edit::TomlError| err.message().to_string())?;
+        let mut known = Known::default();
+        let Some(machines) = doc.get("machine") else {
+            return Ok(known);
+        };
+        let machines = machines
+            .as_array_of_tables()
+            .ok_or("`machine` must be a list of tables")?;
+        for (i, table) in machines.iter().enumerate() {
+            let machine = read_machine(table).map_err(|why| format!("machine {}: {why}", i + 1))?;
+            known.machines.push(machine);
+        }
+        Ok(known)
+    }
+
+    fn to_toml(&self) -> String {
+        let mut machines = ArrayOfTables::new();
+        for machine in &self.machines {
+            let mut table = Table::new();
+            table["name"] = value(machine.name.as_str());
+            table["key"] = value(machine.id.to_string());
+            table["address"] = value(machine.address.to_string());
+            table["send"] = value(machine.switches.send.to_array());
+            table["receive"] = value(machine.switches.receive.to_array());
+            table["every_copy"] = value(machine.switches.every_copy);
+            machines.push(table);
+        }
+        let mut doc = DocumentMut::new();
+        doc["machine"] = Item::ArrayOfTables(machines);
+        doc.to_string()
+    }
+}
+
+// The messages name the field and not what is in it, since that can be an address.
+fn read_machine(table: &Table) -> Result<Machine, String> {
+    let text = |name: &str| {
+        let text = table.get(name).and_then(Item::as_str);
+        text.ok_or_else(|| format!("`{name}` is missing"))
+    };
+    let every_copy = match table.get("every_copy") {
+        Some(item) => item.as_bool().ok_or("`every_copy` must be true or false")?,
+        None => false,
+    };
+    Ok(Machine {
+        id: PeerId::parse(text("key")?).ok_or("`key` is not a public key")?,
+        name: text("name")?.to_string(),
+        address: text("address")?
+            .parse()
+            .map_err(|_| "`address` must be an IP address and a port")?,
+        switches: Switches {
+            send: Kinds::read(table, "send")?,
+            receive: Kinds::read(table, "receive")?,
+            every_copy,
+            never_send: Vec::new(),
+        },
+    })
+}
+
+fn damaged(file: &str, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{file} cannot be used: {why}"),
+    )
+}
+
+fn load_key(dir: &Path, may_be_new: bool) -> io::Result<Identity> {
+    let path = dir.join(KEY_FILE);
+    let bytes = match fs::read(&path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if !may_be_new {
+                let why = "it is missing. Put it back, or delete peers.toml and pair again";
+                return Err(damaged(KEY_FILE, why));
+            }
+            let me = Identity::generate();
+            replace_private(dir, KEY_FILE, &*Zeroizing::new(me.to_bytes()))?;
+            return Ok(me);
+        }
+        bytes => Zeroizing::new(bytes?),
+    };
+    // It may have been copied here from a folder with other permissions.
+    make_private(&path)?;
+    let key =
+        <&[u8; 32]>::try_from(&bytes[..]).map_err(|_| damaged(KEY_FILE, "a key has 32 bytes"))?;
+    Ok(Identity::from_bytes(key))
+}
+
+fn replace_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("{name}.tmp"));
+    let _ = fs::remove_file(&tmp);
+    let result = write_private(&tmp, bytes).and_then(|()| fs::rename(&tmp, dir.join(name)));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    // Keeps everyone else from opening the file until it is private.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let mut file = options.open(path)?;
+    make_private(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Makes a folder that only the user can open. One that is there already may have been moved
+/// here, so it is made private again, but only until `done`, because Windows then goes through
+/// every file in it.
+pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> io::Result<()> {
+    #[cfg(unix)]
+    let made =
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path);
+    #[cfg(windows)]
+    let made = fs::create_dir(path);
+    match made {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if done.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            make_private(path)?;
+        }
+        made => {
+            made?;
+            make_private(path).inspect_err(|_| {
+                let _ = fs::remove_dir(path);
+            })?;
+        }
+    }
+    done.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn make_private(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if path.is_dir() { 0o700 } else { 0o600 };
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    // Some drives take a new mode without an error and keep the old one.
+    if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
+        return Err(not_private());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    let text = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str());
+    text.chain(std::iter::once(0)).collect()
+}
+
+/// Leaves the user as the only one on the access list, without what the folder would add. A
+/// portable copy often sits in a folder that everybody can read. What is made in a private
+/// folder gets the same list.
+#[cfg(windows)]
+fn make_private(path: &Path) -> io::Result<()> {
+    use windows::{
+        Win32::{
+            Foundation::{HLOCAL, LocalFree},
+            Security::{
+                ACL,
+                Authorization::{
+                    EXPLICIT_ACCESS_W, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
+                    SetNamedSecurityInfoW, TRUSTEE_IS_NAME, TRUSTEE_IS_USER, TRUSTEE_W,
+                },
+                DACL_SECURITY_INFORMATION, NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION,
+                SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            },
+            Storage::FileSystem::FILE_ALL_ACCESS,
+        },
+        core::{PCWSTR, PWSTR, w},
+    };
+
+    let only_us = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: FILE_ALL_ACCESS.0,
+        grfAccessMode: SET_ACCESS,
+        grfInheritance: if path.is_dir() {
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT
+        } else {
+            NO_INHERITANCE
+        },
+        Trustee: TRUSTEE_W {
+            TrusteeForm: TRUSTEE_IS_NAME,
+            TrusteeType: TRUSTEE_IS_USER,
+            // Windows puts in whoever runs this process.
+            ptstrName: PWSTR(w!("CURRENT_USER").as_ptr().cast_mut()),
+            ..TRUSTEE_W::default()
+        },
+    };
+    let path = wide(path);
+    let mut list: *mut ACL = std::ptr::null_mut();
+    // SAFETY: the path ends with a zero, both calls only read what they are given, and the
+    // list that the first one makes is freed once, after its last use.
+    unsafe {
+        SetEntriesInAclW(Some(&[only_us]), None, &mut list).ok()?;
+        let set = SetNamedSecurityInfoW(
+            PCWSTR(path.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(list),
+            None,
+        );
+        LocalFree(Some(HLOCAL(list.cast())));
+        set.ok()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use hoardling_core::Format;
+
+    fn peer(name: &str, key: u8) -> Peer {
+        Peer {
+            name: name.to_string(),
+            public: [key; 32],
+        }
+    }
+
+    fn address(text: &str) -> SocketAddr {
+        text.parse().unwrap()
+    }
+
+    fn clip(format: &str, app: &str) -> Outgoing {
+        Outgoing {
+            clip: Capture {
+                formats: vec![Format {
+                    name: format.to_string(),
+                    data: b"file:///x".to_vec(),
+                }],
+                source_app: Some(app.to_string()),
+                at: 0,
+            },
+            wipe: false,
+            by_hand: true,
+        }
+    }
+
+    fn all() -> Kinds {
+        Kinds {
+            text: true,
+            images: true,
+            files: true,
+        }
+    }
+
+    /// Why `Peers::load` fails with this text in the file.
+    fn problem(text: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(FILE), text).unwrap();
+        let err = Peers::load(dir.path(), &[]).err().expect(text);
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), text);
+        err.to_string()
+    }
+
+    #[test]
+    fn machines_are_still_there_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        assert!(peers.list().is_empty());
+        let laptop = peers.add(peer("laptop \"två\"", 7), address("192.168.1.5:4000"));
+        let tower = peers.add(peer("tower", 8), address("[fe80::1]:4001"));
+        let switches = Switches {
+            send: Kinds {
+                images: true,
+                ..Kinds::default()
+            },
+            receive: all(),
+            every_copy: true,
+            ..Switches::default()
+        };
+        peers.set_switches(&laptop, switches.clone());
+        peers.save(dir.path()).unwrap();
+
+        let again = Peers::load(dir.path(), &[]).unwrap();
+        assert_eq!(again.identity().public(), peers.identity().public());
+        let list = again.list();
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].id, list[1].id), (laptop, tower));
+        assert_eq!(list[0].name, "laptop \"två\"");
+        assert!(list[0].address == address("192.168.1.5:4000"));
+        assert_eq!(list[0].switches, switches);
+        assert_eq!(list[1].switches, Switches::newly_paired());
+    }
+
+    #[test]
+    fn removed_machine_may_do_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        let new = peers.switches(&id);
+        assert_eq!(new.send, all());
+        assert!(new.receive.text && new.receive.images && !new.receive.files);
+        peers.remove(&id);
+        assert!(peers.find(&id).is_none());
+        assert_eq!(peers.switches(&id), Switches::default());
+        for format in ["text/plain", "image/png", "text/uri-list"] {
+            assert!(allowed(&peers.switches(&id), &clip(format, "notes")).is_err());
+        }
+    }
+
+    #[test]
+    fn pairing_again_keeps_the_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        peers.set_switches(&id, Switches::default());
+        assert_eq!(peers.add(peer("new name", 7), address("10.0.0.9:1")), id);
+        let list = peers.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "new name");
+        assert!(list[0].address == address("10.0.0.9:1"));
+        assert_eq!(list[0].switches, Switches::default());
+    }
+
+    #[test]
+    fn each_rule_has_its_own_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &["keepass*".to_string()]).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        let ask = |c: &Outgoing| allowed(&peers.switches(&id), c);
+        assert_eq!(ask(&clip("text/plain", "notes")), Ok(()));
+        assert_eq!(ask(&clip("text/plain", "KeePassXC.exe")), Err(WhyNot::App));
+        let wiped = Outgoing {
+            wipe: true,
+            ..clip("text/plain", "notes")
+        };
+        assert_eq!(ask(&wiped), Err(WhyNot::Wipe));
+        assert_eq!(
+            ask(&clip("secret-format", "notes")),
+            Err(WhyNot::Kind(Kind::Other))
+        );
+
+        peers.set_never_send(&["notes".to_string()]);
+        assert_eq!(ask(&clip("text/plain", "notes")), Err(WhyNot::App));
+        peers.set_never_send(&[]);
+        for (format, kind) in [
+            ("text/plain", Kind::Text),
+            ("image/png", Kind::Image),
+            ("text/uri-list", Kind::Files),
+        ] {
+            let mut send = all();
+            match kind {
+                Kind::Text => send.text = false,
+                Kind::Image => send.images = false,
+                _ => send.files = false,
+            }
+            let switches = Switches {
+                send,
+                ..Switches::default()
+            };
+            peers.set_switches(&id, switches);
+            assert_eq!(ask(&clip(format, "notes")), Err(WhyNot::Kind(kind)));
+        }
+    }
+
+    #[test]
+    fn clip_of_an_unknown_app_goes_only_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        send_every_copy(&peers, &id);
+        for app in [None, Some(String::new())] {
+            let ask = |by_hand| {
+                let mut c = clip("text/plain", "");
+                c.clip.source_app = app.clone();
+                c.by_hand = by_hand;
+                allowed(&peers.switches(&id), &c)
+            };
+            peers.set_never_send(&[]);
+            assert_eq!((ask(false), ask(true)), (Ok(()), Ok(())));
+            peers.set_never_send(&["keepass*".to_string()]);
+            assert_eq!((ask(false), ask(true)), (Err(WhyNot::App), Ok(())));
+        }
+        assert_eq!(
+            allowed(&peers.switches(&id), &clip("text/plain", "notes")),
+            Ok(())
+        );
+    }
+
+    fn send_every_copy(peers: &Peers, id: &PeerId) {
+        let mut switches = peers.switches(id);
+        switches.every_copy = true;
+        peers.set_switches(id, switches);
+    }
+
+    #[test]
+    fn copy_goes_by_itself_only_if_every_copy_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        let mut copied = clip("text/plain", "notes");
+        assert_eq!(allowed(&peers.switches(&id), &copied), Ok(()));
+        copied.by_hand = false;
+        let answer = allowed(&peers.switches(&id), &copied);
+        assert_eq!(answer, Err(WhyNot::OnlyByHand));
+        send_every_copy(&peers, &id);
+        assert_eq!(allowed(&peers.switches(&id), &copied), Ok(()));
+    }
+
+    // A clip knows its app by name, or by its identifier on macOS, and never by its path.
+    #[test]
+    fn app_on_the_list_is_found_without_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        let id = peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        send_every_copy(&peers, &id);
+        let ask = |entry: &str, app: &str| {
+            peers.set_never_send(&[entry.to_string()]);
+            [true, false].map(|by_hand| {
+                let mut c = clip("text/plain", app);
+                c.by_hand = by_hand;
+                allowed(&peers.switches(&id), &c).is_ok()
+            })
+        };
+        for entry in [
+            "keepassxc",
+            "KeePassXC.exe",
+            r"C:\Apps\KeePassXC.exe",
+            "\"D:\\KeePassXC.exe\"",
+        ] {
+            assert_eq!(ask(entry, "KeePassXC.exe"), [false, false], "{entry}");
+            assert_eq!(ask(entry, "notes.exe"), [true, true], "{entry}");
+        }
+        assert_eq!(ask("keepassxc", "org.keepassxc.keepassxc"), [false, false]);
+        assert_eq!(
+            ask("org.keepassxc.*", "org.keepassxc.keepassxc"),
+            [false, false]
+        );
+        // It can be any app in the folder.
+        for entry in [
+            r"C:\Apps\KeePass",
+            r"C:\Apps\KeePass\*",
+            r"C:\Apps\*.exe",
+            "D:\\",
+        ] {
+            assert_eq!(ask(entry, "notes.exe"), [true, false], "{entry}");
+        }
+    }
+
+    /// A drive that others can read gets no key, and one that has a key already is not used.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn check_refused(dir: &Path) {
+        let refused = || {
+            let err = Peers::load(dir, &[]).err().unwrap();
+            assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+            err.to_string()
+        };
+        assert!(!refused().contains(KEY_FILE));
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+        fs::write(dir.join(KEY_FILE), [1; 32]).unwrap();
+        assert!(refused().contains("delete sync.key and peers.toml"));
+        fs::remove_file(dir.join(KEY_FILE)).unwrap();
+    }
+
+    // The drive that Windows starts from can keep files private, so no path may be taken for one
+    // that is there.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a drive with exFAT, and its path in HOARDLING_EXFAT"]
+    fn drive_without_access_lists_gets_no_key() {
+        let drive = std::env::var("HOARDLING_EXFAT").unwrap();
+        let dir = tempfile::tempdir_in(drive).unwrap();
+        check_refused(&dir.path().join("full"));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("link");
+        std::os::windows::fs::symlink_dir(dir.path(), &link).unwrap();
+        check_refused(&link.join("linked"));
+        let before = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        check_refused(Path::new("relative"));
+        std::env::set_current_dir(before).unwrap();
+        assert!(dir.path().join("relative").is_dir());
+    }
+
+    /// A drive in a file, which is gone again at the end of the test.
+    #[cfg(target_os = "macos")]
+    pub(crate) struct Image(tempfile::TempDir);
+
+    #[cfg(target_os = "macos")]
+    impl Image {
+        pub(crate) fn new(format: &str, owners: &str) -> Image {
+            let image = Image(tempfile::tempdir().unwrap());
+            let file = image.0.path().join("drive.dmg");
+            let drive = image.path();
+            fs::create_dir(&drive).unwrap();
+            let (file, drive) = (file.to_str().unwrap(), drive.to_str().unwrap());
+            hdiutil(&[
+                "create", "-size", "20m", "-volname", "drive", "-fs", format, file,
+            ]);
+            hdiutil(&[
+                "attach",
+                "-nobrowse",
+                "-owners",
+                owners,
+                "-mountpoint",
+                drive,
+                file,
+            ]);
+            image
+        }
+
+        pub(crate) fn path(&self) -> std::path::PathBuf {
+            self.0.path().join("drive")
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Image {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("hdiutil")
+                .args(["detach", "-force"])
+                .arg(self.path())
+                .output();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hdiutil(args: &[&str]) {
+        let mut why = String::new();
+        // The system looks into every new drive, and is in the way now and then.
+        for _ in 0..5 {
+            let out = std::process::Command::new("hdiutil").args(args).output();
+            let out = out.unwrap();
+            if out.status.success() {
+                return;
+            }
+            why = String::from_utf8_lossy(&out.stderr).into_owned();
+            thread::sleep(std::time::Duration::from_secs(1));
+        }
+        panic!("hdiutil {}: {why}", args[0]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn drive_that_ignores_owners_gets_no_key() {
+        for format in ["APFS", "ExFAT"] {
+            let drive = Image::new(format, "off");
+            check_refused(&drive.path().join("data"));
+            let link = drive.0.path().join("link");
+            std::os::unix::fs::symlink(drive.path(), &link).unwrap();
+            check_refused(&link.join("linked"));
+        }
+        let drive = Image::new("APFS", "on");
+        Peers::load(&drive.path().join("data"), &[]).unwrap();
+        assert!(drive.path().join("data").join(KEY_FILE).exists());
+    }
+
+    // With a file that is half read, a save would drop the other half.
+    #[test]
+    fn damaged_list_is_an_error_and_stays_as_it_is() {
+        assert!(problem("this is [not toml").starts_with(FILE));
+        let good = format!(
+            "[[machine]]\nname = \"a\"\nkey = \"{}\"\naddress = \"10.0.0.1:1\"\n",
+            PeerId([7; 32])
+        );
+        for (old, new, named) in [
+            ("name", "nom", "name"),
+            ("07", "0g", "key"),
+            ("0707", "07", "key"),
+            ("10.0.0.1:1", "10.0.0.1", "address"),
+            ("[[machine]]", "[[machine]]\nsend = \"text\"", "send"),
+            ("[[machine]]", "[[machine]]\nreceive = [\"all\"]", "receive"),
+            ("[[machine]]", "[[machine]]\nevery_copy = 1", "every_copy"),
+        ] {
+            let text = good.replacen(old, new, 1);
+            let why = problem(&format!("{good}{text}"));
+            assert!(why.contains("machine 2"), "{why}");
+            assert!(why.contains(&format!("`{named}`")), "{why}");
+            assert!(!why.contains("10.0.0.1"), "{why}");
+        }
+        problem("machine = 3\n");
+    }
+
+    #[test]
+    fn missing_switches_allow_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!(
+            "[[machine]]\nname = \"a\"\nkey = \"{}\"\naddress = \"10.0.0.1:1\"\n",
+            PeerId([7; 32])
+        );
+        Peers::load(dir.path(), &[]).unwrap();
+        fs::write(dir.path().join(FILE), text).unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        assert_eq!(peers.list()[0].switches, Switches::default());
+    }
+
+    #[test]
+    fn damaged_key_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(KEY_FILE), b"short").unwrap();
+        let err = Peers::load(dir.path(), &[]).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(dir.path().join(KEY_FILE)).unwrap(), b"short");
+    }
+
+    // A new key would drop every pairing without a word.
+    #[test]
+    fn missing_key_is_an_error_once_there_are_machines() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        peers.save(dir.path()).unwrap();
+        fs::remove_file(dir.path().join(KEY_FILE)).unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        peers.save(dir.path()).unwrap();
+        fs::remove_file(dir.path().join(KEY_FILE)).unwrap();
+        let err = Peers::load(dir.path(), &[]).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains(KEY_FILE), "{err}");
+        assert!(!dir.path().join(KEY_FILE).exists());
+    }
+
+    #[test]
+    fn two_saves_at_once_both_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        thread::scope(|s| {
+            for n in 0..2 {
+                let (peers, dir) = (&peers, dir.path());
+                s.spawn(move || {
+                    for i in 0..50 {
+                        peers.add(peer("laptop", 2 * i + n), address("10.0.0.1:1"));
+                        peers.save(dir).unwrap();
+                    }
+                });
+            }
+        });
+        // Whichever save came last, it holds what both threads added.
+        assert_eq!(Peers::load(dir.path(), &[]).unwrap().list().len(), 100);
+    }
+
+    #[test]
+    fn private_key_is_not_in_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Peers::load(dir.path(), &[]).unwrap();
+        peers.add(peer("laptop", 7), address("192.168.1.5:4000"));
+        peers.save(dir.path()).unwrap();
+        let key = fs::read(dir.path().join(KEY_FILE)).unwrap();
+        assert_eq!(key, peers.identity().to_bytes());
+        let hex = PeerId(key.try_into().unwrap()).to_string();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(!text.contains(&hex));
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, [FILE, KEY_FILE]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(KEY_FILE);
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        Peers::load(dir.path(), &[]).unwrap();
+        assert_eq!(mode(), 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        Peers::load(dir.path(), &[]).unwrap();
+        assert_eq!(mode(), 0o600);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn icacls(path: &Path, more: &[&str]) -> String {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .args(more)
+            .output();
+        String::from_utf8_lossy(&out.unwrap().stdout).into_owned()
+    }
+
+    /// How many entries the access list has, and the list as text.
+    #[cfg(windows)]
+    pub(crate) fn entries(path: &Path) -> (usize, String) {
+        let shown = icacls(path, &[]);
+        // One line for each entry, then an empty one and a summary.
+        let count = shown.lines().take_while(|l| !l.trim().is_empty()).count();
+        (count, shown)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn key_file_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        icacls(dir.path(), &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        let path = dir.path().join(KEY_FILE);
+        Peers::load(dir.path(), &[]).unwrap();
+        let user = std::env::var("USERNAME").unwrap().to_lowercase();
+        let check = || {
+            let (count, shown) = entries(&path);
+            assert_eq!(count, 1, "{shown}");
+            assert!(
+                shown.to_lowercase().contains(&format!("{user}:(f)")),
+                "{shown}"
+            );
+        };
+        check();
+
+        let key = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, key).unwrap();
+        assert!(entries(&path).0 > 1);
+        Peers::load(dir.path(), &[]).unwrap();
+        check();
+    }
+}

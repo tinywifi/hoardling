@@ -1,9 +1,13 @@
 use super::owner;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
+use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
+use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
@@ -22,9 +26,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_UP, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
+    EnumThreadWindows, GW_HWNDNEXT, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow,
+    GetForegroundWindow, GetShellWindow, GetTopWindow, GetWindow, GetWindowLongPtrW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
-    ShowWindow,
+    ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
 
@@ -51,16 +56,62 @@ const MODIFIERS: [VIRTUAL_KEY; 8] = [
     VK_RWIN,
 ];
 
-/// Call from the main thread, when the hotkey fires and before our window opens. With the taskbar
-/// or the desktop in front there is no target, rather than the one from last time.
-pub fn remember_target() {
+/// Call from the main thread, when the hotkey fires and before our window opens.
+/// Answers `false` when there is no window to paste into, such as with the
+/// desktop in front, and the target from before is then forgotten. With our own
+/// window in front it is kept, and the answer says whether there is one.
+pub fn remember_target() -> bool {
     // SAFETY: plain queries with no pointers.
-    let (hwnd, own_pid) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
-    let found = Target::capture(hwnd);
-    if found.as_ref().is_some_and(|target| target.pid == own_pid) {
-        return;
+    let (mut hwnd, own_pid) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
+    let mut pid = 0;
+    // SAFETY: `pid` outlives the call.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == own_pid {
+        return lock_target().is_some();
     }
-    *lock_target() = found.filter(|_| is_usable(hwnd, own_pid));
+    // Somebody clicked our tray icon, so the app used last is meant.
+    if is_taskbar_class(&class_name(hwnd)) {
+        hwnd = used_last(own_pid).unwrap_or_default();
+    }
+    let target = is_usable(hwnd, own_pid)
+        .then(|| Target::capture(hwnd))
+        .flatten();
+    let found = target.is_some();
+    *lock_target() = target;
+    found
+}
+
+// The first window a person can have been using, from the top of the stack. One
+// that stays on top is above the others however long ago it was used, so it is
+// taken only when there is no other.
+fn used_last(own_pid: u32) -> Option<HWND> {
+    // SAFETY: plain queries, and `cloaked` has the size that is given.
+    let shown = |hwnd| unsafe {
+        let unfit = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) as isize;
+        let mut cloaked = 0u32;
+        let asked = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & unfit == 0
+            && (asked.is_err() || cloaked == 0)
+    };
+    // Windows warns that such a walk may never end while the order changes.
+    let all = || {
+        // SAFETY: plain queries.
+        let first = unsafe { GetTopWindow(None) }.ok();
+        std::iter::successors(first, |&hwnd| unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok())
+            .take(10_000)
+    };
+    let usable = |&hwnd: &HWND| shown(hwnd) && is_usable(hwnd, own_pid);
+    all()
+        .find(|hwnd| usable(hwnd) && !stays_on_top(*hwnd))
+        .or_else(|| all().find(usable))
+}
+
+fn stays_on_top(hwnd: HWND) -> bool {
+    // SAFETY: plain query.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    style & WS_EX_TOPMOST.0 as isize != 0
 }
 
 /// Gives the keyboard to the window that this thread has just shown. Windows often opens it on top
@@ -100,6 +151,35 @@ pub fn paste() -> Result<Pasted, Error> {
     paste_with(&[Keystroke::PASTE])
 }
 
+/// `paste_with` for a window that is in front already. It never brings one
+/// forward, and answers `NotInFront` when the person has gone to another.
+pub fn paste_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
+    // SAFETY: plain query.
+    let own_pid = unsafe { GetCurrentProcessId() };
+    send_after(target, keystrokes, || in_front(target, own_pid))
+}
+
+/// Waits up to `limit` until Shift, Ctrl, Alt and the Windows key are all up,
+/// and answers whether they are. Keys sent while one is held let go of it, and
+/// the next tap of a hotkey is then a plain letter.
+pub fn wait_for_modifiers_up(limit: Duration) -> bool {
+    let held = || MODIFIERS.into_iter().any(is_down);
+    wait_until_up(held, limit, &AtomicBool::new(false))
+}
+
+/// Brings the remembered window to the front and sends nothing: the first half
+/// of `paste`, with the same waiting.
+pub fn bring_forward(target: &Target) -> Result<(), Blocked> {
+    // SAFETY: plain query.
+    reach(target, unsafe { GetCurrentProcessId() })
+}
+
+/// The remembered window, to notice that another one has been remembered and to
+/// keep an answer for this one only.
+pub fn target() -> Option<Target> {
+    lock_target().clone()
+}
+
 /// `paste` for an app that takes other keys. They are sent in the order given.
 pub fn paste_with(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     let target = lock_target().clone();
@@ -135,17 +215,41 @@ pub fn target_app() -> Option<String> {
     (!name.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then_some(name)
 }
 
+// Elevated processes run at high integrity, services above it.
+fn counts_as_administrator(level: Option<u32>) -> bool {
+    const HIGH: u32 = 0x3000;
+    level.is_none_or(|level| level >= HIGH)
+}
+
 // A window handle can be reused by another window after the first closes, so
 // the owning thread, process and process start time are kept with it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Target {
+#[derive(Clone, PartialEq, Eq)]
+pub struct Target {
     hwnd: usize,
     pub(super) thread: u32,
     pid: u32,
     started: Option<u64>,
 }
 
+// The handle stays out of logs.
+impl fmt::Debug for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Target")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Target {
+    /// Whether the window belongs to a program with administrator rights. For an
+    /// elevated Hoardling, which `paste` does not stop before such a window. Yes
+    /// when that cannot be told, also once the window has closed.
+    pub fn is_administrator(&self) -> bool {
+        let level = process_integrity(self.pid);
+        // Asked after the level, so that it cannot be that of a later window.
+        Target::capture(self.handle()).as_ref() != Some(self) || counts_as_administrator(level)
+    }
+
     pub(super) fn capture(hwnd: HWND) -> Option<Target> {
         let mut pid = 0u32;
         // SAFETY: `pid` outlives the call.
@@ -173,9 +277,18 @@ pub(super) fn lock_target() -> MutexGuard<'static, Option<Target>> {
 }
 
 fn paste_to(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
+    send_after(target, keystrokes, || reach(target, own_pid))
+}
+
+// The keys are worked out first, so that an unusable one moves no window.
+fn send_after(
+    target: &Target,
+    keystrokes: &[Keystroke],
+    ready: impl FnOnce() -> Result<(), Blocked>,
+) -> Result<Pasted, Error> {
     let layout = layout_of(target.thread);
     let steps = chord_steps(keystrokes, layout)?;
-    if let Err(blocked) = reach(target, own_pid) {
+    if let Err(blocked) = ready() {
         return Ok(Pasted::OnlyCopied(blocked));
     }
     type_steps(&steps, layout)?;
@@ -200,6 +313,23 @@ fn copy_from(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<
 
 // Makes sure keys sent now go to the remembered window and nowhere else.
 pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
+    may_be_typed_into(target, own_pid)?;
+    if !bring_to_front(target.handle()) {
+        return Err(Blocked::NotInFront);
+    }
+    Ok(())
+}
+
+fn in_front(target: &Target, own_pid: u32) -> Result<(), Blocked> {
+    may_be_typed_into(target, own_pid)?;
+    // SAFETY: plain query.
+    if unsafe { GetForegroundWindow() } != target.handle() {
+        return Err(Blocked::NotInFront);
+    }
+    Ok(())
+}
+
+fn may_be_typed_into(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     let hwnd = target.handle();
     // SAFETY: IsWindow accepts any handle value.
     let alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
@@ -208,9 +338,6 @@ pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     }
     if is_elevated_relative_to_us(hwnd) {
         return Err(Blocked::ElevatedTarget);
-    }
-    if !bring_to_front(hwnd) {
-        return Err(Blocked::NotInFront);
     }
     Ok(())
 }
@@ -253,17 +380,19 @@ fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-fn is_shell_class(class: &str) -> bool {
+// The last two hold the hidden tray icons, in Windows 10 and 11.
+fn is_taskbar_class(class: &str) -> bool {
     matches!(
         class,
         "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
-            | "Progman"
-            | "WorkerW"
-            // Where the tray icons go that do not fit, on Windows 10 and on 11.
             | "NotifyIconOverflowWindow"
             | "TopLevelWindowForOverflowXamlIsland"
     )
+}
+
+fn is_shell_class(class: &str) -> bool {
+    is_taskbar_class(class) || matches!(class, "Progman" | "WorkerW")
 }
 
 fn is_elevated_relative_to_us(target: HWND) -> bool {
@@ -586,6 +715,10 @@ mod tests {
         PeekMessageW, RegisterClassW, SW_SHOW, WM_KEYDOWN, WNDCLASSW, WS_EX_TOPMOST,
         WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOPMOST, SW_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SetWindowPos, WINDOW_EX_STYLE,
+    };
     use windows::core::{PCWSTR, w};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -714,6 +847,10 @@ mod tests {
     }
 
     fn open_probe_window() -> HWND {
+        open_probe(WS_EX_TOPMOST)
+    }
+
+    fn open_probe(style: WINDOW_EX_STYLE) -> HWND {
         let class = w!("HoardlingPasteProbe");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(probe_proc),
@@ -724,7 +861,7 @@ mod tests {
         unsafe {
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST,
+                style,
                 class,
                 w!("probe"),
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -768,6 +905,26 @@ mod tests {
         close(hwnd);
         assert_eq!(result.unwrap(), Pasted::Sent);
         assert_eq!(seen(), [press(VK_V, true, false, false)]);
+    }
+
+    #[test]
+    fn pastes_into_the_front_window_without_bringing_one_forward() {
+        let hwnd = open_probe_window();
+        let target = Target::capture(hwnd).expect("probe target");
+        reach(&target, 0).unwrap();
+        let sent = send_after(&target, &[Keystroke::PASTE], || in_front(&target, 0));
+        pump_until(|| !seen().is_empty(), Duration::from_secs(3));
+        assert!(wait_for_modifiers_up(Duration::from_secs(1)));
+        let other = open_probe_window();
+        reach(&Target::capture(other).expect("second probe"), 0).unwrap();
+        let behind = in_front(&target, 0);
+        // SAFETY: plain query.
+        let front = unsafe { GetForegroundWindow() };
+        close(other);
+        close(hwnd);
+        assert_eq!(sent.unwrap(), Pasted::Sent);
+        assert_eq!(behind, Err(Blocked::NotInFront));
+        assert_eq!(front, other);
     }
 
     #[test]
@@ -954,6 +1111,46 @@ mod tests {
         }
     }
 
+    // Puts a probe above every window that does not stay on top.
+    fn raise(hwnd: HWND) {
+        for band in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: we own the window.
+            unsafe { SetWindowPos(hwnd, Some(band), 0, 0, 0, 0, flags) }.expect("reorder");
+        }
+    }
+
+    #[test]
+    fn the_window_used_last_is_one_that_a_person_can_have_used() {
+        let plain = open_probe(WINDOW_EX_STYLE::default());
+        raise(plain);
+        // Above `plain` in the stack, as every window that stays on top is.
+        let pinned = open_probe_window();
+        let got = used_last(0);
+        let passed_over = [WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT].map(|style| {
+            let above = open_probe(style);
+            raise(above);
+            let got = used_last(0);
+            close(above);
+            got
+        });
+        // SAFETY: we own the window.
+        unsafe {
+            let _ = ShowWindow(plain, SW_MINIMIZE);
+        }
+        let without = used_last(0);
+        close(pinned);
+        close(plain);
+        assert_eq!(got, Some(plain));
+        assert_eq!(passed_over, [Some(plain); 3]);
+        // The runner may have windows of its own, which come before `pinned`.
+        assert!(
+            without == Some(pinned) || without.is_some_and(|w| w != plain && !stays_on_top(w)),
+            "{without:?}"
+        );
+        assert!(is_shell_class("TopLevelWindowForOverflowXamlIsland"));
+    }
+
     #[test]
     fn desktop_and_taskbar_are_not_targets() {
         // SAFETY: plain queries.
@@ -965,6 +1162,56 @@ mod tests {
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
         assert!(is_shell_class("TopLevelWindowForOverflowXamlIsland"));
         assert!(!is_shell_class("Notepad"));
+    }
+
+    #[test]
+    fn high_or_unknown_integrity_is_an_administrator() {
+        assert!(!counts_as_administrator(Some(0x2000)));
+        assert!(!counts_as_administrator(Some(0x2100)));
+        assert!(counts_as_administrator(Some(0x3000)));
+        assert!(counts_as_administrator(Some(0x4000)));
+        assert!(counts_as_administrator(None));
+    }
+
+    // Our own window has our own rights, whatever the test was started with.
+    #[test]
+    fn the_target_has_the_rights_of_its_program() {
+        let hwnd = open_probe_window();
+        let target = Target::capture(hwnd).unwrap();
+        let open = target.is_administrator();
+        close(hwnd);
+        assert_eq!(open, crate::windows::elevate::is_elevated());
+        assert!(target.is_administrator());
+    }
+
+    #[test]
+    fn another_window_of_the_same_program_is_another_target() {
+        fn can_be_sent<T: Send + Clone>() {}
+        can_be_sent::<Target>();
+
+        *lock_target() = None;
+        assert_eq!(target(), None);
+
+        let (first, second) = (open_probe_window(), open_probe_window());
+        *lock_target() = Target::capture(first);
+        let remembered = target().unwrap();
+        assert_eq!(target().as_ref(), Some(&remembered));
+        *lock_target() = Target::capture(second);
+        assert_ne!(target().as_ref(), Some(&remembered));
+        // Our own window is not one to bring forward.
+        assert_eq!(bring_forward(&remembered), Err(Blocked::NoTarget));
+        assert_eq!(
+            paste_if_in_front(&remembered, &[Keystroke::PASTE]).unwrap(),
+            Pasted::OnlyCopied(Blocked::NoTarget)
+        );
+        let shown = format!("{remembered:?}");
+        assert_eq!(
+            shown,
+            format!("Target {{ pid: {}, .. }}", std::process::id())
+        );
+        close(first);
+        close(second);
+        *lock_target() = None;
     }
 
     #[test]

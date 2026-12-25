@@ -1,5 +1,6 @@
 use super::clipboard;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
+use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
 use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
@@ -15,13 +16,15 @@ use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFRetained, CFStrin
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 type Pid = i32;
 
-static TARGET: Mutex<Option<Pid>> = Mutex::new(None);
+static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 
 const POLL: Duration = Duration::from_millis(10);
 // Two waits of this length, so about 300 ms in the worst case.
@@ -63,6 +66,8 @@ pub(super) trait Desktop {
     fn trusted(&self) -> bool;
     fn frontmost(&self) -> Option<Pid>;
     fn running(&self, pid: Pid) -> bool;
+    /// When the process started.
+    fn started(&self, pid: Pid) -> Option<(u64, u64)>;
     /// False when the system did not take the request.
     fn activate(&self, pid: Pid) -> bool;
     fn change_count(&self) -> isize;
@@ -72,12 +77,26 @@ pub(super) trait Desktop {
 }
 
 /// Main thread only: it reads the keyboard layout, which the system insists
-/// on being done there.
-pub fn remember_target() {
+/// on being done there. Answers `false` when no app is in front, and the target
+/// from before is then forgotten. With our own app in front it is kept, and the
+/// answer says whether there is one.
+pub fn remember_target() -> bool {
     refresh_layout();
-    if let Some(pid) = System.frontmost().filter(|pid| *pid != own_pid()) {
-        *lock_target() = Some(pid);
+    remember(&System, own_pid())
+}
+
+fn remember(desktop: &dyn Desktop, own: Pid) -> bool {
+    let front = desktop.frontmost();
+    if front == Some(own) {
+        return lock_target().is_some();
     }
+    let target = front.map(|pid| Target {
+        pid,
+        started: desktop.started(pid),
+    });
+    let found = target.is_some();
+    *lock_target() = target;
+    found
 }
 
 /// Main thread only. Call it when the user picks a clip, before `paste`.
@@ -91,7 +110,7 @@ pub fn give_way() {
     // The layout may have changed while our window was open.
     refresh_layout();
     let app = NSApplication::sharedApplication(mtm);
-    let target = *lock_target();
+    let target = lock_target().as_ref().map(|target| target.pid);
     let running = target.and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
     if let Some(running) = running
         && app.respondsToSelector(sel!(yieldActivationToApplication:))
@@ -107,23 +126,80 @@ pub fn paste() -> Result<Pasted, Error> {
     paste_with(&[Keystroke::PASTE])
 }
 
+/// `paste_with` for an app that is in front already. It never brings one
+/// forward, and answers `NotInFront` when the person has gone to another.
+pub fn paste_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
+    autoreleasepool(|_| send_after(&System, keystrokes, || in_front(&System, Some(target))))
+}
+
+/// Waits up to `limit` until Shift, Control, Option and Command are all up, and
+/// answers whether they are.
+pub fn wait_for_modifiers_up(limit: Duration) -> bool {
+    let down = |code| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, code);
+    wait_until_up(
+        || MODIFIERS.into_iter().any(down),
+        limit,
+        &AtomicBool::new(false),
+    )
+}
+
+/// Brings the remembered app to the front and sends nothing: the first half of
+/// `paste`, with the same waiting.
+pub fn bring_forward(target: &Target) -> Result<(), Blocked> {
+    autoreleasepool(|_| reach(&System, Some(target)))
+}
+
+/// The remembered app's process, so that a later one of the same program, or one
+/// that got its id, is told apart. Windows of one process are not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub(super) pid: Pid,
+    /// Seconds and microseconds, read when the app was remembered. `None` if the
+    /// system did not tell.
+    started: Option<(u64, u64)>,
+}
+
+pub fn target() -> Option<Target> {
+    lock_target().clone()
+}
+
+fn process_start(pid: Pid) -> Option<(u64, u64)> {
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` has room for `size` bytes, and is read only when the call
+    // says that it has filled all of them.
+    unsafe {
+        let filled = libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        );
+        (filled == size).then(|| {
+            let info = info.assume_init();
+            (info.pbi_start_tvsec, info.pbi_start_tvusec)
+        })
+    }
+}
+
 /// `paste` for an app that takes other keys. They are sent in the order given.
 pub fn paste_with(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
-    let target = *lock_target();
-    autoreleasepool(|_| paste_into(&System, target, keystrokes))
+    let target = target();
+    autoreleasepool(|_| paste_into(&System, target.as_ref(), keystrokes))
 }
 
 /// Asks the remembered app to copy, and waits up to a second for something new
 /// that can be read. Call it from the worker thread, like `paste`.
 pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
-    let target = *lock_target();
-    autoreleasepool(|_| copy_from(&System, target, keystrokes))
+    let target = target();
+    autoreleasepool(|_| copy_from(&System, target.as_ref(), keystrokes))
 }
 
 /// The bundle identifier of the remembered app, such as `com.apple.Terminal`.
 /// `None` once that app has quit.
 pub fn target_app() -> Option<String> {
-    let pid = (*lock_target())?;
+    let pid = lock_target().as_ref()?.pid;
     autoreleasepool(|_| {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
         Some(app.bundleIdentifier()?.to_string())
@@ -142,11 +218,20 @@ pub fn request_permission() -> bool {
 
 fn paste_into(
     desktop: &dyn Desktop,
-    target: Option<Pid>,
+    target: Option<&Target>,
     keystrokes: &[Keystroke],
 ) -> Result<Pasted, Error> {
+    send_after(desktop, keystrokes, || reach(desktop, target))
+}
+
+// The keys are worked out first, so that an unusable one moves no window.
+fn send_after(
+    desktop: &dyn Desktop,
+    keystrokes: &[Keystroke],
+    ready: impl FnOnce() -> Result<(), Blocked>,
+) -> Result<Pasted, Error> {
     let steps = chord_steps(keystrokes, lock_layout().as_ref())?;
-    if let Err(blocked) = reach(desktop, target) {
+    if let Err(blocked) = ready() {
         return Ok(Pasted::OnlyCopied(blocked));
     }
     desktop.type_steps(&steps)?;
@@ -155,7 +240,7 @@ fn paste_into(
 
 fn copy_from(
     desktop: &dyn Desktop,
-    target: Option<Pid>,
+    target: Option<&Target>,
     keystrokes: &[Keystroke],
 ) -> Result<Copied, Error> {
     let steps = chord_steps(keystrokes, lock_layout().as_ref())?;
@@ -176,13 +261,8 @@ fn copy_from(
 }
 
 // Makes sure keys sent now go to the remembered app and nowhere else.
-pub(super) fn reach(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Blocked> {
-    if !desktop.trusted() {
-        return Err(Blocked::NeedsPermission);
-    }
-    let Some(pid) = target.filter(|pid| desktop.running(*pid)) else {
-        return Err(Blocked::NoTarget);
-    };
+pub(super) fn reach(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
+    let pid = may_be_typed_into(desktop, target)?;
     if !wait_for_front(desktop, pid) {
         // Hiding our app usually did it already; ask directly only if it did not.
         if !desktop.activate(pid) || !wait_for_front(desktop, pid) {
@@ -191,6 +271,25 @@ pub(super) fn reach(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Bl
     }
     desktop.pause(SETTLE);
     Ok(())
+}
+
+fn in_front(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
+    let pid = may_be_typed_into(desktop, target)?;
+    if desktop.frontmost() != Some(pid) {
+        return Err(Blocked::NotInFront);
+    }
+    Ok(())
+}
+
+fn may_be_typed_into(desktop: &dyn Desktop, target: Option<&Target>) -> Result<Pid, Blocked> {
+    if !desktop.trusted() {
+        return Err(Blocked::NeedsPermission);
+    }
+    // Another start time means that the id has gone to another process.
+    target
+        .filter(|t| desktop.running(t.pid) && desktop.started(t.pid) == t.started)
+        .map(|t| t.pid)
+        .ok_or(Blocked::NoTarget)
 }
 
 fn wait_for_front(desktop: &dyn Desktop, pid: Pid) -> bool {
@@ -203,7 +302,7 @@ fn wait_for_front(desktop: &dyn Desktop, pid: Pid) -> bool {
     false
 }
 
-pub(super) fn lock_target() -> MutexGuard<'static, Option<Pid>> {
+fn lock_target() -> MutexGuard<'static, Option<Target>> {
     TARGET.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -286,6 +385,10 @@ fn own_pid() -> Pid {
 pub(super) struct System;
 
 impl Desktop for System {
+    fn started(&self, pid: Pid) -> Option<(u64, u64)> {
+        process_start(pid)
+    }
+
     fn trusted(&self) -> bool {
         unsafe { AXIsProcessTrusted() }
     }
@@ -515,6 +618,14 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     const TARGET_PID: Pid = 42;
+    const STARTED: (u64, u64) = (7, 0);
+
+    fn remembered() -> Target {
+        Target {
+            pid: TARGET_PID,
+            started: Some(STARTED),
+        }
+    }
 
     struct Fake {
         trusted: bool,
@@ -575,6 +686,10 @@ mod tests {
             self.running
         }
 
+        fn started(&self, _pid: Pid) -> Option<(u64, u64)> {
+            Some(STARTED)
+        }
+
         fn activate(&self, _pid: Pid) -> bool {
             self.log.borrow_mut().push("activate");
             if self.activation_works {
@@ -610,11 +725,11 @@ mod tests {
     }
 
     fn paste(fake: &Fake) -> Result<Pasted, Error> {
-        paste_into(fake, Some(TARGET_PID), &[Keystroke::PASTE])
+        paste_into(fake, Some(&remembered()), &[Keystroke::PASTE])
     }
 
     fn copy(fake: &Fake) -> Copied {
-        copy_from(fake, Some(TARGET_PID), &keys(&["Cmd+C"])).unwrap()
+        copy_from(fake, Some(&remembered()), &keys(&["Cmd+C"])).unwrap()
     }
 
     fn keys(texts: &[&str]) -> Vec<Keystroke> {
@@ -642,6 +757,25 @@ mod tests {
         fake.comes_by_itself_on_call = Some(4);
         assert_eq!(paste(&fake).unwrap(), Pasted::Sent);
         assert_eq!(fake.log(), ["type"]);
+    }
+
+    #[test]
+    fn keys_for_the_front_app_move_nothing() {
+        let send = |fake: &Fake, target: Option<&Target>| {
+            send_after(fake, &[Keystroke::PASTE], || in_front(fake, target)).unwrap()
+        };
+        let mut fake = Fake::new();
+        let behind = send(&fake, Some(&remembered()));
+        assert_eq!(behind, Pasted::OnlyCopied(Blocked::NotInFront));
+        assert!(fake.log().is_empty());
+        let nothing = send(&fake, None);
+        assert_eq!(nothing, Pasted::OnlyCopied(Blocked::NoTarget));
+        fake.front.set(Some(TARGET_PID));
+        assert_eq!(send(&fake, Some(&remembered())), Pasted::Sent);
+        assert_eq!(fake.log(), ["type"]);
+        fake.trusted = false;
+        let untrusted = send(&fake, Some(&remembered()));
+        assert_eq!(untrusted, Pasted::OnlyCopied(Blocked::NeedsPermission));
     }
 
     #[test]
@@ -758,7 +892,7 @@ mod tests {
     fn an_unusable_keystroke_is_an_error_before_anything_happens() {
         let fake = Fake::new();
         for texts in [&["Cmd+V", "F21"][..], &["Cmd+?"], &[]] {
-            assert!(paste_into(&fake, Some(TARGET_PID), &keys(texts)).is_err());
+            assert!(paste_into(&fake, Some(&remembered()), &keys(texts)).is_err());
         }
         assert!(fake.log().is_empty());
     }
@@ -811,14 +945,59 @@ mod tests {
     #[test]
     fn remembered_target_is_never_us() {
         remember_target();
-        let remembered = *lock_target();
-        assert_ne!(remembered, Some(own_pid()));
+        assert_ne!(target().map(|t| t.pid), Some(own_pid()));
+    }
+
+    #[test]
+    fn an_app_that_is_not_there_forgets_the_target() {
+        let mut fake = Fake::new();
+        fake.front.set(Some(TARGET_PID));
+        assert!(remember(&fake, 1));
+        assert_eq!(target(), Some(remembered()));
+        // Our own app in front keeps it.
+        fake.front.set(Some(1));
+        assert!(remember(&fake, 1));
+        assert_eq!(target(), Some(remembered()));
+        fake.front = Cell::new(None);
+        assert!(!remember(&fake, 1));
+        assert_eq!(target(), None);
+        assert!(!remember(&fake, 1) && target().is_none());
+    }
+
+    #[test]
+    fn an_id_that_was_used_again_is_no_target() {
+        let fake = Fake::new();
+        let earlier = Target {
+            started: Some((6, 0)),
+            ..remembered()
+        };
+        let result = paste_into(&fake, Some(&earlier), &[Keystroke::PASTE]).unwrap();
+        assert_eq!(result, Pasted::OnlyCopied(Blocked::NoTarget));
+        assert!(fake.log().is_empty());
     }
 
     #[test]
     fn real_paste_with_nothing_remembered_types_nothing() {
         let result = paste_into(&System, None, &[Keystroke::PASTE]).unwrap();
         assert_ne!(result, Pasted::Sent);
+    }
+
+    #[test]
+    fn a_process_has_a_start_time_of_its_own() {
+        fn can_be_sent<T: Send + Clone>() {}
+        can_be_sent::<Target>();
+
+        let ours = process_start(own_pid()).expect("our own start");
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id() as Pid;
+        let theirs = process_start(pid).expect("the start of a child");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(theirs > ours);
+        assert_eq!(process_start(pid), None);
     }
 
     #[test]
@@ -830,7 +1009,10 @@ mod tests {
             .iter()
             .find(|app| app.bundleIdentifier().is_some())
             .expect("the desktop session runs some app");
-        *lock_target() = Some(app.processIdentifier());
+        *lock_target() = Some(Target {
+            pid: app.processIdentifier(),
+            started: None,
+        });
         let name = target_app();
         *lock_target() = None;
         assert_eq!(name, app.bundleIdentifier().map(|id| id.to_string()));

@@ -1,9 +1,27 @@
+use std::{env, fs, io, path::Path, process};
+
 fn main() {
     // The tests find elements through Slint's debug info, which a release build has no use for.
-    let debug = std::env::var("PROFILE").is_ok_and(|profile| profile == "debug");
+    let debug = env::var("PROFILE").is_ok_and(|profile| profile == "debug");
     let config = slint_build::CompilerConfiguration::new().with_debug_info(debug);
     if let Err(error) = slint_build::compile_with_config("ui/main.slint", config) {
         eprintln!("{error}");
-        std::process::exit(1);
+        process::exit(1);
     }
+    write_update_key();
+}
+
+// Puts packaging/update.pub, the public key for updates, into the program. A
+// build made while the owner has not added that file has no update check.
+fn write_update_key() {
+    // The folder, so that adding or removing the file is noticed.
+    println!("cargo:rerun-if-changed=../../packaging");
+    let file = match fs::read_to_string("../../packaging/update.pub") {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => panic!("cannot read packaging/update.pub: {e}"),
+    };
+    let out = env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+    fs::write(Path::new(&out).join("update_key.rs"), format!("{file:?}"))
+        .expect("cannot write to OUT_DIR");
 }
