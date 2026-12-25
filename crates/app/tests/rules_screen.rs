@@ -2873,15 +2873,41 @@ fn undo_works_while_another_rule_holds_a_change() {
 #[test]
 fn a_second_delete_spares_the_next_rule() {
     let fixture = Fixture::new(lived_in());
+    fixture.frame.global::<Keys>().set_is_mac(true);
     fixture.enter("apps");
-    for pause in [0, 120, 300] {
-        fixture.press(Key::Delete);
-        wait(pause);
-        fixture.hit(Key::Delete);
-        assert_eq!(fixture.settings().skip_apps, ["1Password.exe", "mstsc.exe"]);
-        fixture.click(&fixture.pointer_word("Undo"));
-        assert_eq!(fixture.settings(), lived_in());
+    for key in [Key::Delete, Key::Backspace] {
+        for pause in [0, 120, 300] {
+            fixture.press(key);
+            wait(pause);
+            fixture.hit(key);
+            assert_eq!(fixture.settings().skip_apps, ["1Password.exe", "mstsc.exe"]);
+            fixture.click(&fixture.pointer_word("Undo"));
+            assert_eq!(fixture.settings(), lived_in());
+        }
     }
+}
+
+#[test]
+fn undo_goes_when_the_list_changes() {
+    let fixture = Fixture::new(lived_in());
+    let is_there = || {
+        let buttons = fixture.labels(AccessibleRole::Button);
+        buttons.iter().any(|button| button.ends_with("Undo"))
+    };
+    fixture.enter("apps");
+    fixture.press(Key::Delete);
+    assert!(is_there());
+    // Somebody has put it back in the settings file.
+    fixture.change_elsewhere(lived_in());
+    assert!(!is_there());
+
+    fixture.enter("text");
+    fixture.press(Key::Delete);
+    assert!(is_there());
+    fixture.click(&fixture.part(AccessibleRole::Button, "Card numbers"));
+    assert!(!is_there());
+    let names = ["Codes of six digits", r"\bACME-\d{5}\b", "Card numbers"];
+    assert_eq!(fixture.listed(), names);
 }
 
 #[test]
