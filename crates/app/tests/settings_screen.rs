@@ -1920,7 +1920,10 @@ fn paused_recording_is_said_above_the_rows() {
         }
         fixture.keeper.borrow_mut().loaded.pause_recording = paused;
         fixture.keeper.borrow_mut().unsaved = unsaved;
-        fixture.show();
+        fixture.keeper.borrow().show(&fixture.frame);
+        // Whoever asks for a place first makes the notice go before it can say anything.
+        fixture.page();
+        settle();
         assert_eq!(fixture.kind(), SettingKind::Sections);
         fixture.press(Key::DownArrow);
         fixture.press(Key::UpArrow);
