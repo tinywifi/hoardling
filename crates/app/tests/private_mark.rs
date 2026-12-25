@@ -1,6 +1,6 @@
 //! The program itself and another one that says only in a second step that its copy is private.
 //! Overwrites the clipboard.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 // Brings the encryption that SQLite is linked with.
 use hoardling_core as _;
@@ -16,6 +16,7 @@ const HOARDLING: &str = env!("CARGO_BIN_EXE_hoardling");
 
 /// Copies a text, waits until the file `Signal` is gone and adds the mark, or empties the clipboard and puts
 /// both there again. It answers others as long as it runs, like any program with a window.
+#[cfg(windows)]
 const OTHER_PROGRAM: &str = r#"
 param([string]$Text, [string]$Mark, [string]$Signal, [switch]$Again)
 $ErrorActionPreference = 'Stop'
@@ -66,6 +67,72 @@ if ($Again) { [Other]::Text($Text) }
 $end = (Get-Date).AddSeconds(2)
 while ((Get-Date) -lt $end) { [Other]::Wait() }
 "#;
+#[cfg(target_os = "macos")]
+const OTHER_PROGRAM: &str = r#"
+ObjC.import('AppKit');
+function run([text, mark, signal, again]) {
+    const board = $.NSPasteboard.generalPasteboard;
+    const put = (value, type) => {
+        if (!board.setStringForType(value, type)) throw new Error('not put there');
+    };
+    const copy = () => {
+        board.clearContents;
+        put(text, 'public.utf8-plain-text');
+    };
+    copy();
+    const files = $.NSFileManager.defaultManager;
+    const end = Date.now() + 20000;
+    while (files.fileExistsAtPath(signal) && Date.now() < end) {
+        $.NSThread.sleepForTimeInterval(0.005);
+    }
+    if (again) copy();
+    put('', mark);
+}
+"#;
+
+/// A mark, whether the clipboard is emptied before it, and how many milliseconds after the copy is
+/// listed it comes.
+#[cfg(windows)]
+const MARKS: [(&str, bool, u64); 3] = [
+    ("ExcludeClipboardContentFromMonitorProcessing", false, 0),
+    ("ExcludeClipboardContentFromMonitorProcessing", false, 300),
+    ("Clipboard Viewer Ignore", true, 0),
+];
+/// macOS does not report that a mark was added. The first look for it comes 250 to 350 ms after the
+/// copy, so most of these are only found by the second one.
+#[cfg(target_os = "macos")]
+const MARKS: [(&str, bool, u64); 6] = [
+    ("org.nspasteboard.ConcealedType", false, 0),
+    ("org.nspasteboard.ConcealedType", false, 300),
+    ("org.nspasteboard.TransientType", false, 340),
+    ("org.nspasteboard.ConcealedType", false, 380),
+    ("org.nspasteboard.ConcealedType", false, 420),
+    ("org.nspasteboard.ConcealedType", true, 300),
+];
+
+#[cfg(windows)]
+fn other_program(script: &Path, text: &str, mark: &str, signal: &Path, again: bool) -> Command {
+    let mut other = Command::new("powershell");
+    other
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File"])
+        .arg(script)
+        .args(["-Text", text, "-Mark", mark, "-Signal"])
+        .arg(signal)
+        .args(again.then_some("-Again"));
+    other
+}
+
+#[cfg(target_os = "macos")]
+fn other_program(script: &Path, text: &str, mark: &str, signal: &Path, again: bool) -> Command {
+    let mut other = Command::new("osascript");
+    other
+        .args(["-l", "JavaScript"])
+        .arg(script)
+        .args([text, mark])
+        .arg(signal)
+        .args(again.then_some("again"));
+    other
+}
 
 struct Running(Child);
 
@@ -97,9 +164,10 @@ fn is_listed(data: &Path, text: &str) -> bool {
     count.is_ok_and(|count| count == 1)
 }
 
-/// With a program of Windows that has no window and ends at once.
+/// With a program of the system that has no window and ends at once.
 fn copy(text: &str) {
-    let clip = Command::new("clip").stdin(Stdio::piped()).spawn();
+    let clip = if cfg!(windows) { "clip" } else { "pbcopy" };
+    let clip = Command::new(clip).stdin(Stdio::piped()).spawn();
     let mut clip = clip.unwrap();
     let mut input = clip.stdin.take().unwrap();
     input.write_all(text.as_bytes()).unwrap();
@@ -128,17 +196,12 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
     let script = dir.path().join("other.ps1");
     fs::write(&script, OTHER_PROGRAM).unwrap();
     let signal = dir.path().join("not yet");
-    let is_forgotten = |text: &str, mark: &str, again: bool| {
+    let is_forgotten = |text: &str, (mark, again, after): (&str, bool, u64)| {
         fs::write(&signal, "").unwrap();
-        let other = Command::new("powershell")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File"])
-            .arg(&script)
-            .args(["-Text", text, "-Mark", mark, "-Signal"])
-            .arg(&signal)
-            .args(again.then_some("-Again"))
-            .spawn();
+        let other = other_program(&script, text, mark, &signal, again).spawn();
         let mut other = Running(other.unwrap());
         assert!(is_soon(30, || listed(text)), "{text} was not saved");
+        thread::sleep(Duration::from_millis(after));
         let start = Instant::now();
         fs::remove_file(&signal).unwrap();
         let is_gone = is_soon(3, || !listed(text));
@@ -146,13 +209,10 @@ fn a_copy_that_is_marked_private_in_a_second_step_is_forgotten() {
         assert!(other.0.wait().unwrap().success());
         is_gone
     };
-    for (mark, again) in [
-        ("ExcludeClipboardContentFromMonitorProcessing", false),
-        ("Clipboard Viewer Ignore", true),
-    ] {
+    for case in MARKS {
         // The machine can be too busy for the time that a program has.
-        let mut tries = (0..4).map(|number| format!("secret {number} {again}"));
-        assert!(tries.any(|text| is_forgotten(&text, mark, again)), "{mark}");
+        let mut tries = (0..4).map(|number| format!("secret {number} {case:?}"));
+        assert!(tries.any(|text| is_forgotten(&text, case)), "{case:?}");
     }
     assert!(listed(&control));
 

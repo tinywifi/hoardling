@@ -394,15 +394,17 @@ fn marked_by(program: &str, at: Instant) -> Job {
 #[test]
 fn a_new_clip_goes_if_its_program_marks_it_as_private_in_time() {
     let ms = Duration::from_millis;
+    // On macOS we hear of a mark only at the second look, up to 600 ms after the copy.
+    let longest = if cfg!(target_os = "macos") { 800 } else { 500 };
     for (programs, marks, after, goes) in [
         (&["Vault"][..], "Vault", ms(0), true),
-        (&["Vault"], "Vault", ms(500), true),
-        (&["Vault"], "Vault", ms(501), false),
+        (&["Vault"], "Vault", ms(longest), true),
+        (&["Vault"], "Vault", ms(longest + 1), false),
         (&["Vault"], "Mail", ms(1), false),
         // One of them cannot be named.
         (&["Vault"], "", ms(1), true),
         (&[""], "Vault", ms(1), true),
-        (&[""], "Vault", ms(501), false),
+        (&[""], "Vault", ms(longest + 1), false),
         // macOS cannot tell which of them it was.
         (&["Mail", "Vault"], "Vault", ms(1), true),
     ] {

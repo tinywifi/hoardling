@@ -24,8 +24,10 @@ const TRY_AGAIN: Duration = Duration::from_millis(250);
 /// What may be kept meanwhile, which is as much as the largest copy that Windows hands over.
 const MOST_UNSAVED: usize = 128 << 20;
 
-/// How long after its copy a program can still mark it as private.
-const MARK_WAIT: Duration = Duration::from_millis(500);
+/// How long after its copy a program can still mark it as private. macOS does not report a mark, so
+/// the second look for one has to count, which comes up to 600 ms after the copy.
+const MARK_WAIT: Duration =
+    Duration::from_millis(if cfg!(target_os = "macos") { 800 } else { 500 });
 
 pub enum Job {
     /// With the rules that it was read with, and when that was.
