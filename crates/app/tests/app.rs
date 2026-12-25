@@ -32,6 +32,9 @@ fn copy_shows_up_in_the_list() {
     app.view.on_event(HOTKEY);
     app.copy("one");
     app.until("the copy", |app| app.lines() == ["one"]);
+    let row = app.window().get_rows().row_data(0).unwrap();
+    assert_eq!(row.source, "notepad");
+    assert!(!row.size.is_empty());
     app.until("its preview", |app| {
         app.window().get_preview().text == "one"
     });
