@@ -553,7 +553,9 @@ component RuleRows inherits Described {
             } else if event.text == Key.End && Keys.alone(event) {
                 root.current = root.count - 1;
             } else if Keys.remove(event) {
-                if !event.repeat && root.spot == RuleSpot.rule && !(event.text == Key.Backspace && root.just-closed) {
+                // A second one would remove the next rule, and only that could be put back.
+                let meant = Describe.is-settled() && !(event.text == Key.Backspace && root.just-closed);
+                if !event.repeat && root.spot == RuleSpot.rule && meant {
                     root.plan(Then.remove, root.list.rules[root.current - 1].id);
                 }
             } else {

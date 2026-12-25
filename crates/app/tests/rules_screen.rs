@@ -2745,6 +2745,20 @@ fn undo_works_while_another_rule_holds_a_change() {
 }
 
 #[test]
+fn a_second_delete_spares_the_next_rule() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    for pause in [0, 120, 300] {
+        fixture.press(Key::Delete);
+        wait(pause);
+        fixture.hit(Key::Delete);
+        assert_eq!(fixture.settings().skip_apps, ["1Password.exe", "mstsc.exe"]);
+        fixture.click(&fixture.pointer_word("Undo"));
+        assert_eq!(fixture.settings(), lived_in());
+    }
+}
+
+#[test]
 fn the_key_that_deletes_letters_spares_the_rule() {
     let fixture = Fixture::new(lived_in());
     fixture.frame.global::<Keys>().set_is_mac(true);
