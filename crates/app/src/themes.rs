@@ -374,7 +374,7 @@ pub fn apply(window: &MainWindow, settings: &Settings) {
     t.set_file(FileColours::default());
     if system.high {
         if let Some(c) = system.colours {
-            let rgb = |[r, g, b]| Color::from_rgb_u8(r, g, b);
+            let rgb = |[r, g, b]: [u8; 3]| Color::from_rgb_u8(r, g, b);
             t.set_window_ground(rgb(c.window));
             t.set_window_ink(rgb(c.window_text));
             t.set_highlight(rgb(c.highlight));
