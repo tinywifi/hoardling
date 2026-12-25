@@ -1879,6 +1879,103 @@ fn a_screen_reader_can_give_both_answers() {
         assert_eq!(fixture.focus().0, "max-clips");
     }
 }
+
+#[test]
+fn a_question_that_ends_by_itself_leaves_the_keyboard_in_its_field() {
+    i_slint_backend_testing::init_no_event_loop();
+    type Way = (&'static str, fn(&Fixture));
+    let ways: [Way; 5] = [
+        ("Tab after the old number", |f| {
+            f.press(Key::Backspace);
+            f.type_text("5000");
+            f.press(Key::Tab);
+        }),
+        ("Keep after the old number", |f| {
+            f.press(Key::Backspace);
+            f.type_text("5000");
+            f.click_on(AccessibleRole::Button, "Keep 5,000");
+        }),
+        ("Delete after the old number", |f| {
+            f.press(Key::Backspace);
+            f.type_text("5000");
+            f.click_on(AccessibleRole::Button, "Delete them");
+        }),
+        ("a change from elsewhere", |f| {
+            f.press(Key::Tab);
+            f.keeper.borrow_mut().clips = |_| Some(0);
+            f.set(|settings| settings.max_age_days = Some(900));
+        }),
+        ("a yes", |f| {
+            f.press(Key::Tab);
+            f.press(Key::RightArrow);
+            f.press(Key::Return);
+        }),
+    ];
+    for (way, end) in ways {
+        let fixture = hoarder();
+        fixture.tab_to("max-clips", "");
+        fixture.enter("5");
+        settle();
+        end(&fixture);
+        settle();
+        assert!(!fixture.has(AccessibleRole::Text, LOST), "{way}");
+        assert_eq!(fixture.kind(), SettingKind::Number, "{way}");
+        assert_eq!(fixture.focus().0, "max-clips", "{way}");
+        fixture.press(Key::Escape);
+        assert_eq!(fixture.calls(), ["escaped"], "{way}");
+    }
+}
+
+#[test]
+fn a_number_that_comes_later_is_read_before_it_is_answered() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    fixture.keeper.borrow_mut().is_slow = true;
+    fixture.tab_to("max-clips", "");
+    fixture.enter("5");
+    let uncounted = "Clips could be deleted for good.";
+    fixture.part(AccessibleRole::Text, uncounted);
+    fixture.press(Key::Tab);
+    fixture.press(Key::RightArrow);
+    settle();
+    fixture.arrive();
+    fixture.part(AccessibleRole::Text, LOST);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+    settle();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5));
+
+    // It is answered without a number too.
+    settle();
+    fixture.enter("4");
+    settle();
+    fixture.press(Key::Tab);
+    fixture.press(Key::RightArrow);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(4));
+    fixture.arrive();
+    assert!(!fixture.has(AccessibleRole::Text, uncounted));
+
+    // Nothing would be deleted, so nobody has to say yes.
+    settle();
+    fixture.keeper.borrow_mut().clips = |_| Some(0);
+    fixture.enter("3");
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.kind(), SettingKind::Answer);
+    fixture.arrive();
+    assert_eq!(fixture.settings().max_clips, Some(3));
+    assert!(!fixture.has(AccessibleRole::Text, uncounted));
+    assert_eq!(fixture.kind(), SettingKind::Number);
+
+    // It finds nobody any more.
+    settle();
+    fixture.enter("2");
+    fixture.leave();
+    fixture.arrive();
+    fixture.come_back("max-clips");
+    assert_eq!(fixture.settings().max_clips, Some(3));
+}
 #[test]
 fn leaving_keeps_the_old_limit() {
     i_slint_backend_testing::init_no_event_loop();

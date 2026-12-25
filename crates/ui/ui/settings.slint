@@ -440,6 +440,15 @@ component Control inherits VerticalLayout {
         // Where the last arrow key leads, and how many there were.
         property <int> to;
         property <int> steps;
+        property <bool> asked: root.asks;
+
+        // It ends without an answer if the old number is typed again or nothing would be deleted.
+        changed asked => {
+            let now = Settings.focused;
+            if !self.asked && now.kind == SettingKind.answer && now.id == root.id && now.part == root.part {
+                number.focus();
+            }
+        }
 
         focus-on-click: false;
         focus-on-tab-navigation: false;
