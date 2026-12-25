@@ -128,6 +128,16 @@ fn takes_our_rules(path: &Path) -> io::Result<bool> {
     Ok(keeps_owners(path)? && !(cfg!(windows) && is_remote(path)?))
 }
 
+/// Whether other programs of the person have fewer rights than this one. They could put a link in
+/// its way, and it would open a protected place to them. So nothing here changes permissions then,
+/// and what is new gets those of its place. That is private in a private folder.
+pub fn lends_rights() -> bool {
+    #[cfg(windows)]
+    return crate::windows::elevate::lends_rights();
+    #[cfg(not(windows))]
+    false
+}
+
 /// Leaves the user as the only one who can open a file or a folder. On Windows the
 /// user becomes its owner too, and what is in a folder gets the same rules, as far
 /// as it had none of its own. That takes time in a folder with many files. On Unix
@@ -135,24 +145,47 @@ fn takes_our_rules(path: &Path) -> io::Result<bool> {
 ///
 /// The file may be open at the time, also without sharing. On Windows, what is on
 /// another computer is refused like a drive that cannot keep files private.
+///
+/// While this process lends rights, a link and what is not private already are errors.
 pub fn make_private(path: &Path, links: Links) -> Result<(), NotPrivate> {
-    if links == Links::Refuse && path.symlink_metadata()?.is_symlink() {
+    make_private_as(path, links, lends_rights())
+}
+
+fn make_private_as(path: &Path, links: Links, lends_rights: bool) -> Result<(), NotPrivate> {
+    if (lends_rights || links == Links::Refuse) && path.symlink_metadata()?.is_symlink() {
         return Err(NotPrivate::Link);
     }
     if !takes_our_rules(path)? {
         return Err(NotPrivate::Drive);
     }
-    close(path)
+    if !lends_rights {
+        return close(path);
+    }
+    match access(path, Links::Refuse)? {
+        Access::Private => Ok(()),
+        _ => Err(NotPrivate::Os(io::Error::other(format!(
+            "other accounts of this computer can open {}, and Hoardling does not change that as administrator. Start Hoardling once without administrator rights",
+            path.display()
+        )))),
+    }
 }
 
 /// Makes a file that nobody else can open, not even for a moment, and that is not there yet. If
 /// that is not possible, it leaves no file.
 pub fn create_private_file(path: &Path) -> Result<File, NotPrivate> {
+    create_private_file_as(path, lends_rights())
+}
+
+fn create_private_file_as(path: &Path, lends_rights: bool) -> Result<File, NotPrivate> {
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
     if !takes_our_rules(folder.unwrap_or(Path::new(".")))? {
         return Err(NotPrivate::Drive);
     }
-    let file = create_closed_file(path)?;
+    let file = if lends_rights {
+        File::create_new(path)?
+    } else {
+        create_closed_file(path)?
+    };
     // Some drives take the rules without an error and forget them. The open file is asked, since
     // another one may have its name by now.
     if !matches!(who_can_open_file(&file), Ok(Access::Private)) {
@@ -166,6 +199,9 @@ pub fn create_private_file(path: &Path) -> Result<File, NotPrivate> {
 /// Makes a folder that nobody else can open, not even for a moment. The one it is
 /// in has to exist. A drive that cannot keep files private is not an error here.
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    if lends_rights() {
+        return std::fs::create_dir(path);
+    }
     create_closed_dir(path)
 }
 
@@ -518,6 +554,64 @@ mod tests {
             make_private(&folder, Links::Refuse).unwrap();
             assert_eq!(of(&folder), Access::Private);
         }
+    }
+
+    // An ordinary program could have put a link there, to a place that only this one may change.
+    #[test]
+    fn nothing_changes_while_rights_are_lent() {
+        let dir = tempfile::tempdir().unwrap();
+        open_up(dir.path());
+        let place = |name: &str| dir.path().join(name);
+        let (ours, open, at) = (place("ours"), place("open"), place("link"));
+        create_private_dir(&ours).unwrap();
+        std::fs::create_dir(&open).unwrap();
+        open_up(&open);
+        link(&ours, &at);
+        for links in [Links::Follow, Links::Refuse] {
+            make_private_as(&ours, links, true).unwrap();
+            let refused = make_private_as(&open, links, true).unwrap_err();
+            assert!(refused.to_string().contains("open"), "{refused}");
+            let refused = make_private_as(&at, links, true).unwrap_err();
+            assert!(matches!(refused, NotPrivate::Link), "{refused:?}");
+        }
+        assert_eq!(of(&open), Access::Open);
+
+        // What is new gets the permissions of its place, and is not kept if others can open it.
+        std::fs::write(open.join("ordinary"), "").unwrap();
+        let new = create_private_file_as(&open.join("new"), true);
+        assert_eq!(new.is_ok(), of(&open.join("ordinary")) == Access::Private);
+        assert_eq!(new.is_ok(), open.join("new").exists());
+        #[cfg(windows)]
+        create_private_file_as(&ours.join("new"), true).unwrap();
+    }
+
+    // It can happen between the question whether it is a link and what follows.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_comes_and_goes_changes_nothing_while_rights_are_lent() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let dir = tempfile::tempdir().unwrap();
+        let place = |name: &str| dir.path().join(name);
+        let (theirs, key, next) = (place("theirs"), place("key"), place("next"));
+        std::fs::write(&theirs, "").unwrap();
+        open_up(&theirs);
+        create_private_file(&key).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Relaxed) {
+                    link(&theirs, &next);
+                    std::fs::rename(&next, &key).unwrap();
+                    create_private_file(&next).unwrap();
+                    std::fs::rename(&next, &key).unwrap();
+                }
+            });
+            for _ in 0..5000 {
+                let _ = make_private_as(&key, Links::Refuse, true);
+            }
+            done.store(true, Relaxed);
+        });
+        assert_eq!(of(&theirs), Access::Open);
     }
 
     #[test]
