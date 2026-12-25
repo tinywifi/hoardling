@@ -1,5 +1,5 @@
-//! The words of the interface. English for commands and settings stays in `help.rs`, every
-//! other English sentence is in `lang/en.toml`, and a translation is one file beside it.
+//! The words of the interface. English for commands and settings stays in `help.rs`, other
+//! sentences that can be translated are in `lang/en.toml`, and a translation is one file beside it.
 
 use std::collections::HashMap;
 
@@ -34,10 +34,11 @@ impl Lang {
         let chosen = LANGUAGES
             .iter()
             .find(|(other, _)| *other == code)
-            .and_then(|(_, file)| parse(file).ok());
+            .and_then(|(_, file)| parse(file).ok())
+            .map(|(table, _)| table);
         Lang {
             code,
-            english: parse(ENGLISH).unwrap_or_default(),
+            english: parse(ENGLISH).unwrap_or_default().0,
             chosen: chosen.unwrap_or_default(),
         }
     }
@@ -129,22 +130,24 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     filled + rest
 }
 
-fn parse(file: &str) -> Result<Table, toml_edit::TomlError> {
-    let mut table = Table::new();
-    flatten("", file.parse::<DocumentMut>()?.as_table(), &mut table);
-    Ok(table)
+/// The texts of a file, and the keys whose value is not text.
+fn parse(file: &str) -> Result<(Table, Vec<String>), toml_edit::TomlError> {
+    let (mut table, mut not_text) = (Table::new(), Vec::new());
+    let document = file.parse::<DocumentMut>()?;
+    flatten("", document.as_table(), &mut table, &mut not_text);
+    Ok((table, not_text))
 }
 
-/// Turns `[help.paste] text = "..."` into the key `help.paste.text`. A value that is not text
-/// counts as empty, which the tests report as missing.
-fn flatten(prefix: &str, from: &dyn TableLike, into: &mut Table) {
+/// Turns `[help.paste] text = "..."` into the key `help.paste.text`.
+fn flatten(prefix: &str, from: &dyn TableLike, into: &mut Table, not_text: &mut Vec<String>) {
     for (name, item) in from.iter() {
         let key = format!("{prefix}{name}");
-        match item.as_table_like() {
-            Some(table) => flatten(&format!("{key}."), table, into),
-            None => {
-                into.insert(key, item.as_str().unwrap_or_default().to_string());
-            }
+        if let Some(table) = item.as_table_like() {
+            flatten(&format!("{key}."), table, into, not_text);
+        } else if let Some(text) = item.as_str() {
+            into.insert(key, text.to_string());
+        } else {
+            not_text.push(key);
         }
     }
 }
@@ -159,29 +162,13 @@ fn plural(code: &str) -> Option<Rule> {
     // The rules for whole numbers from the Unicode CLDR.
     Some(match code {
         "en" | "de" => (&["one", "other"], |n| if n == 1 { "one" } else { "other" }),
-        "pl" => (&["one", "few", "many"], |n| match (n, n % 10, n % 100) {
-            (1, ..) => "one",
-            (_, 2..=4, hundred) if !(12..=14).contains(&hundred) => "few",
-            _ => "many",
-        }),
-        "ar" => (
-            &["zero", "one", "two", "few", "many", "other"],
-            |n| match (n, n % 100) {
-                (0, _) => "zero",
-                (1, _) => "one",
-                (2, _) => "two",
-                (_, 3..=10) => "few",
-                (_, 11..=99) => "many",
-                _ => "other",
-            },
-        ),
         _ => return None,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
     use crate::help::{self, ALL};
@@ -189,8 +176,8 @@ mod tests {
     fn made(code: &'static str, chosen: &str, english: &str) -> Lang {
         Lang {
             code,
-            english: parse(english).unwrap(),
-            chosen: parse(chosen).unwrap(),
+            english: parse(english).unwrap().0,
+            chosen: parse(chosen).unwrap().0,
         }
     }
 
@@ -232,16 +219,22 @@ mod tests {
         wanted
     }
 
-    /// Missing lines, ready to paste and translate, and lines that are wrong.
-    fn check(code: &str, file: &str, english: &Table) -> (Vec<String>, Vec<String>) {
-        let mut given = match parse(file) {
-            Ok(table) => table,
+    type Missing = Vec<(String, String)>;
+
+    /// The missing keys with their English text, and what is wrong.
+    fn check(code: &str, file: &str, english: &Table) -> (Missing, Vec<String>) {
+        let (mut given, not_text) = match parse(file) {
+            Ok(parsed) => parsed,
             Err(error) => return (Vec::new(), vec![format!("not valid TOML: {error}")]),
         };
-        let (mut missing, mut wrong) = (Vec::new(), Vec::new());
+        let mut missing = Vec::new();
+        let mut wrong: Vec<String> = not_text
+            .iter()
+            .map(|key| format!("not text in quotes: {key}"))
+            .collect();
         for (key, source, may_drop_count) in wanted(code, english) {
             let Some(text) = given.remove(&key).filter(|text| !text.is_empty()) else {
-                missing.push(format!("{key} = {source:?}"));
+                missing.push((key, source));
                 continue;
             };
             let (want, have) = (placeholders(&source), placeholders(&text));
@@ -258,11 +251,27 @@ mod tests {
         (missing, wrong)
     }
 
+    /// The missing lines under their headings, as a language file has them.
+    fn paste_ready(missing: &Missing) -> String {
+        let mut headings = BTreeMap::<&str, String>::new();
+        for (key, english) in missing {
+            if let Some((heading, name)) = key.rsplit_once('.') {
+                let lines = headings.entry(heading).or_default();
+                lines.push_str(&format!("{name} = {english:?}\n"));
+            }
+        }
+        let tables = headings.iter();
+        tables
+            .map(|(heading, lines)| format!("[{heading}]\n{lines}"))
+            .collect()
+    }
+
     /// Missing texts only fail with `HOARDLING_LANG_COMPLETE=1`, so that a new English text
     /// does not break the build of whoever adds it.
     #[test]
     fn language_files_have_no_problems() {
-        let english = parse(ENGLISH).unwrap();
+        let (english, not_text) = parse(ENGLISH).unwrap();
+        assert!(not_text.is_empty(), "en.toml: {not_text:?}");
         for key in english.keys() {
             if let Some(stem) = key.strip_suffix(".other") {
                 assert!(english.contains_key(&format!("{stem}.one")), "{stem}");
@@ -271,10 +280,8 @@ mod tests {
         let complete = std::env::var_os("HOARDLING_LANG_COMPLETE").is_some();
         for (code, file) in LANGUAGES {
             let (missing, wrong) = check(code, file, &english);
-            for line in &missing {
-                println!("{code} missing: {line}");
-            }
             println!("{code}: {} missing", missing.len());
+            println!("{}", paste_ready(&missing));
             assert!(wrong.is_empty(), "{code}: {wrong:#?}");
             assert!(!complete || missing.is_empty(), "{code} is incomplete");
         }
@@ -282,14 +289,30 @@ mod tests {
 
     #[test]
     fn check_finds_missing_unknown_and_lost_placeholder() {
-        let english = parse("[say]\nhello = \"Hello {name}\"\nbye = \"Bye\"").unwrap();
-        let file = "[say]\nhello = \"Hallo {nmae}\"\nextra = \"x\"";
+        let english = parse("[say]\nhello = \"Hello {name}\"\nbye = \"Bye\"")
+            .unwrap()
+            .0;
+        let file = "[say]\nhello = \"Hallo {nmae}\"\nextra = \"x\"\nbye = 5";
         let (missing, wrong) = check("de", file, &english);
-        assert!(missing.contains(&"say.bye = \"Bye\"".to_string()));
-        assert!(!missing.iter().any(|line| line.starts_with("say.hello")));
-        assert_eq!(wrong.len(), 2, "{wrong:?}");
-        assert!(wrong[0].starts_with("placeholders differ: say.hello"));
-        assert_eq!(wrong[1], "unknown: say.extra");
+        assert!(missing.contains(&("say.bye".to_string(), "Bye".to_string())));
+        assert!(!missing.iter().any(|(key, _)| key == "say.hello"));
+        assert_eq!(wrong.len(), 3, "{wrong:?}");
+        assert_eq!(wrong[0], "not text in quotes: say.bye");
+        assert!(wrong[1].starts_with("placeholders differ: say.hello"));
+        assert_eq!(wrong[2], "unknown: say.extra");
+    }
+
+    #[test]
+    fn missing_lines_can_be_pasted_into_a_file() {
+        let english = "[say]\nquoted = \"a \\\"b\\\" \\\\ {c}\"\n[say.clips]\none = \"{count} clip\"\nother = \"{count} clips\"";
+        let english = parse(english).unwrap().0;
+        let (missing, _) = check("de", "", &english);
+        let pasted = paste_ready(&missing);
+        assert!(
+            pasted.contains("[help.paste]\nlabel = \"Paste\"\ntext = "),
+            "{pasted}"
+        );
+        assert_eq!(check("de", &pasted, &english), (Vec::new(), Vec::new()));
     }
 
     #[test]
@@ -346,18 +369,8 @@ mod tests {
 
     #[test]
     fn plural_forms_follow_the_language() {
-        let forms = |code, numbers: &[u64]| {
-            let (_, form) = plural(code).unwrap();
-            numbers.iter().map(|n| form(*n)).collect::<Vec<_>>()
-        };
-        assert_eq!(forms("en", &[0, 1, 2]), ["other", "one", "other"]);
-        assert_eq!(
-            forms("pl", &[1, 2, 5, 12, 21, 22, 112]),
-            ["one", "few", "many", "many", "many", "few", "many"]
-        );
-        assert_eq!(
-            forms("ar", &[0, 1, 2, 3, 11, 100, 103]),
-            ["zero", "one", "two", "few", "many", "other", "few"]
-        );
+        let (_, form) = plural("en").unwrap();
+        assert_eq!([form(0), form(1), form(2)], ["other", "one", "other"]);
+        assert!(plural("xx").is_none());
     }
 }
