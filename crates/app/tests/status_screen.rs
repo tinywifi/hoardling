@@ -1199,6 +1199,11 @@ fn pictures() {
         sync: true,
         ..well()
     };
+    let later: fn() -> Known = || Known {
+        sync: true,
+        never_send_is_cut: true,
+        ..with(vec![Event::WinVWaits(true)])
+    };
     let reasons: fn() -> Known = || Known {
         start: [ProblemKind::DataFolder, ProblemKind::LoginEntry]
             .map(denied)
@@ -1258,6 +1263,8 @@ fn pictures() {
     let states: &[State] = &[
         ("all-well", "en", usual, well, 0),
         ("newer-version", "en", usual, newer, 0),
+        ("win-v-later", "en", usual, later, 0),
+        ("win-v-later-german", "de", usual, later, 0),
         ("one-problem", "en", usual, one_fault, 0),
         ("one-problem-focus", "en", usual, one_fault, 1),
         ("four-problems", "en", usual, four_faults, 0),
