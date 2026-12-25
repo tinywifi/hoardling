@@ -5,10 +5,11 @@ use crate::footer;
 use crate::instance::Answer;
 use crate::preview::{Content, Preview};
 use crate::settings::{self, Loaded};
+use crate::startup::{LoginEntry, check_login_entry};
 use crate::worker::{self, Job, Reply, now_ms};
 use crate::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
 use hoardling_core::{ClipId, Kind, Row, Store};
-use hoardling_sys::{Blocked, Event, Pasted, Platform, utc_offset_minutes};
+use hoardling_sys::{Blocked, Error, Event, Pasted, Platform, utc_offset_minutes};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
@@ -203,12 +204,19 @@ impl View {
         if settings.win_v {
             self.take_win_v();
         }
-        // Switching it off happens where the setting is changed. Here it could take away the
-        // entry of another copy of Hoardling.
-        if settings.autostart
-            && let Err(e) = self.platform.set_autostart(true)
-        {
-            self.tell(&sentence(&format!("Hoardling cannot start at login: {e}")));
+    }
+
+    /// Puts the entry for the start at login right, once at each start. `found` is what
+    /// `autostart::current` answers, which can take long and so is asked on another thread.
+    pub fn on_login_entry(&self, found: Result<LoginEntry, Error>) {
+        // What stands in for settings that cannot be read is not what the person wants.
+        if self.loaded.borrow().pause_recording {
+            return;
+        }
+        let wanted = self.loaded.borrow().settings.autostart;
+        let checked = check_login_entry(wanted, found, |on| self.platform.set_autostart(on));
+        if let Some((what, why)) = checked.failed {
+            self.tell(&format!("{what} {}", sentence(&why)));
         }
     }
 

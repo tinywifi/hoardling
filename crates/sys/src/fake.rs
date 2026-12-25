@@ -159,8 +159,12 @@ impl Platform for Fake {
         self.try_to(if on { "pause" } else { "resume" })
     }
 
-    fn set_autostart(&self, _on: bool) -> Result<(), Error> {
-        Ok(())
+    fn set_autostart(&self, on: bool) -> Result<(), Error> {
+        self.try_to(if on {
+            "start at login"
+        } else {
+            "stay out of login"
+        })
     }
 }
 

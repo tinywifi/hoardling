@@ -3,6 +3,7 @@
 use hoardling::MainWindow;
 use hoardling::cli::Command;
 use hoardling::settings::{Loaded, Settings};
+use hoardling::startup::LoginEntry;
 use hoardling::view::{self, Call, View};
 use hoardling_core::{Capture, Format, Store};
 use hoardling_sys::fake::Fake;
@@ -661,6 +662,8 @@ fn unreadable_settings_pause_recording() {
     app.view.open();
     let notice = app.window().get_notice();
     assert!(notice.contains("settings.toml") && notice.contains("Pause recording"));
+    app.view.on_login_entry(Ok(LoginEntry::Current));
+    assert_eq!(app.calls("come_forward"), [""; 0]);
     app.wait();
     assert_eq!(app.lines(), [""; 0]);
 
@@ -686,6 +689,49 @@ fn win_v_is_taken_before_it_is_registered() {
 #[test]
 fn win_v_is_left_alone() {
     assert_eq!(App::new().fake.calls(), ["set_hotkey"]);
+}
+
+fn app_that_starts_at_login() -> App {
+    let settings = Settings {
+        autostart: true,
+        ..Settings::default()
+    };
+    App::with(Store::in_memory().unwrap(), settings)
+}
+
+#[test]
+fn only_a_missing_login_entry_is_written() {
+    let app = app_that_starts_at_login();
+    for found in [LoginEntry::Current, LoginEntry::Other] {
+        app.view.on_login_entry(Ok(found));
+    }
+    assert_eq!(app.fake.calls(), ["set_hotkey"]);
+    app.view.on_login_entry(Ok(LoginEntry::Missing));
+    assert_eq!(app.fake.calls(), ["set_hotkey", "start at login"]);
+}
+
+#[test]
+fn only_our_own_login_entry_is_removed() {
+    let app = App::new();
+    for found in [LoginEntry::Missing, LoginEntry::Other] {
+        app.view.on_login_entry(Ok(found));
+    }
+    assert_eq!(app.fake.calls(), ["set_hotkey"]);
+    app.view.on_login_entry(Ok(LoginEntry::Current));
+    assert_eq!(app.fake.calls(), ["set_hotkey", "stay out of login"]);
+}
+
+#[test]
+fn a_start_at_login_that_fails_is_told() {
+    let app = app_that_starts_at_login();
+    app.fake.refuse("start at login");
+    app.view.on_login_entry(Ok(LoginEntry::Missing));
+    app.view.open();
+    let notice = app.window().get_notice();
+    assert!(
+        notice.contains("could not be set up") && notice.contains("refused"),
+        "{notice}"
+    );
 }
 
 #[test]

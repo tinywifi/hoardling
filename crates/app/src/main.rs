@@ -6,11 +6,13 @@ use hoardling::instance::{self, Answer, Claim, Server};
 use hoardling::settings::{self, Settings};
 use hoardling::view::{self, View};
 use hoardling_core::Store;
+use hoardling_sys::autostart;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
+use std::thread;
 
 fn main() -> ExitCode {
     // A child that reads images must do nothing else first.
@@ -122,6 +124,14 @@ fn start(dir: &Path, hidden: bool) -> Result<bool, String> {
         ));
     }
     view.install();
+    // It can wait for a server that does not answer.
+    let asked = thread::Builder::new().name("login entry".into()).spawn(|| {
+        let found = autostart::current();
+        view::post(Box::new(|view| view.on_login_entry(found)));
+    });
+    if let Err(e) = asked {
+        view.tell(&format!("The start at login could not be checked: {e}."));
+    }
     if !hidden || paused {
         view.open();
     }
