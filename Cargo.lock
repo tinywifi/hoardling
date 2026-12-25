@@ -2035,7 +2035,6 @@ dependencies = [
  "hoardling-sync",
  "hoardling-sys",
  "i-slint-backend-testing",
- "if-addrs",
  "libc",
  "minisign",
  "minisign-verify",
@@ -2618,16 +2617,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "if-addrs"
-version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2847,7 +2836,7 @@ checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
  "cc",
  "pkg-config",
- "sqlcipher-src 421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2",
+ "sqlcipher-src 421.0.0",
  "sqlite-wasm-rs",
  "vcpkg",
 ]
@@ -4894,9 +4883,10 @@ dependencies = [
 
 [[package]]
 name = "sqlcipher-src"
-version = "421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbcf02307df45f68565e0dcba007c21db0973d911f1fd5956b24a2cea3f3f899"
+version = "421.0.0"
+dependencies = [
+ "sqlcipher-src 422.0.0+sqlcipher-4.22.0-sqlite-3.55.0-libtomcrypt-1.18.2",
+]
 
 [[package]]
 name = "sqlcipher-src"

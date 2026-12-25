@@ -1,3 +1,5 @@
+use std::fmt;
+
 const PREVIEW_CHARS: usize = 200;
 // Kind and preview only need the start of a clip; a 100 MB paste must not be
 // scanned in full just to pick an icon.
@@ -22,12 +24,27 @@ pub struct Format {
     pub data: Vec<u8>,
 }
 
+/// Where a copy was made, as far as that is known and recorded. `Debug` leaves
+/// out the window title and the page address, so that they never end up in a log.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub window_title: Option<String>,
+    pub page_address: Option<String>,
+}
+
+impl fmt::Debug for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Origin").finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capture {
     pub formats: Vec<Format>,
     pub source_app: Option<String>,
     /// Unix time in milliseconds.
     pub at: i64,
+    pub origin: Origin,
 }
 
 impl Capture {
@@ -263,6 +280,7 @@ mod tests {
             formats,
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         }
     }
 

@@ -31,7 +31,7 @@ use windows::core::{PCWSTR, w};
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
 use super::wake::Callback;
-use crate::clipboard::{NoData, NotSaved, Taken, assemble, wait};
+use crate::clipboard::{NoData, NotSaved, Raised, Taken, assemble, wait};
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
 
@@ -385,17 +385,10 @@ fn run_with_deadline<T: Send + 'static>(
 ) -> Result<Result<T, Error>, Stuck> {
     static RUNNING: AtomicBool = AtomicBool::new(false);
 
-    struct Running;
-    impl Drop for Running {
-        fn drop(&mut self) {
-            RUNNING.store(false, Ordering::SeqCst);
-        }
-    }
-
     if owner_is_hung() || RUNNING.swap(true, Ordering::SeqCst) {
         return Err(Stuck);
     }
-    let running = Running;
+    let running = Raised::new(&RUNNING);
     let cancelled = Arc::new(AtomicBool::new(false));
     let seen_by_thread = Arc::clone(&cancelled);
     let (tx, rx) = mpsc::channel();
@@ -691,7 +684,11 @@ fn convert_one(raw: RawFormat, ids: &Ids) -> Option<Format> {
         data
     } else if id == CF_DIBV5 || id == CF_DIB {
         convert::dib_to_png(&data)?
+    } else if id == ids.png || id == ids.png_mime {
+        data.truncate(convert::trim_png(&data).len());
+        data
     } else {
+        // Nothing public says where these end, so the memory counts.
         data
     };
     Some(Format { name, data })
@@ -1048,7 +1045,7 @@ unsafe extern "system" fn window_proc(
 mod convert {
     pub use hoardling_core::windows_formats::{
         MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, oversized_dib, trim_nul,
-        utf16_text,
+        trim_png, utf16_text,
     };
 
     const HTML_PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";

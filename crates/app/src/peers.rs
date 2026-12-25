@@ -515,6 +515,33 @@ impl Known {
     }
 }
 
+/// Longer names are cut.
+pub(crate) const NAME_CHARS: usize = 40;
+
+/// A name fit to stand in a sentence, or `None` if there is nothing in it to read.
+pub(crate) fn plain_name(name: &str) -> Option<String> {
+    // Also characters that take no room or look like a space, some of which count as letters.
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
+    };
+    let shown: String = name.chars().filter(|&c| !hidden(c)).collect();
+    let shown = shown.trim();
+    shown
+        .chars()
+        .any(char::is_alphanumeric)
+        .then(|| cut(shown, NAME_CHARS))
+}
+
+fn cut(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(most - 1).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
 // The messages name the field and not what is in it, since that can be an address.
 fn read_machine(table: &Table) -> Result<Machine, String> {
     let text = |name: &str| {
@@ -599,7 +626,7 @@ pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> Result<(), NotPr
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use hoardling_core::Format;
+    use hoardling_core::{Format, Origin};
     use std::slice;
 
     fn peer(name: &str, key: u8) -> Peer {
@@ -622,6 +649,7 @@ pub(crate) mod tests {
                 }],
                 source_app: None,
                 at: 0,
+                origin: Origin::default(),
             },
             apps: vec![App {
                 program: Some(app.to_string()),

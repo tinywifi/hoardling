@@ -260,7 +260,7 @@ pub(crate) fn who_can_open_file(file: &File) -> io::Result<Access> {
                 && !IsWellKnownSid(id, WinLocalSystemSid).as_bool()
                 && !IsWellKnownSid(id, WinBuiltinAdministratorsSid).as_bool()
         };
-        if is_other(owner) {
+        if owner.is_invalid() || is_other(owner) {
             return Ok(Access::Foreign);
         }
         // Without a list everyone may do everything.
