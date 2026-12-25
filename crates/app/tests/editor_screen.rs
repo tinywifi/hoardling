@@ -1335,6 +1335,8 @@ const LETTER: &str = "Dear Ms Okafor,\n\nthank you for sending the offer for the
 
 const ARABIC: &str = "السيدة أوكافور المحترمة،\n\nشكرا على إرسال عرض رفوف قاعة القراءة بهذه السرعة. يصل العمال يوم السبت 17 يناير في الساعة 4 مساء، ويحتاجون إلى مفتاح الباب الشمالي.\n\nمع أطيب التحيات،\nبريا رامان";
 
+const JAPANESE: &str = "閲覧室の新しい棚は、一月十七日の土曜日、午後四時ごろに届きます。北側の扉の鍵と台車を用意し、搬入口を三時間ほど空けておいてください。古い棚は、回収の業者が来るまで廊下に置いておきます。\n\n何か変わりましたら、内線二一四までお電話ください。\n\n";
+
 const CODE: &str = "use std::collections::HashMap;\n\n/// Counts how often each word is in the text.\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        let word = word.trim_matches(|c: char| !c.is_alphanumeric());\n        if word.is_empty() {\n            continue;\n        }\n        *counts.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    counts\n}\n\n/// The words that are there most often, with equal ones in the order of the alphabet.\npub fn most_common(text: &str, limit: usize) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));\n    words.truncate(limit);\n    words\n}\n";
 
 fn server_log() -> String {
@@ -1608,7 +1610,6 @@ fn pictures() {
 #[ignore = "measures, and proves nothing in a debug build"]
 fn timing() {
     let screen = screen();
-    set_size(&screen, 720, 440, 1.0);
     let memory = || {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let line = status.lines().find(|line| line.starts_with("VmRSS"));
@@ -1618,45 +1619,58 @@ fn timing() {
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     println!("load {load}");
     let long = |text: &str| text.repeat((1 << 20) / text.len() + 1);
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
     // One paragraph with no line end at all is the worst that can come.
     let one_line = long(LETTER).replace('\n', " ");
     let texts = [
         ("code", long(CODE), true),
         ("prose", long(LETTER), false),
         ("one line", one_line, false),
+        ("Japanese", long(JAPANESE), false),
+        (
+            "joined emoji",
+            format!("{}\n", family.repeat(40)).repeat(400),
+            false,
+        ),
     ];
-    for (name, text, code) in texts {
-        let fixture = Fixture::on_this_platform("", &Lang::new("en", &[]));
-        let stage = &fixture.stage;
-        fixture.editor().set_code(code);
-        draw(&screen);
-        let before = memory();
-        let time = |what: &str, times: u32, act: &dyn Fn()| {
-            let mut worst = std::time::Duration::ZERO;
-            let start = std::time::Instant::now();
-            for _ in 0..times {
-                let one = std::time::Instant::now();
-                act();
-                draw(&screen);
-                worst = worst.max(one.elapsed());
-            }
-            println!(
-                "  {what}: mean {:.1?}, worst {worst:.1?}",
-                start.elapsed() / times
-            );
-        };
-        println!("{name}, {} bytes", text.len());
-        time("open", 1, &|| fixture.load(&text));
-        time("roll", 400, &|| stage.roll(-300.0));
-        time("type", 40, &|| stage.press("a"));
-        time("rest", 5, &|| fixture.editor().invoke_rested());
-        time("to the end and back", 5, &|| {
-            stage.with(&[Key::Control], Key::End);
-            stage.with(&[Key::Control], Key::Home);
-        });
-        stage.invoke_find();
-        time("look for a letter", 1, &|| stage.press("e"));
-        time("next place", 20, &|| stage.press(Key::Return));
-        println!("  memory: {} MB more", memory().saturating_sub(before));
+    for (width, height) in [(720, 440), (1280, 900)] {
+        for (name, text, code) in &texts {
+            set_size(&screen, width, height, 1.0);
+            let fixture = Fixture::on_this_platform("", &Lang::new("en", &[]));
+            let stage = &fixture.stage;
+            set_size(&screen, width, height, 1.0);
+            fixture.editor().set_code(*code);
+            draw(&screen);
+            let before = memory();
+            let time = |what: &str, times: usize, act: &dyn Fn()| {
+                let one = |_| {
+                    let start = std::time::Instant::now();
+                    act();
+                    draw(&screen);
+                    start.elapsed()
+                };
+                let mut all: Vec<_> = (0..times).map(one).collect();
+                all.sort();
+                let (median, worst) = (all[times / 2], all[times - 1]);
+                println!("  {what}: median {median:.1?}, worst {worst:.1?}");
+            };
+            println!("{name}, {} bytes, {width} x {height}", text.len());
+            time("open", 1, &|| fixture.load(text));
+            time("roll", 400, &|| stage.roll(-300.0));
+            time("type at the top", 40, &|| stage.press("a"));
+            fixture.edited.borrow_mut().draft.go(text.len() / 2, false);
+            // There is nothing to do again, so it only goes to the cursor.
+            stage.with(&[Key::Control], "y");
+            time("type in the middle", 40, &|| stage.press("a"));
+            time("rest", 5, &|| fixture.editor().invoke_rested());
+            time("to the end and back", 5, &|| {
+                stage.with(&[Key::Control], Key::End);
+                stage.with(&[Key::Control], Key::Home);
+            });
+            stage.invoke_find();
+            time("look for a letter", 1, &|| stage.press("e"));
+            time("next place", 20, &|| stage.press(Key::Return));
+            println!("  memory: {} MB more", memory().saturating_sub(before));
+        }
     }
 }
