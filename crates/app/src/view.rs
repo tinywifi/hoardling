@@ -778,6 +778,7 @@ impl View {
             Reply::Preview(id, preview) => self.on_preview(id, preview),
             Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
             Reply::Changed => self.refresh(),
+            Reply::Then(call) => call(self),
             Reply::NotPasted(why, chosen) => self.explain(&why, chosen, false),
             Reply::Problem(text) => self.tell(&sentence(&text)),
             Reply::Stopped => {

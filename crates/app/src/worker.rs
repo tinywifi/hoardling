@@ -4,6 +4,7 @@ use crate::preview::Preview;
 use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
+use crate::view::Call;
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Found, Query, Row, Store,
 };
@@ -11,8 +12,9 @@ use hoardling_sys::Copied;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use std::{io, thread};
+use std::{io, mem};
 
 /// The worker tidies up after this long without a job.
 const IDLE: Duration = Duration::from_secs(30);
@@ -23,6 +25,13 @@ const KEEP_TRYING: Duration = Duration::from_secs(60);
 const TRY_AGAIN: Duration = Duration::from_millis(250);
 /// What may be kept meanwhile, which is as much as the largest copy that Windows hands over.
 const MOST_UNSAVED: usize = 128 << 20;
+/// How often the worker looks whether the work on the closed history is done.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+const NOT_OPEN: &str = "the history is not open";
+
+/// Nobody but the worker has the history open while this runs. It gives the history to go on with,
+/// or none when that one has to stay closed.
+pub type Reopening = Box<dyn FnOnce() -> (Option<Store>, Call) + Send>;
 
 pub enum Job {
     /// With the rules that it was read with.
@@ -46,6 +55,15 @@ pub enum Job {
     Delete(Vec<ClipId>),
     /// Applies the limits now instead of at the next idle moment.
     Expire,
+    /// Gets what is gone for good out of the file now. Follows work that called
+    /// `Store::delete_now`, or the text stays in the file for a while.
+    Compact,
+    /// Work that one part of the app brings along. What it gives back is called on the UI thread. It
+    /// holds up every other job, copies too.
+    With(Box<dyn FnOnce(&mut Store) -> Call + Send>),
+    /// Closes the history, does the work on a thread of its own and goes on with the history that
+    /// comes out of it. Copies wait for that one.
+    Reopen(Reopening),
     /// The person has changed them.
     Settings(Box<Settings>),
     /// Whatever was sent before this is still done.
@@ -71,6 +89,8 @@ pub enum Reply {
     NotPasted(String, Instant),
     /// The history is not what the last rows showed.
     Changed,
+    /// What `With` and `Reopen` came to.
+    Then(Call),
     /// Something else to say, mostly that it went wrong. One plain sentence without anything out of
     /// a clip, like the other two. It can name a rule, so it never goes into the log.
     Problem(String),
@@ -110,38 +130,56 @@ fn spawn_with(
     pace: Pace,
     reply: impl Fn(Reply) + Send + 'static,
 ) -> io::Result<Sender<Job>> {
-    store.set_max_clip_bytes(u64::from(settings.max_clip_mb) << 20);
-    let worker = Worker {
-        store,
+    let mut worker = Worker {
+        store: None,
+        at_work: None,
         reply,
-        tidy: Tidy::new(
-            pace.idle,
-            pace.undo,
-            settings.max_age_days.is_some(),
-            Instant::now(),
-        ),
+        tidy: new_tidy(&pace, settings),
         told_of_damage: false,
         unsaved: VecDeque::new(),
+        not_kept: 0,
         try_at: None,
-        keep_trying: pace.keep_trying,
+        pace,
         settings: settings.clone(),
     };
     let (jobs, queue) = mpsc::channel();
     thread::Builder::new()
         .name("history".into())
-        .spawn(move || worker.run(&queue))?;
+        .spawn(move || {
+            // What earlier runs deleted is not brought back. If this fails, so does the purge that
+            // comes next, and that one tells.
+            let _ = store.end_undo();
+            worker.go_on_with(store);
+            worker.run(&queue);
+        })?;
     Ok(jobs)
 }
 
+fn new_tidy(pace: &Pace, settings: &Settings) -> Tidy {
+    let has_age_limit = settings.max_age_days.is_some();
+    Tidy::new(pace.idle, pace.undo, has_age_limit, Instant::now())
+}
+
+struct Work {
+    done: JoinHandle<(Option<Store>, Call)>,
+    /// The history was open before it. If it was locked, nothing is recorded, and a password that
+    /// was copied to open it must not be the first clip in it.
+    keeps_copies: bool,
+}
+
 struct Worker<F> {
-    store: Store,
+    /// `None` while there is work on it, and while it is locked or cannot be opened.
+    store: Option<Store>,
+    at_work: Option<Work>,
     reply: F,
     tidy: Tidy,
     told_of_damage: bool,
     /// The copies that are not in the history yet.
     unsaved: VecDeque<Unsaved>,
+    /// How many there was no room for while the history was closed.
+    not_kept: usize,
     try_at: Option<Instant>,
-    keep_trying: Duration,
+    pace: Pace,
     settings: Settings,
 }
 
@@ -155,16 +193,15 @@ struct Unsaved {
 impl<F: Fn(Reply)> Worker<F> {
     fn run(mut self, queue: &Receiver<Job>) {
         let mut waiting = VecDeque::new();
-        // What earlier runs deleted is not brought back. If this fails, so does the purge that
-        // comes next, and that one tells.
-        let _ = self.store.end_undo();
         loop {
             waiting.extend(queue.try_iter());
+            if self.at_work.as_ref().is_some_and(|w| w.done.is_finished()) {
+                self.end_work();
+            }
             let Some(job) = waiting.pop_front() else {
-                self.look_for_own_times();
-                let tidy_at = self.tidy.due().map(|(_, at)| at);
-                match next(queue, self.try_at.into_iter().chain(tidy_at).min()) {
+                match next(queue, self.due()) {
                     Ok(job) => waiting.push_back(job),
+                    Err(RecvTimeoutError::Timeout) if self.store.is_none() => {}
                     Err(RecvTimeoutError::Timeout) => match self.try_at {
                         Some(at) if at <= Instant::now() => self.save(),
                         _ => self.tidy_up(),
@@ -181,6 +218,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 Job::Stop => break,
                 Job::Delete(_) => self.tidy.clips_deleted(now),
                 Job::Expire => self.tidy.apply_limits(now),
+                Job::Compact => self.tidy.compact_now(now),
                 _ => self.tidy.disturbed(now),
             }
             if let Job::Preview { id, room } = job {
@@ -194,16 +232,91 @@ impl<F: Fn(Reply)> Worker<F> {
                 }
                 continue;
             }
-            if let Err(e) = self.work(job) {
-                (self.reply)(Reply::Problem(e.to_string()));
+            if let Err(why) = self.work(job) {
+                (self.reply)(Reply::Problem(why));
             }
         }
+        self.end_work();
         self.save_the_rest();
         drop(self.store);
         (self.reply)(Reply::Stopped);
     }
 
-    fn work(&mut self, job: Job) -> Result<(), Error> {
+    /// When it has to look after something without a job.
+    fn due(&mut self) -> Option<Instant> {
+        if self.at_work.is_some() {
+            return Some(Instant::now() + LOOK_AGAIN);
+        }
+        self.look_for_own_times();
+        self.store.as_ref()?;
+        let tidy_at = self.tidy.due().map(|(_, at)| at);
+        self.try_at.into_iter().chain(tidy_at).min()
+    }
+
+    fn go_on_with(&mut self, mut store: Store) {
+        store.set_max_clip_bytes(max_clip_bytes(&self.settings));
+        self.store = Some(store);
+        self.told_of_damage = false;
+        // What stopped the clean-up of the one before does not have to stop this one.
+        self.tidy = new_tidy(&self.pace, &self.settings);
+    }
+
+    fn begin_work(&mut self, work: Reopening) -> Result<(), String> {
+        if self.at_work.is_some() {
+            return Err(not_done());
+        }
+        let store = self.store.take();
+        let keeps_copies = store.is_some() || !self.unsaved.is_empty();
+        let thread = thread::Builder::new().name("history-work".into());
+        let done = thread.spawn(move || {
+            drop(store);
+            work()
+        });
+        // Without the thread the history is closed all the same.
+        let done = done.map_err(|e| format!("The history is closed now: {e}"))?;
+        self.at_work = Some(Work { done, keeps_copies });
+        Ok(())
+    }
+
+    /// Waits for the work on the history, if there is any.
+    fn end_work(&mut self) {
+        let Some(work) = self.at_work.take() else {
+            return;
+        };
+        match work.done.join() {
+            Ok((store, call)) => {
+                if let Some(store) = store {
+                    self.go_on_with(store);
+                    self.look_for_deleted();
+                }
+                (self.reply)(Reply::Then(call));
+            }
+            Err(_) => {
+                let why = "The work on the history broke off, so the history is closed until Hoardling starts again";
+                (self.reply)(Reply::Problem(why.into()));
+            }
+        }
+        (self.reply)(Reply::Changed);
+        let until = Instant::now() + self.pace.keep_trying;
+        for one in &mut self.unsaved {
+            one.try_until = until;
+        }
+        match (&self.store, self.unsaved.len()) {
+            (Some(_), _) => self.save(),
+            (None, 0) => {}
+            (None, n) => (self.reply)(Reply::Problem(format!(
+                "The history is not open. Copies that wait for it: {n}"
+            ))),
+        }
+        let not_kept = mem::take(&mut self.not_kept);
+        if not_kept > 0 {
+            (self.reply)(Reply::Problem(format!(
+                "While the history was closed too much was copied to keep it all. Copies that are lost: {not_kept}"
+            )));
+        }
+    }
+
+    fn work(&mut self, job: Job) -> Result<(), String> {
         match job {
             Job::Capture(copied, recording) => {
                 match recording.judge(*copied) {
@@ -223,36 +336,46 @@ impl<F: Fn(Reply)> Worker<F> {
                         rows: found.rows,
                         cut_short: found.cut_short,
                     },
-                    Err(e) => Reply::NoRows {
-                        ticket,
-                        why: e.to_string(),
-                    },
+                    Err(why) => Reply::NoRows { ticket, why },
                 });
                 Ok(())
             }
             Job::Paste { id, plain, aim } => self.paste(id, plain, aim),
             Job::Delete(ids) => {
-                let deleted = self.store.delete(&ids);
+                let deleted = self.store.as_mut().map(|store| store.delete(&ids));
                 // Also when it failed: the window has already taken the rows away.
                 (self.reply)(Reply::Changed);
-                deleted.map(drop)
+                deleted.ok_or_else(not_done)?.map(drop).map_err(text)
             }
+            Job::With(work) => {
+                let call = work(self.store.as_mut().ok_or_else(not_done)?);
+                // It does not say what it did.
+                self.look_for_deleted();
+                self.tidy.apply_limits(Instant::now() + self.pace.idle);
+                (self.reply)(Reply::Then(call));
+                Ok(())
+            }
+            Job::Reopen(work) => self.begin_work(work),
             Job::Settings(settings) => {
-                self.store
-                    .set_max_clip_bytes(u64::from(settings.max_clip_mb) << 20);
+                if let Some(store) = &mut self.store {
+                    store.set_max_clip_bytes(max_clip_bytes(&settings));
+                }
                 self.tidy
                     .limits_changed(settings.max_age_days.is_some(), Instant::now());
                 self.settings = *settings;
                 Ok(())
             }
             // `run` has dealt with these.
-            Job::Preview { .. } | Job::Expire | Job::Stop => Ok(()),
+            Job::Preview { .. } | Job::Expire | Job::Compact | Job::Stop => Ok(()),
         }
     }
 
     /// `false` when it was left for something that `waits`. It has to be made after that.
     fn preview(&self, id: ClipId, room: (u32, u32), waits: impl FnMut() -> bool) -> bool {
-        let preview = match self.store.formats(id) {
+        let Some(store) = &self.store else {
+            return true;
+        };
+        let preview = match store.formats(id) {
             Ok(formats) => Preview::of(formats, room, waits),
             Err(e) => {
                 (self.reply)(Reply::Problem(e.to_string()));
@@ -273,16 +396,24 @@ impl<F: Fn(Reply)> Worker<F> {
     }
 
     fn capture(&mut self, clip: Capture, remarks: Vec<String>) {
+        let keeps = self.at_work.as_ref().is_some_and(|w| w.keeps_copies);
+        if self.store.is_none() && !keeps {
+            return;
+        }
         let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
         let unsaved: usize = self.unsaved.iter().map(|one| size(&one.clip)).sum();
         if unsaved > 0 && unsaved + size(&clip) > MOST_UNSAVED {
+            if keeps {
+                self.not_kept += 1;
+                return;
+            }
             let problem = "The last copy was not saved: another program locks the history, and too much is waiting for it";
             return (self.reply)(Reply::Problem(problem.into()));
         }
         self.unsaved.push_back(Unsaved {
             clip,
             remarks,
-            try_until: Instant::now() + self.keep_trying,
+            try_until: Instant::now() + self.pace.keep_trying,
         });
         self.save();
     }
@@ -290,8 +421,11 @@ impl<F: Fn(Reply)> Worker<F> {
     // Goes in order, so that the last copy ends up on top.
     fn save(&mut self) {
         self.try_at = None;
+        let Some(store) = &mut self.store else {
+            return;
+        };
         while let Some(next) = self.unsaved.pop_front() {
-            let added = self.store.try_add(&next.clip);
+            let added = store.try_add(&next.clip);
             if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
                 return self.unsaved.push_front(next);
@@ -299,7 +433,9 @@ impl<F: Fn(Reply)> Worker<F> {
             self.tidy.clip_added(Instant::now());
             (self.reply)(match added {
                 Ok(Added::New(_) | Added::Moved(_)) => {
-                    self.say(next.remarks);
+                    for remark in next.remarks {
+                        (self.reply)(Reply::Problem(remark));
+                    }
                     Reply::Changed
                 }
                 Ok(Added::TooLarge) => Reply::Problem(format!(
@@ -314,21 +450,28 @@ impl<F: Fn(Reply)> Worker<F> {
     // Nobody can be told any more.
     fn save_the_rest(&mut self) {
         for next in &self.unsaved {
-            if let Err(e) = self.store.add(&next.clip) {
+            let saved = match &mut self.store {
+                Some(store) => store.add(&next.clip).map(drop).map_err(text),
+                None => Err(NOT_OPEN.into()),
+            };
+            if let Err(e) = saved {
                 let left = "the last copies were not saved before the end";
                 return log::note("history", &format!("{left}: {e}"));
             }
         }
     }
 
-    fn search(&self, input: &str, limit: u32) -> Result<Found, Error> {
+    fn search(&self, input: &str, limit: u32) -> Result<Found, String> {
+        let store = self.store.as_ref().ok_or("The history is not open")?;
         let now = now_ms();
-        let query = Query::parse(input, now, hoardling_sys::utc_offset_minutes(now))?;
-        self.store.search_report(&query, limit)
+        let query = Query::parse(input, now, hoardling_sys::utc_offset_minutes(now));
+        let query = query.map_err(|e| e.to_string())?;
+        store.search_report(&query, limit).map_err(text)
     }
 
-    fn paste(&mut self, id: ClipId, plain: bool, aim: Aim) -> Result<(), Error> {
-        let mut formats = match self.store.formats(id) {
+    fn paste(&mut self, id: ClipId, plain: bool, aim: Aim) -> Result<(), String> {
+        let formats = self.store.as_ref().ok_or_else(|| NOT_OPEN.to_string());
+        let mut formats = match formats.and_then(|store| store.formats(id).map_err(text)) {
             Ok(formats) if !formats.is_empty() => formats,
             missing => {
                 let why = missing.map_or_else(
@@ -344,8 +487,8 @@ impl<F: Fn(Reply)> Worker<F> {
             formats.retain(is_text);
         }
         (self.reply)(Reply::Ready(formats, aim));
-        if self.settings.paste_moves_up {
-            self.store.touch(id, now_ms())?;
+        if let Some(store) = self.store.as_mut().filter(|_| self.settings.paste_moves_up) {
+            store.touch(id, now_ms()).map_err(text)?;
             (self.reply)(Reply::Changed);
         }
         Ok(())
@@ -353,29 +496,40 @@ impl<F: Fn(Reply)> Worker<F> {
 
     // Asked anew before every wait, since any job can have given a clip a time, or taken it away.
     fn look_for_own_times(&mut self) {
-        let next = self.store.next_expiry().unwrap_or_default().map(|at| {
+        let Some(store) = &self.store else { return };
+        let next = store.next_expiry().unwrap_or_default().map(|at| {
             let left = at.saturating_sub(now_ms()).max(0);
             Instant::now() + Duration::from_millis(left as u64)
         });
         self.tidy.expires_next(next);
     }
 
+    fn look_for_deleted(&mut self) {
+        let waiting = self.store.as_ref().map(Store::deleted_waiting);
+        if waiting.is_some_and(|clips| clips.is_ok_and(|n| n > 0)) {
+            self.tidy.clips_deleted(Instant::now());
+        }
+    }
+
     // One short step. The jobs that came in the meantime go before the next one.
     fn tidy_up(&mut self) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
         let Some(chore) = self.tidy.start_step(Instant::now()) else {
             return;
         };
         let more = |left| if left { CleanUp::More } else { CleanUp::Done };
         let step = match chore {
-            Chore::Purge => self.store.purge_deleted(now_ms()).map(more),
+            Chore::Purge => store.purge_deleted(now_ms()).map(more),
             Chore::Expire => {
                 let limits = Expiry {
                     max_clips: self.settings.max_clips,
                     max_age_days: self.settings.max_age_days,
                 };
-                self.store.expire(&limits, now_ms()).map(more)
+                store.expire(&limits, now_ms()).map(more)
             }
-            Chore::Compact => self.store.compact(PAGES_AT_ONCE),
+            Chore::Compact => store.compact(PAGES_AT_ONCE),
         };
         match step {
             Ok(step) => {
@@ -398,6 +552,18 @@ impl<F: Fn(Reply)> Worker<F> {
             }
         }
     }
+}
+
+fn max_clip_bytes(settings: &Settings) -> u64 {
+    u64::from(settings.max_clip_mb) << 20
+}
+
+fn text(e: Error) -> String {
+    e.to_string()
+}
+
+fn not_done() -> String {
+    format!("This was not done, because {NOT_OPEN}")
 }
 
 fn next(queue: &Receiver<Job>, due: Option<Instant>) -> Result<Job, RecvTimeoutError> {
@@ -701,5 +867,83 @@ mod tests {
         let count = "SELECT count(*) FROM clips";
         let left: u32 = other.query_row(count, [], |row| row.get(0)).unwrap();
         assert_eq!(left, 0);
+    }
+
+    fn receiving() -> (impl Fn(Reply) + Send + 'static, impl Fn() -> Reply) {
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let next = move || {
+            let reply = replies.recv_timeout(Duration::from_secs(20));
+            reply.expect("a reply")
+        };
+        (reply, next)
+    }
+
+    #[test]
+    fn work_that_deletes_clips_can_be_undone_and_then_they_leave() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let store = Store::open(&path).unwrap().store;
+        let (reply, next) = receiving();
+        let pace = Pace {
+            undo: Duration::from_secs(1),
+            ..Pace::default()
+        };
+        let jobs = spawn_with(store, &Settings::default(), pace, reply).unwrap();
+        jobs.send(copy("one")).unwrap();
+        assert!(matches!(next(), Reply::Changed));
+        jobs.send(Job::With(Box::new(|store| {
+            store.delete(&[ClipId(1)]).unwrap();
+            Box::new(|_| {})
+        })))
+        .unwrap();
+        assert!(matches!(next(), Reply::Then(_)));
+
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let count = || -> u32 {
+            let clips = "SELECT count(*) FROM clips";
+            other.query_row(clips, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(count(), 1);
+        let long_ago = "UPDATE clips SET deleted_at = 1";
+        other.execute(long_ago, []).unwrap();
+        let start = Instant::now();
+        while count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(20), "still there");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn copies_that_do_not_fit_beside_a_closed_history_are_counted() {
+        let (reply, next) = receiving();
+        let store = Store::in_memory().unwrap();
+        let jobs = spawn(store, &Settings::default(), reply).unwrap();
+        let (go_on, may_go_on) = mpsc::channel::<()>();
+        jobs.send(Job::Reopen(Box::new(move || {
+            let _ = may_go_on.recv();
+            (Store::in_memory().ok(), Box::new(|_| {}))
+        })))
+        .unwrap();
+        for letter in ["a", "b", "c", "d"] {
+            let text = letter.repeat(MOST_UNSAVED / 5 * 2);
+            jobs.send(copy(&text)).unwrap();
+        }
+        // The answer comes behind the copies.
+        jobs.send(Job::List {
+            input: String::new(),
+            limit: 10,
+            ticket: 1,
+        })
+        .unwrap();
+        assert!(matches!(next(), Reply::NoRows { ticket: 1, .. }));
+        drop(go_on);
+        assert!(matches!(next(), Reply::Then(_)));
+        for _ in 0..3 {
+            assert!(matches!(next(), Reply::Changed));
+        }
+        assert!(matches!(next(), Reply::Problem(why) if why.ends_with("lost: 2")));
     }
 }

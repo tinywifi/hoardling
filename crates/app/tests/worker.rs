@@ -433,3 +433,115 @@ fn a_start_finishes_the_clean_up_of_the_last_run() {
         thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+fn what_work_removes_for_good_leaves_the_file_at_once_if_it_asks_for_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    worker.store(&[("text/plain", SECRET.as_bytes())]);
+    let id = worker.list("")[0].id;
+    worker.send(Job::With(Box::new(move |store| {
+        assert_eq!(store.delete_now(&[id]).unwrap(), 1);
+        Box::new(|_| {})
+    })));
+    worker.send(Job::Compact);
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    wait_until_gone(dir.path());
+}
+
+fn nothing() -> hoardling::view::Call {
+    Box::new(|_| {})
+}
+
+#[test]
+fn copies_wait_while_the_history_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    worker.store(&[("text/plain", b"before")]);
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    worker.send(Job::Reopen(Box::new(move || {
+        let _ = may_go_on.recv();
+        // Nobody else has it open.
+        let alone = rusqlite::Connection::open(&path).unwrap();
+        alone.pragma_update(None, "journal_mode", "delete").unwrap();
+        drop(alone);
+        (Some(Store::open(&path).unwrap().store), nothing())
+    })));
+    for text in ["one", "two", "three"] {
+        worker.send(copy(&[("text/plain", text.as_bytes())]));
+    }
+    // Everything else is refused and not kept waiting.
+    worker.send(list("", 7));
+    assert!(matches!(worker.next(), Reply::NoRows { ticket: 7, .. }));
+    worker.send(paste(ClipId(1), false));
+    assert!(matches!(worker.next(), Reply::NotPasted(..)));
+    worker.send(Job::With(Box::new(|_| panic!("there is no history"))));
+    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("not done")));
+    drop(go_on);
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    for _ in 0..4 {
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    assert_eq!(worker.lines(""), ["three", "two", "one", "before"]);
+}
+
+#[test]
+fn a_history_that_cannot_be_opened_again_is_said_and_the_copies_are_kept() {
+    let worker = Worker::new(&Settings::default());
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    worker.send(Job::Reopen(Box::new(move || {
+        let _ = may_go_on.recv();
+        (None, nothing())
+    })));
+    worker.send(copy(&[("text/plain", b"kept")]));
+    worker.send(list("", 7));
+    assert!(matches!(worker.next(), Reply::NoRows { .. }));
+    drop(go_on);
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::Problem(why) if why.ends_with("wait for it: 1")));
+
+    // From here on the window says that nothing is recorded.
+    worker.send(copy(&[("text/plain", b"a password")]));
+    worker.send(Job::Reopen(Box::new(|| (None, nothing()))));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::Problem(why) if why.ends_with("wait for it: 1")));
+    worker.send(Job::Reopen(Box::new(|| {
+        (Store::in_memory().ok(), nothing())
+    })));
+    assert!(matches!(worker.next(), Reply::Then(_)));
+    for _ in 0..2 {
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    assert_eq!(worker.lines(""), ["kept"]);
+}
+
+#[test]
+fn work_that_breaks_off_does_not_take_the_worker_with_it() {
+    let worker = Worker::new(&Settings::default());
+    worker.send(Job::Reopen(Box::new(|| panic!("on purpose"))));
+    assert!(matches!(worker.next(), Reply::Problem(why) if why.contains("broke off")));
+    assert!(matches!(worker.next(), Reply::Changed));
+    worker.send(Job::Stop);
+    assert!(matches!(worker.next(), Reply::Stopped));
+}
+
+#[test]
+fn the_end_waits_for_the_work_on_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    let again = path.clone();
+    worker.send(Job::Reopen(Box::new(move || {
+        thread::sleep(Duration::from_millis(300));
+        (Some(Store::open(&again).unwrap().store), nothing())
+    })));
+    worker.send(copy(&[("text/plain", b"last")]));
+    worker.send(Job::Stop);
+    while !matches!(worker.next(), Reply::Stopped) {}
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
+}

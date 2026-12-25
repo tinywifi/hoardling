@@ -143,6 +143,15 @@ impl Tidy {
         self.own_time = at.map(|at| at.max(self.own_time_from));
     }
 
+    /// Something is gone for good that may be a secret, so it leaves the file at once.
+    pub fn compact_now(&mut self, now: Instant) {
+        match &mut self.under_way {
+            // A purge goes on with it in any case, and a step of it sees what is new.
+            Some(at_work) => at_work.urgent = true,
+            None => self.begin(Chore::Compact, now),
+        }
+    }
+
     /// The history is in use, so what has not begun can wait.
     pub fn disturbed(&mut self, now: Instant) {
         for at in [&mut self.expire_at, &mut self.compact_at] {
@@ -275,6 +284,20 @@ mod tests {
         assert_eq!(next(&tidy, start), Some((Chore::Expire, 2 * HOUR)));
         step(&mut tidy, start + 2 * HOUR, Done);
         assert_eq!(next(&tidy, start), Some((Chore::Compact, 2 * HOUR)));
+    }
+
+    #[test]
+    fn what_was_removed_for_good_leaves_the_file_at_once() {
+        let (mut tidy, start) = tidy(false);
+        tidy.compact_now(start);
+        tidy.disturbed(start);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, Duration::ZERO)));
+        step(&mut tidy, start, Done);
+        // Also when the usual limits have just been applied.
+        tidy.start_step(start + IDLE);
+        tidy.compact_now(start + IDLE);
+        tidy.step_done(Done, start + IDLE);
+        assert_eq!(next(&tidy, start), Some((Chore::Compact, IDLE)));
     }
 
     #[test]
