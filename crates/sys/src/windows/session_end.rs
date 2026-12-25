@@ -27,7 +27,7 @@ pub struct Watch {
 /// why a program blocks the shutdown.
 ///
 /// It also runs when an installer closes the program through the Restart
-/// Manager.
+/// Manager. That leaves the process alive, and it has to quit by itself.
 pub fn watch(wake: &wake::Watch, on_end: Box<dyn Fn()>) -> Result<Watch, Error> {
     let window = wake.window();
     // SAFETY: the window lives as long as we hold it.
@@ -89,6 +89,7 @@ fn state(window: HWND) -> Option<Rc<State>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::wake::WOKE;
     use std::cell::RefCell;
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -143,8 +144,18 @@ mod tests {
 
     #[test]
     fn it_outlives_the_wake_watch() {
-        let (wake, watch, count) = counting();
+        let woken = Rc::new(Cell::new(0));
+        let counter = woken.clone();
+        let wake = wake::watch(Box::new(move || counter.set(counter.get() + 1))).unwrap();
+        let count = Rc::new(Cell::new(0));
+        let counter = count.clone();
+        let watch = watch(&wake, Box::new(move || counter.set(counter.get() + 1))).unwrap();
+        send(watch.window.0, WOKE, 0);
+        assert_eq!(woken.get(), 1);
         drop(wake);
+        // The window is still there and must not call what is gone.
+        send(watch.window.0, WOKE, 0);
+        assert_eq!(woken.get(), 1);
         send(watch.window.0, WM_ENDSESSION, 1);
         assert_eq!(count.get(), 1);
     }

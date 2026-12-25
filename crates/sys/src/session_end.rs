@@ -2,6 +2,9 @@
 //! quitting with Cmd+Q. The process is then ended without passing through the
 //! app's own way of quitting.
 //!
+//! On Windows an installer that wants to replace the program reports the same,
+//! and then nobody ends the process. So the app has to quit after the callback.
+//!
 //! The callback runs on the main thread and the system waits for it, so it must
 //! not depend on the event loop, which does not run meanwhile.
 

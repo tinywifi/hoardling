@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 const CLASS: PCWSTR = w!("HoardlingWake");
-const WOKE: u32 = WM_APP;
+pub(crate) const WOKE: u32 = WM_APP;
 
 pub(crate) type Callback = Box<dyn Fn()>;
 
