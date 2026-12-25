@@ -1,9 +1,11 @@
-//! Tells a history that only Hoardling has written from one that holds something else as well.
+//! For a history from outside, such as a backup: whether only Hoardling has written it, how many
+//! clips it holds, and how to open it without a trace.
 
 use crate::Error;
 use crate::limit::{LIMIT, within};
 use crate::store::MIGRATIONS;
 use rusqlite::Connection;
+use std::path::Path;
 
 /// Whether the history holds the tables and indexes that Hoardling makes, each
 /// as Hoardling makes it, and nothing more. A trigger in a file from outside
@@ -38,6 +40,33 @@ fn compare(conn: &Connection) -> Result<bool, Error> {
     Ok(entries(conn, ours.len() as i64 + 1)? == ours)
 }
 
+/// The number of clips in a history of any layout. Deleted ones that only wait
+/// for an undo do not count.
+pub fn count_clips(conn: &Connection) -> Result<u64, Error> {
+    let waits: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('clips') WHERE name = 'deleted_at')",
+        [],
+        |r| r.get(0),
+    )?;
+    let which = if waits { "deleted_at IS NULL" } else { "1" };
+    let sql = format!("SELECT count(*) FROM clips WHERE {which}");
+    let clips: i64 = conn.query_row(&sql, [], |r| r.get(0))?;
+    Ok(clips.max(0) as u64)
+}
+
+/// What SQLite opens a file from outside by, with the flags for reading only and
+/// for addresses. It then takes over no log or journal that lies beside the file,
+/// and makes no file there. If the file changes meanwhile, answers can be wrong.
+///
+/// Every byte is encoded, so nothing in the path can mean something in an address.
+/// Without slashes SQLite sees no server in a path such as `\\server\share`, and
+/// hands it to Windows as it is.
+pub fn read_only_address(path: &Path) -> String {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let encoded: String = bytes.iter().map(|b| format!("%{b:02X}")).collect();
+    format!("file:{encoded}?mode=ro&immutable=1")
+}
+
 /// Kind, name, table and definition of everything in a database. The builds of
 /// Hoardling did not all break the lines of a definition in the same places.
 /// No more than `most`, or all if that is negative.
@@ -59,8 +88,8 @@ mod tests {
     use super::*;
     use crate::limit::tests::make_endless;
     use crate::{Capture, Format, Origin, Store, lock};
-    use rusqlite::ErrorCode;
-    use std::path::{Path, PathBuf};
+    use rusqlite::{ErrorCode, OpenFlags};
+    use std::path::PathBuf;
 
     /// A history that has been in use, and is closed.
     fn used(dir: &Path) -> PathBuf {
@@ -167,6 +196,54 @@ mod tests {
                 if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)),
             "{given_up:?}"
         );
+    }
+
+    fn open_by_address(path: &Path) -> rusqlite::Result<Connection> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        Connection::open_with_flags(read_only_address(path), flags)
+    }
+
+    #[test]
+    fn a_file_in_any_folder_opens_by_its_address_and_no_log_beside_it_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = vec!["100% sure", "%41", "a#b&mode=rwc", "ä 日本", "a;b=c+d"];
+        if cfg!(unix) {
+            names.extend(["what?mode=memory", r"\\server\share"]);
+        }
+        for name in names {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let path = used(&folder);
+            // The table is only in the log.
+            let user = Connection::open(&path).unwrap();
+            user.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); CREATE TABLE later (x)")
+                .unwrap();
+            let files = || std::fs::read_dir(&folder).unwrap().count();
+            let before = files();
+            // On Windows the second one begins with `\\?\`.
+            for path in [&path, &path.canonicalize().unwrap()] {
+                let mut conn = open_by_address(path).unwrap();
+                assert!(holds_only_ours(&mut conn).unwrap(), "{name}");
+                assert_eq!(count_clips(&conn).unwrap(), 2);
+                conn.execute_batch("CREATE TABLE more (x)").unwrap_err();
+            }
+            assert_eq!(files(), before);
+        }
+        open_by_address(&dir.path().join("missing")).unwrap_err();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs the share of the drive with the temporary files, such as \\\\localhost\\C$"]
+    fn a_file_on_a_network_drive_opens_by_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = used(dir.path());
+        let shared = path.to_str().unwrap().replacen(':', "$", 1);
+        let shared = PathBuf::from(format!(r"\\localhost\{shared}"));
+        for path in [&shared, &shared.canonicalize().unwrap()] {
+            let mut conn = open_by_address(path).unwrap();
+            assert!(holds_only_ours(&mut conn).unwrap());
+        }
     }
 
     // Each can be as large as a file may be, and a small file can name the same one many times.
