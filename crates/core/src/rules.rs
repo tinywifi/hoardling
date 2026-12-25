@@ -2167,13 +2167,15 @@ mod tests {
         assert!(!skips("desktop", &from("Docker", "com.docker.desktop")));
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn path_rule_without_a_known_path_does_not_match() {
-        let r = rules(RuleSpec {
+        let (r, problems) = compile(RuleSpec {
             skip_apps: strs(&[r"*\keepass.exe"]),
             ..Default::default()
         });
+        let on_mac = cfg!(target_os = "macos");
+        let expected = on_mac.then(|| problem(RuleList::SkipApps, 0, Reason::NoPathsOnMac));
+        assert_eq!(problems, Vec::from_iter(expected));
         assert!(saved(&r, &clip("x", Some("keepass.exe"))));
         let mac = from("KeePassXC", "org.keepassxc.keepassxc");
         assert_eq!(r.before_reading(&mac), Wanted::All);
