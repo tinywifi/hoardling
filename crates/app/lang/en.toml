@@ -1,3 +1,70 @@
 [say.clips]
 one = "{count} clip"
 other = "{count} clips"
+
+[say.choice.hotkey-again]
+close = "Close the window"
+next = "Move to the next clip"
+
+[say.choice.open-at]
+caret = "Next to the text cursor"
+pointer = "At the mouse pointer"
+centre = "In the middle of the screen"
+last = "Where it was last"
+
+[say.choice.open-on]
+newest = "The newest clip"
+last = "The clip or group you used last"
+
+[say.choice.enter-does]
+paste = "Paste"
+paste-plain = "Paste as plain text"
+paste-enter = "Paste and press Enter"
+copy-only = "Copy without pasting"
+
+[say.choice.click-does]
+select = "Select the clip"
+copy-only = "Copy the clip"
+paste = "Paste the clip"
+
+[say.choice.double-click-does]
+copy-only = "Copy the clip"
+paste = "Paste the clip"
+
+[say.choice.theme]
+system = "Same as the system"
+light = "Light"
+dark = "Dark"
+
+[say.choice.language]
+system = "System language"
+
+[say.choice.every]
+off = "Never"
+day = "Every day"
+week = "Every week"
+
+[say.part]
+text = "Text"
+image = "Images"
+files = "Files"
+other = "Other clips"
+every = "How often"
+folder = "Folder"
+keep = "Backups to keep"
+
+[say.note]
+not-measured = "not measured yet"
+always-on = "This is always on."
+windows-only = "Windows only."
+admin-command-line = "Hoardling is running as administrator, so it takes only show, hide and quit from the command line."
+admin-programs = "Hoardling is running as administrator, so scripts cannot start programs and \"Edit in another program\" is refused."
+admin-backup = "Scheduled backups do not run while Hoardling runs as administrator. Make a backup by hand, or quit it and start it without administrator rights."
+admin-scripts = "Hoardling runs as administrator, so your scripts do not run on a paste into an administrator window. The clip goes there unchanged."
+admin-keys = "Hoardling is running as administrator, so it does not use these keys in windows of other administrator programs."
+scripts-off = "Does nothing while \"Scripts\" is off."
+programs-off = "Does nothing while \"Let scripts start programs\" is off."
+sync-off = "Does nothing while \"Sync with your other machines\" is off."
+nothing-cleans = "Does nothing while \"Remove trackers on copy\", \"Remove empty lines on copy\" and \"Trim line ends on copy\" are off and \"Replace text on copy\" is empty."
+own-screen = "{setting} is changed on its own screen."
+no-parts = "{setting} has no parts."

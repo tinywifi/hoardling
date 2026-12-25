@@ -23,6 +23,73 @@ commandline = "Befehlszeile"
 one = "{count} Clip"
 other = "{count} Clips"
 
+[say.choice.hotkey-again]
+close = "Fenster schließen"
+next = "Zum nächsten Clip gehen"
+
+[say.choice.open-at]
+caret = "Neben der Einfügemarke"
+pointer = "Am Mauszeiger"
+centre = "In der Bildschirmmitte"
+last = "Dort, wo es zuletzt war"
+
+[say.choice.open-on]
+newest = "Der neueste Clip"
+last = "Der zuletzt benutzte Clip oder die zuletzt benutzte Gruppe"
+
+[say.choice.enter-does]
+paste = "Einfügen"
+paste-plain = "Als reinen Text einfügen"
+paste-enter = "Einfügen und Eingabetaste drücken"
+copy-only = "Kopieren ohne Einfügen"
+
+[say.choice.click-does]
+select = "Den Clip auswählen"
+copy-only = "Den Clip kopieren"
+paste = "Den Clip einfügen"
+
+[say.choice.double-click-does]
+copy-only = "Den Clip kopieren"
+paste = "Den Clip einfügen"
+
+[say.choice.theme]
+system = "Wie das System"
+light = "Hell"
+dark = "Dunkel"
+
+[say.choice.language]
+system = "Sprache des Systems"
+
+[say.choice.every]
+off = "Nie"
+day = "Täglich"
+week = "Wöchentlich"
+
+[say.part]
+text = "Text"
+image = "Bilder"
+files = "Dateien"
+other = "Andere Clips"
+every = "Wie oft"
+folder = "Ordner"
+keep = "Aufbewahrte Sicherungen"
+
+[say.note]
+not-measured = "noch nicht gemessen"
+always-on = "Das ist immer an."
+windows-only = "Nur unter Windows."
+admin-command-line = "Hoardling läuft als Administrator und nimmt deshalb von der Befehlszeile nur show, hide und quit an."
+admin-programs = "Hoardling läuft als Administrator. Deshalb können Skripte keine Programme starten, und „In anderem Programm bearbeiten“ wird abgelehnt."
+admin-backup = "Regelmäßige Sicherungen laufen nicht, solange Hoardling als Administrator läuft. Sichern Sie von Hand, oder beenden Sie Hoardling und starten Sie es ohne Administratorrechte."
+admin-scripts = "Hoardling läuft als Administrator, deshalb laufen Ihre Skripte nicht beim Einfügen in ein Administratorfenster. Der Clip kommt dort unverändert an."
+admin-keys = "Hoardling läuft als Administrator und verwendet diese Tasten deshalb nicht in Fenstern anderer Programme, die als Administrator laufen."
+scripts-off = "Wirkt nicht, solange „Skripte“ ausgeschaltet ist."
+programs-off = "Wirkt nicht, solange „Skripte dürfen Programme starten“ ausgeschaltet ist."
+sync-off = "Wirkt nicht, solange „Mit Ihren anderen Computern synchronisieren“ ausgeschaltet ist."
+nothing-cleans = "Wirkt nicht, solange „Tracker beim Kopieren entfernen“, „Leerzeilen beim Kopieren entfernen“ und „Leerzeichen am Zeilenende beim Kopieren entfernen“ ausgeschaltet sind und „Text beim Kopieren ersetzen“ leer ist."
+own-screen = "{setting} wird auf einem eigenen Bildschirm geändert."
+no-parts = "{setting} hat keine Teile."
+
 [help.paste]
 label = "Einfügen"
 text = "Fügt die ausgewählten Clips mit ihrer Formatierung in die App ein, aus der Sie gekommen sind."
