@@ -114,11 +114,10 @@ fn a_camera_can_read_it_at_every_size_and_in_both_themes() {
                     wait(1);
                     draw(&screen);
                     let read = scan(&screen);
-                    // One pixel for a square is too little for this reader.
-                    if text == long && (width, scale) == (480, 1.0) {
-                        continue;
-                    }
-                    assert_eq!(read.as_deref(), Some(text), "{width} at {scale}");
+                    // Only one pixel for a square would fit, so there is a sentence instead.
+                    let fits = text != long || (width, scale) != (480, 1.0);
+                    assert_eq!(read.as_deref(), fits.then_some(text), "{width} at {scale}");
+                    assert_eq!(fixture.stage.says(TOO_SMALL), !fits, "{width} at {scale}");
                 }
             }
         }
@@ -201,14 +200,13 @@ fn a_window_without_the_room_says_so() {
     i_slint_backend_testing::init_no_event_loop();
     let fixture = open(&"a".repeat(2_900), "en");
     let stage = &fixture.stage;
-    assert!(!stage.says(TOO_SMALL));
-    stage.resize(480.0, 260.0);
-    wait(1);
-    assert!(stage.says(TOO_SMALL), "{:?}", stage.sentences());
-    assert!(stage.all(AccessibleRole::Image).is_empty());
-    stage.resize(720.0, 440.0);
-    wait(1);
-    assert!(!stage.says(TOO_SMALL));
+    // Its 185 squares need two pixels each.
+    for (height, fits) in [(700.0, true), (440.0, false), (468.0, true)] {
+        stage.resize(900.0, height);
+        wait(1);
+        assert_eq!(stage.says(TOO_SMALL), !fits, "{:?}", stage.sentences());
+        assert_eq!(stage.all(AccessibleRole::Image).is_empty(), !fits);
+    }
 }
 
 #[test]

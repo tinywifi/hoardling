@@ -456,7 +456,8 @@ pub fn qr_picture(text: &str, room: u32, lang: &Lang) -> Result<Picture, String>
         lang.count("edit.code-too-long", text.len() as u64, &[("most", &most)])
     })?;
     let modules = code.size + 2 * QUIET;
-    let scale = (room as usize / modules).max(1);
+    // No camera can read squares of one pixel. The picture is larger than the room then.
+    let scale = (room as usize / modules).max(2);
     let side = modules * scale;
     let mut pixels = vec![255; side * side * 4];
     for (i, _) in code.dark.iter().enumerate().filter(|(_, dark)| **dark) {
@@ -900,7 +901,8 @@ mod tests {
                 assert_eq!(at(centre(x), centre(y)), [shade, shade, shade, 255]);
             }
         }
-        assert_eq!(qr_picture("hi", 1, &en()).unwrap().side as usize, modules);
+        let least = qr_picture("hi", 1, &en()).unwrap();
+        assert_eq!(least.side as usize, 2 * modules);
     }
 
     /// What a scanner reads from the finished picture.
