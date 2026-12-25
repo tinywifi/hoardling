@@ -1103,7 +1103,21 @@ export component SettingsScreen inherits Rectangle {
 
     function turn-over() {
         root.scroll(0px);
+        let was = Settings.focused.kind;
         Settings.call-the-roll();
+        // The control that had the focus may be gone.
+        roll-called.running = was != SettingKind.nothing && was != SettingKind.sections;
+    }
+
+    roll-called := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if Settings.focused.kind == SettingKind.nothing {
+                sections.focus();
+            }
+        }
     }
 
     // The second half of a double click must not leave the page with a question that just came up.

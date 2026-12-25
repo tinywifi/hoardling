@@ -2374,8 +2374,22 @@ fn a_search_keeps_its_rows_and_the_focus() {
     fixture.frame.invoke_searched("".into());
     wait(100);
     settle();
-    assert_eq!(fixture.kind(), SettingKind::Nothing);
+    assert_eq!(fixture.kind(), SettingKind::Sections);
     assert_eq!(fixture.shown_ids()[0], "max-age-days");
+
+    // Typed, and on to a field of the page before the hits are there. The keyboard is still somewhere.
+    fixture.click(200.0, 24.0);
+    fixture.frame.invoke_searched("teapot".into());
+    fixture.frame.set_query("teapot".into());
+    fixture.click(300.0, 120.0);
+    assert_eq!(fixture.kind(), SettingKind::Number);
+    wait(100);
+    settle();
+    assert_eq!(fixture.shown_ids(), [""; 0]);
+    assert_eq!(fixture.kind(), SettingKind::Sections);
+    // Whoever still types in the search field stays there.
+    fixture.search("clip");
+    assert_eq!(fixture.kind(), SettingKind::Nothing);
 }
 
 #[test]
