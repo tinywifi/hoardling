@@ -99,12 +99,12 @@ An encrypted history is a SQLCipher file with a random key. `<history>.key` besi
 it holds that key, wrapped with the password, and with the login as well if that is
 switched on. A new password rewrites only this small file. Turning encryption on or
 off writes a second history, checks it and swaps it in, so a crash or a full disk
-leaves the old one in place. The readable file is then overwritten and deleted.
-Solid-state disks, snapshots and backups can still hold parts of it. So can the
-free space of the disk, because SQLite deletes its log without overwriting it.
-Older files stay readable as they are: histories that were set aside
-(`*.damaged-*`, `*.kept-*`, `*.left-*`), copies from before an update, backups and
-exports.
+leaves the old one in place. The readable file is then overwritten and deleted,
+and so is a readable copy from before an update. Solid-state disks, snapshots and
+backups can still hold parts of them. So can the free space of the disk, because
+SQLite deletes its log without overwriting it. Older files stay readable as they
+are: histories that were set aside (`*.damaged-*`, `*.kept-*`, `*.left-*`), backups
+and exports.
 
 `<history>.lock` keeps a second Hoardling away while the encryption changes. It is
 empty and stays there. A key file that is already there when encryption is turned

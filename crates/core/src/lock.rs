@@ -4,6 +4,7 @@
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
+use crate::before_update;
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -272,7 +273,8 @@ pub fn change_password(db: &Path, key: &DbKey, password: &str) -> Result<(), Loc
 /// Needs a closed history and free space for a second one. If it fails, the old history is still
 /// there and the password was not set.
 ///
-/// The plain file is overwritten and deleted at the end. `plain_copy` tells if that worked.
+/// The plain file is overwritten and deleted at the end, and so is a readable copy from before an
+/// update. `plain_copy` tells if that worked.
 pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
     let _alone = alone(db)?;
     finish_or_undo(db)?;
@@ -317,6 +319,7 @@ pub fn plain_copy(db: &Path) -> Option<PathBuf> {
     [".old", ".new"]
         .map(|suffix| beside(db, suffix))
         .into_iter()
+        .chain(readable_copies(db))
         .find(|copy| is_plain(copy).unwrap_or(true))
 }
 
@@ -405,7 +408,7 @@ fn finish_or_undo(db: &Path) -> Result<(), LockError> {
         fs::rename(&old, db)?;
     }
     // Files that cannot be deleted now are tried again the next time.
-    let _ = delete_leftovers(db, &old);
+    let _ = delete_leftovers(db, &old).and_then(|()| delete_readable_copies(db));
     Ok(())
 }
 
@@ -433,6 +436,26 @@ fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
     discard(old, !plain)?;
     settle_folder(db);
     new_is_gone
+}
+
+// A copy from before an update can also be from before the encryption. Without a key file the
+// history was never encrypted: its beginning is damaged, and the copy can be all that is left.
+fn readable_copies(db: &Path) -> Vec<PathBuf> {
+    if KeyFile::read(db).is_err() || !is_encrypted(db).unwrap_or(false) {
+        return Vec::new();
+    }
+    let copies = before_update::copies(db).into_iter().map(|(copy, _)| copy);
+    copies.filter(|c| is_plain(c).unwrap_or(true)).collect()
+}
+
+fn delete_readable_copies(db: &Path) -> io::Result<()> {
+    for copy in readable_copies(db) {
+        for ending in ["-wal", "-shm"] {
+            remove(&beside(&copy, ending))?;
+        }
+        discard(&copy, true)?;
+    }
+    Ok(())
 }
 
 fn discard(path: &Path, readable_is_secret: bool) -> io::Result<()> {

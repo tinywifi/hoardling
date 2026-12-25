@@ -602,3 +602,48 @@ fn errors_hold_no_key_and_no_password() {
         assert!(!text.contains(&hex) && !text.contains(PASSWORD), "{e}");
     }
 }
+
+#[test]
+fn a_readable_copy_from_before_an_update_goes_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = |made: &str| dir.path().join(format!("h.db.before-update-{made}"));
+    let place_readable = || {
+        let other = tempfile::tempdir().unwrap();
+        fs::copy(plain(other.path()), copy("1")).unwrap();
+        fs::write(copy("1-wal"), "the last clips").unwrap();
+    };
+    place_readable();
+    encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
+
+    // One that could not be deleted then, beside one from after the encryption.
+    place_readable();
+    fs::copy(&db, copy("2")).unwrap();
+    fs::copy(dir.path().join("h.db.key"), copy("2.key")).unwrap();
+    assert_eq!(plain_copy(&db), Some(copy("1")));
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert_eq!(plain_copy(&db), None);
+    let left = [
+        "h.db",
+        "h.db.before-update-2",
+        "h.db.before-update-2.key",
+        "h.db.key",
+    ];
+    assert_eq!(files(dir.path()), left);
+}
+
+#[test]
+fn a_history_with_a_damaged_beginning_keeps_its_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = dir.path().join("h.db.before-update-1");
+    fs::copy(&db, &copy).unwrap();
+    let mut bytes = fs::read(&db).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&db, bytes).unwrap();
+    // It looks like an encrypted one, only without a key file.
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert!(copy.exists());
+    assert_eq!(plain_copy(&db), None);
+}
