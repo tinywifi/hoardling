@@ -494,7 +494,10 @@ fn pictures() {
         &'static str,
         Prepare<'a>,
     );
-    let states: [State; 12] = [
+    // Longer than what is shown of a line.
+    let cut = OLD_LETTER.replace('\n', " ").repeat(2);
+    let cut_new = cut.replacen("Monday", "Saturday afternoon,", 1);
+    let states: [State; 14] = [
         (
             "prose",
             OLD_LETTER,
@@ -533,6 +536,24 @@ fn pictures() {
             wide,
             &wide_new,
             true,
+            (720, 440),
+            "en",
+            &|_, _| {},
+        ),
+        (
+            "cut-lines",
+            &cut,
+            &cut_new,
+            false,
+            (720, 440),
+            "en",
+            &|_, _| {},
+        ),
+        (
+            "invisible-letters",
+            "port 80\nAda\nThe family \u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467} comes at 4\n",
+            "port\u{200b} 80\nAda\u{feff}\nThe family \u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467} comes at 5\n",
+            false,
             (720, 440),
             "en",
             &|_, _| {},
