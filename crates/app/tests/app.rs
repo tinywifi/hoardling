@@ -3,7 +3,7 @@
 use hoardling::MainWindow;
 use hoardling::cli::Command;
 use hoardling::settings::{Loaded, PatternRule, Settings};
-use hoardling::startup::LoginEntry;
+use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view::{self, Call, View};
 use hoardling_core::{Capture, Format, Source, Store};
 use hoardling_sys::fake::Fake;
@@ -11,6 +11,8 @@ use hoardling_sys::{Blocked, Event};
 use slint::language::KeyboardModifiers;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, SharedString};
+use std::cell::{Cell, RefCell};
+use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
@@ -954,6 +956,65 @@ fn a_slow_program_does_not_hold_up_the_end_of_the_session() {
     app.view.finish();
     // Waiting twice in vain would take this long.
     assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn a_history_that_cannot_be_opened_is_tried_again() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    // A folder in its place looks like a file that another program does not share.
+    fs::create_dir(&path).unwrap();
+    let opened = Rc::new(RefCell::new(None));
+    let open = |patience| {
+        let slot = opened.clone();
+        let until = Instant::now() + patience;
+        open_history(path.clone(), until, move |opened| {
+            slot.replace(Some(opened.map(drop)));
+        });
+    };
+    open(PATIENCE);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(3));
+    assert!(opened.borrow().is_none());
+    fs::remove_dir(&path).unwrap();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(3));
+    assert!(matches!(opened.take(), Some(Ok(()))));
+
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    open(Duration::ZERO);
+    assert!(matches!(opened.take(), Some(Err(_))));
+}
+
+#[test]
+fn a_window_that_says_why_it_cannot_run_stays() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ends = Rc::new(Cell::new(0));
+    let end = {
+        let ends = ends.clone();
+        move || ends.set(ends.get() + 1)
+    };
+    let window = view::give_up("The disk is gone", end).unwrap();
+    assert_eq!(window.get_notice(), "The disk is gone.");
+    let send = |event| window.window().dispatch_event(event);
+    let press = |key: Key| {
+        send(WindowEvent::KeyPressed { text: key.into() });
+        send(WindowEvent::KeyReleased { text: key.into() });
+        settle();
+    };
+    settle();
+    send(WindowEvent::WindowActiveChanged(true));
+    settle();
+    press(Key::Return);
+    send(WindowEvent::WindowActiveChanged(false));
+    settle();
+    assert_eq!(ends.get(), 0);
+
+    send(WindowEvent::WindowActiveChanged(true));
+    press(Key::Escape);
+    assert_eq!(ends.get(), 1);
+    send(WindowEvent::CloseRequested);
+    assert_eq!(ends.get(), 2);
 }
 
 #[test]

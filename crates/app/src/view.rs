@@ -16,6 +16,7 @@ use hoardling_sys::{
     Blocked, Error, Event, Pasted, Platform, session_end, utc_offset_minutes, wake,
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
+use slint::platform::Key;
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError,
     SharedString, Timer, VecModel,
@@ -92,24 +93,32 @@ pub fn obey(command: Command, post: impl FnOnce(Call)) -> Answer {
     Ok(Vec::new())
 }
 
-/// Says why Hoardling cannot run, and ends the event loop when that is closed.
-pub fn give_up(why: &str) {
-    let quit = || {
-        let _ = slint::quit_event_loop();
-    };
+/// Says why Hoardling cannot run. Closing that window or Esc calls `quit`, and leaving it for another
+/// one does nothing, since there is no icon in the tray to come back with.
+pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindow> {
     let Ok(window) = MainWindow::new() else {
-        return quit();
+        quit();
+        return None;
     };
     window.set_loading(true);
     window.set_notice(sentence(why).into());
-    window.on_dismissed(quit);
+    let on_escape = quit.clone();
+    window.on_key(move |text, _, _| {
+        let is_escape = text == SharedString::from(Key::Escape);
+        if is_escape {
+            on_escape();
+        }
+        is_escape
+    });
+    let on_close = quit.clone();
     window.window().on_close_requested(move || {
-        quit();
+        on_close();
         CloseRequestResponse::HideWindow
     });
     if window.show().is_err() {
         quit();
     }
+    Some(window)
 }
 
 /// Connects the window, the worker and the system. It belongs to the UI thread, and nothing in

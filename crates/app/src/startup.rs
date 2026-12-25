@@ -1,11 +1,15 @@
 use crate::cli::Command;
 use crate::instance::{self, Answer, Claim, Server};
 use crate::update::{Fetch, Update, UpdateError, latest};
+use hoardling_core::{Opened, Store};
 use hoardling_sys::Error;
+use slint::Timer;
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const TRY_AGAIN: Duration = Duration::from_secs(1);
 
 pub use hoardling_sys::autostart::Entry as LoginEntry;
 
@@ -29,6 +33,21 @@ pub fn first_or_sent(dir: &Path, command: &Command) -> Result<Server, Answer> {
             Err(_) if opens && tries == 1 => {}
             Err(e) => return Err(Err(e.to_string())),
         }
+    }
+}
+
+/// Opens the history for `then`. As long as that fails in a way that may pass, it tries again until
+/// this time: after signing in, a backup or a virus scanner can have the file for itself.
+pub fn open_history(
+    path: PathBuf,
+    until: Instant,
+    then: impl FnOnce(Result<Opened, hoardling_core::Error>) + 'static,
+) {
+    match Store::open(&path) {
+        Err(e) if e.may_pass() && Instant::now() < until => {
+            Timer::single_shot(TRY_AGAIN, move || open_history(path, until, then));
+        }
+        opened => then(opened),
     }
 }
 

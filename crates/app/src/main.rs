@@ -3,10 +3,11 @@
 use hoardling::cli::{self, Command};
 use hoardling::cli_output;
 use hoardling::instance::{Answer, Server, wait_for_the_end};
+use hoardling::log;
 use hoardling::settings::{self, Settings};
-use hoardling::startup::first_or_sent;
+use hoardling::startup::{first_or_sent, open_history};
 use hoardling::view::{self, View};
-use hoardling_core::Store;
+use hoardling_core::{Error, Opened};
 use hoardling_sys::autostart;
 use std::env;
 use std::ffi::OsString;
@@ -14,6 +15,7 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
+use std::time::{Duration, Instant};
 
 fn main() -> ExitCode {
     // A child that reads images must do nothing else first.
@@ -43,25 +45,16 @@ fn main() -> ExitCode {
 }
 
 fn run(dir: &Path, server: Server, hidden: bool) -> ExitCode {
+    log::keep_in(dir);
     let folder = dir.to_path_buf();
     // The system's icons and hotkeys need an event loop that is running.
     let started = slint::spawn_local(async move {
-        // Commands come last, so that every one of them finds the view.
-        let listening = match start(&folder, hidden) {
-            Ok(control_on) => server.listen(
-                move || control_on,
-                |command| view::obey(command, view::post),
-            ),
-            Err(why) => {
-                view::give_up(&why);
-                server.listen(|| false, move |command| end_or_explain(&command, &why))
-            }
-        };
-        if let Err(e) = listening {
-            view::post(Box::new(move |view| {
-                view.tell(&format!("The command line cannot reach Hoardling: {e}."));
-            }));
-        }
+        // Nobody waits in front of the screen for one that starts with the computer.
+        let patience = Duration::from_secs(if hidden { 30 } else { 5 });
+        let database = folder.join("hoardling.db");
+        open_history(database, Instant::now() + patience, move |opened| {
+            follow(start(&folder, hidden, opened), server);
+        });
     });
     let ran = started
         .map_err(|e| e.to_string())
@@ -73,22 +66,44 @@ fn run(dir: &Path, server: Server, hidden: bool) -> ExitCode {
     }
 }
 
+/// Lets commands in, last of all, so that every one of them finds the view.
+fn follow(started: Result<bool, String>, server: Server) {
+    let listening = match started {
+        Ok(control_on) => server.listen(
+            move || control_on,
+            |command| view::obey(command, view::post),
+        ),
+        Err(why) => {
+            view::give_up(&why, end);
+            server.listen(|| false, move |command| end_or_explain(&command, &why))
+        }
+    };
+    if let Err(e) = listening {
+        view::post(Box::new(move |view| {
+            view.tell(&format!("The command line cannot reach Hoardling: {e}."));
+        }));
+    }
+}
+
+fn end() {
+    let _ = slint::quit_event_loop();
+}
+
 // Without a history or a clipboard there is nothing else to do.
 fn end_or_explain(command: &Command, why: &str) -> Answer {
     if *command == Command::Quit {
-        let _ = slint::quit_event_loop();
+        end();
         wait_for_the_end();
     }
     Err(why.into())
 }
 
 /// Says whether the command line may do more than open the window.
-fn start(dir: &Path, hidden: bool) -> Result<bool, String> {
+fn start(dir: &Path, hidden: bool, opened: Result<Opened, Error>) -> Result<bool, String> {
+    let opened = opened.map_err(|e| format!("The history cannot be opened: {e}"))?;
     let loaded = Settings::load(dir);
     let paused = loaded.pause_recording;
     let control_on = loaded.settings.command_line;
-    let opened = Store::open(&dir.join("hoardling.db"))
-        .map_err(|e| format!("The history cannot be opened: {e}"))?;
     let platform = hoardling_sys::start(|event| {
         view::post(Box::new(move |view| view.on_event(event)));
     })
