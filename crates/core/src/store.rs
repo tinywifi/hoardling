@@ -233,7 +233,8 @@ impl Store {
     /// for a person who wants to start with an empty history.
     ///
     /// `recovered_from` is where the damaged history is now. It can also be from
-    /// the last start, if that ended before it had made a new history.
+    /// the last start, if that ended before it had made a new history. Use
+    /// [`Rescue`](crate::Rescue) to copy what can still be read of it.
     ///
     /// While a store is open, this process must never read or copy the file by
     /// any other way than the store, not even to back it up. On macOS and Linux
@@ -268,6 +269,7 @@ impl Store {
     /// Renames the history at `path`, together with its log and its key file, so
     /// that the next [`Store::open`] starts an empty one. Returns the new name.
     /// No store may be open on it. Only for when the person asked for it.
+    /// [`Rescue`](crate::Rescue) then copies its clips into the new one.
     pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
         set_aside(path, "kept")
     }
@@ -349,7 +351,7 @@ impl Store {
     // clean-up is pending that nobody carries on with. The clip is saved by now,
     // so an error here is not the caller's: damage is noted, and anything else
     // is met again by the next merge.
-    fn merge_a_little(&self) {
+    pub(crate) fn merge_a_little(&self) {
         let pages = match (meta(&self.conn, SCRUB_KEY), self.index_is_whole()) {
             (Ok(None), Ok(true)) => MERGE_PAGES_PER_ADD,
             (Ok(Some(deleted)), Ok(true))
@@ -540,7 +542,8 @@ impl Store {
 
     /// Whether damage in the file keeps deleted text in it, or leaves it without
     /// an index for its searches. That stays so, and [`Store::compact`] cannot
-    /// mend it. Offer the person [`Store::set_aside`] and a new history then.
+    /// mend it. Offer the person [`Store::set_aside`] and a new history then,
+    /// with the clips that [`Rescue`](crate::Rescue) can still read.
     ///
     /// This only reads a note that the clean-up has made, so ask at every start.
     /// Damage that nothing has come upon yet is not known.
@@ -870,7 +873,7 @@ fn wait_for_lock(tries: i32) -> bool {
     tries < LOCK_POLLS
 }
 
-fn schema_version(conn: &Connection) -> Result<usize, Error> {
+pub(crate) fn schema_version(conn: &Connection) -> Result<usize, Error> {
     let supported = MIGRATIONS.len() as i64;
     let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if found > supported {
@@ -893,7 +896,7 @@ fn migrate(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-fn add_in(
+pub(crate) fn add_in(
     conn: &Connection,
     c: &Capture,
     hash: &[u8],
@@ -1095,7 +1098,7 @@ pub(crate) fn is_damage(e: &rusqlite::Error) -> bool {
 
 // Looks at the file without SQLite, which would copy a log it finds beside the
 // file into it.
-fn is_plain(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn is_plain(path: &Path) -> std::io::Result<bool> {
     let file = match File::open(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
         file => file?,
