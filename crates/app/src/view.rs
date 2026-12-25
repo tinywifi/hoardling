@@ -838,7 +838,16 @@ impl View {
             return frame.set_asks(frame.get_asks() + 1);
         }
         window.set_notice("".into());
-        self.going.replace(Some(going));
+        let on_the_way = self.going.replace(Some(going)).is_some();
+        if from == Screen::Clips && !on_the_way {
+            let text = window.get_query();
+            let is_search = !text.starts_with('>');
+            self.searched.replace(if is_search {
+                text.into()
+            } else {
+                String::new()
+            });
+        }
         window.invoke_focus_search();
         if in_field(from) && in_field(to) {
             return self.arrive();
@@ -867,13 +876,6 @@ impl View {
                 self.let_go();
             }
             None if going.to != Screen::Clips => {
-                let text = window.get_query();
-                let is_search = !text.starts_with('>');
-                self.searched.replace(if is_search {
-                    text.into()
-                } else {
-                    String::new()
-                });
                 // A list that is under way is for nobody.
                 self.ticket.set(self.ticket.get() + 1);
                 self.waiting.take();
@@ -938,6 +940,12 @@ impl View {
                 .start(TimerMode::SingleShot, settling_time(), || {});
             self.show_keys(&window);
         }
+    }
+
+    /// Right after a change of screens, and before it is complete: what comes now was meant for the screen
+    /// before.
+    pub(crate) fn is_too_soon(&self) -> bool {
+        self.settling.running() || self.going.borrow().is_some()
     }
 
     fn set_place(&self, frame: &Frame, screen: Screen, at: &str) {
@@ -1354,7 +1362,7 @@ impl View {
         let Some(window) = self.window() else {
             return self.run_on(id, &Here::default());
         };
-        let settling = self.settling.running() && id != "clear" && !MOVES.contains(&id);
+        let settling = self.is_too_soon() && id != "clear" && !MOVES.contains(&id);
         let Some(page) = self.page() else {
             return settling || self.run_in_list(&window, id) || self.run_on(id, &self.marked());
         };
@@ -1462,6 +1470,9 @@ impl View {
     }
 
     fn on_search(self: &Rc<Self>) {
+        if self.going.borrow().is_some() {
+            return;
+        }
         if let Some(window) = self.window() {
             let text = window.get_query();
             if let Some(page) = self.page() {
@@ -1635,10 +1646,7 @@ impl View {
     }
 
     fn row_at(&self, index: i32) -> Here {
-        // It is too soon for a click right after a change of screens.
-        let index = usize::try_from(index)
-            .ok()
-            .filter(|_| !self.settling.running());
+        let index = usize::try_from(index).ok().filter(|_| !self.is_too_soon());
         let rows = self.rows.borrow();
         let row = index.and_then(|at| rows.get(at).cloned());
         Here {

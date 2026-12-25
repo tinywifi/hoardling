@@ -260,6 +260,21 @@ fn letters_go_to_the_search_field_on_every_screen_that_has_one() {
 }
 
 #[test]
+fn keys_on_the_way_to_a_screen_are_not_for_the_clips() {
+    let app = App::open_with(&["one"]);
+    app.type_text("o");
+    app.until("the match", |app| app.lines() == ["one"]);
+    app.view.go(Screen::Settings, "");
+    app.hold(Key::Return);
+    app.hold('t');
+    app.arrived(Screen::Settings);
+    app.wait();
+    assert_eq!(app.pastes(), 0);
+    app.go(Screen::Clips);
+    assert_eq!(app.window().get_query(), "o");
+}
+
+#[test]
 fn the_clips_get_their_search_back() {
     let app = App::open_with(&["apple", "pear", "apple pie"]);
     app.type_text("apple");
@@ -781,6 +796,26 @@ fn a_question_goes_back_to_the_screen_that_asked() {
     app.press(Key::Return);
     app.arrived(Screen::Rules);
     assert_eq!(*told.borrow(), "Blue pen by pen bl");
+}
+
+#[test]
+fn a_question_of_a_screen_takes_one_answer() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Rules);
+    let given = Rc::new(Cell::new(0));
+    let count = given.clone();
+    let rows = |_: &str| vec![answer("yes", "Yes", "")];
+    app.view.choose("Delete it?", rows, move |_, _, _| {
+        count.set(count.get() + 1);
+        Ok(())
+    });
+    app.arrived(Screen::Commands);
+    pause();
+    app.hold(Key::Return);
+    app.hold(Key::Return);
+    app.arrived(Screen::Rules);
+    app.wait();
+    assert_eq!(given.get(), 1);
 }
 
 fn plain(code: &str) -> Press<'_> {

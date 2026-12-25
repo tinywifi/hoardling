@@ -154,7 +154,8 @@ fn when_chosen<P: Page>(
         };
         let typed = window.get_query();
         view.later(move |view| {
-            if let Some(page) = view.still_open(serial) {
+            // A second Enter has no answer of its own once the first one has led away.
+            if let Some(page) = view.still_open(serial).filter(|_| !view.is_too_soon()) {
                 chosen(&page, view, &id, &typed);
             }
         });
