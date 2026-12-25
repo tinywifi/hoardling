@@ -265,7 +265,7 @@ component Line inherits VerticalLayout {
 
         Sentence {
             text: root.note;
-            color: Theme.text;
+            color: Theme.wrong;
             horizontal-alignment: right;
             accessible-role: text;
             accessible-live-region: polite;
@@ -555,6 +555,7 @@ component Field inherits Rectangle {
     in property <color> behind: Theme.surface;
 
     in property <bool> preselected;
+    in property <bool> code;
 
     // True means that the text was taken. Only then does it leave the field.
     callback offered(text: string) -> bool;
@@ -573,10 +574,8 @@ component Field inherits Rectangle {
     height: 20px;
     forward-focus: input;
 
-    // For digits, which are one byte each.
     public function write(text: string) {
-        input.text = text;
-        input.set-selection-offsets(text.character-count, text.character-count);
+        root.set(text);
         root.typed();
     }
 
@@ -614,8 +613,14 @@ component Field inherits Rectangle {
         return !root.refused;
     }
 
+    // With the caret at the end. Slint takes an offset beyond the text for that.
+    function set(text: string) {
+        input.text = text;
+        input.set-selection-offsets(1000000000, 1000000000);
+    }
+
     public function put-back() {
-        input.text = root.stored;
+        root.set(root.stored);
         root.changed-by-hand = false;
         root.refused = false;
     }
@@ -682,7 +687,8 @@ component Field inherits Rectangle {
                 read-only: root.locked;
                 // Slint cannot elide a field, so a label stands in for it.
                 color: !self.has-focus ? transparent : root.locked ? Theme.quiet : Theme.text;
-                font-size: Theme.body;
+                font-family: root.code ? Theme.code-font : "";
+                font-size: root.code ? Theme.code : Theme.body;
                 text-cursor-width: 2px;
                 selection-background-color: Theme.accent;
                 selection-foreground-color: Theme.on-accent;
@@ -695,6 +701,10 @@ component Field inherits Rectangle {
                 edited => { root.typed(); }
                 accepted => {
                     let text = self.text;
+                    // Nothing is an answer too, and may be refused.
+                    if text.is-empty {
+                        root.changed-by-hand = true;
+                    }
                     if root.offer() {
                         root.put-back();
                         root.entered(text);
@@ -725,6 +735,8 @@ component Field inherits Rectangle {
                 height: parent.height;
                 horizontal-alignment: root.horizontal-alignment;
                 text: input.text;
+                font-family: input.font-family;
+                font-size: input.font-size;
                 color: root.locked ? Theme.quiet : Theme.text;
             }
 
@@ -876,7 +888,9 @@ export component TextLine inherits Part {
     // The old text is selected when the focus first gets here, so that typing replaces it. For a new
     // name in the place of an old one.
     in property <bool> preselected;
-    // True if the text is taken.
+    // In the font for code, for example a search pattern.
+    in property <bool> code;
+    // True if the text is taken. An empty one comes with Enter even if nothing was typed.
     callback edited(text: string) -> bool;
     // Enter was pressed and the text is taken, or was not changed.
     callback accepted();
@@ -932,6 +946,7 @@ export component TextLine inherits Part {
             hint: root.hint;
             locked: root.locked;
             preselected: root.preselected;
+            code: root.code;
             keeps: true;
             offered(text) => {
                 let taken = root.edited(text);
@@ -1022,7 +1037,7 @@ component Refusal inherits HorizontalLayout {
 
     Sentence {
         text: root.note;
-        color: Theme.text;
+        color: Theme.wrong;
         accessible-role: text;
         accessible-live-region: polite;
     }
@@ -1459,7 +1474,12 @@ export component Button inherits Part {
             // Only the button itself, which is as wide as its label.
             face := Press {
                 subject: root.help.label;
-                went-down => { scope.focus(); }
+                went-down => {
+                    // One that does nothing takes nothing away either.
+                    if !root.locked {
+                        scope.focus();
+                    }
+                }
                 acts => { root.choose(); }
 
                 Rectangle {

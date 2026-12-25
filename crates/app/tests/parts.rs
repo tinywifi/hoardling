@@ -53,7 +53,9 @@ slint::slint! {
         in-out property <int> separator;
         in-out property <string> own;
         in property <string> refusal: "That is not a name.";
+        in property <bool> takes-nothing: true;
         in property <bool> preselected;
+        in property <bool> code;
 
         callback edited(what: string);
         callback take(text: string) -> bool;
@@ -142,6 +144,7 @@ slint::slint! {
                         text-line := TextLine {
                             help: root.helps[3];
                             preselected: root.preselected;
+                            code: root.code;
                             held: root.held;
                             locked: root.locked;
                             value: root.text;
@@ -573,9 +576,10 @@ impl Fixture {
         let log = calls.clone();
         sheet.on_escaped(move || log.borrow_mut().push("escaped".into()));
         let log = calls.clone();
+        let window = sheet.as_weak();
         sheet.on_take(move |text| {
             log.borrow_mut().push(format!("text {text}"));
-            text != "bad"
+            text != "bad" && (!text.is_empty() || window.unwrap().get_takes_nothing())
         });
         let (log, list) = (calls.clone(), entries.clone());
         sheet.on_add_entry(move |text| {
@@ -1783,6 +1787,28 @@ fn text_that_is_refused_stays_until_it_is_changed() {
 }
 
 #[test]
+fn enter_offers_an_empty_text_too() {
+    let fixture = Fixture::new();
+    fixture.sheet.set_takes_nothing(false);
+    fixture.sheet.set_text("".into());
+    fixture.sheet.set_refusal("A name is missing.".into());
+    fixture.tab_to("Program for editing");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text "]);
+    assert_eq!(fixture.notes(), ["A name is missing."]);
+    // Where nothing is a good answer, Enter goes on.
+    fixture.sheet.set_takes_nothing(true);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text ", "accepted"]);
+    assert_eq!(fixture.notes(), [""; 0]);
+    // Only passing through asks for nothing.
+    fixture.press(Key::Tab);
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), [""; 0]);
+}
+
+#[test]
 fn an_old_text_can_be_there_to_be_typed_over() {
     i_slint_backend_testing::init_no_event_loop();
     let opened = |preselected| {
@@ -1798,7 +1824,7 @@ fn an_old_text_can_be_there_to_be_typed_over() {
     };
     let fixture = opened(false);
     fixture.type_text("x");
-    assert!(value(&fixture).contains("winword.exe"));
+    assert_eq!(value(&fixture), "winword.exex");
 
     let fixture = opened(true);
     fixture.type_text("x");
@@ -1819,6 +1845,89 @@ fn an_old_text_can_be_there_to_be_typed_over() {
     fixture.click(line.x + line.width - 20.0, line.y + 14.0);
     fixture.type_text("x");
     assert_eq!(value(&fixture), "winword.exex");
+}
+
+#[test]
+fn the_caret_stands_behind_an_old_text() {
+    let fixture = Fixture::new();
+    let line = || fixture.find("Program for editing");
+    let value = || line().accessible_value().unwrap();
+    // More bytes than letters.
+    fixture.sheet.set_text("Gr\u{fc}\u{df}e.exe".into());
+    wait(1);
+    fixture.sheet.invoke_focus_text();
+    fixture.type_text("x");
+    assert_eq!(value(), "Gr\u{fc}\u{df}e.exex");
+    fixture.press(Key::Escape);
+    fixture.type_text("y");
+    assert_eq!(value(), "Gr\u{fc}\u{df}e.exey");
+    fixture.press(Key::Escape);
+
+    // An entry of a list is no other.
+    fixture.go_to_entry(Some(1));
+    fixture.press(Key::Return);
+    fixture.type_text("2");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc.exe2"]);
+
+    // A click still says where it goes.
+    let fields = line()
+        .query_descendants()
+        .match_inherits("Field")
+        .find_all();
+    let field = area_of(&fields[0]);
+    fixture.click(field.x + 1.0, field.y + 10.0);
+    fixture.type_text("z");
+    assert_eq!(value(), "zGr\u{fc}\u{df}e.exe");
+}
+
+#[test]
+fn a_pattern_stands_in_the_font_for_code() {
+    let (fixture, screen) = Fixture::drawn(480, 440);
+    let line = area_of(&fixture.find("Program for editing"));
+    let drawn = || {
+        let picture = draw(&screen);
+        picture[line.y as usize * 480..(line.y + line.height) as usize * 480].to_vec()
+    };
+    for (text, changes) in [("^[0-9]{4}$", true), ("", false)] {
+        fixture.sheet.set_text(text.into());
+        wait(1);
+        // While it is only shown, and while it is written.
+        for focused in [false, true] {
+            // The caret is as high as its font, also without a letter.
+            if focused && text.is_empty() {
+                break;
+            }
+            if focused {
+                fixture.sheet.invoke_focus_text();
+            }
+            fixture.sheet.set_code(false);
+            let usual = drawn();
+            fixture.sheet.set_code(true);
+            assert_eq!(drawn() != usual, changes, "{text:?} {focused}");
+        }
+        fixture.sheet.invoke_focus_number();
+        wait(1);
+    }
+}
+
+#[test]
+fn a_click_on_a_locked_button_leaves_the_focus_alone() {
+    let drawn = Drawn::new(ColorScheme::Light);
+    drawn.samples.set_locked(true);
+    for _ in 0..3 {
+        drawn.press(Key::Tab);
+    }
+    for label in ["Back", "Restore\u{2026}"] {
+        drawn.pointer(&drawn.part(label), Some(true));
+        drawn.pointer(&drawn.part(label), Some(false));
+        drawn.press(Key::Return);
+        assert_eq!(drawn.calls.take(), ["word"], "{label}");
+    }
+    // Tab still gets to it, so that a screen reader can say what it is and why it is locked.
+    drawn.press(Key::Backtab);
+    drawn.press(Key::Return);
+    assert_eq!(drawn.calls.take(), [""; 0]);
 }
 
 #[test]
