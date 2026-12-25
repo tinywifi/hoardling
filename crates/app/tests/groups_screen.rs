@@ -2711,6 +2711,51 @@ fn the_mark_is_in_view_wherever_it_goes_by_itself() {
 }
 
 #[test]
+fn a_click_leaves_the_list_where_it_is() {
+    let fixture = Fixture::with(|state| state.groups = many_groups());
+    // The one below it is cut, and would be brought into view by a key.
+    let place = |row: &ElementHandle| area_of(row).y;
+    let rows = fixture.built();
+    let last = rows.iter().rfind(|row| place(row) + 28.0 <= 408.0).unwrap();
+    let (label, before) = (last.accessible_label(), place(last));
+    assert!(before > 408.0 - 56.0, "{before}");
+    fixture.click(last);
+    let marked = fixture.selected();
+    assert_eq!((marked.accessible_label(), place(&marked)), (label, before));
+}
+
+#[test]
+fn the_wheel_stops_the_list_from_following_the_mark() {
+    let fixture = Fixture::with(|state| state.groups = many_groups());
+    fixture.go_to(3);
+    fixture.send(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(100.0, 200.0),
+        delta_x: 0.0,
+        delta_y: -900.0,
+    });
+    // The marked group stands one row further down now.
+    fixture.change(|groups| groups.insert(0, group(400, 0, "Aquarium", 2)));
+    assert_eq!(fixture.marked(), "3");
+    let marked = |row: &ElementHandle| row.accessible_item_selected() == Some(true);
+    assert!(!fixture.built().iter().any(marked));
+    // The next key brings it back.
+    fixture.press(Key::DownArrow);
+    assert_eq!(fixture.marked(), "4");
+    fixture.selected();
+}
+
+#[test]
+fn another_group_is_shown_from_its_top() {
+    let fixture = Fixture::new();
+    fixture.resize(480.0, 260.0);
+    fixture.go_to(7);
+    fixture.press(Key::F8);
+    assert!(fixture.screen().get_text_y() < 0.0);
+    fixture.press(Key::DownArrow);
+    assert_eq!(fixture.screen().get_text_y(), 0.0);
+}
+
+#[test]
 fn the_group_for_new_clips_is_marked_in_words() {
     let fixture = Fixture::with(|state| state.open = Some(2));
     fixture.resize(720.0, 600.0);
@@ -2987,6 +3032,37 @@ fn a_name_that_is_too_long_ends_with_a_mark() {
             assert_eq!(ends_with_dots(&picture, 720, area), cut, "{}", row.label);
         }
     }
+}
+
+#[test]
+fn a_list_that_goes_on_fades_out() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let fixture = Fixture::on_this_platform("en", |state| state.groups = many_groups());
+    screen.set_size(PhysicalSize::new(720, 440));
+    fixture
+        .frame
+        .global::<Theme>()
+        .set_wanted(ColorScheme::Light);
+    wait(1);
+    draw(&screen);
+    let picture = draw(&screen);
+    // How far the darkest point of the names is from the paper, at a height in the window.
+    let ink = |rows: Range<usize>| {
+        let paper = picture[rows.start * 720 + 200].r;
+        let points = rows.flat_map(|y| (56..200).map(move |x| y * 720 + x));
+        points
+            .map(|at| paper.abs_diff(picture[at].r))
+            .max()
+            .unwrap()
+    };
+    let mut rows = fixture.built().into_iter().map(|row| area_of(&row));
+    let cut = rows.rfind(|row| row.y + 8.0 < 407.0).unwrap();
+    assert!(cut.y + cut.height > 407.0, "no row is cut: {cut:?}");
+    // The letters of a whole row are dark, and of the last one there is only a trace at the edge.
+    let (whole, last) = (cut.y as usize - 28, 404..407);
+    assert!(ink(whole + 6..whole + 20) > 150);
+    assert!(ink(last.clone()) < 60, "{}", ink(last));
 }
 
 fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
