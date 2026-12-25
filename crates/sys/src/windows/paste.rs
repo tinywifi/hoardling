@@ -154,7 +154,8 @@ pub fn paste() -> Result<Pasted, Error> {
 }
 
 /// `paste_with` for a window that is in front already. It never brings one
-/// forward, and answers `NotInFront` when the person has gone to another.
+/// forward, and answers `NotInFront` when the person has gone to another. A dialog
+/// of the window takes the keys for it, but no Enter.
 pub fn paste_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     // SAFETY: plain query.
     let own_pid = unsafe { GetCurrentProcessId() };
@@ -308,7 +309,7 @@ fn send_after(
 ) -> Result<Pasted, Error> {
     let layout = layout_of(target.thread);
     let steps = chord_steps(keystrokes, layout)?;
-    if let Err(blocked) = ready() {
+    if let Err(blocked) = ready().and_then(|()| may_get(target, &steps)) {
         return Ok(Pasted::OnlyCopied(blocked));
     }
     type_steps(&steps, layout)?;
@@ -318,7 +319,7 @@ fn send_after(
 fn copy_from(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<Copied, Error> {
     let layout = layout_of(target.thread);
     let steps = chord_steps(keystrokes, layout)?;
-    if let Err(blocked) = reach(target, own_pid) {
+    if let Err(blocked) = reach(target, own_pid).and_then(|()| may_get(target, &steps)) {
         return Ok(Copied::NotSent(blocked));
     }
     copy_after(|| type_steps(&steps, layout))
@@ -337,7 +338,7 @@ pub(super) fn copy_if_in_front(
     let Ok(steps) = chord_steps(keystrokes, layout) else {
         return not_sent;
     };
-    if let Err(blocked) = in_front(target, own_pid) {
+    if let Err(blocked) = in_front(target, own_pid).and_then(|()| may_get(target, &steps)) {
         return Ok(Copied::NotSent(blocked));
     }
     let steps = with_releases(&held_keys(&steps), &steps);
@@ -394,6 +395,17 @@ fn gets_the_keys(target: &Target) -> bool {
             && std::iter::successors(Some(front), owner)
                 .take(100)
                 .any(|window| window == target.handle())
+}
+
+// For a target that gets the keys. In a dialog, Enter would answer a question that
+// nobody has read.
+fn may_get(target: &Target, steps: &[Step]) -> Result<(), Blocked> {
+    // SAFETY: plain query.
+    let is_dialog = unsafe { GetForegroundWindow() } != target.handle();
+    if is_dialog && steps.iter().any(|(key, _)| *key == VK_RETURN) {
+        return Err(Blocked::NotInFront);
+    }
+    Ok(())
 }
 
 fn may_be_typed_into(target: &Target, own_pid: u32) -> Result<(), Blocked> {
@@ -1011,6 +1023,7 @@ mod tests {
         let sent = send_after(&target, &[Keystroke::PASTE], || in_front(&target, 0));
         // SAFETY: plain query.
         let front = unsafe { GetForegroundWindow() };
+        let entered = send_after(&target, &keys(&["Enter"]), || in_front(&target, 0));
         pump_until(|| !seen().is_empty(), Duration::from_secs(3));
         assert!(wait_for_modifiers_up(Duration::from_secs(1)));
         // The other way round it is another window.
@@ -1021,6 +1034,7 @@ mod tests {
         close(hwnd);
         assert_eq!(sent.unwrap(), Pasted::Sent);
         assert_eq!(front, dialog);
+        assert_eq!(entered.unwrap(), Pasted::OnlyCopied(Blocked::NotInFront));
         assert_eq!(seen(), [press(VK_V, true, false, false)]);
         assert!(is_back);
         assert_eq!(behind, Err(Blocked::NotInFront));
