@@ -59,8 +59,8 @@ pub enum Reply {
     Preview(ClipId, Preview),
     /// The clip to paste.
     Ready(Vec<Format>, Aim),
-    /// Comes in place of `Ready`.
-    NotPasted(String),
+    /// Comes in place of `Ready`, with the time when the clip was chosen.
+    NotPasted(String, Instant),
     /// The history is not what the last rows showed.
     Changed,
     /// Something else went wrong. One plain sentence without anything out of a clip, like the
@@ -277,7 +277,7 @@ impl<F: Fn(Reply)> Worker<F> {
                     |e| format!("Not pasted: {e}"),
                     |_| "That clip is no longer there.".into(),
                 );
-                (self.reply)(Reply::NotPasted(why));
+                (self.reply)(Reply::NotPasted(why, aim.at));
                 return Ok(());
             }
         };

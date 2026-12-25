@@ -356,6 +356,22 @@ fn a_late_paste_does_not_go_into_the_next_window() {
 }
 
 #[test]
+fn a_late_paste_leaves_the_window_closed() {
+    let app = App::open_with(&["one"]);
+    let held = app.fake.hold_reads();
+    app.copy("slow");
+    app.press(Key::Return);
+    std::thread::sleep(Duration::from_millis(2100));
+    drop(held);
+    app.wait();
+    assert!(!app.view.is_open());
+    assert!(!app.fake.calls().contains(&"paste"));
+    app.view.open();
+    let notice = app.window().get_notice();
+    assert!(notice.contains("not pasted"), "{notice}");
+}
+
+#[test]
 fn opening_the_window_again_ends_a_paste_that_still_waits() {
     let app = App::open_with(&["one", "two"]);
     let held = app.fake.hold_reads();

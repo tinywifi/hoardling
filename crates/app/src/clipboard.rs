@@ -35,12 +35,13 @@ enum Request {
 }
 
 pub enum Done {
-    Pasted(Pasted),
+    /// With the time when the clip was chosen, like `NotPasted`.
+    Pasted(Pasted, Instant),
     /// It took too long or another app is meant by now, and the clipboard was left as it is.
     TooLate,
     /// The same, but the clip was on the clipboard already.
     TooLateToPaste,
-    NotPasted(Error),
+    NotPasted(Error, Instant),
     NotRead(Error),
 }
 
@@ -148,7 +149,8 @@ fn run(
                 }
             }
             Request::Paste(formats, aim) => {
-                done(paste(clipboard, &formats, &aim, shared).unwrap_or_else(Done::NotPasted));
+                let pasted = paste(clipboard, &formats, &aim, shared);
+                done(pasted.unwrap_or_else(|e| Done::NotPasted(e, aim.at)));
             }
             Request::Stop => break,
         }
@@ -163,7 +165,7 @@ fn paste(
     shared: &Shared,
 ) -> Result<Done, Error> {
     let too_late = || {
-        aim.at.elapsed() > LATEST
+        is_late(aim.at)
             || clipboard.target() != aim.target
             || shared.openings.load(Ordering::SeqCst) != aim.opening
     };
@@ -179,7 +181,11 @@ fn paste(
         Some(target) => clipboard.paste(target)?,
         None => Pasted::OnlyCopied(Blocked::NoTarget),
     };
-    Ok(Done::Pasted(pasted))
+    Ok(Done::Pasted(pasted, aim.at))
+}
+
+pub(crate) fn is_late(chosen: Instant) -> bool {
+    chosen.elapsed() > LATEST
 }
 
 fn write(clipboard: &dyn Clipboard, formats: &[Format]) -> Result<(), Error> {
@@ -219,7 +225,7 @@ mod tests {
             };
             paste(&fake, &clip(), &aim, &Shared::default()).unwrap()
         };
-        assert!(matches!(paste_after(1), Done::Pasted(Pasted::Sent)));
+        assert!(matches!(paste_after(1), Done::Pasted(Pasted::Sent, _)));
         assert!(matches!(paste_after(3), Done::TooLate));
         assert_eq!(fake.calls(), ["remember_target", "write", "paste"]);
     }

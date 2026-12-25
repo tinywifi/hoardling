@@ -1,5 +1,5 @@
 use crate::cli::Command;
-use crate::clipboard::{self, Done, Requests};
+use crate::clipboard::{self, Done, Requests, is_late};
 use crate::direction::is_rtl;
 use crate::footer;
 use crate::instance::{Answer, wait_for_the_end};
@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -408,7 +408,7 @@ impl View {
             Reply::Preview(id, preview) => self.on_preview(id, preview),
             Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
             Reply::Changed => self.refresh(),
-            Reply::NotPasted(why) => self.explain(&why),
+            Reply::NotPasted(why, chosen) => self.explain(&why, chosen),
             Reply::Problem(text) => self.tell(&sentence(&text)),
             Reply::Stopped => {
                 let _ = slint::quit_event_loop();
@@ -418,27 +418,29 @@ impl View {
 
     fn on_clipboard(self: &Rc<Self>, done: Done) {
         match done {
-            Done::Pasted(Pasted::Sent) => {}
-            Done::Pasted(Pasted::OnlyCopied(why)) => {
+            Done::Pasted(Pasted::Sent, _) => {}
+            Done::Pasted(Pasted::OnlyCopied(why), chosen) => {
                 if why == Blocked::NeedsPermission && self.permission.get() != Permission::Asked {
                     self.permission.set(Permission::AskNext);
                 }
-                self.explain(only_copied(why));
+                self.explain(only_copied(why), chosen);
             }
-            // The window stays closed, since the person may be typing somewhere by now.
             Done::TooLate => self.tell(TOO_LATE),
             Done::TooLateToPaste => self.tell(TOO_LATE_TO_PASTE),
-            Done::NotPasted(e) => self.explain(&format!("Not pasted: {e}")),
+            Done::NotPasted(e, chosen) => self.explain(&format!("Not pasted: {e}"), chosen),
             Done::NotRead(e) => {
                 self.tell(&sentence(&format!("The last copy was not saved: {e}")));
             }
         }
     }
 
-    // A paste that did not work is told at once. The window was hidden for it, so it comes back.
-    fn explain(self: &Rc<Self>, text: &str) {
+    // A paste that did not work is told at once. The window was hidden for it, so it comes back,
+    // except when the person may already be typing somewhere else.
+    fn explain(self: &Rc<Self>, text: &str, chosen: Instant) {
         self.tell(&sentence(text));
-        self.show();
+        if !is_late(chosen) {
+            self.show();
+        }
     }
 
     fn on_key(&self, text: &str, held: &KeyboardModifiers, repeated: bool) -> bool {
@@ -781,6 +783,30 @@ mod tests {
     use crate::settings::Settings;
     use hoardling_sys::fake::Fake;
     use std::path::Path;
+
+    #[test]
+    fn a_late_paste_that_fails_leaves_the_window_closed() {
+        i_slint_backend_testing::init_no_event_loop();
+        let loaded = Settings::load(Path::new("no such folder"));
+        let store = Store::in_memory().unwrap();
+        let view = View::new(store, loaded, Box::new(Fake::default()), |_| {}).unwrap();
+        let answers: [fn(&Rc<View>, Instant); 3] = [
+            |view, at| view.on_clipboard(Done::NotPasted(Error::Busy, at)),
+            |view, at| {
+                let how = Pasted::OnlyCopied(Blocked::NoTarget);
+                view.on_clipboard(Done::Pasted(how, at));
+            },
+            |view, at| view.on_reply(Reply::NotPasted("it is gone".into(), at)),
+        ];
+        for answer in answers {
+            answer(&view, Instant::now() - Duration::from_secs(3));
+            assert!(!view.is_open());
+            assert!(!view.notice.take().is_empty());
+            answer(&view, Instant::now());
+            assert!(view.is_open());
+            view.close();
+        }
+    }
 
     #[test]
     fn a_key_waits_for_the_present_search_and_not_after_it_failed() {
