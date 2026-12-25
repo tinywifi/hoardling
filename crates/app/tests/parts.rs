@@ -53,8 +53,10 @@ slint::slint! {
         in-out property <int> separator;
         in-out property <string> own;
         in property <string> refusal: "That is not a name.";
+        in property <string> emptied;
         in property <bool> takes-nothing: true;
         in property <bool> preselected;
+        in property <string> subject: "first";
         in property <bool> code;
 
         callback edited(what: string);
@@ -144,6 +146,7 @@ slint::slint! {
                         text-line := TextLine {
                             help: root.helps[3];
                             preselected: root.preselected;
+                            subject: root.subject;
                             code: root.code;
                             held: root.held;
                             locked: root.locked;
@@ -168,6 +171,7 @@ slint::slint! {
                             add: root.add;
                             remove: root.remove;
                             refusal: root.refusal;
+                            emptied: root.emptied;
                             added(text) => { return root.add-entry(text); }
                             edited(index, was, text) => { return root.change-entry(index, was, text); }
                             removed(index, was) => { root.remove-entry(index, was); }
@@ -319,6 +323,7 @@ slint::slint! {
     export component Samples inherits Window {
         in property <bool> locked;
         in property <bool> fresh;
+        in property <bool> opens: true;
         callback did(what: string);
 
         preferred-width: 480px;
@@ -364,7 +369,7 @@ slint::slint! {
 
                 Notice {
                     text: "Sync is off.";
-                    opens: true;
+                    opens: root.opens;
                     opened => { root.did("bar"); }
                 }
 
@@ -433,6 +438,16 @@ slint::slint! {
                     text: root.name;
                     chosen => { root.did("word " + root.name); }
                 }
+
+                Switch {
+                    help: { label: root.name };
+                    edited => { root.did("switch " + root.name); }
+                }
+
+                Link {
+                    help: { label: root.name };
+                    opened => { root.did("link " + root.name); }
+                }
             }
         }
     }
@@ -441,6 +456,8 @@ slint::slint! {
     export component Paged inherits Window {
         in-out property <int> page;
         in property <string> question: "One clip?";
+        // Like a finger on any page that scrolls.
+        in property <bool> drags;
         in-out property <length> scrolled <=> list.content-y;
         in-out property <string> name;
         callback did(what: string);
@@ -458,7 +475,7 @@ slint::slint! {
                 page: root.page + root.question;
 
                 list := Flickable {
-                    mouse-drag-pan-enabled: false;
+                    mouse-drag-pan-enabled: root.drags;
                     content-height: 600px;
 
                     VerticalLayout {
@@ -2115,6 +2132,299 @@ fn a_new_page_stops_nothing_but_a_confirmation() {
     assert_eq!(pages.0.get_name(), "a b");
 }
 
+/// Slint holds a press on a page that can be dragged back for 100 ms. By then the page may be another.
+#[test]
+fn a_press_that_was_held_back_answers_no_new_question() {
+    i_slint_backend_testing::init_no_event_loop();
+    for (y, call) in [(14.0, "confirm"), (42.0, "row")] {
+        for (before, after) in [(30, 30), (30, 200), (30, 700), (90, 30), (150, 30)] {
+            let pages = Pages::second();
+            pages.0.set_drags(true);
+            pages.pointer(y, true);
+            wait(before);
+            pages.0.set_question("All 300 clips?".into());
+            for _ in 0..after / 10 {
+                wait(10);
+            }
+            pages.pointer(y, false);
+            wait(600);
+            assert_eq!(pages.calls(), [""; 0], "{call}, {before} and {after} ms");
+            pages.click(y);
+            wait(5);
+            assert_eq!(pages.calls(), [call], "{before} and {after} ms");
+        }
+    }
+}
+
+#[test]
+fn an_emptied_entry_says_how_to_remove_it() {
+    let fixture = Fixture::new();
+    // Something else on the page was refused before, and the screen has one sentence for all.
+    fixture.sheet.set_refusal("That is no number.".into());
+    fixture
+        .sheet
+        .set_emptied("Press Delete to remove it.".into());
+    let empty = || {
+        fixture.press(Key::Return);
+        fixture.select_all();
+        fixture.press(Key::Backspace);
+        fixture.press(Key::Return);
+    };
+    fixture.go_to_entry(Some(0));
+    empty();
+    assert_eq!(fixture.notes(), ["Press Delete to remove it."]);
+    // The screen never gets it. It might take an empty entry for one to be dropped.
+    assert_eq!(fixture.calls(), [""; 0]);
+
+    // Another text is refused for a reason of its own.
+    fixture.type_text("bad");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["change 0 KeePassXC.exe to bad"]);
+    assert_eq!(fixture.notes(), ["That is no number."]);
+    fixture.press(Key::Escape);
+
+    // A screen without the sentence shows what it showed before.
+    fixture.sheet.set_emptied("".into());
+    empty();
+    assert_eq!(fixture.notes(), ["That is no number."]);
+    assert_eq!(fixture.entries(), ["KeePassXC.exe", "mstsc.exe"]);
+}
+
+#[test]
+fn enter_with_another_key_confirms_nothing_on_a_new_page_either() {
+    i_slint_backend_testing::init_no_event_loop();
+    // A text field takes Enter whatever is held with it.
+    for held in [Key::Control, Key::Shift, Key::Alt, Key::Meta] {
+        let pages = Pages::second();
+        press(&pages.0, Key::Tab);
+        press(&pages.0, "a");
+        pages.0.invoke_restart();
+        let enter = || {
+            let text: SharedString = held.into();
+            send(&pages.0, WindowEvent::KeyPressed { text: text.clone() });
+            press(&pages.0, Key::Return);
+            send(&pages.0, WindowEvent::KeyReleased { text });
+        };
+        enter();
+        assert_eq!(pages.calls(), [""; 0], "{:?}", char::from(held));
+        wait(500);
+        enter();
+        assert_eq!(pages.calls(), ["accepted"], "{:?}", char::from(held));
+    }
+}
+
+#[test]
+fn a_refused_text_does_not_go_over_to_another_thing() {
+    let fixture = Fixture::new();
+    let value = || {
+        let line = fixture.find("Program for editing");
+        line.accessible_value().unwrap()
+    };
+    fixture.tab_to("Program for editing");
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), ["text bad"]);
+    // Another value of the same thing leaves it alone.
+    fixture.sheet.set_text("second.exe".into());
+    wait(1);
+    assert_eq!(value(), "bad");
+    // The screen shows the next thing in the same line.
+    fixture.sheet.set_subject("second".into());
+    wait(1);
+    assert_eq!(value(), "second.exe");
+    assert_eq!(fixture.notes(), [""; 0]);
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["accepted"]);
+}
+
+#[test]
+fn a_locked_list_without_entries_shows_the_focus() {
+    let (fixture, screen) = Fixture::drawn(480, 600);
+    while fixture.entries.row_count() > 0 {
+        fixture.entries.remove(0);
+    }
+    let accent = rgb(fixture.sheet.global::<Theme>().get_accent());
+    let ring = || {
+        let list = area_of(&fixture.part(AccessibleRole::List, "Apps to leave out"));
+        let picture = draw(&screen);
+        let rows = list.y as usize..(list.y + list.height) as usize;
+        let rows = rows.flat_map(|y| &picture[y * 480..(y + 1) * 480]);
+        rows.filter(|pixel| **pixel == accent).count() > 100
+    };
+    fixture.sheet.set_locked(true);
+    wait(1);
+    assert!(!ring());
+    fixture.tab_to("Apps to leave out");
+    // The box goes, and the focus stays.
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.described(), "Apps to leave out");
+    assert!(ring());
+}
+
+#[test]
+fn a_key_with_another_one_acts_on_nothing() {
+    let fixture = Fixture::new();
+    for (label, call) in [
+        ("Read text in images", "switch"),
+        ("Compact the history file", "button"),
+        ("What is never saved", "link"),
+        ("Apps to leave out", ""),
+    ] {
+        fixture.tab_to(label);
+        for held in [Key::Control, Key::Shift, Key::Alt, Key::Meta] {
+            for key in [Key::Space, Key::Return] {
+                fixture.with(held, key);
+                assert_eq!(fixture.calls(), [""; 0], "{label}");
+                assert!(!fixture.is_writing(), "{label}");
+            }
+        }
+        fixture.press(Key::Return);
+        if call.is_empty() {
+            assert!(fixture.is_writing());
+            fixture.press(Key::Escape);
+        } else {
+            assert_eq!(fixture.calls(), [call]);
+        }
+    }
+}
+
+#[test]
+fn a_refused_entry_stays_until_it_is_changed() {
+    let fixture = Fixture::new();
+    for (entry, label, call) in [
+        (None, "Add an app", "add bad"),
+        (Some(1), "Apps to leave out", "change 1 mstsc.exe to bad"),
+    ] {
+        fixture.go_to_entry(entry);
+        fixture.press(Key::Return);
+        fixture.select_all();
+        fixture.type_text("bad");
+        let field = || {
+            let field = fixture.part(AccessibleRole::TextInput, label);
+            field.accessible_value().unwrap()
+        };
+        // It is asked for once, and stays however far the focus goes.
+        for _ in 0..3 {
+            fixture.press(Key::Tab);
+            assert_eq!(field(), "bad", "{label}");
+            assert_eq!(fixture.notes(), ["That is not a name."], "{label}");
+        }
+        assert_eq!(fixture.calls(), [call]);
+        // A number that was typed in the meantime is handed over on the way back.
+        fixture.tab_to("Age");
+        fixture.select_all();
+        fixture.type_text("60");
+        fixture.tab_to("Apps to leave out");
+        assert_eq!(fixture.calls(), ["number 60"]);
+        assert_eq!(fixture.notes(), ["That is not a name."], "{label}");
+        fixture.sheet.set_number(50);
+        // It can be put right, or given up.
+        fixture.press(Key::End);
+        fixture.type_text("ly");
+        assert_eq!(field(), "badly");
+        assert_eq!(fixture.notes(), [""; 0]);
+        // The box that came with Tab goes first.
+        fixture.press(Key::Escape);
+        fixture.press(Key::Escape);
+        assert!(!fixture.is_writing(), "{label}");
+        fixture.press(Key::Tab);
+        assert_eq!(fixture.calls(), [""; 0]);
+    }
+
+    // The keys get to it as well when the screen gives the focus to the list or its heading is clicked.
+    fixture.go_to_entry(Some(1));
+    fixture.press(Key::Return);
+    fixture.select_all();
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    let list = area_of(&fixture.part(AccessibleRole::List, "Apps to leave out"));
+    fixture.click(list.x + 20.0, list.y + 14.0);
+    fixture.press(Key::End);
+    fixture.type_text("2");
+    fixture.press(Key::Return);
+    assert_eq!(
+        fixture.calls(),
+        ["change 1 mstsc.exe to bad", "change 1 mstsc.exe to bad2"]
+    );
+    assert!(!fixture.is_writing());
+
+    // There is one line to write in. Whoever goes on to another entry gives this one up.
+    fixture.press(Key::Return);
+    fixture.select_all();
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    fixture.calls();
+    let entry = area_of(&fixture.find("KeePassXC.exe"));
+    fixture.click(entry.x + 20.0, entry.y + 10.0);
+    let field = fixture.part(AccessibleRole::TextInput, "Apps to leave out");
+    assert_eq!(field.accessible_value().unwrap(), "KeePassXC.exe");
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), [""; 0]);
+
+    // Removing another one gives it up as well, and nothing is written into the wrong entry.
+    fixture.go_to_entry(Some(1));
+    fixture.press(Key::Return);
+    fixture.select_all();
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    fixture.calls();
+    fixture.point_at(&fixture.find("KeePassXC.exe"));
+    let remove = area_of(&fixture.find("Remove"));
+    fixture.click(remove.x + 10.0, remove.y + 10.0);
+    assert_eq!(fixture.calls(), ["remove 0 KeePassXC.exe"]);
+    assert!(!fixture.is_writing());
+    assert_eq!(fixture.entries(), ["bad2"]);
+}
+
+#[test]
+fn a_notice_that_opens_again_has_no_ring_without_the_focus() {
+    let drawn = Drawn::new(ColorScheme::Light);
+    let ring = rgb(drawn.samples.global::<Theme>().get_accent());
+    let has_ring = || drawn.colour(&drawn.part("Sync is off."), 0.0, 14.0) == ring;
+    for _ in 0..4 {
+        drawn.press(Key::Tab);
+    }
+    assert!(has_ring());
+    for opens in [false, true] {
+        drawn.samples.set_opens(opens);
+        let_act();
+        assert!(!has_ring(), "{opens}");
+    }
+    drawn.press(Key::Return);
+    assert_eq!(drawn.calls.take(), [""; 0]);
+}
+
+#[test]
+fn the_line_below_a_field_can_be_seen_under_the_pointer() {
+    let (fixture, screen) = Fixture::drawn(480, 440);
+    let theme = fixture.sheet.global::<Theme>();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        theme.set_wanted(scheme);
+        let number = fixture.part(AccessibleRole::Spinbox, "Age, days");
+        let fields = number
+            .query_descendants()
+            .match_inherits("Field")
+            .find_all();
+        let entry = area_of(&fixture.find("KeePassXC.exe"));
+        // The line of a field is its last row, and that of an entry stands five above its end.
+        let field = area_of(&fields[0]);
+        for (x, y) in [
+            (field.x + 4.0, field.y + field.height - 1.0),
+            (entry.x + 100.0, entry.y + entry.height - 5.0),
+        ] {
+            let colour = |y: f32| draw(&screen)[y as usize * 480 + x as usize];
+            fixture.move_to(200.0, 435.0);
+            assert_eq!(colour(y), rgb(theme.get_mark()));
+            fixture.move_to(x, y - 5.0);
+            let (line, ground) = (colour(y), colour(y - 3.0));
+            assert_eq!(ground, rgb(theme.get_hover()));
+            let ratio = contrast(line, ground);
+            assert!(ratio >= 3.0, "{ratio} in {scheme:?}");
+        }
+    }
+}
+
 #[test]
 fn a_page_that_stays_costs_nothing() {
     i_slint_backend_testing::init_no_event_loop();
@@ -2278,7 +2588,12 @@ fn a_control_acts_only_on_a_press_of_its_own() {
     assert_eq!(calls.take(), ["work"]);
 
     // The same place, but it stands for something else by now.
-    for y in [14.0, 64.0] {
+    let places = |kind: &str| {
+        let (window, _calls) = shifting();
+        let found = ElementHandle::find_by_element_type_name(&window, kind);
+        found.last().map(|part| area_of(&part).y + 8.0).unwrap()
+    };
+    for y in ["Button", "Word", "Switch", "Link"].map(places) {
         let (window, calls) = shifting();
         let position = LogicalPosition::new(12.0, y);
         send(&window, WindowEvent::PointerMoved { position });
@@ -2443,8 +2758,6 @@ fn list_keeps_an_entry_that_is_refused() {
     assert_eq!(fixture.calls(), [""; 0]);
     assert_eq!(fixture.entries(), ["KeePassXC.exe", "mstsc.exe"]);
     assert!(refused());
-    fixture.press(Key::Tab);
-    assert!(!refused());
 }
 
 #[test]
@@ -2681,6 +2994,18 @@ fn only_a_text_that_was_refused_has_the_colour_for_it() {
     assert!(!is_drawn());
     fixture.press(Key::Return);
     assert!(is_drawn());
+    // The reason is written in the red ink, below a number and in a list.
+    let is_red = |reason: &str| {
+        let area = area_of(&fixture.part(AccessibleRole::Text, reason));
+        let picture = draw(&screen);
+        let rows = area.y as usize..(area.y + area.height) as usize;
+        let mut inks = rows.flat_map(|y| {
+            let row = &picture[y * 480..(y + 1) * 480];
+            &row[area.x as usize..(area.x + area.width) as usize]
+        });
+        inks.any(|ink| ink.r > ink.g.saturating_add(80))
+    };
+    assert!(is_red("Takes 20 to 1000."));
     fixture.press(Key::Tab);
     assert!(!is_drawn());
     fixture.press(Key::Backtab);
@@ -2704,6 +3029,7 @@ fn only_a_text_that_was_refused_has_the_colour_for_it() {
     fixture.type_text("bad");
     fixture.press(Key::Return);
     assert!(is_drawn());
+    assert!(is_red("That is not a name."));
     click("mstsc.exe");
     assert!(fixture.is_writing());
     assert!(!is_drawn());
