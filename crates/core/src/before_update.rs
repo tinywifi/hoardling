@@ -153,6 +153,23 @@ mod tests {
     }
 
     #[test]
+    fn a_readable_copy_goes_when_the_key_has_opened_the_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(Store::open(&path).unwrap());
+        let key = lock::encrypt(&path, "a password").unwrap();
+        // It could not be deleted then, and its time is not over.
+        let readable = free_name(&path, WHY);
+        std::fs::write(&readable, "SQLite format 3\0 and clips").unwrap();
+        assert_eq!(lock::plain_copy(&path), Some(readable));
+        let conn = Connection::open(&path).unwrap();
+        key.apply(&conn).unwrap();
+        drop(Store::setup(conn).unwrap());
+        assert_eq!(lock::plain_copy(&path), None);
+        assert!(deletable(&path).is_empty());
+    }
+
+    #[test]
     fn the_copy_of_an_encrypted_history_is_encrypted_and_opens_with_its_key_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clips.db");

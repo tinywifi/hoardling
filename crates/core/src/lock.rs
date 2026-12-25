@@ -314,12 +314,19 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
 
 /// A readable copy beside the encrypted history that could not be deleted, for example because
 /// another program has it open. To be asked after `encrypt`, after a `decrypt` that failed, and
-/// after every `clean_up` that does not say `Plain`, which has tried again to delete it.
+/// after every `clean_up` that does not say `Plain`, which has tried again to delete it. One from
+/// before an update goes only when the store has opened the history with its key.
+///
+/// Does not open the history itself, see `is_encrypted`, so that may be open.
 pub fn plain_copy(db: &Path) -> Option<PathBuf> {
+    // Without a key file the history was never encrypted, and its beginning is damaged.
+    let encrypted = KeyFile::read(db).is_ok();
+    let copies = encrypted.then(|| before_update::asides(db));
+    let copies = copies.into_iter().flatten().filter(|aside| aside.is_copy);
     [".old", ".new"]
         .map(|suffix| beside(db, suffix))
         .into_iter()
-        .chain(readable_copies(db))
+        .chain(copies.map(|copy| copy.path))
         .find(|copy| is_plain(copy).unwrap_or(true))
 }
 
@@ -338,6 +345,9 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
     step(5);
     // The new history is in place, so nothing from here on may count as a failure.
     let _ = finish_or_undo(db);
+    if to.is_some() {
+        let _ = delete_readable_copies(db);
+    }
     Ok(())
 }
 
@@ -408,7 +418,7 @@ fn finish_or_undo(db: &Path) -> Result<(), LockError> {
         fs::rename(&old, db)?;
     }
     // Files that cannot be deleted now are tried again the next time.
-    let _ = delete_leftovers(db, &old).and_then(|()| delete_readable_copies(db));
+    let _ = delete_leftovers(db, &old);
     Ok(())
 }
 
@@ -438,24 +448,15 @@ fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
     new_is_gone
 }
 
-// A copy from before an update can also be from before the encryption. Without a key file the
-// history was never encrypted: its beginning is damaged, and the copy can be all that is left.
-fn readable_copies(db: &Path) -> Vec<PathBuf> {
-    if KeyFile::read(db).is_err() || !is_encrypted(db).unwrap_or(false) {
-        return Vec::new();
-    }
-    let copies = before_update::deletable(db)
-        .into_iter()
-        .map(|copy| copy.path);
-    copies.filter(|c| is_plain(c).unwrap_or(true)).collect()
-}
-
-fn delete_readable_copies(db: &Path) -> io::Result<()> {
-    for copy in readable_copies(db) {
-        for ending in ["-wal", "-shm"] {
-            remove(&beside(&copy, ending))?;
+/// Deletes the copies from before an update that are also from before the encryption. Only where a
+/// key has opened the history: without that its beginning may be damaged, and such a copy can be
+/// all that is left.
+pub(crate) fn delete_readable_copies(db: &Path) -> io::Result<()> {
+    for copy in before_update::deletable(db) {
+        if copy.made.is_none() || is_plain(&copy.path).unwrap_or(false) {
+            discard(&copy.path, true)?;
+            before_update::remove(&copy.path)?;
         }
-        discard(&copy, true)?;
     }
     Ok(())
 }

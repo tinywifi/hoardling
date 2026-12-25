@@ -100,7 +100,8 @@ it holds that key, wrapped with the password, and with the login as well if that
 switched on. A new password rewrites only this small file. Turning encryption on or
 off writes a second history, checks it and swaps it in, so a crash or a full disk
 leaves the old one in place. The readable file is then overwritten and deleted,
-and so is a readable copy from before an update. Solid-state disks, snapshots and
+and so is a readable copy from before an update, except where such a copy has to
+stay, see below. Solid-state disks, snapshots and
 backups can still hold parts of them. So can the free space of the disk, because
 SQLite deletes its log without overwriting it. Older files stay readable as they
 are: histories that were set aside (`*.damaged-*`, `*.kept-*`, `*.left-*`), backups

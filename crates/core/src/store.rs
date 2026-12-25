@@ -1,5 +1,6 @@
 use crate::before_update;
 use crate::expire::Picked;
+use crate::lock::delete_readable_copies;
 use crate::search::{StopAt, one_i, read_head};
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
@@ -1128,6 +1129,11 @@ impl Store {
         let (created, saved_before_update) = migrate(&conn, MIGRATIONS)?;
         if let Some(path) = path_of(&conn) {
             before_update::delete_old(path, saved_before_update.as_deref(), now_ms());
+            let has_key: String = conn.query_row("PRAGMA cipher_status", [], |r| r.get(0))?;
+            if has_key == "1" {
+                // What cannot be deleted is for `plain_copy` to tell.
+                let _ = delete_readable_copies(path);
+            }
         }
         let store = Store {
             conn,

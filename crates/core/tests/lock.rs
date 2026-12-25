@@ -617,20 +617,44 @@ fn a_readable_copy_from_before_an_update_goes_too() {
     encrypt(&db, PASSWORD).unwrap();
     assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
 
-    // One that could not be deleted then, beside one from after the encryption.
+    // One that could not be deleted then, beside one from after the encryption. It
+    // goes once the key has opened the history, see `before_update`.
     place_readable();
     fs::copy(&db, copy("2")).unwrap();
     fs::copy(dir.path().join("h.db.key"), copy("2.key")).unwrap();
     assert_eq!(plain_copy(&db), Some(copy("1")));
-    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
-    assert_eq!(plain_copy(&db), None);
+}
+
+#[test]
+fn a_readable_copy_stays_beside_a_history_that_was_set_aside_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = dir.path().join("h.db.before-update-1");
+    fs::copy(&db, &copy).unwrap();
+    fs::copy(&db, dir.path().join("h.db.damaged-2")).unwrap();
+    encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(plain_copy(&db), Some(copy));
+}
+
+#[test]
+fn encrypting_deletes_what_a_crash_has_left_of_a_copy_but_none_that_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = |made: &str| dir.path().join(format!("h.db.before-update-{made}"));
+    for left in ["new", "new-wal", "1-wal"] {
+        fs::write(copy(left), "SQLite format 3\0 and clips").unwrap();
+    }
+    fs::create_dir(copy("2")).unwrap();
+    fs::write(copy("2-wal"), "may be encrypted").unwrap();
+    encrypt(&db, PASSWORD).unwrap();
     let left = [
         "h.db",
         "h.db.before-update-2",
-        "h.db.before-update-2.key",
+        "h.db.before-update-2-wal",
         "h.db.key",
     ];
     assert_eq!(files(dir.path()), left);
+    assert_eq!(plain_copy(&db), Some(copy("2")));
 }
 
 #[test]
@@ -646,4 +670,29 @@ fn a_history_with_a_damaged_beginning_keeps_its_copy() {
     assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
     assert!(copy.exists());
     assert_eq!(plain_copy(&db), None);
+
+    // One can be left from an encryption that was cut short, or from another history.
+    let other = tempfile::tempdir().unwrap();
+    encrypted(other.path());
+    fs::copy(other.path().join("h.db.key"), dir.path().join("h.db.key")).unwrap();
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert_eq!(plain_copy(&db), Some(copy));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn asking_for_a_readable_copy_keeps_the_locks_of_the_history() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let store = open(&db, Some(&key));
+    store
+        .execute_batch("PRAGMA journal_mode = WAL; UPDATE clips SET data = x'00' WHERE id = 1")
+        .unwrap();
+    let inode = format!(":{} ", fs::metadata(&db).unwrap().ino());
+    // Under load a line can be missing from one reading of it.
+    let locked = || (0..20).any(|_| fs::read_to_string("/proc/locks").unwrap().contains(&inode));
+    assert!(locked());
+    assert_eq!(plain_copy(&db), None);
+    assert!(locked());
 }
