@@ -148,33 +148,33 @@ component KeyHelp inherits Described {
 export component MainWindow inherits Window {
     // Set a new model for every search, which goes back to the selection. For any other change, change
     // the model in place: a list that a person has scrolled then stays where it is.
-    in property <[ClipRow]> rows <=> Clips.rows;
+    in-out property <[ClipRow]> rows <=> Clips.rows;
     // With several clips marked, this is the one that was picked last, and it is one of them.
     in-out property <int> selected <=> Clips.selected;
     // On a screen that is searched it belongs to that one.
     in-out property <string> query <=> TextTools.typed;
     // "12 / 140" for a search and "140" otherwise, or empty. The app writes it, because a search may
     // stop counting: "200+ / 14,000".
-    in property <string> count <=> Clips.count;
+    in-out property <string> count <=> Clips.count;
     // What a screen reader is told instead of the selected clip while it is not empty: "12 matches" half
     // a second after the last key of a search, and "3 clips selected" when the marks change. Moving on
     // with an arrow key or the mouse empties it.
     in-out property <string> status <=> Clips.status;
-    in property <PreviewData> preview <=> Clips.preview;
+    in-out property <PreviewData> preview <=> Clips.preview;
     // The room for an image in pixels of the screen. Larger ones are best scaled down beforehand.
     out property <physical-length> preview-width <=> Clips.preview-width;
     out property <physical-length> preview-height <=> Clips.preview-height;
-    in property <string> notice <=> Clips.notice;
+    in-out property <string> notice <=> Clips.notice;
     // The rows are still being looked up, so an empty list means nothing yet.
-    in property <bool> loading <=> Clips.loading;
+    in-out property <bool> loading <=> Clips.loading;
     // What the footer shows while there is no notice, the most important first. Without room for all
     // of them, the last ones are left out.
-    in property <[KeyHint]> keys <=> Clips.keys;
+    in-out property <[KeyHint]> keys <=> Clips.keys;
     // The words and the key of the button for the settings. cues::key_hint makes them.
-    in property <KeyHint> settings <=> Clips.settings;
+    in-out property <KeyHint> settings <=> Clips.settings;
     // What the first nine rows on screen show in the place of their age while Control or Cmd is held,
     // an empty text for a row without a key.
-    in property <[string]> row-keys <=> Clips.row-keys;
+    in-out property <[string]> row-keys <=> Clips.row-keys;
 
     // Every key press comes here first. True means that it is dealt with, false leaves it to the
     // search field. The window has no keys of its own.
@@ -189,7 +189,7 @@ export component MainWindow inherits Window {
     callback command <=> Clips.command;
     callback preview-resized();
     // Breaks the lines of a preview of code. The app answers with cues::wrap_code.
-    callback wrap-code <=> Clips.wrap-code;
+    pure callback wrap-code <=> Clips.wrap-code;
     callback dismissed();
 
     out property <bool> searching: input.has-focus;

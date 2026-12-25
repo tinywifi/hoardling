@@ -379,7 +379,7 @@ mod tests {
         let mut opened = open(&places, OpenAt::Centre, ON_MAIN);
         let rect = Rect::new(1.0, 2.0, 800.0, 500.0);
         assert_eq!(
-            places.open::<Physical>(OpenAt::Last, &[], || None, None),
+            places.open::<Physical>(LookName::Sheet, OpenAt::Last, &[], || None, None),
             None
         );
         assert!(!places.keep(&[], &mut opened, rect));
