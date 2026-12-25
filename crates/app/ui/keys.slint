@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Keys, Label, QuietLabel } from "parts.slint";
+import { Chord, Keys, Label, QuietLabel, Word } from "parts.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
 export struct KeyRow {
@@ -16,6 +16,8 @@ export struct KeyRow {
     changed: bool,
     // A warning about the key, or why it does not work.
     note: string,
+    // The note says that the key does not work.
+    broken: bool,
 }
 
 export struct KeyWords {
@@ -54,27 +56,6 @@ export global KeyList {
     // Leaves the recorder without setting a key.
     callback cancel();
     callback replace();
-}
-
-// A word to click on, for what the keys do without it.
-component Word inherits TouchArea {
-    in property <string> text;
-    in property <color> ink: Theme.quiet;
-
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
-
-    HorizontalLayout {
-        padding-left: 4px;
-        padding-right: 4px;
-
-        QuietLabel {
-            accessible-role: none;
-            text: root.text;
-            color: root.has-hover ? Theme.text : root.ink;
-        }
-    }
 }
 
 component Line inherits VerticalLayout {
@@ -143,13 +124,15 @@ component Line inherits VerticalLayout {
 
                         if row.pointed && !root.recording && !root.data.key.is-empty: Word {
                             text: KeyList.words.remove;
-                            ink: root.faint;
-                            clicked => { KeyList.remove(root.data.id, root.data.key); }
+                            marked: root.selected;
+                            subject: root.data.id;
+                            chosen => { KeyList.remove(root.data.id, root.data.key); }
                         }
                         if row.pointed && !root.recording && root.data.changed: Word {
                             text: KeyList.words.standard;
-                            ink: root.faint;
-                            clicked => { KeyList.reset(root.data.id); }
+                            marked: root.selected;
+                            subject: root.data.id;
+                            chosen => { KeyList.reset(root.data.id); }
                         }
 
                         if !root.recording: TouchArea {
@@ -162,10 +145,9 @@ component Line inherits VerticalLayout {
                                     text: KeyList.words.none;
                                     color: root.faint;
                                 }
-                                if !root.data.key.is-empty: Label {
-                                    accessible-role: none;
+                                if !root.data.key.is-empty: Chord {
                                     text: root.data.key;
-                                    color: root.ink;
+                                    marked: root.selected;
                                 }
                             }
                         }
@@ -178,11 +160,13 @@ component Line inherits VerticalLayout {
                         }
                         if root.recording && KeyList.replaceable: Word {
                             text: KeyList.words.replace;
-                            clicked => { KeyList.replace(); }
+                            subject: root.data.id;
+                            chosen => { KeyList.replace(); }
                         }
                         if root.recording: Word {
                             text: KeyList.words.cancel;
-                            clicked => { KeyList.cancel(); }
+                            subject: root.data.id;
+                            chosen => { KeyList.cancel(); }
                         }
                     }
 
@@ -204,7 +188,7 @@ component Line inherits VerticalLayout {
                                 if !root.recording: QuietLabel {
                                     accessible-role: none;
                                     text: root.data.note;
-                                    color: root.faint;
+                                    color: root.selected ? Theme.on-accent : root.data.broken ? Theme.wrong : Theme.quiet;
                                     wrap: word-wrap;
                                 }
                                 if root.recording: QuietLabel {

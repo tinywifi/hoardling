@@ -117,7 +117,7 @@ export component Changes inherits Described {
         }
     }
 
-    function scroll-by(way: length) {
+    public function scroll-by(way: length) {
         view.content-y = (view.content-y - way).clamp(min(0px, view.height - view.content-height), 0px);
     }
 

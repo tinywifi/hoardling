@@ -8,6 +8,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use changes::ChangeRows;
+use hoardling::edit_view::{Comparison, comparison};
 use hoardling::lang::Lang;
 use hoardling::scripts::{Listed, Report, Said, Scripts, Switches, Use};
 use hoardling_core::script::{Outcome, ScriptClip};
@@ -24,8 +26,9 @@ slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Descriptions, Help } from "../ui/describe.slint";
     import { ScriptChange, ScriptList, ScriptRow, ScriptWords, ScriptsScreen } from "../ui/scripts.slint";
+    import { ChangeKind, ChangeLine, ChangeRow } from "../ui/changes.slint";
 
-    export { Help, ScriptChange, ScriptList, ScriptRow, ScriptWords, Theme }
+    export { ChangeKind, ChangeLine, ChangeRow, Help, ScriptChange, ScriptList, ScriptRow, ScriptWords, Theme }
 
     export component Frame inherits Window {
         out property <bool> previewing: screen.previewing;
@@ -59,10 +62,16 @@ slint::slint! {
     }
 }
 
+// The rows of the comparison, as the comparison screen makes them.
+#[path = "clip_screens/changes.rs"]
+#[allow(dead_code)]
+mod changes;
+
 // What the feature task copies from here on: how the global is filled and what each callback does.
 
 struct App {
     lang: Lang,
+    language: String,
     scripts: Scripts,
     folder: std::path::PathBuf,
     /// What the settings allow. The names of the scripts that are off are in `off`.
@@ -72,6 +81,8 @@ struct App {
     clip: ScriptClip,
     /// How the last run of a script ended, and what it told.
     last: HashMap<String, (String, Option<Report>)>,
+    /// The settings that a notice asked to open.
+    opened: Vec<&'static str>,
     /// A run that waits for a yes.
     pending: Option<(String, ScriptClip)>,
 }
@@ -97,6 +108,7 @@ fn words(lang: &Lang) -> ScriptWords {
         edit: say("scripts.edit"),
         now: say("scripts.now"),
         after: say("scripts.after"),
+        change: say("scripts.change"),
     }
 }
 
@@ -115,12 +127,14 @@ impl App {
         let problem = listed.problem.map(|fault| fault.sentence(&self.lang));
         let (result, said) = self.last.get(&listed.name).cloned().unwrap_or_default();
         let said = said.map_or_else(String::new, |report| report.sentence(&self.lang));
+        let failed = result == self.say("scripts.result.failed");
         let cannot_run = problem.is_some().then(|| self.say("scripts.cannot-run"));
         ScriptRow {
             help: help(listed.name, self.say(&format!("scripts.runs.{used}"))),
             used: self.say(&format!("scripts.use.{used}")).into(),
-            state: cannot_run.unwrap_or_default().into(),
+            state: cannot_run.clone().unwrap_or_default().into(),
             result: result.into(),
+            wrong: cannot_run.is_some() || failed,
             on: listed.on,
             can_run: self.switches.scripts
                 && listed.on
@@ -155,6 +169,7 @@ fn refill(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
     let marked = model.row_data(list.get_current() as usize);
     list.set_off(!app.switches.scripts);
     list.set_notice(app.notice().into());
+    list.set_notice_opens(app.switches.scripts && !app.switches.elevated);
     match app.rows() {
         Ok(rows) => {
             let current = marked.and_then(|marked| {
@@ -190,6 +205,8 @@ fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
         .on_demand(name, clip.clone(), switches, &programs, &Instant::now);
     let named = |key: &str| app.lang.say(key, &[("name", name)]);
     let mut changes = Vec::new();
+    let mut lines = None;
+    let mut drops = false;
     let mut heading = String::new();
     // An error stands on the row, so the line under the list does not say it again.
     let mut message = String::new();
@@ -197,13 +214,19 @@ fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
     if !ran.failed && ran.error.is_none() {
         match ran.outcome {
             Outcome::Skip => {
+                drops = true;
                 heading = named("scripts.would-drop");
                 result = "dropped";
                 app.pending = None;
             }
             Outcome::Keep(changed) => {
+                if clip.text != changed.text
+                    && let Comparison::Rows(rows) =
+                        comparison(clip.text.as_deref(), changed.text.as_deref())
+                {
+                    lines = Some(ChangeRows::new(rows, Lang::new(&app.language, &[])));
+                }
                 for (what, before, after) in [
-                    ("scripts.what-text", &clip.text, &changed.text),
                     ("scripts.what-title", &clip.title, &changed.title),
                     ("scripts.what-group", &clip.group, &changed.group),
                 ] {
@@ -215,7 +238,7 @@ fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
                         });
                     }
                 }
-                if changes.is_empty() {
+                if changes.is_empty() && clip.text == changed.text {
                     message = named("scripts.no-change");
                     result = "unchanged";
                 } else {
@@ -231,6 +254,10 @@ fn run(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>, name: &str) {
     refill(frame, app, model);
     list.set_message(message.into());
     list.set_changes(ModelRc::new(VecModel::from(changes)));
+    let firsts = lines.as_ref().map(|rows| rows.firsts().to_vec());
+    list.set_line_changes(ModelRc::new(VecModel::from(firsts.unwrap_or_default())));
+    list.set_lines(lines.map_or_else(ModelRc::default, ModelRc::new));
+    list.set_drops(drops);
     list.set_preview(heading.into());
 }
 
@@ -238,6 +265,8 @@ fn close_question(frame: &Frame) {
     let list = frame.global::<ScriptList>();
     list.set_preview("".into());
     list.set_changes(ModelRc::default());
+    list.set_line_changes(ModelRc::default());
+    list.set_lines(ModelRc::default());
 }
 
 /// The script that the example button writes.
@@ -257,6 +286,7 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>
         list.set_folder_help(help(say("scripts.folder"), say("scripts.folder-text")));
         list.set_example_help(help(say("scripts.example"), say("scripts.example-text")));
         list.set_apply_help(help(say("scripts.apply"), say("scripts.apply-text")));
+        list.set_lines_help(help(say("scripts.what-text"), String::new()));
         list.set_discard_help(help(say("scripts.discard"), say("scripts.discard-text")));
         let entry = hoardling::help::entry("scripts").unwrap();
         list.set_switch_help(help(
@@ -292,6 +322,8 @@ fn connect(frame: &Frame, app: &Rc<RefCell<App>>, model: &Rc<VecModel<ScriptRow>
         }
         refill(&weak.unwrap(), &mut app, &m);
     });
+    let a = app.clone();
+    list.on_open_setting(move || a.borrow_mut().opened.push("outside-programs"));
     let (weak, a, m) = (frame.as_weak(), app.clone(), model.clone());
     list.on_turn_on(move || {
         let mut app = a.borrow_mut();
@@ -327,7 +359,7 @@ const FILES: [(&str, &str); 5] = [
     ),
     (
         "quote for mail.rhai",
-        "// use: demand\nif clip.text != () {\n    let t = clip.text;\n    t.replace(\"\\n\", \"\\n> \");\n    clip.text = \"> \" + t;\n}\n",
+        "// use: demand\nif clip.text != () {\n    clip.text = \"> \" + replace(clip.text, \"\\n\", \"\\n> \");\n}\n",
     ),
     (
         "sort lines.rhai",
@@ -370,6 +402,7 @@ impl Fixture {
         let frame = Frame::new().unwrap();
         let app = Rc::new(RefCell::new(App {
             lang: Lang::new(language, &[]),
+            language: language.into(),
             scripts: Scripts::new(folder.path()),
             folder: folder.path().join("scripts"),
             switches: Switches {
@@ -387,6 +420,7 @@ impl Fixture {
             },
             last: HashMap::new(),
             pending: None,
+            opened: Vec::new(),
         }));
         let model = Rc::new(VecModel::default());
         connect(&frame, &app, &model);
@@ -527,9 +561,15 @@ fn a_run_asks_before_it_changes_the_clip() {
     assert!(fixture.frame.get_can_run());
     fixture.press(Key::Return);
     assert!(fixture.frame.get_previewing());
-    let change = fixture.list().get_changes().row_data(0).unwrap();
-    assert_eq!(change.before, CLIP);
-    assert!(change.after.starts_with("> Could"), "{}", change.after);
+    let spoken: Vec<_> = fixture
+        .list()
+        .get_lines()
+        .iter()
+        .map(|r| r.spoken)
+        .collect();
+    assert!(spoken[0].starts_with("Changed: Could"), "{}", spoken[0]);
+    assert!(spoken[0].contains("> Could"), "{}", spoken[0]);
+    assert_eq!(fixture.list().get_changes().row_count(), 0);
     assert_eq!(fixture.app.borrow().clip.text.as_deref(), Some(CLIP));
 
     // The focus is on the answer that changes nothing.
@@ -692,15 +732,46 @@ fn the_keys_scroll_a_long_question() {
     fixture.app.borrow_mut().clip.text = Some(CLIP.repeat(30));
     fixture.go_to("quote for mail");
     fixture.press(Key::Return);
-    let top = || {
-        let before = fixture.find(&format!("Text, now: {}", CLIP.repeat(30)));
-        before.unwrap().absolute_position().y
+    let shown = || {
+        let rows = fixture.rows_in_view();
+        let at = |row: &ElementHandle| (row.accessible_label(), row.absolute_position().y);
+        rows.iter().map(at).collect::<Vec<_>>()
     };
-    let start = top();
+    let start = shown();
     fixture.press(Key::PageDown);
-    assert!(top() < start);
+    assert_ne!(shown(), start);
     fixture.press(Key::PageUp);
-    assert_eq!(top(), start);
+    assert_eq!(shown(), start);
+}
+
+#[test]
+fn a_change_of_the_title_alone_is_one_line_and_a_dropped_clip_is_not_the_filled_answer() {
+    let fixture = Fixture::new(&[
+        ("name.rhai", "// use: demand\nclip.title = \"Mail\";\n"),
+        ("throw away.rhai", "// use: demand\nskip();\n"),
+    ]);
+    fixture.go_to("name");
+    fixture.press(Key::Return);
+    let change = fixture.list().get_changes().row_data(0).unwrap();
+    assert_eq!((&*change.before, &*change.after), ("", "Mail"));
+    assert_eq!(fixture.list().get_lines().row_count(), 0);
+    assert!(!fixture.list().get_drops());
+    fixture.press(Key::Escape);
+    wait(2);
+    fixture.go_to("throw away");
+    fixture.press(Key::Return);
+    assert!(fixture.list().get_drops());
+}
+
+#[test]
+fn the_notice_opens_the_setting_it_names() {
+    let fixture = Fixture::new(&FILES);
+    let notice = fixture.app.borrow().notice();
+    let change = fixture.app.borrow().say("scripts.change");
+    let bar = fixture.find(&format!("{notice} {change}")).unwrap();
+    bar.invoke_accessible_default_action();
+    wait(1);
+    assert_eq!(fixture.app.borrow().opened, ["outside-programs"]);
 }
 
 #[test]

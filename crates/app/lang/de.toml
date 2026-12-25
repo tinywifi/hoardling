@@ -1081,6 +1081,7 @@ enter = "{keys} darf nur einfügen, kopieren oder öffnen."
 
 # Die Seite mit den Skripten.
 [say.scripts]
+change = "Ändern"
 list = "Skripte"
 empty = "Ein Skript kann einen Clip beim Kopieren, beim Einfügen oder auf Wunsch ändern, einordnen oder verwerfen. Legen Sie das Beispiel an, um eines zu sehen, und ändern Sie es nach Belieben."
 off = "Skripte sind ausgeschaltet, daher läuft keines."

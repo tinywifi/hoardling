@@ -146,6 +146,7 @@ impl App {
             key: shown.unwrap_or_default().into(),
             changed: *target == Target::Window && keys != Some(standard.as_str()),
             note: note.into(),
+            broken: problem.is_some(),
         }
     }
 
@@ -159,6 +160,7 @@ impl App {
             key: shown.unwrap_or_default().into(),
             changed: chord != Keymap::default().chord(id),
             note: "".into(),
+            broken: false,
         }
     }
 

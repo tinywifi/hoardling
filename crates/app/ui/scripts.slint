@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Keys, Label, QuietLabel, Switch } from "parts.slint";
+import { Button, Dot, Keys, Label, Notice, QuietLabel, Switch, Word } from "parts.slint";
+import { ChangeRow, Changes } from "changes.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
 export struct ScriptRow {
@@ -17,6 +18,8 @@ export struct ScriptRow {
     can-run: bool,
     // Its own switch.
     on: bool,
+    // It cannot run, or its last run failed.
+    wrong: bool,
 }
 
 // One thing a script would change.
@@ -34,6 +37,8 @@ export struct ScriptWords {
     edit: string,
     now: string,
     after: string,
+    // At the end of the notice, if it names a setting.
+    change: string,
 }
 
 export global ScriptList {
@@ -46,11 +51,20 @@ export global ScriptList {
     in property <Help> example-help;
     // Something that limits all scripts, such as running as administrator.
     in property <string> notice;
+    // The notice names a setting that can be opened.
+    in property <bool> notice-opens;
     // What the last thing asked for here ended in.
     in property <string> message;
     // A run that waits for a yes. Nothing is shown while the heading is empty.
     in property <string> preview;
+    // Title and group, a line each.
     in property <[ScriptChange]> changes;
+    // The text, with what differs. Empty if the text stays.
+    in property <[ChangeRow]> lines;
+    in property <[int]> line-changes;
+    in property <Help> lines-help;
+    // The answer "apply" would drop the clip.
+    in property <bool> drops;
     in property <Help> apply-help;
     in property <Help> discard-help;
 
@@ -62,29 +76,9 @@ export global ScriptList {
     callback switch(name: string, on: bool);
     callback apply();
     callback discard();
+    callback open-setting();
 }
 
-component Word inherits TouchArea {
-    in property <string> text;
-    in property <color> ink: Theme.quiet;
-
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
-
-    HorizontalLayout {
-        padding-left: 4px;
-        padding-right: 4px;
-
-        QuietLabel {
-            accessible-role: none;
-            text: root.text;
-            color: root.has-hover ? Theme.text : root.ink;
-        }
-    }
-}
-
-// The switch of `parts.slint` without its label, at the end of a row.
 component Toggle inherits TouchArea {
     in property <string> label;
     in property <bool> on;
@@ -188,15 +182,20 @@ component Line inherits Described {
 
                     if root.pointed && root.data.can-run: Word {
                         text: ScriptList.words.run;
-                        ink: root.faint;
-                        clicked => { root.run(); }
+                        marked: root.current;
+                        subject: root.data.help.label;
+                        chosen => { root.run(); }
                     }
                     if root.pointed: Word {
                         text: ScriptList.words.edit;
-                        ink: root.faint;
-                        clicked => { root.edit(); }
+                        marked: root.current;
+                        subject: root.data.help.label;
+                        chosen => { root.edit(); }
                     }
 
+                    if root.data.wrong: Dot {
+                        marked: root.current;
+                    }
                     if !root.data.state.is-empty: QuietLabel {
                         accessible-role: none;
                         text: root.data.state;
@@ -225,7 +224,7 @@ component Line inherits Described {
                     QuietLabel {
                         accessible-role: none;
                         text: root.data.problem;
-                        color: root.ink;
+                        color: root.current ? Theme.on-accent : Theme.wrong;
                         wrap: word-wrap;
                     }
                 }
@@ -236,36 +235,6 @@ component Line inherits Described {
 
 component Sentence inherits Label {
     wrap: word-wrap;
-}
-
-// A clip text before or after.
-component Sheet inherits VerticalLayout {
-    in property <string> heading;
-    in property <string> text;
-
-    spacing: 4px;
-
-    QuietLabel { text: root.heading; }
-
-    Rectangle {
-        border-radius: Theme.radius;
-        border-width: 1px;
-        border-color: Theme.line;
-
-        VerticalLayout {
-            padding: Theme.gap;
-            padding-top: 4px;
-            padding-bottom: 4px;
-
-            Text {
-                text: root.text;
-                color: Theme.text;
-                font-size: Theme.body;
-                wrap: word-wrap;
-                accessible-label: root.heading + ": " + root.text;
-            }
-        }
-    }
 }
 
 export component ScriptsScreen inherits Rectangle {
@@ -295,7 +264,6 @@ export component ScriptsScreen inherits Rectangle {
     // The question takes the focus and gives it back.
     changed previewing => {
         Describe.forget();
-        page.content-y = 0;
         later.running = true;
     }
     later := Timer {
@@ -377,10 +345,14 @@ export component ScriptsScreen inherits Rectangle {
         }
 
         if !ScriptList.notice.is-empty: VerticalLayout {
-            padding-left: Theme.edge;
+            padding-left: Theme.gap;
             padding-right: Theme.rail;
 
-            Sentence { text: ScriptList.notice; }
+            Notice {
+                text: ScriptList.notice;
+                word: ScriptList.notice-opens ? ScriptList.words.change : "";
+                opened => { ScriptList.open-setting(); }
+            }
         }
 
         Rectangle {
@@ -513,67 +485,53 @@ export component ScriptsScreen inherits Rectangle {
                 }
                 return accept;
             }
-            // The focus stays on the answers, so the arrows are free to scroll.
-            if Keys.alone(event) && (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.PageUp || event.text == Key.PageDown) {
-                let step = event.text == Key.UpArrow || event.text == Key.DownArrow ? Theme.row : page.height - Theme.row;
-                let down = event.text == Key.DownArrow || event.text == Key.PageDown;
-                page.content-y = (page.content-y + (down ? -step : step)).clamp(min(0px, page.height - page.content-height), 0px);
+            // The focus stays on the answers, so the arrows are free for the text.
+            if Keys.alone(event) && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                if ScriptList.lines.length > 0 {
+                    lines.go(event.text == Key.UpArrow ? -1 : 1);
+                }
+                return accept;
+            }
+            if Keys.alone(event) && (event.text == Key.PageUp || event.text == Key.PageDown) {
+                if ScriptList.lines.length > 0 {
+                    lines.scroll-by((event.text == Key.PageUp ? -1 : 1) * (lines.height - Theme.row));
+                }
                 return accept;
             }
             return reject;
         }
 
         VerticalLayout {
-            padding: Theme.gap;
-            padding-left: Theme.edge;
-            padding-right: Theme.rail;
+            padding-top: Theme.gap;
+            padding-bottom: Theme.gap;
             spacing: Theme.gap;
 
-            Sentence { text: ScriptList.preview; }
+            VerticalLayout {
+                padding-left: Theme.edge;
+                padding-right: Theme.rail;
+                spacing: 4px;
 
-            Rectangle {
-                vertical-stretch: 1;
-                min-height: 0;
-
-                page := Flickable {
-                    content-height: sheets.preferred-height;
-
-                    sheets := VerticalLayout {
-                        x: 0;
-                        y: 0;
-                        width: page.width - Theme.rail;
-                        height: self.preferred-height;
-                        alignment: start;
-                        spacing: Theme.gap;
-
-                        for change in ScriptList.changes: VerticalLayout {
-                            spacing: 4px;
-
-                            Sheet {
-                                heading: change.what + ", " + ScriptList.words.now;
-                                text: change.before;
-                            }
-                            Sheet {
-                                heading: change.what + ", " + ScriptList.words.after;
-                                text: change.after;
-                            }
-                        }
-                    }
-                }
-
-                Fade {
-                    content: page.content-height;
-                    offset: page.content-y;
-                }
-
-                ScrollMark {
-                    view: page.height;
-                    content: page.content-height;
-                    offset <=> page.content-y;
+                Sentence { text: ScriptList.preview; }
+                for change in ScriptList.changes: Label {
+                    text: change.what + ", " + ScriptList.words.now + ": " + change.before + ", " + ScriptList.words.after + ": " + change.after;
                 }
             }
 
+            if ScriptList.lines.length == 0: Rectangle {
+                vertical-stretch: 1;
+            }
+            lines := Changes {
+                visible: ScriptList.lines.length > 0;
+                vertical-stretch: ScriptList.lines.length > 0 ? 1 : 0;
+                max-height: ScriptList.lines.length > 0 ? 100000px : 0;
+                help: ScriptList.lines-help;
+                rows: ScriptList.lines;
+                changes: ScriptList.line-changes;
+            }
+
             HorizontalLayout {
+                padding-left: Theme.edge;
+                padding-right: Theme.rail;
                 alignment: space-between;
                 spacing: Theme.gap;
 
@@ -584,6 +542,7 @@ export component ScriptsScreen inherits Rectangle {
                 }
                 Button {
                     help: ScriptList.apply-help;
+                    primary: !ScriptList.drops;
                     chosen => { ScriptList.apply(); }
                 }
             }

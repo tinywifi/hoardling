@@ -455,6 +455,7 @@ enter = "{keys} only pastes, copies or opens."
 
 # The screen with the scripts.
 [say.scripts]
+change = "Change"
 list = "Scripts"
 empty = "A script can change, file or drop a clip when you copy it, paste it or ask for it. Add the example to see one, then change it as you like."
 off = "Scripts are off, so none of them runs."
