@@ -866,7 +866,7 @@ fn only_the_files_of_a_history_set_aside_are_deleted() {
     let kept = kept.file_name().unwrap().to_str().unwrap().to_owned();
     let damaged = "clips.db.damaged-12".to_string();
     for aside in [&kept, &damaged] {
-        for ending in ["", "-wal", "-shm", "-journal", ".key"] {
+        for ending in ["", "-wal", "-shm", "-journal", ".key", ".key-new"] {
             fs::write(file(&format!("{aside}{ending}")), "x").unwrap();
         }
     }

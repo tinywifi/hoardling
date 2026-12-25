@@ -229,14 +229,16 @@ fn a_copy_goes_after_7_days_or_with_the_next_one() {
         let name = format!("{of}.before-update-{made:013}");
         fs::write(dir.path().join(&name), "a copy").unwrap();
         fs::write(dir.path().join(format!("{name}.key")), "its key").unwrap();
+        // Half of it, from a new password.
+        fs::write(dir.path().join(format!("{name}.key-new")), "its").unwrap();
         name
     };
     let recent = |days| place("clips.db", now() - days * DAY);
     let of_another = place("other.db", 5);
     let left = |copies: &[&String]| {
-        let mut names = vec![of_another.clone(), format!("{of_another}.key")];
-        for copy in copies {
-            names.extend([(*copy).clone(), format!("{copy}.key")]);
+        let mut names = Vec::new();
+        for copy in [&of_another].iter().chain(copies) {
+            names.extend(["", ".key", ".key-new"].map(|ending| format!("{copy}{ending}")));
         }
         names.sort();
         assert_eq!(beside(&path).into_keys().collect::<Vec<_>>(), names);
@@ -468,6 +470,8 @@ fn what_a_crash_has_left_of_a_copy_goes_at_the_next_start() {
     }
     place(format!("clips.db.before-update-{}.key", now()));
     place(format!("clips.db.before-update-{}-wal", now() + 1));
+    // From a new password.
+    place(format!("clips.db.before-update-{}.key-new", now() + 3));
     // Also beside a damaged history, for which they are of no use.
     place(format!("clips.db.damaged-{}", now() + 2));
     drop(Store::open(&path).unwrap());

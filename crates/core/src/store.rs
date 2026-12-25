@@ -458,7 +458,7 @@ impl Store {
             return Err(Error::NotSetAside);
         }
         // The key goes last, because the history is only known by it.
-        for ending in ["-journal", "-shm", "-wal", "", ".key"] {
+        for ending in ["-journal", "-shm", "-wal", "", ".key-new", ".key"] {
             #[cfg(unix)]
             if ending.is_empty() {
                 free_space(kept);

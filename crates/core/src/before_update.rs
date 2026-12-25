@@ -107,9 +107,15 @@ fn copy_without(mut from: &File, to: &mut File, gap: Range<u64>) -> io::Result<(
     Ok(())
 }
 
+// What can lie beside a history or a copy. The last one is from a change of the password
+// that a crash has ended, and it holds the key.
+fn endings_beside() -> impl Iterator<Item = &'static str> {
+    ENDINGS[1..].iter().copied().chain([".key-new"])
+}
+
 /// The history goes first, so a copy that is still there is a whole one.
 pub(crate) fn remove(copy: &Path) -> io::Result<()> {
-    for ending in ENDINGS {
+    for ending in [""].into_iter().chain(endings_beside()) {
         match remove_file(with_ending(copy, ending)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             removed => removed?,
@@ -139,8 +145,8 @@ pub(crate) fn asides(history: &Path) -> io::Result<Vec<Aside>> {
     let mut paths = BTreeSet::new();
     for file in std::fs::read_dir(folder.unwrap_or(Path::new(".")))? {
         if let Some(file) = file?.file_name().to_str() {
-            let ending = ENDINGS[1..].iter().find(|ending| file.ends_with(*ending));
-            let whole = &file[..file.len() - ending.map_or(0, |ending| ending.len())];
+            let ending = endings_beside().find(|ending| file.ends_with(ending));
+            let whole = &file[..file.len() - ending.map_or(0, str::len)];
             paths.insert(history.with_file_name(whole));
         }
     }
