@@ -1355,12 +1355,16 @@ fn text_is_readable_in_both_themes() {
             (theme.get_quiet(), theme.get_hover()),
             (theme.get_text(), theme.get_marked()),
             (theme.get_on_accent(), theme.get_accent()),
+            (theme.get_text(), theme.get_refused()),
         ] {
             let ratio = contrast(text, behind);
             assert!(ratio >= 4.5, "{text:?} on {behind:?} is {ratio:.2}");
         }
         // The age in the selected row is small.
         assert!(contrast(theme.get_on_accent(), theme.get_accent()) >= 5.5);
+        // The marks are no text, but one has to find them. The line under a field is an accent.
+        assert!(contrast(theme.get_mark(), theme.get_surface()) >= 3.0);
+        assert!(contrast(theme.get_accent(), theme.get_refused()) >= 3.0);
     }
 }
 
