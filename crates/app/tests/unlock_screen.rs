@@ -1804,6 +1804,63 @@ fn stepping_back_from_a_question_leaves_home_free() {
     assert_eq!(fixture.calls(), ["open Change"]);
 }
 
+/// Whether there is a reader is known only a moment after the page is there.
+#[test]
+fn a_control_that_comes_later_takes_no_click_at_once() {
+    let fixture = Fixture::new();
+    let sheet = &fixture.sheet;
+    let come = |state: &str| {
+        let (state, facts) = case(state);
+        let view = unlock_view::view(&fixture.speech.lang, state, &facts);
+        show(sheet, &fixture.speech, &view);
+        wait(5);
+    };
+    for (before, after, role, name, call) in [
+        (
+            "home",
+            "home-touch-id",
+            AccessibleRole::Switch,
+            "Unlock with Touch ID",
+            "presence true",
+        ),
+        (
+            "locked",
+            "touch-id",
+            AccessibleRole::Button,
+            "Use Touch ID",
+            "use-presence",
+        ),
+    ] {
+        fixture.show(before);
+        come(after);
+        let late = part(sheet, role, name);
+        for _ in 0..2 {
+            click_at(sheet, beginning(&late));
+            assert_eq!(fixture.calls(), NOTHING, "{after}");
+            wait(200);
+        }
+        pause();
+        click_at(sheet, beginning(&late));
+        assert_eq!(fixture.calls(), [call]);
+    }
+}
+
+#[test]
+fn a_page_that_waited_in_a_hidden_window_takes_no_enter_at_once() {
+    let fixture = Fixture::new();
+    for state in ["encrypted", "home", "off-password-damaged"] {
+        fixture.show(state);
+        fixture.sheet.invoke_open();
+        wait(5);
+        press(&fixture.sheet, Key::Return);
+        press(&fixture.sheet, " ");
+        assert_eq!(fixture.calls(), NOTHING, "{state}");
+        pause();
+        press(&fixture.sheet, Key::Return);
+        assert_eq!(fixture.calls().len(), 1, "{state}");
+    }
+}
+
 /// Slint turns the input method on when a field gets the focus and again when a click reaches it.
 #[test]
 fn a_click_brings_the_focus_but_does_not_reach_the_text() {

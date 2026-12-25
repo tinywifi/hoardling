@@ -1112,6 +1112,8 @@ component Message inherits Page {
 export component UnlockScreen inherits Rectangle {
     public function open() {
         Passwords.wipe();
+        // The page may have waited in a hidden window, where nobody read it.
+        calm.restart();
         Unlock.opens += 1;
     }
 
@@ -1131,8 +1133,8 @@ export component UnlockScreen inherits Rectangle {
     }
 
     calm := Calm {
-        // One message can come after another.
-        page: Unlock.lines[0];
+        // One message can come after another, and Touch ID or Windows Hello can come later than its page.
+        page: Unlock.lines[0] + Unlock.lines[1] + Unlock.use-presence-help.label;
 
         if Unlock.page == UnlockPage.locked: Locked { }
         if Unlock.page == UnlockPage.shut: Shut { }
