@@ -71,8 +71,8 @@ pub enum SendError {
     NotAllowed(WhyNot),
     /// There is no way to that address, or no machine there.
     NotFound,
-    /// The machine is there, but nothing listens, or it does not accept this clip. It never says
-    /// why, so this is also what we get if it stops while the clip is under way.
+    /// The machine is there, but nothing listens, or it does not accept this clip. It never tells
+    /// us why, so this is also what we get if it stops while the clip is under way.
     Refused,
     /// Nothing came back. The machine is asleep, or a firewall swallows the connection.
     NoAnswer,
@@ -92,7 +92,7 @@ impl fmt::Display for SendError {
                 "the other machine cannot be reached at its address. It may be off, or it may have a new address. Pairing again takes that over"
             }
             SendError::Refused => {
-                "the other machine did not take the clip. Sync may be off or busy there, it may not accept this kind of clip, or it may run another version of Hoardling. If it refused files, Hoardling on that machine says why"
+                "the other machine did not take the clip. Sync may be off or busy there, it may accept nothing from this machine, or it may run another version of Hoardling. If it does not accept this kind of clip, or could not save the files, Hoardling on that machine says why"
             }
             SendError::NoAnswer => {
                 "the other machine did not answer. It may be asleep, a firewall may be in the way, or it may have a new address. Pairing again takes that over"
@@ -116,13 +116,16 @@ pub enum PairError {
 // Has no `Debug`, because it holds a clip.
 pub struct Received {
     pub from: PeerId,
-    /// Files that the machine may send can still be refused. The user should hear why, since the
-    /// machine that sent them learns only that they were.
+    /// Why a clip was not taken from a machine that may send something here. The user should hear
+    /// it, since the machine that sent the clip learns only that it was refused.
     pub clip: Result<Capture, Refusal>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
+    /// Clips of this kind are not accepted from that machine. A picture is refused as `Text` if
+    /// text came in front of it.
+    KindOff(Kind),
     FileKind,
     FolderFull,
     DriveFull,
@@ -143,6 +146,9 @@ impl Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Refusal::KindOff(_) => {
+                "accepting this kind of clip from that machine is turned off in the settings"
+            }
             Refusal::FileKind => {
                 "one of the files is a shortcut, a theme or a settings file, and those are never accepted"
             }
@@ -384,6 +390,7 @@ fn take_clip(
         held: Vec::new(),
     };
     let mut wanted = false;
+    let mut refused = None;
     let accept = |sender: usize, what: Announced<'_>| {
         let Some(from) = known.get(sender).map(PeerId::from) else {
             return false;
@@ -394,20 +401,31 @@ fn take_clip(
             Announced::Format { name, size } => {
                 let fits = fits(kinds, wanted, name, size);
                 wanted |= kind_of(name).is_some_and(|kind| kinds.holds(kind));
+                if !fits {
+                    refused = kind_of(name).map(Refusal::KindOff);
+                }
                 fits
             }
         }
     };
     let received =
         hoardling_sync::receive_if(&mut wire, peers.identity(), &known, MAX_BYTES, accept);
-    let (sender, formats) = received.ok()?;
-    let from = PeerId::from(known.get(sender)?);
+    // Nobody hears of a connection that has not shown whose it is.
+    let from = *guest.id()?;
+    let formats = match refused {
+        Some(why) => Err(why),
+        None => Ok(received.ok()?.1),
+    };
     peers.hand_over(|| {
-        if stopped() {
+        // The switches may have changed after the connection was opened.
+        let kinds = receives(&from);
+        if kinds == Kinds::default() || stopped() {
             return None;
         }
-        // The switches may have changed after the connection was opened.
-        let clip = incoming(receives(&from), inbox, formats, &stopped)?;
+        let clip = match formats {
+            Ok(formats) => incoming(kinds, inbox, formats, &stopped)?,
+            Err(why) => Err(why),
+        };
         let kept = clip.is_ok();
         on.lock().unwrap_or_else(PoisonError::into_inner)(Received { from, clip });
         if !kept {
@@ -441,8 +459,8 @@ fn kind_of(format: &str) -> Option<Kind> {
     known.map(|(_, kind)| kind)
 }
 
-/// What is kept of a clip from another machine. Nothing if its kind is turned off, or if we are
-/// told to stop.
+/// What is kept of a clip from another machine. Nothing if it is of no kind that can be sent, or if
+/// we are told to stop.
 fn incoming(
     kinds: Kinds,
     inbox: &Inbox,
@@ -457,8 +475,11 @@ fn incoming(
     let files = clip.formats.iter().any(|f| f.name.starts_with(FILE));
     let kind = if files { Kind::Files } else { clip.kind() };
     // A list of paths without files would name places on this machine, or on a network share.
-    if !kinds.holds(kind) || (kind == Kind::Files) != files {
+    if kind == Kind::Other || (kind == Kind::Files) != files {
         return None;
+    }
+    if !kinds.holds(kind) {
+        return Some(Err(Refusal::KindOff(kind)));
     }
     clip.formats = if files {
         match save_files(inbox, &clip.formats, stopped) {
@@ -1427,6 +1448,11 @@ mod tests {
         m.peers.set_switches(id, switches);
     }
 
+    /// Why clips were refused since the last look, none of which was taken.
+    fn refusals(got: &mpsc::Receiver<Received>) -> Vec<Refusal> {
+        got.try_iter().map(|r| r.clip.err().unwrap()).collect()
+    }
+
     fn free_port() -> u16 {
         let socket = TcpListener::bind(here(0)).unwrap();
         socket.local_addr().unwrap().port()
@@ -1821,8 +1847,10 @@ mod tests {
         let (tell, got) = mpsc::channel();
         let (go_on, until) = mpsc::channel::<()>();
         let on = move |r: Received| {
-            tell.send(r.from).unwrap();
-            let _ = until.recv();
+            if r.clip.is_ok() {
+                tell.send(r.from).unwrap();
+                let _ = until.recv();
+            }
         };
         let listener = listen(0, laptop.peers.clone(), laptop.folder(), on).unwrap();
         let port = listener.port();
@@ -1948,12 +1976,32 @@ mod tests {
             images,
             files,
         };
-        for (name, receive, most) in [
-            ("text/plain", only(false, false, false), 1000),
-            ("text/plain", only(false, true, true), 16 << 20),
-            ("text/html", only(false, false, true), 16 << 20),
-            ("image/png", only(true, false, true), 16 << 20),
-            ("file:a", only(true, true, false), 16 << 20),
+        for (name, receive, most, kind) in [
+            ("text/plain", only(false, false, false), 1000, None),
+            (
+                "text/plain",
+                only(false, true, true),
+                16 << 20,
+                Some(Kind::Text),
+            ),
+            (
+                "text/html",
+                only(false, false, true),
+                16 << 20,
+                Some(Kind::Text),
+            ),
+            (
+                "image/png",
+                only(true, false, true),
+                16 << 20,
+                Some(Kind::Image),
+            ),
+            (
+                "file:a",
+                only(true, true, false),
+                16 << 20,
+                Some(Kind::Files),
+            ),
         ] {
             receive_kinds(&laptop, &from, receive);
             let passed = Arc::new(AtomicUsize::new(0));
@@ -1967,12 +2015,26 @@ mod tests {
             assert!(matches!(sent, Err(SyncError::Closed)), "{sent:?}");
             let passed = passed.load(Ordering::Relaxed);
             assert!(passed < most, "{name}: {passed}");
+            assert_eq!(
+                refusals(&got),
+                kind.map(Refusal::KindOff).as_slice(),
+                "{name}"
+            );
         }
         // Text without plain text travels beside many pictures from a browser.
         receive_kinds(&laptop, &from, only(false, true, false));
         let picture = [format("text/html", b"<img>"), format("image/png", b"dots")];
         desk.send_raw(&laptop, listener.port(), &picture).unwrap();
         assert_eq!(got.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn clip_of_no_known_kind_is_refused_without_a_word() {
+        let (desk, _, laptop, from, listener, got) = pair_of();
+        receive_kinds(&laptop, &from, all());
+        let sent = desk.send_raw(&laptop, listener.port(), &[format("private", b"x")]);
+        assert!(matches!(sent, Err(SyncError::Closed)), "{sent:?}");
+        assert_eq!(refusals(&got), []);
     }
 
     #[test]
@@ -2001,6 +2063,7 @@ mod tests {
         };
         receive_kinds(&laptop, &from, no_text);
         assert_eq!(desk.send(&to, text("two")), Err(SendError::Refused));
+        assert_eq!(refusals(&got), [Refusal::KindOff(Kind::Text)]);
         receive_kinds(&laptop, &from, Kinds::default());
         assert_eq!(desk.send(&to, text("three")), Err(SendError::Refused));
         assert_eq!(got.try_iter().count(), 0);
@@ -2076,7 +2139,7 @@ mod tests {
 
         let folder = laptop.folder();
         assert_eq!(desk.send(&to, files()), Err(SendError::Refused));
-        assert!(got.try_recv().is_err());
+        assert_eq!(refusals(&got), [Refusal::KindOff(Kind::Files)]);
         receive_kinds(&laptop, &from, all());
         assert_eq!(desk.send(&to, text("hello")), Ok(()));
         got.recv_timeout(LONG).unwrap();
