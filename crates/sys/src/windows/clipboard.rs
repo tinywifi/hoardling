@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hoardling_core::{Format, Seen, Source, Wanted};
+use hoardling_core::{Format, Seen, Source, Wanted, is_blank_text};
 use windows::Win32::Foundation::{
     ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND,
     LPARAM, LRESULT, SetLastError, WPARAM,
@@ -426,7 +426,7 @@ impl Arrived {
         self.formats.iter().any(|raw| {
             let is_text = raw.id == CF_UNICODETEXT;
             ["image/png", "text/uri-list"].contains(&&*raw.name)
-                || is_text && !convert::utf16_text(&raw.data).trim().is_empty()
+                || is_text && !is_blank_text(convert::utf16_text(&raw.data).as_bytes())
         })
     }
 }
@@ -556,8 +556,8 @@ fn offers(available: &[Available], ids: &Ids) -> Vec<Offer> {
         ("text/plain", &[CF_UNICODETEXT]),
         ("text/html", &[ids.html]),
         ("text/rtf", &[ids.rtf]),
-        ("image/png", &[ids.png, ids.png_mime, CF_DIBV5, CF_DIB]),
         ("text/uri-list", &[CF_HDROP]),
+        ("image/png", &[ids.png, ids.png_mime, CF_DIBV5, CF_DIB]),
     ];
     let mut offers: Vec<Offer> = known
         .iter()

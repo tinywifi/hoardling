@@ -679,19 +679,37 @@ fn a_large_text_that_comes_after_both_tries_is_saved() {
 }
 
 #[test]
-fn files_are_saved_without_a_format_that_never_ends() {
+fn files_are_saved_without_a_picture_that_never_ends() {
     let _turn = serial();
     let mut files = [20, 0, 0, 0, 1].map(u32::to_le_bytes).concat();
     files.extend(utf16z("C:\\a.txt\0"));
-    let slow = format_id("Hoardling Test");
-    let items = vec![(CF_HDROP, files), (slow, vec![1])];
-    let takes = move |id| Duration::from_secs(if id == slow { 4 } else { 0 });
+    let png = format_id("PNG");
+    let items = vec![(png, rgba_png(2, 2, &PIXELS)), (CF_HDROP, files)];
+    let takes = move |id| Duration::from_secs(if id == png { 4 } else { 0 });
     let owner = Owner::slow(items, Duration::ZERO, takes);
-    let copied = read().unwrap().unwrap();
+    let with = Fields {
+        judged: true,
+        ..Fields::default()
+    };
+    let copied = clipboard::read(&|_| Wanted::All, with).unwrap().unwrap();
     let list = data(&copied.capture, "text/uri-list");
     assert_eq!(list, Some(b"file:///C:/a.txt".as_slice()));
-    assert_eq!(copied.missing, ["win:Hoardling Test"]);
-    assert_eq!(owner.asked(), [CF_HDROP, slow]);
+    assert_eq!(copied.missing, ["image/png"]);
+    assert_eq!(owner.asked(), [CF_HDROP, png]);
+}
+
+#[test]
+fn a_text_that_shows_nothing_does_not_cost_the_picture() {
+    let _turn = serial();
+    let png = format_id("PNG");
+    let items = vec![
+        (CF_UNICODETEXT, utf16z("\u{fffc}")),
+        (png, rgba_png(2, 2, &PIXELS)),
+    ];
+    let takes = |id| Duration::from_millis(if id == CF_UNICODETEXT { 1200 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    assert_eq!(names(&read_capture()), ["text/plain", "image/png"]);
+    assert_eq!(owner.asked(), [CF_UNICODETEXT, png]);
 }
 
 #[test]
