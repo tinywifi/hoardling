@@ -26,6 +26,7 @@ const CANNOT_KEEP: &str = "What is on the clipboard is private or could not be p
 const NOTHING: &str = "Nothing was copied. Select something and try again.";
 const UNREADABLE: &str = "The selection could not be read, so the buffer was not changed.";
 const INTERRUPTED: &str = "Something else changed the clipboard at the same time, so it was left as it is and the buffer was not changed.";
+const FILLED: &str = "The selection is in the buffer. Something else changed the clipboard at the same time, so it was left as it is.";
 const OWN_WINDOW: &str =
     "A Hoardling window is in front. Click into the window to copy from and try again.";
 const TOO_BIG: &str =
@@ -164,6 +165,15 @@ impl<K> Buffers<K> {
             Front::Hoardling => return Err(OWN_WINDOW),
             Front::Nowhere => return Err(NO_TARGET),
         };
+        // An answer that could not be read is not the person's clipboard.
+        if self
+            .waiting
+            .as_ref()
+            .is_some_and(|w| !system.same(w.number))
+            && !self.ours.is_some_and(|n| system.same(n))
+        {
+            return Err(BUSY);
+        }
         let kept = match system.keep() {
             Ok(Some(kept)) => kept,
             Err(Error::Busy) => return Err(BUSY),
@@ -188,7 +198,9 @@ impl<K> Buffers<K> {
         let stored = match taken {
             Ok(taken) => {
                 if program.is_some() && taken.program != program {
-                    // It may be the newest thing the person has: leave it there.
+                    // It may be the newest thing the person has: leave it there,
+                    // also when an older answer is still due.
+                    self.waiting = None;
                     return Err(INTERRUPTED);
                 }
                 store(slots, slot, taken.content)
@@ -228,6 +240,13 @@ impl<K> Buffers<K> {
                 return Err(PASTE_BROKEN);
             }
         }
+        // A late answer must now give the buffer back, not what was there before.
+        if let Some(waiting) = &mut self.waiting {
+            match (system.keep(), self.ours) {
+                (Ok(Some(kept)), Some(number)) => (waiting.kept, waiting.number) = (kept, number),
+                _ => self.waiting = None,
+            }
+        }
         match system.paste(&target) {
             Ok(Pasted::Sent) => Ok(notice),
             _ => Err(NOT_PASTED),
@@ -254,6 +273,8 @@ impl<K> Buffers<K> {
             .waiting
             .take_if(|w| taken.program.as_deref() == Some(&w.program))
         else {
+            // Another program's copy is the newest: nothing older goes over it.
+            self.waiting = None;
             return Change::Record;
         };
         // An app that writes the same thing twice is nothing to tell.
@@ -269,6 +290,7 @@ impl<K> Buffers<K> {
                     self.waiting = Some(Waiting {
                         kept,
                         number,
+                        until: system.now() + LATE,
                         answered: true,
                         ..waiting
                     });
@@ -284,13 +306,22 @@ impl<K> Buffers<K> {
         }
     }
 
+    /// Call before Hoardling ends, to give back what is still due.
+    pub fn quit<S: System<Kept = K>>(
+        &mut self,
+        system: &S,
+        slots: &mut impl Slots,
+    ) -> Result<(), &'static str> {
+        self.settle(system, slots).map(drop)
+    }
+
     /// When to call `expire`, so that old clipboard content is not held on to.
     pub fn deadline(&self) -> Option<Instant> {
         self.waiting.as_ref().map(|w| w.until)
     }
 
     pub fn expire(&mut self, now: Instant) {
-        self.waiting.take_if(|w| now > w.until);
+        self.waiting.take_if(|w| now >= w.until);
     }
 
     /// What every buffer key does first: an answer that is already there, then
@@ -342,7 +373,8 @@ impl<K> Buffers<K> {
     ) {
         let Some(program) = program else { return };
         // A wait that is still open has an answer of its own to come.
-        let open = self.waiting.as_ref().filter(|w| w.program == program);
+        let open = self.waiting.as_ref();
+        let open = open.filter(|w| !w.answered && w.program == program);
         let left = 1 + open.map_or(0, |w| w.left);
         self.waiting = Some(Waiting {
             slot,
@@ -427,12 +459,12 @@ fn store(slots: &mut impl Slots, slot: u8, content: Content) -> Result<(), &'sta
     })
 }
 
-/// Says also that the buffer is as it was, if so.
+/// Says also what became of the buffer.
 fn not_put_back(why: &'static str, stored: Result<(), &'static str>) -> &'static str {
-    if why == NOT_PUT_BACK && stored.is_err() {
-        NOT_PUT_BACK_UNCHANGED
-    } else {
-        why
+    match (why, stored) {
+        (NOT_PUT_BACK, Err(_)) => NOT_PUT_BACK_UNCHANGED,
+        (INTERRUPTED, Ok(())) => FILLED,
+        _ => why,
     }
 }
 
@@ -869,7 +901,8 @@ mod tests {
         let mut buffers = Buffers::default();
         assert!(copy(&mut buffers, &fake, &mut disk, 1).is_err());
         assert_eq!(buffers.deadline(), Some(fake.now() + LATE));
-        buffers.expire(fake.now() + LATE + MS);
+        // A timer that fires exactly on time.
+        buffers.expire(fake.now() + LATE);
         assert!(buffers.waiting.is_none());
     }
 
@@ -1138,5 +1171,137 @@ mod tests {
         fake.front.set(Err(Blocked::NotInFront));
         assert_eq!(paste(&mut buffers, &fake, &mut disk, 1), Err(NOT_IN_FRONT));
         assert_eq!((fake.text(), fake.pasted.borrow().len()), ("old".into(), 0));
+    }
+
+    /// A buffer copy that brought nothing, so its answer is still due.
+    fn unanswered() -> (Fake, Disk, Buffers<Clipboard>) {
+        let (fake, mut disk) = (Fake::new("old"), Disk::default());
+        let mut buffers = Buffers::default();
+        assert_eq!(copy(&mut buffers, &fake, &mut disk, 1), Err(NOTHING));
+        (fake, disk, buffers)
+    }
+
+    #[test]
+    fn another_programs_copy_ends_the_wait() {
+        let cleared = Clipboard {
+            formats: Vec::new(),
+            program: Some("keeper".into()),
+        };
+        for theirs in [clip("theirs", "browser"), cleared] {
+            let (fake, mut disk, mut buffers) = unanswered();
+            fake.replace(theirs);
+            assert_eq!(buffers.changed(&fake, &mut disk), Change::Record);
+            fake.replace(clip("slow", "word"));
+            assert_eq!(buffers.changed(&fake, &mut disk), Change::Record);
+            assert_eq!((fake.text(), fake.writes.get()), ("slow".into(), 0));
+        }
+    }
+
+    #[test]
+    fn another_programs_copy_during_the_next_key_ends_the_wait() {
+        let (fake, mut disk, mut buffers) = unanswered();
+        fake.answer(Answer::Copies(clip("picked", "word")));
+        *fake.interrupt.borrow_mut() = Some(clip("theirs", "browser"));
+        assert_eq!(copy(&mut buffers, &fake, &mut disk, 2), Err(INTERRUPTED));
+        fake.replace(clip("slow", "word"));
+        assert_eq!(buffers.changed(&fake, &mut disk), Change::Record);
+        assert_eq!(fake.text(), "slow");
+    }
+
+    #[test]
+    fn late_answer_after_a_paste_leaves_the_pasted_buffer() {
+        let (fake, mut disk, mut buffers) = unanswered();
+        disk.buffers[1] = clip("second", "word").formats;
+        paste(&mut buffers, &fake, &mut disk, 2).unwrap();
+        fake.replace(clip("slow", "word"));
+        assert_eq!(buffers.changed(&fake, &mut disk), Change::Late(LATE_ANSWER));
+        assert_eq!(fake.text(), "second");
+        assert_eq!(disk.buffers[0][0].data, b"slow");
+    }
+
+    #[test]
+    fn late_second_write_after_a_paste_leaves_the_pasted_buffer() {
+        let (fake, mut disk) = (Fake::new("old"), Disk::default());
+        fake.answer(Answer::Twice(
+            clip("half", "word"),
+            600 * MS,
+            clip("whole", "word"),
+        ));
+        disk.buffers[1] = clip("second", "word").formats;
+        let mut buffers = Buffers::default();
+        copy(&mut buffers, &fake, &mut disk, 1).unwrap();
+        paste(&mut buffers, &fake, &mut disk, 2).unwrap();
+        fake.wait(600 * MS);
+        assert_eq!(buffers.changed(&fake, &mut disk), Change::Late(LATE_ANSWER));
+        assert_eq!(fake.text(), "second");
+    }
+
+    #[test]
+    fn unread_late_answer_is_not_kept_as_the_clipboard() {
+        let (fake, mut disk, mut buffers) = unanswered();
+        fake.replace(clip("slow", "word"));
+        fake.take_busy.set(TAKE_TRIES * 2);
+        assert_eq!(buffers.changed(&fake, &mut disk), Change::Record);
+        assert_eq!(copy(&mut buffers, &fake, &mut disk, 2), Err(BUSY));
+        assert_eq!(fake.keys.get(), 1);
+        assert_eq!(buffers.changed(&fake, &mut disk), Change::Late(LATE_ANSWER));
+        assert_eq!(fake.text(), "old");
+    }
+
+    #[test]
+    fn an_answered_wait_does_not_add_to_the_next() {
+        let (fake, mut disk) = (Fake::new("old").selects("a").selects("b"), Disk::default());
+        let mut buffers = Buffers::default();
+        copy(&mut buffers, &fake, &mut disk, 1).unwrap();
+        copy(&mut buffers, &fake, &mut disk, 2).unwrap();
+        fake.replace(clip("again", "word"));
+        assert_ne!(buffers.changed(&fake, &mut disk), Change::Record);
+        fake.replace(clip("mine", "word"));
+        assert_eq!(buffers.changed(&fake, &mut disk), Change::Record);
+    }
+
+    #[test]
+    fn a_late_put_back_opens_the_window_again() {
+        let (fake, mut disk, mut buffers) = unanswered();
+        assert!(copy(&mut buffers, &fake, &mut disk, 1).is_err());
+        for after in [900 * MS, 200 * MS] {
+            fake.wait(after);
+            fake.replace(clip("slow", "word"));
+            assert_ne!(buffers.changed(&fake, &mut disk), Change::Record);
+            assert_eq!(fake.text(), "old");
+        }
+    }
+
+    #[test]
+    fn a_filled_buffer_is_not_called_unchanged() {
+        let (fake, mut disk) = (Fake::new("old").selects("picked"), Disk::default());
+        // The first put back is busy, and the other copy lands before the next.
+        fake.busy.set(1);
+        fake.after(150 * MS, clip("theirs", "browser"));
+        let mut buffers = Buffers::default();
+        assert_eq!(copy(&mut buffers, &fake, &mut disk, 1), Err(FILLED));
+        assert_eq!(disk.buffers[0][0].data, b"picked");
+        assert_eq!(fake.text(), "theirs");
+
+        let (fake, mut disk, mut buffers) = unanswered();
+        fake.replace(clip("slow", "word"));
+        fake.busy.set(1);
+        fake.after(150 * MS, clip("theirs", "browser"));
+        assert_eq!(buffers.changed(&fake, &mut disk), Change::Late(FILLED));
+    }
+
+    #[test]
+    fn quitting_gives_back_what_is_still_due() {
+        let (fake, mut disk) = (Fake::new("old").selects("picked"), Disk::default());
+        fake.busy.set(TRIES);
+        let mut buffers = Buffers::default();
+        assert_eq!(copy(&mut buffers, &fake, &mut disk, 1), Err(NOT_PUT_BACK));
+        buffers.quit(&fake, &mut disk).unwrap();
+        assert_eq!(fake.text(), "old");
+
+        let (fake, mut disk, mut buffers) = unanswered();
+        fake.replace(clip("slow", "word"));
+        buffers.quit(&fake, &mut disk).unwrap();
+        assert_eq!(fake.text(), "old");
     }
 }
