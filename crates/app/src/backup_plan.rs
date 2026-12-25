@@ -21,6 +21,8 @@ use crate::settings::{Every, ScheduledBackup, new_private_file};
 /// for each backup that we made and have not removed. Locked while we work.
 const ID_FILE: &str = "backup-id";
 const ID_LENGTH: usize = 16;
+/// Ends the line of a backup that was not read whole yet.
+const UNREAD: &str = " unread";
 /// In the data folder: the history on its way into a backup.
 const COPY_FILE: &str = "backup-copy";
 const DAY: u64 = 24 * 60 * 60;
@@ -128,10 +130,11 @@ pub enum Step {
 /// How closely a backup is looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
-    /// It is new, so all of it is read.
+    /// All of it is read: it is new, or nobody has read it whole so far, or it is the last good one
+    /// from before a loss of clips.
     Whole,
-    /// It was read whole when it was new, and each backup would be read again for every new one. Only
-    /// whether it is ours and how many clips it holds.
+    /// It was read whole before, and each backup would be read again for every new one. Only whether it
+    /// is ours and how many clips it holds.
     Quick,
 }
 
@@ -360,7 +363,7 @@ impl BackupPlan {
         let at = |backup: &Backup| folder.join(backup.name());
         let holds_back = |b: &&Backup| {
             due_in(b.made(), settings.every, now) > Some(Duration::ZERO)
-                && check(&at(b), Look::Quick).is_some()
+                && check(&at(b), b.look).is_some()
         };
         let recent = ours.iter().filter(holds_back).filter_map(Backup::made);
         if let Some(wait) = due_in(recent, settings.every, now).filter(|d| !d.is_zero()) {
@@ -374,6 +377,7 @@ impl BackupPlan {
             tag,
             number: highest.map_or(1, |number| number.saturating_add(1)),
             seconds: now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+            look: Look::Whole,
         };
         // Others can guess a name and take it, or that of a file which belongs to it.
         while names.iter().any(|n| begins_with(n, &new.name())) {
@@ -443,6 +447,11 @@ impl BackupPlan {
                 return Err(trouble);
             }
         };
+        // If this fails, it is read whole again, which harms nobody.
+        if let Some(new) = list.last_mut() {
+            new.look = Look::Quick;
+        }
+        let _ = disk.write_list(&id_file, &list);
 
         // Old ones go only once the new name is on the disk. Some file systems cannot say.
         if disk.flush_folder(folder).or_else(without_flushing).is_err() {
@@ -475,7 +484,7 @@ fn prune(
     };
     let good: Vec<(&Backup, u64)> = ours
         .iter()
-        .filter_map(|b| Some((b, check(&at(b), Look::Quick)?)))
+        .filter_map(|b| Some((b, check(&at(b), b.look)?)))
         .collect();
     // A history that lost most of its clips by mistake must not push out the last backup that
     // still has them. Damage in the clips shows only when it is read whole. If all are damaged, the
@@ -644,7 +653,7 @@ fn begins_with(name: &str, start: &str) -> bool {
     begins.is_some_and(|begins| begins.eq_ignore_ascii_case(start))
 }
 
-/// A backup on our list. All of this is part of its name.
+/// A backup on our list. All but `look` is part of its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Backup {
     /// One data folder can be used on two computers in turn, and each has its own backups.
@@ -653,10 +662,17 @@ struct Backup {
     number: u64,
     /// When it was made, since 1970.
     seconds: u64,
+    /// `Whole` if it was not read whole when it was new: it was damaged and could not be removed, the
+    /// drive's answer was lost, or Hoardling was ended. A fourth word in the list.
+    look: Look,
 }
 
 impl Backup {
     fn read(line: &str) -> Option<Backup> {
+        let (line, look) = match line.strip_suffix(UNREAD) {
+            Some(line) => (line, Look::Whole),
+            None => (line, Look::Quick),
+        };
         let [tag, number, seconds] = line.split(' ').collect::<Vec<_>>()[..] else {
             return None;
         };
@@ -664,6 +680,7 @@ impl Backup {
             tag: tag.to_string(),
             number: number.parse().ok()?,
             seconds: seconds.parse().ok()?,
+            look,
         })
     }
 
@@ -672,6 +689,7 @@ impl Backup {
             tag,
             number,
             seconds,
+            ..
         } = self;
         format!("hoardling-backup-{tag}-{number:06}-{seconds}.db")
     }
@@ -762,7 +780,10 @@ trait Disk {
     fn write_list(&self, mut file: &File, list: &[Backup]) -> io::Result<()> {
         let lines: String = list
             .iter()
-            .map(|b| format!("\n{} {} {}", b.tag, b.number, b.seconds))
+            .map(|b| {
+                let unread = if b.look == Look::Whole { UNREAD } else { "" };
+                format!("\n{} {} {}{unread}", b.tag, b.number, b.seconds)
+            })
             .collect();
         file.seek(SeekFrom::Start(ID_LENGTH as u64))?;
         file.write_all(lines.as_bytes())?;
@@ -1151,6 +1172,25 @@ mod tests {
         fs::write(format!("{}.tmp", made.display()), "half").unwrap();
         let ran = s.plan.run_on(&disk, &s.settings, at(3), write, check);
         assert_eq!(ran.step, Step::Waiting);
+    }
+
+    // A virus scanner can have it open at that moment.
+    #[test]
+    fn a_new_backup_that_is_damaged_and_stays_does_not_count() {
+        let mut s = Setup::new(2);
+        let good = s.made(0);
+        let hurt = |path: &Path| fs::write(path, "ours 1 hurt");
+        let disk = AddOnly { renames: true };
+        let ran = s.plan.run_on(&disk, &s.settings, at(1), hurt, check);
+        let tell = Some(Trouble::NotReadable);
+        assert_eq!(ran.step, Step::Failed { tell });
+        assert_eq!(s.names().len(), 2);
+        s.plan.failure = None;
+        s.made(1);
+        assert!(good.exists());
+        s.made(2);
+        assert!(!good.exists());
+        assert_eq!((s.names().len(), s.plan.foreign), (3, None));
     }
 
     #[test]
@@ -2139,7 +2179,9 @@ mod tests {
         assert_eq!(ran.step, Step::Failed { tell });
         assert_eq!(s.names().len(), 2);
         s.plan.failure = None;
-        let ran = s.plan.run(&s.settings, at(0), noise, |_, _| Some(1));
+        // Nobody has read it whole yet.
+        let whole = |_: &Path, look| (look == Look::Whole).then_some(1);
+        let ran = s.plan.run(&s.settings, at(0), noise, whole);
         assert_eq!((ran.step, ran.foreign), (Step::Waiting, None));
         assert_eq!(s.names().len(), 2);
     }
