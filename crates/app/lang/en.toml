@@ -127,6 +127,20 @@ hoard = "Hoardling export, to import again"
 text = "Plain text"
 csv = "CSV for spreadsheets"
 
+[say.transfer.restore]
+newest = "This is the newest backup that opens."
+before-loss = "This backup holds far more clips than the newest one, so it is probably from before clips were lost."
+no-backups = "No backups were found. Choose another folder or file."
+none-opens = "None of these backups can be opened. Choose another folder or file."
+unreadable = "cannot be opened"
+question = "Restore the backup made {age}, with {clips}?"
+present = "Your history now has {clips}. Anything copied after the backup was made is not in it."
+kept = "The history you have now is kept beside it, so it is not deleted."
+
+[say.transfer.age]
+now = "less than a minute ago"
+future = "at a time in the future"
+
 [say.transfer.found]
 one = "{count} clip was found."
 other = "{count} clips were found."
@@ -170,3 +184,15 @@ other = "Exported {count} clips."
 [say.transfer.export.left-out]
 one = "{count} clip could not be written in this form and was left out."
 other = "{count} clips could not be written in this form and were left out."
+
+[say.transfer.age.minutes]
+one = "{count} minute ago"
+other = "{count} minutes ago"
+
+[say.transfer.age.hours]
+one = "{count} hour ago"
+other = "{count} hours ago"
+
+[say.transfer.age.days]
+one = "{count} day ago"
+other = "{count} days ago"
