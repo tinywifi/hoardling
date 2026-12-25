@@ -65,6 +65,6 @@ pub use search::{Found, Match, Query, QueryError};
 #[cfg(feature = "store")]
 pub use store::{Added, CleanUp, Details, Error, Opened, Row, Store};
 #[cfg(feature = "store")]
-pub use transfer::{Clips, ImportError, Outcome};
+pub use transfer::{Clips, ImportError, Outcome, check_backup, restore};
 #[cfg(feature = "store")]
 pub use undo::UNDO_MS;

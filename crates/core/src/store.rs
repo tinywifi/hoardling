@@ -1,3 +1,4 @@
+use crate::lock::LockError;
 use crate::search::{StopAt, one_i, read_head};
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
@@ -144,7 +145,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
 
 const PLAIN_START: &[u8] = b"SQLite format 3\0";
 // The files of one history, in the order in which they are renamed.
-const ENDINGS: [&str; 5] = ["", "-wal", "-shm", ".key", "-journal"];
+pub(crate) const ENDINGS: [&str; 5] = ["", "-wal", "-shm", ".key", "-journal"];
 
 #[derive(Debug)]
 pub enum Error {
@@ -170,6 +171,18 @@ pub enum Error {
     NotPlain,
     /// No history that was set aside has a name like that. Nothing was deleted.
     NotSetAside,
+    /// The other history is encrypted, and no password was given.
+    NeedsPassword,
+    Lock(LockError),
+    /// The file holds something that Hoardling does not put into a history.
+    NotOurs,
+    /// The history is encrypted and the backup is not.
+    NotEncrypted,
+    /// The history that was meant to be closed is still open, or the one to read
+    /// from is the open one itself.
+    StillOpen,
+    /// The newest clips of a history are still in a log beside its file.
+    NotClosed,
 }
 
 impl fmt::Display for Error {
@@ -193,6 +206,12 @@ impl fmt::Display for Error {
                 "the history is encrypted or was changed by something else, and was left alone",
             ),
             Error::NotSetAside => write!(f, "that is not a history that was set aside"),
+            Error::NeedsPassword => write!(f, "that history needs its password"),
+            Error::Lock(e) => write!(f, "{e}"),
+            Error::NotOurs => write!(f, "the file holds something that is not from Hoardling"),
+            Error::NotEncrypted => write!(f, "the history is encrypted and the backup is not"),
+            Error::StillOpen => write!(f, "that history is still open"),
+            Error::NotClosed => write!(f, "the newest clips are still in a log beside that file"),
         }
     }
 }
@@ -203,6 +222,7 @@ impl std::error::Error for Error {
             Error::Db(e) => Some(e),
             Error::Io(e) => Some(e),
             Error::Query(e) => Some(e),
+            Error::Lock(e) => Some(e),
             _ => None,
         }
     }
@@ -223,6 +243,12 @@ impl From<QueryError> for Error {
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Error::Io(e)
+    }
+}
+
+impl From<LockError> for Error {
+    fn from(e: LockError) -> Self {
+        Error::Lock(e)
     }
 }
 
@@ -362,6 +388,7 @@ impl Store {
     /// that drops the locks on it when it closes the file. Another program can
     /// then delete the log, and with it the clips that are only in there.
     pub fn open(path: &Path) -> Result<Opened, Error> {
+        crate::transfer::finish_restore(path)?;
         if !is_plain(path)? {
             return Err(Error::NotPlain);
         }
@@ -1095,7 +1122,7 @@ impl Store {
         Self::setup(conn)
     }
 
-    fn setup(mut conn: Connection) -> Result<Store, Error> {
+    pub(crate) fn setup(mut conn: Connection) -> Result<Store, Error> {
         // First, because it is all that can be read of a layout with something
         // in it that this SQLite does not know. The rest would call it damage.
         schema_version(&conn, MIGRATIONS)?;
@@ -1483,7 +1510,7 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-fn is_locked(e: &rusqlite::Error) -> bool {
+pub(crate) fn is_locked(e: &rusqlite::Error) -> bool {
     e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
 }
 
@@ -1549,7 +1576,7 @@ fn damaged_before(path: &Path) -> Option<PathBuf> {
 // What belongs to a history has to stay when the history itself is missing or
 // empty, for example after a crash in the middle of `move_history`. SQLite would
 // delete the log, and the key would be taken for one of the new history.
-fn keep_leftovers(path: &Path) -> std::io::Result<()> {
+pub(crate) fn keep_leftovers(path: &Path) -> std::io::Result<()> {
     if ENDINGS[1..].iter().all(|e| !with_ending(path, e).exists()) {
         return Ok(());
     }
@@ -1577,7 +1604,7 @@ fn free_name(path: &Path, why: &str) -> PathBuf {
 // The files beside the history go with it. The new database would throw away or
 // replay a log that belongs to the old one, and without its key file an encrypted
 // history is lost.
-fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<()> {
+pub(crate) fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<()> {
     let mut moved = Vec::new();
     for ending in endings {
         let (old, new) = (with_ending(from, ending), with_ending(to, ending));
@@ -1595,7 +1622,7 @@ fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<()>
     Ok(())
 }
 
-fn with_ending(path: &Path, ending: &str) -> PathBuf {
+pub(crate) fn with_ending(path: &Path, ending: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(ending);
     name.into()

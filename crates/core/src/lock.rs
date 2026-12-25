@@ -735,14 +735,14 @@ fn overwrite(path: &Path) -> io::Result<()> {
 
 // Also makes the name of the file last: overwriting the old history before the swap is safely on
 // disk could lose both in a power cut.
-fn settle(path: &Path) -> io::Result<()> {
+pub(crate) fn settle(path: &Path) -> io::Result<()> {
     OpenOptions::new().write(true).open(path)?.sync_all()?;
     settle_folder(path);
     Ok(())
 }
 
 // Windows cannot flush a folder. Flushing the file has to do there.
-fn settle_folder(file: &Path) {
+pub(crate) fn settle_folder(file: &Path) {
     #[cfg(unix)]
     if let Some(folder) = file.parent().and_then(|f| File::open(f).ok()) {
         let _ = folder.sync_all();
@@ -760,7 +760,7 @@ fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 // Never through a link that somebody has put there.
-fn create(path: &Path) -> io::Result<File> {
+pub(crate) fn create(path: &Path) -> io::Result<File> {
     private(OpenOptions::new().write(true).create_new(true)).open(path)
 }
 
@@ -778,7 +778,7 @@ fn beside(db: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),

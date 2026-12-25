@@ -1,11 +1,15 @@
 use hoardling_core::archive::{ArchiveError, Reader};
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Expiry, Format, HotkeyTarget, ImportError, Incoming,
-    Origin, Outcome, Pin, Query, Skipped, Store,
+    Origin, Outcome, Pin, Query, Skipped, Store, check_backup, lock, restore,
 };
+use rusqlite::Connection;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 fn clip(formats: &[(&str, &[u8])], at: i64) -> Capture {
     let format = |(name, data): &(&str, &[u8])| Format {
@@ -630,4 +634,294 @@ fn an_export_that_cannot_be_written_says_so() {
         );
     }
     assert_eq!(store.export(&ids, Full(whole.len())).unwrap(), 5);
+}
+
+// Also after a failed assertion, or the writing would never end.
+struct SetAtTheEnd<'a>(&'a AtomicBool);
+
+impl Drop for SetAtTheEnd<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn backup_while_writing_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut writer = open(&path);
+    for i in 0..500 {
+        add(&mut writer, &format!("before {i}"), i);
+    }
+    let store = open(&path);
+    let done = AtomicBool::new(false);
+    thread::scope(|s| {
+        s.spawn(|| {
+            let mut i = 500;
+            while !done.load(Ordering::Relaxed) {
+                add(&mut writer, &format!("meanwhile {i}"), i);
+                i += 1;
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let _end = SetAtTheEnd(&done);
+        for n in 0..5 {
+            let to = dir.path().join(format!("backup {n} #?%20.db"));
+            store.backup(&to).unwrap();
+            let clips = check_backup(&to, None).unwrap();
+            assert!(clips >= 500);
+            assert!(!files(dir.path()).contains(&format!("backup {n} #?%20.db-wal")));
+            let copy = open(&to);
+            assert_eq!(copy.recent(100_000, None).unwrap().len() as u64, clips);
+            assert_eq!(find(&copy, "before 77"), ["before 77"]);
+        }
+    });
+}
+
+#[test]
+fn a_backup_fills_an_empty_file_and_replaces_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir.path().join("clips.db"));
+    let to = dir.path().join("backup.db");
+    fs::write(&to, "").unwrap();
+    store.backup(&to).unwrap();
+    let written = fs::read(&to).unwrap();
+    let refused = store.backup(&to);
+    assert!(
+        matches!(&refused, Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(&to).unwrap(), written);
+    let nowhere = store.backup(&dir.path().join("no folder/backup.db"));
+    assert!(nowhere.is_err());
+}
+
+#[test]
+fn a_backup_is_checked_without_the_log_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = open(&path);
+    let ids = ["one", "two"].map(|s| add(&mut store, s, 100));
+    let to = dir.path().join("backup.db");
+    store.delete(&ids[..1]).unwrap();
+    store.backup(&to).unwrap();
+    // Those that wait for an undo do not count.
+    assert_eq!(check_backup(&to, None).unwrap(), 1);
+
+    // Somebody else has put a log there that brings a trigger along.
+    let forged = dir.path().join("forged.db");
+    fs::copy(&to, &forged).unwrap();
+    let other = Connection::open(&forged).unwrap();
+    other
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TRIGGER t AFTER INSERT ON formats BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+    let log = dir.path().join("forged.db-wal");
+    fs::copy(&log, dir.path().join("backup.db-wal")).unwrap();
+    let before = files(dir.path());
+    assert_eq!(check_backup(&to, None).unwrap(), 1);
+    assert_eq!(files(dir.path()), before);
+
+    drop(other);
+    assert!(matches!(check_backup(&forged, None), Err(Error::NotOurs)));
+    let missing = check_backup(&dir.path().join("none.db"), None);
+    assert!(missing.is_err());
+    assert!(!files(dir.path()).contains(&"none.db".into()));
+    // Damage in the middle of a page.
+    let mut bytes = fs::read(&to).unwrap();
+    let page = bytes.len() / 4096 - 2;
+    bytes[page * 4096..(page + 1) * 4096].fill(0xa5);
+    let damaged = dir.path().join("damaged.db");
+    fs::write(&damaged, bytes).unwrap();
+    assert!(matches!(check_backup(&damaged, None), Err(Error::Db(_))));
+}
+
+// A history with the clip "present", and a backup from when it held "past".
+fn two_times(dir: &Path) -> (PathBuf, PathBuf) {
+    let (path, to) = (dir.join("clips.db"), dir.join("backup.db"));
+    let mut store = open(&path);
+    let past = add(&mut store, "past", 100);
+    store.backup(&to).unwrap();
+    store.delete_now(&[past]).unwrap();
+    add(&mut store, "present", 200);
+    (path, to)
+}
+
+#[test]
+fn restore_keeps_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    // As after a crash: the newest clip is only in the log.
+    let mut store = open(&path);
+    add(&mut store, "in the log", 300);
+    let [db, log] = ["clips.db", "clips.db-wal"].map(|f| fs::read(dir.path().join(f)).unwrap());
+    drop(store);
+    fs::write(&path, db).unwrap();
+    fs::write(dir.path().join("clips.db-wal"), log).unwrap();
+
+    let backup = fs::read(&to).unwrap();
+    let kept = restore(&to, None, &path).unwrap().unwrap();
+    assert_eq!(fs::read(&to).unwrap(), backup);
+    let names = files(dir.path());
+    let kept_name = kept.file_name().unwrap().to_str().unwrap().to_string();
+    assert!(!names.iter().any(|n| n.contains("restore")), "{names:?}");
+    assert!(
+        names.contains(&kept_name) && !names.contains(&"clips.db-wal".into()),
+        "{names:?}"
+    );
+    let mut store = open(&path);
+    assert_eq!(previews(&store), ["past"]);
+    assert_eq!(find(&store, "past"), ["past"]);
+    add(&mut store, "after", 400);
+    drop(store);
+    assert_eq!(previews(&open(&path)), ["after", "past"]);
+
+    // And back again.
+    let second = restore(&kept, None, &path).unwrap().unwrap();
+    assert_ne!(second, kept);
+    assert_eq!(previews(&open(&path)), ["in the log", "present"]);
+    Store::delete_set_aside(&second).unwrap();
+}
+
+#[test]
+fn a_backup_can_be_restored_where_no_history_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    fs::remove_file(&path).unwrap();
+    fs::write(dir.path().join("clips.db-wal"), "left over").unwrap();
+    assert_eq!(restore(&to, None, &path).unwrap(), None);
+    assert_eq!(previews(&open(&path)), ["past"]);
+}
+
+#[test]
+fn restore_refuses_a_file_that_is_not_ours() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    let file = |name: &str| dir.path().join(name);
+    let changed = |name: &str, sql: &str| {
+        fs::copy(&to, file(name)).unwrap();
+        let conn = Connection::open(file(name)).unwrap();
+        conn.execute_batch(sql).unwrap();
+        file(name)
+    };
+    let trigger = "CREATE TRIGGER t AFTER INSERT ON formats BEGIN SELECT 1; END;";
+    let altered = changed("altered.db", trigger);
+    let newer = changed("newer.db", "PRAGMA user_version = 99;");
+    fs::write(file("empty.db"), "").unwrap();
+    let other = Connection::open(file("other.db")).unwrap();
+    other
+        .execute_batch("CREATE TABLE notes (body TEXT);")
+        .unwrap();
+    drop(other);
+    let mut bytes = fs::read(&to).unwrap();
+    bytes.truncate(bytes.len() / 2);
+    fs::write(file("cut off.db"), bytes).unwrap();
+    fs::write(file("unclosed.db"), fs::read(&to).unwrap()).unwrap();
+    fs::write(file("unclosed.db-wal"), "the newest clips").unwrap();
+
+    let before = files(dir.path());
+    let refused = |name: &Path| restore(name, None, &path).unwrap_err();
+    assert!(matches!(refused(&altered), Error::NotOurs));
+    assert!(matches!(
+        refused(&newer),
+        Error::NewerSchema { found: 99, .. }
+    ));
+    assert!(matches!(refused(&file("empty.db")), Error::NotOurs));
+    assert!(matches!(refused(&file("other.db")), Error::NotOurs));
+    assert!(matches!(refused(&file("cut off.db")), Error::Db(_)));
+    assert!(matches!(refused(&file("unclosed.db")), Error::NotClosed));
+    assert!(matches!(refused(&file("missing.db")), Error::Io(_)));
+    let mut after = files(dir.path());
+    after.retain(|n| n != "clips.db.lock");
+    assert_eq!(after, before);
+    assert_eq!(previews(&open(&path)), ["present"]);
+}
+
+#[test]
+fn restore_refuses_while_the_history_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    let mut store = open(&path);
+    let refused = restore(&to, None, &path);
+    assert!(matches!(refused, Err(Error::StillOpen)), "{refused:?}");
+    add(&mut store, "goes on", 300);
+    drop(store);
+    assert_eq!(previews(&open(&path)), ["goes on", "present"]);
+}
+
+#[test]
+fn an_encrypted_backup_is_restored_with_its_key_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = two_times(dir.path());
+    let file = |name: &str| dir.path().join(name);
+    let plain = file("plain.db");
+    fs::copy(&to, &plain).unwrap();
+    let key = lock::encrypt(&to, "then").unwrap();
+    assert_eq!(check_backup(&to, Some(&key)).unwrap(), 1);
+    assert!(check_backup(&to, None).is_err());
+
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        restore(&to, None, &path),
+        Err(Error::NeedsPassword)
+    ));
+    assert!(matches!(
+        restore(&to, Some("wrong"), &path),
+        Err(Error::Lock(lock::LockError::WrongPassword))
+    ));
+    fs::rename(file("backup.db.key"), file("elsewhere")).unwrap();
+    assert!(matches!(
+        restore(&to, Some("then"), &path),
+        Err(Error::Lock(lock::LockError::KeyFileMissing))
+    ));
+    fs::rename(file("elsewhere"), file("backup.db.key")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!files(dir.path()).iter().any(|n| n.contains("restore")));
+
+    restore(&to, Some("then"), &path).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    lock::unlock(&path, "then").unwrap().apply(&conn).unwrap();
+    let clip: String = conn
+        .query_row("SELECT preview FROM clips", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(clip, "past");
+    drop(conn);
+
+    // From here on no readable history may take its place.
+    let refused = restore(&plain, None, &path);
+    assert!(matches!(refused, Err(Error::NotEncrypted)), "{refused:?}");
+    fs::remove_file(&path).unwrap();
+    let refused = restore(&plain, None, &path);
+    assert!(matches!(refused, Err(Error::NotEncrypted)), "{refused:?}");
+
+    // The key file of the history that goes stays with it.
+    fs::copy(&to, &path).unwrap();
+    let kept = restore(&to, Some("then"), &path).unwrap().unwrap();
+    let mut key_file = kept.into_os_string();
+    key_file.push(".key");
+    assert!(Path::new(&key_file).exists());
+}
+
+#[test]
+fn a_history_is_known_by_any_of_its_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let store = open(&path);
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    assert!(store.is_at(&path));
+    assert!(store.is_at(&dir.path().join("sub/../clips.db")));
+    // Closing one of these would drop locks as well.
+    assert!(store.is_at(&dir.path().join("clips.db-shm")));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&path, dir.path().join("link")).unwrap();
+        fs::hard_link(&path, dir.path().join("hard")).unwrap();
+        assert!(store.is_at(&dir.path().join("link")) && store.is_at(&dir.path().join("hard")));
+    }
+    fs::write(dir.path().join("other.db"), "").unwrap();
+    assert!(!store.is_at(&dir.path().join("other.db")));
+    assert!(!store.is_at(&dir.path().join("missing.db")));
+    assert!(!Store::in_memory().unwrap().is_at(&path));
 }
