@@ -715,6 +715,7 @@ export component TextScreen inherits Rectangle {
                     help: TextTools.name;
                     hint: TextTools.name-hint;
                     refusal: TextTools.refusal;
+                    locked: !TextTools.ready;
                     changed written => { root.naming = self.written; }
                     edited(name) => { return TextTools.named(name); }
                     accepted => {

@@ -1052,6 +1052,31 @@ fn a_chain_is_kept_under_a_name() {
 }
 
 #[test]
+fn a_name_waits_for_the_result() {
+    let fixture = Fixture::new(Some(LIST));
+    fixture.write("each");
+    fixture.with_control(Key::Return);
+    fixture.write("sort");
+    fixture.times(2, Key::Tab);
+    assert!(!fixture.frame.get_searching());
+    // Something else asks for the result once more.
+    fixture.bench.borrow_mut().slow = true;
+    let picked = fixture.bench.borrow().picked.clone();
+    fixture.screen().invoke_picked(picked.into());
+    fixture.write("tidy");
+    fixture.press(Key::Return);
+    assert!(!fixture.frame.get_searching());
+    assert!(fixture.bench.borrow().chains.is_empty());
+
+    fixture.bench.borrow_mut().show(&fixture.screen());
+    turns();
+    fixture.write("tidy");
+    fixture.press(Key::Return);
+    let expected = own("tidy", &["trim-lines", "sort-lines"]);
+    assert_eq!(fixture.bench.borrow().chains, [expected]);
+}
+
+#[test]
 fn a_tool_is_known_by_its_id_and_not_by_its_row() {
     let fixture = Fixture::new(Some(LIST));
     fixture.press(Key::DownArrow);
