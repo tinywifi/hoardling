@@ -6,8 +6,8 @@ use std::{fmt, io};
 use crate::macos::volume::{keeps_owners, on_network, on_removable};
 #[cfg(windows)]
 use crate::windows::volume::{
-    close, create_closed_dir, create_closed_file, keeps_owners, on_network, on_removable,
-    who_can_open, who_can_open_file,
+    close, create_closed_dir, create_closed_file, keeps_owners, number_at, number_of, on_network,
+    on_removable, who_can_open, who_can_open_file,
 };
 
 // Development builds have no drives to tell apart.
@@ -222,6 +222,29 @@ pub fn access(path: &Path, links: Links) -> io::Result<Access> {
     who_can_open(path, links)
 }
 
+/// Whether the open file is still the one with this name, and not one that somebody put in its
+/// place. A link at the name is not followed.
+pub fn is_same_file(file: &File, path: &Path) -> io::Result<bool> {
+    Ok(number_of(file)? == number_at(path)?)
+}
+
+#[cfg(unix)]
+fn number_of(file: &File) -> io::Result<(u64, u64)> {
+    file.metadata().map(|about| number(&about))
+}
+
+#[cfg(unix)]
+fn number_at(path: &Path) -> io::Result<(u64, u64)> {
+    path.symlink_metadata().map(|about| number(&about))
+}
+
+/// No two files have the same at one time.
+#[cfg(unix)]
+fn number(about: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (about.dev(), about.ino())
+}
+
 #[cfg(unix)]
 fn close(path: &Path) -> Result<(), NotPrivate> {
     use std::os::unix::fs::PermissionsExt;
@@ -301,6 +324,26 @@ mod tests {
         assert!(!is_remote(dir.path()).unwrap());
         assert!(!is_remote(&file).unwrap());
         assert!(!is_remote(Path::new(".")).unwrap());
+    }
+
+    #[test]
+    fn a_file_put_in_the_place_of_another_is_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, moved) = (dir.path().join("a"), dir.path().join("b"));
+        let file = create_private_file(&path).unwrap();
+        assert!(is_same_file(&file, &path).unwrap());
+        std::fs::rename(&path, &moved).unwrap();
+        assert!(is_same_file(&file, &path).is_err());
+        std::fs::write(&path, "").unwrap();
+        assert!(!is_same_file(&file, &path).unwrap());
+        assert!(is_same_file(&file, &moved).unwrap());
+
+        std::fs::remove_file(&path).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&moved, &path).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&moved, &path).unwrap();
+        assert!(!is_same_file(&file, &path).unwrap());
     }
 
     #[test]
