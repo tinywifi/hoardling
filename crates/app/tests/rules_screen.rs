@@ -1629,6 +1629,7 @@ fn copied(formats: &[(&str, &str)]) -> Capture {
             })
             .collect(),
         source_app: None,
+        origin: Default::default(),
         at: 0,
     }
 }

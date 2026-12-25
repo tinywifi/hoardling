@@ -219,7 +219,7 @@ fn example_clips(table: &Table) -> (Store, BTreeMap<i64, String>) {
         }
         match marked.as_str() {
             "" => {}
-            "kept" => store.set_keep(id, true).unwrap(),
+            "kept" => store.set_keep(&[id], true).unwrap(),
             "pinned" => store.set_pin(&[id], Some(Pin::Top)).unwrap(),
             other => panic!("line {line}: unknown mark {other}"),
         }

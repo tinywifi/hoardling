@@ -1051,7 +1051,7 @@ fn fold(text: &str) -> String {
 
 /// What the person's own hand does to the settings.
 pub enum Changed {
-    Taken(Settings),
+    Taken(Box<Settings>),
     /// Nothing has changed, because clips would go.
     Asks(Question),
 }
@@ -1090,7 +1090,7 @@ pub fn change_or_ask(
             }));
         }
     }
-    Ok(Changed::Taken(changed))
+    Ok(Changed::Taken(Box::new(changed)))
 }
 
 fn stricter(old: &Settings, new: &Settings) -> bool {
@@ -1795,7 +1795,7 @@ mod tests {
             let Changed::Taken(changed) = ask(&set, id, new, &|| Some(0)) else {
                 panic!("{id} asks for nothing");
             };
-            assert!(changed != set, "{id}");
+            assert!(*changed != set, "{id}");
         }
         for (id, new) in [
             ("max-clips", New::Number(5001)),

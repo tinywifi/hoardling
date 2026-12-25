@@ -431,7 +431,9 @@ fn opening_words(error: Error) -> &'static str {
         Error::NewerSchema { .. } => "shut.newer",
         Error::Db(e) => shut_words(&e.into()).expect("no words"),
         Error::Io(e) => shut_words(&e.into()).expect("no words"),
-        Error::Query(_) => "shut.unreadable",
+        // Encrypted or without its beginning, and no key file beside it.
+        Error::NotPlain => "shut.key-missing",
+        _ => "shut.unreadable",
     }
 }
 
