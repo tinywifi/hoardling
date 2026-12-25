@@ -1215,9 +1215,12 @@ mod tests {
             let path = history.path();
             fs::copy(History::encrypted().key(), history.key()).unwrap();
             assert_eq!(history.look(), Some(State::Readable));
-            let other = (why == Failed::InUse).then(|| Store::open(&path).unwrap());
-            let refused = error(lock::encrypt(&path, PASSWORD));
-            drop(other);
+            let encrypt = |path: &Path| error(lock::encrypt(path, PASSWORD));
+            let refused = if why == Failed::InUse {
+                history.while_in_use(encrypt)
+            } else {
+                encrypt(&path)
+            };
 
             assert_eq!(Left::of(&path, None, false), CLOSED);
             let state = after_switch(true, Some(&refused), CLOSED, false).unwrap();
