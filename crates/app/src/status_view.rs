@@ -44,7 +44,8 @@ pub struct Known {
     pub damaged: bool,
     /// The last trouble of a `Step`, until `Off`, `Waiting`, or `Made` without a `tell`.
     pub backup_failed: Option<Trouble>,
-    /// `Trouble::Foreign` is so now, and not only for the first time.
+    /// `BackupPlan::foreign` names a folder, to be asked after each `run`. `Ran::foreign` is only
+    /// news, and comes once.
     pub foreign_backups: bool,
     pub backups: Every,
     /// When the newest one was made, or that there is none. `None` until the folder has answered.
