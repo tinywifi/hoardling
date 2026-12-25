@@ -32,6 +32,8 @@ use windows::core::{
 use zeroize::{Zeroize, Zeroizing};
 
 const MARK: &[u8; 4] = b"whl1";
+// Every program of this login shares the names of the keys.
+const NAME: &str = "Hoardling history ";
 
 // The question belongs to a window since Windows 11 24H2 (build 26100). The windows crate does not
 // have these two yet. They are in windows.security.credentials.h of that SDK, and the first three
@@ -93,8 +95,7 @@ pub(crate) fn guard(
     window: Option<NonZeroIsize>,
 ) -> Result<Vec<u8>, PresenceError> {
     init_mta()?;
-    // Every program of this login shares the names.
-    let name = format!("Hoardling history {name}");
+    let name = format!("{NAME}{name}");
     let mut challenge = [0; 32];
     random(&mut challenge)?;
     let window = window.and_then(window_id);
@@ -112,7 +113,7 @@ pub(crate) fn unguard(
     window: Option<NonZeroIsize>,
 ) -> Result<Zeroizing<Vec<u8>>, PresenceError> {
     init_mta()?;
-    let [name, challenge, sealed] = split(MARK, blob)?;
+    let [name, challenge, sealed] = parts(blob)?;
     let name = HSTRING::from(&*String::from_utf8_lossy(name));
     let credential = credential(KeyCredentialManager::OpenAsync(&name)?.join()?)?;
     let secret = sign(&credential, challenge, window.and_then(window_id))?;
@@ -121,8 +122,19 @@ pub(crate) fn unguard(
 
 pub(crate) fn forget(blob: &[u8]) -> Result<(), PresenceError> {
     init_mta()?;
-    let [name, _, _] = split(MARK, blob)?;
+    let [name, _, _] = parts(blob)?;
     delete(&String::from_utf8_lossy(name))
+}
+
+// The file can come from anywhere, and must not name the key of another program.
+fn parts(blob: &[u8]) -> Result<[&[u8]; 3], PresenceError> {
+    let parts: [&[u8]; 3] = split(MARK, blob)?;
+    if !parts[0].starts_with(NAME.as_bytes()) {
+        return Err(PresenceError::Gone(
+            "it names a key of another program".into(),
+        ));
+    }
+    Ok(parts)
 }
 
 fn delete(name: &str) -> Result<(), PresenceError> {
@@ -281,8 +293,11 @@ mod tests {
     #[test]
     fn a_blob_that_is_no_use_asks_nobody() {
         let mac = join(b"tid1", &[&[1; 300], &[2; 113], &[3; 32]]);
-        for blob in [&mac[..], b"whl1", b""] {
+        let other_program = join(MARK, &[b"Passwords", &[1; 32], &[2; 72]]);
+        for blob in [&mac[..], b"whl1", b"", &other_program] {
             let answer = unguard(blob, "", None);
+            assert!(matches!(answer, Err(PresenceError::Gone(_))), "{answer:?}");
+            let answer = forget(blob);
             assert!(matches!(answer, Err(PresenceError::Gone(_))), "{answer:?}");
         }
     }
@@ -316,7 +331,7 @@ mod tests {
             manager.map(|_| ())
         );
         // The name of a key that nobody made.
-        let blob = join(MARK, &[b"Hoardling test, no key", &[1; 32], &[2; 72]]);
+        let blob = join(MARK, &[b"Hoardling history of no key", &[1; 32], &[2; 72]]);
         println!("a key that is not there: {:?}", unguard(&blob, "", None));
         println!("deleting it: {:?}", forget(&blob));
     }
