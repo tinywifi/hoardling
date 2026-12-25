@@ -259,6 +259,7 @@ replaced = "Another account or program put its own file in the place of the new 
 foreign = "The backup folder holds files that are named like your backups, but are not on Hoardling's list of them or belong to another account. Hoardling neither counts nor removes them, so restore one only if you know where it comes from."
 own-folder = "The backup could not be made because Hoardling cannot write to its own data folder. It will be tried again."
 no-room = "The backup could not be made because the drive with Hoardling's data folder has no room for one more copy of the history. Make room there. It will be tried again."
+no-key = "No backup was made, because the .key file of your encrypted history could not be read. Without it nobody can open the history again, so export your clips before you quit Hoardling."
 
 [say.transfer.ask]
 ditto = "The clips, groups and dates are copied into your history. The Ditto database is only read. Importing it twice adds nothing, and nothing changes if you cancel."

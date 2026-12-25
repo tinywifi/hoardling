@@ -884,6 +884,7 @@ replaced = "Ein anderes Konto oder Programm hat eine eigene Datei an die Stelle 
 foreign = "Im Sicherungsordner liegen Dateien, die wie Ihre Sicherungen heißen, aber nicht auf der Liste von Hoardling stehen oder einem anderen Konto gehören. Hoardling zählt und löscht sie nicht, stellen Sie eine davon also nur wieder her, wenn Sie wissen, woher sie stammt."
 own-folder = "Die Sicherung konnte nicht erstellt werden, weil Hoardling nicht in seinen eigenen Datenordner schreiben kann. Es wird erneut versucht."
 no-room = "Die Sicherung konnte nicht erstellt werden, weil auf dem Laufwerk mit dem Datenordner von Hoardling kein Platz für eine weitere Kopie des Verlaufs ist. Schaffen Sie dort Platz. Es wird erneut versucht."
+no-key = "Es wurde keine Sicherung erstellt, weil die .key-Datei Ihres verschlüsselten Verlaufs nicht gelesen werden konnte. Ohne sie kann niemand den Verlauf wieder öffnen, exportieren Sie also Ihre Clips, bevor Sie Hoardling beenden."
 
 [say.transfer.ask]
 ditto = "Die Clips, Gruppen und Zeitangaben werden in Ihren Verlauf kopiert. Die Datenbank von Ditto wird nur gelesen. Ein zweiter Import fügt nichts hinzu, und wenn Sie abbrechen, ändert sich nichts."

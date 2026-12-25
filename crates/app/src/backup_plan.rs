@@ -7,10 +7,11 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hoardling_core::lock::hold_lock;
+use hoardling_core::lock::{hold_lock, is_encrypted};
 use hoardling_sys::volume::{self, Access, Links};
 use tempfile::TempPath;
 
+use crate::data_folder::HISTORY;
 use crate::lang::Lang;
 use crate::settings::{Every, ScheduledBackup, new_private_file};
 
@@ -47,6 +48,8 @@ pub enum Trouble {
     OwnFolder,
     /// The drive with the data folder is full.
     NoRoom,
+    /// The history is encrypted, and its key file cannot be read.
+    NoKey,
 }
 
 impl Trouble {
@@ -63,6 +66,7 @@ impl Trouble {
             Trouble::Foreign => "foreign",
             Trouble::OwnFolder => "own-folder",
             Trouble::NoRoom => "no-room",
+            Trouble::NoKey => "no-key",
         };
         lang.say(&format!("backup.{key}"), &[])
     }
@@ -163,10 +167,22 @@ impl BackupPlan {
     /// have put a file of theirs there by then. So the drive of the data folder needs room for one
     /// more copy of the history, and `write` has to say `StorageFull` if there is none.
     ///
+    /// If what it wrote is encrypted, the key file of the history goes beside the backup as
+    /// `<backup>.key`, before the backup has its name. It is removed after its backup, and a key file
+    /// without a backup goes at the next run.
+    ///
     /// `check` gives the number of clips of a path that opens as a history of ours, and must not
-    /// change it or create anything. It asks `hoardling_core::holds_only_ours` before anything else,
-    /// because a file from outside can hold a condition that `PRAGMA quick_check` would work on for
-    /// hours. A check that was given up counts as `None`.
+    /// change it or create anything.
+    /// - It opens the file with the key of the history only if a key file of our own lies beside it,
+    ///   which is so if `is_foreign` says `Ok(false)` of `<path>.key` and `lock::unlock_with_login`
+    ///   takes the key. Without a key file it opens the file without a key. Otherwise the plain
+    ///   backups from before the history was encrypted would never open, so they would never be
+    ///   removed, and what they hold would stay readable in the folder.
+    /// - It opens the file read-only and with `immutable=1`, or SQLite would take over a log that
+    ///   others put beside it.
+    /// - It asks `hoardling_core::holds_only_ours` before anything else, because a file from outside
+    ///   can hold a condition that `PRAGMA quick_check` would work on for hours. A check that was
+    ///   given up counts as `None`.
     ///
     /// Only what a list in the data folder names is counted, checked and removed. Whoever can write
     /// to the backup folder can make files with the same names, and a hard link to a file of the
@@ -291,7 +307,7 @@ impl BackupPlan {
                 (Err(_), Some(backup)) => list.push(*backup),
                 (_, None) if is_named_like_one(name, &prefix) => foreign = true,
                 // We hold the lock, so it does not belong to a running backup.
-                (Ok(false), None) if name.ends_with(".db.tmp") => {
+                (Ok(false), None) if is_leftover(name, &names) => {
                     let _ = disk.remove(&path);
                 }
                 (_, None) => {}
@@ -331,16 +347,30 @@ impl BackupPlan {
             })
             .and_then(|()| File::open(&copy.0))
             .map_err(|e| own_trouble(&e))?;
+        let key = if is_encrypted(&copy.0).map_err(|e| own_trouble(&e))? {
+            let key = key_file(&self.data_dir.join(HISTORY));
+            Some(File::open(key).map_err(|_| Trouble::NoKey)?)
+        } else {
+            None
+        };
+        let key_beside = key_file(&path);
         let made = (|| {
-            let file = put(disk, source, &temporary)?;
+            let mut files = Vec::new();
+            // First, because without it nobody can open the backup.
+            if let Some(key) = key {
+                files.push((put(disk, key, &key_beside)?, &key_beside));
+            }
+            files.push((put(disk, source, &temporary)?, &temporary));
             // Before it has its name, because a backup that is not on the list stays for ever.
             list.push(new);
             write_list(&id_file, &list).map_err(|_| Trouble::OwnFolder)?;
             // Whoever may delete in the folder can have put another file there.
-            if !volume::is_same_file(&file, &temporary).map_err(|e| trouble(&e))? {
-                return Err(Trouble::Replaced);
+            for (file, at) in &files {
+                if !volume::is_same_file(file, at).map_err(|e| trouble(&e))? {
+                    return Err(Trouble::Replaced);
+                }
             }
-            drop(file);
+            drop(files);
             disk.rename(&temporary, &path).map_err(|e| trouble(&e))?;
             check(&path).ok_or(Trouble::NotReadable)
         })();
@@ -353,6 +383,7 @@ impl BackupPlan {
                     list.retain(|b| *b != new);
                     let _ = write_list(&id_file, &list);
                     remove_ours(disk, &temporary);
+                    remove_ours(disk, &key_beside);
                 }
                 return Err(trouble);
             }
@@ -400,6 +431,7 @@ fn prune(
     for (place, (old, _)) in good.iter().enumerate().skip(keep as usize - 1) {
         // One that stays now is tried again after the next backup.
         if Some(place) != before_the_loss && disk.remove(&at(old)).is_ok() {
+            remove_ours(disk, &key_file(&at(old)));
             removed.push(**old);
         }
     }
@@ -430,6 +462,11 @@ impl Drop for PrivateCopy {
     fn drop(&mut self) {
         self.remove();
     }
+}
+
+/// Where the key file of an encrypted history or backup is.
+pub(crate) fn key_file(history: &Path) -> PathBuf {
+    with_end(history, ".key")
 }
 
 fn with_end(path: &Path, end: &str) -> PathBuf {
@@ -536,6 +573,12 @@ fn is_named_like_one(name: &str, prefix: &str) -> bool {
         .strip_prefix(prefix)
         .and_then(|n| n.strip_suffix(".db"));
     numbers.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+}
+
+/// Whether a backup that was never finished, or one that is gone, has left this behind.
+fn is_leftover(name: &str, names: &[String]) -> bool {
+    let is_alone = |backup: &str| backup.ends_with(".db") && !names.iter().any(|n| n == backup);
+    name.ends_with(".db.tmp") || name.strip_suffix(".key").is_some_and(is_alone)
 }
 
 /// The locked file, the tag for the names, and the list. `None` when another run holds the lock.
@@ -665,8 +708,10 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::io::ErrorKind;
 
+    use hoardling_core::{Capture, Format, Store, lock};
+
     use super::*;
-    use crate::data_folder::tests::give_away;
+    use crate::data_folder::tests::{give_away, of};
 
     const GOOD: &str = "ours";
 
@@ -703,6 +748,7 @@ mod tests {
             Foreign,
             OwnFolder,
             NoRoom,
+            NoKey,
         ];
         let langs = ["en", "de"].map(|code| Lang::new(code, &[]));
         let mut said: Vec<String> = langs
@@ -809,8 +855,7 @@ mod tests {
     // A folder that others use is a fine place for backups, and stays as it is.
     #[test]
     fn a_backup_is_only_for_the_user_and_the_folder_stays_open() {
-        use crate::data_folder::tests::{of, open_up};
-        use hoardling_sys::volume::Access;
+        use crate::data_folder::tests::open_up;
         let mut s = Setup::new(5);
         open_up(s.folder.path());
         let write = |path: &Path| {
@@ -1564,6 +1609,123 @@ mod tests {
         );
         s.made(1);
         assert!(!first.exists());
+    }
+
+    /// An encrypted history with one clip, and its key.
+    fn encrypted(s: &Setup) -> (PathBuf, lock::DbKey) {
+        let history = s.data.path().join(HISTORY);
+        let mut store = Store::open(&history).unwrap().store;
+        let clip = Capture {
+            formats: vec![Format {
+                name: "text/plain".to_string(),
+                data: b"remember me".to_vec(),
+            }],
+            source_app: None,
+            at: 0,
+        };
+        store.add(&clip).unwrap();
+        drop(store);
+        let key = lock::encrypt(&history, "password").unwrap();
+        (history, key)
+    }
+
+    #[test]
+    fn a_backup_of_an_encrypted_history_opens_with_the_password_alone() {
+        let mut s = Setup::new(1);
+        let (history, key) = encrypted(&s);
+        let write = |path: &Path| fs::copy(&history, path).map(|_| ());
+        let check = |path: &Path| {
+            // Whoever finds the backup under its name finds its key file too.
+            let fits = lock::unlock_with_login(path, key.bytes()).is_ok();
+            fits.then_some(1)
+        };
+        let mut made = Vec::new();
+        for day in 0..2 {
+            match s.plan.run(&s.settings, at(day), write, check).step {
+                Step::Made { path, .. } => made.push(path),
+                other => panic!("{other:?}"),
+            }
+        }
+        // The first is gone with its key file.
+        let last = made[1].file_name().unwrap().to_str().unwrap();
+        assert_eq!(s.names(), [last.to_string(), format!("{last}.key")]);
+        assert_eq!(of(&key_file(&made[1])), Access::Private);
+        // The next run leaves the key file of a backup alone.
+        let ran = s.plan.run(&s.settings, at(1), write, check);
+        assert_eq!((ran.step, s.names().len()), (Step::Waiting, 2));
+
+        drop(s.data);
+        let key = lock::unlock(&made[1], "password").unwrap();
+        lock::decrypt(&made[1], &key).unwrap();
+        let store = Store::open(&made[1]).unwrap().store;
+        assert_eq!(store.recent(9, None).unwrap()[0].preview, "remember me");
+    }
+
+    #[test]
+    fn an_encrypted_history_without_its_key_file_gets_no_backup() {
+        let mut s = Setup::new(1);
+        let (history, _) = encrypted(&s);
+        fs::remove_file(key_file(&history)).unwrap();
+        let write = |path: &Path| fs::copy(&history, path).map(|_| ());
+        let ran = s.plan.run(&s.settings, at(0), write, |_| Some(1));
+        let tell = Some(Trouble::NoKey);
+        assert_eq!(ran.step, Step::Failed { tell });
+        assert!(s.names().is_empty() && s.listed().is_empty());
+    }
+
+    // Any noise that is long enough counts as encrypted, so that these need no real history.
+    fn noise(path: &Path) -> io::Result<()> {
+        fs::write(path, [7; 512])
+    }
+
+    #[test]
+    fn without_its_key_file_a_backup_does_not_count_as_made() {
+        /// Does something to the new key file before the backup is there.
+        struct AtKey(PathBuf, fn(&Path) -> io::Result<()>);
+        impl Disk for AtKey {
+            fn flush(&self, _: &File) -> io::Result<()> {
+                let names = self.list(&self.0)?;
+                let new = names
+                    .iter()
+                    .find(|n| n.contains("-000002-") && n.ends_with(".key"));
+                self.1(&self.0.join(new.unwrap()))
+            }
+        }
+        let full = |_: &Path| Err(ErrorKind::StorageFull.into());
+        let swap = |key: &Path| fs::remove_file(key).and_then(|()| fs::write(key, "theirs"));
+        let cases: [(fn(&Path) -> io::Result<()>, _); 2] =
+            [(full, Trouble::Full), (swap, Trouble::Replaced)];
+        for (act, trouble) in cases {
+            let mut s = Setup::new(1);
+            fs::write(key_file(&s.data.path().join(HISTORY)), "key").unwrap();
+            s.plan.run(&s.settings, at(0), noise, |_| Some(1));
+            let before = s.names();
+            assert_eq!(before.len(), 2);
+            let disk = AtKey(s.folder.path().to_path_buf(), act);
+            let ran = (s.plan).run_on(&disk, &s.settings, at(1), noise, |_| Some(1));
+            let tell = Some(trouble);
+            assert_eq!(ran.step, Step::Failed { tell });
+            assert_eq!(s.names(), before);
+            assert_eq!(s.listed().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_key_file_goes_only_where_it_belongs() {
+        let mut s = Setup::new(1);
+        // Of a history that was moved away. The present one is not encrypted.
+        fs::write(key_file(&s.data.path().join(HISTORY)), "key").unwrap();
+        let made = s.made(0);
+        assert_eq!(s.names().len(), 1);
+        // A crash after the key file, or between a backup and its key file when both go.
+        let left = s
+            .folder
+            .path()
+            .join(numbered(&made, 9, seconds(0)) + ".key");
+        fs::write(&left, "key").unwrap();
+        fs::write(key_file(&made), "key").unwrap();
+        s.run(0);
+        assert!(!left.exists() && key_file(&made).exists());
     }
 
     /// Fails the nth call, or with `dead` every call from the nth on, as after a crash.
