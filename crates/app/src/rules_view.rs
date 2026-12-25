@@ -273,6 +273,22 @@ fn plain(capture: &Capture) -> Option<&[u8]> {
     format.map(|f| &f.data[..])
 }
 
+/// Patterns see HTML and RTF only where there is no plain text to go by.
+fn has_unjudged(capture: &Capture) -> bool {
+    let plain = plain(capture).map(String::from_utf8_lossy);
+    plain.is_some_and(|text| !text.trim().is_empty())
+        && capture.formats.iter().any(|f| {
+            [
+                "text/html",
+                "text/rtf",
+                "mac:public.html#",
+                "mac:public.rtf#",
+            ]
+            .iter()
+            .any(|name| f.name.starts_with(name))
+        })
+}
+
 /// The app that clean-up rules go by.
 fn app_of(source: &Source) -> App {
     // The apps of this device have nothing to do with a copy from another one.
@@ -289,6 +305,11 @@ fn app_of(source: &Source) -> App {
 }
 
 impl Compiled {
+    /// While this is so, nothing is read and nothing is recorded.
+    pub fn paused(&self) -> bool {
+        self.unread || self.problems.iter().any(|p| p.pauses)
+    }
+
     /// Decides what happens to a copy. The recording and the rule test both go through this.
     /// The recording reads only what `Rules::before_reading` wants, then calls this.
     pub fn judge(&self, capture: Capture, source: &Source) -> Outcome {
@@ -298,7 +319,7 @@ impl Compiled {
     // Also tells which of `clean_rules` changed the text.
     fn run(&self, capture: Capture, source: &Source) -> (Outcome, Vec<usize>) {
         let done = |outcome| (outcome, Vec::new());
-        if self.unread || self.problems.iter().any(|p| p.pauses) {
+        if self.paused() {
             return done(Outcome::Paused);
         }
         let wanted = self.rules.before_reading(source);
@@ -330,8 +351,9 @@ impl Compiled {
                 Err(stopped) => clean_stopped = Some(stopped.rule),
             }
         }
-        if cleaned.as_ref().is_some_and(|c| c.trim().is_empty()) {
-            cleaned = None;
+        cleaned = cleaned.filter(|c| !c.trim().is_empty());
+        // Nothing changed for good if a later rule undid it, or was stopped.
+        if cleaned.is_none() {
             changed.clear();
         }
         // The stopped rule goes last, after those that had changed the text.
@@ -368,6 +390,12 @@ impl Compiled {
             let invalid = plain(capture).is_some() && capture.text().is_none();
             if invalid && !self.clean_rules.is_empty() {
                 notes.push("The text is not valid UTF-8, so it is not cleaned up.");
+            }
+            if self.has_patterns() && has_unjudged(capture) {
+                notes.push(
+                    "HTML and RTF that come with plain text are saved without being checked \
+                     by your text patterns.",
+                );
             }
             steps.extend(changed.iter().map(|&rule| {
                 let (list, at) = self.clean_places[rule];
@@ -466,6 +494,9 @@ impl Compiled {
                         let group = group.join(" / ");
                         format!("This rule puts the copy into the group {group}.")
                     }
+                    RuleEffect::File if found.part == RulePart::Unreadable => {
+                        "The text cannot be read, so this rule files nothing.".to_string()
+                    }
                     RuleEffect::File => {
                         "This rule could not check the text in time, so it files nothing. \
                          Make its pattern simpler."
@@ -489,6 +520,8 @@ impl Compiled {
         }
         if let Outcome::Stopped { rule } = outcome {
             let list = "skip-patterns";
+            // Rows with the same pattern differ only by app. The first one is named,
+            // which may not be the one that ran.
             let row = spec.skip_patterns.iter().position(|r| r.pattern == *rule);
             let named = steps.iter().any(|s| s.list == list && s.at == row);
             if row.is_some() && !named {
@@ -505,6 +538,11 @@ impl Compiled {
         steps
     }
 
+    fn has_patterns(&self) -> bool {
+        let mut patterns = self.spec.skip_patterns.iter();
+        patterns.any(|rule| !rule.pattern.trim().is_empty())
+    }
+
     fn notes(&self, source: &Source) -> Vec<&'static str> {
         let mut notes = Vec::new();
         let off = self.rules.not_working(source);
@@ -518,11 +556,12 @@ impl Compiled {
         } else if self.rules.needs_address() && source.page_address == Seen::Missing {
             notes.push("The web address is not known, so web page rules were not tried.");
         }
-        let name_only = !source.remote && source.program.is_some() && source.path.is_none();
-        if name_only && source.front == App::default() && self.rules.needs_front() {
+        // A stored clip does not tell whether it came from another device.
+        let app_only = !source.remote && source.path.is_none() && source.front == App::default();
+        if app_only && self.rules.needs_front() {
             notes.push(
-                "Only the name of the app is known, so rules for a path or for the app \
-                 in front were not tried.",
+                "The path of the app and the app in front are not known, so rules for them \
+                 were not tried. Copies from another device pass the apps to leave out.",
             );
         }
         notes
@@ -533,7 +572,7 @@ fn left_out_because(part: &RulePart) -> &'static str {
     match part {
         RulePart::Program | RulePart::Path => "The app is in this list, so the copy is left out.",
         RulePart::Front => "The app in front is in this list, so the copy is left out.",
-        RulePart::OtherApp => "The app is not in this list, so the copy is left out.",
+        RulePart::OtherApp => "The app is not known to be in this list, so the copy is left out.",
         RulePart::Title => "The window title matches, so the copy is left out.",
         RulePart::Address => "The web address matches, so the copy is left out.",
         RulePart::Text(Some(_)) => "The text matches, so the copy is left out.",
@@ -544,7 +583,7 @@ fn left_out_because(part: &RulePart) -> &'static str {
             "This could not be found out about the copy, so the rule counts and leaves it out."
         }
         RulePart::Stopped => {
-            "This pattern takes too long, so the copy is left out. Make it simpler."
+            "Checking took too long, so the copy is left out. Simplify the patterns or copy less."
         }
     }
 }
@@ -556,7 +595,7 @@ fn verdict(outcome: &Outcome) -> &'static str {
         }
         Outcome::LeftOut { .. } => "This copy would not be saved, because a rule leaves it out.",
         Outcome::Stopped { .. } => {
-            "This copy would not be saved, because checking took too long. Simplify the patterns."
+            "This copy would not be saved, because checking took too long. Simplify patterns or copy less."
         }
         Outcome::Unreadable { .. } => {
             "This copy would not be saved, because its text cannot be checked. Copy it as plain text."
@@ -826,7 +865,12 @@ mod tests {
             panic!("{:?}", found.steps)
         };
         assert_eq!((step.list, step.at), ("only-apps", None));
-        assert!(found.notes.iter().any(|n| n.contains("name of the app")));
+        assert!(
+            step.sentence.contains("not known to be"),
+            "{}",
+            step.sentence
+        );
+        assert!(found.notes.iter().any(|n| n.contains("another device")));
     }
 
     #[test]
@@ -925,5 +969,106 @@ mod tests {
     fn a_range_off_the_boundaries_is_not_marked() {
         assert_eq!(markable(Some(0..2), "aä"), None);
         assert_eq!(markable(Some(0..3), "aä"), Some(0..3));
+    }
+
+    fn with_format(mut copy: Capture, name: &str, data: &str) -> Capture {
+        copy.formats.push(Format {
+            name: name.into(),
+            data: data.as_bytes().to_vec(),
+        });
+        copy
+    }
+
+    #[test]
+    fn formatted_text_that_no_pattern_saw_is_noted() {
+        let compiled = compile(&loaded(Settings {
+            skip_patterns: vec![pattern("hunter2")],
+            ..Default::default()
+        }));
+        for (plain, noted) in [("harmless", true), ("  ", false)] {
+            let copy = with_format(typed(plain), "text/html", "<p>harmless</p>");
+            let found = compiled.test(copy, &from("a"));
+            let note = found
+                .notes
+                .iter()
+                .any(|n| n.contains("without being checked"));
+            assert_eq!(note, noted, "{plain:?}");
+        }
+        let found = compiled.test(typed("harmless"), &from("a"));
+        assert!(found.notes.is_empty(), "{:?}", found.notes);
+    }
+
+    #[test]
+    fn a_clip_without_a_known_app_says_what_was_not_tried() {
+        let compiled = compile(&loaded(Settings {
+            skip_apps: vec!["keepass".into()],
+            ..Default::default()
+        }));
+        let found = compiled.test(typed("x"), &Source::default());
+        assert!(found.notes.iter().any(|n| n.contains("another device")));
+        let remote = Source {
+            remote: true,
+            ..Default::default()
+        };
+        assert!(compiled.test(typed("x"), &remote).notes.is_empty());
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_read_is_not_called_slow() {
+        let compiled = compile(&loaded(Settings {
+            file_rules: vec![settings::FileRule {
+                app: None,
+                pattern: Some("x".into()),
+                group: vec!["Work".into()],
+            }],
+            ..Default::default()
+        }));
+        let mut copy = typed("");
+        copy.formats = vec![];
+        let copy = with_format(copy, "text/rtf", r"{\rtf1\ansi\ansicpg932 \'82\'a0}");
+        let found = compiled.test(copy, &from("a"));
+        let [step] = &found.steps[..] else {
+            panic!("{:?}", found.steps)
+        };
+        assert!(
+            step.sentence.starts_with("The text cannot be read"),
+            "{}",
+            step.sentence
+        );
+    }
+
+    #[test]
+    fn a_change_that_is_not_kept_is_not_claimed() {
+        let replace = |pattern: &str, replace: &str| settings::CleanReplace {
+            pattern: pattern.into(),
+            replace: replace.into(),
+            app: None,
+        };
+        let compiled = compile(&loaded(Settings {
+            clean_replace: vec![replace("x", "y"), replace("y", "x")],
+            ..Default::default()
+        }));
+        let (cleaned, found) = saved(&compiled, typed("x"), &from("a"));
+        assert_eq!(cleaned, None);
+        assert!(found.steps.is_empty(), "{:?}", found.steps);
+
+        let long = "z".repeat(4000);
+        let compiled = compile(&loaded(Settings {
+            clean_replace: vec![replace("a", "b"), replace("x", &long)],
+            ..Default::default()
+        }));
+        let copy = typed(&format!("a{}", "x".repeat(2000)));
+        let (cleaned, found) = saved(&compiled, copy, &from("a"));
+        assert_eq!(cleaned, None);
+        let places: Vec<_> = found.steps.iter().map(|s| s.at).collect();
+        assert_eq!(places, [Some(1)]);
+    }
+
+    #[test]
+    fn paused_is_known_before_anything_is_read() {
+        let mut loaded = loaded(Settings::default());
+        assert!(!compile(&loaded).paused());
+        loaded.pause_recording = true;
+        assert!(compile(&loaded).paused());
     }
 }
