@@ -148,6 +148,47 @@ fn delete_removes_formats() {
 }
 
 #[test]
+fn text_beside_an_image_is_found_as_it_was_copied_last() {
+    let mut store = Store::in_memory().unwrap();
+    for word in ["firstword", "secondword"] {
+        let mut image = text("same picture", 1);
+        image.formats[0].name = "image/png".into();
+        // Not valid UTF-8, or it would be a text clip.
+        image.formats.push(Format {
+            name: "text/plain".into(),
+            data: [b"\xff ", word.as_bytes()].concat(),
+        });
+        store.add(&image).unwrap();
+    }
+    assert_eq!(store.recent(10, None).unwrap().len(), 1);
+    assert_eq!(hits(&store, "firstword"), 0);
+    assert_eq!(hits(&store, "secondword"), 1);
+}
+
+#[test]
+fn a_delete_is_no_failure_when_pages_cannot_be_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    store_with_secrets(&path);
+    // Giving pages back has to move this one sooner or later, and the note
+    // that it cannot be moved is refused, as on a full disk.
+    damage_page(&path, "formats", 100);
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON meta WHEN NEW.key = 'stuck'
+         BEGIN SELECT RAISE(FAIL, 'no room'); END",
+    )
+    .unwrap();
+    let mut store = Store::open(&path).unwrap().store;
+    for id in 1..=30 {
+        assert_eq!(store.delete(&[ClipId(id)]).unwrap(), 1, "clip {id}");
+    }
+    let next = side.query_row("PRAGMA incremental_vacuum(1)", [], |_| Ok(()));
+    let next = next.unwrap_err().to_string();
+    assert!(next.contains("malformed"), "{next}");
+}
+
+#[test]
 fn touch_moves_to_top() {
     let mut store = Store::in_memory().unwrap();
     let a = new_id(store.add(&text("a", 1)).unwrap());
