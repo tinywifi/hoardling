@@ -671,7 +671,8 @@ impl Groups {
 
     /// The rows of the list for what is typed. Every typed word has to be in some name of the
     /// path. Best first: the whole name, the start of the name, the start of a word in it, the
-    /// inside of it, then a name further up; equally good ones keep the order of the tree.
+    /// inside of it, then a name further up; equally good ones keep the order of the tree. The row
+    /// for a new group comes before them.
     pub fn choices(&self, pick: &Pick, typed: &str, chosen: &Chosen) -> Vec<Choice> {
         let whole = fold(&one_line(typed));
         let words: Vec<&str> = whole
@@ -719,13 +720,13 @@ impl Groups {
             let row = self.nowhere(pick, chosen);
             choices.extend(row.map(|key| special(Target::Nowhere, Say::new(key))));
         }
-        choices.extend(found.into_iter().filter_map(|(_, n)| choice(n)));
         let named = |n: &Node| n.parts.last() == Some(&whole);
         if pick.makes() && !whole.is_empty() && !self.nodes.iter().any(named) {
             let name = one_line(typed);
             let say = Say::new("group-new").with("name", isolated(&name));
             choices.push(special(Target::New(name), say));
         }
+        choices.extend(found.into_iter().filter_map(|(_, n)| choice(n)));
         choices
     }
 
@@ -1302,7 +1303,7 @@ mod tests {
     }
 
     #[test]
-    fn a_last_row_makes_a_group_when_none_has_the_typed_name() {
+    fn the_first_row_makes_a_group_when_none_has_the_typed_name() {
         let mut f = Fixture::new();
         f.group("Work/Invoices");
         let clip = f.clip(None);
@@ -1311,9 +1312,9 @@ mod tests {
         let typed = |typed: &str| groups.choices(&pick, typed, &Chosen::default());
         assert_eq!(
             labels(&typed("Inv")),
-            ["Work › Invoices", "New group “Inv”"]
+            ["New group “Inv”", "Work › Invoices"]
         );
-        let Label::Say(new) = typed("Inv").remove(1).label else {
+        let Label::Say(new) = typed("Inv").remove(0).label else {
             panic!("not a sentence");
         };
         assert_eq!(new.values[0].1, kept_apart("Inv"));
