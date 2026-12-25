@@ -2,6 +2,7 @@ use super::owner;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
 use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
+use hoardling_core::App;
 use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
@@ -168,18 +169,22 @@ pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
     copy_from(&target, unsafe { GetCurrentProcessId() }, keystrokes)
 }
 
-/// The program that owns the remembered window, such as `putty.exe`.
-/// `None` once that window has closed, or when it is the frame of a Store app
-/// that is not showing.
-pub fn target_app() -> Option<String> {
+/// The program that owns the remembered window, for an `AppList`. `None` once
+/// that window has closed, or when it is the frame of a Store app that is not
+/// showing.
+pub fn target_app() -> Option<App> {
     let target = lock_target().clone()?;
     if Target::capture(target.handle()).as_ref() != Some(&target) {
         return None;
     }
-    let name = owner::file_name(&owner::executable(owner::process_of(target.handle())?)?)?;
+    let path = owner::executable(owner::process_of(target.handle())?)?;
+    let program = owner::file_name(&path)?;
     // This one holds the frames of all Store apps, and says nothing about the
     // app itself while that is still loading.
-    (!name.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then_some(name)
+    (!program.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then_some(App {
+        program: Some(program),
+        path: Some(path),
+    })
 }
 
 // Elevated processes run at high integrity, services above it.
@@ -986,7 +991,7 @@ mod tests {
             copy_with(&keys(&["Ctrl+C"])).unwrap(),
             Copied::NotSent(Blocked::NoTarget)
         );
-        assert_eq!(target_app(), None);
+        assert!(target_app().is_none());
     }
 
     #[test]
@@ -998,8 +1003,13 @@ mod tests {
         let closed = target_app();
         *lock_target() = None;
         let exe = std::env::current_exe().unwrap();
-        assert_eq!(open.as_deref(), exe.file_name().and_then(|n| n.to_str()));
-        assert_eq!(closed, None);
+        let open = open.unwrap();
+        assert_eq!(
+            open.program.as_deref(),
+            exe.file_name().and_then(|n| n.to_str())
+        );
+        assert!(open.path.unwrap().ends_with(&open.program.unwrap()));
+        assert!(closed.is_none());
     }
 
     #[test]

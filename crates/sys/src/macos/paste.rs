@@ -1,7 +1,9 @@
 use super::clipboard;
+use super::front::names_of;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
 use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
+use hoardling_core::App;
 use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::NSObjectProtocol;
@@ -196,13 +198,12 @@ pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
     autoreleasepool(|_| copy_from(&System, target.as_ref(), keystrokes))
 }
 
-/// The bundle identifier of the remembered app, such as `com.apple.Terminal`.
-/// `None` once that app has quit.
-pub fn target_app() -> Option<String> {
+/// The remembered app, for an `AppList`. `None` once it has quit.
+pub fn target_app() -> Option<App> {
     let pid = lock_target().as_ref()?.pid;
     autoreleasepool(|_| {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
-        Some(app.bundleIdentifier()?.to_string())
+        Some(names_of(&app))
     })
 }
 
@@ -1001,9 +1002,9 @@ mod tests {
     }
 
     #[test]
-    fn the_target_is_named_by_its_bundle() {
+    fn the_target_is_named_by_its_name_and_bundle() {
         *lock_target() = None;
-        assert_eq!(target_app(), None);
+        assert!(target_app().is_none());
         let apps = NSWorkspace::sharedWorkspace().runningApplications();
         let app = apps
             .iter()
@@ -1013,8 +1014,12 @@ mod tests {
             pid: app.processIdentifier(),
             started: None,
         });
-        let name = target_app();
+        let named = target_app().unwrap();
         *lock_target() = None;
-        assert_eq!(name, app.bundleIdentifier().map(|id| id.to_string()));
+        assert_eq!(named.path, app.bundleIdentifier().map(|id| id.to_string()));
+        assert_eq!(
+            named.program,
+            app.localizedName().map(|name| name.to_string())
+        );
     }
 }
