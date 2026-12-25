@@ -2,6 +2,7 @@
 
 use crate::help::{self, Area, Control, Cost};
 use crate::settings::{self, Settings};
+use crate::startup;
 use hoardling_core::transform::Transform;
 use toml_edit::{Array, InlineTable, Value};
 
@@ -175,7 +176,7 @@ fn parts(table: &InlineTable) -> Vec<(String, Part)> {
                 // The number of backups has its own range; every other number is an age.
                 let keep = name == "keep";
                 Part::Number {
-                    value: settings::number(value).unwrap_or(0),
+                    value: settings::number(value).unwrap_or(0).min(help::NO_LIMIT),
                     min: 1,
                     max: if keep {
                         settings::MOST_BACKUPS
@@ -209,6 +210,11 @@ fn held(settings: &Settings, state: State, id: &str) -> Option<&'static str> {
         ),
         "outside-programs" | "programs" | "outside-editor" if state.elevated => Some(
             "Hoardling is running as administrator, so scripts cannot start programs and \"Edit in another program\" is refused.",
+        ),
+        "scheduled-backup" if state.elevated => Some(startup::NO_SCHEDULED_BACKUP),
+        "scripts" if state.elevated => Some(startup::NO_PASTE_SCRIPTS),
+        "app-keystrokes" if state.elevated => Some(
+            "Hoardling is running as administrator, so it does not use these keys in windows of other administrator programs.",
         ),
         "outside-programs" | "programs" if !settings.scripts => {
             Some("Does nothing while \"Scripts\" is off.")
@@ -631,11 +637,6 @@ mod tests {
                 "Back up regularly: the number of backups to keep must be a whole number from 1 to 100.",
             ),
             (
-                "hotkey",
-                text("Space"),
-                "Hotkey for the window: Space is needed in other apps; hold Ctrl, Alt, Cmd or Win with it, or use an F key.",
-            ),
-            (
                 "private-copies",
                 New::Switch(false),
                 "Leave out private copies is always on.",
@@ -658,6 +659,11 @@ mod tests {
         ] {
             assert_eq!(change(&settings, id, new).unwrap_err(), want, "{id}");
         }
+        let reason = crate::keymap::global_hotkey("Space").unwrap_err();
+        assert_eq!(
+            change(&settings, "hotkey", text("Space")).unwrap_err(),
+            format!("Hotkey for the window: {reason}.")
+        );
     }
 
     #[test]
@@ -721,6 +727,10 @@ mod tests {
                 "{note}"
             );
         }
+        for id in ["scheduled-backup", "scripts", "app-keystrokes"] {
+            assert_eq!(held(&on, normal, id), None, "{id}");
+            assert!(held(&on, admin, id).unwrap().contains("administrator"));
+        }
         let scripts_only = Settings {
             scripts: true,
             ..Settings::default()
@@ -746,7 +756,14 @@ mod tests {
             sync: true,
             ..Settings::default()
         };
-        assert_eq!(held(&syncing, normal, "never-send-apps"), None);
+        for id in [
+            "peer-send",
+            "peer-receive",
+            "sync-every-copy",
+            "never-send-apps",
+        ] {
+            assert_eq!(held(&syncing, normal, id), None, "{id}");
+        }
         let note = held(&plain, normal, "clean-clipboard").unwrap();
         for off in [
             "clean-links",
