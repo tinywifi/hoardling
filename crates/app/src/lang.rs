@@ -9,8 +9,8 @@ use crate::help::{Area, Entry};
 
 const ENGLISH: &str = include_str!("../lang/en.toml");
 
-/// Every translation. Only the one in use is read into memory.
-const LANGUAGES: &[(&str, &str)] = &[("de", include_str!("../lang/de.toml"))];
+/// Every translation, with the language's own name. Only the one in use is read into memory.
+const LANGUAGES: &[(&str, &str, &str)] = &[("de", "Deutsch", include_str!("../lang/de.toml"))];
 
 type Table = HashMap<String, String>;
 
@@ -33,8 +33,8 @@ impl Lang {
         // The tests keep the shipped files valid.
         let chosen = LANGUAGES
             .iter()
-            .find(|(other, _)| *other == code)
-            .and_then(|(_, file)| parse(file).ok())
+            .find(|(other, ..)| *other == code)
+            .and_then(|(_, _, file)| parse(file).ok())
             .map(|(table, _)| table);
         Lang {
             code,
@@ -45,7 +45,13 @@ impl Lang {
 
     /// The codes `new` accepts, English first.
     pub fn codes() -> impl Iterator<Item = &'static str> {
-        std::iter::once("en").chain(LANGUAGES.iter().map(|(code, _)| *code))
+        Lang::languages().map(|(code, _)| code)
+    }
+
+    /// Each code with the name its own speakers use for it, English first.
+    pub fn languages() -> impl Iterator<Item = (&'static str, &'static str)> {
+        let translated = LANGUAGES.iter().map(|(code, name, _)| (*code, *name));
+        std::iter::once(("en", "English")).chain(translated)
     }
 
     pub fn code(&self) -> &'static str {
@@ -102,7 +108,7 @@ impl Lang {
 }
 
 /// The shipped code for `wanted`, which may name a region, as in `de-AT` or `de_AT`.
-fn find(wanted: &str) -> Option<&'static str> {
+pub(crate) fn find(wanted: &str) -> Option<&'static str> {
     let language = wanted.split(['-', '_']).next()?;
     let same = |other: &str| Lang::codes().find(|code| code.eq_ignore_ascii_case(other));
     same(wanted).or_else(|| same(language))
@@ -207,7 +213,7 @@ mod tests {
         }
         let (forms, _) = plural(code).expect("plural rule missing in lang.rs");
         for (key, text) in english {
-            if let Some(stem) = key.strip_suffix(".other") {
+            if let Some(stem) = plural_stem(key) {
                 for form in forms {
                     let exact = ["zero", "one", "two"].contains(form);
                     wanted.push((format!("{stem}.{form}"), text.clone(), exact));
@@ -217,6 +223,12 @@ mod tests {
             }
         }
         wanted
+    }
+
+    /// The key of a counted sentence without its form. A part of a table may be called "other".
+    fn plural_stem(key: &str) -> Option<&str> {
+        let stem = key.strip_suffix(".other");
+        stem.filter(|stem| *stem != "say.part")
     }
 
     type Missing = Vec<(String, String)>;
@@ -273,12 +285,12 @@ mod tests {
         let (english, not_text) = parse(ENGLISH).unwrap();
         assert!(not_text.is_empty(), "en.toml: {not_text:?}");
         for key in english.keys() {
-            if let Some(stem) = key.strip_suffix(".other") {
+            if let Some(stem) = plural_stem(key) {
                 assert!(english.contains_key(&format!("{stem}.one")), "{stem}");
             }
         }
         let complete = std::env::var_os("HOARDLING_LANG_COMPLETE").is_some();
-        for (code, file) in LANGUAGES {
+        for (code, _, file) in LANGUAGES {
             let (missing, wrong) = check(code, file, &english);
             println!("{code}: {} missing", missing.len());
             println!("{}", paste_ready(&missing));
