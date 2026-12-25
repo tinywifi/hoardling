@@ -177,8 +177,8 @@ struct Seen {
 /// After this long the same refusal is news again, since the person may have tried a remedy.
 const AGAIN: Duration = Duration::from_secs(60);
 
-/// A kind that is turned off here may not be sent from there any more, and nothing would tell. So
-/// that is no fault after this long without another clip of it.
+/// What is refused here may not be sent from there any more, or would be kept now, and nothing would
+/// tell. So that is no fault after this long without another clip of its kind.
 const FORGET: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Clips that do not get to another computer or from it.
@@ -307,7 +307,7 @@ impl Reach {
             }
             for (why, at) in &seen.not_kept {
                 let is_old = now.duration_since(*at).is_ok_and(|age| age > FORGET);
-                if !is_old || !matches!(why, Refusal::KindOff(_)) {
+                if !is_old {
                     let about = format!("{:?}", refused_kind(*why));
                     add(&about, not_kept(lang, &name, *why));
                 }
@@ -1742,10 +1742,10 @@ mod tests {
         get(&mut reach, Ok(Kind::Text));
         let both = [why(Refusal::DriveFull), why(images)];
         assert_eq!(said(&reach, 9), both);
-        // Nobody knows if pictures still come. The drive is full until files are kept.
+        // Nobody knows if they still come, or if there is room now.
         let day = 24 * 60 * 60;
         assert_eq!(said(&reach, day), both);
-        assert_eq!(said(&reach, day + 1), both[..1]);
+        assert!(said(&reach, day + 1).is_empty());
         get(&mut reach, Ok(Kind::Files));
         assert_eq!(said(&reach, 9), both[1..]);
 
