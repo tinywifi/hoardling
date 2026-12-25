@@ -10,9 +10,10 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rusqlite::{Connection, OpenFlags, ffi};
 use std::ffi::CStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -42,6 +43,9 @@ pub enum LockError {
     KeyFileDamaged,
     /// The new file is not a full copy of the history. The history was left as it is.
     CopyFailed,
+    /// Another Hoardling is changing the encryption or the key file, or cleans up. Nothing was
+    /// done here.
+    InUse,
 }
 
 impl fmt::Display for LockError {
@@ -54,6 +58,7 @@ impl fmt::Display for LockError {
             LockError::KeyFileMissing => write!(f, "the key file of the history is missing"),
             LockError::KeyFileDamaged => write!(f, "the key file of the history is damaged"),
             LockError::CopyFailed => write!(f, "the history could not be copied completely"),
+            LockError::InUse => write!(f, "another Hoardling is working on the history"),
         }
     }
 }
@@ -153,8 +158,25 @@ fn sqlite_error(code: i32) -> LockError {
     rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into()
 }
 
+/// What there is to open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Found {
+    /// A readable history, or neither a history nor a key. No key is needed, also not for a new
+    /// history.
+    Plain,
+    Encrypted,
+    /// A key file, but the history is gone or its beginning is damaged. A new one has to be
+    /// started with the key from this file. Without it, clips would be saved readable from now
+    /// on, and nobody would have asked for that.
+    KeyOnly,
+}
+
 /// Reads this from the first bytes of the file, never from a setting. A file that is missing or
 /// starts with zeros, as after a power cut, does not count as encrypted.
+///
+/// Not while this program has the history open: on Linux and macOS, SQLite loses its locks on a
+/// file as soon as the program closes the file anywhere.
 pub fn is_encrypted(db: &Path) -> io::Result<bool> {
     Ok(header(db)?.is_some_and(|h| h != PLAIN_HEADER && h != [0; 16]))
 }
@@ -207,6 +229,7 @@ pub fn set_login_blob(db: &Path, blob: Option<&[u8]>) -> Result<(), LockError> {
     if blob.is_some_and(|b| b.is_empty() || b.len() > LOGIN_MAX_BYTES) {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
+    let _alone = alone(db)?;
     let mut file = KeyFile::read(db)?;
     file.set("login", blob.map(hex));
     file.write(db)
@@ -215,6 +238,7 @@ pub fn set_login_blob(db: &Path, blob: Option<&[u8]>) -> Result<(), LockError> {
 /// Rewrites the key file only. The key itself stays, so whoever has an old copy of the key file
 /// and the old password can still open the history.
 pub fn change_password(db: &Path, key: &DbKey, password: &str) -> Result<(), LockError> {
+    let _alone = alone(db)?;
     let mut file = KeyFile::read(db)?;
     file.confirm(key)?;
     file.set("password", Some(wrap(key, password)?));
@@ -226,7 +250,8 @@ pub fn change_password(db: &Path, key: &DbKey, password: &str) -> Result<(), Loc
 ///
 /// The plain file is overwritten and deleted at the end. `plain_copy` tells if that worked.
 pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
-    clean_up(db)?;
+    let _alone = alone(db)?;
+    finish_or_undo(db)?;
     // Encrypting twice would replace the only key file that opens the history.
     if !is_plain(db)? {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
@@ -235,6 +260,14 @@ pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
     let mut file = KeyFile(vec![KEY_FILE_HEADER.into()]);
     file.set("check", Some(key.check()));
     file.set("password", Some(wrap(&key, password)?));
+    // A key file that is here already can be the only one of a history that was moved away.
+    let present = beside(db, ".key");
+    if present.try_exists()? {
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        fs::rename(present, beside(db, &format!(".key.old-{ms}")))?;
+    }
     file.write(db)?;
     switch(db, None, Some(&key))?;
     Ok(key)
@@ -243,7 +276,8 @@ pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
 /// Needs a closed history and free space for a second one. If it fails, the old history is still
 /// there.
 pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
-    clean_up(db)?;
+    let _alone = alone(db)?;
+    finish_or_undo(db)?;
     switch(db, Some(key), None)
 }
 
@@ -257,22 +291,57 @@ pub fn plain_copy(db: &Path) -> Option<PathBuf> {
 fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockError> {
     if let Err(e) = copy(db, from, to).and_then(|()| swap(db)) {
         // The first error is the one that says what went wrong.
-        let _ = clean_up(db);
-        if from.is_none() && is_plain(db).unwrap_or(false) {
+        let _ = finish_or_undo(db);
+        if let Some(key) = to
+            && is_plain(db).unwrap_or(false)
+            && KeyFile::read(db).is_ok_and(|file| file.confirm(key).is_ok())
+        {
             let _ = remove(&beside(db, ".key"));
         }
         return Err(e);
     }
     step(5);
     // The new history is in place, so nothing from here on may count as a failure.
-    let _ = clean_up(db);
+    let _ = finish_or_undo(db);
     Ok(())
 }
 
-/// Finishes or undoes what an interrupted change left. Has to run before every opening, or a
-/// history that lost its name on a drive without hard links would be taken for a new one.
-/// After an error, the history must not be opened.
-pub fn clean_up(db: &Path) -> Result<(), LockError> {
+/// Finishes or undoes what an interrupted change left, and tells what there is to open. Has to
+/// run before every opening, or a history that lost its name on a drive without hard links would
+/// be taken for a new one. After an error, the history must not be opened.
+pub fn clean_up(db: &Path) -> Result<Found, LockError> {
+    let _alone = alone(db)?;
+    finish_or_undo(db)?;
+    Ok(if is_encrypted(db)? {
+        Found::Encrypted
+    } else if !is_plain(db)? && beside(db, ".key").try_exists()? {
+        Found::KeyOnly
+    } else {
+        Found::Plain
+    })
+}
+
+// Keeps other Hoardlings away for as long as the returned file is open. The file itself stays for
+// ever, because after deleting it two of them could each lock a file of their own.
+//
+// Some network drives offer no locks. There it goes on without one, and two Hoardlings at the same
+// moment can undo each other's work.
+fn alone(db: &Path) -> Result<Option<File>, LockError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    let file = match private(&mut options).open(beside(db, ".lock")) {
+        // There is no folder yet, so there is nothing to work on.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Err(LockError::InUse),
+        Err(TryLockError::Error(_)) => Ok(None),
+    }
+}
+
+fn finish_or_undo(db: &Path) -> Result<(), LockError> {
     let old = beside(db, ".old");
     let is_history = |path: &Path| Ok::<_, io::Error>(is_plain(path)? || is_encrypted(path)?);
     if !is_history(db)? && is_history(&old)? {
@@ -329,7 +398,7 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), LockE
     let version: i64 = conn.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
     conn.execute_batch(&format!("PRAGMA main.user_version = {version}"))?;
     step(1);
-    create(&new, db)?;
+    create(&new)?;
     conn.execute("ATTACH ?1 AS new KEY ''", [new_name])?;
     if let Some(key) = to {
         key.apply_to(&conn, c"new")?;
@@ -452,7 +521,8 @@ impl KeyFile {
     fn write(&self, db: &Path) -> Result<(), LockError> {
         let (new, key) = (beside(db, ".key-new"), beside(db, ".key"));
         let written = (|| {
-            create(&new, db)?.write_all(format!("{}\n", self.0.join("\n")).as_bytes())?;
+            remove(&new)?;
+            create(&new)?.write_all(format!("{}\n", self.0.join("\n")).as_bytes())?;
             settle(&new)?;
             fs::rename(&new, &key)?;
             settle(&key)
@@ -595,11 +665,17 @@ fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)
 }
 
-// With the permissions of the history, before anything is in it.
-fn create(path: &Path, db: &Path) -> io::Result<File> {
-    let file = File::create(path)?;
-    file.set_permissions(fs::metadata(db)?.permissions())?;
-    Ok(file)
+// Never through a link that somebody has put there.
+fn create(path: &Path) -> io::Result<File> {
+    private(OpenOptions::new().write(true).create_new(true)).open(path)
+}
+
+// Nobody else may open the file, not even before anything is in it. On Windows it has the rights
+// that its folder hands down, also if the history had others.
+fn private(options: &mut OpenOptions) -> &OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    options
 }
 
 fn beside(db: &Path, suffix: &str) -> PathBuf {
@@ -742,10 +818,12 @@ mod tests {
         );
     }
 
+    // Without the lock file, which is always there.
     fn files(folder: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(folder)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.ends_with(".lock"))
             .collect();
         names.sort();
         names
@@ -785,9 +863,13 @@ mod tests {
             // Nothing is overwritten on the way back to a plain file.
             assert_eq!(done.is_ok(), !on && crash_at == 6, "{case}");
 
-            clean_up(&db).unwrap();
             let changed = crash_at >= 5;
-            let now = if on == changed { Some(&key) } else { None };
+            let (now, found) = if on == changed {
+                (Some(&key), Found::Encrypted)
+            } else {
+                (None, Found::Plain)
+            };
+            assert_eq!(clean_up(&db).unwrap(), found, "{case}");
             assert_whole(&db, now);
             // A key file that was written before anything else is replaced the next time.
             let stale = on && crash_at == 1;
@@ -852,7 +934,7 @@ mod tests {
             assert_eq!(files(dir.path()), wanted);
 
             let db = crashed.path().join("h.db");
-            clean_up(&db).unwrap();
+            finish_or_undo(&db).unwrap();
             assert_whole(&db, from);
             if on {
                 write_check(&db, &key);
@@ -860,6 +942,28 @@ mod tests {
             switch(&db, from, to).unwrap();
             assert_whole(&db, to);
             assert_eq!(files(crashed.path()), wanted);
+        }
+    }
+
+    // On a drive without hard links it could put the old file back over the new one.
+    #[test]
+    fn nobody_cleans_up_during_a_change() {
+        for no_links in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = history(dir.path());
+            let other = || {
+                let db = db.clone();
+                move |at| {
+                    let refused = clean_up(&db);
+                    assert!(matches!(refused, Err(LockError::InUse)), "step {at}");
+                }
+            };
+            with(Faults { no_links, ..FINE }, || {
+                let key = meanwhile(other(), || encrypt(&db, "password").unwrap());
+                assert_whole(&db, Some(&key));
+                meanwhile(other(), || decrypt(&db, &key).unwrap());
+                assert_whole(&db, None);
+            });
         }
     }
 

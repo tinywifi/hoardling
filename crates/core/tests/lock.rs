@@ -1,9 +1,9 @@
 use hoardling_core::lock::{
-    DbKey, LockError, change_password, clean_up, decrypt, encrypt, is_encrypted, login_blob,
+    DbKey, Found, LockError, change_password, clean_up, decrypt, encrypt, is_encrypted, login_blob,
     plain_copy, set_login_blob, unlock, unlock_with_login,
 };
 use rusqlite::{Connection, ErrorCode};
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 const PASSWORD: &str = "correct horse";
@@ -81,11 +81,12 @@ fn assert_whole(db: &Path, key: Option<&DbKey>) {
     );
 }
 
+// Without the lock file, which is always there.
 fn files(folder: &Path) -> Vec<String> {
     let names = fs::read_dir(folder)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap());
-    let mut names: Vec<String> = names.collect();
+    let mut names: Vec<String> = names.filter(|n| !n.ends_with(".lock")).collect();
     names.sort();
     names
 }
@@ -374,17 +375,92 @@ fn backup_stays_encrypted() {
 fn clean_up_leaves_other_histories_alone() {
     let dir = tempfile::tempdir().unwrap();
     let (db, key) = encrypted(dir.path());
-    clean_up(&db).unwrap();
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
     assert_whole(&db, Some(&key));
 
     // A key file beside a plain history may belong to an encrypted one that is on its way.
     let dir = tempfile::tempdir().unwrap();
     let db = plain(dir.path());
     fs::write(dir.path().join("h.db.key"), "somebody's").unwrap();
-    clean_up(&db).unwrap();
+    assert_eq!(clean_up(&db).unwrap(), Found::Plain);
     assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
 
-    clean_up(&dir.path().join("none.db")).unwrap();
+    for none in ["none.db", "no folder/none.db"] {
+        let found = clean_up(&dir.path().join(none)).unwrap();
+        assert_eq!(found, Found::Plain, "{none}");
+    }
+}
+
+// Otherwise the store would start a new one that anybody can read.
+#[test]
+fn a_lost_history_still_needs_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    for damaged in [&[0; 8192][..], &[7; 15], &[]] {
+        fs::write(&db, damaged).unwrap();
+        assert_eq!(clean_up(&db).unwrap(), Found::KeyOnly);
+    }
+    fs::remove_file(&db).unwrap();
+    assert_eq!(clean_up(&db).unwrap(), Found::KeyOnly);
+
+    let key = unlock(&db, PASSWORD).unwrap();
+    fill(&open(&db, Some(&key)));
+    assert_eq!(clean_up(&db).unwrap(), Found::Encrypted);
+    assert_whole(&db, Some(&key));
+
+    // Without a key file there never was a password.
+    fs::remove_file(dir.path().join("h.db.key")).unwrap();
+    fs::write(&db, [0; 8192]).unwrap();
+    assert_eq!(clean_up(&db).unwrap(), Found::Plain);
+}
+
+#[test]
+fn only_one_works_on_a_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let other = File::open(dir.path().join("h.db.lock")).unwrap();
+    other.try_lock().unwrap();
+    let before = fs::read(dir.path().join("h.db.key")).unwrap();
+    let refused = [
+        clean_up(&db).map(|_| ()),
+        encrypt(&db, PASSWORD).map(|_| ()),
+        decrypt(&db, &key),
+        change_password(&db, &key, "another"),
+        set_login_blob(&db, Some(b"from the login")),
+    ];
+    for result in refused {
+        assert!(matches!(result, Err(LockError::InUse)), "{result:?}");
+    }
+    assert!(fs::read(dir.path().join("h.db.key")).unwrap() == before);
+    assert_whole(&db, Some(&key));
+
+    drop(other);
+    change_password(&db, &key, "another").unwrap();
+    decrypt(&db, &key).unwrap();
+    assert!(dir.path().join("h.db.lock").exists());
+}
+
+// Somebody moves the encrypted history away without its key file, and starts again.
+#[test]
+fn a_key_file_of_another_history_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    let moved = dir.path().join("moved.db");
+    fs::rename(&db, &moved).unwrap();
+
+    // The first try fails, because the new history is in use.
+    let other = open(&plain(dir.path()), None);
+    number(&other, "SELECT count(*) FROM clips");
+    assert!(encrypt(&db, "another").is_err());
+    drop(other);
+    let key = encrypt(&db, "another").unwrap();
+    assert_whole(&db, Some(&key));
+
+    let mut kept = files(dir.path());
+    kept.retain(|name| name.starts_with("h.db.key.old-"));
+    assert_eq!(kept.len(), 1);
+    fs::rename(dir.path().join(&kept[0]), dir.path().join("moved.db.key")).unwrap();
+    assert_whole(&moved, Some(&unlock(&moved, PASSWORD).unwrap()));
 }
 
 // An empty file and one full of zeros, as a power cut can leave it, are not encrypted. Otherwise
