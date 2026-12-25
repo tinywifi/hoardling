@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::notice::{SHOWN_FOR, layout};
+use crate::notice::{QUIET_FOR, SHOWN_FOR, layout};
 use crate::windows::contrast::high_contrast;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -8,8 +8,9 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_WINDOW, COLOR_WINDOWFRAME, COLOR_WINDOWTEXT, CreateFontIndirectW,
     CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE,
     DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC, GetMonitorInfoW,
-    GetSysColor, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromWindow, PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    GetSysColor, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromRect, MonitorFromWindow, PAINTSTRUCT,
+    ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -18,7 +19,7 @@ use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_SYSTEM_ALERT,
-    GetClientRect, GetForegroundWindow, GetWindowTextW, HWND_TOPMOST, LWA_ALPHA, MB_OK,
+    GetClientRect, GetForegroundWindow, GetWindowTextW, HWND_TOPMOST, KillTimer, LWA_ALPHA, MB_OK,
     NONCLIENTMETRICSW, OBJID_ALERT, RegisterClassW, SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
     SetWindowTextW, WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -29,13 +30,17 @@ use windows::core::{HSTRING, PCWSTR, w};
 const CLASS: PCWSTR = w!("HoardlingNotice");
 const LINE: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_SINGLELINE.0 | DT_NOPREFIX.0);
 
+/// The numbers of the two timers.
+const OVER: usize = 1;
+const PAUSED: usize = 2;
+
 thread_local! {
     static SHOWN: Cell<Option<HWND>> = const { Cell::new(None) };
 }
 
-/// A notice that is still on the screen gets the new text and two more seconds,
-/// and a screen reader is not alerted again. Call it on the main thread, whose
-/// message loop takes the notice away again.
+/// A notice that is still on the screen gets the new text and two more seconds.
+/// A screen reader hears the first text, and the last one once the texts pause.
+/// Call it on the main thread, whose message loop takes the notice away again.
 pub fn show(text: &str) -> Result<(), Error> {
     let failed = |e| Error::Os(format!("cannot show a notice: {e}"));
     let area = work_area();
@@ -50,8 +55,9 @@ pub fn show(text: &str) -> Result<(), Error> {
         SetWindowTextW(window, &title).and_then(|()| {
             place(window, area)?;
             let _ = InvalidateRect(Some(window), None, false);
-            // The same number again starts the two seconds anew.
-            if SetTimer(Some(window), 1, SHOWN_FOR.as_millis() as u32, None) == 0 {
+            let _ = UpdateWindow(window);
+            // The same number again starts the time anew.
+            if SetTimer(Some(window), OVER, SHOWN_FOR.as_millis() as u32, None) == 0 {
                 return Err(windows::core::Error::from_thread());
             }
             Ok(())
@@ -62,17 +68,25 @@ pub fn show(text: &str) -> Result<(), Error> {
         return Err(failed(error));
     }
     if shown.is_none() {
-        // SAFETY: the window is ours.
-        unsafe {
-            NotifyWinEvent(
-                EVENT_SYSTEM_ALERT,
-                window,
-                OBJID_ALERT.0,
-                CHILDID_SELF as i32,
-            );
-        }
+        alert(window);
+    } else {
+        // SAFETY: the window is ours. Without this timer only the sound of the
+        // new text is missing.
+        unsafe { SetTimer(Some(window), PAUSED, QUIET_FOR.as_millis() as u32, None) };
     }
     Ok(())
+}
+
+fn alert(window: HWND) {
+    // SAFETY: the window is ours.
+    unsafe {
+        NotifyWinEvent(
+            EVENT_SYSTEM_ALERT,
+            window,
+            OBJID_ALERT.0,
+            CHILDID_SELF as i32,
+        );
+    }
 }
 
 fn create(title: &HSTRING, area: RECT) -> windows::core::Result<HWND> {
@@ -143,8 +157,12 @@ unsafe fn place(window: HWND, area: RECT) -> windows::core::Result<()> {
     // SAFETY: the window is ours, and all pointers outlive the calls.
     unsafe {
         // Onto that monitor first, so that the sizes are those for its scaling.
-        let only_move = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-        SetWindowPos(window, None, area.left, area.top, 0, 0, only_move)?;
+        // Only then, because everybody can see a notice that is moved.
+        let here = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        if here != MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST) {
+            let only_move = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(window, None, area.left, area.top, 0, 0, only_move)?;
+        }
         let scaled = |length: i32| length * GetDpiForWindow(window) as i32 / 96;
         let mut text = title(window);
         let mut size = RECT::default();
@@ -180,6 +198,12 @@ unsafe extern "system" fn window_proc(
         WM_PAINT => {
             // SAFETY: the system asked this window to paint.
             unsafe { paint(window) };
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == PAUSED => {
+            // SAFETY: the window is ours.
+            let _ = unsafe { KillTimer(Some(window), PAUSED) };
+            alert(window);
             return LRESULT(0);
         }
         WM_TIMER => {

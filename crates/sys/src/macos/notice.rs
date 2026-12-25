@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::notice::{SHOWN_FOR, layout};
+use crate::notice::{QUIET_FOR, SHOWN_FOR, layout};
 use crate::shell::contained;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -14,6 +14,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString, NSTimer};
 use std::cell::RefCell;
 use std::ptr::NonNull;
+use std::time::Duration;
 
 thread_local! {
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
@@ -23,10 +24,22 @@ struct Shown {
     panel: Retained<NSPanel>,
     label: Retained<NSTextField>,
     timer: Retained<NSTimer>,
+    /// Speaks the last text once the texts pause.
+    speaks: Option<Retained<NSTimer>>,
 }
 
-/// A notice that is still on the screen gets the new text and two more seconds,
-/// and it is not announced again. Main thread only.
+impl Shown {
+    fn stop_timers(&self) {
+        self.timer.invalidate();
+        if let Some(speaks) = &self.speaks {
+            speaks.invalidate();
+        }
+    }
+}
+
+/// A notice that is still on the screen gets the new text and two more seconds.
+/// A screen reader hears the first text, and the last one once the texts pause.
+/// Main thread only.
 pub fn show(text: &str) -> Result<(), Error> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err(Error::Os(
@@ -34,11 +47,12 @@ pub fn show(text: &str) -> Result<(), Error> {
         ));
     };
     let text = NSString::from_str(text);
-    let (panel, label) = match SHOWN.take() {
+    let (panel, label, speaks) = match SHOWN.take() {
         Some(shown) => {
-            shown.timer.invalidate();
+            shown.stop_timers();
             fill(&shown.panel, &shown.label, &text, mtm);
-            (shown.panel, shown.label)
+            let speaks = after(QUIET_FOR, move || announce(&text, mtm));
+            (shown.panel, shown.label, Some(speaks))
         }
         None => {
             let (panel, label) = make_panel(mtm);
@@ -46,21 +60,24 @@ pub fn show(text: &str) -> Result<(), Error> {
             // Shows it without making our app the active one.
             panel.orderFrontRegardless();
             announce(&text, mtm);
-            (panel, label)
+            (panel, label, None)
         }
-    };
-
-    let over = RcBlock::new(|_: NonNull<NSTimer>| contained(hide));
-    // SAFETY: the block runs on this thread's run loop and holds nothing.
-    let timer = unsafe {
-        NSTimer::scheduledTimerWithTimeInterval_repeats_block(SHOWN_FOR.as_secs_f64(), false, &over)
     };
     SHOWN.replace(Some(Shown {
         panel,
         label,
-        timer,
+        timer: after(SHOWN_FOR, hide),
+        speaks,
     }));
     Ok(())
+}
+
+fn after(time: Duration, run: impl Fn() + 'static) -> Retained<NSTimer> {
+    let block = RcBlock::new(move |_: NonNull<NSTimer>| contained(&run));
+    // SAFETY: the block runs on the run loop of this thread, which made it.
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(time.as_secs_f64(), false, &block)
+    }
 }
 
 /// The alert sound from the user's settings.
@@ -70,7 +87,7 @@ pub fn sound() {
 
 fn hide() {
     if let Some(shown) = SHOWN.take() {
-        shown.timer.invalidate();
+        shown.stop_timers();
         shown.panel.close();
     }
 }

@@ -13,6 +13,11 @@ pub use stand_in::{show, sound};
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) const SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How long the text stays the same before a screen reader is told of a change.
+/// Shorter than `SHOWN_FOR`, or the notice is gone by then.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) const QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// In logical pixels, all of them.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod layout {
