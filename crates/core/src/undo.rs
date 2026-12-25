@@ -41,13 +41,22 @@ impl Store {
 
     /// The same without an undo, also for what was deleted before. This is for a
     /// history that has to be gone when Hoardling quits. The copy from before an
-    /// update goes at once, because it holds all these clips as well. The clips
-    /// themselves go with `purge_deleted` and `compact`.
+    /// update goes as with `forget_deleted`, the clips themselves with
+    /// `purge_deleted` and `compact`.
     ///
     /// After [`Error::Io`] the history is cleared, but the copy is still there.
     /// Go on as without the error, and call this again to delete the copy.
     pub fn clear_for_good(&mut self) -> Result<usize, Error> {
         let deleted = self.clear_history()?;
+        self.forget_deleted()?;
+        Ok(deleted)
+    }
+
+    /// Ends the undo like `end_undo`, and deletes the copy from before an update,
+    /// which still has the deleted clips. For a person who wants them gone now.
+    /// The copy stays if a history that was set aside later lies beside it. After
+    /// [`Error::Io`] the undo has ended, but the copy is still there.
+    pub fn forget_deleted(&mut self) -> Result<(), Error> {
         self.end_undo()?;
         for copy in path_of(&self.conn)
             .into_iter()
@@ -55,7 +64,7 @@ impl Store {
         {
             before_update::remove(&copy.path)?;
         }
-        Ok(deleted)
+        Ok(())
     }
 
     /// How many clips `clear_history` would delete.

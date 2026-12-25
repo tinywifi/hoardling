@@ -298,7 +298,8 @@ pub struct Opened {
     /// The copy from before an update that has just changed the layout of the
     /// history. [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
     /// It goes by itself with the next such update, at the first start after 7
-    /// days, and with [`Store::clear_for_good`].
+    /// days, and with [`Store::forget_deleted`], but not while a history that was
+    /// set aside later lies beside it.
     pub saved_before_update: Option<PathBuf>,
 }
 

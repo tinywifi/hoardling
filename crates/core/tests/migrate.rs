@@ -281,6 +281,19 @@ fn a_copy_that_cannot_be_deleted_is_reported_and_stops_no_clear() {
     assert!(beside(&path).is_empty());
 }
 
+#[test]
+fn a_copy_goes_when_the_person_forgets_what_is_deleted() {
+    let (_dir, path) = old_history();
+    let mut store = Store::open(&path).unwrap().store;
+    let newest = store.recent(1, None).unwrap()[0].id;
+    store.delete(&[newest]).unwrap();
+    assert_eq!(beside(&path).len(), 1);
+    store.forget_deleted().unwrap();
+    assert!(beside(&path).is_empty());
+    assert_eq!(store.undo_delete().unwrap(), None);
+    assert_eq!(store.recent(10, None).unwrap().len(), 2);
+}
+
 // What the damaged one has lost may only be in the copy.
 #[test]
 fn a_copy_stays_while_a_history_that_was_set_aside_later_lies_beside_it() {
