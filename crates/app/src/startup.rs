@@ -5,18 +5,7 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// What the system says about Hoardling among the programs started at login.
-/// The same answers as `hoardling_sys::autostart::Entry`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginEntry {
-    Missing,
-    /// It starts this program, hidden.
-    Current,
-    /// It starts another copy or an old place.
-    Other,
-    /// The person switched it off in the system's own settings.
-    SwitchedOff,
-}
+pub use hoardling_sys::autostart::Entry as LoginEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginCheck {
@@ -43,13 +32,13 @@ pub fn check_login_entry(
     let note = match found {
         Ok(LoginEntry::Current) if wanted => return check(true, None),
         Ok(LoginEntry::Missing) if wanted => {
-            Some("The entry for start at login was gone, so Hoardling made it again.")
+            Some("The entry for start at login was missing or led to a program that is gone, so Hoardling wrote it again.")
         }
         Ok(LoginEntry::Other) => {
             return check(
                 false,
                 Some(
-                    "The login entry starts another copy of Hoardling or starts it in another way. Turn the switch on to have it start this one.",
+                    "The login entry starts another copy of Hoardling or starts it in another way. Turn the switch on to have it start this one. To remove the entry, turn the switch on and off again.",
                 ),
             );
         }
@@ -63,11 +52,12 @@ pub fn check_login_entry(
         }
         Ok(LoginEntry::Current) => None,
         Ok(_) => return check(false, None),
-        Err(_) if wanted => None,
         Err(_) => {
             return check(
                 false,
-                Some("Hoardling could not read its login entry and left it as it is."),
+                Some(
+                    "Hoardling could not read its login entry and left it as it is. Turning the switch on writes it again.",
+                ),
             );
         }
     };
@@ -229,8 +219,9 @@ impl Elevation {
     }
 }
 
-/// `can_elevate` says that the token's elevation type is `Limited`. `at_login`
-/// is the hidden start, and false when the switch was just turned on.
+/// `can_elevate` is `elevate::can_elevate()`, which also says no in an elevated
+/// copy. `at_login` is the hidden start, and false when the switch was just
+/// turned on.
 pub fn elevation(
     wanted: bool,
     elevated: bool,
@@ -278,9 +269,11 @@ pub const ELEVATED_UNTIL_QUIT: &str = "Hoardling keeps its administrator rights 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prompt {
-    /// Accepted, and the new copy is still there after `WATCH_NEW`.
+    /// Accepted, and the new copy is still there after `WATCH_NEW`, or Windows
+    /// gave no handle to watch it.
     Running,
-    /// Accepted, but the new copy ended within `WATCH_NEW`.
+    /// Accepted, but the new copy ended within `WATCH_NEW`, also because it
+    /// runs under another account.
     Ended,
     Declined,
     Failed,
@@ -298,7 +291,7 @@ pub fn after_prompt(prompt: Prompt, turned_on: bool) -> AfterPrompt {
     let note = match prompt {
         Prompt::Running => None,
         Prompt::Ended => Some(
-            "The administrator copy of Hoardling closed at once, so this one goes on without those rights.",
+            "The administrator copy of Hoardling closed at once, so this one goes on without those rights. If this happens at every start, turn off the administrator mode in the settings.",
         ),
         Prompt::Declined => Some(
             "Hoardling goes on without administrator rights, so it cannot paste into administrator windows.",
@@ -569,11 +562,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_entry_is_not_touched_while_the_switch_is_off() {
-        let (checked, did) = check(false, Err(os("denied")), true);
-        assert_eq!(did, None);
-        assert!(checked.note.is_some());
-        assert_eq!(check(true, Err(os("denied")), true).1, Some(true));
+    fn an_unreadable_entry_is_not_touched() {
+        for wanted in [false, true] {
+            let (checked, did) = check(wanted, Err(os("denied")), true);
+            assert_eq!(did, None);
+            assert!(!checked.shows_on && checked.note.is_some());
+        }
     }
 
     #[test]
@@ -670,11 +664,11 @@ mod tests {
     }
 
     #[test]
-    fn restart_names_the_whole_data_folder_and_the_old_process() {
+    fn the_new_copy_reads_the_arguments_of_a_restart() {
         let args = restart_args(Path::new("data"), 42).unwrap();
-        let args: [&str; 3] = args.each_ref().map(String::as_str);
-        assert_eq!((args[0], args[2]), (RESTARTED, "42"));
-        assert!(Path::new(args[1]).is_absolute());
+        let folder = std::path::absolute("data").unwrap();
+        let command = crate::cli::parse(args.map(std::ffi::OsString::from));
+        assert_eq!(command, Ok(crate::cli::Command::Elevated(folder, 42)));
     }
 
     #[test]
