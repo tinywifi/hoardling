@@ -74,8 +74,8 @@ pub struct Target<W> {
 
 impl<W: PartialEq> Target<W> {
     /// `window` and `app` are the answers of `target` and `target_app` at the moment of the
-    /// command, and `app` is empty when nobody can tell which it is. Without a window the clip is only copied. That is also right for a hotkey that
-    /// found no window in front, because the remembered one can be from long ago.
+    /// command. `app` is empty when nobody can tell which it is. Without a window the clip is only
+    /// copied, which is also right for a hotkey that found no window in front.
     ///
     /// `own_keys` is false for an administrator window while Hoardling is elevated. Any program of
     /// the account can change the settings, and keys from there would act with rights it lacks.
@@ -156,6 +156,8 @@ pub enum Why {
     Replaced,
     /// The queue was ended during the wait.
     Ended,
+    /// The person did not let go of the hotkey.
+    KeysHeld,
     /// These keys cannot be sent. The error says what to change.
     Keys(Error),
     /// The system took only some of the key events, so the program may have acted on them.
@@ -180,11 +182,8 @@ fn paste_unless<S: System>(
     target: &Target<S::Window>,
     system: &S,
 ) -> Outcome {
-    if clip.is_empty() {
-        return Outcome::Nothing;
-    }
-    if let Err(error) = system.write_clipboard(clip) {
-        return Outcome::NotCopied(error);
+    if let Err(outcome) = copy(clip, system) {
+        return outcome;
     }
     match send(ended, target, system) {
         Ok(()) => (),
@@ -200,6 +199,13 @@ fn paste_unless<S: System>(
         Ok(()) => Outcome::Pasted,
         Err(why) => Outcome::Unfinished(why),
     }
+}
+
+fn copy(clip: &[Format], system: &impl System) -> Result<(), Outcome> {
+    if clip.is_empty() {
+        return Err(Outcome::Nothing);
+    }
+    system.write_clipboard(clip).map_err(Outcome::NotCopied)
 }
 
 fn send<S: System>(ended: &AtomicBool, target: &Target<S::Window>, system: &S) -> Result<(), Why> {
@@ -499,9 +505,8 @@ impl Queue {
             return Ok(None);
         }
         // The paste lets go of the modifiers. For someone who holds them and taps the hotkey again,
-        // the second tap would then be a plain letter for the program. After the limit there is
-        // nothing left but to paste all the same.
-        system.wait_for_modifiers_up(MODIFIERS_HELD);
+        // the second tap would then be a plain letter for the program.
+        let are_up = system.wait_for_modifiers_up(MODIFIERS_HELD);
         let mut clip = Vec::new();
         let mut skipped = 0;
         while clip.is_empty()
@@ -517,7 +522,12 @@ impl Queue {
         if self.ended.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let outcome = paste_unless(&self.ended, &clip, Then::default(), target, system);
+        let outcome = if are_up {
+            paste_unless(&self.ended, &clip, Then::default(), target, system)
+        } else {
+            let copied = copy(&clip, system);
+            copied.err().unwrap_or(Outcome::OnlyCopied(Why::KeysHeld))
+        };
         if !comes_again(&outcome) {
             self.left.pop_front();
         }
@@ -1898,6 +1908,21 @@ mod desktop_tests {
             line.world.did.borrow()[..2],
             [Did::LetGo(MODIFIERS_HELD), Did::Write]
         );
+    }
+
+    #[test]
+    fn a_hotkey_that_is_held_only_copies() {
+        let mut line = Line::new();
+        line.world
+            .while_keys_are_held
+            .replace(Some(Box::new(|_| ())));
+        let turn = line.press().unwrap();
+        assert!(matches!(turn.outcome, Outcome::OnlyCopied(Why::KeysHeld)));
+        assert_eq!(turn.progress, progress(4, 0, 0, 4));
+        assert_eq!(*line.world.clipboard.borrow(), line.clips[0]);
+        assert_eq!(line.world.fronts(), 0);
+        line.press().unwrap();
+        assert_eq!(*line.world.pasted.borrow(), line.clips[..1]);
     }
 
     #[test]
