@@ -1,7 +1,7 @@
 use super::front::Watch;
 use super::origin;
-use crate::clipboard::{assemble, read_until_fetched};
-use crate::{Copied, Error, Fields};
+use crate::clipboard::{NoData, Taken, assemble, reads_for_all, wait};
+use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
 use hoardling_core::{Format, Source, Wanted};
 use objc2::AnyThread;
@@ -42,8 +42,11 @@ const PICTURES: [&str; 6] = [
     "com.microsoft.bmp",
     "org.webmproject.webp",
 ];
-const MAX_FORMAT_BYTES: usize = 64 << 20;
-const RETRY_AFTER: Duration = Duration::from_secs(1);
+const MAX_NAME_BYTES: usize = 1 << 10;
+/// As `windows_formats` in the core has it, which is only built for Windows.
+const MAX_PIXELS: usize = 32 << 20;
+const FILL_TRIES: u32 = 10;
+const FILL_WAIT: Duration = Duration::from_millis(50);
 const POLL_SECONDS: f64 = 0.25;
 const POLL_TOLERANCE_SECONDS: f64 = 0.1;
 
@@ -108,11 +111,7 @@ impl Drop for Listener {
 /// private. It is asked about every app that can have made the copy, and does not
 /// know the address of a page yet. It can be asked again.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
-    let mut known = None;
-    let is_there = |count: &isize| *count == change_count();
-    read_until_fetched(RETRY_AFTER, is_there, || {
-        autoreleasepool(|_| read_pasteboard(want, with, &mut known))
-    })
+    autoreleasepool(|_| read_pasteboard(want, with))
 }
 
 /// Call from a worker thread for the same reasons as `read`. It gives `Error::Busy`
@@ -124,6 +123,10 @@ pub fn write(formats: &[Format]) -> Result<(), Error> {
 
 /// Rises when somebody clears the clipboard, which every new copy begins with. Data
 /// that an app has only promised does not raise it when it is delivered.
+///
+/// It belongs to whatever is there at this moment. For a copy that was read use
+/// `Copied::number`. After a write, take it first, and use it only if
+/// `holds_own_copy` still says yes afterwards.
 pub fn change_number() -> i64 {
     change_count() as i64
 }
@@ -206,7 +209,8 @@ fn access_behavior(pb: &NSPasteboard) -> Access {
 enum Verdict {
     Fine,
     Denied,
-    /// The pasteboard changed while we read it; the next poll reads the new clip.
+    /// The pasteboard changed while we read it. The next poll reads the new clip, or
+    /// it is the same one and marked private by now.
     Changed,
 }
 
@@ -228,27 +232,41 @@ fn has_private_item(types: &[Vec<String>]) -> bool {
         .any(|t| t == OWN_TYPE || PRIVATE_TYPES.contains(&t.as_str()))
 }
 
-/// `known` keeps the sources for the next read of the same copy, since the windows
-/// can be other ones by then.
+/// Clearing raises the number and the data comes after that, which nobody tells us
+/// about. So an empty clipboard is looked at again for a moment. Gives nothing if
+/// there is a newer copy by then.
+fn items_of(pb: &NSPasteboard, count: isize) -> Vec<Retained<NSPasteboardItem>> {
+    let items = || pb.pasteboardItems().map(|items| items.iter().collect());
+    let is_there = || pb.changeCount() == count;
+    let mut found: Vec<_> = items().unwrap_or_default();
+    let mut tries_left = FILL_TRIES;
+    while found.is_empty() && tries_left > 0 && wait(FILL_WAIT, is_there) {
+        found = items().unwrap_or_default();
+        tries_left -= 1;
+    }
+    found
+}
+
+fn types_of(items: &[Retained<NSPasteboardItem>]) -> Vec<Vec<String>> {
+    let types = |item: &Retained<NSPasteboardItem>| {
+        let types = item.types();
+        types.iter().map(|ty| ty.to_string()).collect()
+    };
+    items.iter().map(types).collect()
+}
+
 fn read_pasteboard(
     want: &dyn Fn(&Source) -> Wanted,
     with: Fields,
-    known: &mut Option<(isize, Vec<Source>)>,
-) -> Result<Option<(Copied, isize)>, Error> {
+) -> Result<Option<Copied>, Error> {
     let pb = NSPasteboard::generalPasteboard();
     let access = access_behavior(&pb);
     if access == Access::AlwaysDeny {
         return Err(access_denied());
     }
     let before = pb.changeCount();
-    let Some(items) = pb.pasteboardItems() else {
-        return Ok(None);
-    };
-    let items: Vec<Retained<NSPasteboardItem>> = items.iter().collect();
-    let types: Vec<Vec<String>> = items
-        .iter()
-        .map(|item| item.types().iter().map(|t| t.to_string()).collect())
-        .collect();
+    let items = items_of(&pb, before);
+    let types = types_of(&items);
     if items.is_empty() || has_private_item(&types) {
         return Ok(None);
     }
@@ -256,37 +274,52 @@ fn read_pasteboard(
     let mut reads = Reads::default();
     let item_with = |ty: &str| types.iter().position(|types| types.iter().any(|t| t == ty));
     let declared = item_with(SOURCE_TYPE)
-        .and_then(|at| read_data(&items[at], SOURCE_TYPE, &mut reads))
+        .and_then(|at| read_data(&items[at], SOURCE_TYPE, MAX_NAME_BYTES, &mut reads).ok())
         .map(|id| String::from_utf8_lossy(&id).into_owned())
         .filter(|id| !id.is_empty());
-    let mut sources = match known.take() {
-        Some((count, sources)) if count == before => sources,
-        _ if item_with(REMOTE_TYPE).is_some() => vec![origin::remote_source(declared)],
-        _ => origin::sources(before, declared, with.title),
+    let sources = match item_with(REMOTE_TYPE) {
+        Some(_) => Some(vec![origin::remote_source(declared)]),
+        None => origin::sources(before, declared, with.title),
     };
-    *known = Some((before, sources.clone()));
+    let Some(mut sources) = sources else {
+        return Ok(None);
+    };
 
-    let offers = offers(&types);
+    let mut offers = offers(&types);
+    // The limit is reached by the last ones, so the useful ones go first.
+    offers.sort_by_key(|offer| (!is_text(&offer.ty), offer.ty != PNG));
     let names: Vec<&str> = offers.iter().flat_map(Offer::names).collect();
-    let mut wanted: Vec<String> = Vec::new();
+    let mut wants = Vec::new();
     for source in &sources {
-        let want = want(source);
-        if matches!(want, Wanted::Nothing { .. }) {
+        let wanted = want(source);
+        if matches!(wanted, Wanted::Nothing { .. }) {
             return Ok(None);
         }
-        wanted.extend(want.reads(&names).into_iter().map(String::from));
+        wants.push(wanted);
     }
+    let wanted = reads_for_all(&wants, &names, with.judged);
 
     let mut read: Vec<Vec<(String, Vec<u8>)>> = vec![Vec::new(); items.len()];
     let mut failed: Vec<&str> = Vec::new();
+    let mut too_large: Vec<TooLarge> = Vec::new();
+    let mut left = with.max_bytes;
     for offer in &offers {
         if !offer.names().all(|name| wanted.iter().any(|w| w == name)) {
             continue;
         }
-        match read_offer(&items[offer.item], offer, &mut reads) {
-            Some(data) => read[offer.item].push((offer.ty.clone(), data)),
-            None => failed.push(&offer.ty),
+        match read_offer(&items[offer.item], offer, left, &mut reads) {
+            Ok(data) => {
+                left = left.saturating_sub(data.len());
+                read[offer.item].push((offer.ty.clone(), data));
+                continue;
+            }
+            Err(NoData::TooLarge(bytes)) => too_large.push(TooLarge {
+                format: offer.later.as_ref().unwrap_or(&offer.name).clone(),
+                bytes,
+            }),
+            Err(NoData::Missing) => {}
         }
+        failed.push(&offer.ty);
     }
     // A text that lacks a part is not the one that a pattern has to see.
     let is_partial = |ty: &str| failed.contains(&ty) && is_text(ty);
@@ -299,21 +332,29 @@ fn read_pasteboard(
             let at = item_with(ty)?;
             let known = read[at].iter().find(|(known, _)| known == ty);
             let known = known.map(|(_, data)| data.clone());
-            Some(known.or_else(|| read_data(&items[at], ty, &mut reads)))
+            Some(known.or_else(|| read_data(&items[at], ty, with.max_bytes, &mut reads).ok()))
         });
         for source in &mut sources {
             source.page_address = address.clone();
         }
     }
-    let changed = pb.changeCount() != before;
+    // An app can add its mark after the text, which does not raise the number.
+    let now = pb.pasteboardItems().map(|items| items.iter().collect());
+    let now: Vec<_> = now.unwrap_or_default();
+    let changed = has_private_item(&types_of(&now)) || pb.changeCount() != before;
     match judge(access, reads.tried, reads.got, changed) {
         Verdict::Denied => return Err(access_denied()),
         Verdict::Changed => return Ok(None),
         Verdict::Fine => {}
     }
+    let taken = Taken {
+        formats: merge_items(read),
+        reads: wanted,
+        too_large,
+        number: before as i64,
+    };
     let source = sources.remove(0);
-    let copied = assemble(merge_items(read), &wanted, source, sources)?;
-    Ok(copied.map(|copied| (copied, before)))
+    assemble(taken, with, source, sources)
 }
 
 #[derive(Default)]
@@ -386,32 +427,50 @@ fn is_text(ty: &str) -> bool {
     format_name(ty).is_some_and(|name| name.starts_with("text/"))
 }
 
-fn read_offer(item: &NSPasteboardItem, offer: &Offer, reads: &mut Reads) -> Option<Vec<u8>> {
-    let has_type = offer.ty != PNG || item.types().iter().any(|ty| ty.to_string() == PNG);
-    let data = has_type
-        .then(|| read_data(item, &offer.ty, reads))
-        .flatten();
-    let data = data.filter(|data| offer.ty != PNG || data.starts_with(PNG_START));
-    data.or_else(|| {
-        let tiff = offer.or_tiff.then(|| read_data(item, TIFF, reads))??;
-        tiff_to_png(&tiff)
-    })
+fn read_offer(
+    item: &NSPasteboardItem,
+    offer: &Offer,
+    limit: usize,
+    reads: &mut Reads,
+) -> Result<Vec<u8>, NoData> {
+    let is_png = offer.ty == PNG;
+    if !is_png || item.types().iter().any(|ty| ty.to_string() == PNG) {
+        match read_data(item, &offer.ty, limit, reads) {
+            Ok(data) if is_png && !data.starts_with(PNG_START) => {}
+            Err(NoData::Missing) => {}
+            // The TIFF is the same picture and no smaller.
+            other => return other,
+        }
+    }
+    if !offer.or_tiff {
+        return Err(NoData::Missing);
+    }
+    let tiff = read_data(item, TIFF, limit, reads)?;
+    tiff_to_png(&tiff).ok_or(NoData::Missing)
 }
 
-fn read_data(item: &NSPasteboardItem, ty: &str, reads: &mut Reads) -> Option<Vec<u8>> {
+fn read_data(
+    item: &NSPasteboardItem,
+    ty: &str,
+    limit: usize,
+    reads: &mut Reads,
+) -> Result<Vec<u8>, NoData> {
+    if limit == 0 {
+        return Err(NoData::TooLarge(None));
+    }
     reads.tried += 1;
     let ty = NSString::from_str(ty);
     if ty.to_string() == FILE_URL {
-        let url = item.stringForType(&ty)?;
+        let url = item.stringForType(&ty).ok_or(NoData::Missing)?;
         reads.got += 1;
-        return Some(url.to_string().into_bytes());
+        return Ok(url.to_string().into_bytes());
     }
-    let data = item.dataForType(&ty)?;
+    let data = item.dataForType(&ty).ok_or(NoData::Missing)?;
     reads.got += 1;
-    if data.length() > MAX_FORMAT_BYTES {
-        return None;
+    if data.length() > limit {
+        return Err(NoData::TooLarge(Some(data.length())));
     }
-    Some(data.to_vec())
+    Ok(data.to_vec())
 }
 
 /// One value per format name: text and file urls of all items are joined, any
@@ -465,6 +524,11 @@ fn merge_items(items: Vec<Vec<(String, Vec<u8>)>>) -> Vec<Format> {
 fn tiff_to_png(tiff: &[u8]) -> Option<Vec<u8>> {
     let data = NSData::with_bytes(tiff);
     let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data)?;
+    // A few packed bytes can stand for a picture of any size.
+    let [wide, high] = [rep.pixelsWide(), rep.pixelsHigh()].map(isize::unsigned_abs);
+    if wide.saturating_mul(high) > MAX_PIXELS {
+        return None;
+    }
     let props = NSDictionary::<NSString, AnyObject>::new();
     // SAFETY: an empty property dictionary is valid for any file type.
     let png =
@@ -488,8 +552,11 @@ fn format_name(ty: &str) -> Option<String> {
     Some(name.to_string())
 }
 
+/// What tells something about the copy instead of being a part of it. The address of
+/// the page is given out as `Source::page_address`, and only without its password.
 fn is_marker(ty: &str) -> bool {
-    [OWN_TYPE, REMOTE_TYPE].contains(&ty) || ty.starts_with("org.nspasteboard.")
+    [OWN_TYPE, REMOTE_TYPE, origin::CHROMIUM_ADDRESS].contains(&ty)
+        || ty.starts_with("org.nspasteboard.")
 }
 
 /// Types the system adds on its own from another one, or keeps for old software.
@@ -641,6 +708,51 @@ mod tests {
                 vec!["text/plain"]
             ]
         );
+    }
+
+    #[test]
+    fn the_address_of_a_page_is_no_format() {
+        let offers = offers(&[types(&[TEXT, origin::CHROMIUM_ADDRESS])]);
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].ty, TEXT);
+    }
+
+    /// Black, with one bit for a pixel.
+    fn tiff(wide: u32, high: u32) -> Vec<u8> {
+        const SHORT: u16 = 3;
+        const LONG: u16 = 4;
+        let bytes = wide.div_ceil(8) * high;
+        let fields: [(u16, u16, u32); 9] = [
+            (256, LONG, wide),
+            (257, LONG, high),
+            (258, SHORT, 1), // bits
+            (259, SHORT, 1), // not packed
+            (262, SHORT, 1), // zero is black
+            (273, LONG, 122),
+            (277, SHORT, 1), // one value for a pixel
+            (278, LONG, high),
+            (279, LONG, bytes),
+        ];
+        let mut out = b"II\x2a\0\x08\0\0\0\x09\0".to_vec();
+        for (tag, ty, value) in fields {
+            out.extend(tag.to_le_bytes());
+            out.extend(ty.to_le_bytes());
+            out.extend(1u32.to_le_bytes());
+            out.extend(value.to_le_bytes());
+        }
+        out.extend([0; 4]);
+        out.resize(out.len() + bytes as usize, 0);
+        out
+    }
+
+    #[test]
+    fn a_picture_with_too_many_pixels_is_not_unpacked() {
+        assert!(tiff_to_png(&tiff(16, 2)).is_some());
+        let big = tiff(8192, 4097);
+        let data = NSData::with_bytes(&big);
+        let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data);
+        assert!(rep.is_some(), "the system can read it");
+        assert!(tiff_to_png(&big).is_none());
     }
 
     #[test]

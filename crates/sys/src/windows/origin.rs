@@ -477,6 +477,7 @@ mod tests {
         let with = Fields {
             title: true,
             address: true,
+            ..Fields::default()
         };
         let copied = clipboard::read(&|_| Wanted::All, with);
         copied.unwrap().unwrap()

@@ -16,11 +16,13 @@ use super::front::{Watch, watch};
 use crate::origin::{Front, clean_title, page_address, settle};
 
 /// Chrome and the browsers built on it.
-const CHROMIUM_ADDRESS: &str = "org.chromium.source-url";
+pub(super) const CHROMIUM_ADDRESS: &str = "org.chromium.source-url";
 /// Safari. The archive holds the copied part and the address of its page.
 const WEB_ARCHIVE: &str = "com.apple.webarchive";
 /// How long a hung app can hold us up.
 const TITLE_WAIT: Duration = Duration::from_millis(100);
+/// How long after the look a title can still pass for that of the copy.
+const TITLE_AGE: Duration = Duration::from_millis(500);
 
 /// The app in front at the last poll of the clipboard, and those that came to the
 /// front after it.
@@ -36,6 +38,7 @@ fn locked<T>(slot: &'static Mutex<T>) -> MutexGuard<'static, T> {
 #[derive(Clone)]
 struct Look {
     count: isize,
+    at: Instant,
     front: Option<Running>,
     /// macOS says nothing at the moment of a copy, so these can have made it too.
     earlier: Vec<App>,
@@ -65,6 +68,7 @@ pub(super) fn forget_earlier_fronts() {
 pub(super) fn remember_source() {
     let look = autoreleasepool(|_| Look {
         count: NSPasteboard::generalPasteboard().changeCount(),
+        at: Instant::now(),
         front: NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .map(|app| describe(&app)),
@@ -85,21 +89,28 @@ pub(super) fn forget_source() {
 ///
 /// Meant for the worker thread: it waits up to 100 ms for the apps to give their
 /// titles, and only asks for them if we already have the Accessibility permission.
-pub(super) fn sources(count: isize, declared: Option<String>, title: bool) -> Vec<Source> {
+///
+/// `None` if the listener has not seen this copy yet. Its event is still on the way,
+/// and so can be the notice that another app has come to the front.
+pub(super) fn sources(count: isize, declared: Option<String>, title: bool) -> Option<Vec<Source>> {
     let last = locked(&LAST).clone();
-    // Without a look at this copy its event is still on the way.
-    let look = last.filter(|look| look.count == count);
-    let look = look.unwrap_or_else(|| Look {
+    if last.as_ref().is_some_and(|look| look.count != count) {
+        return None;
+    }
+    let look = last.unwrap_or_else(|| Look {
         count,
+        at: Instant::now(),
         front: None,
         earlier: locked(&FRONTS).clone(),
     });
-    look.sources(declared, title)
+    Some(look.sources(declared, title))
 }
 
 impl Look {
     fn sources(self, declared: Option<String>, title: bool) -> Vec<Source> {
-        let until = Instant::now() + TITLE_WAIT;
+        // By now the window can show another page or be closed.
+        let is_late = self.at.elapsed() > TITLE_AGE;
+        let until = Instant::now() + if is_late { Duration::ZERO } else { TITLE_WAIT };
         let title_of = |pid: Option<i32>| match pid {
             _ if !title => Seen::Missing,
             Some(pid) => title_of(pid, until),
@@ -327,6 +338,7 @@ mod tests {
     fn editor(earlier: &[&str]) -> Look {
         Look {
             count: 0,
+            at: Instant::now(),
             front: Some(Running {
                 // Process 1 always runs and never has a window.
                 pid: 1,
@@ -419,14 +431,17 @@ mod tests {
     }
 
     #[test]
-    fn a_look_at_another_copy_is_not_used() {
+    fn a_copy_that_the_listener_has_not_seen_is_left_for_its_event() {
         *locked(&LAST) = Some(editor(&[]));
-        let editor = only(sources(0, None, false));
+        let editor = only(sources(0, None, false).unwrap());
         assert_eq!(editor.front, app("Editor"));
-        let unknown = only(sources(-1, None, true));
+        assert!(sources(1, None, true).is_none());
+
+        // Nobody listens, so there is no event to wait for.
+        forget_source();
+        let unknown = only(sources(1, None, true).unwrap());
         assert_eq!((unknown.program, unknown.front), (None, App::default()));
         assert_eq!(unknown.window_title, Seen::Unreadable);
-        forget_source();
     }
 
     #[test]
@@ -509,9 +524,23 @@ mod tests {
             let _ = writeln!(std::io::stderr(), "window titles: {line}");
         };
         let ask = |pid| title_of(pid, Instant::now() + TITLE_WAIT);
+        let title_after = |pid, age| {
+            let look = Look {
+                at: Instant::now().checked_sub(age).unwrap(),
+                front: Some(Running {
+                    pid,
+                    app: app("TextEdit"),
+                }),
+                ..editor(&[])
+            };
+            only(look.sources(None, true)).window_title
+        };
+        let late = 2 * TITLE_AGE;
         if !unsafe { AXIsProcessTrusted() } {
             report("no permission".to_string());
-            assert_eq!(ask(running(FINDER).unwrap().pid), Seen::NotAllowed);
+            let finder = running(FINDER).unwrap().pid;
+            assert_eq!(ask(finder), Seen::NotAllowed);
+            assert_eq!(title_after(finder, late), Seen::NotAllowed);
             return;
         }
 
@@ -543,6 +572,8 @@ mod tests {
         let Some((pid, title)) = found else {
             panic!("TextEdit showed no title, process {:?}", newest());
         };
+        let in_time = title_after(pid, Duration::ZERO);
+        let too_late = title_after(pid, late);
         unsafe { libc::kill(pid, libc::SIGSTOP) };
         let start = Instant::now();
         let hung = ask(pid);
@@ -551,6 +582,8 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         report(format!("{title:?}, and {took:?} for a stopped app"));
         assert!(title.starts_with("hoardling-origin"), "{title}");
+        assert!(matches!(in_time, Seen::Text(_)));
+        assert_eq!(too_late, Seen::Unreadable);
         assert_eq!(hung, Seen::Unreadable);
         assert!(took < Duration::from_millis(300), "took {took:?}");
     }

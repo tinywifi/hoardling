@@ -34,7 +34,7 @@ pub mod window;
 #[cfg(windows)]
 pub mod windows;
 
-pub use clipboard::{Copied, Fields};
+pub use clipboard::{Copied, Fields, TooLarge};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -106,8 +106,11 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub trait Platform {
-    /// `None` when the clipboard is empty, marked private, was last written by us or
-    /// is not wanted.
+    /// `None` when there is nothing to save and nothing to say about it: the
+    /// clipboard is empty or was last written by us, the copy is marked private or
+    /// not wanted, it only says that its data is still being fetched, or a newer
+    /// copy has taken its place, for which the next event comes. A copy that is
+    /// wanted and cannot be read is an error, with a sentence for the person.
     ///
     /// `want` stands for `Rules::before_reading`. It is asked before any data is, for
     /// every app that can have made the copy, and it can be asked again. The address
@@ -119,9 +122,10 @@ pub trait Platform {
     ) -> Result<Option<Copied>, Error>;
     /// Without any formats it empties the clipboard.
     fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error>;
-    /// The system's count of clipboard changes, or 0 if it cannot be asked. Take it
-    /// after a read: on Windows, data that was only promised can raise it when it is
-    /// delivered, without a new copy.
+    /// The system's count of clipboard changes, or 0 if it cannot be asked. It
+    /// belongs to whatever is there at this moment, so for a copy that was read use
+    /// `Copied::number`. After a write, take it first, and use it only if
+    /// `holds_own_copy` still says yes afterwards.
     fn clipboard_number(&self) -> i64;
     /// Empties the clipboard, but only if it still holds the copy it held at that
     /// number. Says whether it did.

@@ -1,7 +1,7 @@
 //! In-memory platform for tests and for working on the interface under Linux.
 
-use crate::clipboard::assemble;
-use crate::{Blocked, Copied, Error, Fields, Pasted, Platform};
+use crate::clipboard::{Taken, assemble, reads_for_all};
+use crate::{Blocked, Copied, Error, Fields, Pasted, Platform, TooLarge};
 use hoardling_core::{Capture, Format, Seen, Source, Wanted};
 use std::cell::{Cell, RefCell};
 use std::mem;
@@ -54,7 +54,7 @@ impl Platform for Fake {
         }
         let formats = capture.formats.iter();
         let offered: Vec<&str> = formats.map(|format| &*format.name).collect();
-        let mut reads: Vec<String> = Vec::new();
+        let mut wants = Vec::new();
         let mut addresses = Vec::new();
         for source in &mut sources {
             if !with.title {
@@ -65,17 +65,39 @@ impl Platform for Fake {
             if matches!(wanted, Wanted::Nothing { .. }) {
                 return Ok(None);
             }
-            reads.extend(wanted.reads(&offered).into_iter().map(String::from));
+            wants.push(wanted);
         }
+        let reads = reads_for_all(&wants, &offered, with.judged);
         if with.address {
             for (source, address) in sources.iter_mut().zip(addresses) {
                 source.page_address = address;
             }
         }
         let mut formats = capture.formats;
-        formats.retain(|format| reads.contains(&format.name));
+        let mut left = with.max_bytes;
+        let mut too_large = Vec::new();
+        formats.retain(|format| {
+            let bytes = format.data.len();
+            let is_wanted = reads.contains(&format.name);
+            let is_kept = is_wanted && bytes <= left;
+            if is_kept {
+                left -= bytes;
+            } else if is_wanted {
+                too_large.push(TooLarge {
+                    format: format.name.clone(),
+                    bytes: Some(bytes),
+                });
+            }
+            is_kept
+        });
+        let taken = Taken {
+            formats,
+            reads,
+            too_large,
+            number: self.number.get(),
+        };
         let source = sources.remove(0);
-        let mut copied = assemble(formats, &reads, source, sources)?;
+        let mut copied = assemble(taken, with, source, sources)?;
         if let Some(copied) = &mut copied {
             copied.capture.at = capture.at;
         }
@@ -151,6 +173,18 @@ mod tests {
         }
     }
 
+    fn format(name: &str) -> Format {
+        Format {
+            name: name.into(),
+            data: b"data".to_vec(),
+        }
+    }
+
+    fn names(copied: &Copied) -> Vec<&str> {
+        let formats = copied.capture.formats.iter();
+        formats.map(|format| &*format.name).collect()
+    }
+
     fn read(fake: &Fake) -> Result<Option<Copied>, Error> {
         fake.read_clipboard(&|_| Wanted::All, Fields::default())
     }
@@ -176,9 +210,13 @@ mod tests {
         assert!(!fake.clear_clipboard(ours).unwrap());
         assert!(read(&fake).unwrap().is_some());
 
-        let theirs = fake.clipboard_number();
+        fake.copy(capture(), vec![source("Mail")]);
+        let theirs = read(&fake).unwrap().unwrap().number;
+        assert_eq!(theirs, fake.clipboard_number());
         assert_ne!(theirs, ours);
-        assert!(fake.clear_clipboard(theirs).unwrap());
+        fake.copy(capture(), vec![source("Vault")]);
+        assert!(!fake.clear_clipboard(theirs).unwrap());
+        assert!(fake.clear_clipboard(fake.clipboard_number()).unwrap());
         assert!(read(&fake).unwrap().is_none());
         assert_ne!(fake.clipboard_number(), theirs);
 
@@ -201,10 +239,7 @@ mod tests {
     fn every_source_is_asked_about_and_only_what_is_needed_is_told() {
         let fake = Fake::default();
         let mut both = capture();
-        both.formats.push(Format {
-            name: "image/png".into(),
-            data: b"png".to_vec(),
-        });
+        both.formats.push(format("image/png"));
         fake.copy(both, vec![source("Mail"), source("Vault")]);
 
         let asked = RefCell::new(Vec::new());
@@ -217,8 +252,8 @@ mod tests {
             }
         };
         let with = Fields {
-            title: false,
             address: true,
+            ..Fields::default()
         };
         let copied = fake.read_clipboard(&text_only, with).unwrap().unwrap();
         assert_eq!(copied.capture.formats, [text()]);
@@ -243,6 +278,62 @@ mod tests {
         };
         let read = fake.read_clipboard(&but_vault, Fields::default());
         assert_eq!(read.unwrap(), None);
+    }
+
+    #[test]
+    fn what_is_over_the_limit_is_left_out_and_named() {
+        let fake = Fake::default();
+        let mut copy = capture();
+        let names = ["image/png", "win:Other", "win:Small"];
+        copy.formats.extend(names.map(format));
+        copy.formats[1].data = vec![0; 20];
+        fake.copy(copy, vec![source("Mail")]);
+        let left_out = |max_bytes| {
+            let with = Fields {
+                max_bytes,
+                ..Fields::default()
+            };
+            let copied = fake.read_clipboard(&|_| Wanted::All, with);
+            copied.unwrap().unwrap().too_large
+        };
+        let too_large = |format: &str, bytes| TooLarge {
+            format: format.into(),
+            bytes: Some(bytes),
+        };
+        assert_eq!(left_out(30), []);
+        assert_eq!(left_out(29), [too_large("win:Small", 4)]);
+        assert_eq!(left_out(10), [too_large("image/png", 20)]);
+    }
+
+    #[test]
+    fn only_what_all_the_sources_want_is_read() {
+        let fake = Fake::default();
+        let mut copy = capture();
+        copy.formats
+            .extend(["text/html", "image/png", "win:Other"].map(format));
+        fake.copy(copy, vec![source("Mail"), source("Vault")]);
+        let want = |source: &Source| match source.program.as_deref() {
+            Some("Vault") => Wanted::Chosen {
+                only: vec!["text/plain".into(), "image/*".into()],
+                without: Vec::new(),
+                judge: true,
+            },
+            _ => Wanted::Chosen {
+                only: Vec::new(),
+                without: vec!["image/png".into()],
+                judge: true,
+            },
+        };
+        let copied = fake.read_clipboard(&want, Fields::default());
+        assert_eq!(names(&copied.unwrap().unwrap()), ["text/plain"]);
+        // The patterns see all the texts, and the app drops what it may not keep.
+        let with = Fields {
+            judged: true,
+            ..Fields::default()
+        };
+        let copied = fake.read_clipboard(&want, with);
+        let texts = ["text/plain", "text/html"];
+        assert_eq!(names(&copied.unwrap().unwrap()), texts);
     }
 
     #[test]

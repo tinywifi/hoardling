@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use hoardling_core::{Capture, Format, Seen, Wanted};
 use hoardling_sys::windows::clipboard::{self, Listener};
-use hoardling_sys::{Copied, Error, Fields};
+use hoardling_sys::{Copied, Error, Fields, TooLarge};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 const CF_TEXT: u32 = 1;
+const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 const CF_DIBV5: u32 = 17;
 
@@ -128,7 +129,7 @@ struct Owner {
 
 struct Promise {
     items: Items,
-    takes: Duration,
+    takes: Box<dyn Fn(u32) -> Duration + Send>,
     asked: Arc<Mutex<Vec<u32>>>,
 }
 
@@ -139,11 +140,16 @@ thread_local! {
 impl Owner {
     /// Promised data that is empty is never delivered.
     fn promise(items: Items) -> Owner {
-        Owner::slow(items, Duration::ZERO, Duration::ZERO)
+        Owner::slow(items, Duration::ZERO, |_| Duration::ZERO)
     }
 
-    /// Answers nobody for the time `busy`, and then `takes` that long to deliver.
-    fn slow(items: Items, busy: Duration, takes: Duration) -> Owner {
+    /// Answers nobody for the time `busy`, and then `takes` that long to deliver a
+    /// format.
+    fn slow(
+        items: Items,
+        busy: Duration,
+        takes: impl Fn(u32) -> Duration + Send + 'static,
+    ) -> Owner {
         const CLASS: PCWSTR = w!("HoardlingTestOwner");
         static REGISTERED: Once = Once::new();
         REGISTERED.call_once(|| {
@@ -158,7 +164,7 @@ impl Owner {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let promise = Promise {
             items,
-            takes,
+            takes: Box::new(takes),
             asked: Arc::clone(&asked),
         };
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -218,7 +224,7 @@ unsafe extern "system" fn owner_proc(
     PROMISE.with_borrow(|promise| {
         let promise = promise.as_ref().unwrap();
         promise.asked.lock().unwrap().push(wanted);
-        thread::sleep(promise.takes);
+        thread::sleep((promise.takes)(wanted));
         for (id, data) in &promise.items {
             if *id == wanted && !data.is_empty() {
                 set_data(*id, data);
@@ -462,6 +468,7 @@ fn private_marker_is_skipped() {
         let with = Fields {
             title: true,
             address: true,
+            ..Fields::default()
         };
         clipboard::read(&|_| panic!("a private copy is nobody's business"), with)
     };
@@ -493,21 +500,30 @@ fn unread_formats_are_never_requested() {
     let _turn = serial();
     let [html, rtf, png, other] =
         ["HTML Format", "Rich Text Format", "PNG", "Hoardling Test"].map(format_id);
+    // Whole documents and the like, which are of no use later.
+    let objects = [
+        "Embed Source",
+        "Object Descriptor",
+        "Link Source Descriptor",
+        "Native",
+    ];
     let promise = || {
-        Owner::promise(vec![
+        let mut items = vec![
             (CF_DIBV5, vec![0; 124]),
             (other, b"other".to_vec()),
             (rtf, b"{\\rtf1 hi}".to_vec()),
             (png, rgba_png(2, 2, &PIXELS)),
             (html, page("<b>hi</b>")),
             (CF_UNICODETEXT, utf16z("hi")),
-        ])
+        ];
+        items.extend(objects.map(|name| (format_id(name), vec![1; 16])));
+        Owner::promise(items)
     };
     let read = |wanted: Wanted, address| {
         let owner = promise();
         let with = Fields {
-            title: false,
             address,
+            ..Fields::default()
         };
         let copied = clipboard::read(&|_| wanted.clone(), with).unwrap();
         (owner.asked(), copied)
@@ -543,6 +559,36 @@ fn unread_formats_are_never_requested() {
 }
 
 #[test]
+fn the_address_that_chromium_leaves_is_no_format() {
+    let _turn = serial();
+    let [html, address] = ["HTML Format", "Chromium internal source URL"].map(format_id);
+    let read = |wanted: Wanted, with| {
+        let owner = Owner::promise(vec![
+            (html, page("<b>hi</b>")),
+            (address, b"https://ann:secret@example.com/chrome\0".to_vec()),
+            (CF_UNICODETEXT, utf16z("hi")),
+        ]);
+        let copied = clipboard::read(&|_| wanted.clone(), with);
+        (owner.asked(), copied.unwrap().unwrap())
+    };
+    let (asked, copied) = read(Wanted::All, Fields::default());
+    assert_eq!(asked, [CF_UNICODETEXT, html]);
+    assert_eq!(names(&copied.capture), ["text/plain", "text/html"]);
+    assert_eq!(copied.source.page_address, Seen::Missing);
+
+    let with = Fields {
+        address: true,
+        ..Fields::default()
+    };
+    // Nobody needs the HTML for it then.
+    let (asked, copied) = read(chosen(&["text/plain"], &[]), with);
+    assert_eq!(asked, [address, CF_UNICODETEXT]);
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    let page = "https://example.com/chrome".to_string();
+    assert!(copied.source.page_address == Seen::Text(page));
+}
+
+#[test]
 fn a_text_that_is_not_delivered_is_not_left_out_silently() {
     let _turn = serial();
     let html = format_id("HTML Format");
@@ -556,8 +602,9 @@ fn a_text_that_is_not_delivered_is_not_left_out_silently() {
     // The plain text is enough to judge a copy by, but the address is not known.
     let owner = Owner::promise(vec![(CF_UNICODETEXT, utf16z("hi")), (html, Vec::new())]);
     let with = Fields {
-        title: false,
         address: true,
+        judged: true,
+        ..Fields::default()
     };
     let copied = clipboard::read(&|_| Wanted::All, with).unwrap().unwrap();
     assert_eq!(names(&copied.capture), ["text/plain"]);
@@ -570,7 +617,7 @@ fn slow_owner_does_not_block_the_next_copy() {
     let _turn = serial();
     let items = vec![(CF_UNICODETEXT, utf16z("slow"))];
     let busy = Duration::from_millis(1500);
-    let owner = Owner::slow(items, busy, Duration::ZERO);
+    let owner = Owner::slow(items, busy, |_| Duration::ZERO);
     let reader = thread::spawn(read_capture);
     let started = Instant::now();
     let mut longest = Duration::ZERO;
@@ -592,24 +639,77 @@ fn slow_owner_does_not_block_the_next_copy() {
 fn owner_that_delivers_too_late_is_asked_again() {
     let _turn = serial();
     let items = vec![(CF_UNICODETEXT, utf16z("late"))];
-    let _owner = Owner::slow(items, Duration::ZERO, Duration::from_millis(3300));
+    let takes = |_| Duration::from_millis(3300);
+    let _owner = Owner::slow(items, Duration::ZERO, takes);
     assert_eq!(read_capture().text(), Some("late"));
 }
 
 #[test]
-fn placeholder_copy_makes_room_for_the_real_one() {
+fn a_text_that_has_arrived_is_saved_without_a_format_that_never_ends() {
+    let _turn = serial();
+    let rtf = format_id("Rich Text Format");
+    let items = vec![
+        (CF_UNICODETEXT, utf16z("cells")),
+        (rtf, b"{\\rtf1 cells}".to_vec()),
+    ];
+    let takes = move |id| Duration::from_secs(if id == rtf { 4 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    let started = Instant::now();
+    let capture = read_capture();
+    assert!(started.elapsed() < Duration::from_millis(3800));
+    assert_eq!(names(&capture), ["text/plain"]);
+    assert_eq!(owner.asked(), [CF_UNICODETEXT, rtf]);
+}
+
+#[test]
+fn after_a_second_nothing_more_is_asked_of_a_copy_with_a_text() {
+    let _turn = serial();
+    let [html, rtf] = ["HTML Format", "Rich Text Format"].map(format_id);
+    let items = vec![
+        (CF_UNICODETEXT, utf16z("cells")),
+        (html, page("cells")),
+        (rtf, b"{\\rtf1 cells}".to_vec()),
+    ];
+    let takes = move |id| Duration::from_millis(if id == html { 1200 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    assert_eq!(names(&read_capture()), ["text/plain", "text/html"]);
+    assert_eq!(owner.asked(), [CF_UNICODETEXT, html]);
+}
+
+#[test]
+fn a_program_that_does_not_answer_is_named_as_the_reason() {
+    let _turn = serial();
+    let items = vec![(CF_UNICODETEXT, utf16z("never"))];
+    let _owner = Owner::slow(items, Duration::from_secs(9), |_| Duration::ZERO);
+    match read() {
+        Err(Error::Os(message)) => assert!(message.contains("did not answer"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn placeholder_copy_is_not_saved() {
     let _turn = serial();
     let placeholder = "Retrieving data. Wait a few seconds and try to cut or copy again.";
     raw_set(&[(CF_UNICODETEXT, utf16z(placeholder))]);
-    let started = Instant::now();
-    let reader = thread::spawn(read);
-    thread::sleep(Duration::from_millis(1300));
-    assert!(!reader.is_finished());
+    assert_eq!(read().unwrap(), None);
     raw_set(&[(CF_UNICODETEXT, utf16z("A1"))]);
-    // The event for the new one brings the next read.
-    assert_eq!(reader.join().unwrap().unwrap(), None);
-    assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(read_capture().text(), Some("A1"));
+}
+
+#[test]
+fn a_private_copy_that_comes_while_the_rules_are_asked_is_not_read() {
+    let _turn = serial();
+    let private = format_id("ExcludeClipboardContentFromMonitorProcessing");
+    raw_set(&[(CF_UNICODETEXT, utf16z("first"))]);
+    let asked = Cell::new(0);
+    let want = |_: &_| {
+        asked.set(asked.get() + 1);
+        raw_set(&[(CF_UNICODETEXT, utf16z("secret")), (private, vec![1])]);
+        Wanted::All
+    };
+    assert_eq!(clipboard::read(&want, Fields::default()).unwrap(), None);
+    assert_eq!(asked.get(), 1);
 }
 
 #[test]
@@ -645,14 +745,65 @@ fn broken_bitmap_and_html_header_are_skipped() {
     let header = b"Version:0.9\r\nStartFragment:0000009999\r\nEndFragment:0000000001\r\n";
     raw_set(&[
         (CF_DIBV5, lying.clone()),
+        (CF_DIB, vec![0; 40]),
         (format_id("PNG"), b"not a picture".to_vec()),
         (format_id("HTML Format"), header.to_vec()),
         (CF_UNICODETEXT, utf16z("hi")),
     ]);
     assert_eq!(names(&read_capture()), ["text/plain"]);
 
-    raw_set(&[(CF_DIBV5, lying)]);
-    assert!(read().unwrap().is_none());
+    // Nothing is left, and the person has to hear about it.
+    raw_set(&[(CF_DIBV5, lying.clone()), (CF_DIB, vec![0; 40])]);
+    assert!(matches!(read(), Err(Error::Os(_))));
+
+    // A broken one makes room for its older form: one blue pixel.
+    let mut older = vec![0; 40];
+    for (at, value) in [(0, 40u32), (4, 1), (8, 1), (12, 1 | 32 << 16)] {
+        older[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    older.extend([255, 0, 0, 0]);
+    raw_set(&[(CF_DIBV5, lying), (CF_DIB, older)]);
+    let capture = read_capture();
+    assert_eq!(names(&capture), ["image/png"]);
+    let png_bytes = data(&capture, "image/png").unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes))
+        .read_info()
+        .unwrap();
+    let mut pixel = [0; 3];
+    reader.next_frame(&mut pixel).unwrap();
+    assert_eq!(pixel, [0, 0, 255]);
+}
+
+#[test]
+fn a_picture_over_the_limit_is_asked_for_once() {
+    let _turn = serial();
+    let read = |mut items: Items| {
+        items.extend([(CF_DIBV5, vec![0; 200]), (CF_DIB, vec![0; 200])]);
+        let owner = Owner::promise(items);
+        let with = Fields {
+            max_bytes: 100,
+            ..Fields::default()
+        };
+        let read = clipboard::read(&|_| Wanted::All, with);
+        (owner.asked(), read)
+    };
+    let (asked, copied) = read(Vec::new());
+    assert_eq!(asked, [CF_DIBV5]);
+    match copied {
+        Err(Error::Os(message)) => assert!(message.contains("larger than"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+
+    let (asked, copied) = read(vec![(CF_UNICODETEXT, utf16z("hi"))]);
+    assert_eq!(asked, [CF_UNICODETEXT, CF_DIBV5]);
+    let copied = copied.unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    let [TooLarge { format, bytes }] = &copied.too_large[..] else {
+        panic!("{:?}", copied.too_large);
+    };
+    assert_eq!(format, "image/png");
+    // The system can round it up.
+    assert!(bytes.is_some_and(|bytes| bytes >= 200), "{bytes:?}");
 }
 
 #[test]
@@ -738,13 +889,6 @@ fn own_copy_is_known_from_a_private_one() {
     assert!(!clipboard::holds_own_copy());
     raw_set(&[]);
     assert!(!clipboard::holds_own_copy());
-
-    // A window of ours that delivers its data later.
-    let promised = Owner::promise(vec![(CF_UNICODETEXT, utf16z("late")), (own, vec![1])]);
-    assert!(clipboard::holds_own_copy());
-    raw_formats();
-    assert_eq!(promised.asked().len(), 2);
-    assert!(clipboard::holds_own_copy());
 }
 
 fn powershell(script: &str) -> String {
@@ -790,6 +934,14 @@ fn only_the_copy_with_that_number_is_cleared() {
     assert_eq!(unsafe { CountClipboardFormats() }, 0);
     assert_ne!(clipboard::change_number(), two);
 
+    // The number that comes with a copy stays its own.
+    raw_set(&[(CF_UNICODETEXT, utf16z("three"))]);
+    let three = read().unwrap().unwrap().number;
+    raw_set(&[(CF_UNICODETEXT, utf16z("four"))]);
+    assert!(!clipboard::clear_if_unchanged(three).unwrap());
+    let four = read().unwrap().unwrap().number;
+    assert!(clipboard::clear_if_unchanged(four).unwrap());
+
     // What is delivered to us does not make it another copy.
     let _owner = Owner::promise(vec![(CF_UNICODETEXT, utf16z("promised"))]);
     let before = clipboard::change_number();
@@ -806,45 +958,71 @@ fn empty_clipboard_reads_as_none() {
 }
 
 #[test]
-fn huge_format_is_skipped_but_the_rest_is_kept() {
+fn huge_format_is_kept_only_if_the_limit_allows_it() {
     let _turn = serial();
     let big = format_id("Hoardling Test Huge");
     raw_set(&[
         (CF_UNICODETEXT, utf16z("small")),
         (big, vec![7; (64 << 20) + 1]),
     ]);
-    let capture = read_capture();
-    assert_eq!(data(&capture, "text/plain"), Some(b"small".as_slice()));
-    assert!(data(&capture, "win:Hoardling Test Huge").is_none());
+    let copied = read().unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    assert_eq!(copied.too_large.len(), 1);
+    assert_eq!(copied.too_large[0].format, "win:Hoardling Test Huge");
+    assert!(copied.too_large[0].bytes > Some(64 << 20));
+
+    let with = Fields {
+        max_bytes: 65 << 20,
+        ..Fields::default()
+    };
+    let copied = clipboard::read(&|_| Wanted::All, with).unwrap().unwrap();
+    assert_eq!(copied.too_large, []);
+    let huge = data(&copied.capture, "win:Hoardling Test Huge");
+    assert!(huge.is_some_and(|huge| huge.len() > 64 << 20));
 }
 
-#[test]
-fn busy_clipboard_gives_up() {
-    let _turn = serial();
-    raw_set(&[(CF_UNICODETEXT, utf16z("held"))]);
-
+/// Another program that keeps the clipboard open for that long, or until the sender
+/// is dropped.
+fn hold_clipboard(time: Duration) -> (Sender<()>, JoinHandle<()>) {
     let (held_tx, held_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (release, released) = mpsc::channel::<()>();
     let holder = thread::spawn(move || {
         let owner = owner_window();
         open_clipboard(Some(owner));
         held_tx.send(()).unwrap();
-        let _ = release_rx.recv();
+        let _ = released.recv_timeout(time);
         unsafe {
             CloseClipboard().unwrap();
             DestroyWindow(owner).unwrap();
         }
     });
     held_rx.recv().unwrap();
+    (release, holder)
+}
+
+#[test]
+fn a_clipboard_that_is_busy_for_a_moment_does_not_cost_the_copy() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("held"))]);
+    let (_release, holder) = hold_clipboard(Duration::from_millis(600));
+    assert_eq!(read_capture().text(), Some("held"));
+    holder.join().unwrap();
+}
+
+#[test]
+fn busy_clipboard_gives_up() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("held"))]);
+    let (release, holder) = hold_clipboard(Duration::from_secs(20));
 
     let started = Instant::now();
     let result = read();
     let elapsed = started.elapsed();
-    release_tx.send(()).unwrap();
+    drop(release);
     holder.join().unwrap();
 
     assert!(matches!(result, Err(Error::Busy)), "got {result:?}");
-    assert!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
 
     // Giving up must not leave the reader stuck.
     assert!(read().unwrap().is_some());

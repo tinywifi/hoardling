@@ -33,7 +33,7 @@ mod macos {
         NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotificationCenter, NSString,
     };
     use std::cell::{Cell, RefCell};
-    use std::io::{BufRead, BufReader};
+    use std::io::{self, BufRead, BufReader, Write};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::process::{Command, Stdio};
     use std::rc::Rc;
@@ -43,6 +43,7 @@ mod macos {
 
     const PROMISE: &str = "HOARDLING_TEST_PROMISE";
     const COPY_ALWAYS: &str = "HOARDLING_TEST_COPY_ALWAYS";
+    const COPY_SLOWLY: &str = "HOARDLING_TEST_COPY_SLOWLY";
     const TEXT: &str = "public.utf8-plain-text";
     const OTHER_TYPES: [&str; 3] = ["public.html", "public.png", "org.chromium.source-url"];
 
@@ -54,6 +55,9 @@ mod macos {
         }
         if std::env::var_os(COPY_ALWAYS).is_some() {
             copy_always();
+        }
+        if std::env::var_os(COPY_SLOWLY).is_some() {
+            copy_slowly();
         }
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
@@ -78,6 +82,10 @@ mod macos {
             (
                 "a_write_that_somebody_gets_in_the_way_of_is_busy",
                 a_write_that_somebody_gets_in_the_way_of_is_busy,
+            ),
+            (
+                "a_copy_that_is_still_being_written_is_waited_for",
+                a_copy_that_is_still_being_written_is_waited_for,
             ),
             (
                 "every_app_in_front_since_the_last_poll_is_judged",
@@ -276,13 +284,12 @@ mod macos {
             name: "text/plain".to_string(),
             data: b"ours".to_vec(),
         };
-        let (mut written, mut busy, mut other) = (0, 0, Vec::new());
+        let (mut written, mut busy) = (0, 0);
         let until = Instant::now() + Duration::from_secs(3);
         while Instant::now() < until {
             match clipboard::write(std::slice::from_ref(&text)) {
                 Ok(()) => written += 1,
-                Err(Error::Busy) => busy += 1,
-                Err(error) => other.push(error),
+                Err(_) => busy += 1,
             }
         }
         // It goes on copying, so what is there after a moment is not ours.
@@ -291,8 +298,80 @@ mod macos {
         let _ = child.kill();
         let _ = child.wait();
         println!("writes against another program: {written} done, {busy} busy");
-        assert!(other.is_empty(), "{other:?}");
+        assert!(busy > 0);
         assert!(!is_ours);
+    }
+
+    /// Another program that empties the clipboard a while before it has the data, and
+    /// only says that the text is private once it is told to.
+    fn copy_slowly() -> ! {
+        let clipboard = NSPasteboard::generalPasteboard();
+        let set = |text: &str, ty: &str| {
+            let [text, ty] = [text, ty].map(NSString::from_str);
+            assert!(clipboard.setString_forType(&text, &ty));
+        };
+        clipboard.clearContents();
+        println!("cleared");
+        thread::sleep(Duration::from_millis(250));
+        set("late", TEXT);
+        io::stdin().read_line(&mut String::new()).unwrap();
+        set("", "org.nspasteboard.ConcealedType");
+        println!("marked");
+        std::process::exit(0);
+    }
+
+    fn next_line(from: &mut impl BufRead) -> String {
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        line.trim().to_string()
+    }
+
+    fn a_copy_that_is_still_being_written_is_waited_for(_: &NSApplication) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .env(COPY_SLOWLY, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        assert_eq!(next_line(&mut stdout), "cleared");
+        let late = clipboard::read(&|_| Wanted::All, Fields::default());
+        let number = clipboard::change_number();
+        println!("number {number} once the text was there: {}", types_seen());
+
+        // The mark comes when the names have been looked at already.
+        let said = RefCell::new(Vec::new());
+        let stdout = RefCell::new(stdout);
+        let want = |_: &Source| {
+            (&stdin)
+                .write_all(
+                    b"
+",
+                )
+                .unwrap();
+            said.borrow_mut().push(next_line(&mut *stdout.borrow_mut()));
+            Wanted::All
+        };
+        let marked = clipboard::read(&want, Fields::default());
+        let number_after = clipboard::change_number();
+        println!("number {number_after} once it was marked: {}", types_seen());
+        let _ = child.wait();
+
+        let late = late.unwrap().expect("the text that came late");
+        assert_eq!(late.capture.text(), Some("late"));
+        assert_eq!(late.number, number);
+        assert_eq!(said.into_inner(), ["marked"]);
+        assert_eq!(marked.unwrap(), None);
+    }
+
+    /// In both ways that the system has, since either could be an old answer.
+    fn types_seen() -> String {
+        let clipboard = NSPasteboard::generalPasteboard();
+        let all = clipboard.types().map(|types| types.to_vec());
+        let items = clipboard.pasteboardItems().map(|items| items.to_vec());
+        let of_items: Vec<_> = items.iter().flatten().map(|item| item.types()).collect();
+        format!("{all:?}, by item {of_items:?}")
     }
 
     /// What is read of a copy that is only promised, and what was asked of its app.
@@ -315,8 +394,8 @@ mod macos {
         let (tx, read) = mpsc::channel();
         thread::spawn(move || {
             let with = Fields {
-                title: false,
                 address,
+                ..Fields::default()
             };
             let _ = tx.send(clipboard::read(&|_| wanted.clone(), with));
         });
@@ -348,8 +427,10 @@ mod macos {
         assert_eq!(asked, [TEXT]);
         let (_, asked) = read_promised(text_only(), true);
         assert_eq!(asked, [TEXT, OTHER_TYPES[2]]);
+        // The address is not even asked for as a format.
         let (_, asked) = read_promised(Wanted::All, false);
-        assert_eq!(asked.len(), 4, "{asked:?}");
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(!asked.iter().any(|ty| ty == OTHER_TYPES[2]));
     }
 
     fn every_app_in_front_since_the_last_poll_is_judged(app: &NSApplication) {

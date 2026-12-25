@@ -5,7 +5,7 @@
 
 use hoardling_core::{App, Capture, Format, Seen, Wanted};
 use hoardling_sys::macos::clipboard::{self, Listener};
-use hoardling_sys::{Copied, Error, Fields};
+use hoardling_sys::{Copied, Error, Fields, TooLarge};
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -180,6 +180,10 @@ fn broken_bitmap_is_skipped() {
         ("public.utf8-plain-text", b"hi"),
     ]]);
     assert_eq!(names(&read_capture()), ["text/plain"]);
+
+    // Nothing is left, and the person has to hear about it.
+    copy_elsewhere(&[&[("public.png", b"broken")]]);
+    assert!(matches!(read(), Err(Error::Os(_))));
 }
 
 #[test]
@@ -194,19 +198,31 @@ fn a_text_that_cannot_be_read_is_not_left_out_silently() {
 }
 
 #[test]
-fn placeholder_copy_makes_room_for_the_real_one() {
+fn placeholder_copy_is_not_saved() {
     let _guard = lock();
     let placeholder = b"Retrieving data. Wait a few seconds and try to cut or copy again.";
     copy_elsewhere(&[&[("public.utf8-plain-text", placeholder)]]);
-    let started = Instant::now();
-    let reader = std::thread::spawn(read);
-    std::thread::sleep(Duration::from_millis(1300));
-    assert!(!reader.is_finished());
+    assert_eq!(read().expect("read"), None);
     copy_elsewhere(&[&[("public.utf8-plain-text", b"A1")]]);
-    // The event for the new one brings the next read.
-    assert_eq!(reader.join().expect("no panic").expect("read"), None);
-    assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(read_capture().text(), Some("A1"));
+}
+
+#[test]
+fn a_private_copy_that_comes_while_the_rules_are_asked_is_not_read() {
+    let _guard = lock();
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"first")]]);
+    let asked = Cell::new(0);
+    let want = |_: &_| {
+        asked.set(asked.get() + 1);
+        copy_elsewhere(&[&[
+            ("public.utf8-plain-text", b"secret"),
+            ("org.nspasteboard.ConcealedType", b""),
+        ]]);
+        Wanted::All
+    };
+    let read = clipboard::read(&want, Fields::default());
+    assert_eq!(read.expect("read"), None);
+    assert_eq!(asked.get(), 1);
 }
 
 #[test]
@@ -219,15 +235,20 @@ fn an_address_is_only_read_if_it_is_needed() {
             b"https://ann:secret@example.com/page",
         ),
     ]]);
+    // It is no format either.
+    assert_eq!(names(&read_capture()), ["text/plain"]);
     let address = |address| {
-        let title = false;
         // The address is not among the formats that are wanted here.
         let text_only = |_: &_| Wanted::Chosen {
             only: vec!["text/plain".to_string()],
             without: Vec::new(),
             judge: false,
         };
-        let copied = clipboard::read(&text_only, Fields { title, address });
+        let with = Fields {
+            address,
+            ..Fields::default()
+        };
+        let copied = clipboard::read(&text_only, with);
         let copied = copied.expect("read").expect("a capture");
         assert_eq!(names(&copied.capture), ["text/plain"]);
         copied.source.page_address
@@ -289,6 +310,7 @@ fn private_marker_is_skipped() {
         let with = Fields {
             title: true,
             address: true,
+            ..Fields::default()
         };
         let read = clipboard::read(&|_| panic!("a private copy is nobody's business"), with);
         assert_eq!(read.expect("read"), None, "{marker}");
@@ -352,7 +374,12 @@ fn only_the_copy_with_that_number_is_cleared() {
     assert!(!clipboard::clear_if_unchanged(one).expect("clear"));
     assert_eq!(read_capture().text(), Some("two"));
 
-    let two = clipboard::change_number();
+    // The number that comes with a copy stays its own.
+    let copied = read().expect("read").expect("a capture");
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"three")]]);
+    assert!(!clipboard::clear_if_unchanged(copied.number).expect("clear"));
+
+    let two = read().expect("read").expect("a capture").number;
     assert!(clipboard::clear_if_unchanged(two).expect("clear"));
     let types = NSPasteboard::generalPasteboard().types();
     assert!(types.is_none_or(|types| types.is_empty()));
@@ -417,16 +444,37 @@ fn declared_source_app_is_used() {
 }
 
 #[test]
-fn oversized_format_is_skipped() {
+fn oversized_format_is_kept_only_if_the_limit_allows_it() {
     let _guard = lock();
     let big = vec![7u8; (64 << 20) + 1];
     copy_elsewhere(&[&[
-        ("public.utf8-plain-text", b"small"),
         ("com.example.big", &big),
+        ("public.utf8-plain-text", b"small"),
     ]]);
-    let capture = read_capture();
-    assert_eq!(capture.text(), Some("small"));
-    assert!(data(&capture, "mac:com.example.big").is_none());
+    let copied = read().expect("read").expect("a capture");
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    let too_large = |bytes| TooLarge {
+        format: "mac:com.example.big".to_string(),
+        bytes,
+    };
+    assert_eq!(copied.too_large, [too_large(Some(big.len()))]);
+
+    let limited = |max_bytes| {
+        let with = Fields {
+            max_bytes,
+            ..Fields::default()
+        };
+        let copied = clipboard::read(&|_| Wanted::All, with);
+        copied.expect("read").expect("a capture")
+    };
+    // The text goes first and leaves no room.
+    let copied = limited("small".len());
+    assert_eq!(copied.capture.text(), Some("small"));
+    assert_eq!(copied.too_large, [too_large(None)]);
+    let copied = limited(65 << 20);
+    assert_eq!(copied.too_large, []);
+    let kept = data(&copied.capture, "mac:com.example.big");
+    assert_eq!(kept.map(<[u8]>::len), Some(big.len()));
 }
 
 #[test]

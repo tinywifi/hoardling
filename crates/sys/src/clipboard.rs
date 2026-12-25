@@ -7,7 +7,7 @@ use std::iter;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hoardling_core::{Capture, Format, Source};
+use hoardling_core::{Capture, Format, Source, Wanted};
 
 use crate::Error;
 
@@ -17,24 +17,60 @@ const OTHER_TEXTS: [&str; 3] = ["text/html", "text/rtf", "text/uri-list"];
 // shortcut: only the English text is known, and in other languages it is saved like
 // any other copy. Add those once somebody has seen them.
 const FETCHING: &str = "Retrieving data. Wait a few seconds and try to cut or copy again";
-const FETCH_TRIES: u32 = 5;
+const MAX_BYTES: usize = 64 << 20;
 const WAIT_STEP: Duration = Duration::from_millis(50);
 
-/// What else to find out about a copy. Leave out what no rule needs and what is
-/// not recorded, since these can hold private text and cost time.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What else to find out about a copy, and how much of it to take. Leave out what no
+/// rule needs and what is not recorded, since these can hold private text and cost
+/// time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fields {
     pub title: bool,
-    /// On Windows it stands in the HTML format, which is asked for then even if
-    /// a formats rule leaves it out. It is not part of the capture in that case.
+    /// On Windows it can stand in the HTML format alone, which is asked for then
+    /// even if a formats rule leaves it out. It is not part of the capture in that
+    /// case.
     pub address: bool,
+    /// Whether the rules have patterns. A copy without a plain text is refused then
+    /// if one of its other texts cannot be read, since they could not judge it.
+    pub judged: bool,
+    /// The largest size of one format and of all of them together, as the other
+    /// program delivers them: on Windows a text has two bytes for every letter there
+    /// and a picture is not packed. What is over it is named in `Copied::too_large`.
+    pub max_bytes: usize,
+}
+
+impl Default for Fields {
+    fn default() -> Fields {
+        Fields {
+            title: false,
+            address: false,
+            judged: false,
+            max_bytes: MAX_BYTES,
+        }
+    }
+}
+
+/// A format that was wanted and left out for its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TooLarge {
+    pub format: String,
+    /// `None` if there was no room left, so that nobody has asked for it.
+    pub bytes: Option<usize>,
+}
+
+/// Why there is no data of a format that a copy has.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub(crate) enum NoData {
+    Missing,
+    /// With its size if it is known.
+    TooLarge(Option<usize>),
 }
 
 /// A copy and where it came from.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Copied {
-    /// Everything that `Wanted::reads` named. Drop what `Wanted::keeps` does not
-    /// want once the rules have judged it.
+    /// Everything that `Wanted::reads` named, as far as it could be read. Once the
+    /// rules have judged it, drop what `Wanted::keeps` refuses for any of the sources.
     pub capture: Capture,
     /// An empty one means that the system could not tell, and never that nobody
     /// has asked it.
@@ -42,6 +78,10 @@ pub struct Copied {
     /// macOS tells of a copy only a moment later. If other apps were in front in
     /// that time, these are the sources it would have as a copy of theirs.
     pub others: Vec<Source>,
+    /// For `Platform::clear_clipboard`. Asking for the number after the read could
+    /// give that of a newer copy.
+    pub number: i64,
+    pub too_large: Vec<TooLarge>,
 }
 
 impl Copied {
@@ -58,47 +98,98 @@ impl fmt::Debug for Copied {
             .field("formats", &self.capture.formats.len())
             .field("source", &self.source)
             .field("others", &self.others.len())
+            .field("too_large", &self.too_large)
             .finish()
     }
 }
 
-/// Puts together what was read. `reads` are the names of the formats that were
-/// asked for.
+/// Which of the formats to read when several apps can have made the copy: what all
+/// of them want, and every text that the patterns have to see for one of them.
+// Windows always knows the one app.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn reads_for_all(wanted: &[Wanted], offered: &[&str], judged: bool) -> Vec<String> {
+    let reads: Vec<_> = wanted.iter().map(|wanted| wanted.reads(offered)).collect();
+    let is_read = |name: &&&str| {
+        let mut wants = reads.iter().map(|reads| reads.contains(name));
+        if judged && name.starts_with("text/") {
+            wants.any(|wants| wants)
+        } else {
+            wants.all(|wants| wants)
+        }
+    };
+    let names = offered.iter().filter(is_read);
+    names.map(|name| name.to_string()).collect()
+}
+
+/// What was read of a copy.
+pub(crate) struct Taken {
+    pub(crate) formats: Vec<Format>,
+    /// The names of the formats that were asked for.
+    pub(crate) reads: Vec<String>,
+    pub(crate) too_large: Vec<TooLarge>,
+    pub(crate) number: i64,
+}
+
 pub(crate) fn assemble(
-    formats: Vec<Format>,
-    reads: &[String],
+    taken: Taken,
+    with: Fields,
     source: Source,
     others: Vec<Source>,
 ) -> Result<Option<Copied>, Error> {
-    if lacks_text(&formats, reads) {
-        return Err(Error::Os(
-            "the text of the last copy could not be read, so it was not saved".into(),
-        ));
+    let Taken {
+        formats,
+        reads,
+        too_large,
+        number,
+    } = taken;
+    let not_saved = |what: &str, is_too_large: bool| {
+        let why = match is_too_large {
+            true => format!("is larger than {} MB", with.max_bytes >> 20),
+            false => "could not be read".to_string(),
+        };
+        Err(Error::Os(format!("{what} {why}, so it was not saved")))
+    };
+    if let Some(text) = missing_text(&formats, &reads, with.judged) {
+        let is_too_large = too_large.iter().any(|large| large.format == text);
+        return not_saved("the text of the last copy", is_too_large);
     }
-    if formats.iter().all(|format| format.data.is_empty()) {
+    if formats.is_empty() && !reads.is_empty() {
+        return not_saved("the last copy", !too_large.is_empty());
+    }
+    let capture = Capture {
+        formats,
+        source_app: source.program.clone().or_else(|| source.path.clone()),
+        at: now_ms(),
+    };
+    if capture.formats.iter().all(|format| format.data.is_empty()) || is_placeholder(&capture) {
         return Ok(None);
     }
     Ok(Some(Copied {
-        capture: Capture {
-            formats,
-            source_app: source.program.clone().or_else(|| source.path.clone()),
-            at: now_ms(),
-        },
+        capture,
         source,
         others,
+        number,
+        too_large,
     }))
 }
 
 /// Patterns look at the plain text, and at the other texts if there is none. If
-/// one of those is missing they cannot tell, and would let the copy pass.
-fn lacks_text(formats: &[Format], reads: &[String]) -> bool {
+/// one of those is missing they cannot tell, and would let the copy pass. Without
+/// the plain text a copy is of little use in any case.
+fn missing_text(formats: &[Format], reads: &[String], judged: bool) -> Option<&'static str> {
     let found = |name: &str| formats.iter().find(|format| format.name == name);
     let lacks = |name: &str| reads.iter().any(|read| read == name) && found(name).is_none();
-    let is_blank = found("text/plain").is_none_or(|plain| {
-        let text = String::from_utf8_lossy(&plain.data);
-        text.trim().is_empty()
-    });
-    lacks("text/plain") || is_blank && OTHER_TEXTS.iter().any(|name| lacks(name))
+    let is_blank = || {
+        found("text/plain").is_none_or(|plain| {
+            let text = String::from_utf8_lossy(&plain.data);
+            text.trim().is_empty()
+        })
+    };
+    if lacks("text/plain") {
+        return Some("text/plain");
+    }
+    let other = OTHER_TEXTS.into_iter().find(|name| lacks(name));
+    other.filter(|_| judged && is_blank())
 }
 
 fn now_ms() -> i64 {
@@ -106,30 +197,9 @@ fn now_ms() -> i64 {
     since.map_or(0, |time| time.as_millis() as i64)
 }
 
-/// Reads again after a `pause` while a copy only says that its data is still being
-/// fetched. `read` gives the number of the copy too. Once `is_there` denies that
-/// one there is a newer copy, and the event for that brings the next read.
-pub(crate) fn read_until_fetched<N>(
-    pause: Duration,
-    is_there: impl Fn(&N) -> bool,
-    mut read: impl FnMut() -> Result<Option<(Copied, N)>, Error>,
-) -> Result<Option<Copied>, Error> {
-    for tries_left in (0..=FETCH_TRIES).rev() {
-        let Some((copied, number)) = read()? else {
-            return Ok(None);
-        };
-        if !is_placeholder(&copied) {
-            return Ok(Some(copied));
-        }
-        if tries_left == 0 || !wait(pause, || is_there(&number)) {
-            return Ok(None);
-        }
-    }
-    Ok(None)
-}
-
-fn is_placeholder(copied: &Copied) -> bool {
-    copied.capture.text().is_some_and(|text| {
+/// The real data comes as a new copy.
+fn is_placeholder(capture: &Capture) -> bool {
+    capture.text().is_some_and(|text| {
         let text = text.trim().trim_end_matches('.');
         text.eq_ignore_ascii_case(FETCHING)
     })
@@ -153,7 +223,6 @@ pub(crate) fn wait(time: Duration, go_on: impl Fn() -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
     const FETCHING_TEXT: &str =
         "Retrieving data. Wait a few seconds and try to cut or copy again.\r\n";
@@ -165,89 +234,86 @@ mod tests {
         }
     }
 
+    fn taken(formats: Vec<Format>, reads: &[&str]) -> Taken {
+        Taken {
+            formats,
+            reads: reads.iter().map(|name| name.to_string()).collect(),
+            too_large: Vec::new(),
+            number: 7,
+        }
+    }
+
     fn copied(formats: &[(&str, &str)]) -> Result<Option<Copied>, Error> {
         let formats = formats.iter();
-        let formats: Vec<_> = formats
+        let formats = formats
             .map(|(name, text)| format(name, text.as_bytes()))
             .collect();
-        assemble(formats, &[], Source::default(), Vec::new())
-    }
-
-    fn numbered(formats: &[(&str, &str)]) -> Result<Option<(Copied, u32)>, Error> {
-        Ok(copied(formats)?.map(|copied| (copied, 1)))
-    }
-
-    fn text_of(read: Result<Option<Copied>, Error>) -> Option<String> {
-        let copied = read.unwrap()?;
-        copied.capture.text().map(String::from)
+        let taken = taken(formats, &[]);
+        assemble(taken, Fields::default(), Source::default(), Vec::new())
     }
 
     #[test]
-    fn placeholder_copy_is_read_again() {
-        let pause = Duration::from_millis(10);
-        let reads = Cell::new(0);
-        let read = || {
-            reads.set(reads.get() + 1);
-            numbered(&[("text/plain", [FETCHING_TEXT, "A1"][reads.get() / 3])])
-        };
+    fn a_placeholder_is_not_a_copy() {
+        for text in [FETCHING_TEXT, &FETCHING_TEXT.to_uppercase()] {
+            let read = copied(&[("text/html", "<table>"), ("text/plain", text)]);
+            assert_eq!(read.unwrap(), None);
+        }
+        let about = format!("Excel said: {FETCHING_TEXT}");
+        let read = copied(&[("text/plain", &about)]).unwrap().unwrap();
+        assert_eq!(read.capture.text(), Some(&*about));
+    }
+
+    #[test]
+    fn waiting_ends_early_when_there_is_no_need_any_more() {
         let started = Instant::now();
-        let text = text_of(read_until_fetched(pause, |_| true, read));
-        assert_eq!(text.as_deref(), Some("A1"));
-        assert_eq!(reads.get(), 3);
-        assert!(started.elapsed() >= pause * 2);
-    }
+        let time = Duration::from_millis(120);
+        assert!(wait(time, || true));
+        assert!(started.elapsed() >= time);
 
-    #[test]
-    fn placeholder_that_never_goes_is_not_saved() {
-        let reads = Cell::new(0);
-        let read = || {
-            reads.set(reads.get() + 1);
-            numbered(&[
-                ("text/html", "<table>"),
-                ("text/plain", &FETCHING_TEXT.to_uppercase()),
-            ])
-        };
-        let text = text_of(read_until_fetched(Duration::ZERO, |_| true, read));
-        assert_eq!(text, None);
-        assert_eq!(reads.get(), 6);
-    }
-
-    #[test]
-    fn placeholder_is_left_for_a_newer_copy_at_once() {
         let started = Instant::now();
-        let reads = Cell::new(0);
-        let read = || {
-            reads.set(reads.get() + 1);
-            numbered(&[("text/plain", FETCHING_TEXT)])
-        };
-        let is_there = |_: &u32| started.elapsed() < Duration::from_millis(100);
-        let read = read_until_fetched(Duration::from_secs(20), is_there, read);
-        assert_eq!(text_of(read), None);
-        assert_eq!(reads.get(), 1);
+        let go_on = || started.elapsed() < time;
+        assert!(!wait(Duration::from_secs(20), go_on));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
-    fn a_text_about_the_placeholder_is_not_one() {
-        let text = format!("Excel said: {FETCHING_TEXT}");
-        let reads = Cell::new(0);
-        let read = || {
-            reads.set(reads.get() + 1);
-            numbered(&[("text/plain", &text)])
+    fn of_several_apps_every_one_has_to_want_a_format() {
+        let offered = ["text/plain", "text/html", "image/png", "win:Other"];
+        let chosen = |without: &str, judge| Wanted::Chosen {
+            only: Vec::new(),
+            without: vec![without.to_string()],
+            judge,
         };
-        let read = read_until_fetched(Duration::ZERO, |_| true, read);
-        assert_eq!(text_of(read).as_deref(), Some(&*text));
-        assert_eq!(reads.get(), 1);
+        let reads = |wanted: &[Wanted], judged| reads_for_all(wanted, &offered, judged);
+        assert_eq!(reads(&[Wanted::All], false), offered);
+        let both = [Wanted::All, chosen("image/*", false)];
+        assert_eq!(
+            reads(&both, false),
+            ["text/plain", "text/html", "win:Other"]
+        );
+        let both = [chosen("text/*", false), Wanted::All];
+        assert_eq!(reads(&both, false), ["image/png", "win:Other"]);
+        // A pattern of the second app has to see the texts.
+        assert_eq!(reads(&both, true), offered);
+        let alone = [chosen("text/*", true)];
+        assert_eq!(
+            reads(&alone, true),
+            ["text/plain", "image/png", "win:Other"]
+        );
     }
 
     #[test]
     fn a_copy_whose_text_could_not_be_read_is_refused() {
         let image = || format("image/png", b"png");
         let plain = |text: &str| format("text/plain", text.as_bytes());
-        let is_refused = |formats: Vec<Format>, reads: &[&str]| {
-            let reads: Vec<String> = reads.iter().map(|name| name.to_string()).collect();
-            assemble(formats, &reads, Source::default(), Vec::new()).is_err()
+        let read = |formats, reads: &[&str], judged| {
+            let with = Fields {
+                judged,
+                ..Fields::default()
+            };
+            assemble(taken(formats, reads), with, Source::default(), Vec::new())
         };
+        let is_refused = |formats, reads: &[&str]| read(formats, reads, true).is_err();
         assert!(is_refused(vec![image()], &["text/plain", "image/png"]));
         assert!(is_refused(vec![image()], &["text/html", "image/png"]));
         // Without a plain text to look at, patterns go by the others.
@@ -263,6 +329,56 @@ mod tests {
             &["text/plain", "image/png", "win:Other"]
         ));
         assert!(!is_refused(vec![image()], &["image/png"]));
+
+        // Nobody has to judge it, so the picture is worth more than nothing.
+        let copied = read(vec![image()], &["text/rtf", "image/png"], false);
+        assert_eq!(copied.unwrap().unwrap().capture.formats, [image()]);
+        assert!(read(vec![image()], &["text/plain", "image/png"], false).is_err());
+    }
+
+    #[test]
+    fn a_copy_of_which_nothing_could_be_read_is_not_dropped_silently() {
+        let picture = || TooLarge {
+            format: "image/png".to_string(),
+            bytes: Some(100 << 20),
+        };
+        let read = |taken| {
+            let with = Fields {
+                max_bytes: 80 << 20,
+                ..Fields::default()
+            };
+            assemble(taken, with, Source::default(), Vec::new())
+        };
+        let message = |taken| match read(taken) {
+            Err(Error::Os(message)) => message,
+            _ => panic!("it is gone without a word"),
+        };
+        assert_eq!(
+            message(taken(Vec::new(), &["image/png"])),
+            "the last copy could not be read, so it was not saved"
+        );
+        let mut large = taken(Vec::new(), &["image/png"]);
+        large.too_large.push(picture());
+        assert_eq!(
+            message(large),
+            "the last copy is larger than 80 MB, so it was not saved"
+        );
+        // A rule leaves out all that there is.
+        assert_eq!(read(taken(Vec::new(), &[])).unwrap(), None);
+
+        let text = || format("text/plain", b"hi");
+        let mut large = taken(vec![text()], &["text/plain", "image/png"]);
+        large.too_large.push(picture());
+        assert_eq!(read(large).unwrap().unwrap().too_large, [picture()]);
+        let mut large = taken(Vec::new(), &["text/plain"]);
+        large.too_large.push(TooLarge {
+            format: "text/plain".to_string(),
+            bytes: None,
+        });
+        assert_eq!(
+            message(large),
+            "the text of the last copy is larger than 80 MB, so it was not saved"
+        );
     }
 
     #[test]
@@ -296,9 +412,10 @@ mod tests {
             (only_path, Some("com.example.editor")),
             (Source::default(), None),
         ] {
-            let formats = vec![format("text/plain", b"hi")];
-            let copied = assemble(formats, &[], source.clone(), Vec::new());
+            let taken = taken(vec![format("text/plain", b"hi")], &["text/plain"]);
+            let copied = assemble(taken, Fields::default(), source.clone(), Vec::new());
             let copied = copied.unwrap().unwrap();
+            assert_eq!(copied.number, 7);
             assert_eq!(copied.capture.source_app.as_deref(), name);
             assert!(copied.source == source);
         }
