@@ -599,6 +599,7 @@ impl Fixture {
         send(&frame, WindowEvent::WindowActiveChanged(true));
         frame.invoke_open();
         wait(5);
+        wait(TOO_SOON);
         Self {
             frame,
             lang,
@@ -610,6 +611,7 @@ impl Fixture {
     fn show(&self, known: Known) {
         fill(&self.frame, &self.lang, &known, &self.shown);
         self.settle();
+        wait(TOO_SOON);
     }
 
     /// Until the page knows whether the button in focus is still there.
@@ -625,7 +627,8 @@ impl Fixture {
         let size = LogicalSize::new(width, height);
         self.frame.window().set_size(size);
         send(&self.frame, WindowEvent::Resized { size });
-        wait(5);
+        self.settle();
+        wait(TOO_SOON);
     }
 
     fn press(&self, key: impl Into<SharedString>) {
@@ -687,6 +690,9 @@ impl Fixture {
         self.calls.take()
     }
 }
+
+/// How long a page that has changed works nothing, in milliseconds.
+const TOO_SOON: u64 = 500;
 
 fn wait(millis: u64) {
     mock_elapsed_time(Duration::from_millis(millis));
@@ -796,6 +802,74 @@ fn a_click_works_every_action() {
 }
 
 #[test]
+fn a_second_click_works_nothing_that_has_just_moved_there() {
+    let fixture = Fixture::new(four_faults);
+    fixture.resize(720.0, 900.0);
+    let below = fixture.button("Open startup apps").absolute_position();
+
+    // The point before it is repaired, and its button moves up.
+    let mut fewer = four_faults(&fixture.lang);
+    fewer.health.hotkeys.clear();
+    fill(&fixture.frame, &fixture.lang, &fewer, &fixture.shown);
+    fixture.settle();
+    let moved = fixture.button("Open startup apps");
+    assert!(moved.absolute_position().y < below.y);
+    fixture.click(&moved);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    wait(TOO_SOON);
+    fixture.click(&moved);
+    assert_eq!(fixture.calls(), ["act login-off"]);
+
+    // Another line in the text above moves it as well.
+    let before = moved.absolute_position();
+    let mut longer = fixture.shown.row_data(1).unwrap();
+    longer.reason = "Reason: that window belongs to an administrator.".into();
+    fixture.shown.set_row_data(1, longer);
+    fixture.settle();
+    let moved = fixture.button("Open startup apps");
+    assert!(moved.absolute_position().y > before.y);
+    fixture.click(&moved);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+
+    // And so does the screen itself when it opens under the pointer.
+    // Every change begins the moment again.
+    wait(TOO_SOON);
+    for _ in 0..2 {
+        fixture.frame.invoke_open();
+        wait(5);
+        wait(TOO_SOON - 100);
+    }
+    fixture.click(&fixture.button("Record anyway"));
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    wait(TOO_SOON);
+    fixture.click(&fixture.button("Record anyway"));
+    assert_eq!(fixture.calls(), ["other settings"]);
+}
+
+/// The page scrolls to a button that takes the focus, and the button takes it with the click.
+#[test]
+fn a_button_that_is_only_half_in_sight_works_with_one_click() {
+    let fixture = Fixture::new(four_faults);
+    let place = || fixture.button("Open startup apps").absolute_position();
+    // The footer begins 9 px below the upper edge of the button.
+    fixture.resize(720.0, place().y + 9.0 + 33.0);
+    let at = place();
+    let position = LogicalPosition::new(at.x + 20.0, at.y + 5.0);
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        send(&fixture.frame, event);
+        wait(20);
+    }
+    assert!(place().y < at.y);
+    assert_eq!(fixture.calls(), ["act login-off"]);
+}
+
+#[test]
 fn a_newer_version_and_a_pause_have_their_actions() {
     let fixture = Fixture::new(|lang| Known {
         newer: Some("9.1.0".into()),
@@ -901,12 +975,24 @@ fn a_button_that_means_something_else_now_loses_the_focus() {
     fixture.press(Key::Tab);
     let mut other = fixture.shown.row_data(0).unwrap();
     other.id = "something else".into();
-    fixture.shown.set_row_data(0, other);
+    fixture.shown.set_row_data(0, other.clone());
     fixture.settle();
+    wait(TOO_SOON);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), Vec::<String>::new());
     fixture.press(Key::Escape);
     assert_eq!(fixture.calls(), ["esc "]);
+
+    // Nor does a second click work it, though nothing has moved.
+    other.id = "a third thing".into();
+    fixture.shown.set_row_data(0, other);
+    fixture.settle();
+    let button = fixture.button("Choose other keys");
+    fixture.click(&button);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    wait(TOO_SOON);
+    fixture.click(&button);
+    assert_eq!(fixture.calls(), ["act a third thing"]);
 }
 
 #[test]

@@ -62,8 +62,19 @@ global Holder {
     // Goes up to ask the button in focus if it is still there.
     in-out property <int> asked;
     in-out property <int> answered;
+    // For a moment after the page has changed. A second click or Enter was meant for what stood there
+    // before, and would work what stands there now.
+    in-out property <bool> early;
+    // Goes up with every change, so that the moment begins again.
+    in-out property <int> stirs;
+
+    public function stir() {
+        self.early = true;
+        self.stirs += 1;
+    }
 
     public function look() {
+        self.stir();
         if self.name != "" {
             self.changes += 1;
         }
@@ -76,6 +87,7 @@ component Step inherits Button {
     // What the button is about, for whoever hears only the button.
     in property <string> about;
     callback took-focus();
+    callback worked();
 
     property <int> asked: Holder.asked;
     property <int> moves: Describe.moves;
@@ -85,6 +97,11 @@ component Step inherits Button {
     accessible-description: root.about + (root.about.is-empty || root.spoken.is-empty ? "" : " ") + root.spoken;
 
     init => { Holder.look(); }
+    chosen => {
+        if !Holder.early {
+            root.worked();
+        }
+    }
     changed focused => {
         if root.focused {
             Holder.name = root.name;
@@ -193,7 +210,7 @@ component Point inherits Rectangle {
                 about: root.point.sentence;
                 help: root.point.act;
                 primary: root.point.main;
-                chosen => { Condition.act(root.point.id); }
+                worked => { Condition.act(root.point.id); }
                 took-focus => { root.show(self.absolute-position.y, self.height); }
             }
         }
@@ -205,7 +222,7 @@ component Point inherits Rectangle {
                 name: root.point.id + "/other";
                 about: root.point.sentence;
                 help: root.point.other;
-                chosen => { Condition.act-other(root.point.id); }
+                worked => { Condition.act-other(root.point.id); }
                 took-focus => { root.show(self.absolute-position.y, self.height); }
             }
         }
@@ -254,7 +271,7 @@ component Fact inherits HorizontalLayout {
             name: root.fact.id + "/fact";
             about: root.fact.name + ": " + root.fact.value;
             help: root.fact.act;
-            chosen => { Condition.act-on-fact(root.fact.id); }
+            worked => { Condition.act-on-fact(root.fact.id); }
             took-focus => { root.reveal(self.absolute-position.y, self.height); }
         }
     }
@@ -268,10 +285,13 @@ export component StatusScreen inherits Rectangle {
     property <int> fact-count: Condition.facts.length;
     property <bool> has-log: !Condition.log-help.label.is-empty;
     property <int> changes: Holder.changes;
+    property <int> stirs: Holder.stirs;
+    property <length> tall: body.preferred-height;
 
     // For the frame, whenever the screen is opened. No button has the focus then, so that an Enter
     // that was still meant for the list of commands presses none.
     public function open() {
+        Holder.stir();
         view.content-y = 0;
         root.focus-page();
     }
@@ -303,6 +323,15 @@ export component StatusScreen inherits Rectangle {
     changed fact-count => { Holder.look(); }
     changed has-log => { Holder.look(); }
     changed changes => { ask.running = true; }
+    changed stirs => { calm.restart(); }
+    // A sentence with more or fewer lines moves what is below it.
+    changed tall => { Holder.stir(); }
+
+    calm := Timer {
+        interval: 500ms;
+        running: Holder.early;
+        triggered => { Holder.early = false; }
+    }
 
     // The buttons are made anew when the window is drawn, so this waits for that.
     ask := Timer {
@@ -445,14 +474,14 @@ export component StatusScreen inherits Rectangle {
                         if root.has-log: Step {
                             name: "log";
                             help: Condition.log-help;
-                            chosen => { Condition.open-log(); }
+                            worked => { Condition.open-log(); }
                             took-focus => { root.reveal(self.absolute-position.y, self.height); }
                         }
 
                         Step {
                             name: "copy";
                             help: Condition.copy-help;
-                            chosen => { Condition.copy-facts(); }
+                            worked => { Condition.copy-facts(); }
                             took-focus => { root.reveal(self.absolute-position.y, self.height); }
                         }
                     }
