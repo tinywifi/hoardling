@@ -200,6 +200,10 @@ fn sign(
         let bytes = from_raw_parts_mut(start, signature.Length()? as usize);
         let copy = Zeroizing::new(bytes.to_vec());
         bytes.zeroize();
+        // Nothing should be encrypted with an empty one, which everybody knows. RSA 2048 gives 256.
+        if copy.len() < 256 {
+            return Err(PresenceError::Other("the signature is too short".into()));
+        }
         Ok(copy)
     }
 }
