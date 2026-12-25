@@ -71,7 +71,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 8] = [
+        let tests: [(&str, Test); 10] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -96,6 +96,10 @@ mod macos {
             (
                 "every_app_in_front_since_the_last_poll_is_judged",
                 every_app_in_front_since_the_last_poll_is_judged,
+            ),
+            (
+                "a_copy_that_is_read_before_its_event_is_waited_for",
+                a_copy_that_is_read_before_its_event_is_waited_for,
             ),
             (
                 "the_end_is_reported_until_the_watch_is_dropped",
@@ -435,6 +439,37 @@ mod macos {
         let (_, asked) = read_promised(Wanted::All, false);
         assert_eq!(asked.len(), 3, "{asked:?}");
         assert!(!asked.iter().any(|ty| ty == OTHER_TYPES[2]));
+    }
+
+    /// As when a copy goes into a buffer, or is pasted over at once.
+    fn a_copy_that_is_read_before_its_event_is_waited_for(app: &NSApplication) {
+        let count = Rc::new(Cell::new(0));
+        let counter = count.clone();
+        let _listener = Listener::new(Box::new(move || counter.set(counter.get() + 1))).unwrap();
+        write(text_item());
+        let until = Instant::now() + Duration::from_secs(3);
+        while count.get() == 0 && Instant::now() < until {
+            run(app, Duration::from_millis(50));
+        }
+        assert_eq!(count.get(), 1);
+
+        // The listener only looks while this thread runs its loop.
+        let read = || clipboard::read(&|_| Wanted::All, Fields::default()).unwrap();
+        write(text_item());
+        assert_eq!(read(), None);
+        assert_eq!(count.get(), 1);
+
+        write(text_item());
+        let reader = thread::spawn(read);
+        // By now it has asked for the first time.
+        thread::sleep(Duration::from_millis(100));
+        while !reader.is_finished() {
+            run(app, Duration::from_millis(50));
+        }
+        let copied = reader.join().unwrap().expect("the copy");
+        assert_eq!(copied.capture.text(), Some("hi"));
+        assert_eq!(copied.number, clipboard::change_number());
+        assert_eq!(count.get(), 2);
     }
 
     fn every_app_in_front_since_the_last_poll_is_judged(app: &NSApplication) {

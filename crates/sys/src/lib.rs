@@ -109,8 +109,12 @@ pub trait Platform {
     /// `None` when there is nothing to save and nothing to say about it: the
     /// clipboard is empty or was last written by us, the copy is marked private or
     /// not wanted, it only says that its data is still being fetched, or a newer
-    /// copy has taken its place, for which the next event comes. A copy that is
-    /// wanted and cannot be read is an error, with a sentence for the person.
+    /// copy has taken its place, for which the next event comes. On macOS also when
+    /// the listener does not see the copy within 0.4 seconds, since its event is then
+    /// still to come. A copy of which we keep nothing is left out silently too, such as
+    /// an attachment out of Outlook, a file out of a zip folder or a drawing that is
+    /// only there as a metafile. A copy that is wanted and cannot be read is an error,
+    /// with a sentence for the person.
     ///
     /// `want` stands for `Rules::before_reading`. It is asked before any data is, for
     /// every app that can have made the copy, and it can be asked again. The address

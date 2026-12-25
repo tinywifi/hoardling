@@ -12,7 +12,9 @@ use std::ptr::{NonNull, null, null_mut};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use super::clipboard::change_count;
 use super::front::{Watch, watch};
+use crate::clipboard::wait;
 use crate::origin::{Front, clean_title, page_address, settle};
 
 /// Chrome and the browsers built on it.
@@ -23,6 +25,8 @@ const WEB_ARCHIVE: &str = "com.apple.webarchive";
 const TITLE_WAIT: Duration = Duration::from_millis(100);
 /// How long after the look a title can still pass for that of the copy.
 const TITLE_AGE: Duration = Duration::from_millis(500);
+/// Longer than the listener can take to notice a copy.
+const NOTICE_WAIT: Duration = Duration::from_millis(400);
 
 /// The app in front at the last poll of the clipboard, and those that came to the
 /// front after it.
@@ -90,11 +94,16 @@ pub(super) fn forget_source() {
 /// Meant for the worker thread: it waits up to 100 ms for the apps to give their
 /// titles, and only asks for them if we already have the Accessibility permission.
 ///
-/// `None` if the listener has not seen this copy yet. Its event is still on the way,
-/// and so can be the notice that another app has come to the front.
+/// Somebody who reads without an event can be faster than the listener, and so can
+/// be the notice that another app has come to the front. So this waits for the
+/// listener, and gives `None` if it does not see this copy.
 pub(super) fn sources(count: isize, declared: Option<String>, title: bool) -> Option<Vec<Source>> {
+    let is_unseen = |last: &Option<Look>| last.as_ref().is_some_and(|look| look.count != count);
+    wait(NOTICE_WAIT, || {
+        is_unseen(&locked(&LAST)) && change_count() == count
+    });
     let last = locked(&LAST).clone();
-    if last.as_ref().is_some_and(|look| look.count != count) {
+    if is_unseen(&last) {
         return None;
     }
     let look = last.unwrap_or_else(|| Look {
