@@ -24,6 +24,7 @@ use std::time::Duration;
 const WINDOW_KEY: u32 = 1;
 const WIN_V: u32 = 2;
 const MOST_ROWS: u32 = 1000;
+const CUT_SHORT: &str = "Not everything was searched, so a clip may be missing.";
 /// An import or a program that holds the clipboard does not keep Hoardling from ending.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
 
@@ -345,7 +346,11 @@ impl View {
 
     fn on_reply(self: &Rc<Self>, reply: Reply) {
         match reply {
-            Reply::Rows { ticket, rows } => self.on_rows(ticket, rows),
+            Reply::Rows {
+                ticket,
+                rows,
+                cut_short,
+            } => self.on_rows(ticket, rows, cut_short),
             Reply::Preview(id, preview) => self.on_preview(id, preview),
             Reply::Ready(formats) => self.clipboard.paste(formats),
             Reply::Changed => self.refresh(),
@@ -437,7 +442,7 @@ impl View {
         });
     }
 
-    fn on_rows(&self, ticket: u64, mut rows: Vec<Row>) {
+    fn on_rows(&self, ticket: u64, mut rows: Vec<Row>, cut_short: bool) {
         let Some(window) = self.window().filter(|_| ticket == self.ticket.get()) else {
             return;
         };
@@ -455,6 +460,12 @@ impl View {
         };
         self.rows.replace(rows);
         window.set_loading(false);
+        // Any other sentence is about something the person did since, so it stays.
+        match (cut_short, window.get_notice().as_str()) {
+            (true, "") => window.set_notice(CUT_SHORT.into()),
+            (false, CUT_SHORT) => window.set_notice("".into()),
+            _ => {}
+        }
         window.set_selected(index as i32);
         if searched {
             // A new model takes the list back to its top.

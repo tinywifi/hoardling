@@ -45,7 +45,9 @@ impl Worker {
     fn list(&self, input: &str) -> Vec<Row> {
         self.send(list(input, 7));
         match self.next() {
-            Reply::Rows { ticket: 7, rows } => rows,
+            Reply::Rows {
+                ticket: 7, rows, ..
+            } => rows,
             _ => panic!("no rows for {input}"),
         }
     }

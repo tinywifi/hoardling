@@ -40,6 +40,8 @@ pub enum Reply {
     Rows {
         ticket: u64,
         rows: Vec<Row>,
+        /// The search did not get to the end of every clip.
+        cut_short: bool,
     },
     Preview(ClipId, Preview),
     /// The clip to paste.
@@ -137,8 +139,12 @@ impl<F: Fn(Reply)> Worker<F> {
             } => {
                 let now = now_ms();
                 let query = Query::parse(&input, now, hoardling_sys::utc_offset_minutes(now))?;
-                let rows = self.store.search(&query, limit)?;
-                (self.reply)(Reply::Rows { ticket, rows });
+                let found = self.store.search_report(&query, limit)?;
+                (self.reply)(Reply::Rows {
+                    ticket,
+                    rows: found.rows,
+                    cut_short: found.cut_short,
+                });
                 Ok(())
             }
             Job::Preview { id, room } => {

@@ -605,6 +605,26 @@ fn a_bad_query_is_explained_until_it_is_changed() {
 }
 
 #[test]
+fn a_search_that_was_cut_short_says_so() {
+    let mut store = Store::in_memory().unwrap();
+    store.set_search_budget(Duration::ZERO);
+    let app = App::with(store, Settings::default());
+    app.copy("apple");
+    app.view.open();
+    app.until("the rows", |app| app.lines() == ["apple"]);
+    assert_eq!(app.window().get_notice(), "");
+
+    // Too short for the index, so every clip has to be read.
+    app.type_text("ap");
+    app.until("the notice", |app| {
+        app.window().get_notice().contains("may be missing")
+    });
+    app.type_text("ple");
+    app.until("the rows", |app| app.lines() == ["apple"]);
+    assert_eq!(app.window().get_notice(), "");
+}
+
+#[test]
 fn problems_wait_for_the_window() {
     let settings = Settings {
         max_clip_mb: 1,
