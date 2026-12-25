@@ -2,8 +2,8 @@ use aes::Aes256;
 use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::NoPadding};
 use hoardling_core::lock::{self, DbKey, Found, LockError};
 use hoardling_core::{
-    Added, Capture, Changed, CleanUp, ClipId, Error, Expiry, Format, Origin, Pin, Query, Rescue,
-    Store,
+    Added, Capture, Changed, CleanUp, ClipId, Error, Expiry, Format, Group, Origin, Pin, Query,
+    Rescue, Row, Store,
 };
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,11 +122,12 @@ fn open(path: &Path) -> Store {
     let opened = Store::open_with(path, &key(path)).unwrap();
     assert_eq!(opened.recovered_from, None);
     assert_eq!(opened.plain_copy, None);
+    assert!(!opened.not_encrypted);
     opened.store
 }
 
-// Without the file that only holds the lock of `lock.rs`, and the list of what is in the log, which
-// SQLite makes again each time.
+// Without the file that only holds the lock of `lock.rs`, an empty log, and the list of what is in
+// the log, which SQLite makes again each time.
 fn files_in(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let files = fs::read_dir(dir).unwrap().map(|e| {
         let e = e.unwrap();
@@ -135,6 +136,7 @@ fn files_in(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     });
     files
         .filter(|(name, _)| !name.ends_with(".lock") && !name.ends_with("-shm"))
+        .filter(|(name, bytes)| !name.ends_with("-wal") || !bytes.is_empty())
         .collect()
 }
 
@@ -157,9 +159,25 @@ fn found(result: Result<hoardling_core::Opened, Error>) -> Found {
         Err(Error::NeedsPassword {
             found,
             plain_copy: None,
+            ..
         }) => found,
         other => panic!("{other:?}"),
     }
+}
+
+// Whether files with these endings lie together under a new name, with a copy of the key file.
+fn is_aside(dir: &Path, wanted: &[(&str, &Vec<u8>)]) -> bool {
+    let files = files_in(dir);
+    files.keys().any(|name| {
+        let place = name.strip_suffix(".key").unwrap_or_default();
+        let known = [".damaged-", ".left-", ".kept-"]
+            .iter()
+            .any(|why| place.contains(why));
+        known
+            && wanted
+                .iter()
+                .all(|(ending, bytes)| files.get(&format!("{place}{ending}")) == Some(bytes))
+    })
 }
 
 // Overwrites one page. No store may be open.
@@ -233,34 +251,61 @@ fn a_missing_history_starts_again_with_the_same_key() {
     type Change = fn(&Path);
     let missing: Change = |path| fs::remove_file(path).unwrap();
     let empty: Change = |path| fs::write(path, "").unwrap();
-    // As after a power cut.
-    let zeros: Change = |path| fs::write(path, [0; 8192]).unwrap();
+    // As after a power cut, and the log does not have the first page either.
+    let zeros: Change = |path| {
+        fs::write(path, [0; 8192]).unwrap();
+        fs::write(path.with_file_name("clips.db-wal"), "not a log").unwrap();
+    };
     for (what, change) in [("missing", missing), ("empty", empty), ("zeros", zeros)] {
         let dir = tempfile::tempdir().unwrap();
         let path = crashed(dir.path());
         change(&path);
-        let before = files_in(dir.path());
-        assert_eq!(found(Store::open(&path)), Found::KeyOnly, "{what}");
-        assert!(files_in(dir.path()) == before, "{what}");
+        let mut before = files_in(dir.path());
+        let mut wanted = vec![("-wal", before.remove("clips.db-wal").unwrap())];
+        if what == "zeros" {
+            wanted.push(("", before.remove("clips.db").unwrap()));
+        }
+        let wanted: Vec<_> = wanted
+            .iter()
+            .map(|(ending, bytes)| (*ending, bytes))
+            .collect();
+        let damaged = match Store::open(&path).err() {
+            Some(Error::NeedsPassword {
+                found: Found::KeyOnly,
+                recovered_from,
+                plain_copy: None,
+            }) => recovered_from,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(damaged.is_some(), what == "zeros", "{what}");
+        assert!(
+            is_aside(dir.path(), &wanted),
+            "{what}: {:?}",
+            names(dir.path())
+        );
+        assert!(!path.exists() || what == "empty", "{what}");
+        let now = files_in(dir.path());
+        assert!(
+            before
+                .iter()
+                .all(|(name, bytes)| now.get(name) == Some(bytes))
+        );
 
         let mut opened = Store::open_with(&path, &key(&path)).unwrap();
-        assert_eq!(opened.recovered_from.is_some(), what == "zeros", "{what}");
+        assert_eq!(opened.recovered_from, damaged, "{what}");
         assert!(previews(&opened.store, 10).is_empty(), "{what}");
         opened.store.add(&text("fresh", 1)).unwrap();
         drop(opened);
 
-        let after = files_in(dir.path());
-        assert!(after["clips.db.key"] == sample().key_file, "{what}");
-        for (ending, bytes) in [
-            ("-wal", &before["clips.db-wal"]),
-            (".key", &before["clips.db.key"]),
-        ] {
-            let kept = after.iter().any(|(name, now)| {
-                let aside = name.contains(".left-") || name.contains(".damaged-");
-                aside && name.ends_with(ending) && now == bytes
-            });
-            assert!(kept, "{what}: {ending}, {:?}", after.keys());
-        }
+        assert!(
+            files_in(dir.path())["clips.db.key"] == sample().key_file,
+            "{what}"
+        );
+        assert!(
+            is_aside(dir.path(), &wanted),
+            "{what}: {:?}",
+            names(dir.path())
+        );
         assert!(lock::is_encrypted(&path).unwrap(), "{what}");
         assert_eq!(found(Store::open(&path)), Found::Encrypted, "{what}");
         assert_eq!(previews(&open(&path), 10), ["fresh"], "{what}");
@@ -339,7 +384,13 @@ fn nothing_changes_without_the_key_file_of_the_key() {
                 Some(other) => fs::write(dir.path().join("clips.db.key"), other).unwrap(),
                 None => fs::remove_file(dir.path().join("clips.db.key")).unwrap(),
             }
-            let before = files_in(dir.path());
+            let mut before = files_in(dir.path());
+            // Without a history the log makes room, whatever the key is.
+            let log = before.get("clips.db-wal").cloned().unwrap();
+            let log_goes = !history && key_file.is_some();
+            if log_goes {
+                before.remove("clips.db-wal");
+            }
             for open in [Store::open_with, Store::start_anew] {
                 let refused = open(&path, &key).map(|opened| opened.recovered_from);
                 let known = match key_file {
@@ -347,7 +398,10 @@ fn nothing_changes_without_the_key_file_of_the_key() {
                     None => matches!(refused, Err(Error::Lock(LockError::KeyFileMissing))),
                 };
                 assert!(known, "{history}: {refused:?}");
-                assert!(files_in(dir.path()) == before, "{:?}", names(dir.path()));
+                let mut now = files_in(dir.path());
+                now.retain(|name, _| !name.contains(".left-"));
+                assert!(now == before, "{:?}", names(dir.path()));
+                assert_eq!(is_aside(dir.path(), &[("-wal", &log)]), log_goes);
             }
         }
     }
@@ -552,15 +606,13 @@ fn a_rebuilt_index_leaves_out_only_the_clips_that_cannot_be_read() {
             let pages = pages(&path, "leaf");
             let last = pages[table].len() - 1;
             damage(&path, pages[table][last * at / 2]);
-            let index = &pages["clip_text_data"];
-            damage(&path, index[index.len() / 2]);
+            for page in &pages["clip_text_data"] {
+                damage(&path, *page);
+            }
 
             let mut store = open(&path);
             store.set_search_budget(Duration::from_secs(60));
-            // The first one to meet the damage in the index.
-            for i in 0..100 {
-                hits(&store, &format!("{:x}", 0x1000 + i * 611));
-            }
+            hits(&store, "filler");
             compact_to_the_end(&mut store);
             let readable = readable_clips(&store);
             let q = Query::parse("filler", 0, 0).unwrap();
@@ -649,6 +701,221 @@ fn deleted_text_is_gone_after_compact() {
     assert!(contains(&after, &filler(3)));
 }
 
+type Everything = (Vec<Row>, Vec<Vec<Format>>, Vec<Group>, Vec<Format>);
+
+fn everything(store: &Store) -> Everything {
+    let rows = store.recent(1000, None).unwrap();
+    let formats = rows.iter().map(|row| store.formats(row.id).unwrap());
+    let formats = formats.collect();
+    (
+        rows,
+        formats,
+        store.groups().unwrap(),
+        store.buffer(1).unwrap(),
+    )
+}
+
+// Also looks for pages that are not in order. No store may be open.
+fn assert_sound(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    if lock::is_encrypted(path).unwrap() {
+        key(path).apply(&conn).unwrap();
+    }
+    let state: String = conn
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state, "ok");
+}
+
+// The other program does its work and is killed, so all of it is only in the log.
+fn killed_after(task: &str, path: &Path) {
+    let mut child = other_program(task, path);
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap().ends_with("ready")));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let log = fs::read(path.with_file_name("clips.db-wal")).unwrap();
+    assert!(log.len() > 50_000, "{}", log.len());
+}
+
+fn lose_the_first_page(path: &Path) {
+    let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.write_all(&[0; 4096]).unwrap();
+}
+
+#[test]
+fn a_backup_that_is_put_back_never_gets_the_log_of_the_old_history() {
+    let sampled = tempfile::tempdir().unwrap();
+    let wanted = everything(&open(&encrypted(sampled.path())));
+    for (readable, gone) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("readable: {readable}, gone: {gone}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        if gone {
+            killed_after("add", &path);
+            fs::remove_file(&path).unwrap();
+        } else {
+            killed_after("mark", &path);
+            lose_the_first_page(&path);
+        }
+        let before = files_in(dir.path());
+        assert_eq!(found(Store::open(&path)), Found::KeyOnly, "{what}");
+        assert_eq!(
+            names(dir.path())
+                .iter()
+                .filter(|n| *n == "clips.db-wal")
+                .count(),
+            0
+        );
+        let old: Vec<_> = ["", "-wal", ".key"]
+            .iter()
+            .filter_map(|ending| Some((*ending, before.get(&format!("clips.db{ending}"))?)))
+            .collect();
+        assert_eq!(old.len(), if gone { 2 } else { 3 });
+        assert!(
+            is_aside(dir.path(), &old),
+            "{what}: {:?}",
+            names(dir.path())
+        );
+
+        let sample = sample();
+        let backup = if readable {
+            &sample.plain
+        } else {
+            &sample.encrypted
+        };
+        fs::write(&path, backup).unwrap();
+        if readable {
+            let key = key(&path);
+            // Told each time until the person has decided.
+            for opened in [Store::open(&path), Store::open_with(&path, &key)] {
+                let opened = opened.unwrap();
+                assert!(opened.not_encrypted, "{what}");
+                assert_eq!(opened.recovered_from, None, "{what}");
+                assert!(everything(&opened.store) == wanted, "{what}");
+            }
+            assert_sound(&path);
+            lock::stay_readable(&path).unwrap();
+            assert!(!Store::open(&path).unwrap().not_encrypted);
+            let kept = files_in(dir.path());
+            let kept = kept
+                .iter()
+                .find(|(name, _)| name.starts_with("clips.db.key.old-"));
+            assert!(*kept.unwrap().1 == sample.key_file);
+        } else {
+            assert!(everything(&open(&path)) == wanted, "{what}");
+            assert_sound(&path);
+            assert!(lock::stay_readable(&path).is_err());
+        }
+    }
+}
+
+// SQLite copies the log again after a power cut, so the history only looks lost.
+#[test]
+fn a_history_whose_first_page_is_in_its_log_comes_back_whole() {
+    for readable in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        if readable {
+            fs::write(&path, &sample().plain).unwrap();
+            fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+        }
+        killed_after("add", &path);
+        lose_the_first_page(&path);
+        let store = if readable {
+            Store::open(&path).unwrap().store
+        } else {
+            assert_eq!(found(Store::open(&path)), Found::Encrypted);
+            open(&path)
+        };
+        assert_eq!(store.recent(1000, None).unwrap().len() as i64, CLIPS + 50);
+        assert_eq!(hits(&store, "added late"), 50);
+        assert_eq!(hits(&store, SECRET), 1);
+        drop(store);
+        assert_sound(&path);
+        assert_eq!(names(dir.path()).len(), if readable { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn the_encryption_can_be_ended_without_the_key_file() {
+    for damaged in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        let store = open(&path);
+        let before = everything(&store);
+        let key_file = dir.path().join("clips.db.key");
+        if damaged {
+            fs::write(&key_file, "rubbish").unwrap();
+        } else {
+            fs::remove_file(&key_file).unwrap();
+        }
+        assert!(lock::unlock(&path, PASSWORD).is_err());
+        // The history has to stay open if it does not work at first.
+        fs::create_dir(dir.path().join("clips.db.new")).unwrap();
+        let refused = store.decrypt();
+        assert!(refused.refused.is_some());
+        fs::remove_dir(dir.path().join("clips.db.new")).unwrap();
+
+        let store = changed(refused.store.unwrap().decrypt());
+        assert!(everything(&store) == before);
+        drop(store);
+        assert!(!Store::open(&path).unwrap().not_encrypted);
+        assert_sound(&path);
+        assert_eq!(names(dir.path()), ["clips.db"]);
+    }
+}
+
+// The limit does what a quota does: SQLite only says "disk I/O error" for it.
+#[cfg(unix)]
+#[test]
+fn a_limit_on_the_size_of_a_file_is_told_as_a_full_drive() {
+    let sampled = tempfile::tempdir().unwrap();
+    let wanted = everything(&open(&encrypted(sampled.path())));
+    for (task, readable, kilobytes) in [
+        ("open", true, 16),
+        ("open", false, 16),
+        ("encrypt", true, 256),
+        ("decrypt", false, 256),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        if readable {
+            fs::write(&path, &sample().plain).unwrap();
+            fs::remove_file(dir.path().join("clips.db.key")).unwrap();
+        }
+        let before = files_in(dir.path());
+        let limited = format!(
+            "trap '' XFSZ; ulimit -f {}; exec \"$0\" \"$@\"",
+            kilobytes * 2
+        );
+        let run = Command::new("sh")
+            .args(["-c", &limited])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "what_the_other_program_does", "--nocapture"])
+            .env("HOARDLING_TASK", task)
+            .env("HOARDLING_PATH", &path)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && said.contains("DriveFull"),
+            "{task} {readable}: {said}"
+        );
+        let left = names(dir.path());
+        assert!(left.iter().eq(before.keys()), "{task} {readable}: {left:?}");
+        if task == "open" {
+            assert!(files_in(dir.path()) == before, "{readable}");
+        }
+        let store = if readable {
+            Store::open(&path).unwrap().store
+        } else {
+            open(&path)
+        };
+        assert!(everything(&store) == wanted, "{task} {readable}");
+    }
+}
+
 #[test]
 fn turning_it_on_and_off_keeps_the_history_and_the_settings() {
     let dir = tempfile::tempdir().unwrap();
@@ -660,23 +927,14 @@ fn turning_it_on_and_off_keeps_the_history_and_the_settings() {
     store.delete(&[ClipId(7)]).unwrap();
     store.end_undo().unwrap();
     store.delete(&[ClipId(8), ClipId(9)]).unwrap();
-    let all = |store: &Store| {
-        let rows = store.recent(1000, None).unwrap();
-        let formats: Vec<_> = rows
-            .iter()
-            .map(|row| store.formats(row.id).unwrap())
-            .collect();
-        let groups = store.groups().unwrap();
-        (rows, formats, groups, store.buffer(1).unwrap())
-    };
-    let before = all(&store);
+    let before = everything(&store);
 
     let store = changed(store.encrypt(PASSWORD));
     assert!(store.key().is_some() && lock::is_encrypted(&path).unwrap());
-    assert!(all(&store) == before);
+    assert!(everything(&store) == before);
     let mut store = changed(store.decrypt());
     assert!(store.key().is_none() && !lock::is_encrypted(&path).unwrap());
-    assert!(all(&store) == before);
+    assert!(everything(&store) == before);
 
     assert_eq!(hits(&store, "only in the log"), 1);
     let long = store.add(&text(&"x".repeat(5001), 1)).unwrap();
@@ -934,6 +1192,40 @@ fn what_the_other_program_does() {
         opened.store.add(&text(&me, 1)).unwrap();
         println!("start {me}");
         return;
+    }
+    let open = || match Store::open(&path) {
+        Err(Error::NeedsPassword { .. }) => {
+            Store::open_with(&path, &lock::unlock(&path, PASSWORD).unwrap())
+        }
+        opened => opened,
+    };
+    match &*task {
+        "open" => return println!("{:?}", open().err()),
+        "encrypt" => return println!("{:?}", open().unwrap().store.encrypt(PASSWORD).refused),
+        "decrypt" => return println!("{:?}", open().unwrap().store.decrypt().refused),
+        "add" | "mark" => {
+            let mut store = open().unwrap().store;
+            if task == "mark" {
+                // The first change after the opening always writes the first page. This one ends
+                // with an empty log, and what comes then changes nothing that the page counts.
+                store.delete_now(&[ClipId(3)]).unwrap();
+                compact_to_the_end(&mut store);
+            }
+            for i in 1..=50 {
+                if task == "add" {
+                    store
+                        .add(&text(&format!("added late {i}"), 2000 + i))
+                        .unwrap();
+                } else {
+                    store.set_template(ClipId(i * 7), true).unwrap();
+                }
+            }
+            println!("ready");
+            loop {
+                std::thread::park();
+            }
+        }
+        _ => {}
     }
     let (sender, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
