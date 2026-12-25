@@ -9,6 +9,7 @@ pub mod edit_view;
 pub mod external;
 pub mod features;
 pub mod footer;
+pub mod groups_view;
 pub mod health;
 pub mod help;
 pub mod history_view;
