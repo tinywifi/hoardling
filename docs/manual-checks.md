@@ -69,6 +69,15 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] On Windows, keep a small window set to stay on top, work in Notepad, click
   the tray icon (also from the hidden icons) and pick a clip. **Expected:** it
   arrives in Notepad, not in the window on top.
+- [ ] Do the same with "Open" in the menu of the tray icon. **Expected:** the
+  same.
+- [ ] Copy a very large range in the spreadsheet. Go to Notepad at once, press the
+  hotkey and Enter, click into another window and press the hotkey again.
+  **Expected:** nothing is pasted into the other window, and Hoardling says that
+  the clip was only copied.
+- [ ] Copy a very large range in the spreadsheet, pause recording at once, copy a
+  password and end the pause. **Expected:** the password is not in the list, and
+  the next copy is.
 - [ ] Press the paste key with an administrator window in front, with elevated
   mode off. **Expected:** the clip is on the clipboard and Hoardling says to press
   Ctrl+V.
