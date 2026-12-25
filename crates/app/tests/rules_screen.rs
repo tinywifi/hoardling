@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use hoardling::help;
 use hoardling::lang::Lang;
-use hoardling::rules_view::{Compiled, Outcome, compile};
+use hoardling::rules_view::{Compiled, Outcome, RuleTest, compile};
 use hoardling::settings::{AppFormats, CleanReplace, FileRule, Loaded, PatternRule, Settings};
 use hoardling::settings_view;
-use hoardling_core::{Capture, Format, Source};
+use hoardling_core::{Capture, Format, Seen, Source};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -26,10 +26,10 @@ use slint::{
 slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { Label, QuietLabel } from "../ui/parts.slint";
+    import { Keys, QuietLabel } from "../ui/parts.slint";
     import { ReadyRule, RuleField, RuleKind, RuleList, RuleRow, RuleSpot, RuleStep, RuleSwitch, Rules, RulesScreen } from "../ui/rules.slint";
 
-    export { Describe, Help, ReadyRule, RuleField, RuleKind, RuleList, RuleRow, RuleStep, RuleSwitch, Rules, Theme }
+    export { Describe, Help, Keys, ReadyRule, RuleField, RuleKind, RuleList, RuleRow, RuleStep, RuleSwitch, Rules, Theme }
 
     export struct Hint {
         key: string,
@@ -45,6 +45,10 @@ slint::slint! {
 
         public function open() {
             screen.open();
+        }
+
+        public function leave() {
+            screen.leave();
         }
 
         preferred-width: 720px;
@@ -182,32 +186,57 @@ const fn clean(
     }
 }
 
+/// Each knows common shapes and not all there are. `ready_made_rules_find_what_they_promise` has
+/// examples of what they find and what they leave alone.
 const READY: [Ready; 10] = [
     leave_out(
         "cards",
-        r"\b(?:[2-6]\d{3}(?:[ -]?\d{4}){3}|3[47]\d{2}[ -]?\d{6}[ -]?\d{5})\b",
+        // Only first digits that cards have, so that four years in a row are none.
+        concat!(
+            r"\b(?:62\d\d(?:[ .-]{0,2}\d{4}){3}[ .-]?\d{3}",
+            r"|(?:2[2-7]|35|[4-6]\d)\d\d(?:[ .-]{0,2}\d{4}){3}",
+            r"|3[47]\d\d[ -]?\d{6}[ -]?\d{5}",
+            r"|3[0689]\d\d[ -]?\d{6}[ -]?\d{4})\b",
+        ),
         "4111 1111 1111 1111",
     ),
     // Only a text that is nothing but the code. Six digits stand in many others.
     leave_out("codes", r"^\s*\d{3}[ -]?\d{3}\s*$", "492 817"),
     leave_out(
         "passwords",
-        r"(?i)\b(?:password|passwort|passphrase|pwd|pin)\s*[:=]\s*\S",
+        concat!(
+            r"(?i)(?:\b|_)(?:password|passwort|kennwort|passphrase|passcode|passwd|pwd|pw)",
+            r#"["']?\s*[:=]\s*\S"#,
+            // Pins of a circuit have numbers too, but short ones.
+            r#"|\bpin["']?\s*[:=]\s*["']?\d{4}"#,
+        ),
         "Password: tulip-49-harbour",
     ),
     leave_out(
         "keys",
-        r"\b(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|AIza)[0-9A-Za-z_-]{16,}",
+        // The digit or capital sets them apart from names such as sk-estimator-html-doc-link.
+        concat!(
+            r"\b(?:(?:sk-|[rs]k_live_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_",
+            r"|GOCSPX-|AIza)[0-9A-Za-z_-]*[0-9A-Z][0-9A-Za-z_-]{15}",
+            r"|A[KS]IA[0-9A-Z]{16}\b|SG\.[0-9A-Za-z_-]{22}\.|eyJ[0-9A-Za-z_-]{8,}\.eyJ)",
+        ),
         concat!("AKIA", "IOSFODNN7EXAMPLE"),
     ),
     leave_out(
         "private-keys",
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+        concat!(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
+            r"|PuTTY-User-Key-File-|---- BEGIN SSH2 ENCRYPTED PRIVATE KEY",
+        ),
         concat!("-----", "BEGIN PRIVATE KEY-----"),
     ),
     leave_out(
         "accounts",
-        r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b",
+        // The shortest one has 15 characters. Numbers of shares, parcels and taxes have fewer.
+        concat!(
+            r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2}",
+            r"(?: ?[A-Z0-9]{3}|(?: ?[A-Z0-9]{4}){1,5}(?: ?[A-Z0-9]{1,3})?)\b",
+        ),
         "DE02 1203 0000 0000 2020 51",
     ),
     Ready {
@@ -238,9 +267,8 @@ fn say_with(lang: &Lang, key: &str, values: &[(&str, &str)]) -> SharedString {
 fn describe(lang: &Lang, id: &str) -> Help {
     let entry = help::entry(id).expect("the ids of this file are in help.rs");
     let cost = match entry.cost {
-        help::Cost::None => "".into(),
-        help::Cost::NotMeasured => say(lang, "not-measured"),
         help::Cost::Measured(text) => text.into(),
+        help::Cost::None | help::Cost::NotMeasured => "".into(),
     };
     Help {
         label: lang.label(entry).into(),
@@ -260,6 +288,9 @@ fn cut(text: &str, most: usize) -> usize {
 
 /// The text around a match, and where the match is in it.
 fn excerpt(text: &str, found: Range<usize>) -> (String, Range<usize>) {
+    if text.chars().nth(180).is_none() {
+        return (text.into(), found);
+    }
     let before = &text[..found.start];
     let near = before.char_indices().rev().take(60).last();
     let mut from = near.map_or(found.start, |(at, _)| at);
@@ -280,6 +311,13 @@ fn excerpt(text: &str, found: Range<usize>) -> (String, Range<usize>) {
     (shown, place..place + end - found.start)
 }
 
+/// Where a text begins to differ from the one it was made from.
+fn first_change(before: &str, after: &str) -> usize {
+    let same = before.chars().zip(after.chars());
+    let same = same.take_while(|(before, after)| before == after);
+    same.map(|(letter, _)| letter.len_utf8()).sum()
+}
+
 fn is_rtl(text: &str) -> bool {
     let first = text.chars().find(|c| c.is_alphabetic());
     first.is_some_and(|c| ('\u{590}'..'\u{900}').contains(&c))
@@ -292,22 +330,174 @@ struct Tested {
     source: Source,
 }
 
+/// A rule of any list.
+#[derive(Clone, PartialEq)]
+enum Rule {
+    /// An app, a window title or a web page.
+    Name(String),
+    Pattern(PatternRule),
+    Formats(AppFormats),
+    File(FileRule),
+    Clean(CleanReplace),
+}
+
+fn is_nothing(text: &Option<String>) -> bool {
+    text.as_deref().is_none_or(|text| text.trim().is_empty())
+}
+
+impl Rule {
+    fn new(list: &str) -> Rule {
+        match list {
+            "skip-patterns" => Rule::Pattern(PatternRule::default()),
+            "app-formats" => Rule::Formats(AppFormats::default()),
+            "file-rules" => Rule::File(FileRule::default()),
+            "clean-replace" => Rule::Clean(CleanReplace::default()),
+            _ => Rule::Name(String::new()),
+        }
+    }
+
+    /// There is nothing in it.
+    fn is_blank(&self) -> bool {
+        self.lacks_something()
+            && match self {
+                Rule::Name(_) => true,
+                Rule::Pattern(rule) => is_nothing(&rule.app),
+                Rule::Formats(rule) => rule.keep.is_empty() && rule.skip.is_empty(),
+                Rule::File(rule) => {
+                    is_nothing(&rule.pattern) && is_nothing(&rule.app) && rule.group.is_empty()
+                }
+                Rule::Clean(rule) => rule.replace.is_empty() && is_nothing(&rule.app),
+            }
+    }
+
+    /// It does nothing without a text that is missing.
+    fn lacks_something(&self) -> bool {
+        match self {
+            Rule::Name(name) => name.trim().is_empty(),
+            Rule::Pattern(rule) => rule.pattern.trim().is_empty(),
+            Rule::Formats(rule) => rule.app.trim().is_empty(),
+            Rule::File(rule) => {
+                rule.group.is_empty() || is_nothing(&rule.pattern) && is_nothing(&rule.app)
+            }
+            Rule::Clean(rule) => rule.pattern.is_empty(),
+        }
+    }
+
+    fn write(&mut self, field: usize, text: &str) {
+        let name = text.trim().to_string();
+        let maybe = (!name.is_empty()).then(|| name.clone());
+        match (self, field) {
+            (Rule::Name(old), _) => *old = name,
+            // Spaces are a part of a pattern, and of what takes the place of a match.
+            (Rule::Pattern(rule), 0) => rule.pattern = text.into(),
+            (Rule::Pattern(rule), _) => rule.app = maybe,
+            (Rule::Formats(rule), _) => rule.app = name,
+            (Rule::File(rule), 0) => rule.pattern = maybe.map(|_| text.into()),
+            (Rule::File(rule), 1) => rule.app = maybe,
+            (Rule::File(rule), _) => {
+                let names = name.split('/').map(str::trim).filter(|n| !n.is_empty());
+                rule.group = names.map(String::from).collect();
+            }
+            (Rule::Clean(rule), 0) => rule.pattern = text.into(),
+            (Rule::Clean(rule), 1) => rule.replace = text.into(),
+            (Rule::Clean(rule), _) => rule.app = maybe,
+        }
+    }
+}
+
+fn rules_of(settings: &Settings, list: &str) -> Vec<Rule> {
+    let named = |names: &[String]| names.iter().cloned().map(Rule::Name).collect();
+    match list {
+        "only-apps" => named(&settings.only_apps),
+        "skip-windows" => named(&settings.skip_windows),
+        "skip-pages" => named(&settings.skip_pages),
+        "skip-patterns" => {
+            let rules = settings.skip_patterns.iter().cloned();
+            rules.map(Rule::Pattern).collect()
+        }
+        "app-formats" => {
+            let rules = settings.app_formats.iter().cloned();
+            rules.map(Rule::Formats).collect()
+        }
+        "file-rules" => settings
+            .file_rules
+            .iter()
+            .cloned()
+            .map(Rule::File)
+            .collect(),
+        "clean-replace" => {
+            let rules = settings.clean_replace.iter().cloned();
+            rules.map(Rule::Clean).collect()
+        }
+        _ => named(&settings.skip_apps),
+    }
+}
+
+fn set_rules(settings: &mut Settings, list: &str, rules: Vec<Rule>) {
+    macro_rules! all {
+        ($kind:ident) => {{
+            let rules = rules.into_iter().filter_map(|rule| match rule {
+                Rule::$kind(rule) => Some(rule),
+                _ => None,
+            });
+            rules.collect()
+        }};
+    }
+    match list {
+        "only-apps" => settings.only_apps = all!(Name),
+        "skip-windows" => settings.skip_windows = all!(Name),
+        "skip-pages" => settings.skip_pages = all!(Name),
+        "skip-patterns" => settings.skip_patterns = all!(Pattern),
+        "app-formats" => settings.app_formats = all!(Formats),
+        "file-rules" => settings.file_rules = all!(File),
+        "clean-replace" => settings.clean_replace = all!(Clean),
+        _ => settings.skip_apps = all!(Name),
+    }
+}
+
+fn every_list() -> impl Iterator<Item = &'static str> {
+    KINDS.iter().flat_map(|(_, lists)| *lists).copied()
+}
+
+#[derive(Clone)]
+struct Kept {
+    id: i32,
+    rule: Rule,
+}
+
+/// The rule that was removed last.
+struct Gone {
+    list: &'static str,
+    at: usize,
+    kept: Kept,
+}
+
 /// The id of a list with its rules and those that are ready-made.
 type Shown = (&'static str, Rc<VecModel<RuleRow>>, Rc<VecModel<ReadyRule>>);
 
 struct Desk {
     lang: Lang,
+    /// What is saved and in force.
     loaded: Loaded,
     compiled: Compiled,
-    /// The ids of the rules of each list, in the order of the settings.
-    ids: HashMap<&'static str, Vec<i32>>,
+    /// The rules of each list as the screen has them. `loaded` has the same in the same order, but
+    /// not one that `waits`.
+    rules: HashMap<&'static str, Vec<Kept>>,
     last_id: i32,
+    /// Somebody added it and is still in it.
+    new: Option<i32>,
+    /// What is wrong with it while it waits.
+    new_problem: SharedString,
+    gone: Option<Gone>,
     clip: Option<Tested>,
+    /// The test takes longer than until the next key.
+    slow: bool,
 
     kinds: Rc<VecModel<RuleKind>>,
     switches: Rc<VecModel<RuleSwitch>>,
     /// Of the kind that is shown.
-    lists: Vec<Shown>,
+    shown: Vec<Shown>,
+    lists: Rc<VecModel<RuleList>>,
     fields: Rc<VecModel<RuleField>>,
     parts: Rc<VecModel<RuleSwitch>>,
     open: i32,
@@ -319,7 +509,7 @@ fn bring<T: Clone + PartialEq + 'static>(
     rows: Vec<T>,
     same: impl Fn(&T, &T) -> bool,
 ) {
-    let mut at = 0;
+    let (mut at, count) = (0, rows.len());
     while let Some(old) = model.row_data(at) {
         if rows.iter().any(|row| same(row, &old)) {
             at += 1;
@@ -334,33 +524,36 @@ fn bring<T: Clone + PartialEq + 'static>(
             _ => model.insert(at, row),
         }
     }
+    // Left over from rows that changed places.
+    while model.row_count() > count {
+        model.remove(count);
+    }
 }
 
 impl Desk {
     fn new(settings: Settings, lang: Lang) -> Desk {
         let folder = tempfile::tempdir().unwrap();
-        let mut loaded = Settings::load(folder.path());
-        loaded.settings = settings;
+        let loaded = Settings::load(folder.path());
         let mut desk = Desk {
             compiled: compile(&loaded, &lang),
             lang,
             loaded,
-            ids: HashMap::new(),
+            rules: HashMap::new(),
             last_id: 0,
+            new: None,
+            new_problem: "".into(),
+            gone: None,
             clip: None,
+            slow: false,
             kinds: Rc::default(),
             switches: Rc::default(),
-            lists: Vec::new(),
+            shown: Vec::new(),
+            lists: Rc::default(),
             fields: Rc::default(),
             parts: Rc::default(),
             open: 0,
         };
-        for (_, lists) in KINDS {
-            for list in lists {
-                let ids = (0..desk.length(list)).map(|_| desk.next_id()).collect();
-                desk.ids.insert(list, ids);
-            }
-        }
+        desk.take_settings(settings);
         desk
     }
 
@@ -369,65 +562,98 @@ impl Desk {
         self.last_id
     }
 
-    fn texts(&self, list: &str) -> &Vec<String> {
-        let settings = &self.loaded.settings;
-        match list {
-            "only-apps" => &settings.only_apps,
-            "skip-windows" => &settings.skip_windows,
-            "skip-pages" => &settings.skip_pages,
-            _ => &settings.skip_apps,
+    /// Before the screen opens, and after every change of the settings that was not made here. A
+    /// rule that is still the same keeps its id. True if the one that somebody writes in is gone.
+    /// Then the screen has to open again.
+    fn take_settings(&mut self, settings: Settings) -> bool {
+        self.loaded.settings = settings;
+        for list in every_list() {
+            let old = self.rules.remove(list).unwrap_or_default();
+            let (waiting, mut old): (Vec<_>, Vec<_>) =
+                old.into_iter().partition(|kept| self.waits(list, kept));
+            let mut rules = Vec::new();
+            for rule in rules_of(&self.loaded.settings, list) {
+                let same = old.iter().position(|kept| kept.rule == rule);
+                rules.push(match same {
+                    Some(at) => old.remove(at),
+                    None => Kept {
+                        id: self.next_id(),
+                        rule,
+                    },
+                });
+            }
+            rules.extend(waiting);
+            self.rules.insert(list, rules);
         }
+        self.change();
+        self.open != 0 && self.find(self.open).is_none()
     }
 
-    fn texts_mut(&mut self, list: &str) -> &mut Vec<String> {
-        let settings = &mut self.loaded.settings;
-        match list {
-            "only-apps" => &mut settings.only_apps,
-            "skip-windows" => &mut settings.skip_windows,
-            "skip-pages" => &mut settings.skip_pages,
-            _ => &mut settings.skip_apps,
-        }
+    fn all(&self, list: &str) -> &[Kept] {
+        self.rules.get(list).map_or(&[], |rules| rules)
     }
 
-    fn length(&self, list: &str) -> usize {
-        let settings = &self.loaded.settings;
-        match list {
-            "skip-patterns" => settings.skip_patterns.len(),
-            "app-formats" => settings.app_formats.len(),
-            "file-rules" => settings.file_rules.len(),
-            "clean-replace" => settings.clean_replace.len(),
-            _ => self.texts(list).len(),
-        }
+    /// A new rule without a text is none yet. One for clean-up would remove what it finds until its
+    /// replacement is written, so it waits until it is closed.
+    fn waits(&self, list: &str, kept: &Kept) -> bool {
+        self.new == Some(kept.id) && (kept.rule.is_blank() || list == "clean-replace")
+    }
+
+    /// Those of the settings, at the places that `compiled` gives them.
+    fn in_force(&self, list: &str) -> impl Iterator<Item = &Kept> {
+        let all = self.all(list).iter();
+        all.filter(move |kept| !self.waits(list, kept))
     }
 
     /// The list and the row of a rule. It may be gone.
     fn find(&self, id: i32) -> Option<(&'static str, usize)> {
-        self.ids.iter().find_map(|(list, ids)| {
-            let at = ids.iter().position(|other| *other == id)?;
+        self.rules.iter().find_map(|(list, rules)| {
+            let at = rules.iter().position(|kept| kept.id == id)?;
             Some((*list, at))
         })
     }
 
-    fn problem(&self, list: &str, at: usize) -> SharedString {
-        let mut problems = self.compiled.problems.iter();
-        let found = problems.find(|p| p.list == list && p.at == Some(at));
-        found.map_or("".into(), |p| p.sentence.as_str().into())
+    fn rule(&self, id: i32) -> Option<&Rule> {
+        let (list, at) = self.find(id)?;
+        Some(&self.all(list).get(at)?.rule)
+    }
+
+    /// Nothing that was removed before can be put back after it.
+    fn change(&mut self) {
+        self.gone = None;
+        self.commit();
+    }
+
+    fn commit(&mut self) {
+        for list in every_list() {
+            let rules = self.in_force(list).map(|kept| kept.rule.clone());
+            let rules = rules.collect();
+            set_rules(&mut self.loaded.settings, list, rules);
+        }
+        self.new_problem = "".into();
+        if let Some(Rule::Clean(rule)) = self.new.and_then(|id| self.rule(id)).cloned() {
+            let at = self.loaded.settings.clean_replace.len();
+            self.loaded.settings.clean_replace.push(rule);
+            let compiled = compile(&self.loaded, &self.lang);
+            self.new_problem = problem(&compiled, "clean-replace", Some(at));
+            self.loaded.settings.clean_replace.pop();
+        }
+        self.compiled = compile(&self.loaded, &self.lang);
     }
 
     fn kind(&self, at: usize) -> RuleKind {
         let lang = &self.lang;
-        if at == TEST {
+        let Some((id, lists)) = KINDS.get(at) else {
             return RuleKind {
                 id: "test".into(),
                 name: describe(lang, "rule-test").label,
                 apart: true,
                 ..Default::default()
             };
-        }
-        let (id, lists) = KINDS[at];
+        };
         let settings = &self.loaded.settings;
-        let mut rules: usize = lists.iter().map(|list| self.length(list)).sum();
-        if id == "clean" {
+        let mut rules: usize = lists.iter().map(|list| self.in_force(list).count()).sum();
+        if *id == "clean" {
             let switches = [
                 settings.clean_links,
                 settings.clean_empty_lines,
@@ -435,8 +661,12 @@ impl Desk {
             ];
             rules += switches.iter().filter(|on| **on).count();
         }
+        // A list without a rule that can be used is a problem of its own.
         let problems = self.compiled.problems.iter();
-        let unused = problems.filter(|p| lists.contains(&p.list)).count();
+        let (single, whole): (Vec<_>, Vec<_>) = problems
+            .filter(|p| lists.contains(&p.list))
+            .partition(|p| p.at.is_some());
+        let unused = single.len().max(whole.len());
         let note = match unused {
             0 => String::new(),
             _ => lang.count("rules-screen.unused", unused as u64, &[]),
@@ -446,9 +676,9 @@ impl Desk {
             spoken = format!("{spoken}, {note}");
         }
         RuleKind {
-            id: id.into(),
+            id: (*id).into(),
             name: say(lang, id),
-            section: match id {
+            section: match *id {
                 "apps" => say(lang, "not-saved"),
                 "formats" => say(lang, "saved-otherwise"),
                 _ => "".into(),
@@ -479,45 +709,49 @@ impl Desk {
     }
 
     /// What a person calls the rule, and whether that is a pattern.
-    fn name(&self, list: &str, at: usize) -> (SharedString, bool) {
-        let settings = &self.loaded.settings;
-        let pattern = match list {
-            "skip-patterns" => settings.skip_patterns[at].pattern.as_str(),
-            "clean-replace" => settings.clean_replace[at].pattern.as_str(),
-            "app-formats" => return (settings.app_formats[at].app.as_str().into(), false),
-            "file-rules" => {
-                let rule = &settings.file_rules[at];
-                match &rule.pattern {
-                    Some(pattern) => pattern,
-                    None => return (rule.app.clone().unwrap_or_default().into(), false),
-                }
-            }
-            _ => return (self.texts(list)[at].as_str().into(), false),
+    fn name(&self, rule: &Rule) -> (SharedString, bool) {
+        let (list, pattern) = match rule {
+            Rule::Name(name) => return (name.into(), false),
+            Rule::Formats(rule) => return (rule.app.as_str().into(), false),
+            Rule::Pattern(rule) => ("skip-patterns", &rule.pattern),
+            Rule::Clean(rule) => ("clean-replace", &rule.pattern),
+            Rule::File(rule) => match &rule.pattern {
+                Some(pattern) => ("file-rules", pattern),
+                None => return (rule.app.clone().unwrap_or_default().into(), false),
+            },
         };
         let mut ready = READY.iter().filter(|ready| ready.list == list);
         match ready.find(|ready| ready.pattern == pattern) {
             Some(ready) => (say(&self.lang, &format!("ready-made.{}", ready.key)), false),
+            // Spaces alone would look like nothing.
+            None if pattern.trim().is_empty() && !pattern.is_empty() => {
+                (format!("\u{201c}{pattern}\u{201d}").into(), true)
+            }
             None => (pattern.into(), true),
         }
     }
 
-    fn detail(&self, list: &str, at: usize) -> String {
-        let (settings, lang) = (&self.loaded.settings, &self.lang);
+    fn detail(&self, rule: &Rule) -> String {
+        let lang = &self.lang;
         let mut parts = Vec::new();
-        let app = match list {
-            "skip-patterns" => settings.skip_patterns[at].app.as_ref(),
-            "clean-replace" => {
-                let rule = &settings.clean_replace[at];
-                if !rule.pattern.is_empty() {
-                    parts.push(match rule.replace.as_str() {
-                        "" => say(lang, "removed").to_string(),
-                        text => say_with(lang, "becomes", &[("text", text)]).to_string(),
-                    });
+        let app = match rule {
+            Rule::Name(_) => None,
+            Rule::Pattern(rule) => rule.app.as_ref(),
+            Rule::Clean(rule) => {
+                let text = rule.replace.as_str();
+                if rule.pattern.is_empty() {
+                } else if text.is_empty() {
+                    parts.push(say(lang, "removed").to_string());
+                } else if text.trim().is_empty() {
+                    let spaces = text.chars().count() as u64;
+                    parts.push(lang.count("rules-screen.spaces", spaces, &[]));
+                } else {
+                    parts.push(say_with(lang, "becomes", &[("text", text)]).to_string());
                 }
                 rule.app.as_ref()
             }
-            "app-formats" => {
-                let (formats, rest) = formats(&settings.app_formats[at]);
+            Rule::Formats(rule) => {
+                let (formats, rest) = formats(rule);
                 let named = |on| -> Vec<&str> {
                     let chosen = formats.iter().filter(|(_, is_on)| *is_on == on);
                     chosen.map(|(name, _)| *name).collect()
@@ -531,15 +765,13 @@ impl Desk {
                 }
                 None
             }
-            "file-rules" => {
-                let rule = &settings.file_rules[at];
+            Rule::File(rule) => {
                 if !rule.group.is_empty() {
                     let group = rule.group.join(" / ");
                     parts.push(say_with(lang, "into", &[("group", &group)]).to_string());
                 }
                 rule.app.as_ref().filter(|_| rule.pattern.is_some())
             }
-            _ => None,
         };
         if let Some(app) = app {
             parts.push(say_with(lang, "only-in", &[("app", app)]).to_string());
@@ -548,29 +780,31 @@ impl Desk {
     }
 
     fn rows(&self, list: &'static str) -> Vec<RuleRow> {
-        let ids = self.ids[list].iter().enumerate();
-        ids.map(|(at, id)| {
-            let (name, code) = self.name(list, at);
+        let mut places = 0..;
+        let row = |kept: &Kept| {
+            let (name, code) = self.name(&kept.rule);
             RuleRow {
-                id: *id,
+                id: kept.id,
                 name,
                 code,
-                detail: self.detail(list, at).into(),
-                problem: self.problem(list, at),
+                detail: self.detail(&kept.rule).into(),
+                problem: match self.waits(list, kept) {
+                    true => self.new_problem.clone(),
+                    false => problem(&self.compiled, list, places.next()),
+                },
             }
-        })
-        .collect()
+        };
+        self.all(list).iter().map(row).collect()
     }
 
     fn ready(&self, list: &str) -> Vec<ReadyRule> {
-        let settings = &self.loaded.settings;
-        let has = |pattern: &str| match list {
-            "skip-patterns" => settings.skip_patterns.iter().any(|r| r.pattern == pattern),
-            "clean-replace" => settings.clean_replace.iter().any(|r| r.pattern == pattern),
-            _ => {
-                let mut rules = settings.file_rules.iter();
-                rules.any(|r| r.pattern.as_deref() == Some(pattern))
-            }
+        let has = |pattern: &str| {
+            self.all(list).iter().any(|kept| match &kept.rule {
+                Rule::Pattern(rule) => rule.pattern == pattern,
+                Rule::Clean(rule) => rule.pattern == pattern,
+                Rule::File(rule) => rule.pattern.as_deref() == Some(pattern),
+                _ => false,
+            })
         };
         let left = READY.iter().filter(|r| r.list == list && !has(r.pattern));
         left.map(|ready| ReadyRule {
@@ -579,6 +813,33 @@ impl Desk {
             sample: ready.sample.into(),
         })
         .collect()
+    }
+
+    fn list_row(&self, (list, rules, ready): &Shown) -> RuleList {
+        let gone = self.gone.as_ref().filter(|gone| gone.list == *list);
+        RuleList {
+            id: (*list).into(),
+            help: describe(&self.lang, list),
+            problem: problem(&self.compiled, list, None),
+            add: say(&self.lang, &format!("add.{list}")),
+            rules: rules.clone().into(),
+            ready: ready.clone().into(),
+            gone: gone.map_or("".into(), |gone| {
+                let name = match self.name(&gone.kept.rule).0 {
+                    name if name.is_empty() => say(&self.lang, "unnamed"),
+                    name => name,
+                };
+                let short = &name[..cut(&name, 60)];
+                let more = if short.len() < name.len() {
+                    "\u{2026}"
+                } else {
+                    ""
+                };
+                let short = format!("{short}{more}");
+                say_with(&self.lang, "taken-out", &[("rule", &short)])
+            }),
+            gone_at: gone.map_or(-1, |gone| gone.at as i32),
+        }
     }
 
     fn switch_rows(&self) -> Vec<RuleSwitch> {
@@ -598,8 +859,8 @@ impl Desk {
         rows.collect()
     }
 
-    fn field_rows(&self, list: &str, at: usize) -> Vec<RuleField> {
-        let (settings, lang) = (&self.loaded.settings, &self.lang);
+    fn field_rows(&self, list: &str, rule: &Rule) -> Vec<RuleField> {
+        let lang = &self.lang;
         let field = |key: &str, value: &str| RuleField {
             help: Help {
                 label: say(lang, &format!("field.{key}")),
@@ -616,39 +877,32 @@ impl Desk {
             },
         };
         let app = |app: &Option<String>| field("only-app", app.as_deref().unwrap_or(""));
-        match list {
-            "skip-patterns" => {
-                let rule = &settings.skip_patterns[at];
-                vec![field("pattern", &rule.pattern), app(&rule.app)]
-            }
-            "app-formats" => vec![field("app", &settings.app_formats[at].app)],
-            "file-rules" => {
-                let rule = &settings.file_rules[at];
-                vec![
-                    field("pattern", rule.pattern.as_deref().unwrap_or("")),
-                    app(&rule.app),
-                    field("group", &rule.group.join(" / ")),
-                ]
-            }
-            "clean-replace" => {
-                let rule = &settings.clean_replace[at];
-                vec![
-                    field("pattern", &rule.pattern),
-                    field("replace", &rule.replace),
-                    app(&rule.app),
-                ]
-            }
-            "skip-windows" => vec![field("title", &self.texts(list)[at])],
-            "skip-pages" => vec![field("page", &self.texts(list)[at])],
-            _ => vec![field("app", &self.texts(list)[at])],
+        match rule {
+            Rule::Pattern(rule) => vec![field("pattern", &rule.pattern), app(&rule.app)],
+            Rule::Formats(rule) => vec![field("app", &rule.app)],
+            Rule::File(rule) => vec![
+                field("pattern", rule.pattern.as_deref().unwrap_or("")),
+                app(&rule.app),
+                field("group", &rule.group.join(" / ")),
+            ],
+            Rule::Clean(rule) => vec![
+                field("pattern", &rule.pattern),
+                field("replace", &rule.replace),
+                app(&rule.app),
+            ],
+            Rule::Name(name) => match list {
+                "skip-windows" => vec![field("title", name)],
+                "skip-pages" => vec![field("page", name)],
+                _ => vec![field("app", name)],
+            },
         }
     }
 
-    fn part_rows(&self, list: &str, at: usize) -> Vec<RuleSwitch> {
-        if list != "app-formats" {
+    fn part_rows(&self, rule: &Rule) -> Vec<RuleSwitch> {
+        let Rule::Formats(rule) = rule else {
             return Vec::new();
-        }
-        let (formats, rest) = formats(&self.loaded.settings.app_formats[at]);
+        };
+        let (formats, rest) = formats(rule);
         let only = formats.iter().filter(|(_, on)| *on).count() + usize::from(rest) == 1;
         let row = |id: &str, name: SharedString, on: bool| RuleSwitch {
             id: id.into(),
@@ -671,44 +925,50 @@ impl Desk {
         rows
     }
 
-    fn edit(&mut self, id: i32, field: usize, text: &str) -> bool {
+    /// The key of the sentence that says why the text is not taken.
+    fn edit(&mut self, id: i32, field: usize, text: &str) -> Result<(), &'static str> {
         let Some((list, at)) = self.find(id) else {
-            return false;
+            return Err("rules-screen.gone");
         };
-        let text = text.trim().to_string();
-        let maybe = (!text.is_empty()).then(|| text.clone());
-        let settings = &mut self.loaded.settings;
-        match (list, field) {
-            ("skip-patterns", 0) => settings.skip_patterns[at].pattern = text,
-            ("skip-patterns", _) => settings.skip_patterns[at].app = maybe,
-            ("app-formats", _) => settings.app_formats[at].app = text,
-            ("file-rules", 0) => settings.file_rules[at].pattern = maybe,
-            ("file-rules", 1) => settings.file_rules[at].app = maybe,
-            ("file-rules", _) => {
-                let names = text.split('/').map(str::trim).filter(|n| !n.is_empty());
-                settings.file_rules[at].group = names.map(String::from).collect();
-            }
-            ("clean-replace", 0) => settings.clean_replace[at].pattern = text,
-            ("clean-replace", 1) => settings.clean_replace[at].replace = text,
-            ("clean-replace", _) => settings.clean_replace[at].app = maybe,
-            _ => self.texts_mut(list)[at] = text,
+        let Some(kept) = self.rules.get_mut(list).and_then(|rules| rules.get_mut(at)) else {
+            return Err("rules-screen.gone");
+        };
+        let mut rule = kept.rule.clone();
+        rule.write(field, text);
+        // Only a new one may be without its text. What protected something would be gone otherwise.
+        let loses = !kept.rule.lacks_something() && rule.lacks_something()
+            || !kept.rule.is_blank() && rule.is_blank();
+        if loses && text.trim().is_empty() {
+            return Err("rules.unfinished");
         }
-        true
+        if rule != kept.rule {
+            kept.rule = rule;
+            self.change();
+        }
+        Ok(())
     }
 
     fn switch_part(&mut self, id: i32, part: &str, on: bool) {
-        let Some(("app-formats", at)) = self.find(id) else {
+        let Some((list, at)) = self.find(id) else {
             return;
         };
-        let rule = &mut self.loaded.settings.app_formats[at];
+        let kept = self.rules.get_mut(list).and_then(|rules| rules.get_mut(at));
+        let Some(Rule::Formats(rule)) = kept.map(|kept| &mut kept.rule) else {
+            return;
+        };
         let (named, mut rest) = formats(rule);
         let mut named: Vec<_> = named
             .into_iter()
             .map(|(name, on)| (name.to_string(), on))
             .collect();
-        match named.iter_mut().find(|(name, _)| name == part) {
-            Some(format) => format.1 = on,
-            None => rest = on,
+        if part == "rest" {
+            rest = on;
+        }
+        for (name, is_on) in &mut named {
+            // `text/*` cannot stay off when HTML goes on.
+            if name == part || covers(name, part) || covers(part, name) {
+                *is_on = on;
+            }
         }
         let of = |wanted: bool| {
             let chosen = named.iter().filter(move |(_, on)| *on == wanted);
@@ -718,38 +978,44 @@ impl Desk {
             true => (Vec::new(), of(false)),
             false => (of(true), Vec::new()),
         };
+        self.change();
+    }
+
+    fn push(&mut self, list: &str, rule: Rule) -> i32 {
+        let id = self.next_id();
+        match self.rules.get_mut(list) {
+            Some(rules) => rules.push(Kept { id, rule }),
+            None => return 0,
+        }
+        id
     }
 
     fn add(&mut self, list: &str) -> i32 {
-        let settings = &mut self.loaded.settings;
-        match list {
-            "skip-patterns" => settings.skip_patterns.push(PatternRule::default()),
-            "app-formats" => settings.app_formats.push(AppFormats::default()),
-            "file-rules" => settings.file_rules.push(FileRule::default()),
-            "clean-replace" => settings.clean_replace.push(CleanReplace::default()),
-            _ => self.texts_mut(list).push(String::new()),
-        }
-        let id = self.next_id();
-        self.ids.get_mut(list).unwrap().push(id);
+        let id = self.push(list, Rule::new(list));
+        self.new = Some(id);
         id
     }
 
     fn take(&mut self, list: &str, key: &str) -> i32 {
-        let ready = READY.iter().find(|r| r.list == list && r.key == key);
-        let ready = ready.expect("one that is listed");
-        let id = self.add(list);
-        self.edit(id, 0, ready.pattern);
-        if list == "clean-replace" {
-            let rules = &mut self.loaded.settings.clean_replace;
-            // Not through `edit`, which trims it.
-            let rule = rules.last_mut().unwrap();
-            rule.pattern = ready.pattern.into();
-            rule.replace = ready.replace.into();
-        }
-        if list == "file-rules" {
-            let group = say(&self.lang, &format!("ready-made.{key}-group"));
-            self.edit(id, 2, &group);
-        }
+        let Some(ready) = READY.iter().find(|r| r.list == list && r.key == key) else {
+            return 0;
+        };
+        let pattern = ready.pattern.to_string();
+        let rule = match list {
+            "file-rules" => Rule::File(FileRule {
+                app: None,
+                pattern: Some(pattern),
+                group: vec![say(&self.lang, &format!("ready-made.{key}-group")).into()],
+            }),
+            "clean-replace" => Rule::Clean(CleanReplace {
+                pattern,
+                replace: ready.replace.into(),
+                app: None,
+            }),
+            _ => Rule::Pattern(PatternRule { pattern, app: None }),
+        };
+        let id = self.push(list, rule);
+        self.change();
         id
     }
 
@@ -757,46 +1023,59 @@ impl Desk {
         let Some((list, at)) = self.find(id) else {
             return;
         };
-        let settings = &mut self.loaded.settings;
-        match list {
-            "skip-patterns" => drop(settings.skip_patterns.remove(at)),
-            "app-formats" => drop(settings.app_formats.remove(at)),
-            "file-rules" => drop(settings.file_rules.remove(at)),
-            "clean-replace" => drop(settings.clean_replace.remove(at)),
-            _ => drop(self.texts_mut(list).remove(at)),
+        let was_new = self.new == Some(id);
+        if was_new {
+            self.new = None;
         }
-        self.ids.get_mut(list).unwrap().remove(at);
+        let Some(rules) = self.rules.get_mut(list) else {
+            return;
+        };
+        let kept = rules.remove(at);
+        // Of a new one without a text there is nothing to put back.
+        if !(was_new && kept.rule.is_blank()) {
+            self.gone = Some(Gone { list, at, kept });
+            self.commit();
+        }
     }
 
-    /// Nothing was ever written into it.
-    fn is_blank(&self, id: i32) -> bool {
-        let settings = &self.loaded.settings;
-        match self.find(id) {
-            Some(("skip-patterns", at)) => settings.skip_patterns[at] == PatternRule::default(),
-            Some(("app-formats", at)) => settings.app_formats[at] == AppFormats::default(),
-            Some(("file-rules", at)) => settings.file_rules[at] == FileRule::default(),
-            Some(("clean-replace", at)) => settings.clean_replace[at] == CleanReplace::default(),
-            Some((list, at)) => self.texts(list)[at].is_empty(),
-            None => false,
+    fn put_back(&mut self) {
+        if let Some(gone) = self.gone.take()
+            && let Some(rules) = self.rules.get_mut(gone.list)
+        {
+            rules.insert(gone.at.min(rules.len()), gone.kept);
+            self.commit();
+        }
+    }
+
+    fn close(&mut self, id: i32) {
+        self.open = 0;
+        if self.new != Some(id) {
+            return;
+        }
+        if self.rule(id).is_some_and(Rule::is_blank) {
+            self.remove(id);
+            return;
+        }
+        self.new = None;
+        if matches!(self.rule(id), Some(Rule::Clean(_))) {
+            self.change();
         }
     }
 
     /// The verdict with the rules by name. `RuleTest::verdict` only says "a rule".
-    fn verdict(&self, tested: &Tested, found: &hoardling::rules_view::RuleTest) -> SharedString {
+    fn verdict(&self, tested: &Tested, found: &RuleTest) -> SharedString {
         let lang = &self.lang;
-        let name = |list: &str, at: Option<usize>| match at {
-            Some(at) => self.name(list, at).0,
-            None => describe(lang, list).label,
-        };
         let named = |lists: &[&str]| {
             let steps = found.steps.iter().filter(|s| lists.contains(&s.list));
-            let names: Vec<_> = steps.map(|s| name(s.list, s.at).to_string()).collect();
+            let names: Vec<_> = steps
+                .map(|s| self.step_name(s.list, s.at).0.to_string())
+                .collect();
             names.join(", ")
         };
         match &found.outcome {
             Outcome::LeftOut { .. } if !found.steps.is_empty() => {
                 let step = &found.steps[0];
-                let rule = name(step.list, step.at);
+                let rule = self.step_name(step.list, step.at).0;
                 say_with(lang, "test.left-out", &[("rule", &rule)])
             }
             Outcome::Save {
@@ -842,16 +1121,38 @@ impl Desk {
         }
     }
 
-    /// The recording runs this off the window's thread, since patterns can take a while.
-    fn show_test(&self, rules: &Rules) {
-        let lang = &self.lang;
-        let nothing = ModelRc::new(VecModel::<RuleStep>::default());
-        rules.set_steps(nothing);
+    /// The name of what did something, the list it is in, and its id. A switch is in no list and has
+    /// the id 0.
+    fn step_name(&self, list: &str, at: Option<usize>) -> (SharedString, SharedString, i32) {
+        let label = describe(&self.lang, list).label;
+        match at {
+            Some(at) => match self.in_force(list).nth(at) {
+                Some(kept) => (self.name(&kept.rule).0, label, kept.id),
+                None => ("".into(), label, 0),
+            },
+            None => (label, "".into(), 0),
+        }
+    }
+
+    /// The test runs off the window's thread, since patterns can take a while.
+    fn start_test(&self, rules: &Rules) {
+        rules.set_steps(ModelRc::new(VecModel::<RuleStep>::default()));
         rules.set_notes(ModelRc::new(VecModel::<SharedString>::default()));
         rules.set_result("".into());
         rules.set_tested("".into());
+        let key = match self.clip {
+            Some(_) => "test.checking",
+            None => "test.nothing",
+        };
+        rules.set_verdict(say(&self.lang, key));
+        if !self.slow {
+            self.show_test(rules);
+        }
+    }
+
+    fn show_test(&self, rules: &Rules) {
+        let lang = &self.lang;
         let Some(tested) = &self.clip else {
-            rules.set_verdict(say(lang, "test.nothing"));
             return;
         };
         let found = self
@@ -862,14 +1163,7 @@ impl Desk {
             let kind = KINDS
                 .iter()
                 .position(|(_, lists)| lists.contains(&step.list));
-            let (name, place, rule) = match step.at {
-                Some(at) => (
-                    self.name(step.list, at).0,
-                    describe(lang, step.list).label,
-                    self.ids[step.list][at],
-                ),
-                None => (describe(lang, step.list).label, "".into(), 0),
-            };
+            let (name, place, rule) = self.step_name(step.list, step.at);
             let (shown, marked) = match &step.matched {
                 Some(range) => excerpt(&text, range.clone()),
                 None => (String::new(), 0..0),
@@ -901,65 +1195,67 @@ impl Desk {
             .collect();
         rules.set_tested(about.join(": ").into());
         if let Outcome::Save {
-            cleaned: Some(text),
+            cleaned: Some(cleaned),
             ..
         } = &found.outcome
         {
-            rules.set_result(excerpt(text, 0..0).0.into());
-            rules.set_result_rtl(is_rtl(text));
+            let change = first_change(&text, cleaned);
+            rules.set_result(excerpt(cleaned, change..change).0.into());
+            rules.set_result_rtl(is_rtl(cleaned));
         }
         let notes = found.notes.iter().map(SharedString::from);
         rules.set_notes(ModelRc::new(notes.collect::<VecModel<_>>()));
     }
 
     /// Everything that a change of the rules can change on the screen.
-    fn refresh(&mut self, rules: &Rules) {
-        self.compiled = compile(&self.loaded, &self.lang);
+    fn draw(&self, rules: &Rules) {
         let kinds = (0..=TEST).map(|at| self.kind(at)).collect();
         bring(&self.kinds, kinds, |a, b| a.id == b.id);
-        for (list, rows, ready) in &self.lists {
+        for (list, rows, ready) in &self.shown {
             bring(rows, self.rows(list), |a, b| a.id == b.id);
             bring(ready, self.ready(list), |a, b| a.id == b.id);
         }
+        let lists = self.shown.iter().map(|shown| self.list_row(shown));
+        bring(&self.lists, lists.collect(), |a, b| a.id == b.id);
         if self.switches.row_count() > 0 {
             bring(&self.switches, self.switch_rows(), |a, b| a.id == b.id);
         }
-        if let Some((list, at)) = self.find(self.open) {
+        if let (Some((list, _)), Some(rule)) = (self.find(self.open), self.rule(self.open)) {
             let same = |a: &RuleField, b: &RuleField| a.help.label == b.help.label;
-            bring(&self.fields, self.field_rows(list, at), same);
-            bring(&self.parts, self.part_rows(list, at), |a, b| a.id == b.id);
+            bring(&self.fields, self.field_rows(list, rule), same);
+            bring(&self.parts, self.part_rows(rule), |a, b| a.id == b.id);
         }
-        let paused = match self.compiled.paused() {
-            true => self.lang.say("rules.paused", &[]),
-            false => String::new(),
+        // Without the settings it is not known what to leave out, and no rule is to blame for that.
+        let (paused, go_on) = match (self.loaded.pause_recording, self.compiled.paused()) {
+            (true, _) => (
+                self.lang.say("rules.unread-settings", &[]).into(),
+                say(&self.lang, "go-on"),
+            ),
+            (false, true) => (self.lang.say("rules.paused", &[]).into(), "".into()),
+            (false, false) => ("".into(), "".into()),
         };
-        rules.set_paused(paused.into());
+        rules.set_paused(paused);
+        rules.set_go_on(go_on);
     }
 
     fn show_kind(&mut self, rules: &Rules, id: &str) {
         let of_kind = KINDS.iter().find(|(kind, _)| *kind == id);
         let shown = of_kind.map_or(&[][..], |(_, lists)| *lists);
-        self.lists = shown
+        self.shown = shown
             .iter()
             .map(|list| (*list, Rc::default(), Rc::default()))
             .collect();
+        self.lists = Rc::default();
         let switches = match id {
             "clean" => self.switch_rows(),
             _ => Vec::new(),
         };
         self.switches = Rc::new(VecModel::from(switches));
         rules.set_switches(self.switches.clone().into());
-        self.refresh(rules);
-        let lists = self.lists.iter().map(|(list, rows, ready)| RuleList {
-            id: (*list).into(),
-            help: describe(&self.lang, list),
-            add: say(&self.lang, &format!("add.{list}")),
-            rules: rows.clone().into(),
-            ready: ready.clone().into(),
-        });
-        rules.set_lists(ModelRc::new(lists.collect::<VecModel<_>>()));
+        self.draw(rules);
+        rules.set_lists(self.lists.clone().into());
         if id == "test" {
-            self.show_test(rules);
+            self.start_test(rules);
         }
     }
 
@@ -968,22 +1264,52 @@ impl Desk {
         // New ones, because the fields of another rule may have the same names.
         self.fields = Rc::default();
         self.parts = Rc::default();
-        if let Some((list, at)) = self.find(id) {
-            self.fields.extend(self.field_rows(list, at));
-            self.parts.extend(self.part_rows(list, at));
+        if let (Some((list, _)), Some(rule)) = (self.find(id), self.rule(id)) {
+            self.fields.extend(self.field_rows(list, rule));
+            self.parts.extend(self.part_rows(rule));
         }
         rules.set_fields(self.fields.clone().into());
         rules.set_parts(self.parts.clone().into());
     }
 }
 
+/// The sentence for a rule at a place of its list, or for the list as a whole.
+fn problem(compiled: &Compiled, list: &str, at: Option<usize>) -> SharedString {
+    let mut problems = compiled.problems.iter();
+    let found = problems.find(|p| p.list == list && p.at == at);
+    found.map_or("".into(), |p| p.sentence.as_str().into())
+}
+
+/// Whether a name that somebody wrote by hand stands for one of the common formats too.
+/// shortcut: knows one `*` and no `?`. Use `glob_match` of the core when it is public.
+fn covers(name: &str, format: &str) -> bool {
+    let Some((short, full)) = FORMATS.iter().find(|(short, _)| *short == format) else {
+        return false;
+    };
+    let name = name.trim().to_ascii_lowercase();
+    match name.split_once('*') {
+        Some((start, end)) => {
+            let fits = full.len() >= start.len() + end.len();
+            fits && full.starts_with(start) && full.ends_with(end)
+        }
+        None => name == *short || name == *full,
+    }
+}
+
 /// The formats a rule names and the five common ones, each with whether it is saved, and whether
 /// all others are.
 fn formats(rule: &AppFormats) -> (Vec<(&str, bool)>, bool) {
-    let has = |list: &[String], name: &str| list.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let has = |list: &[String], name: &str| {
+        let mut list = list.iter();
+        list.any(|other| other.eq_ignore_ascii_case(name) || covers(other, name))
+    };
     let mut names: Vec<&str> = FORMATS.iter().map(|(short, _)| *short).collect();
     for name in rule.keep.iter().chain(&rule.skip) {
-        if !names.iter().any(|other| other.eq_ignore_ascii_case(name)) {
+        let mut known = names.iter();
+        let is_known = |other: &&str| {
+            other.eq_ignore_ascii_case(name) || !name.contains('*') && covers(name, other)
+        };
+        if !known.any(is_known) {
             names.push(name);
         }
     }
@@ -1003,7 +1329,7 @@ fn connect(frame: &Frame, desk: &Rc<RefCell<Desk>>) {
         rules.set_title(lang.area(help::Area::Recording).into());
         rules.set_ready_label(say(lang, "ready"));
         rules.set_unnamed(say(lang, "unnamed"));
-        rules.set_refusal(say(lang, "gone"));
+        rules.set_undo(say(lang, "undo"));
         rules.set_result_label(say(lang, "test.result"));
         rules.set_notes_label(say(lang, "test.notes"));
         rules.set_remove(Help {
@@ -1011,8 +1337,8 @@ fn connect(frame: &Frame, desk: &Rc<RefCell<Desk>>) {
             ..Default::default()
         });
         rules.set_kinds(desk.kinds.clone().into());
+        desk.draw(&rules);
     }
-    desk.borrow_mut().refresh(&rules);
 
     macro_rules! on {
         ($set:ident, |$desk:ident, $rules:ident $(, $arg:ident)*| $body:expr) => {{
@@ -1029,38 +1355,59 @@ fn connect(frame: &Frame, desk: &Rc<RefCell<Desk>>) {
     on!(on_switched, |desk, rules, id, on| {
         let set = desk.loaded.settings.set(&id, on.into());
         set.expect("a switch");
-        desk.refresh(&rules);
+        desk.change();
+        desk.draw(&rules);
+    });
+    on!(on_went_on, |desk, rules| {
+        desk.loaded.pause_recording = false;
+        desk.commit();
+        desk.draw(&rules);
+        if rules.get_kind() == TEST as i32 {
+            desk.start_test(&rules);
+        }
     });
     on!(on_added, |desk, rules, list| {
         let id = desk.add(&list);
-        desk.refresh(&rules);
+        desk.draw(&rules);
         id
     });
     on!(on_took, |desk, rules, list, ready| {
         let id = desk.take(&list, &ready);
-        desk.refresh(&rules);
+        desk.draw(&rules);
         id
     });
     on!(on_opened, |desk, rules, id| desk.show_rule(&rules, id));
     on!(on_edited, |desk, rules, id, field, text| {
-        let taken = desk.edit(id, field as usize, &text);
-        desk.refresh(&rules);
-        taken
+        match desk.edit(id, field as usize, &text) {
+            Ok(()) => {
+                desk.draw(&rules);
+                true
+            }
+            Err(why) => {
+                rules.set_refusal(desk.lang.say(why, &[]).into());
+                false
+            }
+        }
     });
     on!(on_part_switched, |desk, rules, id, part, on| {
         desk.switch_part(id, &part, on);
-        desk.refresh(&rules);
+        desk.draw(&rules);
     });
     on!(on_closed, |desk, rules, id| {
-        desk.open = 0;
-        if desk.is_blank(id) {
-            desk.remove(id);
-        }
-        desk.refresh(&rules);
+        desk.close(id);
+        desk.draw(&rules);
     });
     on!(on_removed, |desk, rules, id| {
         desk.remove(id);
-        desk.refresh(&rules);
+        desk.draw(&rules);
+    });
+    on!(on_undone, |desk, rules| {
+        desk.put_back();
+        desk.draw(&rules);
+    });
+    on!(on_left, |desk, rules| {
+        desk.gone = None;
+        desk.draw(&rules);
     });
 }
 
@@ -1132,10 +1479,17 @@ impl Fixture {
         turns();
     }
 
-    fn press(&self, key: impl Into<SharedString>) {
+    /// Right after what came before.
+    fn hit(&self, key: impl Into<SharedString>) {
         let text = key.into();
         self.send(WindowEvent::KeyPressed { text: text.clone() });
         self.send(WindowEvent::KeyReleased { text });
+    }
+
+    /// After a look at the screen.
+    fn press(&self, key: impl Into<SharedString>) {
+        wait(500);
+        self.hit(key);
     }
 
     fn times(&self, count: usize, key: Key) {
@@ -1146,21 +1500,34 @@ impl Fixture {
 
     fn write(&self, text: &str) {
         for letter in text.chars() {
-            self.press(letter);
+            self.hit(letter);
         }
     }
 
     fn click(&self, element: &ElementHandle) {
+        wait(500);
+        self.click_times(element, 1);
+    }
+
+    fn click_times(&self, element: &ElementHandle, times: usize) {
         let (at, size) = (element.absolute_position(), element.size());
-        let position = LogicalPosition::new(at.x + 30.0, at.y + size.height / 2.0);
+        // In its first line, since a description may stand below that.
+        let middle = (size.height / 2.0).min(12.0);
+        let position = LogicalPosition::new(at.x + 30.0, at.y + middle);
         let button = PointerEventButton::Left;
         self.send(WindowEvent::PointerMoved { position });
-        self.send(WindowEvent::PointerPressed { position, button });
-        self.send(WindowEvent::PointerReleased { position, button });
+        for _ in 0..times {
+            self.send(WindowEvent::PointerPressed { position, button });
+            self.send(WindowEvent::PointerReleased { position, button });
+        }
     }
 
     /// Goes to a kind with the keys and on to its first control.
     fn enter(&self, kind: &str) {
+        // From wherever the keys are.
+        while self.spot() != RuleSpot::Kind {
+            self.hit(Key::Backtab);
+        }
         self.press(Key::Home);
         let at = KINDS.iter().position(|(id, _)| *id == kind);
         self.times(at.unwrap_or(TEST), Key::DownArrow);
@@ -1198,7 +1565,7 @@ impl Fixture {
     /// The names of the rules on the right.
     fn listed(&self) -> Vec<String> {
         let desk = self.desk.borrow();
-        let rows = desk.lists.iter().flat_map(|(_, rows, _)| rows.iter());
+        let rows = desk.shown.iter().flat_map(|(_, rows, _)| rows.iter());
         rows.map(|row| row.name.to_string()).collect()
     }
 
@@ -1209,6 +1576,33 @@ impl Fixture {
     fn resize(&self, width: f32, height: f32) {
         let size = LogicalSize::new(width, height);
         self.send(WindowEvent::Resized { size });
+    }
+
+    /// True if the rule that somebody writes in is gone.
+    fn change_elsewhere(&self, settings: Settings) -> bool {
+        let gone = self.desk.borrow_mut().take_settings(settings);
+        self.desk.borrow().draw(&self.rules());
+        turns();
+        gone
+    }
+
+    /// As after a settings file that could not be read whole.
+    fn unread(&self) {
+        self.desk.borrow_mut().loaded.pause_recording = true;
+        self.change_elsewhere(self.settings());
+    }
+
+    fn spot(&self) -> RuleSpot {
+        self.frame.get_spot()
+    }
+
+    fn pointer_word(&self, word: &str) -> ElementHandle {
+        let mut buttons = self.all(AccessibleRole::Button).into_iter();
+        let ends = |part: &ElementHandle| {
+            let label = part.accessible_label();
+            label.is_some_and(|label| label.ends_with(word))
+        };
+        buttons.find(ends).unwrap_or_else(|| panic!("no {word}"))
     }
 
     fn test(&self, capture: Capture, source: Source) {
@@ -1331,7 +1725,7 @@ fn the_keyboard_reaches_every_kind() {
     fixture.press(Key::DownArrow);
     assert_eq!(
         fixture.listed(),
-        ["Card numbers", "One-time codes", r"\bACME-\d{5}\b"]
+        ["Card numbers", "Codes of six digits", r"\bACME-\d{5}\b"]
     );
     fixture.press(Key::End);
     assert_eq!(fixture.rules().get_kind(), TEST as i32);
@@ -1372,46 +1766,168 @@ fn a_ready_made_rule_needs_one_key() {
     assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 6);
 }
 
+/// Invented texts in the shapes that a ready-made rule is for.
+const FOUND: [(&str, &[&str]); 9] = [
+    (
+        "cards",
+        &[
+            "4111111111111111",
+            "5500-0000-0000-0004",
+            "2223.0000.4841.0010",
+            "4111  1111  1111  1111",
+            "Visa 4111\u{20}1111\u{20}1111\u{20}1111, 04/28",
+            "378282246310005",
+            "3782 822463 10005",
+            "30569309025904",
+            "3056 930902 5904",
+            "3566 0020 2036 0505",
+            "6222020000000000000",
+            "6222 0200 0000 0000 000",
+        ],
+    ),
+    ("codes", &["492817", "492-817", " 492 817\n"]),
+    (
+        "passwords",
+        &[
+            "Passwort: tulip",
+            "Kennwort = Tulpe49",
+            "Passcode: 4711",
+            "pw: tulip",
+            "DB_PASSWORD=tulip-49",
+            "\"password\": \"tulip-49\"",
+            "PIN: 4711",
+            "{\"pin\": \"471100\"}",
+            "user: mira\npwd: tulip",
+        ],
+    ),
+    (
+        "keys",
+        &[
+            concat!("sk-p", "roj-Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0123456789"),
+            concat!("sk_l", "ive_51HxAbCdEfGhIjKlMnOpQrSt"),
+            concat!("ghp_", "16C7e42F292c6912E7710c838347Ae178B4a"),
+            concat!("gith", "ub_pat_11ABCDEFG0aBcDeFgHiJkLmNoPqRsTuVwXyZ"),
+            concat!("glpa", "t-Ab3dEf6hIj9kLmNoPqRs"),
+            concat!("xoxb", "-123456789012-1234567890123-AbCdEfGhIjKl"),
+            concat!("export AWS_ACCESS_KEY_ID=ASIA", "IOSFODNN7EXAMPLE"),
+            concat!("npm_", "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ012345678"),
+            concat!("hf_A", "bCdEfGhIjKlMnOpQrStUvWxYz01234567"),
+            concat!("SG.A", "b3dEf6hIj9kLmNoPqRsTu.VwXyZ0123456789AbCdEfGhIjKlMnOpQrStUvWxYz01"),
+            concat!("GOCS", "PX-Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0"),
+            concat!("AIza", "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"),
+            concat!("Bearer eyJh", "bGciOiJIUzI1NiJ9.eyJzdWIiOiJtaXJhIn0.c2lnbmF0dXJl"),
+        ],
+    ),
+    (
+        "private-keys",
+        &[
+            concat!("-----", "BEGIN RSA PRIVATE KEY-----"),
+            concat!("-----", "BEGIN OPENSSH PRIVATE KEY-----"),
+            concat!("-----", "BEGIN PGP PRIVATE KEY BLOCK-----"),
+            "PuTTY-User-Key-File-3: ssh-ed25519",
+            concat!("----", " BEGIN SSH2 ENCRYPTED PRIVATE KEY ----"),
+        ],
+    ),
+    (
+        "accounts",
+        &[
+            "GB29 NWBK 6016 1331 9268 19",
+            "DE02120300000000202051",
+            "NO9386011117947",
+            "NO93 8601 1117 947",
+            "FR14 2004 1010 0505 0001 3M02 606",
+            "MT84MALT011000012345MTLCAST001S",
+        ],
+    ),
+    (
+        "links",
+        &["http://localhost:8080/a?b=c", " https://a.org\n"],
+    ),
+    ("prompts", &["$ cargo test\n$ git push"]),
+    ("spaces", &["Seite\u{a0}4"]),
+];
+
+/// Ordinary texts that no ready-made rule touches.
+const LEFT_ALONE: [&str; 32] = [
+    "Could we move Thursday's call to 3 pm? The room is booked until half past two.",
+    "Order 492817 arrives on 2026-12-28",
+    "2026-12-25 14:02:11.482915",
+    "+49 30 901820, +1 (555) 010-9999",
+    "1735135331482",
+    "20261225140211",
+    "1735135331482915267",
+    "431544605209788416",
+    "2019 2020 2021 2022",
+    "2019\n2020\n2021\n2022",
+    "3200\t4100\t2800\t5000",
+    "4711",
+    "git show 3f2a9c1d4b5e6f708192a3b4c5d6e7f8091a2b3c",
+    "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
+    "SELECT customer_id, count(*) FROM orders GROUP BY 1",
+    "It costs $ 40, pinned to the board: see below",
+    "$100 per month",
+    "Forgot your password? Ask Mira.",
+    "The password is in the safe.",
+    "Pin: 3 (GPIO 17)",
+    "const int LED_PIN = 13;",
+    "Spin: 4500 rpm",
+    "sk-estimator-html-doc-link",
+    "npm_config_user_agent_is_set",
+    "hf_text_generation_pipeline",
+    "ASIA-PACIFIC-REGION-2026.xlsx",
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7e mira@desk",
+    "-----BEGIN PUBLIC KEY-----",
+    "DE0007164600",
+    "RR123456785DE",
+    "NL123456789B01, IT12345678901",
+    "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5de}\u{5d9}\u{5e8}\u{5d4}",
+];
+
+/// Ordinary texts that one takes all the same. A pattern that spares them would miss more of what it
+/// is for, or nobody could read it.
+const KNOWN: [(&str, &str); 5] = [
+    ("120000", "codes"),
+    ("251225", "codes"),
+    ("password: string", "passwords"),
+    ("5000 6000 7000 8000", "cards"),
+    ("JD01 1600 0061 2345 6789", "accounts"),
+];
+
 #[test]
 fn ready_made_rules_find_what_they_promise() {
     let mut desk = Desk::new(Settings::default(), Lang::new("en", &[]));
     for ready in &READY {
         desk.take(ready.list, ready.key);
     }
-    let compiled = compile(&desk.loaded, &desk.lang);
-    assert_eq!(compiled.problems, []);
+    assert_eq!(desk.compiled.problems, []);
 
-    let lang = Lang::new("en", &[]);
     let steps = |text: &str| -> Vec<String> {
-        let found = compiled.test(typed(text), &from("notepad.exe"), &lang);
+        let source = from("notepad.exe");
+        let found = desk.compiled.test(typed(text), &source, &desk.lang);
         let steps = found.steps.iter();
         steps
-            .map(|step| desk.name(step.list, step.at.unwrap()).0.to_string())
+            .map(|step| desk.step_name(step.list, step.at).0.to_string())
             .collect()
     };
+    let name = |key: &str| say(&desk.lang, &format!("ready-made.{key}")).to_string();
+    let mut wrong = Vec::new();
+    let mut check = |text: &str, wanted: &[String]| {
+        let found = steps(text);
+        if found != wanted {
+            wrong.push(format!("{text:?} gives {found:?}"));
+        }
+    };
     for ready in &READY {
-        let name = lang.say(&format!("rules-screen.ready-made.{}", ready.key), &[]);
-        assert_eq!(steps(ready.sample), [name], "{}", ready.key);
+        check(ready.sample, &[name(ready.key)]);
     }
-    assert_eq!(steps("378282246310005"), ["Card numbers"]);
-    assert_eq!(steps("5500-0000-0000-0004"), ["Card numbers"]);
-    assert_eq!(
-        steps("GB29 NWBK 6016 1331 9268 19"),
-        ["Bank account numbers"]
-    );
-    for ordinary in [
-        "Could we move Thursday's call to 3 pm? The room is booked until half past two.",
-        "Order 492817 arrives on 2026-12-28",
-        "2026-12-25 14:02:11.482915",
-        "+49 30 901820, +1 (555) 010-9999",
-        "1735135331482",
-        "git show 3f2a9c1d4b5e6f708192a3b4c5d6e7f8091a2b3c",
-        "SELECT customer_id, count(*) FROM orders GROUP BY 1",
-        "It costs $ 40, pinned to the board: see below",
-        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5de}\u{5d9}\u{5e8}\u{5d4}",
-    ] {
-        assert_eq!(steps(ordinary), [""; 0], "{ordinary}");
+    for (key, texts) in FOUND {
+        texts.iter().for_each(|text| check(text, &[name(key)]));
     }
+    LEFT_ALONE.iter().for_each(|text| check(text, &[]));
+    KNOWN
+        .iter()
+        .for_each(|(text, key)| check(text, &[name(key)]));
+    assert_eq!(wrong, [""; 0]);
 }
 
 #[test]
@@ -1458,13 +1974,21 @@ fn a_new_rule_that_stays_empty_goes() {
         }
         for list in lists {
             fixture.press(Key::Return);
-            assert_eq!(fixture.desk.borrow().length(list), 1, "{list}");
+            assert_eq!(fixture.desk.borrow().all(list).len(), 1, "{list}");
             fixture.press(Key::Escape);
-            assert_eq!(fixture.desk.borrow().length(list), 0, "{list}");
+            assert_eq!(fixture.desk.borrow().all(list).len(), 0, "{list}");
             fixture.press(Key::Tab);
         }
         fixture.click(&fixture.part(AccessibleRole::ListItem, "Text, 0 rules"));
     }
+
+    // The same when another kind is chosen.
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.desk.borrow().all("skip-apps").len(), 1);
+    fixture.click(&fixture.part(AccessibleRole::ListItem, "Text, 0 rules"));
+    assert_eq!(fixture.desk.borrow().all("skip-apps").len(), 0);
+    assert_eq!(fixture.settings(), Settings::default());
 }
 
 #[test]
@@ -1577,11 +2101,13 @@ fn formats_are_switched_one_by_one() {
 
     // Without everything else, it names what stays.
     let rest = fixture.part(AccessibleRole::Switch, "Everything else");
+    wait(500);
     rest.invoke_accessible_default_action();
     turns();
     assert_eq!(rule(&fixture).keep, ["text", "html", "image", "files"]);
     assert!(rule(&fixture).skip.is_empty());
     for label in ["HTML", "Images", "Files"] {
+        wait(500);
         let format = fixture.part(AccessibleRole::Switch, label);
         format.invoke_accessible_default_action();
         turns();
@@ -1603,17 +2129,9 @@ fn a_rule_is_known_by_its_id_and_not_by_its_row() {
     fixture.write("x");
 
     // Another window or the settings file puts one before it.
-    {
-        let mut desk = fixture.desk.borrow_mut();
-        desk.loaded
-            .settings
-            .skip_patterns
-            .insert(0, pattern("salary"));
-        let id = desk.next_id();
-        desk.ids.get_mut("skip-patterns").unwrap().insert(0, id);
-        desk.refresh(&fixture.rules());
-    }
-    turns();
+    let mut settings = fixture.settings();
+    settings.skip_patterns.insert(0, pattern("salary"));
+    assert!(!fixture.change_elsewhere(settings));
     // What was typed is still there, and goes to the rule it was typed for.
     let field = fixture.part(AccessibleRole::TextInput, "Pattern");
     assert_eq!(field.accessible_value().unwrap(), r"\bACME-\d{5}\bx");
@@ -1624,20 +2142,16 @@ fn a_rule_is_known_by_its_id_and_not_by_its_row() {
     assert_eq!(patterns[0].pattern, "salary");
 
     // A rule that is gone takes nothing, and nothing else is changed.
-    fixture.press(Key::Return);
+    fixture.times(2, Key::Return);
     fixture.write("z");
-    let (id, others) = {
-        let desk = fixture.desk.borrow();
-        let ids = &desk.ids["skip-patterns"];
-        (ids[3], desk.loaded.settings.skip_patterns[..3].to_vec())
-    };
-    fixture.desk.borrow_mut().remove(id);
-    fixture.press(Key::Tab);
-    assert_eq!(fixture.settings().skip_patterns, others);
-    // The app opens the screen again when the rule that somebody writes in is gone.
-    fixture.desk.borrow_mut().refresh(&fixture.rules());
+    let mut settings = fixture.settings();
+    settings.skip_patterns.pop();
+    let others = settings.skip_patterns.clone();
+    assert!(fixture.change_elsewhere(settings));
+    // The app opens the screen again then.
     fixture.frame.invoke_open();
     turns();
+    assert_eq!(fixture.settings().skip_patterns, others);
     assert_eq!(fixture.rules().get_kind(), 1);
     fixture.press(Key::DownArrow);
     assert_eq!(fixture.rules().get_kind(), 2);
@@ -1673,12 +2187,12 @@ fn everything_works_with_the_pointer() {
     fixture.click(&fixture.part(AccessibleRole::ListItem, "Text, 3 rules"));
     fixture.click(&fixture.part(AccessibleRole::Button, "Private keys"));
     assert_eq!(fixture.settings().skip_patterns.len(), 4);
-    fixture.click(&fixture.part(AccessibleRole::ListItem, "One-time codes"));
+    fixture.click(&fixture.part(AccessibleRole::ListItem, "Codes of six digits"));
     fixture.click(&fixture.part(AccessibleRole::Button, "Remove"));
     let left = fixture.listed();
     assert_eq!(left, ["Card numbers", r"\bACME-\d{5}\b", "Private keys"]);
     fixture.click(&fixture.part(AccessibleRole::Button, "Add a pattern"));
-    assert_eq!(fixture.settings().skip_patterns.len(), 4);
+    assert_eq!(fixture.desk.borrow().all("skip-patterns").len(), 4);
 }
 
 #[test]
@@ -1686,6 +2200,7 @@ fn a_held_key_adds_and_removes_one_rule() {
     let fixture = Fixture::new(lived_in());
     fixture.enter("text");
     for key in [Key::Delete, Key::Return] {
+        wait(500);
         let text = SharedString::from(key);
         fixture.send(WindowEvent::KeyPressed { text: text.clone() });
         for _ in 0..3 {
@@ -1698,6 +2213,7 @@ fn a_held_key_adds_and_removes_one_rule() {
     // The rule that a held Enter takes does not open under it.
     fixture.press(Key::Escape);
     fixture.press(Key::End);
+    wait(500);
     let text = SharedString::from(Key::Return);
     fixture.send(WindowEvent::KeyPressed { text: text.clone() });
     fixture.send(WindowEvent::KeyPressRepeated { text });
@@ -1717,7 +2233,7 @@ fn two_keys_in_one_turn_reach_the_new_page() {
     turns();
     turns();
     fixture.press(Key::Delete);
-    assert_eq!(fixture.listed(), ["One-time codes", r"\bACME-\d{5}\b"]);
+    assert_eq!(fixture.listed(), ["Codes of six digits", r"\bACME-\d{5}\b"]);
 }
 
 #[test]
@@ -1739,7 +2255,7 @@ fn only_the_rules_in_view_are_drawn() {
     );
 
     fixture.press(Key::End);
-    let last = fixture.part(AccessibleRole::Button, "Bank account numbers");
+    let last = fixture.part(AccessibleRole::Button, "Bank account numbers (IBAN)");
     let end = last.absolute_position().y + last.size().height;
     assert!(end < 440.0 - 32.0, "{end}");
     fixture.times(10, Key::UpArrow);
@@ -1754,13 +2270,13 @@ fn the_keys_stay_where_they_are_when_the_rules_change() {
     let fixture = Fixture::new(lived_in());
     fixture.enter("text");
     fixture.press(Key::DownArrow);
-    fixture.desk.borrow_mut().loaded.settings.skip_patterns[1].app = Some("signal.exe".into());
-    let rules = fixture.rules();
-    fixture.desk.borrow_mut().refresh(&rules);
-    turns();
+    // Written by hand in the settings file, so it is a new rule at the same place.
+    let mut settings = fixture.settings();
+    settings.skip_patterns[1].app = Some("signal.exe".into());
+    fixture.change_elsewhere(settings);
     let rule = fixture.part(
         AccessibleRole::ListItem,
-        "One-time codes, only in signal.exe",
+        "Codes of six digits, only in signal.exe",
     );
     assert_eq!(rule.accessible_item_selected(), Some(true));
     fixture.press(Key::Delete);
@@ -1768,14 +2284,11 @@ fn the_keys_stay_where_they_are_when_the_rules_change() {
 
     // On the last line of a list that gets shorter they go to what is the last line then.
     fixture.press(Key::End);
-    let ids = fixture.desk.borrow().ids["skip-patterns"].clone();
-    for id in ids {
-        fixture.desk.borrow_mut().remove(id);
-    }
-    fixture.desk.borrow_mut().refresh(&fixture.rules());
-    turns();
+    let mut settings = fixture.settings();
+    settings.skip_patterns.clear();
+    fixture.change_elsewhere(settings);
     fixture.press(Key::Return);
-    assert_eq!(fixture.listed(), ["Bank account numbers"]);
+    assert_eq!(fixture.listed(), ["Bank account numbers (IBAN)"]);
 }
 
 #[test]
@@ -1938,7 +2451,7 @@ fn a_screen_reader_gets_lists_with_their_rows() {
             .unwrap()
             .starts_with("Saves nothing whose text")
     );
-    let sample = fixture.part(AccessibleRole::Button, "Bank account numbers");
+    let sample = fixture.part(AccessibleRole::Button, "Bank account numbers (IBAN)");
     assert_eq!(
         sample.accessible_description().unwrap(),
         "DE02 1203 0000 0000 2020 51"
@@ -1983,10 +2496,665 @@ fn everything_stays_inside_the_smallest_window() {
             assert!(end <= 481.0, "{kind}: {:?} ends at {end}", element.id());
         }
     }
+    // Each row that the keys are on is there with all of its height.
+    for (kind, lists) in KINDS {
+        fixture.enter(kind);
+        if kind == "clean" {
+            fixture.times(CLEAN_SWITCHES.len(), Key::Tab);
+        }
+        let mut rules = fixture.desk.borrow().all(lists[0]).len();
+        while rules > 0 {
+            let rows = fixture.all(AccessibleRole::ListItem).into_iter();
+            let mut rows = rows.filter(|row| row.absolute_position().x > 192.0);
+            let row = rows.find(|row| row.accessible_item_selected() == Some(true));
+            let row = row.unwrap_or_else(|| panic!("{kind}: the row is out of sight"));
+            let top = row.absolute_position().y;
+            let end = top + row.size().height;
+            assert!(top >= 49.0 && end <= 260.0 - 33.0, "{kind}: {top} to {end}");
+            fixture.press(Key::DownArrow);
+            rules -= 1;
+        }
+        fixture.press(Key::Home);
+        fixture.press(Key::Return);
+        let field = &fixture.all(AccessibleRole::TextInput)[0];
+        let end = field.absolute_position().y + field.size().height.min(24.0);
+        assert!(end <= 260.0 - 33.0, "{kind}: a field ends at {end}");
+        fixture.press(Key::Escape);
+    }
     // The left side scrolls to the line the keys are on.
+    fixture.enter("test");
     let last = fixture.part(AccessibleRole::ListItem, "Test the rules");
     let end = last.absolute_position().y + last.size().height;
     assert!(end <= 260.0 - 33.0 - 8.0 + 0.5, "{end}");
+}
+
+#[test]
+fn leaving_hands_over_what_was_typed() {
+    let fixture = Fixture::new(Settings::default());
+    fixture.enter("text");
+    fixture.press(Key::Return);
+    fixture.write("ACME secret");
+    // The window may be gone right after it, so there is no turn to wait for.
+    fixture.frame.invoke_leave();
+    assert_eq!(fixture.settings().skip_patterns, [pattern("ACME secret")]);
+    turns();
+    assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 0);
+    assert_eq!(fixture.settings().skip_patterns, [pattern("ACME secret")]);
+
+    // A new rule without a text goes, and recording was never paused because of it.
+    fixture.frame.invoke_open();
+    fixture.enter("apps");
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    let desk = &fixture.desk;
+    assert_eq!(desk.borrow().all("only-apps").len(), 1);
+    assert!(!desk.borrow().compiled.paused());
+    fixture.frame.invoke_leave();
+    assert_eq!(desk.borrow().all("only-apps").len(), 0);
+
+    // Opening leaves first, for a window that was dropped without it.
+    fixture.frame.invoke_open();
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.write("KeePassXC.exe");
+    fixture.frame.invoke_open();
+    assert_eq!(fixture.settings().skip_apps, ["KeePassXC.exe"]);
+    turns();
+    assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 0);
+    assert_eq!(fixture.spot(), RuleSpot::Kind);
+}
+
+#[test]
+fn another_window_in_front_keeps_the_rule_open() {
+    let fixture = Fixture::new(Settings::default());
+    fixture.enter("text");
+    fixture.press(Key::Return);
+    fixture.write("ACME");
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    assert_eq!(fixture.settings().skip_patterns, [pattern("ACME")]);
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.write(" secret");
+    assert_eq!(fixture.spot(), RuleSpot::Draft);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().skip_patterns, [pattern("ACME secret")]);
+}
+
+#[test]
+fn only_a_rule_with_something_in_it_is_saved() {
+    let folder = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(Settings::default());
+    let saved = || {
+        fixture
+            .desk
+            .borrow_mut()
+            .loaded
+            .save(folder.path())
+            .unwrap();
+        Settings::load(folder.path()).settings
+    };
+    fixture.enter("apps");
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(saved(), Settings::default());
+    fixture.press(Key::Escape);
+
+    // One that cannot be used is written as it is, or a restart would end the pause.
+    fixture.enter("text");
+    fixture.press(Key::Return);
+    fixture.write("invoice (");
+    fixture.press(Key::Return);
+    assert_eq!(saved().skip_patterns, [pattern("invoice (")]);
+}
+
+#[test]
+fn the_footer_tells_a_change_from_none() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    assert_eq!(fixture.spot(), RuleSpot::Rule);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.spot(), RuleSpot::Inside);
+    fixture.write("Signal");
+    assert_eq!(fixture.spot(), RuleSpot::Draft);
+    fixture.press(Key::Escape);
+    // The old text is back and the rule still open.
+    assert_eq!(fixture.spot(), RuleSpot::Inside);
+    let field = fixture.part(AccessibleRole::TextInput, "App");
+    assert_eq!(field.accessible_value().unwrap(), "KeePassXC.exe");
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.spot(), RuleSpot::Rule);
+    assert_eq!(fixture.settings(), lived_in());
+
+    fixture.enter("formats");
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.spot(), RuleSpot::Part);
+    fixture.times(6, Key::Tab);
+    assert_eq!(fixture.spot(), RuleSpot::Remove);
+}
+
+#[test]
+fn a_removed_rule_can_be_put_back() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    let undo = "Removed \u{201c}KeePassXC.exe\u{201d}. Undo";
+    let is_there = |label: &str| {
+        let buttons = fixture.labels(AccessibleRole::Button);
+        buttons.iter().any(|button| button == label)
+    };
+    let row = fixture.part(AccessibleRole::ListItem, "KeePassXC.exe");
+    let place = row.absolute_position().y;
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.settings().skip_apps, ["1Password.exe", "mstsc.exe"]);
+    let line = fixture.part(AccessibleRole::Button, undo);
+    assert!((line.absolute_position().y - place).abs() < 4.0);
+    fixture.click(&line);
+    assert_eq!(fixture.settings(), lived_in());
+    assert!(!is_there(undo));
+    let row = fixture.part(AccessibleRole::ListItem, "KeePassXC.exe");
+    assert_eq!(row.accessible_item_selected(), Some(true));
+
+    // The last one, with the keys.
+    fixture.times(2, Key::DownArrow);
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.settings().skip_apps.len(), 2);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.spot(), RuleSpot::Undo);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings(), lived_in());
+    assert_eq!(fixture.spot(), RuleSpot::Rule);
+
+    // Another kind in between does not matter, but the next change does.
+    fixture.press(Key::Delete);
+    let undo = "Removed \u{201c}mstsc.exe\u{201d}. Undo";
+    fixture.enter("text");
+    fixture.enter("apps");
+    assert!(is_there(undo));
+    fixture.press(Key::Return);
+    fixture.write("Signal.exe");
+    assert!(is_there(undo));
+    fixture.press(Key::Return);
+    assert!(!is_there(undo));
+
+    fixture.press(Key::Delete);
+    assert!(is_there("Removed \u{201c}Signal.exe\u{201d}. Undo"));
+    fixture.frame.invoke_leave();
+    fixture.frame.invoke_open();
+    turns();
+    assert!(
+        !fixture
+            .labels(AccessibleRole::Button)
+            .iter()
+            .any(|b| b.ends_with("Undo"))
+    );
+
+    // What an open rule holds comes back with it.
+    fixture.enter("formats");
+    fixture.press(Key::Return);
+    fixture.times(7, Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().app_formats.len(), 1);
+    fixture.click(&fixture.pointer_word("Undo"));
+    assert_eq!(fixture.settings().app_formats, lived_in().app_formats);
+}
+
+#[test]
+fn the_key_that_deletes_letters_spares_the_rule() {
+    let fixture = Fixture::new(lived_in());
+    fixture.frame.global::<Keys>().set_is_mac(true);
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.press(Key::End);
+    fixture.hit(Key::Backspace);
+    fixture.hit(Key::Return);
+    fixture.hit(Key::Backspace);
+    wait(500);
+    fixture.hit(Key::Backspace);
+    assert_eq!(fixture.settings().skip_apps[0], "KeePassXC.ex");
+    // A second later it is meant.
+    wait(1_000);
+    fixture.hit(Key::Backspace);
+    assert_eq!(fixture.settings().skip_apps, ["1Password.exe", "mstsc.exe"]);
+}
+
+#[test]
+fn a_rule_closes_when_the_keys_leave_it_upwards() {
+    let fixture = Fixture::new(lived_in());
+    for kind in ["apps", "text"] {
+        fixture.enter(kind);
+        fixture.press(Key::Return);
+        assert!(!fixture.all(AccessibleRole::TextInput).is_empty());
+        fixture.press(Key::Backtab);
+        assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 0, "{kind}");
+        assert_eq!(fixture.spot(), RuleSpot::Rule);
+        let rows = fixture.all(AccessibleRole::ListItem).into_iter();
+        let marked = rows.filter(|row| row.accessible_item_selected() == Some(true));
+        // The kind on the left and the rule. The other lists have their own.
+        assert!(marked.count() >= 2);
+    }
+    assert_eq!(fixture.settings(), lived_in());
+}
+
+#[test]
+fn a_second_click_or_enter_confirms_nothing_new() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("text");
+    let twice = |role: AccessibleRole, label: &str| {
+        wait(500);
+        fixture.click_times(&fixture.part(role, label), 2);
+        fixture.settings().skip_patterns.len()
+    };
+    // The neighbour moves up under the pointer.
+    let ready = AccessibleRole::Button;
+    assert_eq!(twice(ready, "Common access keys"), 4);
+    // The rule opens and stays open.
+    assert_eq!(twice(AccessibleRole::ListItem, "Card numbers"), 4);
+    assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 2);
+    assert_eq!(twice(ready, "Remove"), 3);
+    assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 0);
+    // The line that puts it back is where the rule was.
+    fixture.hit(Key::Tab);
+    fixture.hit(Key::Return);
+    assert_eq!(fixture.settings().skip_patterns.len(), 3);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().skip_patterns.len(), 4);
+
+    // Enter goes from the name of a kind to its first switch, and another one does not switch it.
+    fixture.enter("clean");
+    fixture.hit(Key::Return);
+    assert!(fixture.settings().clean_links);
+    fixture.press(Key::Return);
+    assert!(!fixture.settings().clean_links);
+    // The same from the app of a rule to its formats.
+    fixture.enter("formats");
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    fixture.hit(Key::Return);
+    assert_eq!(fixture.settings().app_formats, lived_in().app_formats);
+
+    // Arrows, letters and Esc wait for nothing.
+    fixture.press(Key::Escape);
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.hit("x");
+    fixture.hit(Key::Escape);
+    fixture.hit(Key::Escape);
+    fixture.hit(Key::DownArrow);
+    let row = fixture.part(AccessibleRole::ListItem, "1Password.exe");
+    assert_eq!(row.accessible_item_selected(), Some(true));
+
+    // A sentence that comes or goes moves what is below it as well.
+    wait(500);
+    let mut settings = fixture.settings();
+    settings.skip_apps[0] = "backup.exe --quiet".into();
+    fixture.change_elsewhere(settings);
+    fixture.hit(Key::Return);
+    assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 0);
+}
+
+#[test]
+fn the_test_opens_no_rule_that_has_only_just_appeared() {
+    let fixture = Fixture::new(lived_in());
+    fixture.desk.borrow_mut().slow = true;
+    fixture.test(typed("4111 1111 1111 1111"), from("Slack.exe"));
+    // While it runs, no older answer is there.
+    assert!(fixture.says("Checking\u{2026}"));
+    assert_eq!(fixture.rules().get_steps().row_count(), 0);
+    wait(500);
+    fixture.desk.borrow().show_test(&fixture.rules());
+    turns();
+    let step = fixture.part(AccessibleRole::Button, "Card numbers, Text to leave out");
+    fixture.click_times(&step, 1);
+    assert_eq!(fixture.rules().get_kind(), TEST as i32);
+    fixture.click(&step);
+    assert_eq!(fixture.rules().get_kind(), 1);
+}
+
+#[test]
+fn an_existing_rule_refuses_an_empty_text() {
+    let fixture = Fixture::new(lived_in());
+    let missing = fixture.desk.borrow().lang.say("rules.unfinished", &[]);
+    for (kind, label) in [("apps", "App"), ("text", "Pattern"), ("clean", "Pattern")] {
+        fixture.enter(kind);
+        if kind == "clean" {
+            fixture.times(CLEAN_SWITCHES.len(), Key::Tab);
+        }
+        fixture.press(Key::Return);
+        // Its old text is selected.
+        fixture.press(Key::Backspace);
+        let field = fixture.part(AccessibleRole::TextInput, label);
+        assert_eq!(field.accessible_value().unwrap(), "");
+        fixture.press(Key::Return);
+        assert!(fixture.says(&missing), "{kind}");
+        assert_eq!(fixture.settings(), lived_in());
+        fixture.press(Key::Escape);
+        assert!(!fixture.says(&missing), "{kind}");
+
+        // Without Enter it is said where the rule stands again with its old text.
+        fixture.press(Key::Escape);
+        fixture.press(Key::Return);
+        fixture.press(Key::Backspace);
+        fixture.press(Key::Backtab);
+        assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 0);
+        assert!(fixture.says(&missing), "{kind}");
+        assert_eq!(fixture.settings(), lived_in());
+    }
+    // And when the window goes away.
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.press(Key::Backspace);
+    fixture.frame.invoke_leave();
+    assert_eq!(fixture.settings(), lived_in());
+
+    // An app is no more than a part of a pattern.
+    fixture.frame.invoke_open();
+    fixture.enter("text");
+    fixture.times(2, Key::DownArrow);
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    fixture.press(Key::Backspace);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().skip_patterns[2].app, None);
+}
+
+#[test]
+fn a_part_of_an_address_is_enough() {
+    let fixture = Fixture::new(Settings::default());
+    fixture.enter("apps");
+    fixture.times(3, Key::Tab);
+    fixture.press(Key::Return);
+    let field = fixture.part(AccessibleRole::TextInput, "Web address");
+    let about = field.accessible_description().unwrap();
+    assert!(about.contains("as in example-bank.com."), "{about}");
+    fixture.write("example-bank.com");
+    fixture.press(Key::Return);
+    let desk = fixture.desk.borrow();
+    for address in [
+        "https://example-bank.com/login",
+        "https://www.example-bank.com/login",
+        "https://banking.example-bank.com",
+        "https://www.example-bank.com:8443/x",
+        "http://example-bank.com",
+    ] {
+        let source = Source {
+            page_address: Seen::Text(address.into()),
+            ..from("firefox.exe")
+        };
+        let outcome = desk.compiled.judge(typed("DE02 1203"), &source);
+        assert!(matches!(outcome, Outcome::LeftOut { .. }), "{address}");
+    }
+}
+
+#[test]
+fn unread_settings_are_no_fault_of_a_rule() {
+    let fixture = Fixture::new(lived_in());
+    fixture.unread();
+    fixture.enter("test");
+    fixture.enter("apps");
+    let lang = Lang::new("en", &[]);
+    let unread = lang.say("rules.unread-settings", &[]);
+    assert_eq!(fixture.rules().get_paused(), unread.as_str());
+    assert!(fixture.desk.borrow().compiled.paused());
+
+    // The test has the same sentence, and says it once.
+    fixture.test(typed("tulip"), from("Slack.exe"));
+    let word = fixture.part(AccessibleRole::Button, &format!("{unread} Go on"));
+    assert!(!fixture.says(&unread));
+    fixture.click(&word);
+    assert!(!fixture.desk.borrow().compiled.paused());
+    assert_eq!(fixture.rules().get_paused(), "");
+    assert!(fixture.says("This copy would be saved."));
+    assert_eq!(fixture.spot(), RuleSpot::Kind);
+
+    // A rule that cannot be used is the way out itself.
+    let mut settings = lived_in();
+    settings.skip_patterns[0].pattern = "(".into();
+    fixture.change_elsewhere(settings);
+    fixture.enter("text");
+    assert!(fixture.says(&lang.say("rules.paused", &[])));
+    assert_eq!(fixture.rules().get_go_on(), "");
+}
+
+#[test]
+fn rules_that_change_elsewhere_keep_their_ids() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    let apps = |names: &[&str]| Settings {
+        skip_apps: strings(names),
+        ..lived_in()
+    };
+    let ids = || -> Vec<i32> {
+        let desk = fixture.desk.borrow();
+        desk.all("skip-apps").iter().map(|kept| kept.id).collect()
+    };
+    let rows = || -> Vec<String> {
+        let mut rows = fixture.listed();
+        rows.truncate(rows.len() - 1);
+        rows
+    };
+    let before = ids();
+    fixture.change_elsewhere(apps(&["KeePassXC.exe", "mstsc.exe"]));
+    assert_eq!(rows(), ["KeePassXC.exe", "mstsc.exe"]);
+    assert_eq!(ids(), [before[0], before[2]]);
+    fixture.change_elsewhere(apps(&["Signal.exe", "mstsc.exe", "KeePassXC.exe"]));
+    assert_eq!(rows(), ["Signal.exe", "mstsc.exe", "KeePassXC.exe"]);
+    assert_eq!(ids()[1..], [before[2], before[0]]);
+    assert!(!before.contains(&ids()[0]));
+
+    // One gone and one new. The keys stay on their rule.
+    fixture.press(Key::Home);
+    fixture.times(2, Key::DownArrow);
+    fixture.change_elsewhere(apps(&["mstsc.exe", "Bitwarden.exe"]));
+    let row = fixture.part(AccessibleRole::ListItem, "mstsc.exe");
+    assert_eq!(row.accessible_item_selected(), Some(true));
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.settings().skip_apps, ["Bitwarden.exe"]);
+
+    // What the pointer still knows of may be gone.
+    let (rules, gone) = (fixture.rules(), before[1]);
+    rules.invoke_removed(gone);
+    rules.invoke_opened(gone);
+    assert!(!rules.invoke_edited(gone, 0, "x".into()));
+    rules.invoke_part_switched(gone, "html".into(), false);
+    rules.invoke_closed(gone);
+    rules.invoke_undone();
+    rules.invoke_undone();
+    assert_eq!(fixture.settings().skip_apps, ["mstsc.exe", "Bitwarden.exe"]);
+}
+
+#[test]
+fn spaces_belong_to_a_pattern_and_not_to_a_name() {
+    let mut settings = lived_in();
+    settings.clean_links = false;
+    settings.clean_replace = vec![CleanReplace {
+        pattern: ready("prompts").pattern.into(),
+        ..Default::default()
+    }];
+    let fixture = Fixture::new(settings);
+    fixture.enter("clean");
+    fixture.times(CLEAN_SWITCHES.len(), Key::Tab);
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Return);
+    fixture.write("_");
+    fixture.press(Key::Return);
+    fixture.write(" ");
+    fixture.press(Key::Return);
+    fixture.write(" Code.exe ");
+    fixture.press(Key::Return);
+    let rules = fixture.settings().clean_replace;
+    assert_eq!((&*rules[1].pattern, &*rules[1].replace), ("_", " "));
+    assert_eq!(rules[1].app.as_deref(), Some("Code.exe"));
+    let row = "_, becomes a space, only in Code.exe";
+    fixture.part(AccessibleRole::ListItem, row);
+    let desk = fixture.desk.borrow();
+    let spaces = |count: usize| {
+        desk.detail(&Rule::Clean(CleanReplace {
+            pattern: "\t".into(),
+            replace: " ".repeat(count),
+            app: None,
+        }))
+    };
+    assert_eq!(spaces(4), "becomes 4 spaces");
+    drop(desk);
+
+    // The space at the end of a ready-made one survives a change.
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Return);
+    fixture.press(Key::End);
+    fixture.write("x");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().clean_replace[0].pattern, r"(?m)^\$ x");
+}
+
+#[test]
+fn a_new_clean_up_rule_waits_until_it_is_closed() {
+    let fixture = Fixture::new(Settings::default());
+    fixture.enter("clean");
+    fixture.times(CLEAN_SWITCHES.len(), Key::Tab);
+    fixture.press(Key::Return);
+    fixture.write("teh (");
+    fixture.press(Key::Return);
+    // What is wrong with it is said all the same.
+    let wrong = |fixture: &Fixture| {
+        let texts = fixture.texts();
+        texts
+            .iter()
+            .any(|t| t.starts_with("This pattern cannot be read"))
+    };
+    assert!(wrong(&fixture));
+    fixture.press(Key::Backtab);
+    let field = fixture.part(AccessibleRole::TextInput, "Pattern");
+    assert_eq!(field.accessible_value().unwrap(), "teh (");
+    fixture.press(Key::End);
+    fixture.times(2, Key::Backspace);
+    fixture.press(Key::Return);
+    assert!(!wrong(&fixture));
+    let cleaned = |fixture: &Fixture| {
+        let desk = fixture.desk.borrow();
+        match desk.compiled.judge(typed("teh cat"), &from("Slack.exe")) {
+            Outcome::Save { cleaned, .. } => cleaned,
+            _ => panic!("no rule leaves it out"),
+        }
+    };
+    // Without its replacement it would only remove.
+    assert_eq!(cleaned(&fixture), None);
+    fixture.write("the");
+    fixture.press(Key::Return);
+    assert_eq!(cleaned(&fixture), None);
+    fixture.press(Key::Escape);
+    assert_eq!(cleaned(&fixture).as_deref(), Some("the cat"));
+}
+
+#[test]
+fn a_list_without_a_usable_rule_says_so() {
+    let mut settings = Settings::default();
+    settings.only_apps = strings(&["backup.exe --quiet"]);
+    let fixture = Fixture::new(settings);
+    let sentence = fixture.desk.borrow().lang.say("rules.whole-list", &[]);
+    let said = fixture.part(AccessibleRole::Text, &sentence);
+    let add = fixture.part(AccessibleRole::ListItem, "backup.exe --quiet");
+    assert!(said.absolute_position().y < add.absolute_position().y);
+    // One rule, and not one more for the list.
+    fixture.part(
+        AccessibleRole::ListItem,
+        "Apps and windows, 1 rule, 1 not used",
+    );
+}
+
+#[test]
+fn a_rule_without_a_name_is_still_called_something() {
+    let settings = Settings {
+        skip_patterns: vec![PatternRule {
+            pattern: "".into(),
+            app: Some("Slack.exe".into()),
+        }],
+        ..Default::default()
+    };
+    let fixture = Fixture::new(settings);
+    fixture.enter("text");
+    fixture.part(AccessibleRole::ListItem, "new rule, only in Slack.exe");
+}
+
+#[test]
+fn formats_written_by_hand_are_understood() {
+    let rule = |keep: &[&str], skip: &[&str]| AppFormats {
+        app: "winword.exe".into(),
+        keep: strings(keep),
+        skip: strings(skip),
+    };
+    let on = |rule: &AppFormats| -> Vec<String> {
+        let (named, _) = formats(rule);
+        let on = named.iter().filter(|(_, on)| *on);
+        on.map(|(name, _)| name.to_string()).collect()
+    };
+    assert_eq!(
+        on(&rule(&[], &["text/plain"])),
+        ["html", "rtf", "image", "files"]
+    );
+    assert_eq!(on(&rule(&[], &["text/*"])), ["image"]);
+    assert_eq!(
+        on(&rule(&["TEXT/HTML", "win:Link*"], &[])),
+        ["html", "win:Link*"]
+    );
+
+    let settings = Settings {
+        app_formats: vec![rule(&[], &["text/*"])],
+        ..Default::default()
+    };
+    let fixture = Fixture::new(settings);
+    let id = fixture.desk.borrow().all("app-formats")[0].id;
+    fixture
+        .rules()
+        .invoke_part_switched(id, "html".into(), true);
+    // The rest of what the star stood for stays out.
+    assert_eq!(
+        fixture.settings().app_formats[0].skip,
+        ["text", "rtf", "files"]
+    );
+}
+
+#[test]
+fn the_result_shows_where_the_text_changed() {
+    let settings = Settings {
+        clean_links: true,
+        ..Default::default()
+    };
+    let fixture = Fixture::new(settings);
+    let long = "The minutes of the last meeting are below. ".repeat(20);
+    let text = format!("{long}See https://a.org/x?utm_source=news today. {long}");
+    fixture.test(typed(&text), from("Slack.exe"));
+    let result = fixture.rules().get_result();
+    assert!(result.contains("See https://a.org/x today."), "{result}");
+    assert!(result.starts_with('\u{2026}') && result.ends_with('\u{2026}'));
+}
+
+/// How many pixels of the page on the right have a colour.
+fn count(picture: &[Rgb8Pixel], colour: slint::Color) -> usize {
+    let colour = Rgb8Pixel::new(colour.red(), colour.green(), colour.blue());
+    let pixels = picture.iter().enumerate();
+    pixels
+        .filter(|(at, pixel)| at % 720 > 300 && **pixel == colour)
+        .count()
+}
+
+#[test]
+fn a_match_is_marked_on_the_screen() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    NOW.set(Some(Duration::ZERO));
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let fixture = Fixture::on_this_platform(lived_in(), "en");
+    screen.set_size(PhysicalSize::new(720, 440));
+    let theme = fixture.frame.global::<Theme>();
+    theme.set_wanted(ColorScheme::Light);
+    fixture.test(typed("Card 4111 1111 1111 1111"), from("Slack.exe"));
+    let marked = count(&draw(&screen), theme.get_marked());
+    assert!(marked > 500, "{marked}");
+
+    let steps = fixture.rules().get_steps();
+    let mut step = steps.row_data(0).unwrap();
+    step.to = step.from;
+    steps.set_row_data(0, step);
+    turns();
+    assert_eq!(count(&draw(&screen), theme.get_marked()), 0);
 }
 
 struct Screen(Rc<MinimalSoftwareWindow>);
@@ -2074,21 +3242,29 @@ fn hints(fixture: &Fixture, german: bool) {
     let spot = fixture.frame.get_spot();
     let word = |en: &'static str, de: &'static str| if german { de } else { en };
     let back = ("Esc", word("back", "zur\u{fc}ck"));
+    let done = ("Esc", word("done", "fertig"));
+    let toggle = ("Enter", word("on or off", "ein oder aus"));
+    let remove = word("remove", "entfernen");
     let keys = match spot {
         RuleSpot::Rule => vec![
             ("Enter", word("change", "\u{e4}ndern")),
-            ("Delete", word("remove", "entfernen")),
+            ("Delete", remove),
             back,
         ],
         RuleSpot::Add | RuleSpot::Ready => {
             vec![("Enter", word("add", "hinzuf\u{fc}gen")), back]
         }
-        RuleSpot::Inside => vec![
-            ("Enter", word("next", "weiter")),
-            ("Esc", word("done", "fertig")),
+        RuleSpot::Undo => vec![("Enter", word("undo", "r\u{fc}ckg\u{e4}ngig")), back],
+        RuleSpot::Inside => vec![("Enter", word("next", "weiter")), done],
+        RuleSpot::Draft => vec![
+            ("Enter", word("keep", "\u{fc}bernehmen")),
+            ("Esc", word("drop", "verwerfen")),
         ],
+        RuleSpot::Part => vec![toggle, done],
+        RuleSpot::Remove => vec![("Enter", remove), done],
         RuleSpot::Kind => vec![("Enter", word("open", "\u{f6}ffnen")), back],
-        RuleSpot::Switch => vec![("Enter", word("on or off", "ein oder aus")), back],
+        RuleSpot::Notice => vec![("Enter", word("go on", "fortsetzen")), back],
+        RuleSpot::Switch => vec![toggle, back],
         RuleSpot::Step => vec![("Enter", word("show the rule", "Regel zeigen")), back],
         RuleSpot::Elsewhere => vec![back],
     };
@@ -2201,6 +3377,71 @@ fn pictures() {
                 f.press(Key::UpArrow);
                 f.press(Key::Return);
                 f.write("Signal");
+            }),
+        ),
+        (
+            "apps-removed",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(|f| {
+                f.enter("apps");
+                f.press(Key::DownArrow);
+                f.press(Key::Delete);
+            }),
+        ),
+        (
+            "apps-undo",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(|f| {
+                f.enter("apps");
+                f.press(Key::DownArrow);
+                f.press(Key::Delete);
+                f.press(Key::Tab);
+            }),
+        ),
+        (
+            "apps-refused",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(|f| {
+                f.enter("apps");
+                f.press(Key::Return);
+                f.press(Key::Backspace);
+                f.press(Key::Return);
+            }),
+        ),
+        (
+            "apps-none-usable",
+            normal,
+            "en",
+            Settings {
+                only_apps: strings(&["backup.exe --quiet"]),
+                ..Default::default()
+            },
+            Box::new(|f| f.enter("apps")),
+        ),
+        (
+            "text-unread",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(|f| {
+                f.unread();
+                f.enter("text");
+            }),
+        ),
+        (
+            "test-unread",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(|f| {
+                f.unread();
+                f.test(typed(mail), from("Thunderbird.exe"));
             }),
         ),
         (
@@ -2322,6 +3563,16 @@ fn pictures() {
             lived_in(),
             Box::new(|f| {
                 f.enter("text");
+            }),
+        ),
+        (
+            "small-broken",
+            (480, 260),
+            "de",
+            broken(),
+            Box::new(|f| {
+                f.enter("text");
+                f.press(Key::DownArrow);
             }),
         ),
         (
