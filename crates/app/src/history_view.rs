@@ -317,6 +317,11 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "Das ist keine Zeit. Geben Sie eine ganze Zahl und eine Einheit ein, zum Beispiel „3 Tage“ oder „2 Std“.",
     ),
     (
+        "time-m",
+        "“m” can mean minutes or months. Type “min” for minutes, or use days or weeks.",
+        "„m“ kann Minuten oder Monate bedeuten. Geben Sie „min“ für Minuten ein, oder verwenden Sie Tage oder Wochen.",
+    ),
+    (
         "time-zero",
         "The time has to be at least one minute.",
         "Die Zeit muss mindestens eine Minute sein.",
@@ -842,7 +847,8 @@ pub fn typed_time(typed: &str) -> Result<Duration, Say> {
     let (number, unit) = typed.split_at(end);
     let unit = unit.trim();
     let each = match unit.strip_suffix('.').unwrap_or(unit) {
-        "m" | "min" | "mins" | "minute" | "minutes" | "minuten" => MINUTE,
+        "m" => return Err(Say::new("time-m")),
+        "min" | "mins" | "minute" | "minutes" | "minuten" => MINUTE,
         "h" | "hr" | "hrs" | "hour" | "hours" | "std" | "stunde" | "stunden" => HOUR,
         "d" | "day" | "days" | "t" | "tag" | "tage" | "tagen" => DAY,
         "w" | "week" | "weeks" | "woche" | "wochen" => 7 * DAY,
@@ -1310,6 +1316,9 @@ mod tests {
         for bad in ["soon", "3", "-1 h", "1.5 h", "1 day 2 h", "3 months", "h 3"] {
             assert_eq!(secs(bad), Err("time-unknown"), "{bad}");
         }
+        // Could be months, and the clip would be gone for good.
+        assert_eq!(secs("3 m"), Err("time-m"));
+        assert_eq!(secs("3m"), Err("time-m"));
         assert_eq!(secs("0 h"), Err("time-zero"));
         assert_eq!(secs("3651 d"), Err("time-long"));
         assert_eq!(secs("99999999999999999999 d"), Err("time-long"));
