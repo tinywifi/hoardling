@@ -171,14 +171,16 @@ pub enum Error {
     NotPlain,
     /// No history that was set aside has a name like that. Nothing was deleted.
     NotSetAside,
-    /// There is a key file or an encrypted history, and nothing was changed. The
-    /// key comes from `unlock` or `unlock_with_login` in [`lock`](crate::lock), and
+    /// There is a key file or an encrypted history, and none was opened. The key
+    /// comes from `unlock` or `unlock_with_login` in [`lock`](crate::lock), and
     /// then [`Store::open_with`] is next. If `login_blob` says that the key file is
     /// missing or damaged, do not ask for a password: there may never have been one.
     NeedsPassword {
-        /// `KeyOnly` if the history is gone, or its beginning is. A new one is
-        /// started then.
+        /// `KeyOnly` if the history is gone, or its beginning is. A backup can be
+        /// put in its place then, or `open_with` starts a new one.
         found: Found,
+        /// With `KeyOnly`, where the damaged history is now, if there was one.
+        recovered_from: Option<PathBuf>,
         /// A readable copy of the history that could not be deleted. The person
         /// has to be told.
         plain_copy: Option<PathBuf>,
@@ -396,6 +398,7 @@ impl Store {
         if found != Found::Plain {
             return Err(Error::NeedsPassword {
                 found,
+                recovered_from: damaged_before(path),
                 plain_copy: lock::plain_copy(path),
             });
         }
@@ -1773,13 +1776,13 @@ fn keep_leftovers(path: &Path) -> std::io::Result<()> {
     move_history(path, &free_name(path, "left"), left)
 }
 
-// Makes room for a new history with the same key. So the key file stays, and a
-// copy goes with the old history. Returns where that is, if there was one.
+// Makes room for a backup or a new history with the same key. So the key file
+// stays, and a copy goes with the old history. Returns where that is, if there was one.
 //
 // The history itself is the only file that is renamed, and it goes once all the
 // others have their new name as well. So a crash at any point leaves it either
 // where it was or complete in its new place.
-fn set_aside_with_key(path: &Path, why: &str) -> std::io::Result<Option<PathBuf>> {
+pub(crate) fn set_aside_with_key(path: &Path, why: &str) -> std::io::Result<Option<PathBuf>> {
     let there = has_content(path);
     let left = |ending: &&&str| with_ending(path, ending).exists();
     let beside = ["-wal", "-journal"];

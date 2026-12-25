@@ -102,6 +102,7 @@ impl Rescue {
         }
         Err(Error::NeedsPassword {
             found: Found::Encrypted,
+            recovered_from: None,
             plain_copy: None,
         })
     }

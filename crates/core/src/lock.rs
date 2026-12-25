@@ -4,6 +4,7 @@
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
+use crate::store::set_aside_with_key;
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -240,9 +241,9 @@ pub enum Found {
     /// history.
     Plain,
     Encrypted,
-    /// A key file, but the history is gone or its beginning is damaged. A new one has to be
-    /// started with the key from this file. Without it, clips would be saved readable from now
-    /// on, and nobody would have asked for that.
+    /// A key file, but the history is gone or its beginning is damaged. A backup can be put in its
+    /// place, or a new one has to be started with the key from this file. Without it, clips would
+    /// be saved readable from now on, and nobody would have asked for that.
     KeyOnly,
 }
 
@@ -480,6 +481,10 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
 /// run before every opening, or a history that lost its name on a drive without hard links would
 /// be taken for a new one. After an error, the history must not be opened. If there is something to
 /// finish or undo, this program must not have it open.
+///
+/// With [`Found::KeyOnly`] the place of the history is free: what is left of it, and its log, have
+/// another name by then, together with a copy of the key file. SQLite would otherwise write that log
+/// into a backup that somebody puts there.
 pub fn clean_up(db: &Path) -> Result<Found, LockError> {
     Ok(clean_up_alone(db)?.0)
 }
@@ -492,6 +497,7 @@ pub(crate) fn clean_up_alone(db: &Path) -> Result<(Found, impl Sized), LockError
     let found = if is_encrypted(db)? {
         Found::Encrypted
     } else if !is_plain(db)? && beside(db, ".key").try_exists()? {
+        set_aside_with_key(db, "damaged")?;
         Found::KeyOnly
     } else {
         Found::Plain
