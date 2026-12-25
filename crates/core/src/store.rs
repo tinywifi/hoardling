@@ -185,7 +185,9 @@ pub enum Error {
         /// has to be told.
         plain_copy: Option<PathBuf>,
     },
-    /// What went wrong with the key or the encryption. Nothing was changed.
+    /// What went wrong with the key or the encryption, or while a history was
+    /// opened. Nothing was changed. Only `Damaged` and `KeyDoesNotFit` say
+    /// something about the history itself, so only then offer to start a new one.
     Lock(LockError),
 }
 
@@ -311,6 +313,11 @@ pub struct Opened {
     /// A readable copy of an encrypted history that could not be deleted. The
     /// person has to be told. The next opening tries again.
     pub plain_copy: Option<PathBuf>,
+    /// Anybody can read this history, although there is a key file beside it: it is
+    /// a backup that was put back, or a change was cut short. Tell the person before
+    /// the first clip is added, and then call [`Store::encrypt`], or
+    /// [`stay_readable`](crate::lock::stay_readable) if they want it so.
+    pub not_encrypted: bool,
 }
 
 /// What became of [`Store::encrypt`] or [`Store::decrypt`].
@@ -391,9 +398,15 @@ impl Store {
     /// then delete the log, and with it the clips that are only in there.
     ///
     /// An encrypted history, or a key file whose history is gone, gives
-    /// [`Error::NeedsPassword`]. [`Error::Lock`] with `InUse` means that another
-    /// Hoardling is changing the encryption: try again after a moment.
+    /// [`Error::NeedsPassword`]. All that SQLite or the drive have to say comes as
+    /// [`Error::Lock`], here and from the other calls that open a history. `InUse`
+    /// means that another Hoardling is changing the encryption: try again after a
+    /// moment.
     pub fn open(path: &Path) -> Result<Opened, Error> {
+        Self::open_readable(path).map_err(by_kind)
+    }
+
+    fn open_readable(path: &Path) -> Result<Opened, Error> {
         let (found, _alone) = clean_up(path)?;
         if found != Found::Plain {
             return Err(Error::NeedsPassword {
@@ -402,6 +415,7 @@ impl Store {
                 plain_copy: lock::plain_copy(path),
             });
         }
+        let not_encrypted = with_ending(path, ".key").try_exists()?;
         if !is_plain(path)? {
             return Err(Error::NotPlain);
         }
@@ -422,6 +436,7 @@ impl Store {
             store,
             recovered_from,
             plain_copy: None,
+            not_encrypted,
         })
     }
 
@@ -435,8 +450,11 @@ impl Store {
     /// history, or that the beginning of this one is damaged, and nobody can tell
     /// which. Nothing was changed then. The person can bring back the right key
     /// file or choose [`Store::start_anew`].
+    ///
+    /// Looks again at what is there, so it can be called after a backup was put
+    /// back. If anybody can read that one, `not_encrypted` says so.
     pub fn open_with(path: &Path, key: &DbKey) -> Result<Opened, Error> {
-        Self::open_locked(path, key, false)
+        Self::open_locked(path, key, false).map_err(by_kind)
     }
 
     /// Sets a history aside whose key does not fit, and starts a new one that is
@@ -448,15 +466,15 @@ impl Store {
     /// is forgotten, [`Store::set_aside`] and then [`Store::open`] start a new
     /// history. That one is readable, and the person has to be told.
     pub fn start_anew(path: &Path, key: &DbKey) -> Result<Opened, Error> {
-        Self::open_locked(path, key, true)
+        Self::open_locked(path, key, true).map_err(by_kind)
     }
 
     fn open_locked(path: &Path, key: &DbKey, give_up: bool) -> Result<Opened, Error> {
         let (found, alone) = clean_up(path)?;
         if found == Found::Plain && has_content(path) {
-            // Somebody has turned the encryption off in the meantime.
+            // Somebody has turned the encryption off, or put a backup back.
             drop(alone);
-            return Self::open(path);
+            return Self::open_readable(path);
         }
         // Without its key file the history could not be opened after the next
         // start, so nothing may be saved in it, and nothing moved either.
@@ -475,6 +493,7 @@ impl Store {
                         store: opened?,
                         recovered_from: None,
                         plain_copy: lock::plain_copy(path),
+                        not_encrypted: false,
                     });
                 }
             }
@@ -489,6 +508,7 @@ impl Store {
             store: Self::open_file(path, Some(key), true)?,
             recovered_from,
             plain_copy: lock::plain_copy(path),
+            not_encrypted: false,
         })
     }
 
@@ -533,7 +553,7 @@ impl Store {
             .map_err(Error::from)
             .and_then(|_alone| Self::open_file(&path, key, false));
         Changed {
-            store: store.map(|store| Store {
+            store: store.map_err(by_kind).map(|store| Store {
                 max_clip_bytes,
                 search_budget,
                 undo_ended,
@@ -1321,6 +1341,16 @@ pub(crate) fn tune(conn: &mut Connection, in_step: bool) -> rusqlite::Result<()>
 fn wait_for_lock(tries: i32) -> bool {
     std::thread::sleep(LOCK_POLL);
     tries < LOCK_POLLS
+}
+
+// While a history is opened, the kind of an error decides what the person is
+// offered.
+fn by_kind(e: Error) -> Error {
+    match e {
+        Error::Db(e) => Error::Lock(e.into()),
+        Error::Io(e) => Error::Lock(e.into()),
+        e => e,
+    }
 }
 
 // Two that start at the same moment wait for each other.
@@ -2167,10 +2197,7 @@ mod tests {
         let mut store = store.encrypt(PASSWORD).store.unwrap();
         let sql = "SELECT pageno FROM dbstat WHERE name = 'formats' AND pagetype = 'leaf'
                    ORDER BY path";
-        let page = store
-            .conn
-            .raw()
-            .query_row(sql, [], |r| r.get::<_, i64>(0));
+        let page = store.conn.raw().query_row(sql, [], |r| r.get::<_, i64>(0));
         let page = page.unwrap() as usize;
         let key = store.conn.close().unwrap();
         let mut bytes = fs::read(&path).unwrap();

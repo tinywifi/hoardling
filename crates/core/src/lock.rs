@@ -429,6 +429,13 @@ pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
     file.set("check", Some(key.check()));
     file.set("password", Some(wrap(&key, password)?));
     // A key file that is here already can be the only one of a history that was moved away.
+    keep_old_key(db)?;
+    file.write(db)?;
+    switch(db, None, Some(&key))?;
+    Ok(key)
+}
+
+fn keep_old_key(db: &Path) -> io::Result<()> {
     let present = beside(db, ".key");
     if present.try_exists()? {
         let ms = SystemTime::now()
@@ -436,13 +443,21 @@ pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
             .map_or(0, |d| d.as_millis());
         fs::rename(present, beside(db, &format!(".key.old-{ms}")))?;
     }
-    file.write(db)?;
-    switch(db, None, Some(&key))?;
-    Ok(key)
+    Ok(())
 }
 
-/// Needs a closed history and free space for a second one. If it fails, the old history is still
-/// there.
+/// Gives the key file beside a readable history another name, for a person who has been told that
+/// the history is not encrypted and wants to leave it so. It can belong to one that was moved away.
+pub fn stay_readable(db: &Path) -> Result<(), LockError> {
+    let _alone = alone(db)?;
+    if !is_plain(db)? {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+    }
+    Ok(keep_old_key(db)?)
+}
+
+/// Needs a closed history and free space for a second one, but not the key file. If it fails, the
+/// old history is still there.
 pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
     let _alone = alone(db)?;
     finish_or_undo(db)?;
@@ -450,8 +465,9 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
 }
 
 /// A readable copy beside the encrypted history that could not be deleted, for example because
-/// another program has it open. To be asked after `encrypt`, after a `decrypt` that failed, and
-/// after every `clean_up` that does not say `Plain`, which has tried again to delete it.
+/// another program has it open, or that was left because the key file is missing or damaged. To be
+/// asked after `encrypt`, after a `decrypt` that failed, and after every `clean_up` that does not
+/// say `Plain`, which has tried again to delete it.
 pub fn plain_copy(db: &Path) -> Option<PathBuf> {
     [".old", ".new"]
         .map(|suffix| beside(db, suffix))
