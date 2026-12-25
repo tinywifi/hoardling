@@ -124,7 +124,7 @@ component Held inherits VerticalLayout {
 component Description inherits Held {
     in property <Help> help;
 
-    text: root.help.description + (root.help.cost.is-empty ? "" : " " + root.help.cost);
+    text: Describe.text(root.help);
 }
 
 // The label on the left, what it is set to on the right, and sentences under both.
