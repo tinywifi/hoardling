@@ -47,6 +47,8 @@ export global ScriptList {
     in property <[ScriptRow]> rows;
     in property <ScriptWords> words;
     in-out property <int> current;
+    // The marked row is another one, or says something else.
+    callback marked-changed();
     in property <bool> off;
     in property <Help> switch-help;
     in property <Help> folder-help;
@@ -71,7 +73,7 @@ export global ScriptList {
     in property <string> asked;
     // What the lines do not show, a sentence each.
     in property <[string]> says;
-    // Something is lost, or no line shows what changes, so the answer is not filled.
+    // No line shows what changes, or all that was in the clip goes, so the answer is not filled.
     in property <bool> unseen;
     // Names the selected clip, or says that there is none.
     in property <string> selected;
@@ -269,6 +271,7 @@ export component ScriptsScreen inherits Rectangle {
     out property <bool> previewing: !ScriptList.preview.is-empty;
     property <int> count: ScriptList.rows.length;
     property <ScriptRow> marked: ScriptList.rows[ScriptList.current];
+    changed marked => { ScriptList.marked-changed(); }
     out property <bool> can-run: !root.previewing && root.count > 0 && root.marked.can-run;
     out property <bool> can-edit: !root.previewing && root.count > 0;
     out property <bool> can-switch: root.can-edit && !ScriptList.off;
@@ -281,12 +284,13 @@ export component ScriptsScreen inherits Rectangle {
         head.content-y = 0;
         later.running = true;
     }
-    // What had the focus is gone once scripts are on, or once there is a first one.
+    // What had the focus is gone once scripts are on.
     property <bool> all-off: ScriptList.off;
     changed all-off => { later.running = true; }
     property <bool> had-none: true;
     changed count => {
-        if root.had-none && root.count > 0 {
+        // A first script or the last one gone: what had the focus is no longer there.
+        if root.had-none != (root.count == 0) {
             later.running = true;
         }
         root.had-none = root.count == 0;
