@@ -801,12 +801,13 @@ pub fn hotkey_warning(warning: Warning, lang: &Lang) -> String {
         Warning::Copies => "note.hotkey-copies",
         Warning::AltGr => "note.hotkey-altgr",
         Warning::Shortcut => "note.hotkey-shortcut",
+        Warning::Field => "note.hotkey-field",
     };
     lang.say(key, &[])
 }
 
 // No full stop, like the English of `Refused`.
-fn hotkey_refusal(why: &Refused, lang: &Lang) -> String {
+pub(crate) fn hotkey_refusal(why: &Refused, lang: &Lang) -> String {
     let mut shown = "";
     let key = match why {
         Refused::NotACombination => "note.hotkey-no-combination",
@@ -1234,7 +1235,8 @@ mod tests {
     // Naming every field: a new one does not compile until it stands here.
     macro_rules! ids {
         ($($field:ident),* $(,)?) => {{
-            let Settings { $($field: _),* } = Settings::default();
+            // `scripts_off` is set beside each script, so it has no place on this screen.
+            let Settings { scripts_off: _, $($field: _),* } = Settings::default();
             [$(stringify!($field).replace('_', "-")),*]
         }};
     }
@@ -2540,7 +2542,12 @@ mod tests {
             assert_eq!(hotkey_refusal(&why, &english()), why.to_string());
             assert!(hotkey_refusal(&why, &german()) != why.to_string());
         }
-        for warning in [Warning::Copies, Warning::AltGr, Warning::Shortcut] {
+        for warning in [
+            Warning::Copies,
+            Warning::AltGr,
+            Warning::Shortcut,
+            Warning::Field,
+        ] {
             assert_eq!(hotkey_warning(warning, &english()), warning.sentence());
             assert!(hotkey_warning(warning, &german()) != warning.sentence());
         }

@@ -9,10 +9,11 @@ use toml_edit::{InlineTable, Value};
 
 const MAC: bool = cfg!(target_os = "macos");
 
-const DEFAULTS: [(&str, &str); 28] = [
+const DEFAULTS: [(&str, &str); 29] = [
     ("paste", "Enter"),
     ("paste-plain", "Shift+Enter"),
     ("delete", "Delete"),
+    ("undo-delete", if MAC { "Cmd+Z" } else { "Ctrl+Z" }),
     ("clear", "Escape"),
     ("up", "Up"),
     ("down", "Down"),
@@ -78,6 +79,11 @@ impl Keymap {
         })
     }
 
+    /// The command of a key press in the window.
+    pub fn on_press(&self, press: hotkeys::Press) -> Option<&str> {
+        self.command(&hotkeys::window_chord(press)?)
+    }
+
     /// Empty when the command has no key.
     pub fn chord(&self, id: &str) -> &str {
         self.bindings.get(id).map_or("", String::as_str)
@@ -91,13 +97,15 @@ impl Keymap {
             })?,
             None => String::new(),
         };
-        if is_typed(&chord) {
-            return Err(format!(
-                "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
-            ));
-        }
-        if ["Enter", "Numenter"].contains(&split_chord(&chord).1) && !suits_enter(id) {
-            return Err(format!("{chord} only pastes, copies or opens"));
+        match bar(id, &chord) {
+            Some(Bar::Typing) => {
+                return Err(format!(
+                    "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
+                ));
+            }
+            Some(Bar::Enter) => return Err(format!("{chord} only pastes, copies or opens")),
+            Some(Bar::Reserved) => return Err(format!("{chord} is reserved by the system")),
+            None => {}
         }
         if chord.is_empty() && default_chord(id).is_none() {
             self.bindings.remove(id);
@@ -105,6 +113,22 @@ impl Keymap {
             self.bindings.insert(id.to_string(), chord);
         }
         Ok(())
+    }
+
+    /// Binds `chord` and takes it from every other command, which are returned. Nothing changes
+    /// if it cannot be bound.
+    pub(crate) fn take_over(&mut self, id: &str, chord: &str) -> Result<Vec<String>, String> {
+        self.bind(id, Some(chord))?;
+        let others: Vec<String> = self
+            .commands_on(self.chord(id))
+            .into_iter()
+            .filter(|other| *other != id)
+            .map(str::to_string)
+            .collect();
+        for other in &others {
+            self.bind(other, None)?;
+        }
+        Ok(others)
     }
 
     /// Keys with more than one command. The first command named is the one that runs: a key that
@@ -277,6 +301,8 @@ pub enum Warning {
     Copies,
     AltGr,
     Shortcut,
+    /// Only for a key of the window.
+    Field,
 }
 
 impl Warning {
@@ -289,6 +315,9 @@ impl Warning {
                 "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
             }
             Warning::Shortcut => "Other apps lose this shortcut while Hoardling runs.",
+            Warning::Field => {
+                "The search field uses this key to edit, and will no longer get it in Hoardling."
+            }
         }
     }
 }
@@ -367,11 +396,42 @@ fn can_be_registered(key: &str) -> bool {
     }
 }
 
-// Whatever types a character belongs to the search field.
+/// Why a chord cannot be a key of the window for one command.
+pub(crate) enum Bar {
+    Typing,
+    Enter,
+    Reserved,
+}
+
+pub(crate) fn bar(id: &str, chord: &str) -> Option<Bar> {
+    if is_typed(chord) {
+        Some(Bar::Typing)
+    } else if ["Alt+F4", "Cmd+Q"].contains(&chord) {
+        Some(Bar::Reserved)
+    } else if ["Enter", "Numenter"].contains(&split_chord(chord).1) && !suits_enter(id) {
+        Some(Bar::Enter)
+    } else {
+        None
+    }
+}
+
+/// What a key of the window takes from the search field, unless it is the command's own.
+pub fn window_warning(id: &str, chord: &str) -> Option<Warning> {
+    let held = if cfg!(target_os = "macos") {
+        "Cmd+"
+    } else {
+        "Ctrl+"
+    };
+    let (holds, key) = split_chord(chord);
+    let edits = holds == held && ["A", "C", "V", "X", "Z"].contains(&key);
+    (edits && default_chord(id) != Some(chord)).then_some(Warning::Field)
+}
+
+// Whatever types a character, moves the cursor or leaves the field belongs to the search field.
 fn is_typed(chord: &str) -> bool {
     let (held, key) = split_chord(chord);
     let on_number_pad = |rest: &str| !["enter", "lock"].contains(&rest);
-    let types = key == "Space"
+    let types = ["Space", "Tab", "Backspace", "Left", "Right"].contains(&key)
         || key.chars().count() == 1
         || key.strip_prefix("Num").is_some_and(on_number_pad);
     ["", "Shift+"].contains(&held) && types
@@ -688,11 +748,38 @@ mod tests {
             "Alt+7",
             "Ctrl+Num5",
             "F5",
-            "Shift+Tab",
+            "Ctrl+Tab",
             "Insert",
         ] {
             assert!(map.bind("keep", Some(fine)).is_ok(), "{fine}");
         }
+    }
+
+    #[test]
+    fn keys_that_the_window_needs_are_refused_or_warned_about() {
+        let mut keys = Keymap::default();
+        for chord in [
+            "Tab",
+            "Shift+Tab",
+            "Backspace",
+            "Left",
+            "Shift+Right",
+            "Alt+F4",
+            "Cmd+Q",
+        ] {
+            assert!(keys.bind("delete", Some(chord)).is_err(), "{chord}");
+        }
+        assert!(keys.bind("delete", Some("Ctrl+Backspace")).is_ok());
+        let held = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        for key in ["A", "C", "V", "X", "Z"] {
+            let chord = format!("{held}+{key}");
+            assert_eq!(window_warning("delete", &chord), Some(Warning::Field));
+        }
+        assert_eq!(window_warning("delete", &format!("{held}+B")), None);
     }
 
     #[test]
@@ -718,15 +805,23 @@ mod tests {
 
     #[test]
     fn default_key_table_is_complete() {
-        let (first, last, keep, preview, settings) = if cfg!(target_os = "macos") {
-            ("Cmd+Up", "Cmd+Down", "Cmd+K", "Cmd+P", "Cmd+,")
+        let (first, last, keep, preview, settings, undo) = if cfg!(target_os = "macos") {
+            ("Cmd+Up", "Cmd+Down", "Cmd+K", "Cmd+P", "Cmd+,", "Cmd+Z")
         } else {
-            ("Ctrl+Home", "Ctrl+End", "Ctrl+K", "Ctrl+P", "Ctrl+,")
+            (
+                "Ctrl+Home",
+                "Ctrl+End",
+                "Ctrl+K",
+                "Ctrl+P",
+                "Ctrl+,",
+                "Ctrl+Z",
+            )
         };
         let expect = [
             ("paste", "Enter"),
             ("paste-plain", "Shift+Enter"),
             ("delete", "Delete"),
+            ("undo-delete", undo),
             ("clear", "Escape"),
             ("up", "Up"),
             ("down", "Down"),
@@ -776,7 +871,12 @@ mod tests {
         let mut map = Keymap::default();
         map.bind("text-upper", Some("Ctrl+Alt+Shift+Cmd+F12"))
             .unwrap();
-        map.bind("text-lower", Some("Shift+Tab")).unwrap();
+        let back = if MAC {
+            "Shift+Cmd+Tab"
+        } else {
+            "Ctrl+Shift+Tab"
+        };
+        map.bind("text-lower", Some(back)).unwrap();
         let taken = if MAC { "Shift+Cmd+4" } else { "Ctrl+Shift+4" };
         map.bind("text-title", Some(taken)).unwrap();
         for (text, names, id) in [
@@ -799,7 +899,7 @@ mod tests {
             ("3".into(), "main alt", None),
             ("0".into(), "main", None),
             (Key::F12.into(), "main other alt shift", Some("text-upper")),
-            (Key::Backtab.into(), "shift", Some("text-lower")),
+            (Key::Backtab.into(), "main shift", Some("text-lower")),
             (Key::Shift.into(), "shift", None),
             (Key::SysReq.into(), "", None),
             ("ab".into(), "", None),

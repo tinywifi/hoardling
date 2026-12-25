@@ -11,6 +11,7 @@
 //! - There is no process left to watch, and the file did not change for
 //!   `IDLE_LIMIT`.
 
+use crate::lang::Lang;
 use hoardling_core::{Kind, is_png};
 use hoardling_sys::volume::make_private;
 use std::fmt;
@@ -51,7 +52,6 @@ pub enum Status {
     Finished(Vec<PathBuf>),
 }
 
-#[derive(Debug)]
 pub enum Error {
     /// Only text and PNG images can be edited, and only within the size limit.
     Unsupported,
@@ -65,31 +65,47 @@ pub enum Error {
     TooLarge(PathBuf),
 }
 
+impl Error {
+    /// What the person reads. It names the file that stays, so it must not go into a log.
+    pub fn sentence(&self, lang: &Lang) -> String {
+        use io::ErrorKind::{InvalidInput, QuotaExceeded, StorageFull, Unsupported};
+        let (key, path) = match self {
+            Error::Unsupported => ("external.unsupported", None),
+            Error::Folder(e) => match e.kind() {
+                StorageFull | QuotaExceeded => ("external.full", None),
+                Unsupported => ("external.not-private", None),
+                _ => ("external.no-file", None),
+            },
+            Error::Start(e) if e.kind() == InvalidInput => ("external.batch-file", None),
+            Error::Start(_) => ("external.no-program", None),
+            Error::NotUtf8(path) => ("external.not-utf8", Some(path)),
+            Error::NotPng(path) => ("external.not-png", Some(path)),
+            Error::TooLarge(path) => ("external.too-large", Some(path)),
+        };
+        let path = path.map_or(String::new(), |path| path.display().to_string());
+        lang.say(key, &[("path", &path)])
+    }
+}
+
+/// For the log, so it leaves out the path.
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unsupported => write!(
-                f,
-                "only text and images within the size limit can be edited"
-            ),
+            Error::Unsupported => {
+                f.write_str("only text and images within the size limit can be edited")
+            }
             Error::Folder(e) => write!(f, "cannot make a private file for editing: {e}"),
             Error::Start(e) => write!(f, "cannot start the editor: {e}"),
-            Error::NotUtf8(path) => write!(
-                f,
-                "the saved text is not UTF-8, so the clip was not changed. It is still in {}",
-                path.display()
-            ),
-            Error::NotPng(path) => write!(
-                f,
-                "the saved image is not a PNG, so the clip was not changed. It is still in {}",
-                path.display()
-            ),
-            Error::TooLarge(path) => write!(
-                f,
-                "the saved file is too large, so the clip was not changed. It is still in {}",
-                path.display()
-            ),
+            Error::NotUtf8(_) => f.write_str("the text saved in the editor is not UTF-8"),
+            Error::NotPng(_) => f.write_str("the image saved in the editor is not a PNG"),
+            Error::TooLarge(_) => f.write_str("the file saved in the editor is too large"),
         }
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self}")
     }
 }
 
@@ -648,8 +664,9 @@ mod system {
         let full = std::path::absolute(program)?;
         let is = |e: &str| full.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
         if is("bat") || is("cmd") {
-            return Err(io::Error::other(
-                "a batch file runs in a command shell, choose the program itself",
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a batch file runs in a command shell",
             ));
         }
         Ok(Some(Command::new(program).arg(file).spawn()?.into()))
@@ -930,7 +947,10 @@ pub(crate) mod tests {
         desk.save(b"caf\xe9 au lait");
         let error = desk.settled().unwrap_err();
         assert!(matches!(&error, Error::NotUtf8(path) if *path == file));
-        assert!(error.to_string().contains(&file.display().to_string()));
+        for code in ["en", "de"] {
+            let sentence = error.sentence(&Lang::new(code, &[]));
+            assert!(sentence.ends_with(&format!(": {}", file.display())));
+        }
         desk.quiet(SECOND);
 
         desk.end_process();
@@ -938,6 +958,82 @@ pub(crate) mod tests {
         drop(desk.session);
         assert_eq!(fs::read(&file).unwrap(), b"caf\xe9 au lait");
         assert_eq!(sweep(desk.dir.path(), LIMIT).unwrap(), [file]);
+    }
+
+    #[test]
+    fn a_person_reads_the_path_in_their_language_and_a_log_never_has_it() {
+        let path = || PathBuf::from("/home/ada/secret/clip.txt");
+        let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
+        for (error, english, german) in [
+            (
+                Error::NotUtf8(path()),
+                "not UTF-8 text",
+                "kein Text in UTF-8",
+            ),
+            (Error::NotPng(path()), "not a PNG image", "kein PNG-Bild"),
+            (Error::TooLarge(path()), "larger than", "größer als"),
+        ] {
+            for (lang, words) in [(&en, english), (&de, german)] {
+                let sentence = error.sentence(lang);
+                assert!(sentence.contains(words), "{sentence}");
+                assert!(sentence.contains("/home/ada/secret/clip.txt"), "{sentence}");
+            }
+            for logged in [error.to_string(), format!("{error:?}")] {
+                assert!(!logged.contains("ada"), "{logged}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clip_that_cannot_be_opened_is_told_why() {
+        use io::ErrorKind::{InvalidInput, NotFound, PermissionDenied, StorageFull, Unsupported};
+        let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
+        for (error, english, german) in [
+            (Error::Unsupported, "Only text and", "nur Text und"),
+            (
+                Error::Folder(StorageFull.into()),
+                "disk is full",
+                "Datenträger ist voll",
+            ),
+            (
+                Error::Folder(Unsupported.into()),
+                "other accounts",
+                "anderen Konten",
+            ),
+            (
+                Error::Folder(PermissionDenied.into()),
+                "not be written",
+                "nicht in eine Datei",
+            ),
+            (
+                Error::Start(InvalidInput.into()),
+                "batch file",
+                "Batchdatei",
+            ),
+            (
+                Error::Start(NotFound.into()),
+                "Choose a program",
+                "ein Programm aus",
+            ),
+        ] {
+            assert!(error.sentence(&en).contains(english), "{error}");
+            assert!(error.sentence(&de).contains(german), "{error}");
+        }
+        // They name a setting, which must still be called that.
+        let setting = crate::help::entry("outside-editor").unwrap();
+        for kind in [InvalidInput, NotFound] {
+            let error = Error::Start(kind.into());
+            assert!(
+                error
+                    .sentence(&en)
+                    .contains(&format!("“{}”", en.label(setting)))
+            );
+            assert!(
+                error
+                    .sentence(&de)
+                    .contains(&format!("„{}“", de.label(setting)))
+            );
+        }
     }
 
     #[test]
@@ -1502,7 +1598,7 @@ pub(crate) mod tests {
             let Err(Error::Start(e)) = result else {
                 panic!("{name} was started");
             };
-            assert!(e.to_string().contains("batch"), "{name}: {e}");
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{name}: {e}");
         }
     }
 
