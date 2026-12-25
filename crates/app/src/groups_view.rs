@@ -277,7 +277,7 @@ pub enum Target {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Label {
-    /// The path of a group.
+    /// The name of a group, with a number if another one looks the same.
     Group(String),
     Say(Say),
 }
@@ -287,6 +287,11 @@ pub enum Label {
 pub struct Choice {
     pub target: Target,
     pub label: Label,
+    /// The path of the group around it, empty at the top level.
+    pub around: String,
+    pub depth: usize,
+    /// Groups inside it, at every depth.
+    pub inside: u64,
     /// Clips in the group and in the groups inside it, which is what opening it shows.
     pub clips: u64,
     pub open: bool,
@@ -305,6 +310,13 @@ pub enum Pick {
     Delete,
     MoveClips(Vec<ClipId>),
     Active,
+}
+
+impl Pick {
+    /// Whether a name that no group has makes one.
+    fn makes(&self) -> bool {
+        matches!(self, Pick::Open | Pick::MoveClips(_) | Pick::Active)
+    }
 }
 
 /// What a typed name is for.
@@ -425,9 +437,9 @@ struct Node {
     /// Where the groups inside it end. They follow it in the list.
     end: usize,
     total: u64,
-    name: String,
-    path: String,
-    /// The names of the path, folded.
+    /// The names that are shown, from the top down to its own.
+    line: Vec<String>,
+    /// The same names folded and without the numbers.
     parts: Vec<String>,
 }
 
@@ -450,26 +462,24 @@ impl Groups {
             if name.is_empty() {
                 name = no_name.to_string();
             }
-            let (mut path, mut parts) = (name.clone(), Vec::new());
-            if let Some(&parent) = group.parent.as_ref().and_then(|p| at.get(p)) {
-                let parent: &Node = &nodes[parent];
-                path = format!("{}{BETWEEN}{name}", parent.path);
-                parts = parent.parts.clone();
-            }
+            let above = group.parent.as_ref().and_then(|p| at.get(p));
+            let (mut line, mut parts) = above.map_or_else(Default::default, |&i: &usize| {
+                (nodes[i].line.clone(), nodes[i].parts.clone())
+            });
             parts.push(fold(&name));
-            let plain = path.clone();
+            line.push(name.clone());
+            let own = line.len() - 1;
             let mut number = 1;
-            while !shown.insert(path.clone()) {
+            while !shown.insert(line.join(BETWEEN)) {
                 number += 1;
-                path = format!("{plain} ({number})");
+                line[own] = format!("{name} ({number})");
             }
             at.insert(group.id, nodes.len());
             nodes.push(Node {
                 end: nodes.len() + 1,
                 total: u64::from(group.clips),
                 group,
-                name,
-                path,
+                line,
                 parts,
             });
         }
@@ -486,6 +496,11 @@ impl Groups {
 
     fn node(&self, id: GroupId) -> Option<&Node> {
         self.at.get(&id).map(|&i| &self.nodes[i])
+    }
+
+    /// How many groups are inside it, at every depth.
+    fn inside(&self, node: &Node) -> u64 {
+        (node.end - self.at[&node.group.id] - 1) as u64
     }
 
     /// Whether `inner` is `outer` or inside it.
@@ -547,19 +562,21 @@ impl Groups {
         if path.iter().all(|n| n.trim().is_empty()) {
             return Ok(None);
         }
-        let missing =
-            || Say::new("group-active-missing").with("group", one_line(&path.join(BETWEEN)));
-        self.find(path).map(Some).ok_or_else(missing)
+        self.find(path).map(Some).ok_or_else(|| {
+            let names = path.iter().map(|n| one_line(n));
+            let line: Vec<String> = names.filter(|n| !n.is_empty()).collect();
+            Say::new("group-active-missing").with("group", self::path(&line))
+        })
     }
 
     /// What the footer says as long as a group for new clips is set.
     pub fn footer(&self, collects: Option<GroupId>) -> Option<Say> {
         let node = self.node(collects?)?;
-        Some(Say::new("group-footer").with("group", &node.path))
+        Some(Say::new("group-footer").with("group", path(&node.line)))
     }
 
-    fn label(&self, id: GroupId) -> &str {
-        self.node(id).map_or("", |n| &n.path)
+    fn label(&self, id: GroupId) -> String {
+        self.node(id).map_or_else(String::new, |n| path(&n.line))
     }
 
     pub fn title(&self, pick: &Pick) -> Say {
@@ -617,22 +634,25 @@ impl Groups {
         }
     }
 
-    // A group of this name, in other letters too, directly inside `parent`.
+    // Whether a group has this folded name directly inside `parent`.
     // shortcut: looks at every group, so the targets of a move cost groups squared; index by
     // parent if thousands of groups ever make typing slow.
     fn taken(&self, parent: Option<GroupId>, name: &str, but: Option<GroupId>) -> bool {
-        let name = fold(name);
         self.nodes.iter().any(|n| {
-            n.group.parent == parent && Some(n.group.id) != but && n.parts.last() == Some(&name)
+            n.group.parent == parent
+                && Some(n.group.id) != but
+                && n.parts.last().is_some_and(|other| other == name)
         })
     }
 
     // Whether group `id` may be moved into `parent`.
     fn may_move(&self, id: GroupId, parent: Option<GroupId>) -> bool {
         self.node(id).is_some_and(|node| {
+            // Without its number, which it has only where it is now.
+            let name = node.parts.last();
             node.group.parent != parent
                 && !self.covers(id, parent)
-                && !self.taken(parent, &node.name, Some(id))
+                && name.is_some_and(|name| !self.taken(parent, name, Some(id)))
         })
     }
 
@@ -655,12 +675,18 @@ impl Groups {
             .split([' ', '/', '\u{203a}'])
             .filter(|w| !w.is_empty())
             .collect();
-        let choice = |node: &Node| Choice {
-            target: Target::Group(node.group.id),
-            label: Label::Group(node.path.clone()),
-            clips: node.total,
-            open: chosen.open == Some(node.group.id),
-            collects: chosen.collects == Some(node.group.id),
+        let choice = |node: &Node| {
+            let (name, around) = node.line.split_last()?;
+            Some(Choice {
+                target: Target::Group(node.group.id),
+                label: Label::Group(name.clone()),
+                around: path(around),
+                depth: around.len(),
+                inside: self.inside(node),
+                clips: node.total,
+                open: chosen.open == Some(node.group.id),
+                collects: chosen.collects == Some(node.group.id),
+            })
         };
         let mut found: Vec<(u8, &Node)> = self
             .nodes
@@ -676,6 +702,9 @@ impl Groups {
         let special = |target, say| Choice {
             target,
             label: Label::Say(say),
+            around: String::new(),
+            depth: 0,
+            inside: 0,
             clips: 0,
             open: false,
             collects: false,
@@ -685,11 +714,11 @@ impl Groups {
             let row = self.nowhere(pick, chosen);
             choices.extend(row.map(|key| special(Target::Nowhere, Say::new(key))));
         }
-        choices.extend(found.into_iter().map(|(_, n)| choice(n)));
-        let makes = matches!(pick, Pick::Open | Pick::MoveClips(_) | Pick::Active);
-        if makes && !whole.is_empty() && self.nodes.iter().all(|n| n.parts.last() != Some(&whole)) {
+        choices.extend(found.into_iter().filter_map(|(_, n)| choice(n)));
+        let named = |n: &Node| n.parts.last() == Some(&whole);
+        if pick.makes() && !whole.is_empty() && !self.nodes.iter().any(named) {
             let name = one_line(typed);
-            let say = Say::new("group-new").with("name", &name);
+            let say = Say::new("group-new").with("name", isolated(&name));
             choices.push(special(Target::New(name), say));
         }
         choices
@@ -768,18 +797,17 @@ impl Groups {
 
     // Without clips there is nothing to ask, and deleting "with clips" can be undone.
     fn delete(&self, id: GroupId) -> Step {
-        let at = self.at[&id];
-        let node = &self.nodes[at];
+        let node = &self.nodes[self.at[&id]];
         if node.total == 0 {
             return Step::Do(Change::Delete {
                 id,
                 with_clips: true,
             });
         }
-        let mut question = vec![Say::new("group-delete-ask").with("group", &node.path)];
-        let inside = node.end - at - 1;
+        let mut question = vec![Say::new("group-delete-ask").with("group", path(&node.line))];
+        let inside = self.inside(node);
         if inside > 0 {
-            question.push(Say::new("group-delete-inside").counted(inside as u64));
+            question.push(Say::new("group-delete-inside").counted(inside));
         }
         question.push(Say::new("group-delete-clips").counted(node.total));
         question.push(Say::new("group-delete-no").counted(node.total));
@@ -811,9 +839,8 @@ impl Groups {
         else {
             return None;
         };
-        let at = *self.at.get(id)?;
-        let node = &self.nodes[at];
-        let inside = (node.end - at - 1) as u64;
+        let node = self.node(*id)?;
+        let inside = self.inside(node);
         let say = if node.total > 0 {
             Say::new("group-deleted-clips").counted(node.total)
         } else if inside > 0 {
@@ -821,7 +848,7 @@ impl Groups {
         } else {
             Say::new("group-deleted")
         };
-        Some(say.with("group", &node.path))
+        Some(say.with("group", path(&node.line)))
     }
 
     fn checked(
@@ -838,8 +865,8 @@ impl Groups {
             return Err(Say::new("group-name-long").with("max", MAX_NAME.to_string()));
         }
         // The store would take it, but the two could not be told apart.
-        if self.taken(parent, &name, but) {
-            return Err(Say::new("group-name-taken").with("name", name));
+        if self.taken(parent, &fold(&name), but) {
+            return Err(Say::new("group-name-taken").with("name", isolated(&name)));
         }
         Ok(name)
     }
@@ -953,6 +980,16 @@ fn one_line(text: &str) -> String {
     words.join(" ")
 }
 
+// Keeps a name in one piece beside text that runs the other way.
+fn isolated(name: &str) -> String {
+    format!("\u{2068}{name}\u{2069}")
+}
+
+fn path(line: &[String]) -> String {
+    let names: Vec<String> = line.iter().map(|name| isolated(name)).collect();
+    names.join(BETWEEN)
+}
+
 // Letters are compared as the search of the store does it, which does not export this.
 fn fold(text: &str) -> String {
     text.chars()
@@ -1055,14 +1092,26 @@ mod tests {
         }
     }
 
+    /// What a person reads in the rows, with the groups around each group before its name.
     fn labels(choices: &[Choice]) -> Vec<String> {
         choices
             .iter()
             .map(|c| match &c.label {
-                Label::Group(path) => path.clone(),
+                Label::Group(name) if c.around.is_empty() => name.clone(),
+                Label::Group(name) => format!("{}{BETWEEN}{name}", c.around),
                 Label::Say(say) => say.english(),
             })
+            .map(|label| visible(&label))
             .collect()
+    }
+
+    fn visible(text: &str) -> String {
+        text.replace(['\u{2068}', '\u{2069}'], "")
+    }
+
+    /// `name` as it stands in a sentence or a path.
+    fn kept_apart(name: &str) -> String {
+        format!("\u{2068}{name}\u{2069}")
     }
 
     fn done(step: Result<Step, Say>) -> Change {
@@ -1087,7 +1136,7 @@ mod tests {
 
     fn joined(question: &[Say]) -> String {
         let said: Vec<String> = question.iter().map(Say::english).collect();
-        said.join(" ")
+        visible(&said.join(" "))
     }
 
     fn delete(id: GroupId, with_clips: bool) -> Change {
@@ -1108,6 +1157,7 @@ mod tests {
         };
         let choices = f.groups().choices(&Pick::Rename, "", &chosen);
         assert_eq!(labels(&choices), ["Work", "Work › Invoices"]);
+        assert_eq!(choices[1].label, Label::Group("Invoices".into()));
         // Opening a group shows the groups inside it, so they count too.
         assert_eq!(
             (choices[0].clips, choices[0].open, choices[0].collects),
@@ -1151,6 +1201,36 @@ mod tests {
     }
 
     #[test]
+    fn a_row_says_where_its_group_is_and_how_much_is_inside() {
+        let mut f = Fixture::new();
+        f.group("Work/Clients/Hofmann/Lease");
+        f.group("Work/Invoices");
+        f.group("משפחה/Photos");
+        let choices = f.groups().choices(&Pick::Rename, "", &Chosen::default());
+        let rows: Vec<_> = choices
+            .iter()
+            .map(|c| (c.label.clone(), c.around.as_str(), c.depth, c.inside))
+            .collect();
+        let work = kept_apart("Work");
+        let clients = format!("{work} › {}", kept_apart("Clients"));
+        let hofmann = format!("{clients} › {}", kept_apart("Hofmann"));
+        let family = kept_apart("משפחה");
+        let name = |name: &str| Label::Group(name.into());
+        assert_eq!(
+            rows,
+            [
+                (name("Work"), "", 0, 4),
+                (name("Clients"), work.as_str(), 1, 2),
+                (name("Hofmann"), clients.as_str(), 2, 1),
+                (name("Lease"), hofmann.as_str(), 3, 0),
+                (name("Invoices"), work.as_str(), 1, 0),
+                (name("משפחה"), "", 0, 1),
+                (name("Photos"), family.as_str(), 1, 0),
+            ]
+        );
+    }
+
+    #[test]
     fn a_last_row_makes_a_group_when_none_has_the_typed_name() {
         let mut f = Fixture::new();
         f.group("Work/Invoices");
@@ -1162,6 +1242,10 @@ mod tests {
             labels(&typed("Inv")),
             ["Work › Invoices", "New group “Inv”"]
         );
+        let Label::Say(new) = typed("Inv").remove(1).label else {
+            panic!("not a sentence");
+        };
+        assert_eq!(new.values[0].1, kept_apart("Inv"));
         assert_eq!(labels(&typed("invoices")), ["Work › Invoices"]);
         assert_eq!(typed("  ").len(), 2);
         // Only where a new group can be used.
@@ -1172,7 +1256,8 @@ mod tests {
                 == 1
         );
 
-        let target = typed("Bills").pop().unwrap().target;
+        let target = typed("Bills").remove(0).target;
+        assert_eq!(target, Target::New("Bills".into()));
         let change = done(groups.picked(&pick, &target));
         let chosen = Chosen {
             clip: Some(clip),
@@ -1276,13 +1361,41 @@ mod tests {
     }
 
     #[test]
+    fn a_twin_is_not_moved_beside_another_group_of_its_name() {
+        let mut f = Fixture::new();
+        f.store.add_group(None, "Work").unwrap();
+        let twin = f.store.add_group(None, "Work").unwrap();
+        let (other, free) = (f.group("Other"), f.group("Free"));
+        f.group("Other/Work");
+        let groups = f.groups();
+        let pick = Pick::MoveInto(twin);
+        // It is shown as "Work (2)", but its name is the same as that of the one in "Other".
+        assert_eq!(
+            labels(&groups.choices(&pick, "", &Chosen::default())),
+            ["Free", "Other › Work", "Work"]
+        );
+        assert_eq!(
+            refused(groups.picked(&pick, &Target::Group(other))),
+            "group-gone"
+        );
+        let change = done(groups.picked(&pick, &Target::Group(free)));
+        change.apply(&mut f.store).unwrap();
+        assert_eq!(f.groups().path(twin), ["Free", "Work"]);
+    }
+
+    #[test]
     fn a_group_with_nowhere_to_go_is_said_so() {
         let mut f = Fixture::new();
         let only = f.group("Only");
+        let refusal = f.groups().picked(&Pick::MoveWhich, &Target::Group(only));
         assert_eq!(
-            refused(f.groups().picked(&Pick::MoveWhich, &Target::Group(only))),
-            "group-nowhere"
+            refusal.clone().unwrap_err().english(),
+            format!(
+                "There is nowhere to move “{}” to. Make a new group, or rename the one with the same name.",
+                kept_apart("Only")
+            )
         );
+        assert_eq!(refused(refusal), "group-nowhere");
     }
 
     #[test]
@@ -1369,7 +1482,7 @@ mod tests {
 
         let change = done(f.groups().answered(work, &asked(&f.groups(), work), true));
         assert_eq!(
-            f.groups().deleted(&change).unwrap().english(),
+            visible(&f.groups().deleted(&change).unwrap().english()),
             "Deleted “Job” and 2 clips. Undo brings them back, for 10 minutes or until Hoardling quits."
         );
         change.apply(&mut f.store).unwrap();
@@ -1530,8 +1643,20 @@ mod tests {
                 .len(),
             3
         );
-        assert_eq!(groups.footer(Some(first)).unwrap().values[0].1, "Work");
-        assert_eq!(groups.footer(Some(second)).unwrap().values[0].1, "Work (2)");
+        let choices = groups.choices(&Pick::Rename, "", &Chosen::default());
+        assert_eq!(choices[4].label, Label::Group("Work (2)".into()));
+        assert_eq!(choices[5].around, kept_apart("Work (2)"));
+        // With the number everywhere, or nobody knows which one is meant.
+        for (id, name) in [(first, "Work"), (second, "Work (2)")] {
+            for say in [
+                groups.footer(Some(id)).unwrap(),
+                groups.deleted(&delete(id, true)).unwrap(),
+                groups.title(&Pick::MoveInto(id)),
+                groups.name_title(&Named::Rename(id)),
+            ] {
+                assert_eq!(say.values[0].1, kept_apart(name), "{}", say.key);
+            }
+        }
         // Left as it is, although another has the name.
         assert!(groups.named(&Named::Rename(second), "Work").is_ok());
     }
@@ -1657,6 +1782,8 @@ mod tests {
         );
         assert!(new(None, &"ä".repeat(MAX_NAME)).is_ok());
         assert_eq!(refused(new(None, "WORK ")), "group-name-taken");
+        let taken = new(None, "WORK ").unwrap_err();
+        assert_eq!(taken.values[0].1, kept_apart("WORK"));
         assert_eq!(refused(new(Some(work), "bills")), "group-name-taken");
         assert!(new(None, "Bills").is_ok());
         // Its own name, in other letters, is free.
@@ -1679,7 +1806,8 @@ mod tests {
         let change = done(f.groups().picked(&Pick::Active, &Target::Group(invoices)));
         let chosen = f.run(&change, &[], &Chosen::default());
         let footer = |f: &Fixture, chosen: &Chosen| {
-            f.groups().footer(chosen.collects).map(|say| say.english())
+            let said = f.groups().footer(chosen.collects)?.english();
+            Some(visible(&said))
         };
         assert_eq!(
             footer(&f, &chosen).unwrap(),
@@ -1709,7 +1837,7 @@ mod tests {
 
         f.store.remove_group(invoices, false).unwrap();
         let said = f.groups().at_start(&stored).unwrap_err();
-        assert!(said.english().contains("“Job › Invoices”"));
+        assert!(visible(&said.english()).contains("“Job › Invoices”"));
         // Looking for it does not make it again.
         assert_eq!(f.store.groups().unwrap().len(), 1);
     }
