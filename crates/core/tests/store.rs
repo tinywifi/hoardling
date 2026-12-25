@@ -1385,6 +1385,57 @@ fn a_history_whose_notes_cannot_be_read_is_damaged() {
     assert!(opened.store.is_damaged().unwrap());
 }
 
+#[test]
+fn free_pages_that_cannot_be_given_back_are_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let long = "filler ".repeat(2000);
+    for i in 0..30 {
+        store.add(&text(&format!("{i} {long}"), i)).unwrap();
+    }
+    let ids: Vec<ClipId> = (1..=15).map(ClipId).collect();
+    store.delete_now(&ids).unwrap();
+    drop(store);
+    // The second page says which page points to which.
+    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(4096)).unwrap();
+    file.write_all(&[0; 4096]).unwrap();
+    drop(file);
+
+    let mut store = Store::open(&path).unwrap().store;
+    let (_, end) = compact_to_the_end(&mut store);
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let free: i64 = side
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert!(free > 0, "nothing was in the way");
+    assert_eq!(end, CleanUp::Damaged);
+}
+
+#[test]
+fn a_rebuilt_index_finds_titles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 40);
+    store.set_title(ClipId(7), Some("electricity")).unwrap();
+    drop(store);
+    break_index(&path, BROKEN_INDEX[0]);
+    let mut store = Store::open(&path).unwrap().store;
+    assert_eq!(hits(&store, "filler 12"), 1);
+    assert!(index_state(&path).is_some());
+    compact_all(&mut store);
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let found: Vec<i64> = side
+        .prepare("SELECT rowid FROM clip_text WHERE clip_text MATCH 'electricity'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(found, [7]);
+}
+
 // Data that nothing can make smaller, like that of an image.
 fn image(i: u64) -> Capture {
     let mut n = i.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
