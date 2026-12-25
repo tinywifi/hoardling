@@ -743,6 +743,16 @@ ditto-encrypted = "Diese Datenbank von Ditto ist verschlüsselt. Schalten Sie di
 ditto-version = "Diese Datenbank stammt von einer Version von Ditto, die Hoardling nicht kennt. Aktualisieren Sie Ditto und Hoardling und versuchen Sie es erneut."
 unexpected = "Das hat nicht geklappt. Versuchen Sie es erneut oder wählen Sie eine andere Datei oder einen anderen Ordner."
 
+[say.transfer.export]
+hoard = "Anheften, Tastenkürzel, Ablaufzeiten und „Nach einmaligem Einfügen löschen“ werden nicht mitgespeichert."
+text = "Nur Textclips kommen in die Datei. Kopierte Bilder kommen in einen Ordner, mit der Uhrzeit im Namen."
+unencrypted = "Der Export ist nicht verschlüsselt. Wer ihn öffnen kann, kann Ihre Clips lesen."
+
+[say.transfer.export.form]
+hoard = "Export von Hoardling zum erneuten Import"
+text = "Reiner Text"
+csv = "CSV für Tabellen"
+
 [say.transfer.found]
 one = "{count} Clip gefunden."
 other = "{count} Clips gefunden."
@@ -766,3 +776,23 @@ other = "{count} Clips mit vorhandenen zusammengeführt."
 [say.transfer.skipped]
 one = "{count} Clip oder Teil eines Clips übersprungen: {reasons}."
 other = "{count} Clips oder Teile von Clips übersprungen: {reasons}."
+
+[say.transfer.export.count]
+one = "{count} Clip wird exportiert."
+other = "{count} Clips werden exportiert."
+
+[say.transfer.export.selected]
+one = "Der ausgewählte Clip ({count} Clip)"
+other = "Die ausgewählten Clips ({count} Clips)"
+
+[say.transfer.export.all]
+one = "Der ganze Verlauf ({count} Clip)"
+other = "Der ganze Verlauf ({count} Clips)"
+
+[say.transfer.export.done]
+one = "{count} Clip exportiert."
+other = "{count} Clips exportiert."
+
+[say.transfer.export.left-out]
+one = "{count} Clip ließ sich in dieser Form nicht schreiben und fehlt."
+other = "{count} Clips ließen sich in dieser Form nicht schreiben und fehlen."
