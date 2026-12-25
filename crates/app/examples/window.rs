@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use hoardling::cues::{hints, is_code, several_files};
+use hoardling::cues::{hints, is_code, row_keys, several_files};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
@@ -42,6 +42,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let window = MainWindow::new()?;
     window.global::<Theme>().set_wanted(theme);
     window.set_notice(notice.into());
+    window.set_row_keys(row_keys(&Keymap::default()));
     let mut clips = sample_clips(count);
     for (id, clip) in clips.iter_mut().enumerate() {
         clip.id = id;
@@ -138,10 +139,10 @@ impl Demo {
         }
         // The clip that was taken out is no longer the selected one, if there is another.
         let marked = |row: usize| shown.row_data(row).is_some_and(|clip| clip.row.marked);
-        if !marked(index as usize) {
-            if let Some(other) = (0..shown.row_count()).find(|row| marked(*row)) {
-                self.window.unwrap().set_selected(other as i32);
-            }
+        if !marked(index as usize)
+            && let Some(other) = (0..shown.row_count()).find(|row| marked(*row))
+        {
+            self.window.unwrap().set_selected(other as i32);
         }
         self.show_preview();
     }
@@ -189,10 +190,7 @@ impl Demo {
 
     fn show_preview(&self) {
         let window = self.window.unwrap();
-        let clip = self
-            .shown
-            .borrow()
-            .row_data(window.get_selected() as usize);
+        let clip = self.shown.borrow().row_data(window.get_selected() as usize);
         let mut preview = clip.map(|clip| clip.preview).unwrap_or_default();
         if preview.kind == PreviewKind::Image {
             let wide = window.get_preview_width() / PICTURE.0 as f32;

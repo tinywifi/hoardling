@@ -7,7 +7,7 @@ use toml_edit::{InlineTable, Value};
 
 const MAC: bool = cfg!(target_os = "macos");
 
-const DEFAULTS: [(&str, &str); 18] = [
+const DEFAULTS: [(&str, &str); 27] = [
     ("paste", "Enter"),
     ("paste-plain", "Shift+Enter"),
     ("delete", "Delete"),
@@ -27,6 +27,15 @@ const DEFAULTS: [(&str, &str); 18] = [
     ("scroll-page-down", "Alt+PageDown"),
     ("preview", if MAC { "Cmd+P" } else { "Ctrl+P" }),
     ("keep", if MAC { "Cmd+K" } else { "Ctrl+K" }),
+    ("paste-row:1", if MAC { "Cmd+1" } else { "Ctrl+1" }),
+    ("paste-row:2", if MAC { "Cmd+2" } else { "Ctrl+2" }),
+    ("paste-row:3", if MAC { "Cmd+3" } else { "Ctrl+3" }),
+    ("paste-row:4", if MAC { "Cmd+4" } else { "Ctrl+4" }),
+    ("paste-row:5", if MAC { "Cmd+5" } else { "Ctrl+5" }),
+    ("paste-row:6", if MAC { "Cmd+6" } else { "Ctrl+6" }),
+    ("paste-row:7", if MAC { "Cmd+7" } else { "Ctrl+7" }),
+    ("paste-row:8", if MAC { "Cmd+8" } else { "Ctrl+8" }),
+    ("paste-row:9", if MAC { "Cmd+9" } else { "Ctrl+9" }),
 ];
 
 /// The keys of the window, by command id. What follows a colon in an id says which one, as in
@@ -53,9 +62,17 @@ impl Keymap {
 
     /// The command for a key press in the window, given the way Slint reports it.
     pub fn pressed(&self, text: &str, held: &KeyboardModifiers) -> Option<&str> {
-        self.commands_on(&pressed_chord(text, held)?)
-            .first()
-            .copied()
+        let on = |held: &KeyboardModifiers| {
+            let ids = self.commands_on(&pressed_chord(text, held)?);
+            ids.first().copied()
+        };
+        let digit = text.starts_with(|c: char| c.is_ascii_digit());
+        on(held).or_else(|| {
+            // Shift gives a digit only on a keyboard that needs it for one, as the French one does.
+            let mut held = *held;
+            let needed = digit && std::mem::take(&mut held.shift);
+            needed.then(|| on(&held)).flatten()
+        })
     }
 
     /// Empty when the command has no key.
@@ -621,7 +638,13 @@ mod tests {
             assert_eq!(map.chord(id), chord);
             assert_eq!(map.command(chord), Some(id));
         }
-        assert_eq!(map.bindings.len(), expect.len());
+        let main = if MAC { "Cmd" } else { "Ctrl" };
+        for n in 1..=9 {
+            let (id, chord) = (format!("paste-row:{n}"), format!("{main}+{n}"));
+            assert_eq!(map.chord(&id), chord);
+            assert_eq!(map.command(&chord), Some(id.as_str()));
+        }
+        assert_eq!(map.bindings.len(), expect.len() + 9);
         for typed in ["Space", "Home", "End", "Ctrl+Delete", "Shift+Delete"] {
             assert_eq!(map.command(typed), None, "{typed}");
         }
@@ -641,6 +664,8 @@ mod tests {
         map.bind("text-upper", Some("Ctrl+Alt+Shift+Cmd+F12"))
             .unwrap();
         map.bind("text-lower", Some("Shift+Tab")).unwrap();
+        let taken = if MAC { "Shift+Cmd+4" } else { "Ctrl+Shift+4" };
+        map.bind("text-title", Some(taken)).unwrap();
         for (text, names, id) in [
             (Key::Return.into(), "", Some("paste")),
             (Key::Return.into(), "shift", Some("paste-plain")),
@@ -652,6 +677,13 @@ mod tests {
             ("P".into(), "main shift", None),
             ("p".into(), "", None),
             ("p".into(), "other", None),
+            ("3".into(), "main", Some("paste-row:3")),
+            // On a French keyboard.
+            ("3".into(), "main shift", Some("paste-row:3")),
+            ("4".into(), "main shift", Some("text-title")),
+            ("3".into(), "shift", None),
+            ("3".into(), "main alt", None),
+            ("0".into(), "main", None),
             (Key::F12.into(), "main other alt shift", Some("text-upper")),
             (Key::Backtab.into(), "shift", Some("text-lower")),
             (Key::Shift.into(), "shift", None),
@@ -692,10 +724,10 @@ mod tests {
     fn any_command_can_be_bound_and_unbound() {
         let mut map = Keymap::default();
         map.bind("text-upper", Some("Ctrl+U")).unwrap();
-        map.bind("buffer-copy:2", Some("Ctrl+2")).unwrap();
+        map.bind("buffer-copy:2", Some("Ctrl+Alt+2")).unwrap();
         map.bind("paste", None).unwrap();
         assert_eq!(map.command("Ctrl+U"), Some("text-upper"));
-        assert_eq!(map.command("Ctrl+2"), Some("buffer-copy:2"));
+        assert_eq!(map.command("Ctrl+Alt+2"), Some("buffer-copy:2"));
         assert_eq!(map.command("Enter"), None);
         assert!(map.unknown().is_empty() && map.conflicts().is_empty());
         map.bind("text-upper", None).unwrap();

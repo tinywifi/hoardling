@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::cues::hints;
+use hoardling::cues::{hints, row_keys};
 use hoardling::keymap::Keymap;
 use hoardling::{
     ClipRow, KeyHint, MainWindow, Palette, PreviewData, PreviewFile, PreviewKind, Theme,
@@ -11,8 +11,8 @@ use i_slint_backend_testing::{AccessibleLiveness, AccessibleRole, ElementHandle,
 use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{
-    Color, ComponentHandle, Image, LogicalPosition, Model, ModelRc, ModelTracker, Rgb8Pixel,
-    SharedPixelBuffer, SharedString, VecModel,
+    Color, ComponentHandle, Image, LogicalPosition, LogicalSize, Model, ModelRc, ModelTracker,
+    Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
 
 #[derive(Debug, PartialEq)]
@@ -38,6 +38,7 @@ impl Fixture {
         i_slint_backend_testing::init_no_event_loop();
         let window = MainWindow::new().unwrap();
         window.set_rows(ModelRc::new(VecModel::from(rows)));
+        window.set_row_keys(row_keys(&keys));
 
         let weak = window.as_weak();
         let map = keys.clone();
@@ -146,6 +147,20 @@ impl Fixture {
         ElementQuery::from_root(&self.window)
             .match_accessible_role(role)
             .find_all()
+    }
+
+    /// How far down the numbers are that stand in the place of the ages.
+    fn numbers(&self) -> Vec<f32> {
+        let found = ElementHandle::find_by_element_id(&self.window, "Clip::number");
+        found.map(|number| number.absolute_position().y).collect()
+    }
+
+    fn key_down(&self, key: Key) {
+        self.send(WindowEvent::KeyPressed { text: key.into() });
+    }
+
+    fn key_up(&self, key: Key) {
+        self.send(WindowEvent::KeyReleased { text: key.into() });
     }
 
     fn built_rows(&self) -> Vec<ElementHandle> {
@@ -635,6 +650,155 @@ fn the_count_never_meets_the_search() {
             assert!(label.absolute_position().x + label.size().width <= 720.0 - 16.0);
         }
     }
+}
+
+#[test]
+fn numbers_show_while_control_is_held() {
+    let wait = |ms| i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+    let fixture = Fixture::new(clips(30));
+    let spoken = fixture.texts();
+    let ages = || ElementHandle::find_by_element_id(&fixture.window, "Clip::age").count();
+    let shown = ages();
+
+    fixture.key_down(Key::Control);
+    wait(150);
+    assert_eq!(fixture.numbers().len(), 0);
+    // Windows repeats a modifier too.
+    fixture.send(WindowEvent::KeyPressRepeated {
+        text: Key::Control.into(),
+    });
+    wait(60);
+    let numbers = fixture.numbers();
+    assert_eq!(numbers.len(), 9);
+    for (n, y) in numbers.iter().enumerate() {
+        let row = fixture.top_of(&format!("clip {}, 3m", n + 1));
+        assert!((row..row + 28.0).contains(y));
+    }
+    assert_eq!(ages(), shown - 9);
+    assert_eq!(fixture.texts(), spoken, "a screen reader hears nothing");
+    // A French keyboard has the digits on Shift.
+    fixture.key_down(Key::Shift);
+    fixture.key_up(Key::Shift);
+    assert_eq!(fixture.numbers().len(), 9);
+    fixture.key_up(Key::Control);
+    assert_eq!(fixture.numbers().len(), 0);
+
+    let others = [Key::Backspace, Key::Alt, Key::RightArrow].map(SharedString::from);
+    for other in others.into_iter().chain(["c".into()]) {
+        fixture.key_down(Key::Control);
+        fixture.press(other.clone());
+        wait(1000);
+        assert_eq!(fixture.numbers().len(), 0, "{other:?}");
+        fixture.key_up(Key::Control);
+    }
+
+    fixture.key_down(Key::Control);
+    fixture.built_rows()[2].mock_single_click(PointerEventButton::Left);
+    wait(1000);
+    assert_eq!(fixture.numbers().len(), 0, "a click adds to the selection");
+    fixture.key_up(Key::Control);
+
+    for before in [100, 300] {
+        fixture.key_down(Key::Control);
+        wait(before);
+        fixture.send(WindowEvent::WindowActiveChanged(false));
+        wait(1000);
+        fixture.send(WindowEvent::WindowActiveChanged(true));
+        wait(1000);
+        assert_eq!(fixture.numbers().len(), 0, "lost after {before} ms");
+        fixture.key_up(Key::Control);
+    }
+}
+
+#[test]
+fn a_number_pastes_the_clip_in_that_row() {
+    let mut rows = clips(40);
+    for (at, row) in rows.iter_mut().enumerate() {
+        row.pinned = at < 3;
+        row.starts_section = at == 0 || at == 3;
+    }
+    let fixture = Fixture::new(rows);
+    let moves = Rc::new(RefCell::new(Vec::new()));
+    let log = moves.clone();
+    fixture
+        .window
+        .on_moved(move |index, held| log.borrow_mut().push((index, held.shift, held.control)));
+
+    let on_screen = |height: f32| {
+        let whole = |row: &ElementHandle| {
+            let top = row.absolute_position().y;
+            top > 48.0 && top + 28.0 < height - 32.0
+        };
+        let rows = fixture.built_rows().into_iter().filter(whole);
+        let mut rows: Vec<usize> = rows.map(|r| r.accessible_item_index().unwrap()).collect();
+        rows.sort();
+        rows
+    };
+    let check = |height: f32, step: &str| {
+        let rows = on_screen(height);
+        assert!(rows.len() > 3, "{step}");
+        fixture.key_down(Key::Control);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(300));
+        assert_eq!(fixture.numbers().len(), rows.len().min(9), "{step}");
+        for n in 1..=9 {
+            fixture.press(char::from(b'0' + n as u8));
+            let expected = rows.get(n - 1).map(|index| *index as i32);
+            let pasted = expected.map(|index| Call::Chosen(index, false));
+            assert_eq!(fixture.calls(), Vec::from_iter(pasted), "{n} at {step}");
+            let moved = expected.map(|index| (index, false, false));
+            assert_eq!(moves.take(), Vec::from_iter(moved));
+        }
+        fixture.key_up(Key::Control);
+        assert_eq!(on_screen(height), rows, "nothing moves");
+    };
+    for height in [440.0, 260.0] {
+        fixture.send(WindowEvent::Resized {
+            size: LogicalSize::new(720.0, height),
+        });
+        for step in 0..12 {
+            check(height, &format!("{step} times 13 px"));
+            fixture.scroll(100.0, 100.0, -13.0);
+        }
+        // These bring a row exactly to one of the edges.
+        for command in ["last", "page-up", "page-up", "page-down", "first"] {
+            fixture.window.invoke_run(command.into());
+            moves.take();
+            check(height, command);
+        }
+        fixture.scroll(100.0, 100.0, 5000.0);
+    }
+}
+
+#[test]
+fn numbers_follow_the_keys() {
+    let main = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    let mut keys = Keymap::default();
+    keys.bind("paste-row:1", None).unwrap();
+    keys.bind("paste-row:2", Some(&format!("{main}+J")))
+        .unwrap();
+    keys.bind("paste-row:3", Some("F3")).unwrap();
+    keys.bind("copy-only", Some(&format!("{main}+4"))).unwrap();
+    let labels: Vec<_> = row_keys(&keys).iter().map(String::from).collect();
+    assert_eq!(labels, ["", "J", "", "", "5", "6", "7", "8", "9"]);
+
+    let fixture = Fixture::with_keys(clips(30), keys);
+    fixture.press(Key::F3);
+    fixture.key_down(Key::Control);
+    fixture.press("1");
+    fixture.press("j");
+    fixture.key_up(Key::Control);
+    assert_eq!(
+        fixture.calls(),
+        [Call::Chosen(2, false), Call::Chosen(1, false)]
+    );
+
+    fixture.key_down(Key::Control);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(250));
+    assert_eq!(fixture.numbers().len(), 6);
 }
 
 #[test]

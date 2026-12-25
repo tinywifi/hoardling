@@ -139,6 +139,8 @@ component Sheet inherits Rectangle {
 component Clip inherits Rectangle {
     in property <ClipRow> data;
     in property <bool> selected;
+    // Stands in the place of the age while it is not empty.
+    in property <string> number;
     callback picked(modifiers: KeyboardModifiers);
     callback chosen();
 
@@ -167,6 +169,7 @@ component Clip inherits Rectangle {
         text: root.data.age;
         color: root.age-ink;
         font-weight: root.age-weight;
+        visible: root.number.is-empty;
     }
 
     QuietLabel {
@@ -174,6 +177,17 @@ component Clip inherits Rectangle {
         x: 37px;
         text: root.data.age-unit;
         color: root.age-ink;
+        font-weight: root.age-weight;
+        visible: root.number.is-empty;
+    }
+
+    if !root.number.is-empty: number := QuietLabel {
+        accessible-role: none;
+        x: 0;
+        width: 46px;
+        horizontal-alignment: right;
+        text: root.number;
+        color: root.ink;
         font-weight: root.age-weight;
     }
 
@@ -467,6 +481,9 @@ export component MainWindow inherits Window {
     // What the footer shows while there is no notice, the most important first. Without room for all
     // of them, the last ones are left out.
     in property <[KeyHint]> keys;
+    // What the first nine rows on screen show in the place of their age while Control or Cmd is held,
+    // an empty text for a row without a key.
+    in property <[string]> row-keys;
 
     // Every key press comes here first. True means that it is dealt with, false leaves it to the
     // search field. The window has no keys of its own.
@@ -484,6 +501,15 @@ export component MainWindow inherits Window {
     property <bool> held-down;
     // False once a person used the mouse in the list, so that nothing pulls it away.
     property <bool> follow: true;
+    // Control went down (Cmd on macOS), and nothing else since.
+    property <bool> control-held;
+    property <bool> numbered;
+    // The rows that are wholly on screen.
+    property <int> first-row;
+    property <int> last-row;
+    // How many rows the list has built so far, and the same once they have their place.
+    property <int> built;
+    property <int> placed;
     // What stands in for the list while it is empty. A notice may say that the search itself is wrong.
     property <string> nothing: root.rows.length > 0 ? "" : root.query.is-empty ? @tr("Nothing copied yet") : root.notice.is-empty ? @tr("No matches") : "";
 
@@ -499,9 +525,17 @@ export component MainWindow inherits Window {
     forward-focus: input;
 
     changed rows => { root.show-selection(); }
+    changed built => { root.placed = root.built; }
     changed selected => { root.show-selection(); }
     changed preview-width => { root.preview-resized(); }
     changed preview-height => { root.preview-resized(); }
+
+    Timer {
+        // Long enough to stay away from other keys with Control.
+        interval: 200ms;
+        running: root.control-held && !root.numbered;
+        triggered => { root.numbered = true; }
+    }
 
     // Does the commands that belong to the window, by their id. False leaves one to the app.
     public function run(command: string) -> bool {
@@ -555,6 +589,15 @@ export component MainWindow inherits Window {
             }
             return true;
         }
+        let number = root.number-in(command);
+        if number > 0 {
+            let index = root.first-row + number - 1;
+            if index <= root.last-row && index < root.rows.length {
+                root.pick(index, { shift: false });
+                root.chosen(index, false);
+            }
+            return true;
+        }
         if command == "delete" {
             if root.has-selection {
                 root.follow = true;
@@ -575,6 +618,10 @@ export component MainWindow inherits Window {
         return false;
     }
 
+    pure function number-in(command: string) -> int {
+        return command == "paste-row:1" ? 1 : command == "paste-row:2" ? 2 : command == "paste-row:3" ? 3 : command == "paste-row:4" ? 4 : command == "paste-row:5" ? 5 : command == "paste-row:6" ? 6 : command == "paste-row:7" ? 7 : command == "paste-row:8" ? 8 : command == "paste-row:9" ? 9 : 0;
+    }
+
     pure function label-of(clip: ClipRow) -> string {
         if clip.pinned {
             return @tr("{}, {}{}, kept", clip.line, clip.age, clip.age-unit);
@@ -588,6 +635,23 @@ export component MainWindow inherits Window {
             clips.ensure-row-visible(max(root.selected - 1, 0), ScrollBehavior.instant);
             clips.ensure-row-visible(min(root.selected + 1, root.rows.length - 1), ScrollBehavior.instant);
         }
+    }
+
+    function note-edges(first: int, last: int) {
+        if first >= 0 {
+            root.first-row = first;
+        }
+        if last >= 0 {
+            root.last-row = last;
+        }
+    }
+
+    function pick(index: int, modifiers: KeyboardModifiers) {
+        // Nothing may move under the pointer, or a double click would hit two rows.
+        root.follow = false;
+        root.control-held = false;
+        root.selected = index;
+        root.moved(index, modifiers);
     }
 
     function move(by: int, extend: bool) -> bool {
@@ -617,6 +681,15 @@ export component MainWindow inherits Window {
         // An input method still needs the keys while it composes a word.
         if !input.preedit-text.is-empty {
             return reject;
+        }
+        if event.text == Key.Control || event.text == Key.ControlR {
+            if !event.repeat {
+                root.numbered = false;
+                root.control-held = !event.modifiers.alt && !event.modifiers.meta;
+            }
+        } else if event.text != Key.Shift && event.text != Key.ShiftR {
+            // Control is held for something else. Some keyboards need Shift for a digit.
+            root.control-held = false;
         }
         let alone = !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta;
         if event.text == Key.Delete && alone && (input.has-selection || root.text-follows-cursor()) {
@@ -668,9 +741,16 @@ export component MainWindow inherits Window {
                     root.search(self.text);
                 }
                 key-pressed(event) => { return root.handle(event); }
+                key-released(event) => {
+                    if !event.modifiers.control {
+                        root.control-held = false;
+                    }
+                    return reject;
+                }
                 changed has-focus => {
                     root.follow = true;
                     if !self.has-focus {
+                        root.control-held = false;
                         root.dismissed();
                     }
                 }
@@ -696,8 +776,23 @@ export component MainWindow inherits Window {
                     accessible-item-count: root.rows.length;
                     flicked => { root.follow = false; }
 
-                    for clip[index] in root.rows: VerticalLayout {
+                    for clip[index] in root.rows: row := VerticalLayout {
+                        // Counted from the upper edge of the list, where a new row is until the list has placed it.
+                        property <length> top: self.y + clips.content-y;
+                        property <length> end: self.top + self.height;
+                        property <int> serial;
+                        property <bool> placed: root.placed >= self.serial;
+                        // The rows at both edges know whether they are cut there. A pixel does not count.
+                        property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
+                        property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == root.rows.length - 1) ? (self.top + entry.y + Theme.row < clips.height + 1px ? index : index - 1) : -1;
                         width: clips.width;
+                        init => {
+                            root.built += 1;
+                            self.serial = root.built;
+                        }
+                        changed first => { root.note-edges(self.first, self.last); }
+                        changed last => { root.note-edges(self.first, self.last); }
+
                         // Inside the list, so that rows scroll out under the lines above and below it.
                         padding-top: index == 0 ? Theme.gap : 0;
                         padding-bottom: index == root.rows.length - 1 ? Theme.gap : 0;
@@ -720,15 +815,11 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        Clip {
+                        entry := Clip {
                             data: clip;
                             selected: index == root.selected;
-                            picked(modifiers) => {
-                                // Nothing may move under the pointer, or a double click would hit two rows.
-                                root.follow = false;
-                                root.selected = index;
-                                root.moved(index, modifiers);
-                            }
+                            number: root.control-held && root.numbered && index >= root.first-row && index <= root.last-row ? root.row-keys[index - root.first-row] : "";
+                            picked(modifiers) => { root.pick(index, modifiers); }
                             chosen => { root.chosen(index, false); }
 
                             accessible-role: list-item;

@@ -1,6 +1,6 @@
 use crate::keymap::{Keymap, readable};
 use crate::{ClipRow, KeyHint, MainWindow, PreviewKind};
-use slint::{Model, ModelRc, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 
 /// The keys that do something for the selected clips, the most important first. Ask again when the
 /// rows, the selection or the search changed.
@@ -44,6 +44,27 @@ pub fn hints(window: &MainWindow, keys: &Keymap) -> ModelRc<KeyHint> {
                 _ => action.into(),
             },
         })
+    });
+    ModelRc::new(shown.collect::<VecModel<_>>())
+}
+
+/// What `row-keys` of the window takes: the digits, or whatever else is held together with Ctrl or Cmd.
+pub fn row_keys(keys: &Keymap) -> ModelRc<SharedString> {
+    let held = if cfg!(target_os = "macos") {
+        "Cmd+"
+    } else {
+        "Ctrl+"
+    };
+    let shown = (1..=9).map(|n| {
+        let id = format!("paste-row:{n}");
+        let chord = keys.chord(&id);
+        let key = chord.strip_prefix(held).unwrap_or_default();
+        let fits = key.chars().count() == 1 && keys.command(chord) == Some(&id);
+        if fits {
+            key.into()
+        } else {
+            SharedString::new()
+        }
     });
     ModelRc::new(shown.collect::<VecModel<_>>())
 }
