@@ -114,6 +114,9 @@ text = "Fügt die ausgewählten Clips mit ihrer Formatierung in die App ein, in 
 [help.paste-plain]
 label = "Als reinen Text einfügen"
 text = "Fügt nur den Text ein, ohne Schriften, Farben und Links. Bei kopierten Dateien werden die Dateipfade eingefügt."
+[help.paste-row]
+label = "Mit Nummer einfügen"
+text = "Fügt einen der ersten neun Clips ein, die zu sehen sind. Ihre Nummern erscheinen, solange Sie Strg halten (Cmd auf macOS)."
 [help.paste-enter]
 label = "Einfügen, dann Eingabetaste"
 text = "Fügt den Clip ein und drückt dann die Eingabetaste. Das kann eine Nachricht abschicken oder in einem Terminal einen Befehl ausführen."

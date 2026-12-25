@@ -12,6 +12,10 @@ export global Theme {
     out property <color> mark: dark ? #6b6962 : #8f8b82;
     out property <color> hover: dark ? #262624 : #eceae4;
     out property <color> marked: dark ? #543b29 : #ecd8cb;
+    // Behind what a search found, always with `text` on it. In a row that is marked it has to stand out
+    // from `marked`.
+    out property <color> found: dark ? #543b29 : #ebb088;
+    out property <color> found-on-marked: dark ? #825a3b : #dd9a6c;
     // Behind text that a field does not accept.
     out property <color> refused: dark ? #6b2a30 : #f4c3c3;
     // Ink for what went wrong, on the surface, under the pointer and on on-accent. A word says it too.
@@ -20,6 +24,8 @@ export global Theme {
     // still do.
     out property <color> accent: dark ? #e58a4e : #a84813;
     out property <color> on-accent: dark ? #1c1c1a : #ffffff;
+    // Behind a match in the selected row. Always away from the text on it, so that it stays legible.
+    out property <color> found-on-accent: accent.mix(on-accent.to-hsv().value > 0.5 ? #000000 : #ffffff, 70%);
     out property <int> on-accent-weight: dark ? 400 : 600;
 
     out property <length> body: 13px;

@@ -11,7 +11,7 @@ use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, Model, PhysicalSize, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, SharedString};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::Path;
@@ -1125,6 +1125,17 @@ fn broken_rule() -> Settings {
 }
 
 #[test]
+fn a_preview_of_code_is_not_empty() {
+    let app = App::open_with(&["one"]);
+    let code = "let one = 1;";
+    // What the window shows is the answer to this.
+    let shown = app
+        .window()
+        .invoke_wrap_code(code.into(), ModelRc::default(), 40);
+    assert_eq!(shown.text, code);
+}
+
+#[test]
 fn changed_settings_count_at_once() {
     let app = App::open_with(&["one"]);
     app.until("its preview", |app| {
@@ -1143,8 +1154,19 @@ fn changed_settings_count_at_once() {
         ..Settings::default()
     };
     settings.keys.bind("delete", Some("F8")).unwrap();
+    settings.keys.bind("settings", Some("F9")).unwrap();
+    settings.keys.bind("paste-row:2", Some("F10")).unwrap();
+    let held = if cfg!(target_os = "macos") {
+        "Cmd+,"
+    } else {
+        "Ctrl+,"
+    };
+    assert_eq!(app.window().get_settings().key, held);
+    assert_eq!(app.window().get_row_keys().row_data(1).unwrap(), "2");
     app.view.change_settings(settings.clone());
 
+    assert_eq!(app.window().get_settings().key, "F9");
+    assert_eq!(app.window().get_row_keys().row_data(1).unwrap(), "");
     assert!(gate.control_on.load(Ordering::SeqCst));
     assert_eq!(app.fake.hotkeys()[&1], "Ctrl+Alt+H");
     let wanted = app.window().global::<hoardling::Theme>().get_wanted();

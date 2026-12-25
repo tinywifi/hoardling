@@ -2035,6 +2035,7 @@ dependencies = [
  "hoardling-sync",
  "hoardling-sys",
  "i-slint-backend-testing",
+ "i-slint-core",
  "libc",
  "minisign",
  "minisign-verify",

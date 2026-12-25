@@ -58,6 +58,7 @@ slint-build.workspace = true
 [dev-dependencies]
 global-hotkey.workspace = true
 i-slint-backend-testing.workspace = true
+i-slint-core.workspace = true
 minisign.workspace = true
 png.workspace = true
 rqrr.workspace = true

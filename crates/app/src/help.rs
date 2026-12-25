@@ -126,6 +126,7 @@ pub const ALL: &[Entry] = &[
     command(Area::Clips, "paste", "Paste", "Pastes the selected clips into the app you came from, with their formatting."),
     command(Area::Clips, "paste-plain", "Paste as plain text", "Pastes only the text, without fonts, colours or links. For copied files it pastes their paths."),
     command(Area::Clips, "paste-enter", "Paste and press Enter", "Pastes the clip and then presses Enter. That can send a message or run a command in a terminal."),
+    command(Area::Clips, "paste-row", "Paste by number", "Pastes one of the first nine clips on screen. Their numbers show while you hold Ctrl (Cmd on macOS)."),
     command(Area::Clips, "copy-only", "Copy without pasting", "Puts the clip on the system clipboard and leaves the other app alone."),
     command(Area::Clips, "delete", "Delete", "Removes the selected clips. You can undo this for 10 minutes or until Hoardling quits, then they are gone for good."),
     command(Area::Clips, "undo-delete", "Undo delete", "Brings back what was deleted last, for 10 minutes or until Hoardling quits."),

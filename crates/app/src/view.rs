@@ -1,7 +1,7 @@
 use crate::cli::Command;
 use crate::clipboard::{self, Done, Requests, is_late};
+use crate::cues;
 use crate::direction::is_rtl;
-use crate::footer;
 use crate::health::{self, Health};
 use crate::instance::{Answer, wait_for_the_end};
 use crate::lang::Lang;
@@ -367,7 +367,7 @@ impl View {
             }));
         }
         if let Some(window) = &*self.window.borrow() {
-            set_theme(window, settings.theme);
+            dress(window, &settings);
         }
         if let Some(window) = self.window() {
             self.show_keys(&window);
@@ -577,7 +577,9 @@ impl View {
 
     fn build(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
         let window = MainWindow::new()?;
-        set_theme(&window, self.loaded.borrow().settings.theme);
+        dress(&window, &self.loaded.borrow().settings);
+        // Without an answer a preview of code stays empty.
+        window.on_wrap_code(cues::wrap_code);
         if let Some(size) = self.size.get() {
             window.window().set_size(size);
         }
@@ -845,7 +847,7 @@ impl View {
     }
 
     fn show_keys(&self, window: &MainWindow) {
-        window.set_keys(footer::hints(window, &self.loaded.borrow().settings.keys));
+        window.set_keys(cues::hints(window, &self.loaded.borrow().settings.keys));
     }
 
     fn on_search(&self) {
@@ -1023,12 +1025,15 @@ fn language(settings: &Settings) -> Arc<Lang> {
     Arc::new(Lang::new(&settings.language, &ui_languages()))
 }
 
-fn set_theme(window: &MainWindow, theme: settings::Theme) {
-    window.global::<Theme>().set_wanted(match theme {
+/// What the window shows of the settings whatever is in it.
+fn dress(window: &MainWindow, settings: &Settings) {
+    window.global::<Theme>().set_wanted(match settings.theme {
         settings::Theme::System => ColorScheme::Unknown,
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
+    window.set_settings(cues::key_hint("settings", "", &settings.keys));
+    window.set_row_keys(cues::row_keys(&settings.keys));
 }
 
 fn selected(window: &MainWindow) -> usize {
@@ -1135,6 +1140,7 @@ fn preview_data(row: &Row, preview: Preview, fixed_width: bool) -> PreviewData {
             let files = files.into_iter().map(|file| PreviewFile {
                 name: file.name.into(),
                 folder: file.folder.into(),
+                ..Default::default()
             });
             data.files = ModelRc::new(files.collect::<VecModel<_>>());
         }
