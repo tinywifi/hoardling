@@ -1,9 +1,13 @@
 use hoardling::clipboard::Aim;
+use hoardling::lang::Lang;
 use hoardling::preview::Content;
+use hoardling::recording::Recording;
 use hoardling::settings::Settings;
 use hoardling::worker::{self, Job, Reply};
-use hoardling_core::{Capture, ClipId, Format, Row, Store};
+use hoardling_core::{Capture, ClipId, Format, Row, Source, Store};
+use hoardling_sys::Copied;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -39,7 +43,7 @@ impl Worker {
     }
 
     fn store(&self, formats: &[(&str, &[u8])]) {
-        self.send(Job::Capture(capture(formats)));
+        self.send(copy(formats));
         assert!(matches!(self.next(), Reply::Changed));
     }
 
@@ -77,6 +81,20 @@ fn capture(formats: &[(&str, &[u8])]) -> Capture {
         source_app: None,
         at: now(),
     }
+}
+
+fn copy(formats: &[(&str, &[u8])]) -> Job {
+    let loaded = Settings::load(Path::new("no such folder"));
+    let recording = Recording::new(&loaded, Arc::new(Lang::new("en", &[])));
+    let copied = Copied {
+        capture: capture(formats),
+        source: Source::default(),
+        others: Vec::new(),
+        number: 0,
+        too_large: Vec::new(),
+        missing: Vec::new(),
+    };
+    Job::Capture(Box::new(copied), Arc::new(recording))
 }
 
 fn now() -> i64 {
@@ -213,10 +231,7 @@ fn too_large_a_copy_is_told() {
         max_clip_mb: 1,
         ..Settings::default()
     });
-    worker.send(Job::Capture(capture(&[(
-        "text/plain",
-        &vec![b'a'; (1 << 20) + 1],
-    )])));
+    worker.send(copy(&[("text/plain", &vec![b'a'; (1 << 20) + 1])]));
     match worker.next() {
         Reply::Problem(text) => assert!(text.contains("1 MB"), "{text}"),
         _ => panic!("nothing was said"),
@@ -306,8 +321,7 @@ fn everything_copied_before_the_end_is_kept() {
     let jobs = worker::spawn(store, &Settings::default(), reply).unwrap();
     for n in 0..20 {
         let text = format!("clip {n}");
-        let copied = capture(&[("text/plain", text.as_bytes())]);
-        jobs.send(Job::Capture(copied)).unwrap();
+        jobs.send(copy(&[("text/plain", text.as_bytes())])).unwrap();
     }
     jobs.send(Job::Stop).unwrap();
     let last = replies.iter().last();
@@ -325,7 +339,7 @@ fn a_copy_waits_for_a_locked_history() {
     let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     for text in ["one", "two"] {
-        worker.send(Job::Capture(capture(&[("text/plain", text.as_bytes())])));
+        worker.send(copy(&[("text/plain", text.as_bytes())]));
     }
     // Everything else goes on meanwhile.
     let start = Instant::now();
@@ -345,7 +359,7 @@ fn the_end_waits_a_moment_for_a_locked_history() {
     let other = rusqlite::Connection::open(&path).unwrap();
     let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    worker.send(Job::Capture(capture(&[("text/plain", b"last")])));
+    worker.send(copy(&[("text/plain", b"last")]));
     worker.send(Job::Stop);
     thread::sleep(Duration::from_millis(500));
     other.execute_batch("COMMIT").unwrap();

@@ -113,7 +113,7 @@ fn start(dir: &Path, hidden: bool) -> Result<bool, String> {
             view.tell(&format!("The start at login could not be checked: {e}."));
         }
     }
-    if !hidden || paused {
+    if !hidden || view.is_paused() {
         view.open();
     }
     Ok(control_on)

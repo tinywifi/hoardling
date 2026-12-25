@@ -1001,6 +1001,21 @@ other = "vor {count} Stunden"
 one = "vor {count} Tag"
 other = "vor {count} Tagen"
 
+[say.copy]
+left-out = "Eine Kopie wurde wegen der Regel „{rule}“ nicht gespeichert."
+unknown-app = "Eine Kopie wurde nicht gespeichert, weil nicht festzustellen war, aus welcher App sie kommt."
+slow = "Eine Kopie wurde nicht gespeichert, weil die Prüfung mit dem Muster „{rule}“ zu lange gedauert hat."
+unreadable = "Eine Kopie wurde nicht gespeichert, weil ihr Text für Ihre Muster nicht zu lesen war."
+without-formatting = "Eine Kopie wurde ohne ihre Formatierung gespeichert, weil die ganze Kopie größer als {limit} MB ist."
+without-files = "Eine Kopie wurde ohne ihre Dateien gespeichert, weil die ganze Kopie größer als {limit} MB ist."
+without-picture = "Eine Kopie wurde ohne ihr Bild gespeichert, weil die ganze Kopie größer als {limit} MB ist."
+too-many-pixels = "Eine Kopie wurde ohne ihr Bild gespeichert, weil das Bild zu viele Pixel hat."
+partly = "Eine Kopie wurde gespeichert, obwohl Ihre Muster nur die ersten 256 KiB ihres Textes prüfen konnten."
+not-cleaned = "Eine Kopie wurde unverändert gespeichert, weil {place} zu lange gedauert hat."
+setting = "„{setting}“"
+entry = "„{setting}“, Eintrag {row}"
+rule-pauses = "Es wird nichts aufgezeichnet, und zwar wegen {place}. {why} Starten Sie Hoardling danach neu."
+
 [say.rules]
 not-used = "Die Regel wird nicht verwendet."
 whole-list = "Kein Eintrag dieser Liste ist verwendbar, daher wird nichts gespeichert. Korrigieren Sie einen oder leeren Sie die Liste."

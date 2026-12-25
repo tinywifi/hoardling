@@ -1,10 +1,13 @@
 use crate::clipboard::Aim;
 use crate::log;
 use crate::preview::Preview;
+use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
 use crate::tidy::{Chore, Tidy};
 use hoardling_core::{Added, Capture, ClipId, Error, Expiry, Format, Found, Query, Row, Store};
+use hoardling_sys::Copied;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{io, thread};
@@ -20,7 +23,8 @@ const TRY_AGAIN: Duration = Duration::from_millis(250);
 const MOST_UNSAVED: usize = 128 << 20;
 
 pub enum Job {
-    Capture(Capture),
+    /// With the rules that it was read with.
+    Capture(Box<Copied>, Arc<Recording>),
     /// Only the newest list that is waiting is made. The answer carries its ticket.
     List {
         input: String,
@@ -63,8 +67,8 @@ pub enum Reply {
     NotPasted(String, Instant),
     /// The history is not what the last rows showed.
     Changed,
-    /// Something else went wrong. One plain sentence without anything out of a clip, like the
-    /// other two.
+    /// Something else to say, mostly that it went wrong. One plain sentence without anything out of
+    /// a clip, like the other two. It can name a rule, so it never goes into the log.
     Problem(String),
     /// The database is closed and nothing follows.
     Stopped,
@@ -112,13 +116,20 @@ struct Worker<F> {
     store: Store,
     reply: F,
     tidy: Tidy,
-    /// The copies that are not in the history yet, and until when they are tried.
-    unsaved: VecDeque<(Capture, Instant)>,
+    /// The copies that are not in the history yet.
+    unsaved: VecDeque<Unsaved>,
     try_at: Option<Instant>,
     keep_trying: Duration,
     max_clip_mb: u32,
     paste_moves_up: bool,
     limits: Expiry,
+}
+
+struct Unsaved {
+    clip: Capture,
+    /// What to say once it is saved.
+    remarks: Vec<String>,
+    try_until: Instant,
 }
 
 impl<F: Fn(Reply)> Worker<F> {
@@ -169,8 +180,11 @@ impl<F: Fn(Reply)> Worker<F> {
 
     fn work(&mut self, job: Job) -> Result<(), Error> {
         match job {
-            Job::Capture(clip) => {
-                self.capture(clip);
+            Job::Capture(copied, recording) => {
+                match recording.judge(*copied) {
+                    Judged::Save(clip, remarks) => self.capture(clip, remarks),
+                    Judged::LeftOut(why) => self.say(why),
+                }
                 Ok(())
             }
             Job::List {
@@ -219,31 +233,42 @@ impl<F: Fn(Reply)> Worker<F> {
         made
     }
 
-    fn capture(&mut self, clip: Capture) {
+    fn say(&self, sentences: impl IntoIterator<Item = String>) {
+        for sentence in sentences {
+            (self.reply)(Reply::Problem(sentence));
+        }
+    }
+
+    fn capture(&mut self, clip: Capture, remarks: Vec<String>) {
         let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
-        let unsaved: usize = self.unsaved.iter().map(|(clip, _)| size(clip)).sum();
+        let unsaved: usize = self.unsaved.iter().map(|one| size(&one.clip)).sum();
         if unsaved > 0 && unsaved + size(&clip) > MOST_UNSAVED {
             let problem = "The last copy was not saved: another program locks the history, and too much is waiting for it";
             return (self.reply)(Reply::Problem(problem.into()));
         }
-        let until = Instant::now() + self.keep_trying;
-        self.unsaved.push_back((clip, until));
+        self.unsaved.push_back(Unsaved {
+            clip,
+            remarks,
+            try_until: Instant::now() + self.keep_trying,
+        });
         self.save();
     }
 
     // Goes in order, so that the last copy ends up on top.
     fn save(&mut self) {
         self.try_at = None;
-        while let Some((clip, until)) = self.unsaved.front() {
-            let added = self.store.try_add(clip);
-            if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < *until {
+        while let Some(next) = self.unsaved.pop_front() {
+            let added = self.store.try_add(&next.clip);
+            if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
                 self.try_at = Some(Instant::now() + TRY_AGAIN);
-                return;
+                return self.unsaved.push_front(next);
             }
-            self.unsaved.pop_front();
             self.tidy.clip_added(Instant::now());
             (self.reply)(match added {
-                Ok(Added::New(_) | Added::Moved(_)) => Reply::Changed,
+                Ok(Added::New(_) | Added::Moved(_)) => {
+                    self.say(next.remarks);
+                    Reply::Changed
+                }
                 Ok(Added::TooLarge) => Reply::Problem(format!(
                     "The last copy was larger than {} MB, so it was not saved.",
                     self.max_clip_mb
@@ -255,8 +280,8 @@ impl<F: Fn(Reply)> Worker<F> {
 
     // Nobody can be told any more.
     fn save_the_rest(&mut self) {
-        for (clip, _) in &self.unsaved {
-            if let Err(e) = self.store.add(clip) {
+        for next in &self.unsaved {
+            if let Err(e) = self.store.add(&next.clip) {
                 let left = "the last copies were not saved before the end";
                 return log::note("history", &format!("{left}: {e}"));
             }
@@ -340,16 +365,29 @@ pub(crate) fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::Lang;
+    use hoardling_core::Source;
+    use std::path::Path;
 
     fn copy(text: &str) -> Job {
-        Job::Capture(Capture {
-            formats: vec![Format {
-                name: "text/plain".into(),
-                data: text.into(),
-            }],
-            source_app: None,
-            at: now_ms(),
-        })
+        let loaded = Settings::load(Path::new("no such folder"));
+        let recording = Recording::new(&loaded, Arc::new(Lang::new("en", &[])));
+        let copied = Copied {
+            capture: Capture {
+                formats: vec![Format {
+                    name: "text/plain".into(),
+                    data: text.into(),
+                }],
+                source_app: None,
+                at: now_ms(),
+            },
+            source: Source::default(),
+            others: Vec::new(),
+            number: 0,
+            too_large: Vec::new(),
+            missing: Vec::new(),
+        };
+        Job::Capture(Box::new(copied), Arc::new(recording))
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub mod peers;
 pub mod preview;
 pub mod programs;
 pub mod reader;
+pub mod recording;
 pub mod rules_view;
 pub mod scripts;
 pub mod settings;

@@ -2,7 +2,7 @@
 
 use hoardling::MainWindow;
 use hoardling::cli::Command;
-use hoardling::settings::{Loaded, Settings};
+use hoardling::settings::{Loaded, PatternRule, Settings};
 use hoardling::startup::LoginEntry;
 use hoardling::view::{self, Call, View};
 use hoardling_core::{Capture, Format, Source, Store};
@@ -74,12 +74,7 @@ impl App {
     }
 
     fn copy(&self, text: &str) {
-        let capture = Capture {
-            formats: vec![format("text/plain", text), format("text/html", text)],
-            source_app: None,
-            at: UNIX_EPOCH.elapsed().unwrap().as_millis() as i64,
-        };
-        self.fake.copy(capture, vec![source("notepad.exe")]);
+        self.fake.copy(capture(text), vec![source("notepad.exe")]);
         self.view.on_event(Event::ClipboardChanged);
     }
 
@@ -162,6 +157,14 @@ impl App {
 
 fn settle() {
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+}
+
+fn capture(text: &str) -> Capture {
+    Capture {
+        formats: vec![format("text/plain", text), format("text/html", text)],
+        source_app: None,
+        at: UNIX_EPOCH.elapsed().unwrap().as_millis() as i64,
+    }
 }
 
 fn source(program: &str) -> Source {
@@ -869,6 +872,60 @@ fn commands_reach_the_window() {
         app.calls("come_forward") == ["pause", "resume"]
     });
     assert!(send(Command::Copy(1)).is_err());
+}
+
+#[test]
+fn the_rules_decide_what_is_recorded() {
+    let settings = Settings {
+        skip_apps: vec!["Vault".into()],
+        max_clip_mb: 1,
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    app.fake
+        .copy(capture("secret"), vec![source("Mail"), source("Vault")]);
+    app.view.on_event(Event::ClipboardChanged);
+    let notice = |app: &App| app.window().get_notice();
+    app.until("the reason", |app| !notice(app).is_empty());
+    let left_out = "A copy was left out by the rule \"Vault\".";
+    assert_eq!(notice(&app), left_out);
+    assert!(app.lines().is_empty());
+
+    let mut copy = capture("one");
+    copy.formats[1].data = vec![b'a'; 1 << 20];
+    app.fake.copy(copy, vec![source("Mail")]);
+    app.view.on_event(Event::ClipboardChanged);
+    app.until("the copy", |app| app.lines() == ["one"]);
+    let without =
+        "A copy was saved without its formatting, because the whole copy is larger than 1 MB.";
+    assert_eq!(notice(&app), without);
+}
+
+#[test]
+fn a_rule_that_cannot_be_used_pauses_recording() {
+    let settings = Settings {
+        skip_patterns: vec![PatternRule {
+            pattern: "(".into(),
+            app: None,
+        }],
+        ..Settings::default()
+    };
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    assert!(app.view.is_paused());
+    let why = "Nothing is recorded because of \"Text to leave out\", entry 1.";
+    app.view.open();
+    let notice = |app: &App| app.window().get_notice();
+    assert!(notice(&app).starts_with(why), "{}", notice(&app));
+    app.window().set_notice("".into());
+
+    app.view.pause(false);
+    app.until("the reason", |app| !notice(app).is_empty());
+    assert!(notice(&app).starts_with(why), "{}", notice(&app));
+    assert_eq!(app.calls("come_forward"), ["pause"]);
+    app.copy("secret");
+    app.wait();
+    assert!(app.lines().is_empty());
 }
 
 #[test]

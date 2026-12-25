@@ -357,6 +357,21 @@ other = "{count} hours ago"
 one = "{count} day ago"
 other = "{count} days ago"
 
+[say.copy]
+left-out = "A copy was left out by the rule \"{rule}\"."
+unknown-app = "A copy was left out, because the app it came from could not be found out."
+slow = "A copy was left out, because checking it with the pattern \"{rule}\" took too long."
+unreadable = "A copy was left out, because its text could not be read for your patterns."
+without-formatting = "A copy was saved without its formatting, because the whole copy is larger than {limit} MB."
+without-files = "A copy was saved without its files, because the whole copy is larger than {limit} MB."
+without-picture = "A copy was saved without its picture, because the whole copy is larger than {limit} MB."
+too-many-pixels = "A copy was saved without its picture, because the picture has too many pixels."
+partly = "A copy was saved although your patterns could only check the first 256 KiB of its text."
+not-cleaned = "A copy was saved as it was, because {place} took too long."
+setting = "\"{setting}\""
+entry = "\"{setting}\", entry {row}"
+rule-pauses = "Nothing is recorded because of {place}. {why} Then start Hoardling again."
+
 [say.rules]
 not-used = "The rule is not used."
 whole-list = "No entry of this list can be used, so nothing is saved. Correct one or empty the list."

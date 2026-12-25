@@ -3,12 +3,15 @@ use crate::clipboard::{self, Done, Requests, is_late};
 use crate::direction::is_rtl;
 use crate::footer;
 use crate::instance::{Answer, wait_for_the_end};
+use crate::lang::Lang;
 use crate::preview::{Content, Preview};
+use crate::recording::Recording;
 use crate::settings::{self, Loaded};
 use crate::startup::{LoginEntry, check_login_entry};
 use crate::worker::{self, Job, Reply, now_ms};
 use crate::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Theme};
 use hoardling_core::{ClipId, Kind, Row, Store};
+use hoardling_sys::language::ui_languages;
 use hoardling_sys::{Blocked, Error, Event, Pasted, Platform, utc_offset_minutes};
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::{
@@ -18,6 +21,7 @@ use slint::{
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -109,6 +113,7 @@ pub struct View {
     platform: Box<dyn Platform>,
     post: Box<dyn Fn(Call)>,
     loaded: RefCell<Loaded>,
+    lang: Arc<Lang>,
     jobs: Sender<Job>,
     clipboard: Requests,
     /// Only there while it is open.
@@ -160,17 +165,20 @@ impl View {
         platform: Box<dyn Platform>,
         post: impl Fn(Call) + Clone + Send + 'static,
     ) -> io::Result<Rc<View>> {
+        let lang = Arc::new(Lang::new(&loaded.settings.language, &ui_languages()));
+        let recording = Arc::new(Recording::new(&loaded, lang.clone()));
+        let problem = recording.problem();
         let (answer, later) = (post.clone(), post.clone());
         let jobs = worker::spawn(store, &loaded.settings, move |reply| {
             answer(Box::new(move |view| view.on_reply(reply)));
         })?;
-        let clipboard = clipboard::spawn(platform.clipboard(), jobs.clone(), move |done| {
-            post(Box::new(move |view| view.on_clipboard(done)));
-        })?;
+        let done = move |done| post(Box::new(move |view| view.on_clipboard(done)));
+        let clipboard = clipboard::spawn(platform.clipboard(), recording, jobs.clone(), done)?;
         let view = Rc::new(View {
             platform,
             post: Box::new(later),
             loaded: RefCell::new(loaded),
+            lang,
             jobs,
             clipboard,
             window: RefCell::default(),
@@ -186,7 +194,7 @@ impl View {
             resuming: Cell::default(),
             permission: Cell::new(Permission::NotNeeded),
         });
-        view.start();
+        view.start(problem);
         Ok(view)
     }
 
@@ -200,13 +208,19 @@ impl View {
         VIEW.take();
     }
 
-    fn start(&self) {
+    /// With what keeps the recording from starting.
+    fn start(&self, rule_problem: Option<String>) {
         let loaded = self.loaded.borrow();
         if let Some(problem) = &loaded.problem {
             self.tell(&sentence(&format!("About the settings: {problem}")));
         }
         if loaded.pause_recording {
             self.tell("To record again, switch off \"Pause recording\" in the tray menu.");
+        }
+        if let Some(problem) = &rule_problem {
+            self.tell(problem);
+        }
+        if loaded.pause_recording || rule_problem.is_some() {
             self.pause(true);
         }
         let settings = &loaded.settings;
@@ -255,6 +269,10 @@ impl View {
             Event::TrayPause => self.pause(!self.paused.get() || self.resuming.get()),
             Event::TrayQuit => self.quit(),
         }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.get()
     }
 
     pub fn is_open(&self) -> bool {
@@ -372,16 +390,34 @@ impl View {
         if !self.resuming.take() || !self.paused.get() {
             return;
         }
-        if let Err(e) = self.platform.set_paused(false) {
-            self.tell(&sentence(&format!("Copies are still not recorded: {e}")));
+        if let Err(why) = self.record_again() {
+            self.tell(&why);
             // The menu may have changed its mark by itself.
             let _ = self.platform.set_paused(true);
-            return;
         }
-        self.clipboard.resume();
+    }
+
+    fn record_again(&self) -> Result<(), String> {
+        let mut loaded = self.loaded.borrow_mut();
         // The person has decided to go on with the settings as they are.
-        self.loaded.borrow_mut().pause_recording = false;
-        self.paused.set(false);
+        let was_unread = std::mem::replace(&mut loaded.pause_recording, false);
+        let recording = Recording::new(&loaded, self.lang.clone());
+        // Taken after the start it could be that of a copy whose event is on its way.
+        let number = self.platform.clipboard().number();
+        let started = match recording.problem() {
+            Some(problem) => Err(problem),
+            None => self
+                .platform
+                .set_paused(false)
+                .map_err(|e| sentence(&format!("Copies are still not recorded: {e}"))),
+        };
+        if started.is_err() {
+            loaded.pause_recording = was_unread;
+        } else {
+            self.clipboard.resume(number, Arc::new(recording));
+            self.paused.set(false);
+        }
+        started
     }
 
     /// Copies that are already on their way are still saved.
@@ -444,6 +480,7 @@ impl View {
             Done::NotRead(e) => {
                 self.tell(&sentence(&format!("The last copy was not saved: {e}")));
             }
+            Done::LeftOut(why) => self.tell(&why),
         }
     }
 
