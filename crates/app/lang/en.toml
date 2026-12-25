@@ -420,3 +420,40 @@ not-measured = "Cost: not measured yet."
 run = "run"
 next = "go on"
 setting = "change"
+
+[say.groups]
+name = "Groups"
+find = "Find or make a group"
+empty = "Groups keep clips together. Type a name to make the first one."
+nothing = "No group has that in its name. Try another word."
+open = "open"
+new-clips = "new clips"
+open-and-new-clips = "open, new clips"
+collects = "New clips go into this group."
+field = "Name"
+field-text = "Up to {max} characters. Enter saves the name, Esc leaves everything as it was."
+hint = "Type a name"
+no = "No"
+yes = "Yes"
+
+[say.groups.inside]
+one = "{count} group inside"
+other = "{count} groups inside"
+
+[say.groups.do]
+open = "Open"
+into = "Move it here"
+inside = "Make it in here"
+collect = "Put new clips here"
+
+[say.groups.do.clips]
+one = "Move the clip here"
+other = "Move {count} clips here"
+
+[say.groups.key]
+open = "open"
+move = "move here"
+choose = "choose"
+rename = "rename"
+delete = "delete"
+back = "back"

@@ -1046,3 +1046,40 @@ not-measured = "Aufwand: noch nicht gemessen."
 run = "ausführen"
 next = "weiter"
 setting = "ändern"
+
+[say.groups]
+name = "Gruppen"
+find = "Gruppe suchen oder anlegen"
+empty = "Gruppen halten Clips zusammen. Geben Sie einen Namen ein, um die erste anzulegen."
+nothing = "Keine Gruppe hat das im Namen. Versuchen Sie ein anderes Wort."
+open = "offen"
+new-clips = "neue Clips"
+open-and-new-clips = "offen, neue Clips"
+collects = "Neue Clips kommen in diese Gruppe."
+field = "Name"
+field-text = "Höchstens {max} Zeichen. Die Eingabetaste speichert den Namen, mit Esc bleibt alles, wie es war."
+hint = "Namen eingeben"
+no = "Nein"
+yes = "Ja"
+
+[say.groups.inside]
+one = "{count} Gruppe darin"
+other = "{count} Gruppen darin"
+
+[say.groups.do]
+open = "Öffnen"
+into = "Hierhin verschieben"
+inside = "Hier anlegen"
+collect = "Neue Clips hier ablegen"
+
+[say.groups.do.clips]
+one = "Den Clip hierhin verschieben"
+other = "{count} Clips hierhin verschieben"
+
+[say.groups.key]
+open = "öffnen"
+move = "hierhin"
+choose = "auswählen"
+rename = "umbenennen"
+delete = "löschen"
+back = "zurück"
