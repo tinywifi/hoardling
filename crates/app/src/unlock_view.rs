@@ -716,6 +716,7 @@ mod tests {
         }
     }
 
+    #[track_caller]
     fn error<T, E>(result: Result<T, E>) -> E {
         result.err().expect("it worked")
     }

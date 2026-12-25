@@ -1956,15 +1956,15 @@ fn keys(state: &str) -> Vec<KeyHint> {
 /// Of the smallest window, without its head and its footer.
 const PAGE: std::ops::Range<f32> = 48.0..227.0;
 
-fn inks(screen: &MinimalSoftwareWindow, part: &ElementHandle, ink: slint::Color) -> usize {
+fn pixels(screen: &MinimalSoftwareWindow, part: &ElementHandle) -> Vec<Rgb8Pixel> {
     let (at, size) = (part.absolute_position(), part.size());
     let pixels = draw(screen);
     let row = screen.size().width as usize;
     let columns = at.x as usize..(at.x + size.width) as usize;
     (at.y as usize..(at.y + size.height) as usize)
         .flat_map(|y| &pixels[y * row + columns.start..y * row + columns.end])
-        .filter(|p| (p.r, p.g, p.b) == (ink.red(), ink.green(), ink.blue()))
-        .count()
+        .copied()
+        .collect()
 }
 
 #[test]
@@ -1973,30 +1973,40 @@ fn colours_warn_and_do_not_recommend() {
     screen.set_size(PhysicalSize::new(720, 440));
     let fixture = Fixture::on_this_platform("en", 1);
     let theme = fixture.sheet.global::<Theme>();
-    let line = |key: &str| part(&fixture.sheet, AccessibleRole::Text, &fixture.say(key));
+    // Paper and calm text are grey. The letters of Windows are so thin that hardly a pixel has the
+    // whole colour.
+    let red = |key: &str| {
+        let line = part(&fixture.sheet, AccessibleRole::Text, &fixture.say(key));
+        let pixels = pixels(&screen, &line);
+        pixels
+            .iter()
+            .filter(|p| p.r > p.g.saturating_add(40))
+            .count()
+    };
 
     fixture.appear("key-lost");
     settle(&screen);
-    let lost = line("home.key-lost");
-    assert!(inks(&screen, &lost, theme.get_wrong()) > 50);
+    assert!(red("home.key-lost") > 50);
+    assert_eq!(red("home.key-lost-way-out"), 0);
     for state in ["failed-full", "failed-damaged", "failed-copy"] {
         fixture.appear(state);
         settle(&screen);
         let why = state.replace("failed-", "fail.");
-        let red = inks(&screen, &line(&why), theme.get_wrong());
-        assert!(red > 50, "{state}: {red}");
-        let calm = line("fail.unchanged");
-        assert_eq!(inks(&screen, &calm, theme.get_wrong()), 0, "{state}");
+        let why = red(&why);
+        assert!(why > 50, "{state}: {why}");
+        assert_eq!(red("fail.unchanged"), 0, "{state}");
     }
     fixture.appear("encrypted");
     settle(&screen);
-    let fine = line("message.encrypted");
-    assert_eq!(inks(&screen, &fine, theme.get_wrong()), 0);
+    assert_eq!(red("message.encrypted"), 0);
 
     // More than the ring around the one in focus.
     let is_filled = |button: &ElementHandle| {
-        let size = button.size();
-        inks(&screen, button, theme.get_accent()) as f32 > size.width * size.height / 4.0
+        let (size, accent) = (button.size(), theme.get_accent());
+        let accent = (accent.red(), accent.green(), accent.blue());
+        let pixels = pixels(&screen, button);
+        let filled = pixels.iter().filter(|p| (p.r, p.g, p.b) == accent).count();
+        filled as f32 > size.width * size.height / 4.0
     };
     for (state, button, filled) in [
         ("locked", "unlock", true),
