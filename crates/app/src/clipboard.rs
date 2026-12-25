@@ -112,7 +112,7 @@ impl Requests {
         }
     }
 
-    /// For the reads that begin from now on.
+    /// Also for a read that is under way.
     pub fn set_recording(&self, recording: Arc<Recording>) {
         *lock(&self.shared.recording) = recording;
     }
@@ -251,6 +251,11 @@ impl<F: Fn(Done)> Turn<F> {
         let mut handled = lock(&self.shared.handled);
         if paused_since() {
             return;
+        }
+        // The copy can be one that was made after the rules had changed.
+        if !Arc::ptr_eq(&recording, &lock(&self.shared.recording)) {
+            drop(handled);
+            return self.read(pauses, main_waits);
         }
         match read {
             Ok(Some(copied)) => {

@@ -1197,6 +1197,23 @@ fn changed_settings_count_at_once() {
 }
 
 #[test]
+fn a_new_rule_counts_for_a_copy_that_a_slow_read_finds_after_it() {
+    let app = App::open_with(&["one"]);
+    let held = app.fake.hold_reads();
+    app.copy("slow");
+    app.until("the slow read", |app| app.fake.reads() == 2);
+    app.view.change_settings(Settings {
+        skip_apps: vec!["Vault".into()],
+        ..Settings::default()
+    });
+    app.fake.copy(capture("secret"), vec![source("Vault")]);
+    app.view.on_event(Event::ClipboardChanged);
+    drop(held);
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
+}
+
+#[test]
 fn changed_settings_reach_the_history() {
     let app = App::open_with(&["apple", "pear"]);
     app.view.change_settings(Settings {
