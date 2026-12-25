@@ -22,7 +22,7 @@ slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Describe, Described, Descriptions, Help } from "../ui/describe.slint";
     import { Fade, ScrollMark } from "../ui/list.slint";
-    import { Button, Choice, EntryList, Keys, Link, Notice, Number, Switch, Table, TextLine } from "../ui/parts.slint";
+    import { Button, Choice, Chord, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine, Word } from "../ui/parts.slint";
 
     export { Describe, Help, Keys, Theme }
 
@@ -53,6 +53,7 @@ slint::slint! {
         in-out property <int> separator;
         in-out property <string> own;
         in property <string> refusal: "That is not a name.";
+        in property <bool> preselected;
 
         callback edited(what: string);
         callback take(text: string) -> bool;
@@ -63,6 +64,10 @@ slint::slint! {
 
         public function focus-number() {
             number-line.focus();
+        }
+
+        public function focus-text() {
+            text-line.focus();
         }
 
         preferred-width: 480px;
@@ -134,8 +139,9 @@ slint::slint! {
                             }
                         }
 
-                        TextLine {
+                        text-line := TextLine {
                             help: root.helps[3];
+                            preselected: root.preselected;
                             held: root.held;
                             locked: root.locked;
                             value: root.text;
@@ -357,6 +363,72 @@ slint::slint! {
                     text: "Sync is off.";
                     opens: true;
                     opened => { root.did("bar"); }
+                }
+
+                // The same in a row and in a marked one.
+                for marked in [false, true]: Rectangle {
+                    height: Theme.row;
+                    border-radius: Theme.radius;
+                    background: marked ? Theme.accent : Theme.surface;
+
+                    HorizontalLayout {
+                        padding-left: Theme.gap;
+                        padding-right: Theme.gap;
+                        spacing: Theme.gap;
+
+                        Chord {
+                            text: "Ctrl+Shift+F1";
+                            marked: marked;
+                        }
+
+                        Word {
+                            text: "Edit";
+                            marked: marked;
+                            chosen => { root.did(marked ? "marked" : "plain"); }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+
+                            Dot { marked: marked; }
+
+                            QuietLabel {
+                                text: "failed";
+                                color: marked ? Theme.on-accent : Theme.wrong;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Controls that go, or become another one, while the pointer is down on them.
+    export component Shifting inherits Window {
+        in property <bool> asks: true;
+        in property <string> name: "Rename";
+        callback did(what: string);
+
+        preferred-width: 480px;
+        preferred-height: 200px;
+        default-font-size: Theme.body;
+
+        Descriptions {
+            VerticalLayout {
+                alignment: start;
+
+                if root.asks: Button {
+                    help: { label: root.name };
+                    chosen => { root.did(root.name); }
+                }
+
+                Link {
+                    help: { label: "Work" };
+                    opened => { root.did("work"); }
+                }
+
+                Word {
+                    text: root.name;
+                    chosen => { root.did("word " + root.name); }
                 }
             }
         }
@@ -716,6 +788,12 @@ impl Fixture {
 
 fn wait(millis: u64) {
     mock_elapsed_time(Duration::from_millis(millis));
+}
+
+/// The same after a click in a window that is really drawn, where the clock is the real one.
+fn let_act() {
+    std::thread::sleep(Duration::from_millis(5));
+    slint::platform::update_timers_and_animations();
 }
 
 fn send(window: &impl ComponentHandle, event: WindowEvent) {
@@ -1088,13 +1166,13 @@ fn screen_readers_can_change_every_part() {
         ]
     );
 
-    // What was not taken is said, and the old value stays.
+    // What was not taken is said. A number goes back, and a text stays to be put right.
     number.set_accessible_value("5000");
     assert!(fixture.notes().contains(&"Takes 20 to 1000.".into()));
     assert_eq!(number.accessible_value().unwrap(), "90");
     text.set_accessible_value("bad");
     assert!(fixture.notes().contains(&"That is not a name.".into()));
-    assert_eq!(text.accessible_value().unwrap(), "code.exe");
+    assert_eq!(text.accessible_value().unwrap(), "bad");
     assert_eq!(fixture.calls(), ["text bad"]);
 
     let entry = fixture.part(AccessibleRole::ListItem, "mstsc.exe");
@@ -1647,7 +1725,7 @@ fn text_is_changed_by_keyboard() {
 }
 
 #[test]
-fn text_that_is_refused_goes_back() {
+fn text_that_is_refused_stays_until_it_is_changed() {
     let fixture = Fixture::new();
     let value = || {
         fixture
@@ -1660,7 +1738,6 @@ fn text_that_is_refused_goes_back() {
     fixture.tab_to("Program for editing");
     fixture.type_text("bad");
     fixture.press(Key::Return);
-    // It can still be put right.
     assert_eq!(fixture.calls(), ["text bad"]);
     assert_eq!(value(), "bad");
     assert!(refused());
@@ -1668,19 +1745,140 @@ fn text_that_is_refused_goes_back() {
     assert!(!refused());
     fixture.press(Key::Backspace);
     fixture.press(Key::Backspace);
+
+    // Leaving with Tab or a click is no other than Enter, and what was typed can still be put right.
     fixture.press(Key::Tab);
     assert_eq!(fixture.calls(), ["text bad"]);
-    assert_eq!(value(), "");
+    for _ in 0..3 {
+        assert_eq!(value(), "bad");
+        assert!(refused());
+        fixture.press(Key::Tab);
+    }
+    // It is asked for once, and not with every move of the focus.
+    assert_eq!(fixture.calls(), [""; 0]);
+    // Another sentence is about another text.
+    fixture.sheet.set_refusal("Something else.".into());
+    wait(1);
     assert!(refused());
 
-    // Leaving asks no second time for what Enter was refused.
-    fixture.press(Key::Backtab);
-    assert!(!refused());
-    fixture.type_text("bad");
-    fixture.press(Key::Return);
-    fixture.press(Key::Tab);
-    assert_eq!(fixture.calls(), ["text bad"]);
+    fixture.tab_to("Program for editing");
     assert!(refused());
+    fixture.press(Key::End);
+    fixture.type_text("ly");
+    assert!(!refused());
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), ["text badly"]);
+    assert_eq!(value(), "badly");
+
+    // Esc brings the old text back.
+    fixture.press(Key::Backtab);
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Escape);
+    fixture.press(Key::Escape);
+    assert_eq!(value(), "badly");
+    assert!(!fixture.notes().contains(&"Something else.".into()));
+    assert_eq!(fixture.calls(), ["text bad"]);
+}
+
+#[test]
+fn an_old_text_can_be_there_to_be_typed_over() {
+    i_slint_backend_testing::init_no_event_loop();
+    let opened = |preselected| {
+        let fixture = Fixture::on_this_platform();
+        fixture.sheet.set_preselected(preselected);
+        fixture.sheet.invoke_focus_text();
+        wait(1);
+        fixture
+    };
+    let value = |fixture: &Fixture| {
+        let line = fixture.find("Program for editing");
+        line.accessible_value().unwrap()
+    };
+    let fixture = opened(false);
+    fixture.type_text("x");
+    assert!(value(&fixture).contains("winword.exe"));
+
+    let fixture = opened(true);
+    fixture.type_text("x");
+    assert_eq!(value(&fixture), "x");
+    fixture.type_text("y");
+    assert_eq!(value(&fixture), "xy");
+    // Another window in front for a moment selects nothing.
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.type_text("z");
+    assert_eq!(value(&fixture), "xyz");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text xyz", "accepted"]);
+
+    // A click into a text that is already open only moves the caret.
+    let fixture = opened(true);
+    let line = area_of(&fixture.find("Program for editing"));
+    fixture.click(line.x + line.width - 20.0, line.y + 14.0);
+    fixture.type_text("x");
+    assert_eq!(value(&fixture), "winword.exex");
+}
+
+#[test]
+fn a_control_acts_only_on_a_press_of_its_own() {
+    i_slint_backend_testing::init_no_event_loop();
+    let shifting = || {
+        let window = Shifting::new().unwrap();
+        let calls = Rc::new(RefCell::new(Vec::<String>::new()));
+        let log = calls.clone();
+        window.on_did(move |what| log.borrow_mut().push(what.into()));
+        window.show().unwrap();
+        send(&window, WindowEvent::WindowActiveChanged(true));
+        (window, calls)
+    };
+    let button = PointerEventButton::Left;
+    let position = LogicalPosition::new(20.0, 14.0);
+
+    // The button goes while the pointer is down on it, and the link moves up into its place.
+    let (window, calls) = shifting();
+    send(&window, WindowEvent::PointerMoved { position });
+    send(&window, WindowEvent::PointerPressed { position, button });
+    window.set_asks(false);
+    wait(20);
+    send(&window, WindowEvent::PointerReleased { position, button });
+    wait(20);
+    assert_eq!(calls.take(), [""; 0]);
+    // The next click is the link's own.
+    send(&window, WindowEvent::PointerPressed { position, button });
+    send(&window, WindowEvent::PointerReleased { position, button });
+    assert_eq!(calls.take(), ["work"]);
+
+    // The same place, but it stands for something else by now.
+    for y in [14.0, 64.0] {
+        let (window, calls) = shifting();
+        let position = LogicalPosition::new(12.0, y);
+        send(&window, WindowEvent::PointerMoved { position });
+        send(&window, WindowEvent::PointerPressed { position, button });
+        window.set_name("Delete".into());
+        send(&window, WindowEvent::PointerReleased { position, button });
+        assert_eq!(calls.take(), [""; 0], "at {y}");
+        send(&window, WindowEvent::PointerPressed { position, button });
+        send(&window, WindowEvent::PointerReleased { position, button });
+        assert_eq!(calls.take().len(), 1, "at {y}");
+    }
+
+    // An entry too, and above all the word that removes it.
+    let fixture = Fixture::on_this_platform();
+    let entry = area_of(&fixture.find("KeePassXC.exe"));
+    fixture.move_to(entry.x + 20.0, entry.y + 10.0);
+    let remove = area_of(&fixture.find("Remove"));
+    for x in [entry.x + 20.0, remove.x + 20.0] {
+        let position = LogicalPosition::new(x, entry.y + 10.0);
+        fixture.sheet.set_entries(names(&["one", "two"]));
+        fixture.send(WindowEvent::PointerMoved { position });
+        fixture.send(WindowEvent::PointerPressed { position, button });
+        fixture.sheet.set_entries(names(&["three", "four"]));
+        fixture.send(WindowEvent::PointerReleased { position, button });
+        assert_eq!(fixture.calls(), [""; 0], "at {x}");
+        assert!(!fixture.is_writing(), "at {x}");
+    }
 }
 
 #[test]
@@ -2066,6 +2264,7 @@ fn only_a_text_that_was_refused_has_the_colour_for_it() {
     let click = |label: &str| {
         let at = fixture.find(label).absolute_position();
         fixture.click(at.x + 20.0, at.y + 10.0);
+        let_act();
     };
     click("Add an app");
     fixture.type_text("bad");
@@ -3493,9 +3692,7 @@ impl Drawn {
                     &self.samples,
                     WindowEvent::PointerReleased { position, button },
                 );
-                // The clock is the real one here.
-                std::thread::sleep(Duration::from_millis(5));
-                slint::platform::update_timers_and_animations();
+                let_act();
             }
             None => (),
         }
@@ -3623,6 +3820,111 @@ fn a_notice_opens_what_it_names() {
     drawn.samples.set_fresh(true);
     wait(1);
     assert_eq!(plain.accessible_live_region(), polite);
+}
+
+#[test]
+fn what_went_wrong_can_be_seen() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let drawn = Drawn::on(&screen, scheme);
+        let theme = drawn.samples.global::<Theme>();
+        let wrong = rgb(theme.get_wrong());
+        for ground in [theme.get_surface(), theme.get_hover(), theme.get_marked()] {
+            let ratio = contrast(wrong, rgb(ground));
+            assert!(ratio >= 4.5, "{ratio} in {scheme:?}");
+        }
+        let dots = ElementHandle::find_by_element_type_name(&drawn.samples, "Dot");
+        let dots: Vec<_> = dots.collect();
+        assert_eq!(dots.len(), 2);
+        for (dot, ground) in dots
+            .iter()
+            .zip([theme.get_surface(), theme.get_on_accent()])
+        {
+            let middle = area_of(dot).height / 2.0;
+            assert_eq!(drawn.colour(dot, 4.0, middle), wrong);
+            // What lies around it, on the marked row too.
+            assert_eq!(drawn.colour(dot, 4.0, middle - 4.0), rgb(ground));
+            assert!(contrast(wrong, rgb(ground)) >= 4.5);
+        }
+    }
+}
+
+#[test]
+fn a_chord_stands_in_one_light_pill() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let drawn = Drawn::on(&screen, scheme);
+        let theme = drawn.samples.global::<Theme>();
+        let chords = ElementHandle::find_by_element_type_name(&drawn.samples, "Chord");
+        let chords: Vec<_> = chords.collect();
+        for (chord, ground) in chords.iter().zip([theme.get_hover(), theme.get_surface()]) {
+            let area = area_of(chord);
+            // As wide as its text, and lower than the row.
+            assert!(area.width > 60.0 && area.width < 120.0, "{area:?}");
+            let middle = area.height / 2.0;
+            assert_eq!(drawn.colour(chord, 3.0, middle), rgb(ground));
+            assert_ne!(drawn.colour(chord, 3.0, middle - 11.0), rgb(ground));
+            assert!(contrast(rgb(theme.get_text()), rgb(ground)) >= 4.5);
+            // The row says it.
+            let texts = chord.query_descendants().match_inherits("QuietLabel");
+            let role = texts.find_first().unwrap().accessible_role();
+            assert_eq!(role, Some(AccessibleRole::None));
+        }
+        assert_eq!(chords.len(), 2);
+    }
+}
+
+#[test]
+fn a_word_can_be_clicked_in_any_row() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let drawn = Drawn::on(&screen, scheme);
+        let theme = drawn.samples.global::<Theme>();
+        let words = ElementHandle::find_by_element_type_name(&drawn.samples, "Word");
+        let words: Vec<_> = words.collect();
+        assert_eq!(words.len(), 2);
+        let inks = |word: &ElementHandle| {
+            let area = area_of(word);
+            let picture = draw(&drawn.screen);
+            let rows = area.y as usize + 4..(area.y + area.height) as usize - 4;
+            let columns = area.x as usize..(area.x + area.width) as usize;
+            rows.flat_map(|y| columns.clone().map(move |x| (x, y)))
+                .map(|(x, y)| picture[y * 480 + x])
+                .collect::<Vec<_>>()
+        };
+        for (word, call, ground, ink, hovered) in [
+            (
+                &words[0],
+                "plain",
+                theme.get_surface(),
+                theme.get_quiet(),
+                theme.get_text(),
+            ),
+            (
+                &words[1],
+                "marked",
+                theme.get_accent(),
+                theme.get_on_accent(),
+                theme.get_on_accent(),
+            ),
+        ] {
+            assert_eq!(word.accessible_role(), Some(AccessibleRole::Button));
+            assert_eq!(word.accessible_label().unwrap(), "Edit");
+            for ink in [ink, hovered] {
+                assert!(contrast(rgb(ink), rgb(ground)) >= 4.5, "{call}");
+            }
+            assert!(inks(word).contains(&rgb(ink)), "{call}");
+            let before = inks(word);
+            drawn.pointer(word, Some(true));
+            drawn.pointer(word, Some(false));
+            assert!(inks(word).contains(&rgb(hovered)) && inks(word) != before);
+            word.invoke_accessible_default_action();
+            assert_eq!(drawn.calls.take(), [call; 2]);
+        }
+    }
 }
 
 struct Screen(Rc<MinimalSoftwareWindow>);
@@ -3810,6 +4112,30 @@ fn pictures() {
             cost: long(&text.cost),
         }));
     };
+
+    for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
+        for scale in [1, 2] {
+            for name in ["small", "small-hover", "small-focus", "small-locked"] {
+                let drawn = Drawn::on(&screen, scheme);
+                let scale_factor = scale as f32;
+                let event = WindowEvent::ScaleFactorChanged { scale_factor };
+                send(&drawn.samples, event);
+                screen.set_size(PhysicalSize::new(480 * scale, 300 * scale));
+                match name {
+                    "small-hover" => drawn.pointer(&drawn.part("Restore\u{2026}"), None),
+                    "small-focus" => {
+                        drawn.press(Key::Tab);
+                        drawn.press(Key::Tab);
+                    }
+                    _ => drawn.samples.set_locked(name == "small-locked"),
+                }
+                save(
+                    &screen,
+                    folder.join(format!("{name}-{theme}-{scale}00.png")),
+                );
+            }
+        }
+    }
 
     type Set<'a> = &'a dyn Fn(&Fixture);
     let states: [(&str, u32, Set); 23] = [

@@ -45,22 +45,70 @@ component Part inherits Described {
     describes-itself: Describe.in-place;
 }
 
-// Something to click inside of a control, which does not hear of the click itself.
-component Touch inherits TouchArea {
-    pointer-event(event) => {
-        if event.kind == PointerEventKind.down {
-            Describe.close();
+// Stands before a short word such as "failed" and never alone.
+export component Dot inherits Rectangle {
+    in property <color> ink: Theme.wrong;
+    // On a marked row the ink needs a ground of its own.
+    in property <bool> marked;
+
+    width: 8px;
+
+    Rectangle {
+        width: 8px;
+        height: 8px;
+        border-radius: self.height / 2;
+        background: root.marked ? Theme.on-accent : transparent;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: self.height / 2;
+            background: root.ink;
         }
     }
 }
 
-// Something to click that acts only after a field has handed over what was typed.
+// The keys of a command, such as Ctrl+Shift+F1. A screen reader hears of them from the row.
+export component Chord inherits VerticalLayout {
+    in property <string> text;
+    in property <bool> marked;
+
+    alignment: center;
+
+    Rectangle {
+        height: 18px;
+        border-radius: Theme.radius;
+        // The line is what shows on a ground of the same colour.
+        border-width: 1px;
+        border-color: root.marked ? Theme.surface : Theme.line;
+        background: root.marked ? Theme.surface : Theme.hover;
+
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+
+            QuietLabel {
+                accessible-role: none;
+                text: root.text;
+                color: Theme.text;
+            }
+        }
+    }
+}
+
+// Something to click that acts only after a field has handed over what was typed, and only on a whole
+// click of its own.
 component Press inherits TouchArea {
+    // What it stands for. A list that changes may give the same control to another entry while the
+    // pointer is down on it.
+    in property <string> subject;
     // The place to take the focus. A quick tap on a page that scrolls goes down and up in one turn,
     // so `changed pressed` never runs for it.
     callback went-down();
     callback acts();
 
+    property <bool> began;
+    property <string> began-on;
     property <length> down-x;
     property <length> down-y;
 
@@ -68,21 +116,30 @@ component Press inherits TouchArea {
         if event.kind == PointerEventKind.down {
             Describe.close();
         }
+        if event.kind == PointerEventKind.cancel {
+            self.began = false;
+        }
         if event.button != PointerEventButton.left {
             return;
         }
         let x = self.absolute-position.x + self.mouse-x;
         let y = self.absolute-position.y + self.mouse-y;
         if event.kind == PointerEventKind.down {
+            self.began = true;
+            self.began-on = self.subject;
             self.down-x = x;
             self.down-y = y;
             self.went-down();
         }
-        // What was handed over may have moved the control away from under a pointer that kept still.
-        let still = abs(x - self.down-x) < 4px && abs(y - self.down-y) < 4px;
-        let inside = self.mouse-x >= 0 && self.mouse-x < self.width && self.mouse-y >= 0 && self.mouse-y < self.height;
-        if event.kind == PointerEventKind.up && (still || inside) {
-            later.running = true;
+        if event.kind == PointerEventKind.up {
+            // What was handed over may have moved the control away from under a pointer that kept still.
+            let still = abs(x - self.down-x) < 4px && abs(y - self.down-y) < 4px;
+            let inside = self.mouse-x >= 0 && self.mouse-x < self.width && self.mouse-y >= 0 && self.mouse-y < self.height;
+            // Without a press of its own, the pointer went down on something that is gone by now.
+            if self.began && (still || inside) {
+                later.running = true;
+            }
+            self.began = false;
         }
     }
 
@@ -92,8 +149,47 @@ component Press inherits TouchArea {
         running: false;
         triggered => {
             self.running = false;
-            root.acts();
+            if root.began-on == root.subject {
+                root.acts();
+            }
         }
+    }
+}
+
+// A small word to click on in a row. It takes no focus, so the row needs a key that does the same. A row
+// that may change under the pointer gives its id as the subject.
+export component Word inherits Press {
+    in property <string> text;
+    in property <bool> marked;
+    // Before and after the word.
+    in property <length> room: 4px;
+    callback chosen();
+
+    subject: root.text;
+    acts => { root.chosen(); }
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.chosen(); }
+
+    HorizontalLayout {
+        padding-left: root.room;
+        padding-right: root.room;
+
+        QuietLabel {
+            accessible-role: none;
+            text: root.text;
+            color: root.marked ? Theme.on-accent : root.has-hover ? Theme.text : Theme.quiet;
+        }
+    }
+
+    // No other ink can be read on a marked row.
+    if root.marked && root.has-hover: Rectangle {
+        x: root.room;
+        y: parent.height / 2 + 7px;
+        width: parent.width - 2 * root.room;
+        height: 1px;
+        background: Theme.on-accent;
     }
 }
 
@@ -212,6 +308,7 @@ export component Switch inherits Part {
     }
 
     Press {
+        subject: root.help.label;
         went-down => { scope.focus(); }
         acts => {
             if line.is-hit(self.pressed-x, self.pressed-y, scope.width) {
@@ -263,6 +360,8 @@ component Option inherits Press {
     in property <string> text;
     in property <bool> chosen;
     in property <bool> locked;
+
+    subject: root.text;
 
     accessible-role: radio-button;
     accessible-label: root.text;
@@ -449,9 +548,13 @@ component Field inherits Rectangle {
     // Says so until the focus moves again. The text itself is gone by then.
     out property <bool> complains;
     in property <bool> wrong: root.refused;
+    // A text that was refused stays when the focus leaves, until it is changed or given up.
+    in property <bool> keeps;
     // The ring of the focus says that something can be written here, so the line below does not.
     in property <bool> ringed: root.has-focus;
     in property <color> behind: Theme.surface;
+
+    in property <bool> preselected;
 
     // True means that the text was taken. Only then does it leave the field.
     callback offered(text: string) -> bool;
@@ -462,6 +565,8 @@ component Field inherits Rectangle {
     callback key-pressed(event: KeyEvent) -> EventResult;
 
     property <int> moves: Describe.moves;
+    // Nobody has been here since the text was set.
+    property <bool> untouched: true;
 
     property <color> paper: root.wrong ? Theme.refused : root.behind;
 
@@ -480,7 +585,7 @@ component Field inherits Rectangle {
         input.text = text;
         root.changed-by-hand = true;
         let taken = root.offer();
-        if taken || !input.has-focus {
+        if taken || !(input.has-focus || root.keeps) {
             root.put-back();
         }
         return taken;
@@ -521,6 +626,9 @@ component Field inherits Rectangle {
             root.complains = false;
             root.offer();
         }
+        if root.refused && root.keeps {
+            return;
+        }
         root.put-back();
         root.left();
     }
@@ -530,6 +638,15 @@ component Field inherits Rectangle {
         // Half of a number and half of another one would make a third.
         if !root.changed-by-hand {
             root.put-back();
+            root.untouched = !input.has-focus;
+        }
+    }
+    changed has-focus => {
+        if root.has-focus && root.untouched {
+            root.untouched = false;
+            if root.preselected {
+                input.select-all();
+            }
         }
     }
     changed moves => {
@@ -756,10 +873,16 @@ export component TextLine inherits Part {
     // Why the last text was not taken.
     in property <string> refusal;
     in property <bool> locked;
+    // The old text is selected when the focus first gets here, so that typing replaces it. For a new
+    // name in the place of an old one.
+    in property <bool> preselected;
     // True if the text is taken.
     callback edited(text: string) -> bool;
     // Enter was pressed and the text is taken, or was not changed.
     callback accepted();
+
+    // The refusal of the text that stands there. Others may share the property.
+    property <string> said;
 
     // The field takes its share of the width, so the layout must not ask for a width.
     min-width: 0;
@@ -798,7 +921,7 @@ export component TextLine inherits Part {
         width: root.width;
         padding-bottom: root.beneath;
         help: root.help;
-        note: field.complains ? root.refusal : "";
+        note: field.complains ? root.said : "";
         held: root.held;
 
         field := Field {
@@ -808,7 +931,15 @@ export component TextLine inherits Part {
             stored: root.value;
             hint: root.hint;
             locked: root.locked;
-            offered(text) => { return root.edited(text); }
+            preselected: root.preselected;
+            keeps: true;
+            offered(text) => {
+                let taken = root.edited(text);
+                if !taken {
+                    root.said = root.refusal;
+                }
+                return taken;
+            }
             entered => {
                 if !root.locked {
                     root.accepted();
@@ -818,37 +949,25 @@ export component TextLine inherits Part {
     }
 }
 
-component Remove inherits Touch {
-    in property <string> text;
+component Remove inherits Word {
     in property <string> entry;
     // A click that may still be the second half of the one before.
     in property <bool> too-soon;
     callback used();
 
-    clicked => {
+    room: Theme.gap;
+    subject: root.entry;
+    chosen => {
         if !self.too-soon {
             self.used();
         }
     }
 
-    accessible-role: button;
-    accessible-label: root.text;
     accessible-description: root.entry;
     accessible-action-default => { root.used(); }
-
-    HorizontalLayout {
-        padding-left: Theme.gap;
-        padding-right: Theme.gap;
-
-        QuietLabel {
-            accessible-role: none;
-            text: root.text;
-            color: root.has-hover ? Theme.text : Theme.quiet;
-        }
-    }
 }
 
-component Entry inherits Touch {
+component Entry inherits Press {
     in property <string> text;
     in property <color> ink: Theme.text;
     in property <bool> focused;
@@ -1148,7 +1267,7 @@ export component EntryList inherits Part {
                     text: root.writing && root.adds ? "" : root.add;
                     ink: Theme.quiet;
                     focused: scope.has-focus && root.current < 0;
-                    clicked => {
+                    acts => {
                         if !root.shifted {
                             root.write-new();
                         }
@@ -1177,7 +1296,8 @@ export component EntryList inherits Part {
                         locked: root.locked;
                         focused: scope.has-focus && index == root.current;
                         scroll-event(event) => { return root.turn(event.delta-y); }
-                        clicked => {
+                        subject: entry;
+                        acts => {
                             if !root.shifted {
                                 root.write(index, entry);
                             }
@@ -1338,6 +1458,7 @@ export component Button inherits Part {
 
             // Only the button itself, which is as wide as its label.
             face := Press {
+                subject: root.help.label;
                 went-down => { scope.focus(); }
                 acts => { root.choose(); }
 
@@ -1449,6 +1570,7 @@ export component Notice inherits Part {
     }
 
     if root.opens: Press {
+        subject: root.text;
         went-down => { scope.focus(); }
         acts => { root.opened(); }
 
@@ -1504,6 +1626,7 @@ export component Link inherits Part {
     }
 
     Press {
+        subject: root.help.label;
         went-down => { scope.focus(); }
         acts => {
             if line.is-hit(self.pressed-x, self.pressed-y, scope.width) {
