@@ -185,7 +185,7 @@ pub(crate) fn assemble(
     }
     let capture = Capture {
         formats,
-        source_app: source.program.clone().or_else(|| source.path.clone()),
+        source_app: source_app(&source, cfg!(target_os = "macos")),
         at: now_ms(),
     };
     if capture.formats.iter().all(|format| format.data.is_empty()) || is_placeholder(&capture) {
@@ -199,6 +199,18 @@ pub(crate) fn assemble(
         too_large,
         missing,
     }))
+}
+
+/// What the history keeps. The names on a Mac change with the language of the system,
+/// and scripts and the list of apps that are never sent go by the identifier.
+fn source_app(source: &Source, is_mac: bool) -> Option<String> {
+    let (program, path) = (source.program.as_ref(), source.path.as_ref());
+    let app = if is_mac {
+        path.or(program)
+    } else {
+        program.or(path)
+    };
+    app.cloned()
 }
 
 /// Patterns look at the plain text, and at the other texts if there is none. If
@@ -475,16 +487,25 @@ mod tests {
             program: None,
             ..source.clone()
         };
-        for (source, name) in [
-            (source, Some("Editor")),
-            (only_path, Some("com.example.editor")),
-            (Source::default(), None),
+        let only_name = Source {
+            path: None,
+            ..source.clone()
+        };
+        let (name, id) = (Some("Editor"), Some("com.example.editor"));
+        for (source, on_windows, on_mac) in [
+            (source, name, id),
+            (only_path, id, id),
+            (only_name, name, name),
+            (Source::default(), None, None),
         ] {
+            assert_eq!(source_app(&source, false).as_deref(), on_windows);
+            assert_eq!(source_app(&source, true).as_deref(), on_mac);
+
             let taken = taken(vec![format("text/plain", b"hi")], &["text/plain"]);
             let copied = assemble(taken, Fields::default(), source.clone(), Vec::new());
             let copied = copied.unwrap().unwrap();
             assert_eq!(copied.number, 7);
-            assert_eq!(copied.capture.source_app.as_deref(), name);
+            assert_eq!(copied.capture.source_app.is_some(), on_mac.is_some());
             assert!(copied.source == source);
         }
     }
