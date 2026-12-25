@@ -288,7 +288,7 @@ fn set_blob(db: &Path, name: &str, blob: Option<&[u8]>, max: usize) -> Result<()
     let _alone = alone(db)?;
     let mut file = KeyFile::read(db)?;
     file.set(name, blob.map(hex));
-    file.write_all(db)
+    file.write_all(db, name)
 }
 
 /// Rewrites the key file, and those of the copies from before an update. The key itself stays, so
@@ -303,7 +303,7 @@ pub fn change_password(db: &Path, key: &DbKey, password: &str) -> Result<(), Loc
     let mut file = KeyFile::read(db)?;
     file.confirm(key)?;
     file.set("password", Some(wrap(key, password)?));
-    file.write_all(db)
+    file.write_all(db, "password")
 }
 
 /// Needs a closed history and free space for a second one. If it fails, the old history is still
@@ -661,12 +661,16 @@ impl KeyFile {
     // Also beside all of this history that was set aside or copied. They have the same key, so an
     // old password that opens one of them opens the history of today. This comes last: after an
     // error or a crash the old password counts, and nobody takes it for changed.
-    fn write_all(&self, db: &Path) -> Result<(), LockError> {
+    //
+    // They get only the line called `name`, which has changed. Another one can be damaged here
+    // and sound there, and be the last way in.
+    fn write_all(&self, db: &Path, name: &str) -> Result<(), LockError> {
         let check = self.find("check");
         for aside in before_update::asides(db)? {
             match KeyFile::read(&aside.path) {
-                Ok(its) if check.is_some() && its.find("check") == check => {
-                    self.write(&aside.path)?;
+                Ok(mut its) if check.is_some() && its.find("check") == check => {
+                    its.set(name, self.find(name).map(Into::into));
+                    its.write(&aside.path)?;
                 }
                 Err(LockError::Io(e)) => return Err(e.into()),
                 _ => {}

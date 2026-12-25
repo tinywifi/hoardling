@@ -800,6 +800,8 @@ fn a_new_password_counts_for_the_copies_too() {
         fs::remove_dir(&in_the_way).unwrap();
     }
 
+    // The copy comes first, so the login that was refused has gone there already.
+    set_login_blob(&db, Some(b"from the login")).unwrap();
     change_password(&db, &key, "a new one").unwrap();
     for file in [&db, &copy] {
         assert!(matches!(
@@ -812,6 +814,59 @@ fn a_new_password_counts_for_the_copies_too() {
     set_login_blob(&db, None).unwrap();
     assert_eq!(login_blob(&copy).unwrap(), None);
     assert!(unlock(&of_another, PASSWORD).is_ok());
+}
+
+#[test]
+fn a_damaged_password_does_not_go_to_the_copies_with_another_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let copy = dir.path().join("h.db.before-update-0000000000001");
+    let key_of = |db: &Path| dir.path().join(format!("{}.key", db.display()));
+    fs::copy(&db, &copy).unwrap();
+    fs::copy(key_of(&db), key_of(&copy)).unwrap();
+    let text = fs::read_to_string(key_of(&db)).unwrap();
+    let damaged = text.replacen("password 65536", "password 65537", 1);
+    fs::write(key_of(&db), damaged).unwrap();
+    assert!(unlock(&db, PASSWORD).is_err());
+
+    set_login_blob(&db, Some(b"from the login")).unwrap();
+    assert!(login_blob(&copy).unwrap().is_some());
+    set_login_blob(&db, None).unwrap();
+    assert_eq!(login_blob(&copy).unwrap(), None);
+    // Its key opens the history as well.
+    assert!(unlock(&copy, PASSWORD).unwrap().bytes() == key.bytes());
+}
+
+#[test]
+fn a_new_password_that_is_cut_short_leaves_one_that_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    let file = |name: &str| dir.path().join(name);
+    // In the order in which they get the new password.
+    let all = ["h.db.before-update-0000000000001", "h.db.kept-2", "h.db"];
+    for copy in &all[..2] {
+        fs::copy(&db, file(copy)).unwrap();
+        fs::copy(file("h.db.key"), file(&format!("{copy}.key"))).unwrap();
+    }
+    let opens = |name: &str, password: &str| {
+        unlock(&file(name), password).is_ok_and(|its| its.bytes() == key.bytes())
+    };
+    for (written, stopped) in all.iter().enumerate() {
+        let next = format!("password {written}");
+        // A folder in the place of the new key file stops it where a crash could.
+        let in_the_way = file(&format!("{stopped}.key-new"));
+        fs::create_dir(&in_the_way).unwrap();
+        assert!(change_password(&db, &key, &next).is_err());
+        assert!(opens("h.db", PASSWORD) && !opens("h.db", &next));
+        assert!(all[..written].iter().all(|name| opens(name, &next)));
+        fs::remove_dir(&in_the_way).unwrap();
+        fs::write(&in_the_way, "hoardling-key 1\npassw").unwrap();
+    }
+    change_password(&db, &key, "the last one").unwrap();
+    for name in all {
+        assert!(opens(name, "the last one") && !opens(name, PASSWORD));
+        assert!(!file(&format!("{name}.key-new")).exists());
+    }
 }
 
 #[test]
