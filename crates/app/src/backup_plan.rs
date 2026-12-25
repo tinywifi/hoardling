@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hoardling_core::lock::hold_lock;
+use hoardling_sys::volume::{self, Access, Links};
+use tempfile::TempPath;
 
 use crate::settings::{Every, ScheduledBackup, new_private_file};
 
@@ -27,6 +29,8 @@ const NOT_READABLE: &str =
     "The new backup could not be read back, so the older ones were kept. It will be tried again.";
 const FAILED: &str = "The backup could not be made. Check the backup folder or choose another. It will be tried again.";
 const NOT_FLUSHED: &str = "The backup was made, but its folder could not be saved to disk, so older backups were not removed. Check the backup folder or choose another.";
+const REPLACED: &str = "Another account put its own file in the place of the new backup and may have a copy of your history. Choose a folder in which other accounts cannot change anything.";
+const FOREIGN: &str = "The backup folder holds files that are named like your backups, but are links or belong to another account. Hoardling leaves them alone, so restore one only if you know where it comes from.";
 const OWN_FOLDER: &str = "The backup could not be made because Hoardling cannot write to its own data folder. It will be tried again.";
 
 /// How long until a backup is due, given when the good ones were made. `None` means never.
@@ -81,6 +85,9 @@ pub struct Ran {
     pub step: Step,
     /// When to call `run` again. `None`: not before the settings change.
     pub again_in: Option<Duration>,
+    /// Set the first time that files of others with names like ours lie in the folder, whatever
+    /// the step is.
+    pub foreign: Option<&'static str>,
 }
 
 struct Failure {
@@ -97,6 +104,8 @@ pub struct BackupPlan {
     failure: Option<Failure>,
     /// The backup folder about which `NOT_FLUSHED` was told.
     unflushed: Option<String>,
+    /// The one about which `FOREIGN` was told.
+    foreign: Option<String>,
 }
 
 impl BackupPlan {
@@ -108,6 +117,7 @@ impl BackupPlan {
             machine: machine.to_string(),
             failure: None,
             unflushed: None,
+            foreign: None,
         }
     }
 
@@ -117,6 +127,8 @@ impl BackupPlan {
     /// not put another file in its place. SQLite's `VACUUM INTO` takes such a file. `check` gives the
     /// number of clips of a path that opens as a history of ours, and must not change it or create
     /// anything.
+    ///
+    /// A file in the folder that `is_foreign` is not touched, not counted and not checked.
     pub fn run(
         &mut self,
         settings: &ScheduledBackup,
@@ -140,11 +152,20 @@ impl BackupPlan {
             return Ran {
                 step: Step::Off,
                 again_in: None,
+                foreign: None,
             };
         };
         // Another folder is another try, and is told about afresh.
         self.failure.take_if(|f| f.folder != settings.folder);
         if let Some(failure) = &self.failure {
+            // The next backup in that folder could be taken as well.
+            if failure.told == REPLACED {
+                return Ran {
+                    step: Step::Failed { tell: None },
+                    again_in: None,
+                    foreign: None,
+                };
+            }
             // Either way round, so that a clock set back does not stretch the pause.
             let since = match now.duration_since(failure.at) {
                 Ok(since) => since,
@@ -154,10 +175,14 @@ impl BackupPlan {
                 return Ran {
                     step: Step::Failed { tell: None },
                     again_in: Some(left),
+                    foreign: None,
                 };
             }
         }
-        match self.attempt(disk, settings, interval, now, &mut write, &check) {
+        let told = self.foreign.clone();
+        let attempt = self.attempt(disk, settings, interval, now, &mut write, &check);
+        let foreign = (self.foreign.is_some() && self.foreign != told).then_some(FOREIGN);
+        match attempt {
             Ok((step, again_in)) => {
                 if step != Step::Busy {
                     self.failure = None;
@@ -165,6 +190,7 @@ impl BackupPlan {
                 Ran {
                     step,
                     again_in: Some(again_in),
+                    foreign,
                 }
             }
             Err(sentence) => {
@@ -179,7 +205,8 @@ impl BackupPlan {
                 });
                 Ran {
                     step: Step::Failed { tell },
-                    again_in: Some(pause),
+                    again_in: (sentence != REPLACED).then_some(pause),
+                    foreign,
                 }
             }
         }
@@ -207,15 +234,26 @@ impl BackupPlan {
         };
         let prefix = format!("hoardling-backup-{tag}-");
         let names = disk.list(folder).map_err(|e| sentence(&e))?;
+        let (mut not_foreign, mut foreign) = (Vec::new(), false);
+        for name in names.iter().filter(|name| name.starts_with(&prefix)) {
+            match disk.is_foreign(&folder.join(name)) {
+                Ok(false) => not_foreign.push(name),
+                Ok(true) => foreign = true,
+                // It is gone, or nobody can tell, so it is left alone.
+                Err(_) => {}
+            }
+        }
+        self.foreign = foreign.then(|| settings.folder.clone());
         // We hold the lock, so no temporary file of ours belongs to a running backup.
-        for name in names.iter().filter(|name| is_leftover(name, &prefix)) {
+        for name in not_foreign.iter().filter(|name| is_leftover(name, &prefix)) {
             let _ = disk.remove(&folder.join(name));
         }
-        let mut ours: Vec<Backup> = names
+        let mut ours: Vec<Backup> = not_foreign
             .iter()
             .filter_map(|name| Backup::named(folder, name, &prefix))
             .collect();
-        ours.sort_by_key(|b| std::cmp::Reverse(b.number));
+        // The time decides only between two of the highest number there is.
+        ours.sort_by_key(|b| std::cmp::Reverse((b.number, b.made)));
 
         let holds_back = |b: &&Backup| {
             due_in([b.made], settings.every, now) > Some(Duration::ZERO) && check(&b.path).is_some()
@@ -227,7 +265,11 @@ impl BackupPlan {
 
         let number = ours.first().map_or(1, |b| b.number.saturating_add(1));
         let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let name = format!("{prefix}{number:06}-{seconds}.db");
+        // Others can guess a name and take it, or that of a file which belongs to it.
+        let name = (number..=u64::MAX)
+            .map(|number| format!("{prefix}{number:06}-{seconds}.db"))
+            .find(|name| !names.iter().any(|taken| begins_with(taken, name)))
+            .ok_or(FAILED)?;
         let path = folder.join(&name);
         let temporary = folder.join(format!("{name}.tmp"));
         // The folder may be open to others. What is in the backup is not for them.
@@ -239,15 +281,22 @@ impl BackupPlan {
             let clips = check(&temporary).ok_or(NOT_READABLE)?;
             disk.flush(&temporary)
                 .or_else(without_flushing)
-                .and_then(|()| disk.rename(&temporary, &path))
                 .map_err(|e| sentence(&e))?;
+            // Whoever may delete in the folder can have done so before `write` opened the file.
+            if disk.is_foreign(&temporary).map_err(|e| sentence(&e))? {
+                return Err(REPLACED);
+            }
+            disk.rename(&temporary, &path).map_err(|e| sentence(&e))?;
             Ok(clips)
         });
         let clips = match written {
             Ok(clips) => clips,
             Err(sentence) => {
                 for suffix in LEFTOVERS {
-                    let _ = disk.remove(&folder.join(format!("{name}{suffix}")));
+                    let left = folder.join(format!("{name}{suffix}"));
+                    if matches!(disk.is_foreign(&left), Ok(false)) {
+                        let _ = disk.remove(&left);
+                    }
                 }
                 return Err(sentence);
             }
@@ -324,6 +373,28 @@ fn sync(file: &File) -> io::Result<()> {
 
 /// What a backup in the making can leave behind, the database's own side files included.
 const LEFTOVERS: [&str; 4] = [".tmp", ".tmp-journal", ".tmp-wal", ".tmp-shm"];
+
+/// Whether a file with the name of a backup is not one of ours: a link, or a file of another
+/// account. Such a file must not be opened, counted or removed.
+///
+/// Where a drive keeps no owners, as with FAT, or is on another computer, which can know the person
+/// by another number, only a link is told apart. Whoever can write there can do everything else
+/// to the backups anyway.
+pub fn is_foreign(path: &Path) -> io::Result<bool> {
+    if path.symlink_metadata()?.is_symlink() {
+        return Ok(true);
+    }
+    let folder = path.parent().unwrap_or(path);
+    Ok(!volume::is_remote(folder)?
+        && volume::keeps_private(folder)?
+        && volume::access(path, Links::Refuse)? == Access::Foreign)
+}
+
+/// Not every drive tells capital letters apart.
+fn begins_with(name: &str, start: &str) -> bool {
+    let begins = name.get(..start.len());
+    begins.is_some_and(|begins| begins.eq_ignore_ascii_case(start))
+}
 
 /// A file that has a name we gave. Whether it is one of ours is for `check` to say.
 struct Backup {
@@ -404,7 +475,9 @@ fn sentence(error: &io::Error) -> &'static str {
 trait Disk {
     /// The file names in a folder.
     fn list(&self, folder: &Path) -> io::Result<Vec<String>>;
+    fn is_foreign(&self, file: &Path) -> io::Result<bool>;
     fn flush(&self, file: &Path) -> io::Result<()>;
+    /// An error if there is a file at `to`.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn flush_folder(&self, folder: &Path) -> io::Result<()>;
     fn remove(&self, file: &Path) -> io::Result<()>;
@@ -424,12 +497,24 @@ impl Disk for RealDisk {
         Ok(names)
     }
 
+    fn is_foreign(&self, file: &Path) -> io::Result<bool> {
+        is_foreign(file)
+    }
+
     fn flush(&self, file: &Path) -> io::Result<()> {
         sync(&OpenOptions::new().write(true).open(file)?)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        fs::rename(from, to)
+        let renamed = TempPath::try_from_path(from)?.persist_noclobber(to);
+        renamed.or_else(|failed| {
+            // Some drives, such as exFAT on macOS, cannot rename without replacing. Looking first
+            // leaves only a very short gap there.
+            if to.symlink_metadata().is_ok() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(failed.path.keep()?, to)
+        })
     }
 
     // Windows cannot open a folder this way.
@@ -451,6 +536,7 @@ mod tests {
     use std::io::ErrorKind;
 
     use super::*;
+    use crate::data_folder::tests::give_away;
 
     const GOOD: &str = "ours";
 
@@ -801,6 +887,202 @@ mod tests {
         }
     }
 
+    /// A file of another account that has one of our names and opens as a history. `None` if this
+    /// process may not give a file away.
+    fn planted(s: &Setup, name: &str, clips: u64) -> Option<PathBuf> {
+        let path = s.folder.path().join(name);
+        fs::write(&path, format!("{GOOD} {clips}")).unwrap();
+        give_away(&path).then_some(path)
+    }
+
+    /// A folder in which every file with one of these words in it belongs to another account.
+    struct Theirs(&'static [&'static str]);
+
+    impl Disk for Theirs {
+        fn list(&self, folder: &Path) -> io::Result<Vec<String>> {
+            RealDisk.list(folder)
+        }
+        fn is_foreign(&self, file: &Path) -> io::Result<bool> {
+            let text = fs::read_to_string(file)?;
+            Ok(self.0.iter().any(|word| text.contains(word)))
+        }
+        fn flush(&self, file: &Path) -> io::Result<()> {
+            RealDisk.flush(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealDisk.rename(from, to)
+        }
+        fn flush_folder(&self, folder: &Path) -> io::Result<()> {
+            RealDisk.flush_folder(folder)
+        }
+        fn remove(&self, file: &Path) -> io::Result<()> {
+            RealDisk.remove(file)
+        }
+    }
+
+    fn numbered(made: &Path, number: u64, seconds: u64) -> String {
+        let name = made.file_name().unwrap().to_str().unwrap();
+        let prefix = name.rsplitn(3, '-').last().unwrap();
+        format!("{prefix}-{number:06}-{seconds}.db")
+    }
+
+    fn seconds(day: u64) -> u64 {
+        at(day).duration_since(UNIX_EPOCH).unwrap().as_secs()
+    }
+
+    #[test]
+    fn files_of_another_account_do_not_push_out_our_backups() {
+        let mut s = Setup::new(3);
+        let ours: Vec<_> = (0..3).map(|day| s.made(day)).collect();
+        for number in 10..13 {
+            let name = numbered(&ours[0], number, seconds(0));
+            let Some(_) = planted(&s, &name, 0) else {
+                return;
+            };
+        }
+        s.made(4);
+        assert!(!ours[0].exists() && ours[1].exists() && ours[2].exists());
+        assert_eq!(s.names().len(), 6);
+    }
+
+    #[test]
+    fn a_file_of_another_account_does_not_hold_a_backup_back() {
+        let mut s = Setup::new(3);
+        let first = s.made(0);
+        for day in 1..4 {
+            let name = numbered(&first, 100 + day, seconds(day));
+            let Some(_) = planted(&s, &name, 1000) else {
+                return;
+            };
+            s.made(day);
+        }
+    }
+
+    // The name of the next backup can be guessed, up to the second.
+    #[test]
+    fn a_new_backup_replaces_no_file_and_no_number_stops_it() {
+        let mut s = Setup::new(3);
+        let first = s.made(0);
+        let mut theirs = Vec::new();
+        for number in [2, 3, u64::MAX] {
+            let name = numbered(&first, number, seconds(1));
+            let Some(path) = planted(&s, &name, 7) else {
+                return;
+            };
+            theirs.push(path);
+        }
+        let second = s.made(1);
+        let third = s.made(2);
+        assert!(theirs.iter().all(|path| check(path) == Some(7)));
+        assert!(!theirs.contains(&second));
+        assert_eq!(s.names().len(), 6);
+        assert!(second.exists() && third.exists());
+    }
+
+    #[test]
+    fn files_of_others_are_told_about_once_and_left_alone() {
+        let mut s = Setup::new(1);
+        let first = s.made(0);
+        let theirs = Theirs(&["1000"]);
+        let names = [
+            numbered(&first, 9, seconds(1)),
+            numbered(&first, u64::MAX, seconds(1)),
+            format!("{}.tmp", numbered(&first, 9, seconds(1))),
+        ];
+        let plant = || {
+            for name in &names {
+                fs::write(s.folder.path().join(name), format!("{GOOD} 1000")).unwrap();
+            }
+        };
+        plant();
+        let mut told = Vec::new();
+        for day in [0, 0, 1, 2] {
+            let ran = s.plan.run_on(&theirs, &s.settings, at(day), write, check);
+            told.push((matches!(ran.step, Step::Made { .. }), ran.foreign));
+        }
+        let want = [
+            (false, Some(FOREIGN)),
+            (false, None),
+            (true, None),
+            (true, None),
+        ];
+        assert_eq!(told, want);
+        assert!(names.iter().all(|n| s.folder.path().join(n).exists()));
+        assert_eq!(s.names().len(), names.len() + 1);
+
+        for name in &names {
+            fs::remove_file(s.folder.path().join(name)).unwrap();
+        }
+        let ran = s.plan.run_on(&theirs, &s.settings, at(2), write, check);
+        assert_eq!(ran.foreign, None);
+        plant();
+        let ran = s.plan.run_on(&theirs, &s.settings, at(2), write, check);
+        assert_eq!(ran.foreign, Some(FOREIGN));
+    }
+
+    // Without owners the file counts as ours. The next number would be one too many.
+    #[test]
+    fn the_highest_number_stops_nothing_on_a_drive_without_owners() {
+        let mut s = Setup::new(3);
+        let first = s.made(0);
+        let highest = numbered(&first, u64::MAX, seconds(0));
+        fs::write(s.folder.path().join(highest), GOOD).unwrap();
+        let made: Vec<_> = (1..6).map(|day| s.made(day)).collect();
+        assert!(made[2].exists() && made[3].exists() && made[4].exists());
+        assert_eq!(s.names().len(), 3);
+    }
+
+    #[test]
+    fn a_link_with_our_name_is_not_a_backup() {
+        let mut s = Setup::new(1);
+        let first = s.made(0);
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("theirs.db"), GOOD).unwrap();
+        let at = s.folder.path().join(numbered(&first, 9, seconds(1)));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(other.path().join("theirs.db"), &at).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(other.path().join("theirs.db"), &at).unwrap();
+        assert!(is_foreign(&at).unwrap() && !is_foreign(&first).unwrap());
+        s.made(1);
+        assert!(at.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(s.names().len(), 2);
+    }
+
+    // Whoever may delete in the folder can do it before the history is written.
+    #[test]
+    fn a_new_backup_in_a_file_of_somebody_else_is_not_kept() {
+        let mut s = Setup::new(1);
+        let old = s.made(0);
+        let swapped = |path: &Path| fs::write(path, format!("{GOOD} 1000"));
+        let ran = (s.plan).run_on(&Theirs(&["1000"]), &s.settings, at(1), swapped, check);
+        let tell = Some(REPLACED);
+        assert_eq!((ran.step, ran.again_in), (Step::Failed { tell }, None));
+        assert!(old.exists());
+        // Nothing goes there again before the folder changes.
+        let ran = s.run(9);
+        assert_eq!(ran.step, Step::Failed { tell: None });
+        let better = tempfile::tempdir().unwrap();
+        s.settings.folder = better.path().to_str().unwrap().to_string();
+        s.made(9);
+    }
+
+    #[test]
+    fn a_file_that_came_meanwhile_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (new, there) = (dir.path().join("new"), dir.path().join("there"));
+        fs::write(&new, "new").unwrap();
+        fs::write(&there, "there").unwrap();
+        let refused = RealDisk.rename(&new, &there).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&there).unwrap(), b"there");
+        fs::remove_file(&there).unwrap();
+        fs::write(&new, "new").unwrap();
+        RealDisk.rename(&new, &there).unwrap();
+        assert_eq!(fs::read(&there).unwrap(), b"new");
+        assert!(!new.exists());
+    }
+
     /// Writes down what happens, and can make either flush fail.
     #[derive(Default)]
     struct Recording {
@@ -834,6 +1116,9 @@ mod tests {
         fn list(&self, folder: &Path) -> io::Result<Vec<String>> {
             self.note("list", None)?;
             RealDisk.list(folder)
+        }
+        fn is_foreign(&self, file: &Path) -> io::Result<bool> {
+            RealDisk.is_foreign(file)
         }
         fn flush(&self, _: &Path) -> io::Result<()> {
             self.note("flush", self.flush)
@@ -952,6 +1237,10 @@ mod tests {
         fn list(&self, folder: &Path) -> io::Result<Vec<String>> {
             self.step()?;
             RealDisk.list(folder)
+        }
+        fn is_foreign(&self, file: &Path) -> io::Result<bool> {
+            self.step()?;
+            RealDisk.is_foreign(file)
         }
         fn flush(&self, file: &Path) -> io::Result<()> {
             self.step()?;

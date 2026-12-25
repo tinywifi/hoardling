@@ -102,6 +102,11 @@ are three exceptions:
 To restore a backup from an NTFS drive on another computer, make your account there its owner
 and give it full control first.
 
+If others can write to the folder, they can put files there that are named like your backups.
+Hoardling does not open, count or remove a file that belongs to another account or is a link,
+and tells you that it is there. On a drive that keeps no owners, such as a stick with FAT or a
+network drive, it cannot tell them apart.
+
 ## Files you export
 
 A file that you export to a place you chose gets the permissions of any new file there. This

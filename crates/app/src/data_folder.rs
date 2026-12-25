@@ -326,7 +326,7 @@ pub(crate) mod tests {
 
     /// Hands a file to another account, or says that this process may not do that.
     #[track_caller]
-    fn give_away(path: &Path) -> bool {
+    pub(crate) fn give_away(path: &Path) -> bool {
         #[cfg(unix)]
         {
             let given = std::os::unix::fs::lchown(path, Some(12345), None).is_ok();
