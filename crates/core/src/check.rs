@@ -10,8 +10,8 @@ pub enum Checked {
     /// The clips are in order. If the search index is not, that is noted, and
     /// `compact` makes it again or answers [`CleanUp::Damaged`](crate::CleanUp).
     Fine,
-    /// [`Store::is_damaged`] is true from here on. What SQLite says about it is
-    /// for the log, and holds nothing of a clip.
+    /// [`Store::is_damaged`] is true from here on, if that could be noted. What
+    /// SQLite says about it is for the log, and holds nothing of a clip.
     Damaged(String),
     Interrupted,
 }
@@ -19,13 +19,15 @@ pub enum Checked {
 impl Store {
     /// Goes through the whole file and looks for damage that nothing has met yet.
     /// That takes seconds in a long history, so do it once after each start, when
-    /// there is nothing else to do, and then run `compact`. If `is_damaged` is
-    /// true already, it does nothing.
+    /// there is nothing else to do. If `is_damaged` is true already, it does nothing.
     ///
     /// It ends early once another thread sets `stop`. Whoever sends a job to the
     /// thread of the store sends it first and then sets `stop`. That thread sets
     /// it back to false, looks for a job, and only then begins or begins again.
-    /// An interrupted check starts from the beginning the next time.
+    /// An interrupted check starts from the beginning the next time, so somebody
+    /// who copies often may never see the end of it. `compact` does not wait for
+    /// that, or deleted text would stay in the file. If the check then finds damage
+    /// in the search index, run `compact` once more.
     pub fn check(&self, stop: &Arc<AtomicBool>) -> Result<Checked, Error> {
         if self.is_damaged()? {
             return Ok(Checked::Damaged("noted before".into()));
@@ -48,7 +50,8 @@ impl Store {
                 Ok(Checked::Fine)
             }
             Damage::OfTheFile(why) => {
-                self.note_damage()?;
+                // On a full disk it cannot be noted, and has to be told all the same.
+                self.ignore(self.note_damage());
                 Ok(Checked::Damaged(why))
             }
         }

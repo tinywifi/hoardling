@@ -1,4 +1,5 @@
 use hoardling_core::{Capture, Checked, CleanUp, ClipId, Format, Origin, Query, Store};
+use rusqlite::Connection;
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -167,4 +168,19 @@ fn check_stops_for_a_new_copy() {
     assert!(!store.is_damaged().unwrap());
     stop.store(false, Ordering::Relaxed);
     assert!(matches!(store.check(&stop).unwrap(), Checked::Damaged(_)));
+}
+
+#[test]
+fn damage_that_cannot_be_noted_is_still_told() {
+    let (_dir, path) = filled();
+    damage(&path, "formats");
+    let store = open(&path);
+    // Another program writes for a while.
+    let side = Connection::open(&path).unwrap();
+    side.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(matches!(check(&store), Checked::Damaged(_)));
+    side.execute_batch("COMMIT").unwrap();
+    assert!(!store.is_damaged().unwrap());
+    assert!(matches!(check(&store), Checked::Damaged(_)));
+    assert!(store.is_damaged().unwrap());
 }
