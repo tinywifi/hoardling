@@ -124,6 +124,7 @@ impl App {
 struct Probe {
     works: Cell<bool>,
     shown: Cell<u32>,
+    hidden: Cell<u32>,
     left: Cell<u32>,
     answers: RefCell<Vec<&'static str>>,
     news: RefCell<Vec<News>>,
@@ -140,6 +141,12 @@ impl Page for Probe {
 
     fn show(self: Rc<Self>, _: &Rc<View>, _: &MainWindow, _: &str) {
         self.shown.set(self.shown.get() + 1);
+    }
+
+    fn hide(&self, _: &Rc<View>, _: &MainWindow) {
+        self.hidden.set(self.hidden.get() + 1);
+        // The field hands over its text after this.
+        assert_eq!(self.left.get(), 0);
     }
 
     fn leave(&self, view: &Rc<View>, _: &MainWindow) {
@@ -526,7 +533,8 @@ fn a_page_is_left_once_and_gone_when_the_window_hides() {
     app.view.on_event(HOTKEY);
     app.until("the page is left", |_| page.left.get() == 1);
     app.wait();
-    assert_eq!((page.left.get(), Rc::strong_count(&page)), (1, 1));
+    assert_eq!((page.hidden.get(), page.left.get()), (1, 1));
+    assert_eq!(Rc::strong_count(&page), 1);
 }
 
 #[test]
