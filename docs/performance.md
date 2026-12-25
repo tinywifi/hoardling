@@ -1,56 +1,94 @@
 # Performance
 
 How Hoardling is measured against other Windows clipboard managers, and what has
-been measured so far. Hoardling's app does not run yet, so its column is empty.
+been measured so far. Hoardling is still being built: these figures are from a
+development build with an early, simpler window, and they will be measured again
+before the first release.
 
 ## Results
 
-Measured on 2026-12-24 (UTC). Each figure is the median of 3 runs, with the lowest
+Measured on 2026-12-25 (UTC). Each figure is the median of 6 runs, with the lowest
 and highest run in brackets, except the program's size. MB means 1,048,576 bytes.
+Lower is better in every row.
 
-| Figure | Ditto 3.25.113.0 | SparkClip 0.1.4 | Hoardling |
+| Figure | Hoardling | Ditto 3.25.113.0 | SparkClip 0.1.4 |
 |---|---|---|---|
-| Private working set, idle after start (MB) | 2.18 (2.18 to 2.25) | 2.8 (2.77 to 3.03) | not measured yet |
-| Commit, idle after start (MB) | 3.03 (3.02 to 3.11) | 3.73 (3.67 to 3.94) | not measured yet |
-| Private working set, idle after 80 copies (MB) | 4.11 (4.09 to 4.21) | 3.15 (3.08 to 3.19) | not measured yet |
-| Commit, idle after 80 copies (MB) | 5.93 (5.83 to 6.25) | 5.34 (5.3 to 5.57) | not measured yet |
-| Peak working set in use, start to last copy, shared pages included (MB) | 41.64 (41.44 to 42.43) | 52.11 (51.53 to 52.42) | not measured yet |
-| Peak commit (private bytes) in use, start to last copy (MB) | 29.71 (29.35 to 29.84) | 34.92 (34.59 to 35.34) | not measured yet |
-| Text copy to recorded, median of 64 (ms) | 115 (115 to 115) | 1.2 (1.1 to 1.2) | not measured yet |
-| Text copy to recorded, slowest of 64 (ms) | 131 (130 to 193) | 8.1 (7.7 to 14) | not measured yet |
-| Image copy to recorded, median of 16 (ms) | 116 (115 to 122) | 27 (22 to 44) | not measured yet |
-| Image copy to recorded, slowest of 16 (ms) | 164 (133 to 188) | 103 (95 to 213) | not measured yet |
-| CPU time in 60 s idle (ms) | 15.63 (0 to 15.63) | 0 (0 to 0) | not measured yet |
-| CPU time per text copy (ms) | 6.84 (6.1 to 7.32) | 0.98 (0.24 to 1.95) | not measured yet |
-| CPU time per image copy (ms) | 15.63 (15.63 to 18.55) | 33.2 (31.25 to 35.16) | not measured yet |
-| Threads | 5 (5 to 5) | 8 (8 to 8) | not measured yet |
-| Handles | 199 (199 to 205) | 292 (292 to 292) | not measured yet |
-| Restart with 80 clips to first copy recorded (ms) | 240 (233 to 334) | 122 (117 to 129) | not measured yet |
-| History on disk after 80 copies (MB) | 32.32 (32.32 to 32.32) | 7.02 (7.02 to 7.02) | not measured yet |
-| Program on disk, measured once (MB) | 12.95 | 10.99 | not measured yet |
-| Copies not recorded, 1 s apart | 0 (0 to 0) | 0 (0 to 0) | not measured yet |
+| Private working set, idle after start (MB) | 2.16 (2.06 to 2.19) | 2.20 (2.18 to 2.24) | 2.88 (2.80 to 3.12) |
+| Commit, idle after start (MB) | 3.00 (2.90 to 3.06) | 3.10 (3.05 to 3.11) | 3.83 (3.73 to 4.06) |
+| Private working set, idle after 80 copies (MB) | 3.09 (2.99 to 3.14) | 4.84 (4.54 to 5.09) | 3.15 (3.12 to 3.25) |
+| Commit, idle after 80 copies (MB) | 4.37 (3.81 to 4.89) | 6.11 (5.68 to 6.17) | 5.40 (5.27 to 5.61) |
+| Private working set, window open (MB) | 6.11 (5.99 to 6.61) | 5.89 (5.67 to 5.97) | 6.92 (6.86 to 7.00) |
+| Private working set, 5 s after closing the window (MB) | 5.94 (5.87 to 6.38) | 5.71 (5.50 to 5.78) | 5.99 (5.71 to 6.05) |
+| Private working set, 75 s after closing the window (MB) | 1.05 (1.01 to 1.11) | 4.08 (3.88 to 5.36) | 4.96 (4.86 to 5.12) |
+| Commit, 75 s after closing the window (MB) | 4.81 (4.78 to 5.41) | 7.55 (7.00 to 7.77) | 8.55 (8.05 to 8.76) |
+| Peak working set in use, start to last copy, shared pages included (MB) | 44.7 (44.3 to 46.0) | 41.5 (41.4 to 42.6) | 51.8 (50.8 to 52.3) |
+| Peak commit (private bytes) in use, start to last copy (MB) | 35.3 (34.3 to 36.1) | 29.8 (29.7 to 30.4) | 34.3 (33.2 to 35.4) |
+| Text copy to recorded, median of 64 (ms) | 61.8 (61.8 to 63.7) | 112 (110 to 119) | 1.4 (1.1 to 1.7) |
+| Text copy to recorded, slowest of 64 (ms) | 68 (68 to 78) | 131 (124 to 166) | 9.1 (7.5 to 10) |
+| Image copy to recorded, median of 16 (ms) | 74 (73 to 82) | 117 (114 to 123) | 28 (20 to 37) |
+| Image copy to recorded, slowest of 16 (ms) | 171 (130 to 195) | 145 (133 to 159) | 111 (80 to 167) |
+| Hotkey to window shown, first time (ms) | 63 (42 to 248) | 117 (66 to 214) | 13 (12 to 24) |
+| Hotkey to window shown, median of 5 more times (ms) | 2.7 (2.4 to 3.0) | 4.3 (3.4 to 4.7) | 5.3 (3.4 to 7.1) |
+| CPU time in 60 s idle (ms) | 0 (0 to 0) | 0 (0 to 0) | 0 (0 to 0) |
+| CPU time per text copy (ms) | 2.4 (1.5 to 3.9) | 5.0 (3.7 to 7.1) | 1.7 (0.7 to 2.4) |
+| CPU time per image copy (ms) | 25 (22 to 39) | 16 (12 to 19) | 35 (25 to 50) |
+| Threads | 6 (6 to 6) | 5 (5 to 5) | 8 (8 to 8) |
+| Handles | 188 (188 to 194) | 199 (199 to 205) | 296 (296 to 296) |
+| Restart with 80 clips to first copy recorded (ms) | 184 (174 to 189) | 434 (223 to 934) | 118 (114 to 126) |
+| History on disk after 80 copies (MB) | 8.11 (8.11 to 8.11) | 32.32 (32.32 to 32.32) | 7.02 (7.02 to 7.02) |
+| Program on disk, measured once (MB) | 10.99 | 12.95 | 10.99 |
+| Copies not recorded, 1 s apart | 0 (0 to 0) | 0 (0 to 0) | 0 (0 to 0) |
 
-## Machine
+### Where Hoardling is behind
 
-A GitHub `windows-latest` runner: Windows Server 2025 Datacenter 10.0.26100, AMD
-EPYC 7763, 2 logical processors, 8 GB of memory. All three SparkClip runs came first
-and then all three Ditto runs, in one job. GitHub does not always give the same
-processor.
+- **Recording a copy.** SparkClip records a text in 1.4 ms and Hoardling in 62 ms.
+  Nearly all of that is a pause of at least 50 ms before Hoardling reads the
+  clipboard; Windows' timer often makes it about 60. The pause is there for programs that
+  need the clipboard a second time right after a copy: when one of them made 40
+  copies within a tenth of a second, 28 failed for it without the pause and none
+  with it. With 150 ms between the copies none failed either way. Whether most
+  copies can do without the pause is being tested.
+- **The first opening of the window.** SparkClip needs 13 ms and Hoardling 63,
+  because Hoardling builds its window only when it is needed. It also gives the
+  window back a minute after it was closed, so the next opening builds it again;
+  that one was not timed here. The openings in between take 3 ms.
+- **Peak memory while copying large images**, and the memory with the window open,
+  where Ditto needs a little less.
+- **Restarting**, where SparkClip recorded a copy sooner. The step of this
+  measurement is coarse, see below.
+
+## Machines
+
+Two GitHub runners, 3 runs of each program on each: Windows Server 2025 Datacenter
+10.0.26100, 4 logical processors and 16 GB of memory, one with an AMD EPYC 7763
+and one with an Intel Xeon Platinum 8573C. The programs took turns, and the two
+machines began with a different one. The Intel machine was faster in most times, by
+up to 40 %. In every row but one the programs came in the same order on both: for
+the later openings of the window Hoardling was first on both, and Ditto and
+SparkClip changed places.
 
 ## Programs
 
+- Hoardling, a development build of 2026-12-25, started with `--hidden`, default
+  settings.
 - Ditto 3.25.113.0, the portable zip from its release page, default settings.
 - SparkClip 0.1.4, `sparkclip.exe` from its release page, started with
   `--minimized`, default settings. SparkClip is made for Windows 11; this is the
-  server edition of the same build number.
+  server edition of the same build number. An earlier version of this page said
+  that it showed no window. That was a mistake of the test, which pressed Alt+V;
+  SparkClip opens with Win+V.
 
-The workflow downloads both and checks their hashes. Neither is stored in this
-repository.
+Hoardling and SparkClip have the same size to the byte, 11,522,048. The hashes of
+the two files differ, so this is chance.
+
+The workflow downloads the other two and checks their hashes. Neither is stored in
+this repository.
 
 ## Method
 
-`scripts/bench.ps1` does the measuring and `.github/workflows/bench.yml` runs it.
-Windows clipboard history was turned off.
+`scripts/bench.ps1` does the measuring, `scripts/compare.ps1` lets the programs take
+turns and `.github/workflows/bench.yml` runs both. Windows clipboard history was
+turned off.
 
 Each run starts a fresh copy of the program with no history.
 
@@ -63,52 +101,55 @@ Each run starts a fresh copy of the program with no history.
 3. After each copy, wait until the program has recorded it, then pause 1 s.
 4. Read the peaks. Wait 5 s, then measure CPU time over 60 s of doing nothing.
 5. Read memory, threads, handles and the size of the history files.
-6. Press the program's hotkey and time its window (see below).
+6. Press the program's hotkey 6 times, time its window and close it with Esc each
+   time. Read memory while it is open, and 5 s and 75 s after the last closing.
 7. End the program, empty the clipboard, start it again and copy a new short text
    every 100 ms or so until one is recorded.
 
 The sign that a copy was taken: the number of rows in the program's history
-database went up (`Main` in Ditto's `Ditto.db`, `clips` in SparkClip's
-`history.db`). The script reads it through a read-only connection, about every
-6 ms for both programs.
+database went up (`clips` in Hoardling's `hoardling.db`, `Main` in Ditto's
+`Ditto.db`, `clips` in SparkClip's `history.db`). The script reads it through a
+read-only connection, about every 6 ms for all programs.
 
 - Time to recorded runs from the moment the script has put the copy on the
   clipboard until it first sees the new row. It can be up to one step, about 6 ms,
   too long. It says nothing about work a program does after writing the row.
+- A window counts as shown when Windows says that it is visible. Its contents can
+  come a moment later.
 - Every figure for a process covers the program and those processes it started that
   were still running when the figure was read. CPU time also covers those that had
-  ended. Neither program had another process at that moment.
+  ended. No program had another process at that moment.
 - Private working set is `WorkingSetPrivate` from Windows' process counters.
-  Commit is the process's private bytes.
+  Commit is the process's private bytes. Hoardling hands memory back to Windows a
+  minute after its window was closed, which lowers the first more than the second.
 - The two peaks are Windows' own high-water marks since the process started, read
   after the last copy. The working set peak includes pages shared with other
   processes, so it cannot be compared with the private working set rows.
 - CPU time per copy is the processor time over all copies of one kind, the pauses
   and 3 s afterwards included, divided by the number of copies.
 - History on disk is every file the program created, settings and SQLite's
-  write-ahead log included, read while the program was running. SparkClip kept
-  32 PNG files for the 16 images beside a small database. Ditto kept one database.
+  write-ahead log included, read while the program was running. Half of
+  Hoardling's is that log. SparkClip kept 32 PNG files for the 16 images beside a
+  small database. Ditto kept one database.
 
 ## What the figures do not show
 
-- How fast the window opens. After its hotkey, Ditto showed a window in 147 ms
-  (131 to 202) the first time. SparkClip showed no window that the script could see
-  within 3 s of Alt+V, and the cause was not examined, so the two are not
-  compared. A second opening was not measured for either.
 - How fast search is, or how fast a clip is pasted.
 - A large history. 80 clips is small, and memory and search may grow differently
   with thousands. These figures cannot be compared with a program's own claims
   made at 1,000 items.
 - Copies closer together than 1 s.
+- One slow image. In an earlier comparison the same day, with 3 runs of each
+  program, Hoardling took 4.9 s to record one of its 48 images. The cause is not
+  known. In the 96 images of the 6 runs above the slowest took 195 ms.
 - What the programs would do unobserved. Reading the database while a program
   writes to it can delay the write. Ditto's folder showed no write-ahead log and
-  SparkClip's did, so the two may not be delayed alike.
-- A difference in restart time of the size seen here. The script copies every
-  100 ms or so: SparkClip recorded the second copy and Ditto the third or fourth.
-  The two medians are about one such step apart, so the true difference may be
-  anywhere from near nothing to about two steps. The narrow ranges do not mean
-  the times are precise. The programs had just run, so these are not cold starts,
-  and a first start was not timed.
+  the other two did, so they may not be delayed alike.
+- A difference in restart time of about 100 ms. The script copies every 100 ms or
+  so: Hoardling and SparkClip recorded the second copy and Ditto the third to
+  tenth, most often the fifth. The narrow ranges do not mean the times are precise.
+  The programs had just run, so these are not cold starts, and a first start was
+  not timed.
 - A difference in CPU time below Windows' accounting step of about 15.6 ms.
   Counting in such steps can also miss short bursts altogether, so 0 ms does not
   prove that nothing ran. A per-copy figure is uncertain by about 0.25 ms for
@@ -117,18 +158,22 @@ database went up (`Main` in Ditto's `Ditto.db`, `clips` in SparkClip's
 - A real desktop. The runner is a virtual server without a person using it, and
   its antivirus and other services may differ from those on a home machine.
 - Installed editions. Ditto was measured in its portable form only.
-- Windows' own clipboard history (Win+V), CopyQ, EcoPaste and others, which were
-  not measured.
+- Windows' own clipboard history, CopyQ, EcoPaste and others, which were not
+  measured.
+- macOS. Neither Ditto nor SparkClip runs there.
 
 ## Running it
 
-On a throwaway Windows account:
+On a throwaway Windows account, one program:
 
     ./scripts/bench.ps1 -Program C:\x\tool\tool.exe `
         -Database '%APPDATA%\tool\history.db' -Table clips
 
-`-Hotkey 0x11,0xC0` (virtual key codes) also times the window. The `bench`
-workflow runs the same script by hand once it is on the default branch.
+`-Hotkey 0x11,0xC0` (virtual key codes) also times the window. All three in turns:
+
+    ./scripts/compare.ps1 -Hoardling target\release\hoardling.exe -Out results
+
+The `bench` workflow runs the same script by hand once it is on the default branch.
 
 It overwrites the clipboard and deletes the program's data folder between runs. It
 refuses to start if that folder already exists or the program is already running.

@@ -317,23 +317,19 @@ pub(crate) mod tests {
         assert_eq!(of(path), Access::Open);
     }
 
-    /// Unlike `eprintln`, this is also shown for a test that passes.
     #[track_caller]
-    fn not_tested(why: &str) {
+    pub(crate) fn not_tested(why: &str) {
         let at = std::panic::Location::caller();
         let _ = writeln!(io::stderr(), "NOT TESTED, because {why}: {at}");
     }
 
-    /// Hands a file to another account, or says that this process may not do that.
+    /// Hands a file to another account.
     #[track_caller]
-    fn give_away(path: &Path) -> bool {
+    pub(crate) fn give_away(path: &Path) {
         #[cfg(unix)]
         {
-            let given = std::os::unix::fs::lchown(path, Some(12345), None).is_ok();
-            if !given {
-                not_tested("it needs root");
-            }
-            given
+            let given = std::os::unix::fs::lchown(path, Some(12345), None);
+            assert!(given.is_ok(), "run it as root: {given:?}");
         }
         #[cfg(windows)]
         {
@@ -344,7 +340,6 @@ pub(crate) mod tests {
                 Access::Foreign,
                 "run it as administrator, with User Account Control off: {shown}"
             );
-            true
         }
     }
 
@@ -515,11 +510,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_folder_of_another_account_is_refused_and_left_alone() {
         let (_dir, data) = open_folder();
-        if !give_away(&data) {
-            return;
-        }
+        give_away(&data);
         for start in [prepare, prepare_elevated] {
             let refused = start(&data).unwrap_err();
             assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
@@ -530,12 +524,11 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_file_of_another_account_stops_every_start_until_it_is_gone() {
         let (_dir, data) = open_folder();
         let script = data.join("scripts/a.rhai");
-        if !give_away(&script) {
-            return;
-        }
+        give_away(&script);
         for _ in 0..2 {
             let refused = prepare(&data).unwrap_err().to_string();
             assert!(refused.contains("a.rhai"), "{refused}");
@@ -552,6 +545,7 @@ pub(crate) mod tests {
 
     // Somebody took the mark away while the folder was being closed, and that start ended there.
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_file_of_another_account_is_seen_in_a_private_folder_too() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
@@ -560,9 +554,7 @@ pub(crate) mod tests {
         for folder in [&data, &data.join("scripts")] {
             let theirs = folder.join("theirs");
             fs::write(&theirs, "").unwrap();
-            if !give_away(&theirs) {
-                return;
-            }
+            give_away(&theirs);
             for start in [prepare, prepare_elevated] {
                 let refused = start(&data).unwrap_err().to_string();
                 assert!(refused.contains("theirs"), "{refused}");
@@ -609,14 +601,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_file_that_looks_foreign_for_a_moment_stops_nobody() {
         let (_dir, data) = open_folder();
         let ours = data.join("scripts/a.rhai");
         for goes in [false, true] {
             open_up(&data);
-            if !give_away(&ours) {
-                return;
-            }
+            give_away(&ours);
             thread::scope(|scope| {
                 scope.spawn(|| {
                     thread::sleep(Duration::from_millis(30));
@@ -680,14 +671,13 @@ pub(crate) mod tests {
     // Another account could remove the mark until the folder is closed, and then no later start
     // would look for its files.
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_mark_that_is_taken_away_comes_back() {
         let (_dir, data) = open_folder();
         fs::create_dir(data.join("other")).unwrap();
         let theirs = data.join("other/theirs");
         fs::write(&theirs, "").unwrap();
-        if !give_away(&theirs) {
-            return;
-        }
+        give_away(&theirs);
         let refused = prepare_as(&data, false, |dir| {
             fs::remove_file(dir.join(UNCHECKED)).unwrap();
             close(dir)
@@ -711,6 +701,7 @@ pub(crate) mod tests {
 
     // An administrator made the folder, and everybody may write there but not change its rules.
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_folder_that_cannot_be_closed_is_used_only_without_files_of_others() {
         let refuse = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         let (_dir, data) = open_folder();
@@ -727,9 +718,7 @@ pub(crate) mod tests {
         let received = data.join("received/theirs");
         fs::write(&received, "").unwrap();
         let script = data.join("scripts/a.rhai");
-        if !give_away(&received) {
-            return;
-        }
+        give_away(&received);
         assert!(prepare_as(&data, false, refuse).unwrap().is_some());
         give_away(&script);
         for _ in 0..2 {
@@ -836,6 +825,7 @@ pub(crate) mod tests {
 
     // The person may keep the scripts elsewhere, also in a folder that others use.
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "needs root, see macos.yml")]
     fn a_link_in_the_folder_is_kept_and_not_followed() {
         let (dir, data) = open_folder();
         let other = dir.path().join("other");
@@ -908,10 +898,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_claim_closes_the_folder_and_says_so() {
-        if volume::lends_rights() {
-            not_tested("it needs a start without administrator rights");
-            return;
-        }
+        assert!(
+            !volume::lends_rights(),
+            "run it without administrator rights"
+        );
         let (_dir, data) = open_folder();
         let (_first, _, notice) = crate::instance::claim(&data).unwrap();
         assert_eq!(notice.as_deref(), Some(CLOSED));

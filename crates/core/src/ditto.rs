@@ -16,7 +16,8 @@ use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags, Row};
 use tempfile::TempDir;
 
 use crate::archive::{MAX_FORMATS, MAX_GROUP_LEVELS};
-use crate::{Capture, Format};
+use crate::limit::{LIMIT, within};
+use crate::{Capture, Format, Origin};
 pub use crate::{Incoming, Skipped};
 
 // The largest clip the store accepts by default.
@@ -25,6 +26,9 @@ const MAX_CLIP_BYTES: usize = 64 << 20;
 const MAX_NAME_BYTES: usize = 510;
 const TOO_LARGE: &str = "it is too large";
 const LABEL_CHARS: usize = 60;
+
+// Bytes of a database that the slowest disk reads in a second.
+const SLOWEST: u64 = 16 << 20;
 
 const TRIES: u32 = 5;
 const PAUSE: Duration = Duration::from_millis(200);
@@ -50,6 +54,7 @@ pub enum DittoError {
     UnknownVersion,
     Io(io::Error),
     Damaged(String),
+    TooSlow,
 }
 
 impl fmt::Display for DittoError {
@@ -65,6 +70,7 @@ impl fmt::Display for DittoError {
             }
             Self::Io(e) => write!(f, "{e}"),
             Self::Damaged(detail) => write!(f, "the database is damaged: {detail}"),
+            Self::TooSlow => write!(f, "checking the database took too long"),
         }
     }
 }
@@ -95,6 +101,7 @@ impl From<rusqlite::Error> for DittoError {
                 | ErrorCode::PermissionDenied
                 | ErrorCode::OutOfMemory,
             ) => Self::Io(io::Error::other(e)),
+            Some(ErrorCode::OperationInterrupted) => Self::TooSlow,
             _ => Self::Damaged(e.to_string()),
         }
     }
@@ -150,7 +157,13 @@ pub struct DittoDb {
     file_date: i64,
 }
 
+/// A database that cannot be checked in time is [`DittoError::TooSlow`]. The time
+/// grows with the file, so that this never happens to a sound one.
 pub fn open(path: &Path) -> Result<DittoDb, DittoError> {
+    open_within(LIMIT, path)
+}
+
+fn open_within(limit: Duration, path: &Path) -> Result<DittoDb, DittoError> {
     let (head, meta) = retry(|| read_head(path).map(Some))?;
     check_head(&head, meta.len())?;
     let changed = meta.modified()?;
@@ -160,35 +173,13 @@ pub fn open(path: &Path) -> Result<DittoDb, DittoError> {
 
     // Writable, because SQLite has to work a leftover log or journal into the copy.
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&copy, flags)?;
-    conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;")?;
-
-    let main = columns(&conn, "Main")?;
-    let data = columns(&conn, "Data")?;
-    if main.is_empty() || data.is_empty() {
-        return Err(DittoError::NotDitto);
-    }
-    let has = |found: &[String], name: &str| found.iter().any(|c| c.eq_ignore_ascii_case(name));
-    if !MAIN_COLUMNS.iter().all(|name| has(&main, name))
-        || !DATA_COLUMNS.iter().all(|name| has(&data, name))
-    {
-        return Err(DittoError::UnknownVersion);
-    }
-
-    let verdict: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-    if verdict != "ok" {
-        return Err(DittoError::Damaged(verdict));
-    }
-
-    let clips: i64 = conn.query_row(
-        "SELECT count(*) FROM Main WHERE ifnull(bIsGroup, 0) = 0",
-        [],
-        |r| r.get(0),
-    )?;
+    let mut conn = Connection::open_with_flags(&copy, flags)?;
+    let limit = limit + Duration::from_secs(meta.len() / SLOWEST);
+    let (clips, groups, has_quick_paste) = within(&mut conn, limit, look)??;
     Ok(DittoDb {
-        groups: read_groups(&conn)?,
-        clips: clips.unsigned_abs(),
-        quick_paste: if has(&main, "QuickPasteText") {
+        groups,
+        clips,
+        quick_paste: if has_quick_paste {
             "QuickPasteText"
         } else {
             "NULL"
@@ -199,6 +190,54 @@ pub fn open(path: &Path) -> Result<DittoDb, DittoError> {
         conn,
         _folder: folder,
     })
+}
+
+/// The number of clips, the groups, and whether there is a column for quick paste texts.
+fn look(conn: &Connection) -> Result<(u64, HashMap<i64, Group>, bool), DittoError> {
+    conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;")?;
+    let main = columns(conn, "Main")?;
+    let data = columns(conn, "Data")?;
+    if main.is_empty() || data.is_empty() {
+        return Err(DittoError::NotDitto);
+    }
+    let has = |found: &[String], name: &str| found.iter().any(|c| c.eq_ignore_ascii_case(name));
+    if !MAIN_COLUMNS.iter().all(|name| has(&main, name))
+        || !DATA_COLUMNS.iter().all(|name| has(&data, name))
+    {
+        return Err(DittoError::UnknownVersion);
+    }
+
+    // The check would work out the formulas in a table, which can take hours.
+    // Conditions can be left out. Computed columns can't, and Ditto has none in
+    // the two tables that are read. The others are not looked at.
+    let computed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_xinfo('Main') WHERE hidden = 2
+             UNION ALL SELECT 1 FROM pragma_table_xinfo('Data') WHERE hidden = 2)",
+        [],
+        |r| r.get(0),
+    )?;
+    if computed {
+        return Err(DittoError::UnknownVersion);
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON")?;
+    for table in ["Main", "Data"] {
+        let check = format!("PRAGMA quick_check({table})");
+        let verdict: String = conn.query_row(&check, [], |r| r.get(0))?;
+        if verdict != "ok" {
+            return Err(DittoError::Damaged(verdict));
+        }
+    }
+
+    let clips: i64 = conn.query_row(
+        "SELECT count(*) FROM Main WHERE ifnull(bIsGroup, 0) = 0",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok((
+        clips.unsigned_abs(),
+        read_groups(conn)?,
+        has(&main, "QuickPasteText"),
+    ))
 }
 
 fn read_head(path: &Path) -> io::Result<(Vec<u8>, Metadata)> {
@@ -436,6 +475,7 @@ impl DittoDb {
                     .filter(|s| *s > 0)
                     .and_then(|s| s.checked_mul(1000))
                     .unwrap_or(self.file_date),
+                origin: Origin::default(),
             };
             let title = if is_automatic(&label, &capture, &stored) {
                 text(row, 5)?
@@ -623,6 +663,20 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
         assert_eq!(copies, TRIES);
+    }
+
+    #[test]
+    fn an_endless_list_of_tables_is_given_up() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.db");
+        Connection::open(&path)
+            .and_then(|db| db.execute_batch("CREATE TABLE Main(x); CREATE TABLE Data(x);"))
+            .unwrap();
+        crate::limit::tests::make_endless(&path);
+        let started = std::time::Instant::now();
+        let given_up = open_within(Duration::from_millis(200), &path);
+        assert!(matches!(given_up, Err(DittoError::TooSlow)), "{given_up:?}");
+        assert!(started.elapsed() < LIMIT);
     }
 
     #[test]

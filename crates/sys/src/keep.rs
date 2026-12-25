@@ -28,7 +28,7 @@ pub struct Taken {
 
 #[derive(Debug)]
 pub enum Content {
-    /// Still to be judged by the rules, as after `Platform::read_clipboard`.
+    /// Still to be judged by the rules, as after `Clipboard::read`.
     Copied(Box<Copied>),
     /// Marked private, written by us, or refused by `want`.
     Private,

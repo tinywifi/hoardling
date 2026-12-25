@@ -3,8 +3,8 @@ use std::fmt;
 
 pub mod autostart;
 mod clipboard;
+mod clock;
 pub mod contrast;
-#[cfg(not(any(windows, target_os = "macos")))]
 pub mod fake;
 pub mod front;
 #[cfg(any(windows, target_os = "macos"))]
@@ -40,6 +40,13 @@ pub mod window;
 pub mod windows;
 
 pub use clipboard::{Copied, Fields, TooLarge};
+pub use clock::utc_offset_minutes;
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use fake::{Target, start};
+#[cfg(target_os = "macos")]
+pub use macos::{paste::Target, platform::start};
+#[cfg(windows)]
+pub use windows::{paste::Target, platform::start};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -110,7 +117,45 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Belongs to the UI thread.
 pub trait Platform {
+    fn clipboard(&self) -> Box<dyn Clipboard>;
+    /// Keeps the app in front as the one to paste into, and forgets the one from before. Comes
+    /// before our window opens.
+    fn remember_target(&self);
+    /// That app. `None` when there was none to paste into.
+    fn target(&self) -> Option<Target>;
+    /// Hands the front back to that app. Comes after our window is hidden.
+    fn give_way(&self);
+    /// Makes our app the active one. Comes after our window is shown.
+    fn come_forward(&self);
+    /// Shows the system's own question where pasting needs a permission.
+    fn ask_to_paste(&self);
+    /// Asks Windows for Win+V. `false` while something still holds it, which ends when the person
+    /// signs in the next time. Comes before the key is registered.
+    fn take_win_v(&self) -> Result<bool, Error>;
+    /// Windows uses Win+V itself again from the next time that the person signs in. Comes after the
+    /// key is cleared.
+    fn give_back_win_v(&self) -> Result<(), Error>;
+    /// Replaces the hotkey with the same id. When the new keys are refused, the old ones stay.
+    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;
+    /// Does nothing if there is none with this id.
+    fn clear_hotkey(&self, id: u32) -> Result<(), Error>;
+    /// For the moments that `wake` tells about, after which the system may have dropped the
+    /// hotkeys. Gives those that it did not take back. On Windows it draws the tray icon again too.
+    fn register_again(&self) -> Vec<(u32, Error)>;
+    /// Stops telling about changes of the clipboard, or starts again with the next one. The tray
+    /// shows which it is.
+    fn set_paused(&self, on: bool) -> Result<(), Error>;
+    fn set_autostart(&self, on: bool) -> Result<(), Error>;
+    /// Gives memory back that the program has let go of. Comes after the window is gone, and does
+    /// nothing outside Windows.
+    fn release_memory(&self);
+}
+
+/// Reading, writing, clearing and pasting can block for seconds while another program is slow, so
+/// they never go on the UI thread.
+pub trait Clipboard: Send {
     /// `None` when there is nothing to save and nothing to say about it: the
     /// clipboard is empty or was last written by us, the copy is marked private or
     /// not wanted, it only says that its data is still being fetched, or a newer
@@ -124,27 +169,34 @@ pub trait Platform {
     /// `want` stands for `Rules::before_reading`. It is asked before any data is, for
     /// every app that can have made the copy, and it can be asked again. The address
     /// of the page is only known afterwards, so `Copied` still has to be judged.
-    fn read_clipboard(
+    fn read(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields)
+    -> Result<Option<Copied>, Error>;
+    /// `read` for the end of the session, when the main thread waits for it. On macOS nothing
+    /// notices a copy then, so `want` is asked about the apps that were in front since the
+    /// last look, and about the one that is there now.
+    fn read_last(
         &self,
         want: &dyn Fn(&Source) -> Wanted,
         with: Fields,
-    ) -> Result<Option<Copied>, Error>;
+    ) -> Result<Option<Copied>, Error> {
+        self.read(want, with)
+    }
     /// Without any formats it empties the clipboard.
-    fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error>;
+    fn write(&self, formats: &[Format]) -> Result<(), Error>;
     /// The system's count of clipboard changes, or 0 if it cannot be asked. It
     /// belongs to whatever is there at this moment, so for a copy that was read use
     /// `Copied::number`. After a write, take it first, and use it only if
     /// `holds_own_copy` still says yes afterwards.
-    fn clipboard_number(&self) -> i64;
+    fn number(&self) -> i64;
     /// Empties the clipboard, but only if it still holds the copy it held at that
     /// number. Says whether it did.
-    fn clear_clipboard(&self, number: i64) -> Result<bool, Error>;
-    /// Whether the clipboard still holds what `write_clipboard` put there last. It
+    fn clear(&self, number: i64) -> Result<bool, Error>;
+    /// Whether the clipboard still holds what `write` put there last. It
     /// goes by the number after that write, so our own clip copied back by another
     /// program does not count. In doubt it says no.
     fn holds_own_copy(&self) -> bool;
-    fn remember_target(&self);
-    fn paste(&self) -> Result<Pasted, Error>;
-    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;
-    fn set_autostart(&self, on: bool) -> Result<(), Error>;
+    /// Same as `Platform::target`, so it can be another app than a moment ago.
+    fn target(&self) -> Option<Target>;
+    /// Brings this app to the front and sends it the paste keys.
+    fn paste(&self, target: &Target) -> Result<Pasted, Error>;
 }

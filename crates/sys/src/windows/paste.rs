@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
@@ -20,18 +20,20 @@ use windows::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
-    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyExW,
-    SendInput, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME,
-    VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RCONTROL,
-    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB, VK_UP, VkKeyScanExW,
+    GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+    MapVirtualKeyExW, SendInput, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT,
+    VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB,
+    VK_UP, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
-    GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    EnumThreadWindows, GW_HWNDNEXT, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow,
+    GetForegroundWindow, GetShellWindow, GetTopWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
+    ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
+use windows::core::BOOL;
 
 /// A key and whether it goes up.
 pub(super) type Step = (VIRTUAL_KEY, bool);
@@ -112,6 +114,37 @@ fn stays_on_top(hwnd: HWND) -> bool {
     // SAFETY: plain query.
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
     style & WS_EX_TOPMOST.0 as isize != 0
+}
+
+/// Gives the keyboard to the window that this thread has just shown. Windows often opens it on top
+/// of the others without doing so, even after our own hotkey.
+pub fn come_forward() {
+    unsafe extern "system" fn first_visible(window: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: `found` is the variable below, which outlives the enumeration.
+        unsafe {
+            if !IsWindowVisible(window).as_bool() {
+                return true.into();
+            }
+            *(found.0 as *mut HWND) = window;
+        }
+        false.into()
+    }
+    let mut ours = HWND::default();
+    // SAFETY: the callback only writes to `ours`, and the event is a plain value.
+    unsafe {
+        let found = LPARAM(&raw mut ours as isize);
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(first_visible), found);
+        if ours.is_invalid() || GetForegroundWindow() == ours {
+            return;
+        }
+        // The program with the latest input may take the front. This event moves nothing.
+        let nothing = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
+        SendInput(&[nothing], size_of::<INPUT>() as i32);
+        let _ = SetForegroundWindow(ours);
+    }
 }
 
 /// Blocks for up to 300 ms waiting for the target to come forward, so call it
@@ -225,6 +258,16 @@ impl Target {
         let level = process_integrity(self.pid);
         // Asked after the level, so that it cannot be that of a later window.
         Target::capture(self.handle()).as_ref() != Some(self) || counts_as_administrator(level)
+    }
+
+    /// One that no window has, for the fake platform.
+    pub(crate) fn made_up(number: u32) -> Target {
+        Target {
+            hwnd: 0,
+            thread: 0,
+            pid: number,
+            started: None,
+        }
     }
 
     pub(super) fn capture(hwnd: HWND) -> Option<Target> {
@@ -1224,6 +1267,7 @@ mod tests {
         }
         assert!(is_shell_class("Shell_TrayWnd"));
         assert!(is_shell_class("Shell_SecondaryTrayWnd"));
+        assert!(is_shell_class("TopLevelWindowForOverflowXamlIsland"));
         assert!(!is_shell_class("Notepad"));
     }
 

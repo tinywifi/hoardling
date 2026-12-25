@@ -152,7 +152,7 @@ pub fn same(number: i64) -> bool {
 }
 
 /// What a program has just copied, for a buffer. `want` and `with` are those of
-/// `Platform::read_clipboard`. `Error::Busy` means that the clipboard is in use or
+/// `Clipboard::read`. `Error::Busy` means that the clipboard is in use or
 /// has changed meanwhile, and an error of another kind that it cannot be read.
 pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
     let number = sequence();

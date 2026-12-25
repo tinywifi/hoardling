@@ -1,7 +1,9 @@
 use super::front::Watch;
 use super::origin;
 use crate::clipboard::item_names::{self, MAX_ITEMS};
-use crate::clipboard::{NoData, NotSaved, Raised, Reads, Taken, assemble, reads_for_all, wait};
+use crate::clipboard::{
+    NoData, NotSaved, Raised, Reads, Taken, assemble, read_within, reads_for_all, wait,
+};
 use crate::{Copied, Error, Fields, TooLarge};
 use block2::RcBlock;
 use hoardling_core::{Format, Source, Wanted, is_blank_text};
@@ -52,6 +54,9 @@ const PICTURES: [&str; 6] = [
 const MAX_NAME_BYTES: usize = 1 << 10;
 /// As `windows_formats` in the core has it, which is only built for Windows.
 const MAX_PIXELS: usize = 32 << 20;
+/// As long as Windows gets.
+const LIMIT: Duration = Duration::from_secs(3);
+const ASKING_LIMIT: Duration = Duration::from_secs(30);
 const FILL_TRIES: u32 = 10;
 const FILL_WAIT: Duration = Duration::from_millis(50);
 /// How long to look out for the app that got in the way of a write.
@@ -125,8 +130,33 @@ impl Drop for Listener {
 /// `want` is asked before any data is, and only about copies that are not marked
 /// private. It is asked about every app that can have made the copy, and does not
 /// know the address of a page yet. It can be asked again.
+///
+/// Gives up after a while, or later if the system may be asking the person.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
-    autoreleasepool(|_| read_pasteboard(want, with, false)).map_err(Error::from)
+    read_in_time(want, with, false).map_err(Error::from)
+}
+
+/// `read` for when the main thread waits for it, so that the listener does not see the
+/// copy any more.
+pub fn read_last(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
+    read_in_time(want, with, true).map_err(Error::from)
+}
+
+/// `read_pasteboard` for everybody who cannot wait for as long as another app likes.
+pub(super) fn read_in_time(
+    want: &dyn Fn(&Source) -> Wanted,
+    with: Fields,
+    unseen: bool,
+) -> Result<Option<Copied>, NotSaved> {
+    let access = access_behavior(&NSPasteboard::generalPasteboard());
+    let limit = match access {
+        Access::Ask | Access::Default => ASKING_LIMIT,
+        Access::AlwaysAllow | Access::AlwaysDeny | Access::Unknown => LIMIT,
+    };
+    let read = move |want: &dyn Fn(&Source) -> Wanted| {
+        autoreleasepool(|_| read_pasteboard(want, with, unseen))
+    };
+    read_within(limit, want, read)
 }
 
 /// Call from a worker thread for the same reasons as `read`. It gives `Error::Busy`
@@ -303,7 +333,7 @@ pub(super) fn items_of(pb: &NSPasteboard, count: isize) -> Vec<Retained<NSPasteb
 }
 
 /// `unseen` is for a copy that the listener need not have seen yet.
-pub(super) fn read_pasteboard(
+fn read_pasteboard(
     want: &dyn Fn(&Source) -> Wanted,
     with: Fields,
     unseen: bool,

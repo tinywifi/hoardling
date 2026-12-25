@@ -12,6 +12,7 @@ pub(crate) mod open;
 mod origin;
 pub mod paste;
 pub mod place;
+pub(crate) mod platform;
 pub mod session_end;
 pub mod system_keys;
 pub mod type_text;

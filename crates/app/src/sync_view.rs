@@ -6,13 +6,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use hoardling_core::{App, Capture, Kind};
+use hoardling_core::{App, Capture, Kind, Origin};
 use hoardling_sync::SyncError;
 
 use crate::{
     lang::Lang,
     peers::{
-        AppCheck, Kinds, Machine, Outgoing, PeerId, Peers, Switches, WhyNot, may_go, plain_name,
+        AppCheck, Kinds, Machine, Outgoing, PeerId, Peers, Switches, WhyNot, fold, may_go,
+        plain_name, unlike,
     },
     sync_net::{PORT, PairError, Refusal, SendError, is_local},
 };
@@ -61,6 +62,7 @@ sentences!(why_key, why_keys, WhyNot {
     WhyNot::TooManyFiles => WhyNot::TooManyFiles => "sync.why.too-many-files",
     WhyNot::FileKind => WhyNot::FileKind => "sync.why.file-kind",
     WhyNot::Unreadable => WhyNot::Unreadable => "sync.why.unreadable",
+    WhyNot::Elevated => WhyNot::Elevated => "note.admin-sync",
 });
 
 sentences!(refusal_key, refusal_keys, Refusal {
@@ -145,12 +147,7 @@ fn named(lang: &Lang, peers: &Peers) -> Vec<(Machine, String)> {
     let mut all: Vec<(Machine, String)> = Vec::new();
     for machine in others(peers) {
         let base = clean_name(lang, &machine.name);
-        let mut name = base.clone();
-        let mut number = 1;
-        while all.iter().any(|(_, taken)| *taken == name) {
-            number += 1;
-            name = format!("{base} ({number})");
-        }
+        let name = unlike(&base, |name| all.iter().any(|(_, t)| fold(t) == fold(name)));
         all.push((machine, name));
     }
     all
@@ -533,6 +530,7 @@ fn check(switches: &Switches, clip: &Selected) -> Result<AppCheck, WhyNot> {
             formats: Vec::new(),
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         },
         apps: clip.apps.clone(),
         wipe: clip.wipe,
@@ -825,6 +823,7 @@ mod tests {
         ("sync.why.too-many-files", "1,000", "1.000"),
         ("sync.why.file-kind", "never sent", "nie gesendet"),
         ("sync.why.unreadable", "is gone", "nicht mehr da"),
+        ("note.admin-sync", "as administrator", "als Administrator"),
         ("sync.refusal.kind-off-text", "A clip with text", "Ein Clip mit Text"),
         ("sync.refusal.kind-off-images", "Accepting images", "von Bildern"),
         ("sync.refusal.kind-off-files", "Accepting files", "von Dateien"),

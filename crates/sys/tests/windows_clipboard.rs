@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use hoardling_core::{Capture, Format, Seen, Wanted};
 use hoardling_sys::windows::clipboard::{self, Listener};
-use hoardling_sys::{Copied, Error, Fields, TooLarge};
+use hoardling_sys::{Copied, Error, Event, Fields, TooLarge};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
 use windows::Win32::System::DataExchange::{
@@ -1286,6 +1286,29 @@ fn listener_reports_changes_until_dropped() {
     raw_set(&[(CF_UNICODETEXT, utf16z("two"))]);
     pump_until(|| false);
     assert_eq!(count.get(), before);
+}
+
+#[test]
+fn a_change_during_a_pause_is_not_reported_after_it() {
+    let _turn = serial();
+    let count = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&count);
+    let platform = hoardling_sys::start(move |event| {
+        if event == Event::ClipboardChanged {
+            seen.set(seen.get() + 1);
+        }
+    })
+    .unwrap();
+
+    platform.set_paused(true).unwrap();
+    raw_set(&[(CF_UNICODETEXT, utf16z("secret"))]);
+    platform.set_paused(false).unwrap();
+    pump_until(|| false);
+    assert_eq!(count.get(), 0);
+
+    raw_set(&[(CF_UNICODETEXT, utf16z("later"))]);
+    pump_until(|| count.get() > 0);
+    assert!(count.get() > 0, "no change was reported");
 }
 
 #[test]

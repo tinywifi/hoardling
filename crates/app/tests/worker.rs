@@ -1,0 +1,435 @@
+use hoardling::clipboard::Aim;
+use hoardling::lang::Lang;
+use hoardling::preview::Content;
+use hoardling::recording::Recording;
+use hoardling::settings::Settings;
+use hoardling::worker::{self, Job, Reply};
+use hoardling_core::{Capture, ClipId, Format, Origin, Row, Source, Store};
+use hoardling_sys::Copied;
+use std::io::ErrorKind;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+use std::{fs, thread};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+const ROOM: (u32, u32) = (800, 400);
+
+struct Worker {
+    jobs: Sender<Job>,
+    replies: Receiver<Reply>,
+}
+
+impl Worker {
+    fn new(settings: &Settings) -> Worker {
+        Worker::with(Store::in_memory().unwrap(), settings)
+    }
+
+    fn with(store: Store, settings: &Settings) -> Worker {
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let jobs = worker::spawn(store, settings, reply).unwrap();
+        Worker { jobs, replies }
+    }
+
+    fn send(&self, job: Job) {
+        self.jobs.send(job).unwrap();
+    }
+
+    fn next(&self) -> Reply {
+        self.replies.recv_timeout(PATIENCE).expect("a reply")
+    }
+
+    fn store(&self, formats: &[(&str, &[u8])]) {
+        self.send(copy(formats));
+        assert!(matches!(self.next(), Reply::Changed));
+    }
+
+    fn list(&self, input: &str) -> Vec<Row> {
+        self.send(list(input, 7));
+        match self.next() {
+            Reply::Rows {
+                ticket: 7, rows, ..
+            } => rows,
+            _ => panic!("no rows for {input}"),
+        }
+    }
+
+    fn lines(&self, input: &str) -> Vec<String> {
+        self.list(input).into_iter().map(|r| r.preview).collect()
+    }
+}
+
+fn paste(id: ClipId, plain: bool) -> Job {
+    let aim = Aim {
+        target: None,
+        at: Instant::now(),
+        opening: 0,
+    };
+    Job::Paste { id, plain, aim }
+}
+
+fn capture(formats: &[(&str, &[u8])]) -> Capture {
+    let formats = formats.iter().map(|(name, data)| Format {
+        name: name.to_string(),
+        data: data.to_vec(),
+    });
+    Capture {
+        formats: formats.collect(),
+        source_app: None,
+        at: now(),
+        origin: Origin::default(),
+    }
+}
+
+fn copy(formats: &[(&str, &[u8])]) -> Job {
+    let loaded = Settings::load(Path::new("no such folder"));
+    let recording = Recording::new(&loaded, Arc::new(Lang::new("en", &[])));
+    let copied = Copied {
+        capture: capture(formats),
+        source: Source::default(),
+        others: Vec::new(),
+        number: 0,
+        too_large: Vec::new(),
+        missing: Vec::new(),
+    };
+    Job::Capture(Box::new(copied), Arc::new(recording))
+}
+
+fn now() -> i64 {
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap();
+    since.as_millis() as i64
+}
+
+fn list(input: &str, ticket: u64) -> Job {
+    Job::List {
+        input: input.into(),
+        limit: 100,
+        ticket,
+    }
+}
+
+#[test]
+fn copies_are_stored_and_found() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one")]);
+    worker.store(&[("text/plain", b"two")]);
+    worker.store(&[("text/plain", b"one")]);
+    assert_eq!(worker.lines(""), ["one", "two"]);
+    assert_eq!(worker.lines("tw"), ["two"]);
+}
+
+#[test]
+fn stale_searches_are_dropped() {
+    let (send, replies) = mpsc::channel();
+    let (go, gate) = mpsc::channel::<()>();
+    let reply = move |reply| {
+        let _ = send.send(reply);
+        let _ = gate.recv();
+    };
+    let settings = Settings::default();
+    let jobs = worker::spawn(Store::in_memory().unwrap(), &settings, reply).unwrap();
+
+    // The worker is held in its first reply while the others pile up.
+    jobs.send(list("a", 1)).unwrap();
+    assert!(matches!(
+        replies.recv_timeout(PATIENCE),
+        Ok(Reply::Rows { ticket: 1, .. })
+    ));
+    for ticket in 2..=5 {
+        jobs.send(list("a", ticket)).unwrap();
+        let id = ClipId(ticket as i64);
+        jobs.send(Job::Preview { id, room: ROOM }).unwrap();
+    }
+    jobs.send(Job::Stop).unwrap();
+    drop(go);
+
+    let rest: Vec<Reply> = replies.iter().collect();
+    assert!(matches!(
+        rest[..],
+        [
+            Reply::Rows { ticket: 5, .. },
+            Reply::Preview(ClipId(5), _),
+            Reply::Stopped
+        ]
+    ));
+}
+
+#[test]
+fn bad_query_reports_a_problem() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one")]);
+    for input in ["/[/", "since:never"] {
+        worker.send(list(input, 1));
+        match worker.next() {
+            Reply::NoRows { ticket: 1, why } => assert!(why.starts_with("bad "), "{why}"),
+            _ => panic!("{input} was accepted"),
+        }
+    }
+    assert_eq!(worker.lines(""), ["one"]);
+}
+
+#[test]
+fn plain_paste_keeps_only_text() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one"), ("text/html", b"<b>one</b>")]);
+    let id = worker.list("")[0].id;
+
+    for (plain, want) in [
+        (true, vec!["text/plain"]),
+        (false, vec!["text/plain", "text/html"]),
+    ] {
+        worker.send(paste(id, plain));
+        let Reply::Ready(formats, _) = worker.next() else {
+            panic!("nothing to paste");
+        };
+        let names: Vec<_> = formats.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, want);
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+}
+
+#[test]
+fn plain_paste_of_an_image_keeps_it() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("image/png", b"png")]);
+    let id = worker.list("")[0].id;
+    worker.send(paste(id, true));
+    assert!(matches!(worker.next(), Reply::Ready(formats, _) if formats.len() == 1));
+}
+
+#[test]
+fn pasting_moves_a_clip_to_the_top_unless_switched_off() {
+    for (paste_moves_up, want) in [(true, ["one", "two"]), (false, ["two", "one"])] {
+        let worker = Worker::new(&Settings {
+            paste_moves_up,
+            ..Settings::default()
+        });
+        worker.store(&[("text/plain", b"one")]);
+        worker.store(&[("text/plain", b"two")]);
+        let id = worker.list("")[1].id;
+        worker.send(paste(id, false));
+        assert!(matches!(worker.next(), Reply::Ready(..)));
+        if paste_moves_up {
+            assert!(matches!(worker.next(), Reply::Changed));
+        }
+        assert_eq!(worker.lines(""), want);
+    }
+}
+
+#[test]
+fn a_deleted_clip_is_not_pasted() {
+    let worker = Worker::new(&Settings::default());
+    worker.send(paste(ClipId(9), false));
+    assert!(matches!(worker.next(), Reply::NotPasted(..)));
+}
+
+#[test]
+fn too_large_a_copy_is_told() {
+    let worker = Worker::new(&Settings {
+        max_clip_mb: 1,
+        ..Settings::default()
+    });
+    worker.send(copy(&[("text/plain", &vec![b'a'; (1 << 20) + 1])]));
+    match worker.next() {
+        Reply::Problem(text) => assert!(text.contains("1 MB"), "{text}"),
+        _ => panic!("nothing was said"),
+    }
+    assert!(worker.list("").is_empty());
+}
+
+#[test]
+fn limits_are_applied() {
+    let worker = Worker::new(&Settings {
+        max_clips: Some(1),
+        ..Settings::default()
+    });
+    worker.store(&[("text/plain", b"one")]);
+    worker.store(&[("text/plain", b"two")]);
+    assert_eq!(worker.lines(""), ["two", "one"]);
+    worker.send(Job::Expire);
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.lines(""), ["two"]);
+}
+
+#[test]
+fn deleting_removes_the_clip() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one")]);
+    let id = worker.list("")[0].id;
+    worker.send(Job::Delete(vec![id]));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(worker.list("").is_empty());
+}
+
+#[test]
+fn previews_are_made_from_the_stored_clip() {
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("text/plain", b"one\ntwo")]);
+    let id = worker.list("")[0].id;
+    worker.send(Job::Preview { id, room: ROOM });
+    match worker.next() {
+        Reply::Preview(of, preview) => {
+            assert_eq!(of, id);
+            assert!(matches!(preview.content, Content::Text(text) if text == "one\ntwo"));
+        }
+        _ => panic!("no preview"),
+    }
+}
+
+#[test]
+fn a_paste_does_not_wait_for_a_preview() {
+    let mut png = Vec::new();
+    let (width, height) = (5000, 5000);
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&vec![9; 100_000_000]).unwrap();
+    writer.finish().unwrap();
+
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("image/png", &png)]);
+    let id = worker.list("")[0].id;
+    worker.send(Job::Preview { id, room: ROOM });
+    worker.send(paste(id, false));
+    assert!(matches!(worker.next(), Reply::Ready(..)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::Preview(of, _) if of == id));
+
+    // One that is no longer wanted does not come back.
+    worker.store(&[("text/plain", b"one")]);
+    let text = worker.list("")[0].id;
+    worker.send(Job::Preview { id, room: ROOM });
+    thread::sleep(Duration::from_millis(50));
+    worker.send(Job::Preview {
+        id: text,
+        room: ROOM,
+    });
+    assert!(matches!(worker.next(), Reply::Preview(of, _) if of == text));
+}
+
+#[test]
+fn everything_copied_before_the_end_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let (send, replies) = mpsc::channel();
+    let reply = move |reply| {
+        let _ = send.send(reply);
+    };
+    let store = Store::open(&path).unwrap().store;
+    let jobs = worker::spawn(store, &Settings::default(), reply).unwrap();
+    for n in 0..20 {
+        let text = format!("clip {n}");
+        jobs.send(copy(&[("text/plain", text.as_bytes())])).unwrap();
+    }
+    jobs.send(Job::Stop).unwrap();
+    let last = replies.iter().last();
+    assert!(matches!(last, Some(Reply::Stopped)));
+
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.recent(100, None).unwrap().len(), 20);
+}
+
+#[test]
+fn a_copy_waits_for_a_locked_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for text in ["one", "two"] {
+        worker.send(copy(&[("text/plain", text.as_bytes())]));
+    }
+    // Everything else goes on meanwhile.
+    let start = Instant::now();
+    assert!(worker.list("").is_empty());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    other.execute_batch("COMMIT").unwrap();
+    for _ in 0..2 {
+        assert!(matches!(worker.next(), Reply::Changed));
+    }
+    assert_eq!(worker.lines(""), ["two", "one"]);
+}
+
+#[test]
+fn the_end_waits_a_moment_for_a_locked_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    worker.send(copy(&[("text/plain", b"last")]));
+    worker.send(Job::Stop);
+    thread::sleep(Duration::from_millis(500));
+    other.execute_batch("COMMIT").unwrap();
+    assert!(matches!(worker.next(), Reply::Stopped));
+    let store = Store::open(&path).unwrap().store;
+    assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
+}
+
+const SECRET: &str = "correct horse battery staple";
+
+fn holds_secret(dir: &Path) -> bool {
+    // The third file holds only page numbers, and Windows refuses to read it while it is locked.
+    let contents = ["clips.db", "clips.db-wal"].map(|name| match fs::read(dir.join(name)) {
+        // The log is gone while no history is open.
+        Err(e) if e.kind() == ErrorKind::NotFound && name != "clips.db" => Vec::new(),
+        data => data.unwrap(),
+    });
+    contents
+        .iter()
+        .any(|data| data.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()))
+}
+
+fn wait_until_gone(dir: &Path) {
+    let start = Instant::now();
+    while holds_secret(dir) {
+        assert!(start.elapsed() < PATIENCE, "the text is still in the file");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn text_that_was_deleted_leaves_the_file_with_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    worker.store(&[("text/plain", SECRET.as_bytes())]);
+    let id = worker.list("")[0].id;
+    worker.send(Job::Delete(vec![id]));
+    assert!(matches!(worker.next(), Reply::Changed));
+    worker.send(Job::Stop);
+    assert!(matches!(worker.next(), Reply::Stopped));
+    // Until then the person can take it back.
+    assert!(holds_secret(dir.path()));
+    let _worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    wait_until_gone(dir.path());
+}
+
+#[test]
+fn a_start_finishes_the_clean_up_of_the_last_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    for n in 0..20u8 {
+        let image = vec![n; 100_000];
+        store.add(&capture(&[("image/png", &image)])).unwrap();
+    }
+    let rows = store.recent(100, None).unwrap();
+    let ids: Vec<ClipId> = rows.iter().map(|row| row.id).collect();
+    store.delete(&ids).unwrap();
+    drop(store);
+    let size = || fs::metadata(&path).unwrap().len();
+    assert!(size() > 900_000, "{}", size());
+
+    let store = Store::open(&path).unwrap().store;
+    let _worker = Worker::with(store, &Settings::default());
+    let start = Instant::now();
+    while size() > 500_000 {
+        assert!(start.elapsed() < 3 * PATIENCE, "still {} bytes", size());
+        thread::sleep(Duration::from_millis(10));
+    }
+}

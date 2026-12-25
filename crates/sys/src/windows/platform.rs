@@ -1,0 +1,137 @@
+use super::paste::{self, Target};
+use super::{autostart, clipboard, memory, win_v};
+use crate::keystroke::Keystroke;
+use crate::shell::Shell;
+use crate::{Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
+use hoardling_core::{Format, Source, Wanted};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+struct Windows {
+    shell: Shell,
+    on_event: Rc<dyn Fn(Event)>,
+    listener: RefCell<Option<clipboard::Listener>>,
+}
+
+/// Call on the UI thread once its event loop is running. `on_event` runs in the middle of system
+/// calls, so it should only post the event.
+pub fn start(on_event: impl Fn(Event) + 'static) -> Result<Box<dyn Platform>, Error> {
+    let on_event: Rc<dyn Fn(Event)> = Rc::new(on_event);
+    let shell = Shell::new(on_event.clone())?;
+    let listener = listen(&on_event)?;
+    Ok(Box::new(Windows {
+        shell,
+        on_event,
+        listener: RefCell::new(Some(listener)),
+    }))
+}
+
+fn listen(on_event: &Rc<dyn Fn(Event)>) -> Result<clipboard::Listener, Error> {
+    let on_event = on_event.clone();
+    clipboard::Listener::new(Box::new(move || on_event(Event::ClipboardChanged)))
+}
+
+impl Platform for Windows {
+    fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(System)
+    }
+
+    fn remember_target(&self) {
+        paste::remember_target();
+    }
+
+    fn target(&self) -> Option<Target> {
+        paste::target()
+    }
+
+    // Hiding the window is enough here.
+    fn give_way(&self) {}
+
+    fn come_forward(&self) {
+        paste::come_forward();
+    }
+
+    fn ask_to_paste(&self) {}
+
+    fn take_win_v(&self) -> Result<bool, Error> {
+        Ok(win_v::take()? == win_v::Taken::Now)
+    }
+
+    fn give_back_win_v(&self) -> Result<(), Error> {
+        win_v::give_back()
+    }
+
+    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
+        self.shell.set_hotkey(id, keys)
+    }
+
+    fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
+        self.shell.clear_hotkey(id)
+    }
+
+    fn register_again(&self) -> Vec<(u32, Error)> {
+        self.shell.register_again()
+    }
+
+    // A listener that stays could tell of a change during the pause after its end: the message waits
+    // until the event loop has a moment.
+    // A new one knows only what comes after it.
+    fn set_paused(&self, on: bool) -> Result<(), Error> {
+        let listener = if on {
+            None
+        } else {
+            Some(listen(&self.on_event)?)
+        };
+        self.listener.replace(listener);
+        // The menu shows it in any case. The icon can stay behind while there is no taskbar.
+        let _ = self.shell.set_paused(on);
+        Ok(())
+    }
+
+    fn set_autostart(&self, on: bool) -> Result<(), Error> {
+        autostart::set(on)
+    }
+
+    fn release_memory(&self) {
+        memory::release();
+    }
+}
+
+struct System;
+
+impl Clipboard for System {
+    fn read(
+        &self,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Option<Copied>, Error> {
+        clipboard::read(want, with)
+    }
+
+    fn write(&self, formats: &[Format]) -> Result<(), Error> {
+        clipboard::write(formats)
+    }
+
+    fn number(&self) -> i64 {
+        clipboard::change_number()
+    }
+
+    fn clear(&self, number: i64) -> Result<bool, Error> {
+        clipboard::clear_if_unchanged(number)
+    }
+
+    fn holds_own_copy(&self) -> bool {
+        clipboard::holds_own_copy()
+    }
+
+    fn target(&self) -> Option<Target> {
+        paste::target()
+    }
+
+    fn paste(&self, target: &Target) -> Result<Pasted, Error> {
+        match paste::bring_forward(target) {
+            Ok(()) => paste::paste_if_in_front(target, &[Keystroke::PASTE]),
+            Err(why) => Ok(Pasted::OnlyCopied(why)),
+        }
+    }
+}
