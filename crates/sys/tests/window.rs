@@ -8,6 +8,8 @@ fn main() {}
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("cover") => system::cover(&std::env::args().nth(2).unwrap()),
+        #[cfg(windows)]
+        Some("first") => system::first(&std::env::args().nth(2).unwrap()),
         _ => system::tests(),
     }
 }
@@ -81,6 +83,7 @@ mod system {
     use hoardling_sys::window::{prepare, raise};
     use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowHandle};
     use std::num::NonZeroIsize;
+    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -95,6 +98,10 @@ mod system {
 
     pub fn tests() {
         super::run_all(&[
+            (
+                "the_first_opening_gets_the_keyboard",
+                &the_first_opening_gets_the_keyboard,
+            ),
             (
                 "shows_over_an_app_that_covers_the_monitor",
                 &shows_over_an_app_that_covers_the_monitor,
@@ -165,6 +172,30 @@ mod system {
         }
     }
 
+    /// Hoardling after a start at login. It was never in front, and Windows
+    /// treats such a program differently from one that was.
+    pub fn first(way: &str) {
+        // Until the other app is in front.
+        let _ = std::io::stdin().read_line(&mut String::new());
+        let ours = Ours::new();
+        prepare(ours.handle()).unwrap();
+        ours.show();
+        let raised = if way == "asks" {
+            // SAFETY: the window is ours.
+            let _ = unsafe { SetForegroundWindow(ours.0) };
+            Ok(())
+        } else {
+            raise(ours.handle(), true, way == "opens")
+        };
+        pump(Duration::from_millis(200));
+        let ours = ours.0.0 as isize;
+        println!(
+            "{raised:?}, in front {}, on top {}",
+            in_front() == ours,
+            on_top_at(IN_OURS) == ours
+        );
+    }
+
     unsafe fn create(
         above: WINDOW_EX_STYLE,
         style: WINDOW_STYLE,
@@ -208,6 +239,17 @@ mod system {
         fn new() -> Ours {
             // SAFETY: the window stays on this thread.
             Ours(unsafe { create(WINIT_EX, WINIT, (100, 100), (400, 300)) })
+        }
+
+        /// Was open before. Without that, Windows refused to lift a window that
+        /// did not take the keyboard.
+        fn opened() -> Ours {
+            let ours = Ours::new();
+            prepare(ours.handle()).unwrap();
+            ours.show();
+            raise(ours.handle(), true, true).unwrap();
+            ours.hide();
+            ours
         }
 
         fn handle(&self) -> WindowHandle<'_> {
@@ -317,14 +359,33 @@ mod system {
         cover
     }
 
+    fn the_first_opening_gets_the_keyboard() {
+        let first = |way: &str| {
+            let program = Command::new(std::env::current_exe().unwrap())
+                .args(["first", way])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let _cover = covered("topmost");
+            // Closes its input first, which is what it waits for.
+            let output = program.wait_with_output().unwrap();
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        // Not checked, because they only say what `raise` has to get around.
+        println!("a plain request: {}", first("asks"));
+        println!("raised without the keyboard: {}", first("lifts"));
+        assert_eq!(first("opens"), "Ok(()), in front true, on top true");
+    }
+
     fn shows_over_an_app_that_covers_the_monitor() {
         for kind in ["plain", "topmost"] {
-            let ours = Ours::new();
-            prepare(ours.handle()).unwrap();
+            let ours = Ours::opened();
             let cover = covered(kind);
             for _ in 0..2 {
                 ours.show();
-                raise(ours.handle(), true, false).unwrap();
+                let raised = raise(ours.handle(), true, false);
+                assert!(raised.is_ok(), "over a {kind} one: {raised:?}");
                 pump(Duration::from_millis(300));
                 assert_eq!(on_top_at(IN_OURS), ours.0.0 as isize, "over a {kind} one");
                 assert_eq!(in_front(), cover.window, "the front app changed, {kind}");
@@ -349,7 +410,7 @@ mod system {
         for _ in 0..2 {
             ours.show();
             assert!(ours.is_out_of_the_taskbar(), "after showing");
-            raise(ours.handle(), true, false).unwrap();
+            raise(ours.handle(), true, true).unwrap();
             ours.write_styles(WINIT | WS_VISIBLE);
             assert!(ours.is_out_of_the_taskbar() && ours.has(WS_EX_TOPMOST));
             ours.hide();
@@ -359,11 +420,7 @@ mod system {
     }
 
     fn without_on_top_it_opens_above_and_can_be_covered() {
-        let ours = Ours::new();
-        prepare(ours.handle()).unwrap();
-        ours.show();
-        raise(ours.handle(), true, false).unwrap();
-        ours.hide();
+        let ours = Ours::opened();
         let cover = covered("plain");
         ours.show();
         raise(ours.handle(), false, false).unwrap();
@@ -386,24 +443,7 @@ mod system {
     }
 
     fn comes_to_the_front_only_when_asked() {
-        let ours = Ours::new();
-        prepare(ours.handle()).unwrap();
-        let cover = covered("topmost");
-        ours.show();
-        let mut lock = 0u32;
-        // SAFETY: the window is ours, and `lock` outlives the call.
-        unsafe {
-            let _ = SetForegroundWindow(ours.0);
-            let to = Some((&raw mut lock).cast());
-            SystemParametersInfoW(SPI_GETFOREGROUNDLOCKTIMEOUT, 0, to, Default::default()).unwrap();
-        }
-        pump(Duration::from_millis(100));
-        // If it does, the rest shows nothing about how `raise` gets it.
-        let enough = in_front() == ours.0.0 as isize;
-        println!("asking alone gets the keyboard: {enough}, foreground lock {lock} ms");
-        ours.hide();
-        drop(cover);
-
+        let ours = Ours::opened();
         let cover = covered("topmost");
         ours.show();
         raise(ours.handle(), true, false).unwrap();
