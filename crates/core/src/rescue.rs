@@ -98,7 +98,7 @@ impl Rescue {
     /// `kept` is what [`Store::set_aside`] returned, or `recovered_from`. No
     /// store may be open on it.
     pub fn open(kept: &Path, into: &Store) -> Result<Rescue, Error> {
-        if !is_plain(kept)? {
+        if !is_plain(kept, false)? {
             return Err(Error::NotPlain);
         }
         // SQLite puts the log of a history into it when it closes it, unless

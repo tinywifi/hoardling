@@ -397,6 +397,24 @@ fn starting_again_copies_only_the_rest() {
     assert_eq!(clips(&store), before);
 }
 
+// Its room on the disk would only be free after the program has ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deleted_history_is_not_held_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(open(&path));
+    let kept = Store::set_aside(&path).unwrap();
+    rescue_all(&kept, &mut open(&path));
+    Store::delete_set_aside(&kept).unwrap();
+    let name = kept.to_str().unwrap();
+    let held = fs::read_dir("/proc/self/fd").unwrap().filter(|file| {
+        fs::read_link(file.as_ref().unwrap().path())
+            .is_ok_and(|to| to.to_string_lossy().starts_with(name))
+    });
+    assert_eq!(held.count(), 0);
+}
+
 #[test]
 fn a_locked_history_only_delays_the_copy() {
     let (_dir, old, new) = two_histories();
