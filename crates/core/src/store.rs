@@ -1497,7 +1497,7 @@ pub(crate) fn set_recovered(conn: &Connection, kept: Option<&Path>) -> rusqlite:
     }
 }
 
-fn set_meta(conn: &Connection, key: &str, value: impl ToSql) -> rusqlite::Result<()> {
+pub(crate) fn set_meta(conn: &Connection, key: &str, value: impl ToSql) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
         params![key, value],

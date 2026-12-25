@@ -415,6 +415,92 @@ fn starting_again_copies_only_the_rest() {
     assert_eq!(clips(&store), before);
 }
 
+// Copies at least the first clips of a history and stops before the last ones.
+fn begin_to_rescue(old: &Path, store: &mut Store, clips: u64) {
+    let mut rescue = Rescue::open(old, store).unwrap();
+    while rescue.copied < clips {
+        assert!(rescue.step(store).unwrap());
+    }
+}
+
+#[test]
+fn going_on_with_a_copy_leaves_what_a_person_has_changed_since() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    let ids: Vec<ClipId> = (0..500)
+        .map(|i| add(&mut store, &text(&format!("clip {i}"), i)))
+        .collect();
+    let group = store.add_group(None, "work").unwrap();
+    let last = ids[499];
+    store.set_group(&[last], Some(group)).unwrap();
+    store.set_keep(&[last], true).unwrap();
+    store.set_pin(&[last], Some(Pin::Top)).unwrap();
+    store.set_title(last, Some("a title")).unwrap();
+    store.set_expires_at(&ids[494..499], Some(1000)).unwrap();
+    drop(store);
+    // This one is not copied whole, and is not to be counted twice.
+    sql(&old, "UPDATE clips SET title = x'ff' WHERE id = 494");
+
+    let mut store = open(&new);
+    begin_to_rescue(&old, &mut store, 10);
+    let rows = store.recent(6, None).unwrap();
+    let [last, sooner, later, never, gone, _] = [0, 1, 2, 3, 4, 5].map(|i| rows[i].id);
+    store.set_group(&[last], None).unwrap();
+    store.set_keep(&[last], false).unwrap();
+    store.set_pin(&[last], None).unwrap();
+    store.set_title(last, None).unwrap();
+    store.set_expires_at(&[sooner], Some(900)).unwrap();
+    store.set_expires_at(&[later], Some(5000)).unwrap();
+    store.set_expires_at(&[never], None).unwrap();
+    store.delete_now(&[gone]).unwrap();
+    drop(store);
+
+    let mut store = open(&new);
+    assert_eq!(rescue_all(&old, &mut store), (499, 1));
+    let row = store.row(last).unwrap().unwrap();
+    assert!(row.group.is_none() && !row.keep && row.pin.is_none() && row.title.is_none());
+    let time = |id| store.details(id).unwrap().unwrap().expires_at;
+    let times = [sooner, later, never].map(time);
+    assert_eq!(times, [Some(900), Some(5000), None]);
+    let there = previews(&store);
+    assert_eq!(there.len(), 499);
+    assert!(!there.contains(&"clip 495".into()));
+}
+
+#[test]
+fn going_on_with_a_copy_counts_a_clip_that_was_hidden_before() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    for i in 0..500 {
+        add(&mut store, &text(&format!("clip {i}"), i));
+    }
+    drop(store);
+    sql(&old, "UPDATE clips SET deleted_at = 1 WHERE id = 500");
+    let mut store = open(&new);
+    begin_to_rescue(&old, &mut store, 1);
+    sql(&old, "UPDATE clips SET deleted_at = NULL WHERE id = 500");
+    assert_eq!(rescue_all(&old, &mut store), (499, 1));
+    // The whole copy begins again after its end, and then finds that one.
+    assert_eq!(rescue_all(&old, &mut store), (500, 0));
+}
+
+#[test]
+fn how_far_a_copy_has_come_counts_only_for_its_own_history() {
+    let (dir, old, new) = two_histories();
+    let other = dir.path().join("other.db");
+    for (path, name) in [(&old, "old"), (&other, "other")] {
+        let mut store = open(path);
+        for i in 0..500 {
+            add(&mut store, &text(&format!("{name} {i}"), i));
+        }
+    }
+    let mut store = open(&new);
+    begin_to_rescue(&old, &mut store, 1);
+    assert_eq!(rescue_all(&other, &mut store), (500, 0));
+    assert_eq!(rescue_all(&old, &mut store), (500, 0));
+    assert_eq!(previews(&store).len(), 1000);
+}
+
 #[test]
 fn a_copy_that_was_cut_short_is_told_at_the_next_start() {
     let dir = tempfile::tempdir().unwrap();
