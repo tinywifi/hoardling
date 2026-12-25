@@ -222,10 +222,10 @@ begin
   Linked := HoldsLink(UsualDataFolder);
   if not DelTree(UsualDataFolder, True, True, True) then
     MsgBox('Some of your clips or settings could not be deleted. They are still in ' + UsualDataFolder +
-      '. Another program may be using them.', mbError, MB_OK)
-  else if Linked then
-    MsgBox('Something in your clips folder was a link to another place. The link was removed, ' +
-      'but the files it pointed to are still there. Delete them yourself if you want them gone.',
+      '. Another program may be using them.', mbError, MB_OK);
+  if Linked then
+    MsgBox('Something in your clips folder was a link to another place. ' +
+      'The files it pointed to are still there. Delete them yourself if you want them gone.',
       mbInformation, MB_OK);
 end;
 

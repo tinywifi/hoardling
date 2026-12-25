@@ -264,7 +264,7 @@ $elsewhere = "$work\elsewhere"
 MakeClips $elsewhere
 $null = New-Item -ItemType Junction "$data\link" -Target $elsewhere
 UninstallByHand $true
-$null = WaitFor 'Uninstall' 'Something in your clips folder was a link to another place. The link was removed, but the files it pointed to are still there. Delete them yourself if you want them gone.'
+$null = WaitFor 'Uninstall' 'Something in your clips folder was a link to another place. The files it pointed to are still there. Delete them yourself if you want them gone.'
 Check 'it says that linked files are left' $true
 [Desktop]::Click((WaitFor 'Uninstall' 'OK'))
 LastWindow
