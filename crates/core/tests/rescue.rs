@@ -1,4 +1,6 @@
-use hoardling_core::{Added, Capture, ClipId, Error, Format, Origin, Pin, Query, Rescue, Store};
+use hoardling_core::{
+    Added, Capture, ClipId, Error, Expiry, Format, HotkeyTarget, Origin, Pin, Query, Rescue, Store,
+};
 use rusqlite::Connection;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
@@ -198,7 +200,7 @@ fn groups_titles_and_pins_come_back() {
     assert_eq!(
         column(&new, ORGANISED),
         [
-            "a: work/mail greeting 1.3 ",
+            "a: work/mail greeting 1.3 F5",
             "b: work   77",
             "c:    ",
             "d: work new 0.1 "
@@ -370,6 +372,95 @@ fn a_locked_history_only_delays_the_copy() {
     while rescue.step(&mut store).unwrap() {}
     assert_eq!((rescue.copied, rescue.unreadable), (1, 0));
     assert_eq!(previews(&store), ["one"]);
+}
+
+fn set_hotkey(store: &mut Store, name: &str, keys: &str) {
+    let rows = store.recent(100, None).unwrap();
+    let id = rows.iter().find(|r| r.preview == name).unwrap().id;
+    let target = HotkeyTarget::Clip(id);
+    store.set_hotkey(target, Some(keys)).unwrap();
+}
+
+#[test]
+fn a_clip_whose_hotkey_is_taken_is_kept_instead() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    for (i, name) in [
+        "free",
+        "taken",
+        "by a group",
+        "deleted",
+        "known",
+        "both",
+        "own",
+    ]
+    .iter()
+    .enumerate()
+    {
+        add(&mut store, &text(name, i as i64));
+        set_hotkey(&mut store, name, &format!("F{i}"));
+    }
+    drop(store);
+
+    let mut store = open(&new);
+    for (i, name) in ["one", "two", "three", "four", "known", "both", "own"]
+        .iter()
+        .enumerate()
+    {
+        add(&mut store, &text(name, i as i64));
+    }
+    set_hotkey(&mut store, "one", "F1");
+    let group = store.add_group(None, "group").unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Group(group), Some("F2"))
+        .unwrap();
+    set_hotkey(&mut store, "two", "F3");
+    let two = store.recent(7, None).unwrap()[5].id;
+    assert_eq!(store.delete(&[two]).unwrap(), 1);
+    set_hotkey(&mut store, "three", "F5");
+    set_hotkey(&mut store, "four", "F6");
+    set_hotkey(&mut store, "own", "F9");
+    assert_eq!(rescue_all(&old, &mut store), (7, 0));
+
+    // The limit takes every clip that nothing protects.
+    let rule = Expiry {
+        max_clips: Some(0),
+        max_age_days: None,
+    };
+    while store.expire(&rule, 0).unwrap() {}
+    drop(store);
+    let all = "SELECT preview || ' ' || COALESCE(hotkey, '-') || ' ' || keep FROM clips
+               WHERE deleted_at IS NULL ORDER BY preview";
+    assert_eq!(
+        column(&new, all),
+        [
+            "both - 1",
+            "by a group - 1",
+            "deleted F3 0",
+            "four F6 0",
+            "free F0 0",
+            "known F4 0",
+            "one F1 0",
+            "own F9 0",
+            "taken - 1",
+            "three F5 0",
+        ]
+    );
+}
+
+#[test]
+fn a_clip_whose_group_cannot_be_read_is_kept_instead() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    let id = add(&mut store, &text("in a group", 1));
+    let group = store.add_group(None, "work").unwrap();
+    store.set_group(&[id], Some(group)).unwrap();
+    drop(store);
+    damage_pages(&old, "clip_groups", "leaf", &[0]);
+    let mut store = open(&new);
+    assert_eq!(rescue_all(&old, &mut store), (0, 1));
+    let row = &store.recent(1, None).unwrap()[0];
+    assert!(row.group.is_none() && row.keep);
 }
 
 #[test]

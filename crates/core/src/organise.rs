@@ -320,14 +320,7 @@ impl Store {
         let keys = keys.filter(|k| !k.trim().is_empty());
         let tx = self.begin()?;
         if let Some(keys) = keys {
-            for table in ["clips", "clip_groups"] {
-                tx.prepare_cached(&format!(
-                    "UPDATE {table} SET hotkey = NULL WHERE hotkey = ?1 AND deleted_at IS NOT NULL"
-                ))?
-                .execute([keys])?;
-            }
-            let owner = hotkeys_in(&tx)?.into_iter().find(|(k, _)| k == keys);
-            if let Some((_, owner)) = owner.filter(|(_, owner)| *owner != target) {
+            if let Some(owner) = hotkey_owner(&tx, keys)?.filter(|owner| *owner != target) {
                 return Err(Error::HotkeyTaken(owner));
             }
         }
@@ -523,6 +516,21 @@ fn insert_group(
     conn.prepare_cached("INSERT INTO clip_groups (parent, name) VALUES (?1, ?2)")?
         .insert(params![parent.map(|p| p.0), name])
         .map(GroupId)
+}
+
+// The clip or group that has these keys. One that is deleted loses them first.
+pub(crate) fn hotkey_owner(
+    conn: &Connection,
+    keys: &str,
+) -> rusqlite::Result<Option<HotkeyTarget>> {
+    for table in ["clips", "clip_groups"] {
+        conn.prepare_cached(&format!(
+            "UPDATE {table} SET hotkey = NULL WHERE hotkey = ?1 AND deleted_at IS NOT NULL"
+        ))?
+        .execute([keys])?;
+    }
+    let mut hotkeys = hotkeys_in(conn)?.into_iter();
+    Ok(hotkeys.find(|(k, _)| k == keys).map(|(_, owner)| owner))
 }
 
 fn hotkeys_in(conn: &Connection) -> rusqlite::Result<Vec<(String, HotkeyTarget)>> {

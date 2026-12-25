@@ -1,9 +1,10 @@
 use crate::expire::UNPROTECTED;
+use crate::organise::hotkey_owner;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
     add_in, format_from, index_clip, is_damage, is_plain, row_from, schema_version, total_size,
 };
-use crate::{Capture, Format, Origin};
+use crate::{Capture, ClipId, Format, HotkeyTarget, Origin};
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params, params_from_iter};
 use std::collections::{HashMap, HashSet};
@@ -15,8 +16,8 @@ const LISTED: usize = 500;
 // Groups inside each other. Damage could make a circle of them.
 const DEEPEST_GROUP: usize = 100;
 // Columns of a clip that are not simply copied. The first ones follow from its
-// formats, and `seq` and `group_id` are different in the new history. Two clips
-// must not have one hotkey, and deleted clips are not copied at all.
+// formats, `seq` and `group_id` are different in the new history, and `hotkey`
+// can be taken there. Deleted clips are not copied at all.
 const NOT_COPIED: [&str; 9] = [
     "id",
     "hash",
@@ -33,11 +34,15 @@ const NOT_COPIED: [&str; 9] = [
 /// for a person who does not want to start with an empty one.
 ///
 /// Each clip keeps its formats, its times and everything that was set for it,
-/// such as its group, but not its hotkey. The clips come below those that are in
-/// the new history already, the last used first. One that is there already stays
-/// where it is, and gains only what it lacks. The old files are not changed, but
-/// SQLite can leave an empty `-wal` and a `-shm` beside them. They still hold
-/// the text of clips that were deleted, so offer to delete them all afterwards.
+/// such as its group. If a clip or group in the new history has its hotkey, it
+/// comes without one and is marked "keep" instead, or the next expiry could
+/// remove it. Hotkeys of groups and the copy buffers are not copied. The clips
+/// come below those that are in the new history already, the last used first. One
+/// that is there already stays where it is, and gains only what it lacks.
+///
+/// The old files are not changed, but SQLite can leave an empty `-wal` and a
+/// `-shm` beside them. They still hold the text of clips that were deleted, so
+/// offer to delete them all afterwards.
 ///
 /// Call [`Rescue::step`] until it returns false, with a pause of 5 ms between
 /// two steps. Dropping this cancels the rest, and what was copied stays. To go
@@ -70,6 +75,7 @@ struct Rest {
     hash: Vec<u8>,
     size: i64,
     group: Option<i64>,
+    hotkey: Option<String>,
     values: Vec<Value>,
 }
 
@@ -227,7 +233,7 @@ impl Rescue {
         whole &= path.is_some();
         let path = path.unwrap_or_default();
 
-        match store.write(|tx| self.put(tx, &clip, &original, &rest.values, &path)) {
+        match store.write(|tx| self.put(tx, &clip, &original, &rest, &path)) {
             Ok(()) => {
                 self.next_seq -= 1;
                 store.merge_a_little();
@@ -250,9 +256,13 @@ impl Rescue {
     }
 
     fn rest_of(&self, id: i64) -> rusqlite::Result<Rest> {
-        let group = if self.has_groups { "group_id" } else { "NULL" };
+        let apart = if self.has_groups {
+            "group_id, hotkey"
+        } else {
+            "NULL, NULL"
+        };
         let sql = format!(
-            "SELECT hash, size, {group}, {} FROM clips NOT INDEXED WHERE id = ?1",
+            "SELECT hash, size, {apart}, {} FROM clips NOT INDEXED WHERE id = ?1",
             self.columns.join(", ")
         );
         self.old.prepare_cached(&sql)?.query_row([id], |r| {
@@ -260,8 +270,9 @@ impl Rescue {
                 hash: r.get(0)?,
                 size: r.get(1)?,
                 group: r.get(2)?,
+                hotkey: r.get(3)?,
                 values: (0..self.columns.len())
-                    .map(|i| r.get(i + 3))
+                    .map(|i| r.get(i + 4))
                     .collect::<Result<_, _>>()?,
             })
         })
@@ -296,7 +307,7 @@ impl Rescue {
         tx: &Connection,
         clip: &Capture,
         original: &[Format],
-        values: &[Value],
+        rest: &Rest,
         path: &[String],
     ) -> Result<(), Error> {
         let hash = clip.hash();
@@ -319,27 +330,37 @@ impl Rescue {
                 Added::TooLarge => return Ok(()),
             },
         };
+        let group = group_in(tx, path)?;
+        let owner = match &rest.hotkey {
+            Some(keys) => hotkey_owner(tx, keys)?,
+            None => None,
+        };
+        let taken = owner.is_some_and(|owner| owner != HotkeyTarget::Clip(ClipId(id)));
+        let hotkey = rest.hotkey.clone().filter(|_| !taken);
+
         let mut set = Vec::new();
         if known.is_none() {
             set.push("seq = ?2".to_string());
         }
         if self.has_groups {
             set.push(assign("group_id", 3, known.is_some()));
+            set.push(assign("hotkey", 4, known.is_some()));
         }
         for (i, column) in self.columns.iter().enumerate() {
-            set.push(assign(column, i + 4, known.is_some()));
+            set.push(assign(column, i + 5, known.is_some()));
         }
-        let first = [
-            id.into(),
-            self.next_seq.into(),
-            group_in(tx, path)?.map_or(Value::Null, Value::Integer),
-        ];
+        let first = [id.into(), self.next_seq.into(), group.into(), hotkey.into()];
         tx.prepare_cached(&format!(
             "UPDATE clips SET {} WHERE id = ?1",
             set.join(", ")
         ))?
-        .execute(params_from_iter(first.iter().chain(values)))?;
-        let mut set = self.columns.iter().zip(values);
+        .execute(params_from_iter(first.iter().chain(&rest.values)))?;
+        if taken || (rest.group.is_some() && group.is_none()) {
+            // What it has lost here protected it from the limits.
+            tx.prepare_cached("UPDATE clips SET keep = 1 WHERE id = ?1 AND hotkey IS NULL")?
+                .execute([id])?;
+        }
+        let mut set = self.columns.iter().zip(&rest.values);
         if set.any(|(column, value)| column == "title" && *value != Value::Null) {
             // It went into the search index before it had a title.
             index_clip(tx, id)?;
