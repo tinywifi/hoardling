@@ -168,17 +168,56 @@ struct Seen {
     /// The reasons for files and clips from there that have been said, and when.
     refused: Vec<(Refusal, SystemTime)>,
     too_large: Option<SystemTime>,
+    /// Why the last clip of a kind did not arrive there. Said or not, it is so until one does.
+    not_sent: Vec<(Kind, SendError)>,
+    /// Why the last clip of a kind from there was not kept, and when.
+    not_kept: Vec<(Refusal, SystemTime)>,
 }
 
 /// After this long the same refusal is news again, since the person may have tried a remedy.
 const AGAIN: Duration = Duration::from_secs(60);
+
+/// A kind that is turned off here may not be sent from there any more, and nothing would tell. So
+/// that is no fault after this long without another clip of it.
+const FORGET: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Clips that do not get to another computer or from it.
+// Has no `Debug`, because it holds a name.
+#[derive(Clone)]
+pub struct Fault {
+    /// Stays the same as long as it is about the same thing. No name is in it.
+    pub id: String,
+    pub sentence: String,
+}
+
+fn not_reached(lang: &Lang, name: &str, error: &SendError) -> String {
+    let what = lang.say("sync.notice.not-reached", &[("name", name)]);
+    format!("{what} {}", send_error(lang, error))
+}
+
+fn not_kept(lang: &Lang, name: &str, why: Refusal) -> String {
+    let what = match why {
+        Refusal::KindOff(_) => "sync.notice.kind-off",
+        _ => "sync.notice.refused",
+    };
+    let what = lang.say(what, &[("name", name)]);
+    format!("{what} {}", refusal(lang, why))
+}
+
+/// What was refused. Only files are refused for anything else than their kind.
+fn refused_kind(why: Refusal) -> Kind {
+    match why {
+        Refusal::KindOff(kind) => kind,
+        _ => Kind::Files,
+    }
+}
 
 fn lately(told: SystemTime, now: SystemTime) -> bool {
     matches!(now.duration_since(told), Ok(age) if age <= AGAIN)
 }
 
 impl Reach {
-    /// Takes the result of a send and gives what the status should show: once for each cause
+    /// Takes the result of a send and gives what the footer should say: once for each cause
     /// until a clip has arrived there, and for a refusal until one of the same kind has.
     pub fn sent(
         &mut self,
@@ -189,45 +228,51 @@ impl Reach {
         result: &Result<(), SendError>,
         now: SystemTime,
     ) -> Option<String> {
+        // Nothing was tried, or the user stopped it.
+        if let Err(SendError::NotAllowed(_) | SendError::Cancelled) = result {
+            return None;
+        }
+        let seen = self.0.entry(*id).or_default();
+        // This says more about the way there than anything before. Only a refusal is about its kind.
+        seen.not_sent
+            .retain(|(of, error)| *of != kind && *error == SendError::Refused);
         let error = match result {
             Ok(()) => {
-                self.reached(*id, now);
-                let seen = self.0.entry(*id).or_default();
+                seen.at = Some(now);
                 seen.last_failed = false;
                 seen.failed
                     .retain(|(_, of)| of.is_some_and(|of| of != kind));
                 return None;
             }
-            // Nothing was tried, or the user stopped it.
-            Err(SendError::NotAllowed(_) | SendError::Cancelled) => return None,
             Err(error) => *error,
         };
-        let seen = self.0.entry(*id).or_default();
+        seen.not_sent.push((kind, error));
         seen.last_failed = true;
         let told = (error, (error == SendError::Refused).then_some(kind));
         if seen.failed.contains(&told) {
             return None;
         }
         seen.failed.push(told);
-        let name = name_of(lang, peers, id)?;
-        let what = lang.say("sync.notice.not-reached", &[("name", &name)]);
-        Some(format!("{what} {}", send_error(lang, &error)))
+        Some(not_reached(lang, &name_of(lang, peers, id)?, &error))
     }
 
-    /// Takes a clip that came from a machine, with why it was not kept, and gives what the status
-    /// should show. It does not say that our clips arrive there, since a firewall can block one
-    /// direction only.
+    /// Takes the kind of a clip that came from a machine, or why it was not kept, and gives what
+    /// the footer should say. It does not say that our clips arrive there, since a firewall can
+    /// block one direction only.
     pub fn received(
         &mut self,
         lang: &Lang,
         peers: &Peers,
         id: &PeerId,
-        refused: Option<Refusal>,
+        got: Result<Kind, Refusal>,
         now: SystemTime,
     ) -> Option<String> {
         self.reached(*id, now);
-        let why = refused?;
         let seen = self.0.entry(*id).or_default();
+        let kind = got.unwrap_or_else(refused_kind);
+        seen.not_kept.retain(|(why, _)| refused_kind(*why) != kind);
+        let why = got.err()?;
+        seen.not_kept.push((why, now));
         match seen.refused.iter_mut().find(|(said, _)| *said == why) {
             // A switch stays as it is until somebody changes it.
             Some(_) if matches!(why, Refusal::KindOff(_)) => return None,
@@ -235,13 +280,40 @@ impl Reach {
             Some((_, at)) => *at = now,
             None => seen.refused.push((why, now)),
         }
-        let name = name_of(lang, peers, id)?;
-        let what = match why {
-            Refusal::KindOff(_) => "sync.notice.kind-off",
-            _ => "sync.notice.refused",
-        };
-        let what = lang.say(what, &[("name", &name)]);
-        Some(format!("{what} {}", refusal(lang, why)))
+        Some(not_kept(lang, &name_of(lang, peers, id)?, why))
+    }
+
+    /// What does not work now, for the status screen, whether it was said before or not. Ask at each
+    /// fill, so that the words are in the language of that moment.
+    pub fn faults(&self, lang: &Lang, peers: &Peers, now: SystemTime) -> Vec<Fault> {
+        let mut faults: Vec<Fault> = Vec::new();
+        for (machine, name) in named(lang, peers) {
+            let Some(seen) = self.0.get(&machine.id) else {
+                continue;
+            };
+            let mut add = |about: &str, sentence| {
+                let id = format!("{} {about}", machine.id);
+                // Two kinds are refused there in the same words.
+                if !faults.iter().any(|fault| fault.id == id) {
+                    faults.push(Fault { id, sentence });
+                }
+            };
+            for (_, error) in &seen.not_sent {
+                let about = match error {
+                    SendError::Refused => "refused",
+                    _ => "unreached",
+                };
+                add(about, not_reached(lang, &name, error));
+            }
+            for (why, at) in &seen.not_kept {
+                let is_old = now.duration_since(*at).is_ok_and(|age| age > FORGET);
+                if !is_old || !matches!(why, Refusal::KindOff(_)) {
+                    let about = format!("{:?}", refused_kind(*why));
+                    add(&about, not_kept(lang, &name, *why));
+                }
+            }
+        }
+        faults
     }
 
     /// The history here did not take a clip that the sender was told had arrived.
@@ -274,6 +346,15 @@ impl Reach {
         seen.refused.retain(|(why, _)| {
             !matches!(why, Refusal::KindOff(kind) if turned_on(before.receive, after.receive, *kind))
         });
+        // The last clip of a kind means nothing for one that is not sent any more, or that may get
+        // through now.
+        let same = |before: Kinds, after: Kinds, kind| after.holds(kind) == before.holds(kind);
+        seen.not_sent.retain(|(of, error)| {
+            after.send != Kinds::default()
+                && (*error != SendError::Refused || same(before.send, after.send, *of))
+        });
+        seen.not_kept
+            .retain(|(why, _)| same(before.receive, after.receive, refused_kind(*why)));
     }
 
     /// After pairing, when the two have just talked to each other.
@@ -1017,7 +1098,7 @@ mod tests {
                 .is_some()
         );
 
-        let full = Some(Refusal::FolderFull);
+        let full = Err(Refusal::FolderFull);
         let told = reach
             .received(&lang, &peers, &machine.id, full, at(1))
             .unwrap();
@@ -1031,7 +1112,7 @@ mod tests {
         );
         // A text that was kept says nothing about files.
         assert_eq!(
-            reach.received(&lang, &peers, &machine.id, None, at(3)),
+            reach.received(&lang, &peers, &machine.id, Ok(Kind::Text), at(3)),
             None
         );
         assert_eq!(
@@ -1296,7 +1377,7 @@ mod tests {
         assert_eq!(open_folder_button(&lang, off), None);
         let mut reach = Reach::default();
         let told = reach
-            .received(&lang, &peers, &machine.id, Some(off), at(0))
+            .received(&lang, &peers, &machine.id, Err(off), at(0))
             .unwrap();
         assert!(
             told.starts_with("Clips from Desk were not kept. "),
@@ -1471,7 +1552,7 @@ mod tests {
             unreached.starts_with("Clips did not reach Desk."),
             "{unreached}"
         );
-        let full = Some(Refusal::FolderFull);
+        let full = Err(Refusal::FolderFull);
         let refused = reach
             .received(&lang, &peers, &machine.id, full, at(0))
             .unwrap();
@@ -1523,7 +1604,7 @@ mod tests {
             .sent(&lang, &peers, &second, Kind::Text, &failed, at(0))
             .unwrap();
         assert!(unreached.contains("reach Desk (3)."), "{unreached}");
-        let full = Some(Refusal::FolderFull);
+        let full = Err(Refusal::FolderFull);
         let refused = reach.received(&lang, &peers, &second, full, at(0)).unwrap();
         assert!(refused.contains("from Desk (3) "), "{refused}");
 
@@ -1558,12 +1639,121 @@ mod tests {
             reach.sent(&lang, &peers, &machine.id, Kind::Text, &lost, at(0)),
             None
         );
-        let full = Some(Refusal::FolderFull);
+        let full = Err(Refusal::FolderFull);
         assert_eq!(
             reach.received(&lang, &peers, &machine.id, full, at(0)),
             None
         );
         assert_eq!(remove_question(&lang, &peers, &machine.id), None);
+        assert!(reach.faults(&lang, &peers, at(0)).is_empty());
+    }
+
+    /// The footer says each thing once. The status screen says what is so.
+    #[test]
+    fn what_fails_now_is_said_until_a_clip_of_that_kind_gets_through() {
+        let (english, german) = (lang("en"), lang("de"));
+        let (_dir, peers, machine) = paired("Desk");
+        let id = machine.id;
+        let mut reach = Reach::default();
+        let send = |reach: &mut Reach, kind, result| {
+            reach.sent(&english, &peers, &id, kind, &result, at(0));
+        };
+        let said = |reach: &Reach, lang: &Lang| -> Vec<String> {
+            let faults = reach.faults(lang, &peers, at(9));
+            faults.into_iter().map(|fault| fault.sentence).collect()
+        };
+        let lost = |lang: &Lang, error| not_reached(lang, "Desk", &error);
+        use SendError::{NoAnswer, NotFound, Refused};
+
+        // A text that arrives says nothing about a picture.
+        for _ in 0..3 {
+            send(&mut reach, Kind::Image, Err(Refused));
+            assert_eq!(said(&reach, &english), [lost(&english, Refused)]);
+            send(&mut reach, Kind::Text, Ok(()));
+            assert_eq!(said(&reach, &english), [lost(&english, Refused)]);
+        }
+        send(&mut reach, Kind::Files, Err(Refused));
+        assert_eq!(said(&reach, &english).len(), 1, "the same words twice");
+        send(&mut reach, Kind::Files, Ok(()));
+        send(&mut reach, Kind::Image, Ok(()));
+        assert!(said(&reach, &english).is_empty());
+
+        // Of the ways not to get there the last one counts, and any clip that arrives ends them.
+        for error in [NoAnswer, NotFound, NoAnswer, NoAnswer] {
+            for kind in [Kind::Text, Kind::Image] {
+                send(&mut reach, kind, Err(error));
+                assert_eq!(said(&reach, &english), [lost(&english, error)]);
+            }
+        }
+        assert_eq!(said(&reach, &german), [lost(&german, NoAnswer)]);
+        assert_ne!(said(&reach, &german), said(&reach, &english));
+        send(&mut reach, Kind::Files, Err(SendError::Cancelled));
+        assert_eq!(said(&reach, &english).len(), 1, "nothing was tried");
+        send(&mut reach, Kind::Files, Ok(()));
+        assert!(said(&reach, &english).is_empty());
+
+        // An answer is an answer, and the picture did not get there all the same.
+        send(&mut reach, Kind::Image, Err(Refused));
+        send(&mut reach, Kind::Text, Err(NoAnswer));
+        let both = [lost(&english, Refused), lost(&english, NoAnswer)];
+        assert_eq!(said(&reach, &english), both);
+        let ids: Vec<String> = reach
+            .faults(&english, &peers, at(9))
+            .into_iter()
+            .map(|fault| fault.id)
+            .collect();
+        assert!(ids[0] != ids[1] && !ids.concat().contains("Desk"));
+
+        // Pictures are not sent any more, and then nothing is.
+        let on = peers.switches(&id);
+        let mut fewer = on.clone();
+        fewer.send.images = false;
+        reach.switched(&id, &on, &fewer);
+        assert_eq!(said(&reach, &english), both[1..]);
+        let mut none = fewer.clone();
+        none.send = Kinds::default();
+        reach.switched(&id, &fewer, &none);
+        assert!(said(&reach, &english).is_empty());
+
+        send(&mut reach, Kind::Text, Err(NoAnswer));
+        reach.paired(&id, at(1));
+        assert!(said(&reach, &english).is_empty());
+    }
+
+    #[test]
+    fn what_is_not_kept_here_is_said_until_a_clip_of_that_kind_is() {
+        let lang = lang("en");
+        let (_dir, peers, machine) = paired("Desk");
+        let id = machine.id;
+        let mut reach = Reach::default();
+        let get = |reach: &mut Reach, got| {
+            reach.received(&lang, &peers, &id, got, at(0));
+        };
+        let said = |reach: &Reach, seconds| -> Vec<String> {
+            let faults = reach.faults(&lang, &peers, at(seconds));
+            faults.into_iter().map(|fault| fault.sentence).collect()
+        };
+        let why = |why| not_kept(&lang, "Desk", why);
+        let images = Refusal::KindOff(Kind::Image);
+
+        get(&mut reach, Err(Refusal::FolderFull));
+        get(&mut reach, Err(Refusal::DriveFull));
+        get(&mut reach, Err(images));
+        get(&mut reach, Ok(Kind::Text));
+        let both = [why(Refusal::DriveFull), why(images)];
+        assert_eq!(said(&reach, 9), both);
+        // Nobody knows if pictures still come. The drive is full until files are kept.
+        let day = 24 * 60 * 60;
+        assert_eq!(said(&reach, day), both);
+        assert_eq!(said(&reach, day + 1), both[..1]);
+        get(&mut reach, Ok(Kind::Files));
+        assert_eq!(said(&reach, 9), both[1..]);
+
+        let off = peers.switches(&id);
+        let mut on = off.clone();
+        on.receive.images = !off.receive.images;
+        reach.switched(&id, &off, &on);
+        assert!(said(&reach, 9).is_empty());
     }
 
     #[test]
@@ -1581,7 +1771,10 @@ mod tests {
         );
         // It sends to us while we cannot send to it.
         for second in 1..10 {
-            assert_eq!(reach.received(&lang, &peers, &id, None, at(second)), None);
+            assert_eq!(
+                reach.received(&lang, &peers, &id, Ok(Kind::Text), at(second)),
+                None
+            );
             assert_eq!(
                 reach.sent(&lang, &peers, &id, Kind::Text, &failed, at(second)),
                 None
@@ -1609,7 +1802,7 @@ mod tests {
         let (_dir, peers, machine) = paired("Desk");
         let mut reach = Reach::default();
         let mut got = |why, second| {
-            let refused = Some(why);
+            let refused = Err(why);
             reach
                 .received(&lang, &peers, &machine.id, refused, at(second))
                 .is_some()
@@ -1630,7 +1823,7 @@ mod tests {
         let mut reach = Reach::default();
         let id = machine.id;
         let failed = Err(SendError::NoAnswer);
-        let full = Some(Refusal::FolderFull);
+        let full = Err(Refusal::FolderFull);
         reach.sent(&lang, &peers, &id, Kind::Text, &failed, at(0));
         reach.received(&lang, &peers, &id, full, at(0));
         reach.paired(&id, at(1));
@@ -1656,6 +1849,7 @@ mod tests {
         <PairStep as NoDebug<_>>::check();
         <Typed<Ipv4Addr> as NoDebug<_>>::check();
         <Selected as NoDebug<_>>::check();
+        <Fault as NoDebug<_>>::check();
     }
 
     #[test]
@@ -1751,17 +1945,17 @@ mod tests {
                 .received(&lang, &peers, &id, refused, at(second))
                 .is_some()
         };
-        let files = Some(Refusal::KindOff(Kind::Files));
+        let files = Err(Refusal::KindOff(Kind::Files));
         assert!(got(&mut reach, files, 0));
         for second in [61, 122] {
-            assert!(!got(&mut reach, None, second));
+            assert!(!got(&mut reach, Ok(Kind::Text), second));
             assert!(!got(&mut reach, files, second));
         }
-        assert!(got(&mut reach, Some(Refusal::KindOff(Kind::Image)), 123));
+        assert!(got(&mut reach, Err(Refusal::KindOff(Kind::Image)), 123));
         // Reasons that take turns are each told once a minute.
-        let full = Some(Refusal::FolderFull);
+        let full = Err(Refusal::FolderFull);
         assert!(got(&mut reach, full, 124));
-        assert!(got(&mut reach, Some(Refusal::FileKind), 125));
+        assert!(got(&mut reach, Err(Refusal::FileKind), 125));
         assert!(!got(&mut reach, full, 126));
         assert!(!got(&mut reach, files, 127));
         let off = peers.switches(&id);
