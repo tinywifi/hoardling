@@ -32,6 +32,9 @@ const STEPS_PER_LOOK: i32 = 1000;
 // Hits that fill fewer lists than this are all read. For a rare text that is
 // quicker, because FTS5 goes down through its index more slowly than up.
 const FEW_LISTS: u32 = 5;
+// With fewer clips than this in a group or marked, looking at each of them is
+// quicker than going through the hits of a word that very many other clips have.
+const FEW_CLIPS: u32 = 1000;
 const HITS: &str = "clip_text t CROSS JOIN clips c ON c.seq = t.rowid";
 // The first and the last `seq` that a search looks at.
 type Places = (i64, i64);
@@ -178,7 +181,7 @@ impl Store {
             Match::Plain(text) => {
                 // FTS5 reads a phrase only up to a NUL, and then reports an error.
                 let fits = text.chars().count() >= 3 && !text.contains('\0');
-                if fits && self.index_is_whole()? {
+                if fits && self.index_is_whole()? && !self.leaves_few_clips(q)? {
                     let found = self.search_index(q, text, limit);
                     if let Some(found) = self.past(may_be_the_index, found)? {
                         return Ok(found);
@@ -260,6 +263,33 @@ impl Store {
         if let Err(e) = alone {
             self.ignore(self.note_index_damage(e));
         }
+    }
+
+    // Asks only about filters that have an index of their own.
+    fn leaves_few_clips(&self, q: &Query) -> rusqlite::Result<bool> {
+        if !q.kept && q.group.is_none() && q.group_id.is_none() {
+            return Ok(false);
+        }
+        let of_group = Query {
+            matching: Match::All,
+            kind: None,
+            app: None,
+            window: None,
+            page: None,
+            after: None,
+            before: None,
+            ..q.clone()
+        };
+        let sql = Sql::new(&of_group);
+        let text = format!(
+            "SELECT count(*) FROM (SELECT 1 FROM clips c {} LIMIT {FEW_CLIPS})",
+            sql.where_clause()
+        );
+        let clips = self
+            .conn
+            .prepare_cached(&text)?
+            .query_row(params_from_iter(sql.values), |r| r.get::<_, u32>(0));
+        Ok(self.past(is_damage, clips)?.is_none_or(|n| n < FEW_CLIPS))
     }
 
     // The index gives its hits in the order of the list, so for a text that is in
@@ -959,6 +989,34 @@ pub(crate) fn scan_regex(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Added, Capture, Format, Origin};
+
+    #[test]
+    fn a_small_group_is_read_clip_by_clip() {
+        let mut store = Store::in_memory().unwrap();
+        let few = |store: &Store, input| {
+            let q = Query::parse(input, 0, 0).unwrap();
+            store.leaves_few_clips(&q).unwrap()
+        };
+        for i in 0..FEW_CLIPS {
+            let word = Capture {
+                formats: vec![Format {
+                    name: "text/plain".into(),
+                    data: format!("word {i}").into(),
+                }],
+                source_app: None,
+                at: i.into(),
+                origin: Origin::default(),
+            };
+            let Added::New(id) = store.add(&word).unwrap() else {
+                panic!("not new");
+            };
+            assert!(few(&store, "word is:kept app:x") && few(&store, "word in:bills"));
+            store.set_keep(&[id], true).unwrap();
+        }
+        assert!(!few(&store, "word is:kept app:x"));
+        assert!(!few(&store, "word") && !few(&store, "word app:x"));
+    }
 
     #[test]
     fn hits_come_out_of_the_index_newest_first() {
