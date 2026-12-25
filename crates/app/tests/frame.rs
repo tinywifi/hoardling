@@ -660,6 +660,20 @@ fn losing_the_focus_closes_the_list_and_not_a_screen() {
 }
 
 #[test]
+fn the_hotkey_brings_a_screen_to_the_front_that_is_behind() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Settings);
+    app.activate(false);
+    app.view.on_focus(false);
+    app.fake.put_in_front(Some(2));
+    app.view.on_event(HOTKEY);
+    assert!(app.view.is_open());
+    assert_eq!(app.calls("remember_target"), ["come_forward"]);
+    app.view.on_event(HOTKEY);
+    assert!(!app.view.is_open());
+}
+
+#[test]
 fn quitting_saves_what_a_screen_still_has() {
     let app = App::open_with(&["one"]);
     let page = probe(&app);

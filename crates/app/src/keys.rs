@@ -135,6 +135,10 @@ pub(crate) fn listen(view: &Rc<View>, window: &slint::Window) {
                 held = now.state();
                 false
             }
+            WindowEvent::Focused(has) => {
+                view.on_focus(*has);
+                false
+            }
             // The synthetic ones are for keys that were down before the window had the focus.
             WindowEvent::KeyboardInput {
                 event,

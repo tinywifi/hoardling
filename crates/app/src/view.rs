@@ -214,6 +214,8 @@ pub struct View {
     window: RefCell<Option<MainWindow>>,
     put_away: Timer,
     size: Cell<Option<PhysicalSize>>,
+    /// The window is open and another app has the focus.
+    behind: Cell<bool>,
     /// The screen in the place of the clips. This decides what is shown, and the window follows it.
     page: RefCell<Option<Open>>,
     /// Pages that were left and still have work.
@@ -337,6 +339,7 @@ impl View {
             window: RefCell::default(),
             put_away: Timer::default(),
             size: Cell::default(),
+            behind: Cell::default(),
             page: RefCell::default(),
             kept: RefCell::default(),
             going: RefCell::default(),
@@ -603,7 +606,9 @@ impl View {
             Event::ClipboardChanged if self.paused.get() => {}
             Event::ClipboardChanged => self.clipboard.read(),
             Event::Hotkey(id) if self.record_hotkey(id) => {}
-            Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() => self.close(),
+            Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() && !self.behind.get() => {
+                self.close();
+            }
             Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
             Event::Hotkey(_) => {}
             Event::TrayPause => self.switch_pause(),
@@ -630,8 +635,13 @@ impl View {
         open.map(MainWindow::clone_strong)
     }
 
+    /// The window has got the focus or lost it.
+    pub fn on_focus(&self, has: bool) {
+        self.behind.set(!has);
+    }
+
     pub fn open(self: &Rc<Self>) {
-        if !self.is_open() {
+        if !self.is_open() || self.behind.get() {
             self.platform.remember_target();
         }
         self.show();
@@ -672,6 +682,7 @@ impl View {
             }
             let _ = window.show();
             self.platform.come_forward();
+            self.behind.set(false);
         }
     }
 
