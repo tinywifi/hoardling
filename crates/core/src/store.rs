@@ -878,7 +878,13 @@ impl Store {
         match state.unwrap_or(INDEX_FILLED) {
             INDEX_GIVEN_UP => self.end_scrub(pending),
             state @ (INDEX_DAMAGED | INDEX_DAMAGED_AGAIN) => self.empty_index(state),
-            INDEX_FILLED if !self.index_has_deleted_text()? => self.end_scrub(pending),
+            INDEX_FILLED if !self.index_has_deleted_text()? => {
+                // A new index is in many segments, which slow down each search.
+                if state.is_some() && self.merge(REFILL_MERGE_PAGES)? {
+                    return Ok(());
+                }
+                self.end_scrub(pending)
+            }
             // Only once in a clean-up, or it might never end.
             INDEX_FILLED if state.is_none() && self.hardly_any_clip_is_left(pending)? => {
                 set_meta(&self.conn, REINDEX_KEY, INDEX_DAMAGED)
@@ -896,8 +902,7 @@ impl Store {
             return Ok(());
         }
         if index_works(&tx)? {
-            let refilled = meta(&tx, REINDEX_KEY)?.is_some();
-            if refilled || meta(&tx, REWRITTEN_KEY)?.is_some() {
+            if meta(&tx, REWRITTEN_KEY)?.is_some() {
                 set_fewest_to_merge(&tx, FEWEST_TO_MERGE)?;
             }
             if !self.index_has_deleted_text()? {
@@ -1042,6 +1047,9 @@ impl Store {
         }
         if left_out {
             set_meta(&tx, GAPS_KEY, 1)?;
+        }
+        if from == INDEX_FILLED {
+            set_fewest_to_merge(&tx, FEWEST_TO_MERGE)?;
         }
         set_meta(&tx, REINDEX_KEY, from)?;
         tx.commit()
