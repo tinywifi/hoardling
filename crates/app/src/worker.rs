@@ -704,7 +704,18 @@ mod tests {
         let damage = "ALTER TABLE clips RENAME TO gone";
         other.execute_batch(damage).unwrap();
         jobs.send(copy("two")).unwrap();
-        assert!(matches!(next(), Reply::Problem(why) if why.contains("was not saved")));
+        let problem = || match next() {
+            Reply::Problem(why) => why,
+            _ => panic!("no problem"),
+        };
+        // The clean-up of the start waited for the lock too, and may meet the damage first.
+        let first = problem();
+        let why = if first.contains("cleaned up") {
+            problem()
+        } else {
+            first
+        };
+        assert!(why.contains("was not saved"), "{why}");
     }
 
     #[test]
