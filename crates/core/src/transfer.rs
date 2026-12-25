@@ -206,9 +206,10 @@ impl Store {
     }
 
     /// Writes a complete copy of the history to `to`, which must be missing or an
-    /// empty file. Everybody can go on reading and writing meanwhile. The copy is
-    /// encrypted with the same key as the history, and nobody can open it without
-    /// a copy of the key file, which this does not write.
+    /// empty file. A new file gets the permissions of any other in its folder.
+    /// Everybody can go on reading and writing meanwhile. The copy is encrypted
+    /// with the same key as the history, and nobody can open it without a copy of
+    /// the key file, which this does not write.
     ///
     /// After an error `to` is as it was before. A full disk is `StorageFull` once
     /// the error is made an [`io::Error`].
@@ -221,13 +222,7 @@ impl Store {
             Ok(file) if file.len() > 0 => {
                 return Err(io::Error::from(ErrorKind::AlreadyExists).into());
             }
-            Ok(_) => true,
-            // Made here, because SQLite would let everybody read it.
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                lock::create(&to)?;
-                false
-            }
-            Err(e) => return Err(e.into()),
+            found => found.is_ok(),
         };
         let written = self.conn.execute("VACUUM INTO ?1", [name]);
         let done = written.map_err(Error::from).and_then(|_| flush(&to));
