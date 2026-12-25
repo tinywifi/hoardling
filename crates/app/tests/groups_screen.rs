@@ -1552,6 +1552,12 @@ impl Fixture {
         question.iter().map(String::from).collect()
     }
 
+    /// What stands in the field for a name.
+    fn typed_name(&self) -> String {
+        let field = self.part(AccessibleRole::TextInput, "Name");
+        field.accessible_value().unwrap().into()
+    }
+
     /// The groups are others from now on, without anybody doing it here.
     fn change(&self, change: impl Fn(&mut Vec<Group>)) {
         change(&mut self.state.borrow_mut().groups);
@@ -1892,6 +1898,67 @@ fn groups_are_changed_with_the_mouse() {
 }
 
 #[test]
+fn a_name_is_written_and_given_up_with_the_mouse() {
+    let fixture = Fixture::new();
+    fixture.go_to(12);
+    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.write("Lisbon in May");
+    fixture.click(&fixture.button("Back"));
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.row(12).label, "Trip to Lisbon");
+
+    // What was refused stays, and the field has the focus again to put it right.
+    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.write("recipes");
+    fixture.click(&fixture.button("Rename"));
+    assert_eq!(fixture.screen().get_step(), GroupStep::Name);
+    let refusal = fixture.part(AccessibleRole::Text, &fixture.screen().get_refusal());
+    let live = refusal.accessible_live_region();
+    assert_eq!(live, Some(AccessibleLiveness::Polite));
+    assert_eq!(fixture.typed_name(), "recipes");
+    assert_eq!(fixture.described(), "Name");
+    fixture.write("Lisbon in May");
+    fixture.click(&fixture.button("Rename"));
+    assert_eq!(fixture.calls(), ["renamed 12 to Lisbon in May"]);
+
+    // Nothing was written, so there is nothing to rename.
+    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button("Rename"));
+    assert_eq!(fixture.calls(), ["kept"]);
+
+    fixture.click(&fixture.button("Delete group, Delete"));
+    fixture.click(&fixture.button("Back"));
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+    assert!(fixture.calls().is_empty());
+    assert!(fixture.frame.get_searching());
+}
+
+#[test]
+fn a_new_group_goes_where_the_person_says() {
+    let fixture = Fixture::new();
+    fixture.go_to(9);
+    fixture.click(&fixture.button("New group"));
+    // Starts on the group that was marked, so that Enter is enough.
+    assert_eq!(fixture.marked(), "9");
+    assert_eq!(fixture.rows()[0].label, "Top level");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.screen().get_step(), GroupStep::Name);
+    assert_eq!(fixture.screen().get_title(), "Name of the new group");
+
+    // Without a name nothing happens, and the screen says why.
+    fixture.press(Key::Return);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.screen().get_step(), GroupStep::Name);
+    fixture.part(AccessibleRole::Text, "A group needs a name. Type one.");
+    fixture.type_text("Baking");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["made Baking in Some(9)"]);
+    assert_eq!(fixture.marked(), "14");
+    assert!(fixture.frame.get_searching());
+}
+
+#[test]
 fn the_first_group_goes_straight_to_its_name() {
     let fixture = Fixture::with(|state| {
         state.groups.clear();
@@ -1904,6 +1971,84 @@ fn the_first_group_goes_straight_to_its_name() {
     assert_eq!(fixture.calls(), ["made Work in None"]);
     assert_eq!(fixture.marked(), "1");
     assert!(fixture.frame.get_searching());
+}
+
+#[test]
+fn a_name_is_changed_and_can_be_refused() {
+    let fixture = Fixture::new();
+    fixture.go_to(12);
+    fixture.press(Key::F2);
+    assert_eq!(fixture.typed_name(), "Trip to Lisbon");
+    assert!(!fixture.frame.get_searching());
+
+    // Enter on the old name is no change.
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["kept"]);
+    assert!(fixture.frame.get_searching());
+
+    fixture.press(Key::F2);
+    fixture.write("Recipes");
+    fixture.press(Key::Return);
+    let refusal = fixture.screen().get_refusal();
+    assert!(refusal.starts_with("There is already a group called"));
+    fixture.part(AccessibleRole::Text, &refusal);
+    assert_eq!(fixture.typed_name(), "Recipes");
+    // Every Enter gets an answer, also after Esc took the refusal away.
+    fixture.press(Key::Escape);
+    fixture.press(Key::Return);
+    fixture.part(AccessibleRole::Text, &refusal);
+    assert_eq!(fixture.screen().get_step(), GroupStep::Name);
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.row(12).label, "Trip to Lisbon");
+
+    fixture.press(Key::F2);
+    fixture.write("Lisbon in May");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["renamed 12 to Lisbon in May"]);
+    assert_eq!(fixture.marked(), "12");
+    // The keys are for the list again.
+    fixture.type_text("work");
+    assert_eq!(fixture.frame.get_query(), "work");
+}
+
+#[test]
+fn a_name_is_only_taken_with_enter_or_the_button() {
+    let fixture = Fixture::new();
+    fixture.go_to(12);
+    fixture.press(Key::F2);
+    fixture.write("Lisbon in May");
+    for button in ["Back", "Rename"] {
+        fixture.press(Key::Tab);
+        assert_eq!(fixture.described(), button);
+        assert_eq!(fixture.screen().get_step(), GroupStep::Name);
+        assert!(fixture.calls().is_empty());
+        assert_eq!(fixture.typed_name(), "Lisbon in May");
+    }
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["renamed 12 to Lisbon in May"]);
+
+    fixture.press(Key::F2);
+    fixture.write("Porto");
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.row(12).label, "Lisbon in May");
+
+    // Half of a name makes no group, and Enter in the field still takes it.
+    fixture.tab_to("New group");
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    fixture.type_text("Bak");
+    fixture.press(Key::Tab);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.typed_name(), "Bak");
+    fixture.press(Key::Backtab);
+    assert_eq!(fixture.described(), "Name");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["made Bak in Some(12)"]);
 }
 
 #[test]

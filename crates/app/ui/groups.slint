@@ -345,23 +345,28 @@ export component GroupsScreen inherits Rectangle {
                 }
             }
 
-            if Groups.step == GroupStep.name: VerticalLayout {
-                // The last text was offered to the app, whether it took it or not.
-                property <bool> offered;
+            if Groups.step == GroupStep.name: naming := VerticalLayout {
+                // Where the text stays when the focus leaves the field.
+                property <string> draft: Groups.old-name;
+                // The button did not get it taken. After Enter, the field itself says why.
+                property <bool> refused;
 
-                // With an empty field there is nothing to go on with.
-                function keep-name() {
-                    if !self.offered && !Groups.old-name.is-empty {
+                // A screen reader can press the button while the focus is still in the field.
+                function hand-over() {
+                    self.draft = field.accessible-value;
+                    if self.draft == Groups.old-name && !self.draft.is-empty {
                         Groups.name-kept();
+                    } else if !Groups.named(self.draft) {
+                        self.refused = true;
+                        field.focus();
                     }
-                    self.offered = false;
                 }
 
                 spacing: Theme.gap;
 
-                TextLine {
+                field := TextLine {
                     help: Groups.field;
-                    value: Groups.old-name;
+                    value: naming.draft;
                     hint: Groups.hint;
                     refusal: Groups.refusal;
                     init => {
@@ -369,15 +374,26 @@ export component GroupsScreen inherits Rectangle {
                         self.focus();
                     }
                     edited(text) => {
-                        // The text also comes when the focus leaves the field. Then it is not wanted if a
-                        // person clicked on the way back or the step is over.
-                        if Groups.step != GroupStep.name || (back.focused && back.pointed) {
-                            return true;
-                        }
-                        parent.offered = true;
-                        return Groups.named(text);
+                        naming.refused = false;
+                        naming.draft = text;
+                        // Without the focus it was not Enter, and nobody said yet that this is the name.
+                        return !self.focused || Groups.named(text);
                     }
-                    accepted => { parent.keep-name(); }
+                    accepted => {
+                        if Groups.step == GroupStep.name {
+                            naming.hand-over();
+                        }
+                    }
+                }
+
+                if naming.refused: VerticalLayout {
+                    padding-left: Theme.gap;
+                    padding-right: Theme.gap;
+
+                    Paragraph {
+                        text: Groups.refusal;
+                        accessible-live-region: polite;
+                    }
                 }
 
                 HorizontalLayout {
@@ -385,14 +401,14 @@ export component GroupsScreen inherits Rectangle {
                     padding-right: Theme.gap;
                     alignment: space-between;
 
-                    back := Button {
+                    Button {
                         help: Groups.back;
                         chosen => { Groups.left(); }
                     }
 
                     Button {
                         help: Groups.done;
-                        chosen => { keep-name(); }
+                        chosen => { naming.hand-over(); }
                     }
                 }
             }
