@@ -180,8 +180,8 @@ component Found inherits Rectangle {
         cursor-position-changed(at) => { self.at = at; }
 
         init => {
-            let new = root.placed != root.given;
-            root.placed = root.given;
+            // A window that is not on the screen yet may have no room.
+            let new = root.view-height > 0px && root.placed != root.given;
             let from-right = self.find(0).x > root.width / 2;
             self.left = laid.cut && from-right ? root.font-size : 0px;
             self.right = laid.cut && !from-right ? root.width - root.font-size : root.width;
@@ -189,6 +189,7 @@ component Found inherits Rectangle {
             root.pages = [];
             root.measured = laid;
             if new {
+                root.placed = root.given;
                 root.first(laid.spans.length > 0 ? self.find(laid.spans[0].start).y : 0px);
             }
         }

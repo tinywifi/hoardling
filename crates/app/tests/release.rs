@@ -461,3 +461,30 @@ fn a_very_long_match_is_marked_at_its_start() {
     }
     assert_eq!(marked(), 0);
 }
+
+#[test]
+fn a_preview_that_is_there_first_starts_at_its_match_too() {
+    let _alone = ALONE.lock();
+    let (screen, window) = open();
+    let ink = pixel(window.global::<Theme>().get_found());
+    let text = format!("{0}needle\n{0}", "a line\n".repeat(100));
+    let at = text.find("needle").unwrap();
+    for kind in [PreviewKind::Prose, PreviewKind::Code] {
+        // A new window learns its size when it is on the screen.
+        screen.0.set_size(PhysicalSize::new(1, 1));
+        window.set_preview(PreviewData {
+            kind,
+            text: text.as_str().into(),
+            matches: spans(&text, &[at..at + 6, 0..0]),
+            ..Default::default()
+        });
+        window.show().unwrap();
+        screen.draw();
+        screen.0.set_size(PhysicalSize::new(720, 440));
+        let first = screen.draw().iter().position(|p| *p == ink);
+        let top = first.map(|at| at / 720);
+        assert!(top.is_some_and(|top| top < 200), "{kind:?}: {top:?}");
+        window.hide().unwrap();
+        window.set_preview(PreviewData::default());
+    }
+}
