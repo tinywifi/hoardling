@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use crate::lang::Lang;
 use hoardling_core::{ClipId, Error, Group, GroupId, Row as Clip, Store};
 
 /// Longest name for a new or renamed group, in characters. The store has no limit of its own.
@@ -17,223 +18,6 @@ const BETWEEN: &str = " \u{203a} ";
 
 /// A title has no room for more letters of a path.
 const MAX_SHOWN: usize = 60;
-
-/// The sentences in English and German, under the keys they get in the `[say]` table of
-/// `lang/en.toml` and `lang/de.toml`.
-pub const TEXTS: &[(&str, &str, &str)] = &[
-    ("group-title-open", "Open a group", "Eine Gruppe öffnen"),
-    (
-        "group-title-new-parent",
-        "Where should the new group go?",
-        "Wohin soll die neue Gruppe?",
-    ),
-    (
-        "group-title-rename",
-        "Rename which group?",
-        "Welche Gruppe umbenennen?",
-    ),
-    (
-        "group-title-move",
-        "Move which group?",
-        "Welche Gruppe verschieben?",
-    ),
-    (
-        "group-title-move-into",
-        "Move “{group}” into",
-        "„{group}“ verschieben nach",
-    ),
-    (
-        "group-title-delete",
-        "Delete which group?",
-        "Welche Gruppe löschen?",
-    ),
-    (
-        "group-title-delete-ask",
-        "Delete group “{group}”",
-        "Gruppe „{group}“ löschen",
-    ),
-    (
-        "group-title-move-clips.one",
-        "Move {count} clip to a group",
-        "{count} Clip in eine Gruppe verschieben",
-    ),
-    (
-        "group-title-move-clips.other",
-        "Move {count} clips to a group",
-        "{count} Clips in eine Gruppe verschieben",
-    ),
-    (
-        "group-title-active",
-        "Which group should new clips go into?",
-        "In welche Gruppe sollen neue Clips kommen?",
-    ),
-    (
-        "group-title-name",
-        "Name of the new group",
-        "Name der neuen Gruppe",
-    ),
-    (
-        "group-title-new-name",
-        "New name for “{group}”",
-        "Neuer Name für „{group}“",
-    ),
-    ("group-all-clips", "All clips", "Alle Clips"),
-    ("group-top", "Top level", "Oberste Ebene"),
-    ("group-none", "No group", "Keine Gruppe"),
-    ("group-new", "New group “{name}”", "Neue Gruppe „{name}“"),
-    ("group-no-name", "(no name)", "(ohne Namen)"),
-    (
-        "group-none-yet",
-        "There is no group yet. Make a group first.",
-        "Es gibt noch keine Gruppe. Legen Sie zuerst eine an.",
-    ),
-    (
-        "group-no-clip",
-        "No clip is chosen. Choose a clip first.",
-        "Kein Clip ist ausgewählt. Wählen Sie zuerst einen aus.",
-    ),
-    (
-        "group-not-grouped",
-        "No chosen clip is in a group, so there is nothing to take out.",
-        "Kein ausgewählter Clip liegt in einer Gruppe, es gibt also nichts herauszunehmen.",
-    ),
-    (
-        "group-nowhere",
-        "There is nowhere to move “{group}” to. Make a new group, or rename the one with the same name.",
-        "„{group}“ lässt sich nirgendwohin verschieben. Legen Sie eine neue Gruppe an oder benennen Sie die gleichnamige um.",
-    ),
-    (
-        "group-apart",
-        "The open group and the group filter have no clips in common, so nothing is found. Clear the filter or open another group.",
-        "Die geöffnete Gruppe und der Gruppenfilter haben keine Clips gemeinsam, deshalb wird nichts gefunden. Entfernen Sie den Filter oder öffnen Sie eine andere Gruppe.",
-    ),
-    (
-        "group-gone",
-        "That group is not there any more. Choose another one.",
-        "Diese Gruppe gibt es nicht mehr. Wählen Sie eine andere.",
-    ),
-    (
-        "group-name-empty",
-        "A group needs a name. Type one.",
-        "Eine Gruppe braucht einen Namen. Geben Sie einen ein.",
-    ),
-    (
-        "group-name-long",
-        "That name is too long. Use at most {max} characters.",
-        "Dieser Name ist zu lang. Verwenden Sie höchstens {max} Zeichen.",
-    ),
-    (
-        "group-name-taken",
-        "There is already a group called “{name}” in that place. Choose another name.",
-        "An dieser Stelle gibt es schon eine Gruppe „{name}“. Wählen Sie einen anderen Namen.",
-    ),
-    (
-        "group-footer",
-        "New clips go into “{group}”.",
-        "Neue Clips kommen in „{group}“.",
-    ),
-    (
-        "group-active-missing",
-        "The group for new clips, “{group}”, does not exist any more. New clips are not put into a group until you choose one.",
-        "Die Gruppe für neue Clips, „{group}“, gibt es nicht mehr. Neue Clips kommen in keine Gruppe, bis Sie eine wählen.",
-    ),
-    (
-        "group-active-deleted",
-        "The group for new clips was deleted. New clips are not put into a group until you choose one.",
-        "Die Gruppe für neue Clips wurde gelöscht. Neue Clips kommen in keine Gruppe, bis Sie eine wählen.",
-    ),
-    (
-        "group-delete-ask",
-        "Delete the group “{group}”?",
-        "Die Gruppe „{group}“ löschen?",
-    ),
-    (
-        "group-delete-clips.one",
-        "It holds {count} clip.",
-        "Sie enthält {count} Clip.",
-    ),
-    (
-        "group-delete-clips.other",
-        "It holds {count} clips.",
-        "Sie enthält {count} Clips.",
-    ),
-    (
-        "group-delete-inside.one",
-        "The group inside it is deleted too.",
-        "Ihre Untergruppe wird mitgelöscht.",
-    ),
-    (
-        "group-delete-inside.other",
-        "The {count} groups inside it are deleted too.",
-        "Ihre {count} Untergruppen werden mitgelöscht.",
-    ),
-    (
-        "group-delete-keep.one",
-        "It is marked Keep, and the group is gone for good.",
-        "Er wird als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht.",
-    ),
-    (
-        "group-delete-keep.other",
-        "They are marked Keep, and the group is gone for good.",
-        "Sie werden als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht.",
-    ),
-    (
-        "group-delete-keep-inside.one",
-        "It is marked Keep, and the groups are gone for good.",
-        "Er wird als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht.",
-    ),
-    (
-        "group-delete-keep-inside.other",
-        "They are marked Keep, and the groups are gone for good.",
-        "Sie werden als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht.",
-    ),
-    (
-        "group-delete-all",
-        "You can undo all of it for 10 minutes or until Hoardling quits.",
-        "Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen.",
-    ),
-    (
-        "group-deleted-clips.one",
-        "Deleted “{group}” and {count} clip. Undo brings them back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ und {count} Clip gelöscht. Rückgängig holt beides zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-    (
-        "group-deleted-clips.other",
-        "Deleted “{group}” and {count} clips. Undo brings them back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ und {count} Clips gelöscht. Rückgängig holt alles zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-    (
-        "group-deleted-groups.one",
-        "Deleted “{group}” and the group inside it. Undo brings them back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ samt Untergruppe gelöscht. Rückgängig holt beide zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-    (
-        "group-deleted-groups.other",
-        "Deleted “{group}” and the {count} groups inside it. Undo brings them back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ samt {count} Untergruppen gelöscht. Rückgängig holt alle zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-    (
-        "group-deleted",
-        "Deleted “{group}”. Undo brings it back, for 10 minutes or until Hoardling quits.",
-        "„{group}“ gelöscht. Rückgängig holt sie zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
-    ),
-    (
-        "groups.find",
-        "Find or make a group",
-        "Gruppe suchen oder anlegen",
-    ),
-    ("groups.find-only", "Find a group", "Gruppe suchen"),
-    (
-        "groups.empty",
-        "Groups keep clips together. Type a name to make the first one.",
-        "Gruppen halten Clips zusammen. Geben Sie einen Namen ein, um die erste anzulegen.",
-    ),
-    (
-        "groups.nothing",
-        "No group has that in its name. Try another word.",
-        "Keine Gruppe hat das im Namen. Versuchen Sie ein anderes Wort.",
-    ),
-];
 
 /// A sentence for a person: what `Lang::say` or `Lang::count` takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,22 +47,17 @@ impl Say {
         self
     }
 
-    pub fn english(&self) -> String {
-        let key = match self.count {
-            Some(1) => format!("{}.one", self.key),
-            Some(_) => format!("{}.other", self.key),
-            None => self.key.to_string(),
-        };
-        let found = TEXTS.iter().find(|(other, ..)| *other == key);
-        let mut text = found.map_or(self.key, |(_, text, _)| text).to_string();
-        if let Some(count) = self.count {
-            text = text.replace("{count}", &count.to_string());
+    pub fn text(&self, lang: &Lang) -> String {
+        let values: Vec<(&str, &str)> = self.values.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        match self.count {
+            Some(count) => lang.count(self.key, count, &values),
+            None => lang.say(self.key, &values),
         }
-        // No sentence has two values, so a name with braces in it is not filled in again.
-        for (name, value) in &self.values {
-            text = text.replace(&format!("{{{name}}}"), value);
-        }
-        text
+    }
+
+    #[cfg(test)]
+    fn english(&self) -> String {
+        self.text(&Lang::new("en", &[]))
     }
 }
 
@@ -2161,39 +1940,7 @@ mod tests {
     }
 
     #[test]
-    fn every_sentence_has_both_languages_with_the_same_places() {
-        let places = |text: &str| {
-            let mut found: Vec<String> = text
-                .split('{')
-                .skip(1)
-                .filter_map(|rest| Some(rest.split_once('}')?.0.to_string()))
-                .collect();
-            found.sort();
-            found
-        };
-        for &(key, english, german) in TEXTS {
-            assert!(!english.is_empty() && !german.is_empty(), "{key}");
-            assert_eq!(places(english), places(german), "{key}");
-            let (stem, count) = match key.rsplit_once('.') {
-                Some((stem, "one")) => (stem, Some(1)),
-                Some((stem, "other")) => (stem, Some(2)),
-                _ => (key, None),
-            };
-            let mut say = Say::new(stem);
-            say.count = count;
-            for name in places(english) {
-                if let Some(name) = ["group", "name", "max"].into_iter().find(|n| *n == name) {
-                    say = say.with(name, "x");
-                }
-            }
-            assert!(!say.english().contains('{'), "{key}");
-            if let Some(stem) = key.strip_suffix(".one") {
-                assert!(
-                    TEXTS.iter().any(|(k, ..)| *k == format!("{stem}.other")),
-                    "{stem}"
-                );
-            }
-        }
+    fn every_list_has_its_sentences_in_both_languages() {
         let mut f = Fixture::new();
         let work = f.group("Work");
         let groups = f.groups();
@@ -2213,8 +1960,11 @@ mod tests {
         said.push(groups.delete_title(work));
         said.push(groups.name_title(&Named::New(None)));
         said.push(groups.name_title(&Named::Rename(work)));
-        for say in said {
-            assert_ne!(say.english(), say.key);
+        for lang in ["en", "de"].map(|code| Lang::new(code, &[])) {
+            for say in &said {
+                let text = say.text(&lang);
+                assert!(text != say.key && !text.contains('{'), "{text}");
+            }
         }
     }
 

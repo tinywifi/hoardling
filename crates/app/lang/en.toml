@@ -1,3 +1,63 @@
+[say]
+group-title-open = "Open a group"
+group-title-new-parent = "Where should the new group go?"
+group-title-rename = "Rename which group?"
+group-title-move = "Move which group?"
+group-title-move-into = "Move “{group}” into"
+group-title-delete = "Delete which group?"
+group-title-delete-ask = "Delete group “{group}”"
+group-title-active = "Which group should new clips go into?"
+group-title-name = "Name of the new group"
+group-title-new-name = "New name for “{group}”"
+group-all-clips = "All clips"
+group-top = "Top level"
+group-none = "No group"
+group-new = "New group “{name}”"
+group-no-name = "(no name)"
+group-none-yet = "There is no group yet. Make a group first."
+group-no-clip = "No clip is chosen. Choose a clip first."
+group-not-grouped = "No chosen clip is in a group, so there is nothing to take out."
+group-nowhere = "There is nowhere to move “{group}” to. Make a new group, or rename the one with the same name."
+group-apart = "The open group and the group filter have no clips in common, so nothing is found. Clear the filter or open another group."
+group-gone = "That group is not there any more. Choose another one."
+group-name-empty = "A group needs a name. Type one."
+group-name-long = "That name is too long. Use at most {max} characters."
+group-name-taken = "There is already a group called “{name}” in that place. Choose another name."
+group-footer = "New clips go into “{group}”."
+group-active-missing = "The group for new clips, “{group}”, does not exist any more. New clips are not put into a group until you choose one."
+group-active-deleted = "The group for new clips was deleted. New clips are not put into a group until you choose one."
+group-delete-ask = "Delete the group “{group}”?"
+group-delete-all = "You can undo all of it for 10 minutes or until Hoardling quits."
+group-deleted = "Deleted “{group}”. Undo brings it back, for 10 minutes or until Hoardling quits."
+
+[say.group-title-move-clips]
+one = "Move {count} clip to a group"
+other = "Move {count} clips to a group"
+
+[say.group-delete-clips]
+one = "It holds {count} clip."
+other = "It holds {count} clips."
+
+[say.group-delete-inside]
+one = "The group inside it is deleted too."
+other = "The {count} groups inside it are deleted too."
+
+[say.group-delete-keep]
+one = "It is marked Keep, and the group is gone for good."
+other = "They are marked Keep, and the group is gone for good."
+
+[say.group-delete-keep-inside]
+one = "It is marked Keep, and the groups are gone for good."
+other = "They are marked Keep, and the groups are gone for good."
+
+[say.group-deleted-clips]
+one = "Deleted “{group}” and {count} clip. Undo brings them back, for 10 minutes or until Hoardling quits."
+other = "Deleted “{group}” and {count} clips. Undo brings them back, for 10 minutes or until Hoardling quits."
+
+[say.group-deleted-groups]
+one = "Deleted “{group}” and the group inside it. Undo brings them back, for 10 minutes or until Hoardling quits."
+other = "Deleted “{group}” and the {count} groups inside it. Undo brings them back, for 10 minutes or until Hoardling quits."
+
 [say.clips]
 one = "{count} clip"
 other = "{count} clips"

@@ -19,6 +19,66 @@ sync = "Synchronisierung"
 system = "System"
 commandline = "Befehlszeile"
 
+[say]
+group-title-open = "Eine Gruppe öffnen"
+group-title-new-parent = "Wohin soll die neue Gruppe?"
+group-title-rename = "Welche Gruppe umbenennen?"
+group-title-move = "Welche Gruppe verschieben?"
+group-title-move-into = "„{group}“ verschieben nach"
+group-title-delete = "Welche Gruppe löschen?"
+group-title-delete-ask = "Gruppe „{group}“ löschen"
+group-title-active = "In welche Gruppe sollen neue Clips kommen?"
+group-title-name = "Name der neuen Gruppe"
+group-title-new-name = "Neuer Name für „{group}“"
+group-all-clips = "Alle Clips"
+group-top = "Oberste Ebene"
+group-none = "Keine Gruppe"
+group-new = "Neue Gruppe „{name}“"
+group-no-name = "(ohne Namen)"
+group-none-yet = "Es gibt noch keine Gruppe. Legen Sie zuerst eine an."
+group-no-clip = "Kein Clip ist ausgewählt. Wählen Sie zuerst einen aus."
+group-not-grouped = "Kein ausgewählter Clip liegt in einer Gruppe, es gibt also nichts herauszunehmen."
+group-nowhere = "„{group}“ lässt sich nirgendwohin verschieben. Legen Sie eine neue Gruppe an oder benennen Sie die gleichnamige um."
+group-apart = "Die geöffnete Gruppe und der Gruppenfilter haben keine Clips gemeinsam, deshalb wird nichts gefunden. Entfernen Sie den Filter oder öffnen Sie eine andere Gruppe."
+group-gone = "Diese Gruppe gibt es nicht mehr. Wählen Sie eine andere."
+group-name-empty = "Eine Gruppe braucht einen Namen. Geben Sie einen ein."
+group-name-long = "Dieser Name ist zu lang. Verwenden Sie höchstens {max} Zeichen."
+group-name-taken = "An dieser Stelle gibt es schon eine Gruppe „{name}“. Wählen Sie einen anderen Namen."
+group-footer = "Neue Clips kommen in „{group}“."
+group-active-missing = "Die Gruppe für neue Clips, „{group}“, gibt es nicht mehr. Neue Clips kommen in keine Gruppe, bis Sie eine wählen."
+group-active-deleted = "Die Gruppe für neue Clips wurde gelöscht. Neue Clips kommen in keine Gruppe, bis Sie eine wählen."
+group-delete-ask = "Die Gruppe „{group}“ löschen?"
+group-delete-all = "Sie können alles 10 Minuten lang oder bis zum Beenden von Hoardling rückgängig machen."
+group-deleted = "„{group}“ gelöscht. Rückgängig holt sie zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+
+[say.group-title-move-clips]
+one = "{count} Clip in eine Gruppe verschieben"
+other = "{count} Clips in eine Gruppe verschieben"
+
+[say.group-delete-clips]
+one = "Sie enthält {count} Clip."
+other = "Sie enthält {count} Clips."
+
+[say.group-delete-inside]
+one = "Ihre Untergruppe wird mitgelöscht."
+other = "Ihre {count} Untergruppen werden mitgelöscht."
+
+[say.group-delete-keep]
+one = "Er wird als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht."
+other = "Sie werden als „Behalten“ markiert, und die Gruppe wird endgültig gelöscht."
+
+[say.group-delete-keep-inside]
+one = "Er wird als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht."
+other = "Sie werden als „Behalten“ markiert, und die Gruppen werden endgültig gelöscht."
+
+[say.group-deleted-clips]
+one = "„{group}“ und {count} Clip gelöscht. Rückgängig holt beides zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+other = "„{group}“ und {count} Clips gelöscht. Rückgängig holt alles zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+
+[say.group-deleted-groups]
+one = "„{group}“ samt Untergruppe gelöscht. Rückgängig holt beide zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+other = "„{group}“ samt {count} Untergruppen gelöscht. Rückgängig holt alle zurück, 10 Minuten lang oder bis zum Beenden von Hoardling."
+
 [say.clips]
 one = "{count} Clip"
 other = "{count} Clips"
