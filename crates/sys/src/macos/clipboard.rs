@@ -476,8 +476,13 @@ fn read_offer(
     if !offer.or_tiff {
         return Err(NoData::Missing);
     }
-    let tiff = read_data(item, TIFF, limit, reads)?;
-    tiff_to_png(&tiff)
+    if limit == 0 {
+        return Err(NoData::TooLarge(None));
+    }
+    let tiff = ask(item, TIFF, reads)?;
+    // Only the PNG is kept, so the size of the TIFF does not count.
+    let png = tiff_to_png(&tiff)?;
+    bytes_within(limit, &png)
 }
 
 fn read_data(
@@ -489,15 +494,26 @@ fn read_data(
     if limit == 0 {
         return Err(NoData::TooLarge(None));
     }
-    reads.tried += 1;
-    let ty = NSString::from_str(ty);
-    if ty.to_string() == FILE_URL {
-        let url = item.stringForType(&ty).ok_or(NoData::Missing)?;
+    if ty == FILE_URL {
+        reads.tried += 1;
+        let url = item.stringForType(&NSString::from_str(ty));
+        let url = url.ok_or(NoData::Missing)?;
         reads.got += 1;
         return Ok(url.to_string().into_bytes());
     }
-    let data = item.dataForType(&ty).ok_or(NoData::Missing)?;
+    let data = ask(item, ty, reads)?;
+    bytes_within(limit, &data)
+}
+
+fn ask(item: &NSPasteboardItem, ty: &str, reads: &mut Reads) -> Result<Retained<NSData>, NoData> {
+    reads.tried += 1;
+    let data = item.dataForType(&NSString::from_str(ty));
+    let data = data.ok_or(NoData::Missing)?;
     reads.got += 1;
+    Ok(data)
+}
+
+fn bytes_within(limit: usize, data: &NSData) -> Result<Vec<u8>, NoData> {
     if data.length() > limit {
         return Err(NoData::TooLarge(Some(data.length())));
     }
@@ -552,9 +568,8 @@ fn merge_items(items: Vec<Vec<(String, Vec<u8>)>>) -> Vec<Format> {
     formats
 }
 
-fn tiff_to_png(tiff: &[u8]) -> Result<Vec<u8>, NoData> {
-    let data = NSData::with_bytes(tiff);
-    let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data);
+fn tiff_to_png(tiff: &NSData) -> Result<Retained<NSData>, NoData> {
+    let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), tiff);
     let rep = rep.ok_or(NoData::Missing)?;
     // A few packed bytes can stand for a picture of any size.
     let [wide, high] = [rep.pixelsWide(), rep.pixelsHigh()].map(isize::unsigned_abs);
@@ -565,7 +580,7 @@ fn tiff_to_png(tiff: &[u8]) -> Result<Vec<u8>, NoData> {
     let props = NSDictionary::<NSString, AnyObject>::new();
     // SAFETY: an empty property dictionary is valid for any file type.
     let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) };
-    Ok(png.ok_or(NoData::Missing)?.to_vec())
+    png.ok_or(NoData::Missing)
 }
 
 /// Name in a capture for a pasteboard type, or `None` when the type is not kept.
@@ -805,13 +820,26 @@ mod tests {
 
     #[test]
     fn a_picture_with_too_many_pixels_is_not_unpacked() {
-        assert!(tiff_to_png(&tiff(16, 2)).is_ok());
-        let big = tiff(8192, 4097);
-        let data = NSData::with_bytes(&big);
-        let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data);
+        assert!(tiff_to_png(&NSData::with_bytes(&tiff(16, 2))).is_ok());
+        let big = NSData::with_bytes(&tiff(8192, 4097));
+        let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &big);
         assert!(rep.is_some(), "the system can read it");
         let size = 8192 * 4097 * 4;
         assert!(matches!(tiff_to_png(&big), Err(NoData::TooLarge(Some(bytes))) if bytes == size));
+    }
+
+    #[test]
+    fn the_limit_counts_for_the_png_and_not_for_the_tiff() {
+        let item = NSPasteboardItem::new();
+        let tiff = tiff(8192, 1024);
+        assert!(set_data(&item, &tiff, TIFF));
+        let offers = offers(&[types(&[TIFF])]);
+        let read = |limit| read_offer(&item, &offers[0], limit, &mut Reads::default());
+        let png = read(tiff.len() / 2).ok().expect("the picture");
+        assert!(hoardling_core::is_png(&png));
+        let size = png.len();
+        assert!(matches!(read(size - 1), Err(NoData::TooLarge(Some(bytes))) if bytes == size));
+        assert!(matches!(read(0), Err(NoData::TooLarge(None))));
     }
 
     #[test]

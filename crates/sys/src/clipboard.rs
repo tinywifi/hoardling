@@ -36,7 +36,8 @@ pub struct Fields {
     pub judged: bool,
     /// The largest size of one format and of all of them together, as the other
     /// program delivers them: on Windows a text has two bytes for every letter there
-    /// and a picture is not packed. What is over it is named in `Copied::too_large`.
+    /// and a picture is not packed. On macOS a TIFF counts as the PNG that is made of
+    /// it. What is over it is named in `Copied::too_large`.
     pub max_bytes: usize,
 }
 
