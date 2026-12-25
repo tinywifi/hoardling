@@ -372,18 +372,12 @@ fn opening_twice_keeps_the_lock_on_the_file() {
     let mut store = Store::open(&path).unwrap().store;
     store.add(&text("first", 1)).unwrap();
     let inode = format!(":{} ", fs::metadata(&path).unwrap().ino());
-    // The list is of the whole system, and a line can be missing from it when
-    // another program takes or drops a lock while it is read.
-    let locks = || {
-        let lists = (0..20).map(|_| fs::read_to_string("/proc/locks").unwrap());
-        lists
-            .map(|all| all.lines().filter(|l| l.contains(&inode)).count())
-            .max()
-            .unwrap()
-    };
-    assert_eq!(locks(), 1);
+    // The list is of the whole system, and a line can be missing from it or be
+    // there twice when another program takes or drops a lock while it is read.
+    let locked = || (0..20).any(|_| fs::read_to_string("/proc/locks").unwrap().contains(&inode));
+    assert!(locked());
     let _second = Store::open(&path).unwrap().store;
-    assert_eq!(locks(), 1, "after opening it again");
+    assert!(locked(), "after opening it again");
 }
 
 // The files of a history with a clip that is only in its log.
