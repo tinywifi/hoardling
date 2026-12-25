@@ -43,6 +43,7 @@ pub trait System {
 
     /// The window that was remembered last.
     fn target(&self) -> Option<Self::Window>;
+    /// First reads a change of the clipboard that nobody has read yet. The write would lose it.
     fn write_clipboard(&self, formats: &[Format]) -> Result<(), Error>;
     /// Whether the clipboard still holds what `write_clipboard` put there last. In doubt it says no.
     fn holds_own_copy(&self) -> bool;
@@ -67,6 +68,7 @@ pub trait System {
 /// Where a paste goes and how, as it was when the person gave the command.
 pub struct Target<W> {
     window: Option<W>,
+    was_in_front: bool,
     keys: Result<Vec<Keystroke>, ParseError>,
     delay: Duration,
     type_delay: Duration,
@@ -77,11 +79,21 @@ impl<W: PartialEq> Target<W> {
     /// command. `app` is empty when nobody can tell which it is. Without a window the clip is only
     /// copied, which is also right for a hotkey that found no window in front.
     ///
+    /// `was_in_front` is true for a global hotkey, unless a window of Hoardling was in front. The
+    /// person has then left the window if it is no longer there, so it is not brought back.
+    ///
     /// `own_keys` is false for an administrator window while Hoardling is elevated. Any program of
     /// the account can change the settings, and keys from there would act with rights it lacks.
-    pub fn new(window: Option<W>, app: &App, settings: &Settings, own_keys: bool) -> Target<W> {
+    pub fn new(
+        window: Option<W>,
+        was_in_front: bool,
+        app: &App,
+        settings: &Settings,
+        own_keys: bool,
+    ) -> Target<W> {
         Target {
             window,
+            was_in_front,
             keys: paste_keys(app, settings, own_keys),
             delay: Duration::from_millis(settings.paste_delay.into()),
             type_delay: Duration::from_millis(settings.type_delay.into()),
@@ -172,11 +184,12 @@ pub fn paste<S: System>(
     target: &Target<S::Window>,
     system: &S,
 ) -> Outcome {
-    paste_unless(&AtomicBool::new(false), clip, then, target, system)
+    paste_unless(None, clip, then, target, system)
 }
 
+// `ended` is there for a press on the queue key.
 fn paste_unless<S: System>(
-    ended: &AtomicBool,
+    ended: Option<&AtomicBool>,
     clip: &[Format],
     then: Then,
     target: &Target<S::Window>,
@@ -208,23 +221,36 @@ fn copy(clip: &[Format], system: &impl System) -> Result<(), Outcome> {
     system.write_clipboard(clip).map_err(Outcome::NotCopied)
 }
 
-fn send<S: System>(ended: &AtomicBool, target: &Target<S::Window>, system: &S) -> Result<(), Why> {
-    let window = bring_forward(target, system, || is_ready(target, system))?;
-    if ended.load(Ordering::Relaxed) {
+fn send<S: System>(
+    ended: Option<&AtomicBool>,
+    target: &Target<S::Window>,
+    system: &S,
+) -> Result<(), Why> {
+    bring_forward(target, is_ready(target, system)?, system)?;
+    // During the delay the person may have held them again for the next clip.
+    let are_up = ended.is_none() || system.wait_for_modifiers_up(MODIFIERS_HELD);
+    // The waits are long enough for a copy or a command somewhere else.
+    let window = is_ready(target, system)?;
+    if ended.is_some_and(|ended| ended.load(Ordering::Relaxed)) {
         return Err(Why::Ended);
+    }
+    if !are_up {
+        return Err(Why::KeysHeld);
     }
     press(&target.keys, window, system)
 }
 
-fn bring_forward<'a, S: System>(
-    target: &'a Target<S::Window>,
+// The window has to be checked again afterwards.
+fn bring_forward<S: System>(
+    target: &Target<S::Window>,
+    window: &S::Window,
     system: &S,
-    check: impl Fn() -> Result<&'a S::Window, Why>,
-) -> Result<&'a S::Window, Why> {
-    system.bring_forward(check()?).map_err(Why::Blocked)?;
+) -> Result<(), Why> {
+    if !target.was_in_front {
+        system.bring_forward(window).map_err(Why::Blocked)?;
+    }
     system.pause(target.delay);
-    // The wait is long enough for a copy or a command somewhere else.
-    check()
+    Ok(())
 }
 
 // A replaced clip comes first, because every other answer says that it is on the clipboard.
@@ -526,7 +552,7 @@ impl Queue {
             return Ok(None);
         }
         let outcome = if are_up {
-            paste_unless(&self.ended, &clip, Then::default(), target, system)
+            paste_unless(Some(&self.ended), &clip, Then::default(), target, system)
         } else {
             let copied = copy(&clip, system);
             copied.err().unwrap_or(Outcome::OnlyCopied(Why::KeysHeld))
@@ -726,7 +752,11 @@ pub fn type_out<S: System>(
     if let Some(question) = typing_question(clip).filter(|_| !agreed) {
         return Typing::Ask(question);
     }
-    let window = match bring_forward(target, system, || target.check(system)) {
+    let window = target
+        .check(system)
+        .and_then(|window| bring_forward(target, window, system))
+        .and_then(|()| target.check(system));
+    let window = match window {
         Ok(window) => window,
         Err(why) => return Typing::NotTyped(why),
     };
@@ -1228,6 +1258,7 @@ mod desktop_tests {
     struct World {
         app: RefCell<App>,
         target: Cell<Option<u32>>,
+        /// Empty while a window of Hoardling is in front.
         front: Cell<Option<u32>>,
         blocked: Cell<Option<Blocked>>,
         clipboard: RefCell<Vec<Format>>,
@@ -1243,7 +1274,10 @@ mod desktop_tests {
         pasted: RefCell<Vec<Vec<Format>>>,
         /// What happens during the coming waits and with each typed character, one after another.
         meanwhile: RefCell<VecDeque<Event>>,
-        while_keys_are_held: RefCell<Option<Event>>,
+        /// The person holds a modifier key.
+        is_held: Cell<bool>,
+        /// Keys were sent meanwhile, which lets go of the modifier for the system.
+        next_tap_is_a_letter: Cell<bool>,
         typed: RefCell<Vec<(String, Duration)>>,
         refuses_typing: Cell<bool>,
     }
@@ -1285,6 +1319,9 @@ mod desktop_tests {
                 return Err(why);
             }
             self.find(Some(*window)).map_err(Why::Blocked)?;
+            if self.is_held.get() {
+                self.next_tap_is_a_letter.set(true);
+            }
             self.did(Did::Press(keys.to_vec()));
             self.is_taking.set(true);
             Ok(())
@@ -1319,11 +1356,10 @@ mod desktop_tests {
 
         fn wait_for_modifiers_up(&self, limit: Duration) -> bool {
             self.did(Did::LetGo(limit));
-            let event = self.while_keys_are_held.take();
-            event.is_none_or(|event| {
-                event(self);
-                false
-            })
+            if self.is_held.get() {
+                self.time_goes_by();
+            }
+            !self.is_held.get()
         }
 
         fn pause(&self, time: Duration) {
@@ -1380,7 +1416,9 @@ mod desktop_tests {
         }
 
         fn command(&self, settings: &Settings) -> Target<u32> {
-            Target::new(self.target.get(), &self.app.borrow(), settings, true)
+            let target = self.target.get();
+            let was_in_front = target.is_some() && self.front.get() == target;
+            Target::new(target, was_in_front, &self.app.borrow(), settings, true)
         }
 
         fn paste_clip(&self, clip: &[Format], settings: &Settings) -> Outcome {
@@ -1588,7 +1626,7 @@ mod desktop_tests {
             let settings = with_keys(program, &["F5"]);
             for (own_keys, expected) in [(true, "F5"), (false, expected)] {
                 let app = app(program, r"C:\app.exe");
-                let target = Target::new(Some(WINDOW), &app, &settings, own_keys);
+                let target = Target::new(Some(WINDOW), false, &app, &settings, own_keys);
                 paste(&text("a"), Then::default(), &target, &world);
                 assert_eq!(world.pressed().pop(), Some(keys(&[expected])));
             }
@@ -1615,7 +1653,7 @@ mod desktop_tests {
 
         // The hotkey found no window, and the one that is remembered is from long ago.
         let old = World::new();
-        let target = Target::new(None, &App::default(), &slow(), true);
+        let target = Target::new(None, true, &App::default(), &slow(), true);
         let second = paste(&text("a"), Then::default(), &target, &old);
 
         let closed = World::new();
@@ -1851,8 +1889,10 @@ mod desktop_tests {
             ];
             let ids: Vec<_> = clips.iter().map(|c| add(&mut store, c.clone())).collect();
             let ended = Arc::new(AtomicBool::new(false));
+            let world = World::new();
+            world.front.set(Some(WINDOW));
             Line {
-                world: World::new(),
+                world,
                 store,
                 clips,
                 queue: Queue::new(ids.clone(), ended.clone()),
@@ -1862,9 +1902,12 @@ mod desktop_tests {
         }
 
         fn press(&mut self) -> Option<Turn> {
-            let target = self.world.command(&Settings::default());
+            self.press_for(&self.world.command(&slow()))
+        }
+
+        fn press_for(&mut self, target: &Target<u32>) -> Option<Turn> {
             let read = |id| self.store.formats(id);
-            self.queue.next(read, &target, &self.world).unwrap()
+            self.queue.next(read, target, &self.world).unwrap()
         }
 
         /// The person presses Esc.
@@ -1928,25 +1971,89 @@ mod desktop_tests {
 
     #[test]
     fn a_second_tap_on_the_queue_key_stays_a_hotkey() {
+        let holds = |is_held| -> Event { Box::new(move |world| world.is_held.set(is_held)) };
+        for (is_held, events, is_pasted) in [
+            (true, vec![holds(false)], true),
+            // Held again during the delay.
+            (true, vec![holds(false), holds(true), holds(false)], true),
+            (false, vec![holds(true), holds(false)], true),
+            (false, vec![holds(true)], false),
+        ] {
+            let mut line = Line::new();
+            line.world.is_held.set(is_held);
+            line.world.then_during_waits(events);
+            let turn = line.press().unwrap();
+            let is_right = match turn.outcome {
+                Outcome::Pasted => is_pasted,
+                Outcome::OnlyCopied(Why::KeysHeld) => !is_pasted,
+                _ => false,
+            };
+            assert!(is_right, "{:?}", turn.outcome);
+            assert!(!line.world.next_tap_is_a_letter.get());
+            let pasted = usize::from(is_pasted);
+            assert_eq!(turn.progress, progress(4, pasted, 0, 4 - pasted));
+            assert_eq!(*line.world.clipboard.borrow(), line.clips[0]);
+        }
+    }
+
+    #[test]
+    fn the_queue_key_does_not_take_the_front_back() {
         let mut line = Line::new();
         line.press().unwrap();
         assert_eq!(
-            line.world.did.borrow()[..2],
-            [Did::LetGo(MODIFIERS_HELD), Did::Write]
+            *line.world.did.borrow(),
+            [
+                Did::LetGo(MODIFIERS_HELD),
+                Did::Write,
+                Did::Check,
+                Did::Wait(LONG_WAIT),
+                Did::LetGo(MODIFIERS_HELD),
+                Did::Check,
+                Did::Press(keys(&[USUAL_KEYS])),
+                Did::Wait(LONG_WAIT),
+            ]
         );
+        // The person goes to another window while letting go of the hotkey, or during the delay.
+        for is_held in [true, false] {
+            let mut line = Line::new();
+            line.world.is_held.set(is_held);
+            line.world.then_during_waits(vec![Box::new(|world| {
+                world.is_held.set(false);
+                world.front.set(Some(SECOND));
+            })]);
+            // The second press was already in line.
+            for target in [(); 2].map(|()| line.world.command(&slow())) {
+                let turn = line.press_for(&target).unwrap();
+                assert!(
+                    matches!(
+                        turn.outcome,
+                        Outcome::OnlyCopied(Why::Blocked(Blocked::NotInFront))
+                    ),
+                    "{:?}",
+                    turn.outcome
+                );
+                assert_eq!(turn.progress, progress(4, 0, 0, 4));
+            }
+            assert_eq!(line.world.front.get(), Some(SECOND));
+            assert!(line.world.pressed().is_empty());
+        }
+        // Hoardling's own window was in front at the command.
+        let mut line = Line::new();
+        line.world.front.set(None);
+        assert!(matches!(line.press().unwrap().outcome, Outcome::Pasted));
+        assert_eq!(line.world.fronts(), 1);
     }
 
     #[test]
     fn a_hotkey_that_is_held_only_copies() {
         let mut line = Line::new();
-        line.world
-            .while_keys_are_held
-            .replace(Some(Box::new(|_| ())));
+        line.world.is_held.set(true);
         let turn = line.press().unwrap();
         assert!(matches!(turn.outcome, Outcome::OnlyCopied(Why::KeysHeld)));
         assert_eq!(turn.progress, progress(4, 0, 0, 4));
         assert_eq!(*line.world.clipboard.borrow(), line.clips[0]);
-        assert_eq!(line.world.fronts(), 0);
+        assert!(line.world.pressed().is_empty());
+        line.world.is_held.set(false);
         line.press().unwrap();
         assert_eq!(*line.world.pasted.borrow(), line.clips[..1]);
     }
@@ -1960,7 +2067,8 @@ mod desktop_tests {
         assert_eq!(line.world.pressed().len(), 1);
 
         let mut line = Line::new();
-        line.world.while_keys_are_held.replace(Some(line.end()));
+        line.world.is_held.set(true);
+        line.world.then_during_waits(vec![line.end()]);
         assert!(line.press().is_none());
         assert_eq!(*line.world.did.borrow(), [Did::LetGo(MODIFIERS_HELD)]);
 
@@ -2078,9 +2186,15 @@ mod desktop_tests {
     // The clipboard is left alone.
     #[test]
     fn typing_waits_for_a_slow_window_too() {
-        let world = World::new();
-        assert!(matches!(type_clip(&world, &text("a"), false), Typing::Done));
-        assert_eq!(*world.did.borrow(), [Did::Front, Did::Wait(LONG_WAIT)]);
+        for (front, expected) in [
+            (None, &[Did::Front, Did::Wait(LONG_WAIT)][..]),
+            (Some(WINDOW), &[Did::Wait(LONG_WAIT)]),
+        ] {
+            let world = World::new();
+            world.front.set(front);
+            assert!(matches!(type_clip(&world, &text("a"), false), Typing::Done));
+            assert_eq!(*world.did.borrow(), expected);
+        }
     }
 
     #[test]
@@ -2134,12 +2248,12 @@ mod desktop_tests {
         ));
 
         let lost = World::new();
-        lost.then_during_waits(vec![Box::new(|world| world.front.set(None))]);
+        lost.then_during_waits(vec![Box::new(|world| world.front.set(Some(SECOND)))]);
         assert!(matches!(
             type_clip(&lost, &text("a"), true),
             Typing::Refused(_)
         ));
-        assert_eq!(lost.fronts(), 1);
+        assert_eq!(lost.front.get(), Some(SECOND));
 
         let gone = World::new();
         gone.blocked.set(Some(Blocked::NoTarget));
