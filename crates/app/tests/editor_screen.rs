@@ -597,10 +597,20 @@ fn a_far_place_is_found_and_changed_in_a_long_text() {
     let text = long_text();
     let fixture = Fixture::new(&text);
     let stage = &fixture.stage;
+    let in_view = |word: &str| {
+        let (held, field) = (fixture.held(), fixture.field());
+        let line = held[..held.find(word).unwrap()].matches('\n').count();
+        let height = field.size().height / held.matches('\n').count() as f32;
+        let y = field.absolute_position().y + line as f32 * height;
+        assert!((140.0..380.0).contains(&y), "{word} {y}");
+    };
     stage.invoke_find();
-    stage.write("01234");
-    stage.press(Key::Return);
-    assert!(fixture.held().contains("01234 "));
+    for word in ["01800", "01234"] {
+        stage.with(&[Key::Control], "a");
+        stage.write(word);
+        stage.press(Key::Return);
+        in_view(word);
+    }
     stage.press(Key::Escape);
     stage.write("here");
     assert_eq!(fixture.text(), text.replace("01234", "here"));

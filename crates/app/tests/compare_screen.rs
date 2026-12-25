@@ -425,8 +425,8 @@ fn the_marked_change_is_tinted_and_has_a_ring() {
     let ring = |row: usize| {
         let (y, height) = rows[row];
         [
-            seen(5, y + height / 2.0),
-            seen(711, y + height / 2.0),
+            seen(9, y + height / 2.0),
+            seen(707, y + height / 2.0),
             seen(330, y + 1.0),
             seen(330, y + height - 1.0),
         ]

@@ -179,9 +179,6 @@ export component Changes inherits Described {
             property <bool> marked: row.change >= 0 && row.change == root.present;
             property <length> left-height: self.has-left ? left.preferred-height : 0;
             property <length> right-height: self.has-right ? right.preferred-height : 0;
-            // The keys go to the change, so the ring is around all of its rows.
-            property <bool> ringed: self.marked && root.focused;
-            property <length> ring: Theme.gap - 4px;
 
             width: view.width;
             height: row.kind == ChangeKind.folded ? Theme.row : root.beside ? max(self.left-height, self.right-height) : self.left-height + self.right-height;
@@ -191,13 +188,6 @@ export component Changes inherits Described {
             accessible-item-index: index;
             accessible-item-selectable: root.changes.length > 0;
             accessible-item-selected: self.marked;
-
-            // Before the numbers, since one of five digits reaches as far as this.
-            if line.ringed: Rectangle {
-                x: line.ring;
-                width: 2px;
-                background: Theme.accent;
-            }
 
             left := Side {
                 x: Theme.gap;
@@ -225,26 +215,21 @@ export component Changes inherits Described {
                 code: root.code;
             }
 
-            if line.ringed: Rectangle {
-                x: root.end + 2px;
-                width: 2px;
-                background: Theme.accent;
-            }
+            // The keys go to the change, so the ring is around all of its rows.
+            if line.marked && root.focused: Rectangle {
+                property <bool> first: index == root.changes[root.present];
+                property <bool> last: index + 1 == root.rows.length || root.rows[index + 1].change != row.change;
 
-            if line.ringed && index == root.changes[root.present]: Rectangle {
-                x: line.ring;
-                y: 0;
-                width: root.end + 4px - self.x;
-                height: 2px;
-                background: Theme.accent;
-            }
+                x: Theme.gap;
+                width: root.end - self.x;
+                clip: true;
 
-            if line.ringed && (index + 1 == root.rows.length || root.rows[index + 1].change != row.change): Rectangle {
-                x: line.ring;
-                y: parent.height - 2px;
-                width: root.end + 4px - self.x;
-                height: 2px;
-                background: Theme.accent;
+                Rectangle {
+                    y: parent.first ? 0 : -2px;
+                    height: parent.height - self.y + (parent.last ? 0 : 2px);
+                    border-width: 2px;
+                    border-color: Theme.accent;
+                }
             }
 
             if row.kind == ChangeKind.folded: QuietLabel {
@@ -276,8 +261,8 @@ export component Changes inherits Described {
     }
 
     if root.focused && !root.has-present: Rectangle {
-        x: 2px;
-        width: parent.width - 4px;
+        x: Theme.gap;
+        width: root.end - self.x;
         border-radius: Theme.radius;
         border-width: 2px;
         border-color: Theme.accent;
