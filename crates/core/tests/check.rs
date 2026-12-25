@@ -5,6 +5,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 const CLIPS: i64 = 700;
 
@@ -183,4 +184,24 @@ fn damage_that_cannot_be_noted_is_still_told() {
     assert!(!store.is_damaged().unwrap());
     assert!(matches!(check(&store), Checked::Damaged(_)));
     assert!(store.is_damaged().unwrap());
+}
+
+#[test]
+fn a_check_that_is_stopped_anywhere_calls_no_damaged_file_fine() {
+    let (_dir, path) = filled();
+    damage(&path, "formats");
+    for i in 0..40 {
+        let store = open(&path);
+        let stop = Arc::new(AtomicBool::new(false));
+        let other = stop.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_micros(i * 400));
+            other.store(true, Ordering::Relaxed);
+        });
+        let found = store.check(&stop).unwrap();
+        stopper.join().unwrap();
+        assert_ne!(found, Checked::Fine);
+        assert_eq!(store.is_damaged().unwrap(), found != Checked::Interrupted);
+        sql(&path, "DELETE FROM meta WHERE key = 'damaged'");
+    }
 }

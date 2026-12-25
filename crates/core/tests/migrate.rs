@@ -3,6 +3,8 @@ use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DAY: u128 = 86_400_000;
@@ -358,4 +360,46 @@ fn a_history_whose_path_is_no_text_is_not_updated_without_a_copy() {
     fs::rename(&path, &moved).unwrap();
     assert!(matches!(Store::open(&moved), Err(Error::NotCopied(_))));
     assert_eq!(version(&moved), 1);
+}
+
+#[test]
+fn the_copy_is_whole_while_another_connection_empties_the_log() {
+    for round in 0..5 {
+        let (_dir, path) = old_history();
+        let side = Connection::open(&path).unwrap();
+        let checkpoint = |conn: &Connection, how: &str| {
+            conn.query_row(&format!("PRAGMA wal_checkpoint({how})"), [], |_| Ok(()))
+        };
+        side.execute_batch(
+            "PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE more (id INTEGER PRIMARY KEY, data BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+             INSERT INTO more SELECT i, zeroblob(3000) FROM n;",
+        )
+        .unwrap();
+        checkpoint(&side, "TRUNCATE").unwrap();
+        side.execute_batch("UPDATE more SET data = printf('%.3000c', 'x')")
+            .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(round * 5));
+            while !stopped.load(Ordering::Relaxed) {
+                let _ = checkpoint(&side, "PASSIVE");
+            }
+        });
+        let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
+        stop.store(true, Ordering::Relaxed);
+        other.join().unwrap();
+        let found: (String, i64) = Connection::open(&copy)
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT integrity_check FROM pragma_integrity_check), count(*)
+                 FROM more WHERE data = printf('%.3000c', 'x')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(found, ("ok".to_string(), 3000));
+    }
 }
