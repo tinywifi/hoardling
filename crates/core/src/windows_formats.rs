@@ -353,6 +353,63 @@ mod tests {
         assert_eq!(trim_png(&roomy), roomy);
     }
 
+    fn pixels(png: &[u8]) -> Vec<u8> {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut pixels).unwrap();
+        pixels
+    }
+
+    #[test]
+    fn bitmaps_with_few_bits_keep_their_colours() {
+        const RED: [u8; 3] = [255, 0, 0];
+        const GREEN: [u8; 3] = [0, 255, 0];
+        const BLUE: [u8; 3] = [0, 0, 255];
+        // Red, green, blue and red. The bytes are blue, green, red and an unused one.
+        let palette = [0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0];
+        let dib = |wide: u8, bits: u8, packing: u8, colours: u8, rest: &[&[u8]]| {
+            let mut dib = vec![0; 40];
+            [dib[0], dib[4], dib[8], dib[12]] = [40, wide, 2, 1];
+            [dib[14], dib[16], dib[32]] = [bits, packing, colours];
+            dib.extend(rest.concat());
+            pixels(&dib_to_png(&dib).unwrap())
+        };
+        // The lower row comes first, and every row is filled up to four bytes. With one
+        // bit the ninth pixel is in the second byte.
+        let one = dib(
+            9,
+            1,
+            0,
+            2,
+            &[&palette[..8], &[0, 0x80, 9, 9, 0x40, 0, 9, 9]],
+        );
+        let mut expected = [RED; 18];
+        expected[1] = GREEN;
+        expected[17] = GREEN;
+        assert_eq!(one, expected.concat());
+        let four = dib(
+            3,
+            4,
+            0,
+            4,
+            &[&palette, &[0x21, 0x0F, 9, 9, 0x01, 0x2F, 9, 9]],
+        );
+        assert_eq!(four, [RED, GREEN, BLUE, BLUE, GREEN, RED].concat());
+
+        // Five bits for each colour, and six for green if the masks say so.
+        let lower = [0x00, 0x7C, 0xE0, 0x03];
+        let upper = [0x1F, 0x00, 0xFF, 0x7F];
+        let plain = dib(2, 16, 0, 0, &[&lower, &upper]);
+        assert_eq!(plain, [BLUE, [255; 3], RED, GREEN].concat());
+        let masks = [0, 0xF8, 0, 0, 0xE0, 0x07, 0, 0, 0x1F, 0, 0, 0];
+        let lower = [0x00, 0xF8, 0xE0, 0x07];
+        let upper = [0x1F, 0x00, 0xFF, 0xFF];
+        let masked = dib(2, 16, 3, 0, &[&masks, &lower, &upper]);
+        assert_eq!(masked, plain);
+    }
+
     #[test]
     fn a_bitmap_with_too_many_pixels_is_told_from_a_broken_one() {
         let dib = |width: i32, height: i32| {
