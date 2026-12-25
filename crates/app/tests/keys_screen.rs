@@ -1452,17 +1452,19 @@ fn a_standard_key_by_mouse_opens_the_recorder_in_view() {
 #[test]
 fn a_second_click_does_not_hit_the_word_that_moved_under_the_pointer() {
     let fixture = Fixture::new();
+    let standard = fixture.key("global/window");
     fixture.go_to("global/window");
     fixture.press(Key::Return);
     fixture.record("KeyJ", true, false, true);
     fixture.release();
-    let remove = words(&fixture.app.borrow().lang).remove;
-    let at = hover_word(&fixture, 0, &remove);
+    // "Remove" moves to where "Standard key" was.
+    let word = words(&fixture.app.borrow().lang).standard;
+    let at = hover_word(&fixture, 0, &word);
     click_at(&fixture, at);
     wait(100);
     click_at(&fixture, at);
     wait(5);
-    assert_eq!(fixture.key("global/window"), "");
+    assert_eq!(fixture.key("global/window"), standard);
 }
 
 #[test]
@@ -1479,6 +1481,9 @@ fn a_click_on_another_row_ends_the_recorder() {
 #[test]
 fn a_quick_second_enter_is_not_recorded_as_the_key() {
     let fixture = Fixture::new();
+    // Nobody has Enter.
+    fixture.go_to("window/paste");
+    fixture.press(Key::Delete);
     fixture.go_to("window/paste-plain");
     fixture.list().invoke_record("window/paste-plain".into());
     wait(5);
