@@ -459,7 +459,7 @@ about = "Nobody can read the history file without your password, for example on 
 not-protected = "Not protected are exports, earlier backups and histories that were set aside. Other programs under your login can read the history while it is open."
 hint = "Length counts more than signs and digits. Four or five words that have nothing to do with each other are easy to remember and hard to guess."
 repeat = "The same password again"
-forget = "If you forget the password or lose the .key file beside the history, the clips are gone for good. Nobody can bring them back."
+forget = "If you forget the password or lose the .key file beside the history, the clips are gone for good."
 start = "Encrypt the history"
 
 [say.unlock.on.backups]

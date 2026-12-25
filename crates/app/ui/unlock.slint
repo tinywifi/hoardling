@@ -859,6 +859,7 @@ component Off inherits Page {
 
     present := Present {
         help: Unlock.password-help;
+        room: Theme.row + Theme.gap;
         accepted => { root.send(); }
     }
 

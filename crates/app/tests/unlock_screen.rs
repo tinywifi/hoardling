@@ -1342,6 +1342,7 @@ fn keys(state: &str) -> Vec<KeyHint> {
         "off" => &[("Enter", "turn off"), ("Esc", "back")],
         "running-progress" => &[("Esc", "stop")],
         "running" | "stopping" => &[],
+        "encrypted" => &[("Esc", "done")],
         _ => &[("Esc", "back")],
     };
     let hint = |(key, action): &(&str, &str)| KeyHint {
@@ -1411,6 +1412,23 @@ fn long_words_stay_inside_the_smallest_window_and_every_control_can_be_reached()
     }
 }
 
+/// Words that run from right to left, without a language for them.
+fn turn_around(fixture: &Fixture) {
+    let help = |label: &str| Help {
+        label: label.into(),
+        ..Help::default()
+    };
+    let data = fixture.data();
+    let lines = [
+        "\u{5d4}\u{5d9}\u{5e1}\u{5d8}\u{5d5}\u{5e8}\u{5d9}\u{5d4} \u{5e0}\u{5e2}\u{5d5}\u{5dc}\u{5d4}. \u{5d4}\u{5e7}\u{5dc}\u{5d3} \u{5d0}\u{5ea} \u{5d4}\u{5e1}\u{5d9}\u{5e1}\u{5de}\u{5d4}.",
+    ];
+    data.set_lines(model(lines.map(Into::into).to_vec()));
+    data.set_password_help(help("\u{5e1}\u{5d9}\u{5e1}\u{5de}\u{5d4}"));
+    data.set_show_help(help("\u{5d4}\u{5e6}\u{5d2}"));
+    data.set_unlock_help(help("\u{5e4}\u{5ea}\u{5d7}"));
+    data.set_forgot_help(help("\u{5e9}\u{5db}\u{5d7}\u{5ea}\u{5d9}"));
+}
+
 /// PICTURES=<folder> cargo test -p hoardling --test unlock_screen -- --ignored
 #[test]
 #[ignore = "draws pictures for a person to look at"]
@@ -1426,6 +1444,9 @@ fn pictures() {
         fixture.sheet.global::<Theme>().set_wanted(scheme);
         fixture.sheet.set_keys(model(keys(state)));
         fixture.fill(state);
+        if name.starts_with("rtl") {
+            turn_around(&fixture);
+        }
         // The page takes the focus only now.
         settle(&screen);
         fixture.type_for(state);
@@ -1446,8 +1467,16 @@ fn pictures() {
             }
         }
     }
+    let light = ColorScheme::Light;
+    paint(
+        "locked",
+        "en",
+        light,
+        1.0,
+        usual,
+        "rtl-locked-light-100".into(),
+    );
     for state in STATES {
-        let light = ColorScheme::Light;
         paint(
             state,
             "de",

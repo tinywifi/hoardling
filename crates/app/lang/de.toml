@@ -1085,7 +1085,7 @@ about = "Ohne Ihr Passwort kann niemand die Verlaufsdatei lesen, etwa auf einem 
 not-protected = "Nicht geschützt sind Exporte, frühere Sicherungen und beiseitegelegte Verläufe. Andere Programme unter Ihrer Anmeldung können den Verlauf lesen, solange er offen ist."
 hint = "Länge zählt mehr als Sonderzeichen und Ziffern. Vier oder fünf Wörter, die nichts miteinander zu tun haben, sind leicht zu merken und schwer zu erraten."
 repeat = "Dasselbe Passwort noch einmal"
-forget = "Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, sind die Clips endgültig verloren. Niemand kann sie zurückholen."
+forget = "Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, sind die Clips endgültig verloren."
 start = "Verlauf verschlüsseln"
 
 [say.unlock.on.backups]
