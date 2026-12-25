@@ -1035,6 +1035,24 @@ mod tests {
     // Windows needs the old history closed before the last two renames.
     const LOCKED_UNTIL: u8 = if cfg!(windows) { 3 } else { 4 };
 
+    // The key file shows that the copy was not meant to be read by anybody.
+    #[test]
+    fn a_readable_copy_is_overwritten_also_when_the_history_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _) = encrypted(dir.path());
+        fs::remove_file(&db).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        mark(&history(other.path()));
+        let (new, witness) = (beside(&db, ".new"), dir.path().join("witness"));
+        fs::copy(other.path().join("h.db"), &new).unwrap();
+        fs::hard_link(&new, &witness).unwrap();
+        assert!(holds_marker(&witness));
+
+        assert_eq!(clean_up(&db).unwrap(), Found::KeyOnly);
+        assert_eq!(files(dir.path()), ["h.db.key", "witness"]);
+        assert!(!holds_marker(&witness));
+    }
+
     // It would be missing from the new history, or readable in a log beside it.
     #[test]
     fn nobody_adds_a_clip_during_a_change() {
