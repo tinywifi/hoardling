@@ -124,16 +124,16 @@ export component Chord inherits VerticalLayout {
     alignment: center;
 
     Rectangle {
-        height: 18px;
+        height: Theme.small + 7px;
         border-radius: Theme.radius;
         // The line is what shows on a ground of the same colour.
         border-width: 1px;
-        border-color: root.marked ? Theme.surface : Theme.line;
+        border-color: root.marked ? Theme.surface : Theme.control-line;
         background: root.marked ? Theme.surface : Theme.hover;
 
         HorizontalLayout {
-            padding-left: 6px;
-            padding-right: 6px;
+            padding-left: Theme.space;
+            padding-right: Theme.space;
 
             QuietLabel {
                 accessible-role: none;
@@ -233,13 +233,12 @@ export component Word inherits Press {
         }
     }
 
-    // No other ink can be read on a marked row.
-    if root.marked && root.has-hover: Rectangle {
+    if root.has-hover && root.enabled: Rectangle {
         x: root.room;
-        y: parent.height / 2 + 7px;
+        y: (parent.height + Theme.small) / 2;
         width: parent.width - 2 * root.room;
         height: 1px;
-        background: Theme.on-accent;
+        background: root.marked ? Theme.on-accent : Theme.text;
     }
 }
 
@@ -248,7 +247,7 @@ component Highlight inherits Rectangle {
 
     border-radius: Theme.radius;
     border-width: root.focused ? 2px : 0;
-    border-color: Theme.accent;
+    border-color: Theme.focus;
 }
 
 component Sentence inherits QuietLabel {
@@ -330,7 +329,7 @@ export component Switch inherits Part {
     in property <bool> locked;
     callback edited(on: bool);
 
-    property <color> ink: root.locked ? Theme.mark : root.on ? Theme.accent : Theme.quiet;
+    property <color> ink: root.locked ? Theme.quiet : root.on ? Theme.accent : Theme.quiet;
 
     names-itself: true;
     focused: scope.has-focus;
@@ -373,7 +372,7 @@ export component Switch inherits Part {
         held: root.held;
 
         scope := FocusScope {
-            width: 26px;
+            width: Theme.row * 1.18;
             focus-on-click: false;
             key-pressed(event) => {
                 if !Keys.press(event) {
@@ -386,16 +385,16 @@ export component Switch inherits Part {
             }
 
             Rectangle {
-                height: 14px;
+                height: Theme.row * 0.64;
                 border-radius: self.height / 2;
                 border-width: 1px;
-                border-color: root.ink;
+                border-color: root.on && Theme.outline && !root.locked ? Theme.on-accent : root.ink;
                 background: root.on ? root.ink : transparent;
 
                 Rectangle {
                     x: root.on ? parent.width - self.width - 3px : 3px;
-                    width: 8px;
-                    height: 8px;
+                    width: parent.height - 6px;
+                    height: self.width;
                     border-radius: self.width / 2;
                     background: !root.on ? root.ink : root.locked ? Theme.surface : Theme.on-accent;
                 }
@@ -423,8 +422,17 @@ component Option inherits Press {
     Rectangle {
         x: 0;
         width: min(parent.width, label.preferred-width + 2 * root.inset);
-        border-radius: Theme.radius;
-        background: !root.chosen ? transparent : root.locked ? Theme.line : Theme.marked;
+        border-radius: Theme.row-radius;
+        background: !root.chosen ? transparent : root.locked ? Theme.marked : Theme.selected;
+        border-width: root.chosen && Theme.outline && !root.locked ? Theme.stroke : 0;
+        border-color: Theme.on-selected;
+
+        if root.chosen && Theme.bookmark && !root.locked: Rectangle {
+            x: 0;
+            width: 3px;
+            height: parent.height * 0.65;
+            background: Theme.focus;
+        }
     }
 
     HorizontalLayout {
@@ -434,7 +442,8 @@ component Option inherits Press {
         label := Label {
             accessible-role: none;
             text: root.text;
-            color: root.chosen || (root.has-hover && !root.locked) ? Theme.text : Theme.quiet;
+            color: root.locked ? Theme.quiet : root.chosen ? Theme.on-selected : root.has-hover ? Theme.text : Theme.quiet;
+            font-weight: root.chosen ? 600 : 400;
         }
     }
 }
@@ -577,11 +586,8 @@ component Cut inherits Rectangle {
 
 // Says that something can be written here.
 component Underline inherits Rectangle {
-    // `mark` is too faint on the ground that a row has under the pointer.
-    in property <bool> hovered;
-
-    height: 1px;
-    background: root.hovered ? Theme.quiet : Theme.mark;
+    height: Theme.stroke;
+    background: Theme.control-line;
 }
 
 // A line of text that hands over what was typed with Enter, or when the focus moves on. Nothing is
@@ -627,7 +633,7 @@ component Field inherits Rectangle {
 
     property <color> paper: root.wrong ? Theme.refused : root.behind;
 
-    height: 20px;
+    height: Theme.body + 7px;
     forward-focus: input;
 
     public function write(text: string) {
@@ -844,7 +850,6 @@ component Field inherits Rectangle {
 
     if !root.locked && !root.wrong && !root.ringed: Underline {
         y: parent.height - self.height;
-        hovered: root.behind == Theme.hover;
     }
 }
 
@@ -930,7 +935,7 @@ export component Number inherits Part {
         held: root.held;
 
         field := Field {
-            width: 120px;
+            width: Theme.short-field;
             input-type: number;
             horizontal-alignment: right;
             wrong: self.refused || root.too-large;
@@ -1104,7 +1109,6 @@ component Entry inherits Press {
         x: Theme.gap;
         y: parent.height - 5px;
         width: parent.width - 2 * Theme.gap;
-        hovered: root.has-hover;
     }
 }
 
@@ -1586,7 +1590,7 @@ export component Button inherits Part {
                 Rectangle {
                     border-radius: Theme.radius;
                     border-width: root.focused ? 2px : root.filled ? 0 : 1px;
-                    border-color: root.focused ? Theme.accent : Theme.mark;
+                    border-color: root.focused ? Theme.focus : Theme.control-line;
                     background: face.has-hover && !root.locked && !root.filled ? Theme.hover : Theme.surface;
 
                     if root.filled: Rectangle {
@@ -1595,8 +1599,10 @@ export component Button inherits Part {
 
                         width: parent.width - 2 * self.inset;
                         height: parent.height - 2 * self.inset;
-                        border-radius: Theme.radius - self.inset;
-                        background: Theme.accent.mix(root.pressed-into, face.pressed ? 0.76 : face.has-hover ? 0.88 : 1);
+                        border-radius: max(0px, Theme.field-radius - self.inset);
+                        border-width: Theme.outline ? Theme.stroke : 0;
+                        border-color: Theme.on-accent;
+                        background: Theme.hc ? Theme.accent : Theme.accent.mix(root.pressed-into, face.pressed ? 0.76 : face.has-hover ? 0.88 : 1);
                     }
                 }
 
@@ -1788,7 +1794,7 @@ export component Link inherits Part {
                 Label {
                     accessible-role: none;
                     text: "\u{203a}";
-                    color: root.locked ? Theme.mark : Theme.text;
+                    color: root.locked ? Theme.quiet : Theme.text;
                 }
             }
         }

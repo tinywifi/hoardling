@@ -2268,7 +2268,7 @@ fn the_colours_on_the_left_say_where_the_keys_and_the_hits_are() {
     settle();
     let theme = fixture.frame.global::<Theme>();
     let ink = |color: slint::Color| (color.red(), color.green(), color.blue());
-    let (accent, marked) = (ink(theme.get_accent()), ink(theme.get_marked()));
+    let focus = ink(theme.get_focus());
     // What is painted in the marked part of a row on the left.
     let painted = |index: usize| {
         let row = area(&fixture.by_id("Sections::marked")[index]);
@@ -2281,9 +2281,11 @@ fn the_colours_on_the_left_say_where_the_keys_and_the_hits_are() {
         lines.map(|p| (p.r, p.g, p.b)).collect::<Vec<_>>()
     };
     let count = |index: usize, ink| painted(index).iter().filter(|p| **p == ink).count();
-    assert!(count(0, accent) > 1000 && count(0, marked) == 0);
+    let focused = count(0, focus);
+    assert!(focused > 200);
     fixture.press(Key::Tab);
-    assert!(count(0, accent) == 0 && count(0, marked) > 1000);
+    let stripe = count(0, focus);
+    assert!(stripe > 0 && stripe < focused);
 
     fixture.search("sync");
     let quiet = ink(theme.get_quiet());
@@ -2295,10 +2297,10 @@ fn the_colours_on_the_left_say_where_the_keys_and_the_hits_are() {
         assert_eq!(is_quiet, !section.found, "{}", section.label);
     }
     // In a search there is a ring instead, and only while the keys are there.
-    assert_eq!(count(0, accent), 0);
+    assert_eq!(count(0, focus), 0);
     fixture.press(Key::Tab);
     assert_eq!(fixture.kind(), SettingKind::Sections);
-    let ring = count(0, accent);
+    let ring = count(0, focus);
     assert!(ring > 200 && ring < 1000, "{ring}");
 }
 

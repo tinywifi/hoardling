@@ -234,7 +234,7 @@ component Answer inherits Described {
     Rectangle {
         border-radius: Theme.radius;
         border-width: root.focused ? 2px : 0;
-        border-color: Theme.accent;
+        border-color: Theme.focus;
     }
 
     Word {
@@ -290,7 +290,7 @@ component KeyLine inherits Described {
         height: parent.height - Theme.gap;
         border-radius: Theme.radius;
         border-width: root.focused ? 2px : 0;
-        border-color: Theme.accent;
+        border-color: Theme.focus;
         background: root.pointed ? Theme.hover : Theme.surface;
     }
 
@@ -902,11 +902,17 @@ component Sections inherits Described {
                         x: Theme.gap;
                         width: parent.width - 2 * Theme.gap;
                         height: parent.height - 2px;
-                        border-radius: Theme.radius;
-                        border-width: here ? 2px : 0;
-                        border-color: Theme.accent;
-                        // As in the list of clips, except that the focus may be elsewhere.
-                        background: shown && root.focused ? Theme.accent : shown ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+                        border-radius: Theme.row-radius;
+                        border-width: here || (shown && root.focused) ? 2px : 0;
+                        border-color: Theme.focus;
+                        background: shown ? Theme.sheet : touch.has-hover ? Theme.hover : transparent;
+
+                        if shown: Rectangle {
+                            x: 4px;
+                            width: 3px;
+                            height: parent.height * 0.6;
+                            background: Theme.focus;
+                        }
                     }
 
                     Label {
@@ -915,7 +921,8 @@ component Sections inherits Described {
                         height: parent.height;
                         accessible-role: none;
                         text: section.label;
-                        color: shown && root.focused ? Theme.on-accent : root.searching && !section.found ? Theme.quiet : Theme.text;
+                        font-weight: shown ? 600 : 400;
+                        color: root.searching && !section.found ? Theme.quiet : Theme.text;
                     }
                 }
             }
@@ -1101,6 +1108,7 @@ export component SettingsScreen inherits Rectangle {
         width: round(min(sections.wide, 0.4 * root.width) / 1phx) * 1phx;
         page: Settings.refusals;
 
+        Rectangle { background: Theme.list; }
         sections := Sections {
             x: 0;
             width: parent.width;

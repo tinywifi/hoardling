@@ -45,7 +45,7 @@ component Peek inherits Described {
     Rectangle {
         border-radius: Theme.radius;
         border-width: root.focused ? 2px : 0;
-        border-color: Theme.accent;
+        border-color: Theme.focus;
     }
 
     scope := FocusScope {
@@ -186,7 +186,7 @@ export component Password inherits Rectangle {
             height: rows.preferred-height - root.beneath - max(0px, root.room - said.preferred-height);
             border-radius: Theme.radius;
             border-width: field.focused ? 2px : 0;
-            border-color: Theme.accent;
+            border-color: Theme.focus;
             background: field.pointed ? Theme.hover : Theme.surface;
         }
 
@@ -222,7 +222,7 @@ export component Password inherits Rectangle {
 
                     dots := Rectangle {
                         y: 0;
-                        height: 20px;
+                        height: Theme.body + 7px;
                         clip: true;
 
                         input := TextInput {
