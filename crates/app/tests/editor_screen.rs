@@ -769,6 +769,23 @@ fn keys_do_the_same_with_caps_lock() {
 }
 
 #[test]
+fn alt_changes_nothing_about_a_key_and_altgr_writes_letters() {
+    let text = long_text();
+    let fixture = Fixture::new(&text);
+    let stage = &fixture.stage;
+    stage.with(&[Key::Control], "a");
+    stage.with(&[Key::Control, Key::Alt], "x");
+    assert_eq!(fixture.text(), "");
+    assert_eq!(fixture.clipboard().as_ref(), Some(&text));
+    for letter in ["\u{107}", "@", "x", "c", "v", "z"] {
+        stage.with(&[Key::AltGr], letter);
+    }
+    assert_eq!(fixture.text(), "\u{107}@xcvz");
+    stage.with(&[Key::Control, Key::Alt], "v");
+    assert_eq!(fixture.text().len(), 7 + text.len());
+}
+
+#[test]
 fn a_shorter_text_from_outside_moves_the_cursor_into_it() {
     let text = long_text();
     let shorter = &text[..text.len() - 100];

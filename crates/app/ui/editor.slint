@@ -538,7 +538,8 @@ component Paper inherits Described {
             return reject;
         }
         let shift = event.modifiers.shift;
-        if event.modifiers.control && !event.modifiers.alt {
+        // With Alt as well, because the field would do the same with only its own part. AltGr is neither.
+        if event.modifiers.control {
             // With Caps Lock it is a capital.
             let key = event.text.to-lowercase();
             if key == "f" {
