@@ -346,6 +346,21 @@ mod tests {
         assert_eq!(lang.area(Area::Clips), "Clips");
     }
 
+    /// The settings screen says this sentence once above these settings and takes it off each.
+    #[test]
+    fn settings_that_spare_clips_end_with_the_same_sentence() {
+        let translated = LANGUAGES.iter().map(|(code, ..)| *code);
+        for code in translated.chain(["en"]) {
+            let lang = Lang::new(code, &[]);
+            let spared = lang.say("note.spared", &[]);
+            let ids = ["max-age-days", "kind-limits", "max-clips"];
+            for id in ids.into_iter().chain(["max-history-mb", "clear-on-quit"]) {
+                let text = lang.text(help::entry(id).unwrap());
+                assert!(text.ends_with(&format!(". {spared}")), "{code}: {id}");
+            }
+        }
+    }
+
     #[test]
     fn language_changes_without_a_restart() {
         let paste = help::entry("paste").unwrap();
