@@ -164,9 +164,11 @@ fn cipher(secret: &[u8]) -> chacha20poly1305::XChaCha20Poly1305 {
     use zeroize::Zeroize;
     let mut hasher = blake3::Hasher::new_derive_key("Hoardling 2025 presence key");
     hasher.update(secret);
-    let key = Zeroizing::new(*hasher.finalize().as_bytes());
+    let mut key = hasher.finalize();
     hasher.zeroize();
-    chacha20poly1305::XChaCha20Poly1305::new((&*key).into())
+    let cipher = chacha20poly1305::XChaCha20Poly1305::new(key.as_bytes().into());
+    key.zeroize();
+    cipher
 }
 
 #[cfg(any(windows, test))]
