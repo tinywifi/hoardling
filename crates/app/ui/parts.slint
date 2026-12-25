@@ -6,11 +6,6 @@ import { Describe, Described, Help } from "describe.slint";
 //
 // `held` says why a setting has no effect or cannot be changed, and `locked` stops every change of it.
 
-// theme.slint is to have a colour for this. It then goes in here.
-global Refused {
-    out property <color> behind: Theme.surface.to-hsv().value < 0.5 ? #6b2a30 : #f4c3c3;
-}
-
 export component Label inherits Text {
     color: Theme.text;
     font-size: Theme.body;
@@ -43,6 +38,9 @@ export global Keys {
 }
 
 component Part inherits Described {
+    // Keeps a description apart from the next label, so that it reads as one with its own.
+    out property <length> beneath: Describe.in-place && !root.help.description.is-empty ? Theme.gap : 0;
+
     describes-itself: Describe.in-place;
 }
 
@@ -206,6 +204,8 @@ export component Switch inherits Part {
     }
 
     Highlight {
+        y: 0;
+        height: parent.height - root.beneath;
         focused: root.focused;
         background: root.pointed ? Theme.hover : Theme.surface;
     }
@@ -220,6 +220,7 @@ export component Switch inherits Part {
     }
 
     line := Line {
+        padding-bottom: root.beneath;
         help: root.help;
         held: root.held;
 
@@ -322,6 +323,8 @@ export component Choice inherits Part {
     }
 
     Highlight {
+        y: 0;
+        height: parent.height - root.beneath;
         focused: root.focused;
         background: root.pointed ? Theme.hover : Theme.surface;
     }
@@ -355,6 +358,7 @@ export component Choice inherits Part {
     lines := VerticalLayout {
         x: 0;
         width: root.width;
+        padding-bottom: root.beneath;
 
         VerticalLayout {
             padding: 2px;
@@ -458,7 +462,7 @@ component Field inherits Rectangle {
 
     property <int> moves: Describe.moves;
 
-    property <color> paper: root.wrong ? Refused.behind : root.behind;
+    property <color> paper: root.wrong ? Theme.refused : root.behind;
 
     height: 20px;
     forward-focus: input;
@@ -707,11 +711,14 @@ export component Number inherits Part {
     }
 
     Highlight {
+        y: 0;
+        height: parent.height - root.beneath;
         focused: root.focused;
         background: root.pointed ? Theme.hover : Theme.surface;
     }
 
     Line {
+        padding-bottom: root.beneath;
         help: root.help;
         note: field.complains || root.too-large ? root.limits : "";
         held: root.held;
@@ -779,6 +786,8 @@ export component TextLine inherits Part {
     accessible-action-set-selection-offsets(anchor, focus) => { field.set-selection-offsets(anchor, focus); }
 
     Highlight {
+        y: 0;
+        height: parent.height - root.beneath;
         focused: root.focused;
         background: root.pointed ? Theme.hover : Theme.surface;
     }
@@ -786,6 +795,7 @@ export component TextLine inherits Part {
     line := Line {
         x: 0;
         width: root.width;
+        padding-bottom: root.beneath;
         help: root.help;
         note: field.complains ? root.refusal : "";
         held: root.held;
@@ -1044,6 +1054,8 @@ export component EntryList inherits Part {
         }
 
         VerticalLayout {
+            padding-bottom: root.beneath;
+
             heading := Line { help: root.help; }
 
             lines := VerticalLayout {
@@ -1196,6 +1208,8 @@ export component Button inherits Part {
     }
 
     VerticalLayout {
+        padding-bottom: root.beneath;
+
         HorizontalLayout {
             alignment: start;
             height: max(Theme.row, label.preferred-height + 8px);
@@ -1280,6 +1294,8 @@ export component Link inherits Part {
     }
 
     Highlight {
+        y: 0;
+        height: parent.height - root.beneath;
         focused: root.focused;
         background: root.pointed ? Theme.hover : Theme.surface;
     }
@@ -1294,6 +1310,7 @@ export component Link inherits Part {
     }
 
     line := Line {
+        padding-bottom: root.beneath;
         help: root.help;
         held: root.held;
 
@@ -1338,6 +1355,7 @@ export component Table inherits VerticalLayout {
     accessible-role: groupbox;
     accessible-label: root.help.label;
     accessible-description: heading.spoken;
+    padding-bottom: heading.beneath;
 
     heading := Part {
         help: root.help;
