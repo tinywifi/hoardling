@@ -655,8 +655,10 @@ fn right_to_left(fixture: &Fixture) {
     }
 }
 
+type Variant = (ColorScheme, &str, f32, (f32, f32), bool);
+
 /// Theme, the end of the file name, the scale, the logical size and whether names are right to left.
-const VARIANTS: [(ColorScheme, &str, f32, (f32, f32), bool); 7] = [
+const VARIANTS: [Variant; 7] = [
     (ColorScheme::Light, "light-100", 1.0, (720.0, 360.0), false),
     (ColorScheme::Light, "light-200", 2.0, (720.0, 360.0), false),
     (ColorScheme::Dark, "dark-100", 1.0, (720.0, 360.0), false),
