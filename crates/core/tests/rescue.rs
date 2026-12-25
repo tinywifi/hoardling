@@ -499,14 +499,14 @@ fn a_clip_that_is_there_already_follows_the_rules_for_two_that_become_one() {
 }
 
 #[test]
-fn only_a_plain_history_can_be_copied_from() {
+fn an_encrypted_history_is_not_copied_from_without_its_key() {
     let (_dir, old, new) = two_histories();
     let store = open(&new);
     assert!(Rescue::open(&old, &store).is_err());
     assert!(!old.exists());
     fs::write(&old, [1; 8192]).unwrap();
     let encrypted = Rescue::open(&old, &store);
-    assert!(matches!(encrypted, Err(Error::NotPlain)));
+    assert!(matches!(encrypted, Err(Error::NeedsPassword { .. })));
 }
 
 #[test]
@@ -557,6 +557,7 @@ fn only_the_files_of_a_history_set_aside_are_deleted() {
         "clips.db",
         "clips.db-wal",
         "clips.db.key",
+        "clips.db.lock",
         "clips.db.damaged-1",
         "clips.db.damaged-1-wal",
         "clips.db.damaged-123",

@@ -1,6 +1,6 @@
 use crate::ClipId;
-use crate::store::{Error, STEP_TIME, Store, delete_in, is_damage, may_be_the_index};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use crate::store::{Error, STEP_TIME, Store, delete_in, is_damage, may_be_the_index, past};
+use rusqlite::{Connection, params};
 use std::time::Instant;
 
 const DAY_MS: i64 = 86_400_000;
@@ -46,22 +46,25 @@ impl Store {
         Ok(left.unwrap_or(true))
     }
 
-    fn doomed(&self, rule: &Expiry, now: i64) -> rusqlite::Result<Vec<Doomed>> {
+    fn doomed(&self, rule: &Expiry, now: i64) -> Result<Vec<Doomed>, Error> {
         let cutoff = rule.max_age_days.map_or(i64::MIN, |days| {
             now.saturating_sub(i64::from(days).saturating_mul(DAY_MS))
         });
-        self.conn
-            .prepare_cached(&format!(
-                "SELECT id, seq FROM clips
-                 WHERE {UNPROTECTED} AND (used_at < ?1 OR (?2 IS NOT NULL AND seq <=
-                     (SELECT seq FROM clips WHERE {UNPROTECTED}
-                      ORDER BY seq DESC LIMIT 1 OFFSET ?2)))
-                 ORDER BY seq LIMIT ?3"
-            ))?
-            .query_map(params![cutoff, rule.max_clips, CLIPS_PER_STEP], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?
-            .collect()
+        self.conn.run(|conn| {
+            let doomed = conn
+                .prepare_cached(&format!(
+                    "SELECT id, seq FROM clips
+                     WHERE {UNPROTECTED} AND (used_at < ?1 OR (?2 IS NOT NULL AND seq <=
+                         (SELECT seq FROM clips WHERE {UNPROTECTED}
+                          ORDER BY seq DESC LIMIT 1 OFFSET ?2)))
+                     ORDER BY seq LIMIT ?3"
+                ))?
+                .query_map(params![cutoff, rule.max_clips, CLIPS_PER_STEP], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            Ok(doomed)
+        })
     }
 
     fn remove_over_limits(&self, doomed: &[Doomed]) -> Result<bool, Error> {
@@ -71,15 +74,15 @@ impl Store {
     // Removes some of the clips whose time in `column` is over the limit, the
     // earliest first. Returns whether there may be more to remove.
     pub(crate) fn remove_where(&self, column: &str, over: &str, limit: i64) -> Result<bool, Error> {
-        let doomed = self
-            .conn
-            .prepare_cached(&format!(
-                "SELECT id, ?1 FROM clips WHERE {column} {over} ?1 ORDER BY {column} LIMIT ?2"
-            ))?
-            .query_map([limit, CLIPS_PER_STEP.into()], |r| {
+        let sql =
+            format!("SELECT id, ?1 FROM clips WHERE {column} {over} ?1 ORDER BY {column} LIMIT ?2");
+        let doomed: Vec<Doomed> = self.conn.run(|conn| {
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let doomed = stmt.query_map([limit, CLIPS_PER_STEP.into()], |r| {
                 Ok((r.get(0)?, r.get(1)?))
-            })?
-            .collect::<Result<Vec<Doomed>, _>>()?;
+            })?;
+            Ok(doomed.collect::<Result<_, _>>()?)
+        })?;
         self.remove(&doomed, &format!("{column} {over} ?2"))
     }
 
@@ -91,20 +94,18 @@ impl Store {
         }
         // Not with `write`: its second run could be out of time before it comes to
         // the clip that stopped the first, and then the index gets the blame.
-        let all_at_once = || {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let all_at_once = self.change(|tx| {
             let started = Instant::now();
             let mut left = doomed.iter();
             while started.elapsed() < STEP_TIME
                 && let Some(clip) = left.next()
             {
-                remove_unchanged(&tx, *clip, still)?;
+                remove_unchanged(tx, *clip, still)?;
             }
-            tx.commit()?;
             Ok(left.len() == 0)
-        };
+        });
         let full = doomed.len() == CLIPS_PER_STEP as usize;
-        if let Some(in_time) = self.past(may_be_the_index, all_at_once())? {
+        if let Some(in_time) = past(may_be_the_index, all_at_once)? {
             return Ok(!in_time || full);
         }
         // One of them lies on a damaged page and cannot be removed. The others
@@ -114,7 +115,7 @@ impl Store {
         let mut stuck = 0;
         for clip in doomed {
             match self.write(|tx| Ok(remove_unchanged(tx, *clip, still)?)) {
-                Err(Error::Db(e)) if self.go_on_after(&e, is_damage) => stuck += 1,
+                Err(Error::Db(e)) if is_damage(&e) => stuck += 1,
                 done => done?,
             }
         }
@@ -124,10 +125,11 @@ impl Store {
     /// When the next clip expires on its own, so that a timer for `expire` is
     /// only needed if there is one.
     pub fn next_expiry(&self) -> Result<Option<i64>, Error> {
-        Ok(self
-            .conn
-            .prepare_cached("SELECT MIN(expires_at) FROM clips WHERE expires_at IS NOT NULL")?
-            .query_row([], |r| r.get(0))?)
+        self.conn.run(|conn| {
+            Ok(conn
+                .prepare_cached("SELECT MIN(expires_at) FROM clips WHERE expires_at IS NOT NULL")?
+                .query_row([], |r| r.get(0))?)
+        })
     }
 }
 
@@ -184,6 +186,7 @@ mod tests {
         // As if clip 10 was on a damaged page.
         store
             .conn
+            .raw()
             .execute_batch(
                 "CREATE TRIGGER damaged BEFORE DELETE ON clips WHEN OLD.id = 10
                  BEGIN SELECT RAISE(ABORT, 'no'); END",
@@ -195,7 +198,11 @@ mod tests {
                 sleep(STEP_TIME);
             }
         };
-        store.conn.update_hook(Some(slow_the_second_time)).unwrap();
+        store
+            .conn
+            .raw()
+            .update_hook(Some(slow_the_second_time))
+            .unwrap();
         let doomed = store.doomed(&KEEP_ONE, 0).unwrap();
         let _ = store.remove_over_limits(&doomed);
         assert!(store.index_is_whole().unwrap());

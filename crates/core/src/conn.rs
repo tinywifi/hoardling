@@ -1,0 +1,155 @@
+//! The connection of a history. Once SQLCipher has met a page that it cannot decrypt, it refuses
+//! every other page on that connection, although a new one can read them. The end of a long value
+//! can even come back as zeros without an error. So nobody holds the connection itself: whoever
+//! needs it hands its work to `run`, which looks at the connection afterwards.
+use crate::lock::DbKey;
+use crate::search::StopAt;
+use crate::store::{Error, tune};
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, MAIN_DB, OpenFlags, ffi};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+
+// Makes a new connection ready for use. The last value is that of `set_in_step`.
+pub(crate) type SetUp = fn(&mut Connection, &StopAt, bool) -> Result<(), Error>;
+
+pub(crate) struct Conn {
+    // Empty if the history could not be opened again. The next `run` tries it once more.
+    open: RefCell<Option<Connection>>,
+    opened: Cell<u64>,
+    // None for a history in memory.
+    path: Option<PathBuf>,
+    // None for a readable history. Damage does not end its connection.
+    key: Option<DbKey>,
+    flags: OpenFlags,
+    set_up: SetUp,
+    in_step: bool,
+    pub(crate) stop_at: StopAt,
+}
+
+impl Conn {
+    pub(crate) fn open(
+        path: Option<&Path>,
+        key: Option<DbKey>,
+        flags: OpenFlags,
+        set_up: SetUp,
+    ) -> Result<Conn, Error> {
+        let mut conn = Conn {
+            open: RefCell::new(None),
+            opened: Cell::new(0),
+            path: path.map(Path::to_owned),
+            key,
+            flags,
+            set_up,
+            in_step: false,
+            stop_at: StopAt::default(),
+        };
+        conn.open = RefCell::new(Some(conn.connect()?));
+        // A history that is gone later on must not come back as an empty one.
+        conn.flags.remove(OpenFlags::SQLITE_OPEN_CREATE);
+        Ok(conn)
+    }
+
+    fn connect(&self) -> Result<Connection, Error> {
+        let mut conn = match &self.path {
+            Some(path) => Connection::open_with_flags(path, self.flags)?,
+            None => Connection::open_in_memory()?,
+        };
+        // Closing the last connection copies the log into the history. If that cannot be opened, no
+        // file may change.
+        let no_copy = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+        if let Some(key) = &self.key {
+            conn.set_db_config(no_copy, true)?;
+            key.apply(&conn)?;
+        }
+        (self.set_up)(&mut conn, &self.stop_at, self.in_step)?;
+        if self.key.is_some() {
+            conn.set_db_config(no_copy, false)?;
+        }
+        self.opened.set(self.opened.get() + 1);
+        Ok(conn)
+    }
+
+    /// Does the work on a connection that can be used. All statements and transactions have to end
+    /// within it. If it has met a page of an encrypted history that cannot be decrypted, the answer
+    /// is the error for damage whatever came of the work, and the history is open again by then. So
+    /// whoever wants to go on after damage does that outside, and with another `run`.
+    pub(crate) fn run<T>(
+        &self,
+        work: impl FnOnce(&Connection) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if self.open.borrow().is_none() {
+            let again = self.connect()?;
+            self.open.replace(Some(again));
+        }
+        let open = self.open.borrow();
+        let Some(conn) = &*open else {
+            return Err(damage().into());
+        };
+        let done = work(conn);
+        if self.key.is_none() || is_alive(conn) {
+            return done;
+        }
+        drop(open);
+        // Within the work of another `run`, that one opens it again.
+        if let Ok(mut open) = self.open.try_borrow_mut() {
+            // Before the old one is closed: the last to close copies the whole log.
+            let again = self.connect();
+            *open = None;
+            *open = Some(again?);
+        }
+        Err(damage().into())
+    }
+
+    /// The same question as after each `run`, for work that goes through many clips and does not
+    /// write. It costs nothing as long as all is well.
+    pub(crate) fn is_lost(&self, conn: &Connection) -> bool {
+        // SQLCipher sets this when it gives up. A file can also be read-only from the start.
+        self.key.is_some() && conn.is_readonly(MAIN_DB).unwrap_or(true) && !is_alive(conn)
+    }
+
+    /// How many times the history was opened. What SQLite counts for one connection says nothing
+    /// about the next.
+    pub(crate) fn times_opened(&self) -> u64 {
+        self.opened.get()
+    }
+
+    /// Whether what comes next is a step that nobody waits for. That also goes for a connection
+    /// that is opened again within it.
+    pub(crate) fn set_in_step(&mut self, on: bool) -> Result<(), Error> {
+        self.in_step = on;
+        if let Some(conn) = self.open.get_mut() {
+            tune(conn, on)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub(crate) fn key(&self) -> Option<&DbKey> {
+        self.key.as_ref()
+    }
+
+    /// Closes the history and gives its key back.
+    pub(crate) fn close(self) -> Option<DbKey> {
+        self.key
+    }
+
+    // For the hooks that a test sets.
+    #[cfg(test)]
+    pub(crate) fn raw(&mut self) -> &mut Connection {
+        self.open.get_mut().as_mut().unwrap()
+    }
+}
+
+// Asked anew each time. A cached statement would go on giving its first answer.
+fn is_alive(conn: &Connection) -> bool {
+    let status = conn.query_row("PRAGMA cipher_status", [], |r| r.get::<_, String>(0));
+    status.is_ok_and(|status| status == "1")
+}
+
+pub(crate) fn damage() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT), None)
+}

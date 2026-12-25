@@ -1,4 +1,6 @@
+use crate::conn::Conn;
 use crate::expire::UNPROTECTED;
+use crate::lock::{self, DbKey, Found, LockError};
 use crate::organise::hotkey_owner;
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
@@ -49,7 +51,7 @@ const NOT_COPIED: [&str; 9] = [
 /// on with it later, also after a restart, open the same history again: only
 /// the rest is copied then.
 pub struct Rescue {
-    old: Connection,
+    old: Conn,
     /// Clips that are now whole in the new history, or were there before.
     pub copied: u64,
     /// Clips that cannot be read, or only in part. Such a part is copied too.
@@ -82,17 +84,51 @@ struct Rest {
 impl Rescue {
     /// `kept` is what [`Store::set_aside`] returned, or `recovered_from`. No
     /// store may be open on it.
+    ///
+    /// An encrypted one is opened with the key of `into`. If that has none or
+    /// another, this gives [`Error::NeedsPassword`], and `unlock` in
+    /// [`lock`](crate::lock) makes the key for [`Rescue::open_with`] from `kept`
+    /// and its password.
     pub fn open(kept: &Path, into: &Store) -> Result<Rescue, Error> {
-        if !is_plain(kept)? {
+        if !lock::is_encrypted(kept)? {
+            return Self::open_locked(kept, None, into);
+        }
+        let key = into.key().map(DbKey::copy);
+        if key.is_some() {
+            match Self::open_locked(kept, key, into) {
+                Err(Error::Lock(LockError::KeyDoesNotFit)) => {}
+                opened => return opened,
+            }
+        }
+        Err(Error::NeedsPassword {
+            found: Found::Encrypted,
+            plain_copy: None,
+        })
+    }
+
+    /// The same for an encrypted history with a key of its own.
+    pub fn open_with(kept: &Path, key: &DbKey, into: &Store) -> Result<Rescue, Error> {
+        Self::open_locked(kept, Some(key.copy()), into)
+    }
+
+    fn open_locked(kept: &Path, key: Option<DbKey>, into: &Store) -> Result<Rescue, Error> {
+        if key.is_none() && !is_plain(kept)? {
             return Err(Error::NotPlain);
         }
         // SQLite puts the log of a history into it when it closes it, unless
         // the history was opened only for reading.
-        let old = Connection::open_with_flags(kept, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        schema_version(&old, MIGRATIONS)?;
-        let theirs = columns_of_clips(&old)?;
+        let old = Conn::open(
+            Some(kept),
+            key,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+            |_, _, _| Ok(()),
+        )?;
+        old.run(|old| schema_version(old, MIGRATIONS))?;
+        let theirs = old.run(|old| Ok(columns_of_clips(old)?))?;
         let both = |name: &str| theirs.iter().any(|c| c == name);
-        let columns = columns_of_clips(&into.conn)?
+        let columns = into
+            .conn
+            .run(|conn| Ok(columns_of_clips(conn)?))?
             .into_iter()
             .filter(|c| both(c) && !NOT_COPIED.contains(&c.as_str()))
             .collect();
@@ -114,7 +150,9 @@ impl Rescue {
             formats_missing: false,
             formats: HashMap::new(),
             clips: Vec::new(),
-            next_seq: into.conn.query_row(next_seq, [], |r| r.get(0))?,
+            next_seq: into
+                .conn
+                .run(|conn| Ok(conn.query_row(next_seq, [], |r| r.get(0))?))?,
             columns,
             has_groups: both("group_id"),
             old,
@@ -144,7 +182,7 @@ impl Rescue {
 
     // Goes through a table by the ids of its rows and without any index, which
     // could be damaged as well.
-    fn list_some(&mut self) -> rusqlite::Result<()> {
+    fn list_some(&mut self) -> Result<(), Error> {
         let Some((table, columns)) = self.tables.last() else {
             return Ok(());
         };
@@ -152,7 +190,10 @@ impl Rescue {
             "SELECT id, {columns} FROM {table} NOT INDEXED WHERE id >= ?1 ORDER BY id LIMIT {LISTED}"
         );
         let mut rows = Vec::new();
-        let read = readable(read_rows(&self.old, &sql, self.next_id, &mut rows))?;
+        let read = self
+            .old
+            .run(|old| Ok(read_rows(old, &sql, self.next_id, &mut rows)?));
+        let read = readable(read)?;
         let of_formats = *table == "formats";
         for &(id, value, deleted) in &rows {
             if of_formats {
@@ -205,13 +246,14 @@ impl Rescue {
         let mut original = Vec::new();
         let mut whole = true;
         for format in self.formats.get(&id).into_iter().flatten() {
-            let read = self
-                .old
-                .prepare_cached(&format!(
-                    "SELECT name, data, {} FROM formats NOT INDEXED WHERE id = ?1",
-                    if self.has_groups { "original" } else { "0" }
-                ))?
-                .query_row([format], |r| Ok((format_from(r)?, r.get(2)?)));
+            let read = self.old.run(|old| {
+                Ok(old
+                    .prepare_cached(&format!(
+                        "SELECT name, data, {} FROM formats NOT INDEXED WHERE id = ?1",
+                        if self.has_groups { "original" } else { "0" }
+                    ))?
+                    .query_row([format], |r| Ok((format_from(r)?, r.get(2)?)))?)
+            });
             match readable(read)? {
                 Some((format, false)) => clip.formats.push(format),
                 Some((format, true)) => original.push(format),
@@ -238,7 +280,7 @@ impl Rescue {
                 self.next_seq -= 1;
                 store.merge_a_little();
             }
-            Err(Error::Db(e)) if store.go_on_after(&e, is_wrong_value) => whole = false,
+            Err(Error::Db(e)) if is_wrong_value(&e) => whole = false,
             Err(e) => return Err(e),
         }
         if whole {
@@ -249,7 +291,7 @@ impl Rescue {
         Ok(())
     }
 
-    fn rest_of(&self, id: i64) -> rusqlite::Result<Rest> {
+    fn rest_of(&self, id: i64) -> Result<Rest, Error> {
         let apart = if self.has_groups {
             "group_id, hotkey"
         } else {
@@ -259,31 +301,34 @@ impl Rescue {
             "SELECT hash, size, {apart}, {} FROM clips NOT INDEXED WHERE id = ?1",
             self.columns.join(", ")
         );
-        self.old.prepare_cached(&sql)?.query_row([id], |r| {
-            Ok(Rest {
-                hash: r.get(0)?,
-                size: r.get(1)?,
-                group: r.get(2)?,
-                hotkey: r.get(3)?,
-                values: (0..self.columns.len())
-                    .map(|i| r.get(i + 4))
-                    .collect::<Result<_, _>>()?,
-            })
+        self.old.run(|old| {
+            Ok(old.prepare_cached(&sql)?.query_row([id], |r| {
+                Ok(Rest {
+                    hash: r.get(0)?,
+                    size: r.get(1)?,
+                    group: r.get(2)?,
+                    hotkey: r.get(3)?,
+                    values: (0..self.columns.len())
+                        .map(|i| r.get(i + 4))
+                        .collect::<Result<_, _>>()?,
+                })
+            })?)
         })
     }
 
     // The names from a group up to the outermost, or None if damage hides one.
-    fn group_path(&self, group: Option<i64>) -> rusqlite::Result<Option<Vec<String>>> {
+    fn group_path(&self, group: Option<i64>) -> Result<Option<Vec<String>>, Error> {
         let mut path = Vec::new();
         let mut group = group;
         while let Some(id) = group.filter(|_| path.len() < DEEPEST_GROUP) {
-            let read = self
-                .old
-                .prepare_cached(
-                    "SELECT name, parent FROM clip_groups WHERE id = ?1 AND deleted_at IS NULL",
-                )?
-                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional();
+            let read = self.old.run(|old| {
+                let sql =
+                    "SELECT name, parent FROM clip_groups WHERE id = ?1 AND deleted_at IS NULL";
+                Ok(old
+                    .prepare_cached(sql)?
+                    .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?)
+            });
             match readable(read)? {
                 Some(Some((name, parent))) => {
                     path.push(name);
@@ -445,10 +490,9 @@ fn is_wrong_value(e: &rusqlite::Error) -> bool {
 
 // Every error of the old history comes through here. None stands for something
 // that cannot be read, on a failing drive too, or has a value of the wrong kind.
-// See `Store::go_on_after` for what an encrypted history needs at this point.
-fn readable<T>(read: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+fn readable<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
     match read {
-        Err(e)
+        Err(Error::Db(e))
             if is_damage(&e)
                 || e.sqlite_error_code()
                     .is_none_or(|code| code == ErrorCode::SystemIoFailure) =>
