@@ -7,7 +7,7 @@ use std::iter;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hoardling_core::{Capture, Format, Source, Wanted};
+use hoardling_core::{Capture, Format, Source, Wanted, is_blank_text};
 
 use crate::Error;
 
@@ -200,12 +200,7 @@ pub(crate) fn assemble(
 fn missing_text(formats: &[Format], reads: &[String], judged: bool) -> Option<&'static str> {
     let found = |name: &str| formats.iter().find(|format| format.name == name);
     let lacks = |name: &str| reads.iter().any(|read| read == name) && found(name).is_none();
-    let is_blank = || {
-        found("text/plain").is_none_or(|plain| {
-            let text = String::from_utf8_lossy(&plain.data);
-            text.trim().is_empty()
-        })
-    };
+    let is_blank = || found("text/plain").is_none_or(|plain| is_blank_text(&plain.data));
     if lacks("text/plain") {
         return Some("text/plain");
     }
@@ -338,7 +333,7 @@ mod tests {
         assert!(is_refused(vec![image()], &["text/plain", "image/png"]));
         assert!(is_refused(vec![image()], &["text/html", "image/png"]));
         // Without a plain text to look at, patterns go by the others.
-        for blank in ["", " \r\n\u{a0}"] {
+        for blank in ["", " \r\n\u{a0}", "\u{200b}", "\u{fffc}\0"] {
             assert!(is_refused(vec![plain(blank)], &["text/plain", "text/rtf"]));
         }
         assert!(!is_refused(

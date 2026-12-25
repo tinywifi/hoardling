@@ -1107,6 +1107,12 @@ fn is_blank(text: &str) -> bool {
     text.chars().all(is_blank)
 }
 
+/// Patterns go by the other texts of a copy if this says yes to its plain text.
+pub fn is_blank_text(plain: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&plain[..plain.len().min(SCAN_LIMIT)]);
+    is_blank(markup::as_seen(&text).as_deref().unwrap_or(&text))
+}
+
 fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, NoText> {
     let formats = c.formats.iter().filter(|f| !f.data.is_empty());
     let formats = formats.map(|f| (kind_of(&f.name), &f.data[..]));
