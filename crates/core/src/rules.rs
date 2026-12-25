@@ -590,14 +590,15 @@ fn fits_nothing(pattern: &str) -> bool {
     syntax::parse(pattern).is_ok_and(|p| p.properties().minimum_len().is_none())
 }
 
-/// The pattern fits an empty piece, and it does so in the midst of other text.
-/// `^\s*$` is not one of these, because it is there to leave out blank copies.
+/// The pattern fits no text at all, a short one, every sign of a keyboard and only
+/// foreign signs. `^\s*$|\d{6}` and `^.{0,20}$` do not, because they are there to
+/// leave out some copies.
 fn fits_everything(pattern: &bounded::Pattern) -> bool {
     let every_letter: String = (' '..='~').chain('\u{e000}'..'\u{e400}').collect();
     let text = [&*every_letter; 3].join("\n");
     let mut clock = Clock::until(Instant::now() + TIME_LIMIT);
     let mut fits = |text| pattern.is_match(text, &mut clock) == Ok(true);
-    fits("") && fits(&text)
+    fits("") && fits("a") && fits(&text) && fits(&"\u{e000}".repeat(text.len()))
 }
 
 struct AppName {
@@ -2454,6 +2455,9 @@ mod tests {
             ("(?m)^$", false),
             ("^.{0,20}$", false),
             (r"^\d*$", false),
+            (r"^\s*$|\d{6}", false),
+            (r"^\s*$|[^\x00-\x7f]", false),
+            ("^$|.{500}", false),
             (".+", false),
         ] {
             let (_, problems) = compile(RuleSpec {
