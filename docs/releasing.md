@@ -118,7 +118,9 @@ folder it names instead, for installed and portable copies alike.
 Installing over an older version replaces the program and leaves the data folder
 alone. The portable copy is any folder with a file called `portable` in it.
 Extracting a newer zip over it keeps `data`. Setup refuses to install into such a
-folder.
+folder. Put the portable copy in a folder of your own, not at the root of a drive,
+where other accounts of the computer can often read and change it. The same holds
+for a folder given to Setup.
 
 If Hoardling is running, Setup and the uninstaller ask first and then close it
 with `hoardling quit`. They never end it by force on their own.
@@ -128,7 +130,7 @@ Silent use:
 ```
 Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FORCECLOSEAPPLICATIONS
-Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Programs\Hoardling"
+Hoardling-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="%LOCALAPPDATA%\Hoardling-second"
 "%LOCALAPPDATA%\Programs\Hoardling\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES
 ```
 
