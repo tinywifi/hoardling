@@ -1,6 +1,6 @@
 # Measures one clipboard history manager on Windows. The method is in docs/performance.md.
 #
-# It overwrites the clipboard, and between runs it deletes the program's data folder.
+# It overwrites the clipboard, and after each run it deletes the program's data folder.
 # It refuses to start if that folder already exists or the program is already running,
 # so use it on a throwaway machine or account.
 #
@@ -20,6 +20,8 @@ param(
     [string[]]$Arguments = @(),
     # The virtual key codes of the hotkey that shows the window. Without it, no window time.
     [int[]]$Hotkey = @(),
+    # Called again with the same folder and label, it adds its runs to the earlier ones, so that
+    # several programs can take turns.
     [string]$Out = 'bench-out',
     [int]$Runs = 3,
     [int]$Texts = 64,
@@ -27,6 +29,8 @@ param(
     [int]$Seed = 20261225,
     [int]$SettleSeconds = 5,
     [int]$IdleSeconds = 60,
+    # How often the window is opened.
+    [int]$Openings = 6,
     # Pause after each recorded copy.
     [int]$GapMilliseconds = 1000,
     # Sleep between two looks for a new row. The same for every program.
@@ -252,7 +256,7 @@ public static class Bench {
     }
 }
 '@
-Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $history = Get-ItemProperty 'HKCU:\Software\Microsoft\Clipboard' -Name EnableClipboardHistory -ErrorAction Ignore
 if ($history -and $history.EnableClipboardHistory -eq 1) { throw 'turn Windows clipboard history off first' }
@@ -277,6 +281,8 @@ $script:names = @()
 $script:path = $null
 $script:job = [IntPtr]::Zero
 $script:polls = 0
+# Looks at the history that found it busy, to tell a slow program from one that could not be read.
+$script:unread = 0
 [void][Bench]::timeBeginPeriod(1)
 
 # One cheap look at whether this desktop takes synthetic input at all.
@@ -336,8 +342,10 @@ function Get-Rows {
 function Wait-Rows([int]$Above, [int]$Milliseconds) {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     do {
-        $seen = (Get-RowsNow) -gt $Above
+        $rows = Get-RowsNow
+        $seen = $rows -gt $Above
         $script:polls++
+        if ($rows -lt 0) { $script:unread++ }
         if ($seen) { break }
         [System.Windows.Forms.Application]::DoEvents()
         [System.Threading.Thread]::Sleep($PollMilliseconds)
@@ -387,18 +395,68 @@ function Get-Usage {
     }
 }
 
-# Milliseconds from the hotkey until the program shows a window, or $null.
-function Measure-Window {
-    $processes = [Bench]::JobProcesses($script:job)
-    if ([Bench]::HasWindow($processes)) { return $null }
+function Test-Window { [Bench]::HasWindow([Bench]::JobProcesses($script:job)) }
+
+# Waits until the window is shown, or until it is gone. False after $Milliseconds.
+function Wait-Window([bool]$Shown, [int]$Milliseconds) {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    if (-not [Bench]::Press($Hotkey)) { return $null }
-    do {
-        if ([Bench]::HasWindow($processes)) { return $watch.Elapsed.TotalMilliseconds }
+    while ((Test-Window) -ne $Shown) {
+        if ($watch.ElapsedMilliseconds -ge $Milliseconds) { return $false }
         [System.Windows.Forms.Application]::DoEvents()
         [System.Threading.Thread]::Sleep(1)
-    } while ($watch.ElapsedMilliseconds -lt 3000)
-    $null
+    }
+    $true
+}
+
+function Save-Screen([string]$Name) {
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $picture = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
+    $graphics = [System.Drawing.Graphics]::FromImage($picture)
+    $graphics.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+    $picture.Save((Join-Path $Out "$Name.png"))
+    $graphics.Dispose()
+    $picture.Dispose()
+}
+
+# Opens and closes the window several times: milliseconds from the hotkey until it is shown, the
+# first time apart, and the memory with the window open and after it was closed.
+function Measure-Openings {
+    $result = @{ First = $null; Later = $null; Open = $null; Closed = $null; Rested = $null }
+    if (-not $Hotkey) { return $result }
+    $times = @()
+    $why = if (-not $inputWorks) { 'the desktop takes no keys' } elseif (Test-Window) { 'one was open already' }
+    for ($i = 0; $i -lt $Openings -and -not $why; $i++) {
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        if (-not [Bench]::Press($Hotkey)) { $why = 'the keys were not sent'; break }
+        if (-not (Wait-Window $true 3000)) { $why = 'none was shown within 3 s'; break }
+        $times += $watch.Elapsed.TotalMilliseconds
+        Start-Sleep -Seconds 1
+        if ($i -eq 0) {
+            Save-Screen "$Label-window"
+            $result.Open = Get-Usage
+        }
+        # Some close with Esc, some with the hotkey.
+        [void][Bench]::Press(@(0x1B))
+        if (-not (Wait-Window $false 1000)) { [void][Bench]::Press($Hotkey) }
+        if (-not (Wait-Window $false 1000)) { $why = 'it did not close'; break }
+        Start-Sleep -Seconds 1
+    }
+    if ($why) {
+        Write-Host "window of $Label, opening $($times.Count + 1): $why"
+        Save-Screen "$Label-problem"
+        Get-HistoryFiles | Where-Object { $_.Extension -in '.toml', '.ini', '.json' -and $_.Length -lt 4KB } |
+            ForEach-Object { Write-Host "$($_.Name):`n$(Get-Content $_ -Raw)" }
+    }
+    if ($times) { $result.First = $times[0] }
+    if ($times.Count -gt 1) { $result.Later = (Get-Spread $times[1..($times.Count - 1)]).median }
+    if (-not $why) {
+        Start-Sleep -Seconds $SettleSeconds
+        $result.Closed = Get-Usage
+        # Longer than a program may wait before it gives back what the window used.
+        Start-Sleep -Seconds ($IdleSeconds + 10)
+        $result.Rested = Get-Usage
+    }
+    $result
 }
 
 # Every file the program made: what is new beside it, and its data folders.
@@ -415,14 +473,19 @@ function Show-NewFiles([datetime]$Since) {
         Select-Object -First 20 | ForEach-Object { Write-Host "new file: $($_.FullName) $($_.Length)" }
 }
 
-function Invoke-Run {
-    Stop-Program
+# Its folder and its data, none of which were there before this script started.
+function Remove-Traces {
     foreach ($folder in @($app) + $external) {
         for ($i = 0; (Test-Path $folder) -and $i -lt 20; $i++) {
             Remove-Item $folder -Recurse -Force -ErrorAction Ignore
             Start-Sleep -Milliseconds 250
         }
     }
+}
+
+function Invoke-Run {
+    Stop-Program
+    Remove-Traces
     Copy-Item $source $app -Recurse
     [Bench]::Put($owner, 0, $null)
     $began = Get-Date
@@ -435,16 +498,21 @@ function Invoke-Run {
     $cpu = @{}
     $copies = @{}
     $record = @{ text = @(); image = @() }
+    $slow = @()
     foreach ($kind in 'text', 'image') {
         $before = (Get-Usage).Cpu
         $mine = @($clips | Where-Object Kind -eq $kind)
         foreach ($clip in $mine) {
             $rows = Get-Rows
+            $script:unread = 0
             Set-Clip $clip
             $took = Wait-Rows $rows 5000
             if ($null -ne $took) {
                 $inARow = 0
                 $record[$kind] += $took
+                if ($took -gt 200) {
+                    $slow += '{0} {1} of {2} bytes: {3:0} ms, not readable {4} times' -f $kind, $record[$kind].Count, $clip.Data.Length, $took, $script:unread
+                }
             } else {
                 $missed++
                 if (++$inARow -eq 3) {
@@ -476,17 +544,7 @@ function Invoke-Run {
     $rows = Get-Rows
 
     # Last, because opening the window changes the figures above.
-    $first = $null
-    $second = $null
-    if ($Hotkey -and $inputWorks) {
-        $first = Measure-Window
-        if ($null -ne $first) {
-            Start-Sleep -Seconds 1
-            [void][Bench]::Press(@(0x1B))
-            Start-Sleep -Seconds 1
-            $second = Measure-Window
-        }
-    }
+    $opened = Measure-Openings
 
     Stop-Program
     [Bench]::Put($owner, 0, $null)
@@ -513,8 +571,13 @@ function Invoke-Run {
         imageRecordMs = (Get-Spread $record.image).median
         imageRecordMaxMs = (Get-Spread $record.image).max
         pollStepMs = $step
-        windowFirstMs = $first
-        windowSecondMs = $second
+        windowFirstMs = $opened.First
+        windowLaterMs = $opened.Later
+        privateOpenMB = $opened.Open?.Private
+        commitOpenMB = $opened.Open?.Commit
+        privateClosedMB = $opened.Closed?.Private
+        privateRestedMB = $opened.Rested?.Private
+        commitRestedMB = $opened.Rested?.Commit
         processes = $after.Processes
         startAttempts = $try
         idleCpuMs = $after.Cpu - $quiet
@@ -526,6 +589,10 @@ function Invoke-Run {
         historyMB = ($files | Measure-Object Length -Sum).Sum / 1MB
         missed = $missed
         rows = $rows
+        slow = $slow
+        # Every copy in its order, rounded.
+        textMs = @($record.text | ForEach-Object { [math]::Round($_, 1) })
+        imageMs = @($record.image | ForEach-Object { [math]::Round($_, 1) })
         visibleWindow = $start.Window
         files = @($files | ForEach-Object { "$($_.Name) $($_.Length)" })
     }
@@ -548,6 +615,15 @@ $report = [ordered]@{
     summary = [ordered]@{}
 }
 
+$json = Join-Path $Out "$Label.json"
+if (Test-Path $json) {
+    $earlier = Get-Content $json -Raw | ConvertFrom-Json -AsHashtable
+    if ($earlier.set.sha256 -ne $report.set.sha256 -or $earlier.set.gapMs -ne $GapMilliseconds) {
+        throw "$json holds runs with other copies"
+    }
+    $report.runs = @($earlier.runs)
+}
+
 $inputWorks = Test-Input
 Write-Host "desktop accepts input: $inputWorks"
 $report.inputWorks = $inputWorks
@@ -565,7 +641,12 @@ $rowsOf = [ordered]@{
     imageRecordMaxMs = 'Image copy to recorded, slowest (ms)'
     pollStepMs = 'Polling step while waiting for a record (ms)'
     windowFirstMs = 'Hotkey to window shown, first time (ms)'
-    windowSecondMs = 'Hotkey to window shown, second time (ms)'
+    windowLaterMs = "Hotkey to window shown, median of $($Openings - 1) more times (ms)"
+    privateOpenMB = 'Private working set, window open (MB)'
+    commitOpenMB = 'Commit, window open (MB)'
+    privateClosedMB = "Private working set, $SettleSeconds s after the window was closed (MB)"
+    privateRestedMB = "Private working set, $($SettleSeconds + $IdleSeconds + 10) s after the window was closed (MB)"
+    commitRestedMB = "Commit, $($SettleSeconds + $IdleSeconds + 10) s after the window was closed (MB)"
     idleCpuMs = "CPU time in $IdleSeconds s idle (ms)"
     textCpuMs = 'CPU time per text copy (ms)'
     imageCpuMs = 'CPU time per image copy (ms)'
@@ -584,8 +665,8 @@ try {
             $report.summary[$key] = if ($values -contains $null) { $null } else { Get-Spread $values }
         }
         # Written after every run, so a job that is cut short still leaves figures.
-        $report | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $Out "$Label.json")
-        $lines = @("| Figure | $Label, median (lowest to highest) of $run runs |", '|---|---|')
+        $report | ConvertTo-Json -Depth 6 | Set-Content $json
+        $lines = @("| Figure | $Label, median (lowest to highest) of $($report.runs.Count) runs |", '|---|---|')
         foreach ($key in $rowsOf.Keys) {
             $s = $report.summary[$key]
             if ($null -eq $s) { $lines += "| $($rowsOf[$key]) | not measured |"; continue }
@@ -598,5 +679,6 @@ try {
     }
 } finally {
     Stop-Program
+    Remove-Traces
 }
 Get-Content (Join-Path $Out "$Label.md")
