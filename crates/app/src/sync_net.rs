@@ -347,7 +347,8 @@ pub fn listen(
     on: impl Fn(Received) + Send + 'static,
 ) -> io::Result<Listener> {
     let inbox = Arc::new(Inbox {
-        folder,
+        // The addresses of received files need the whole path.
+        folder: std::path::absolute(folder)?,
         private: AtomicBool::new(false),
     });
     let on = Arc::new(Mutex::new(on));
@@ -2376,6 +2377,24 @@ mod tests {
         }
         send(std::slice::from_ref(&small)).unwrap();
         assert!(matches!(send(&[small]), Err(SyncError::Closed)));
+    }
+
+    #[test]
+    fn folder_can_be_given_from_where_the_app_was_started() {
+        let (desk, laptop) = (machine(), machine());
+        let from = laptop.knows(&desk, 1);
+        receive_kinds(&laptop, &from, all());
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let folder = Path::new(dir.path().file_name().unwrap()).join("received");
+        let (tell, got) = mpsc::channel();
+        let on = move |r| tell.send(r).unwrap();
+        let listener = listen(0, laptop.peers.clone(), folder.clone(), on).unwrap();
+        desk.send_raw(&laptop, listener.port(), &[format("file:a", b"1")])
+            .unwrap();
+        let clip = got.recv_timeout(LONG).unwrap().clip.unwrap();
+        let path = to_path(std::str::from_utf8(&clip.formats[0].data).unwrap()).unwrap();
+        assert_eq!(path, std::path::absolute(folder.join("a")).unwrap());
+        assert_eq!(fs::read(path).unwrap(), b"1");
     }
 
     #[test]
