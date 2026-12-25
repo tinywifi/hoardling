@@ -111,9 +111,9 @@ impl Tidy {
     }
 
     /// For a file that another program has locked.
-    // shortcut: the store does not tell a lock from more work, so only a chore that takes long ends
-    // up here. Call it at once when `compact` and `expire` say so.
-    fn try_later(&mut self, now: Instant) {
+    // shortcut: `compact` does not tell a lock from more work, so only one that takes long ends up
+    // here. Call it at once when `compact` says so.
+    pub fn try_later(&mut self, now: Instant) {
         self.began = Some(now + LATER);
         self.due = self.began;
     }

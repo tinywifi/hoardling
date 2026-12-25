@@ -332,6 +332,7 @@ impl<F: Fn(Reply)> Worker<F> {
         };
         match step {
             Ok(left) => self.tidy.step_done(left, Instant::now()),
+            Err(e) if e.may_pass() => self.tidy.try_later(Instant::now()),
             Err(e) => {
                 self.tidy.give_up();
                 let problem = format!("The history could not be cleaned up: {e}");
@@ -459,5 +460,43 @@ mod tests {
             let reply = replies.recv_timeout(Duration::from_secs(20));
             assert!(matches!(reply, Ok(Reply::Changed)));
         }
+    }
+
+    #[test]
+    fn a_locked_history_does_not_end_the_clean_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let store = Store::open(&path).unwrap().store;
+        let (send, replies) = mpsc::channel();
+        let reply = move |reply| {
+            let _ = send.send(reply);
+        };
+        let settings = Settings {
+            max_clips: Some(1),
+            ..Settings::default()
+        };
+        let idle = Duration::from_millis(300);
+        let jobs = spawn_with(store, &settings, idle, KEEP_TRYING, reply).unwrap();
+        for text in ["one", "two", "three"] {
+            jobs.send(copy(text)).unwrap();
+        }
+        let next = || replies.recv_timeout(Duration::from_secs(20));
+        for _ in 0..3 {
+            assert!(matches!(next(), Ok(Reply::Changed)));
+        }
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // Longer than the store waits for the lock.
+        thread::sleep(idle + Duration::from_secs(3));
+        assert!(replies.try_recv().is_err(), "it was told");
+        other.execute_batch("COMMIT").unwrap();
+        // The next try is minutes away, but a delete begins the clean-up at once.
+        jobs.send(Job::Delete(Vec::new())).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(next(), Ok(Reply::Changed)));
+        }
+        let count = "SELECT count(*) FROM clips";
+        let left: u32 = other.query_row(count, [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 1);
     }
 }
