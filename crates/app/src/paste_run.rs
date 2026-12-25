@@ -9,6 +9,7 @@ use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error};
 use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -254,21 +255,45 @@ fn press<S: System>(
     }
 }
 
-/// The clip as it goes on the clipboard. `plain` tells which of the two paste commands was given,
-/// and the setting swaps them. Files and images have no formatting to lose and stay as they are.
-pub fn as_chosen(clip: Vec<Format>, plain: bool, settings: &Settings) -> Vec<Format> {
-    if plain == settings.plain_by_default {
-        return clip;
+/// What one of the two paste commands makes of a clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    AsCopied,
+    PlainText,
+    Paths,
+}
+
+/// `plain` tells which of the two commands it is. The setting swaps them, but only for text.
+pub fn form_of(kind: Kind, plain: bool, settings: &Settings) -> Form {
+    match kind {
+        Kind::Text if plain != settings.plain_by_default => Form::PlainText,
+        Kind::Files if plain => Form::Paths,
+        _ => Form::AsCopied,
     }
+}
+
+/// The clip as it goes on the clipboard for one of the two paste commands, as `form_of` says.
+pub fn as_chosen(clip: Vec<Format>, plain: bool, settings: &Settings) -> Combined {
     let mut clip = Capture {
         formats: clip,
         source_app: None,
         at: 0,
     };
-    if clip.kind() == Kind::Text {
-        clip.formats.retain(|format| format.name == TEXT);
+    match form_of(clip.kind(), plain, settings) {
+        Form::AsCopied => (),
+        Form::PlainText => {
+            let is_text = |format: &Format| format.name == TEXT && !format.data.is_empty();
+            clip.formats.retain(is_text);
+        }
+        Form::Paths => {
+            let Ok(paths) = file_paths([Ok::<_, Infallible>(clip.formats)]);
+            return paths;
+        }
     }
-    clip.formats
+    Combined {
+        formats: clip.formats,
+        left_out: 0,
+    }
 }
 
 /// What is pasted in place of the chosen clips.
@@ -530,44 +555,60 @@ fn comes_again(outcome: &Outcome) -> bool {
     }
 }
 
-/// The full paths of copied files, one per line, in the way of the system they come from.
-/// Addresses that give no path are left out.
-pub fn file_paths(clip: &[Format]) -> Combined {
-    file_lines(clip, |path, _| path)
+/// The full paths of copied files, one per line, in the way of the system they come from. Clips
+/// without files and addresses that give no path are left out.
+pub fn file_paths<E>(
+    clips: impl IntoIterator<Item = Result<Vec<Format>, E>>,
+) -> Result<Combined, E> {
+    file_lines(clips, |path, _| path)
 }
 
-pub fn file_names(clip: &[Format]) -> Combined {
-    file_lines(clip, |path, separator| {
+pub fn file_names<E>(
+    clips: impl IntoIterator<Item = Result<Vec<Format>, E>>,
+) -> Result<Combined, E> {
+    file_lines(clips, |path, separator| {
         let name = path.trim_end_matches(separator).rsplit(separator).next();
         name.filter(|name| !name.is_empty()).unwrap_or(path)
     })
 }
 
 // `part` gets a path and the separator of its folders.
-fn file_lines(clip: &[Format], part: fn(&str, char) -> &str) -> Combined {
-    let list = std::str::from_utf8(data(clip, FILES).unwrap_or_default()).unwrap_or_default();
-    let addresses = list
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'));
-    let mut lines = Vec::new();
+fn file_lines<E>(
+    clips: impl IntoIterator<Item = Result<Vec<Format>, E>>,
+    part: fn(&str, char) -> &str,
+) -> Result<Combined, E> {
+    let mut text = String::new();
     let mut left_out = 0;
-    for address in addresses {
-        match path_of(address) {
-            Some((path, separator)) => lines.push(part(&path, separator).to_string()),
-            None => left_out += 1,
+    for clip in clips {
+        let clip = clip?;
+        let list = std::str::from_utf8(data(&clip, FILES).unwrap_or_default()).unwrap_or_default();
+        let is_address = |line: &&str| !line.is_empty() && !line.starts_with('#');
+        let mut addresses = list.lines().map(str::trim).filter(is_address).peekable();
+        left_out += usize::from(addresses.peek().is_none());
+        for address in addresses {
+            let Some((path, separator)) = path_of(address) else {
+                left_out += 1;
+                continue;
+            };
+            if !text.is_empty() {
+                text += LINE_END;
+            }
+            text += part(&path, separator);
         }
     }
-    let text = (!lines.is_empty()).then(|| format(TEXT, lines.join(LINE_END)));
-    Combined {
-        formats: text.into_iter().collect(),
+    Ok(Combined {
+        formats: only_text(text),
         left_out,
-    }
+    })
 }
 
 fn path_of(address: &str) -> Option<(String, char)> {
     let rest = address.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    // Finder can give the number of a file, and only macOS knows the path that belongs to it.
+    if rest.starts_with("/.file/id=") {
+        return None;
+    }
     // Only Windows has servers and drives in its addresses.
     let is_windows = !rest.starts_with('/') || rest.get(2..3) == Some(":");
     let (tool, separator) = if is_windows {
@@ -713,7 +754,6 @@ fn text_of(clip: &[Format]) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::convert::Infallible;
 
     const PNG: &str = "image/png";
     // Not `LINE_END`, so that a wrong value there is noticed.
@@ -734,39 +774,93 @@ mod tests {
         join::<Infallible>(clips, separator).unwrap()
     }
 
-    fn lines(combined: &Combined) -> Vec<&str> {
-        assert_eq!(combined.formats.len(), 1);
-        text_of(&combined.formats)
-            .unwrap()
-            .split(LINE_END)
-            .collect()
+    fn paths(clips: &[&[(&str, &str)]]) -> Combined {
+        let Ok(paths) = file_paths(clips.iter().map(|c| Ok::<_, Infallible>(clip(c))));
+        paths
+    }
+
+    fn names(clips: &[&[(&str, &str)]]) -> Combined {
+        let Ok(names) = file_names(clips.iter().map(|c| Ok::<_, Infallible>(clip(c))));
+        names
+    }
+
+    fn lines(lines: &[&str]) -> Vec<Format> {
+        clip(&[(TEXT, &lines.join(BREAK))])
+    }
+
+    fn swapped() -> Settings {
+        Settings {
+            plain_by_default: true,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn plain_text_is_all_that_stays_when_chosen() {
         let copied = clip(&[(HTML, "<b>a</b>"), (TEXT, " a\r\n"), (PNG, "picture")]);
-        let mut settings = Settings::default();
         let plain = clip(&[(TEXT, " a\r\n")]);
-        assert_eq!(as_chosen(copied.clone(), false, &settings), copied);
-        assert_eq!(as_chosen(copied.clone(), true, &settings), plain);
-        settings.plain_by_default = true;
-        assert_eq!(as_chosen(copied.clone(), false, &settings), plain);
-        assert_eq!(as_chosen(copied.clone(), true, &settings), copied);
+        for (settings, normal, other) in [
+            (Settings::default(), &copied, &plain),
+            (swapped(), &plain, &copied),
+        ] {
+            assert_eq!(as_chosen(copied.clone(), false, &settings).formats, *normal);
+            assert_eq!(as_chosen(copied.clone(), true, &settings).formats, *other);
+        }
     }
 
     #[test]
-    fn files_and_images_have_nothing_to_strip() {
+    fn an_empty_text_is_nothing_to_paste() {
+        let copied = clip(&[(HTML, "<img src=a>"), (TEXT, "")]);
+        let plain = as_chosen(copied, true, &Settings::default());
+        assert!(plain.formats.is_empty());
+    }
+
+    #[test]
+    fn images_have_nothing_to_strip() {
         for formats in [
             &[(PNG, "picture")][..],
             &[(PNG, "picture"), (TEXT, " \n")],
-            &[(FILES, "file:///Users/ann/a.txt"), (TEXT, "a.txt")],
             &[("win:Shapes", "shape")],
         ] {
             let copied = clip(formats);
-            assert_eq!(
-                as_chosen(copied.clone(), true, &Settings::default()),
-                copied
-            );
+            for settings in [Settings::default(), swapped()] {
+                for plain in [false, true] {
+                    let chosen = as_chosen(copied.clone(), plain, &settings);
+                    assert_eq!(chosen.formats, copied);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn files_as_plain_text_are_their_paths() {
+        let list = "file:///Users/ann/a.txt\nhttps://example.org/\nfile:///Users/ann/b";
+        let formats = [(FILES, list), (TEXT, "a.txt b"), (HTML, "<b>a.txt</b>")];
+        for settings in [Settings::default(), swapped()] {
+            let normal = as_chosen(clip(&formats), false, &settings);
+            assert_eq!(normal.formats, clip(&formats));
+            assert_eq!(normal.left_out, 0);
+            let plain = as_chosen(clip(&formats), true, &settings);
+            assert_eq!(plain.formats, lines(&["/Users/ann/a.txt", "/Users/ann/b"]));
+            assert_eq!(plain.left_out, 1);
+        }
+    }
+
+    // The footer names the second command only where it differs from the first.
+    #[test]
+    fn the_footer_can_ask_what_a_command_pastes() {
+        use Form::{AsCopied, Paths, PlainText};
+        for (kind, settings, normal, plain) in [
+            (Kind::Text, Settings::default(), AsCopied, PlainText),
+            (Kind::Text, swapped(), PlainText, AsCopied),
+            (Kind::Files, Settings::default(), AsCopied, Paths),
+            (Kind::Files, swapped(), AsCopied, Paths),
+            (Kind::Image, Settings::default(), AsCopied, AsCopied),
+            (Kind::Image, swapped(), AsCopied, AsCopied),
+            (Kind::Other, swapped(), AsCopied, AsCopied),
+        ] {
+            assert_eq!(form_of(kind, false, &settings), normal, "{kind:?}");
+            assert_eq!(form_of(kind, true, &settings), plain, "{kind:?}");
         }
     }
 
@@ -926,43 +1020,59 @@ mod tests {
         let error = join(clips(), ",").unwrap_err();
         assert_eq!(error, JoinError::Read("broken"));
         assert_eq!(error.to_string(), "broken");
+        assert_eq!(file_paths(clips()).unwrap_err(), "broken");
     }
 
     #[test]
     fn files_become_paths_and_names() {
         let windows =
             "file:///C:/a%20b/%C3%A9%23.txt\r\nfile:///D:/\r\nfile://server/share/c++.txt";
-        let copied = clip(&[(FILES, windows)]);
+        let copied = [(FILES, windows)];
         assert_eq!(
-            lines(&file_paths(&copied)),
-            [r"C:\a b\é#.txt", r"D:\", r"\\server\share\c++.txt"]
+            paths(&[&copied]).formats,
+            lines(&[r"C:\a b\é#.txt", r"D:\", r"\\server\share\c++.txt"])
         );
-        assert_eq!(lines(&file_names(&copied)), ["é#.txt", "D:", "c++.txt"]);
+        assert_eq!(
+            names(&[&copied]).formats,
+            lines(&["é#.txt", "D:", "c++.txt"])
+        );
         let mac = "# list\r\nfile:///Users/ann/a%5Cb.txt\r\n\r\nfile:///Users/ann/My%20Docs/\r\n\
                    file://localhost/x\r\nfile:///";
-        let copied = clip(&[(FILES, mac), (TEXT, "a")]);
+        let copied = [(FILES, mac), (TEXT, "a")];
         assert_eq!(
-            lines(&file_paths(&copied)),
-            [r"/Users/ann/a\b.txt", "/Users/ann/My Docs", "/x", "/"]
+            paths(&[&copied]).formats,
+            lines(&[r"/Users/ann/a\b.txt", "/Users/ann/My Docs", "/x", "/"])
         );
         assert_eq!(
-            lines(&file_names(&copied)),
-            [r"a\b.txt", "My Docs", "x", "/"]
+            names(&[&copied]).formats,
+            lines(&[r"a\b.txt", "My Docs", "x", "/"])
         );
     }
 
     #[test]
     fn addresses_that_give_no_path_are_left_out_and_counted() {
         let list = "https://example.org/a\nfile:///Users/a%FF\nfile:///Users/a%0Arm%20b\n\
-                    file:///C:/100%\nfile:///Users/ok";
-        let copied = clip(&[(FILES, list)]);
-        for combined in [file_paths(&copied), file_names(&copied)] {
-            assert_eq!(combined.left_out, 4);
-            assert_eq!(lines(&combined).len(), 1);
+                    file:///C:/100%\nfile:///Users/ok\nfile:///.file/id=6571367.8623";
+        let copied = [(FILES, list)];
+        for combined in [paths(&[&copied]), names(&[&copied])] {
+            assert_eq!(combined.left_out, 5);
         }
-        let none = file_paths(&clip(&[(TEXT, "/Users/ann")]));
+        assert_eq!(paths(&[&copied]).formats, lines(&["/Users/ok"]));
+        let none = paths(&[&[(TEXT, "/Users/ann")]]);
         assert!(none.formats.is_empty());
-        assert_eq!(none.left_out, 0);
+        assert_eq!(none.left_out, 1);
+    }
+
+    #[test]
+    fn several_clips_of_files_keep_their_count() {
+        let clips: [&[_]; 3] = [
+            &[(FILES, "file:///Users/a\nfile:///.file/id=1.2")],
+            &[(TEXT, "a")],
+            &[(FILES, "https://example.org/\r\nfile:///Users/b/c")],
+        ];
+        assert_eq!(paths(&clips).formats, lines(&["/Users/a", "/Users/b/c"]));
+        assert_eq!(names(&clips).formats, lines(&["a", "c"]));
+        assert_eq!(paths(&clips).left_out, 3);
     }
 
     #[test]
@@ -1001,7 +1111,7 @@ mod tests {
 
     #[test]
     fn a_template_that_grows_too_large_is_not_pasted() {
-        let clipboard = "c".repeat(template::MAX_FILLED);
+        let clipboard = "c".repeat(MAX_FILLED);
         let values = Values {
             clipboard: &clipboard,
             ..NOW
