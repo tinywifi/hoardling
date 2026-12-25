@@ -348,7 +348,8 @@ fn a_link_is_not_followed() {
     assert_eq!(clean_up(&db).unwrap(), Found::Plain);
     assert!(!db.exists());
     link("h.db");
-    assert!(encrypt(&db, PASSWORD).is_err());
+    let refused = encrypt(&db, PASSWORD);
+    assert!(matches!(refused, Err(LockError::OnlyALink)));
     assert_eq!(files(dir.path()), ["h.db"]);
     assert!(fs::read(&theirs).unwrap() == before);
 }
@@ -389,11 +390,7 @@ fn a_history_in_use_is_left_alone() {
     let db = plain(dir.path());
     let other = open(&db, None);
     number(&other, "SELECT count(*) FROM clips");
-    let refused = encrypt(&db, PASSWORD).err().unwrap();
-    let LockError::Db(e) = refused else {
-        panic!("{refused:?}")
-    };
-    assert_eq!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+    assert!(matches!(encrypt(&db, PASSWORD), Err(LockError::Busy)));
     drop(other);
     assert_whole(&db, None);
     assert_eq!(files(dir.path()), ["h.db"]);
