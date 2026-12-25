@@ -762,20 +762,36 @@ pub fn section_of(sections: &[Section], id: &str) -> Option<&'static str> {
     sections.iter().find(holds).map(|section| section.id)
 }
 
-/// The entries that hold every typed word in their id, label, description, section or group.
-/// Groups and sections without one are left out.
-pub fn search(sections: &[Section], typed: &str) -> Vec<Section> {
+/// The settings that hold every typed word in their id, label, description, section or group. Ask only
+/// when something was typed: a change of a setting or of the language must not take a row away from
+/// under the focus.
+pub fn search(sections: &[Section], typed: &str) -> Vec<&'static str> {
     let words: Vec<String> = typed.split_whitespace().map(fold).collect();
+    let mut hits = Vec::new();
+    for section in sections {
+        for group in &section.groups {
+            for item in &group.items {
+                let about = fold(&format!(
+                    "{} {} {} {} {}",
+                    item.entry.id, item.label, item.text, section.label, group.label
+                ));
+                if words.iter().all(|word| about.contains(word.as_str())) {
+                    hits.push(item.entry.id);
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// What is left of the sections with only these settings. Groups and sections without one are left out.
+pub fn only(sections: &[Section], ids: &[&str]) -> Vec<Section> {
     let mut found = sections.to_vec();
     for section in &mut found {
         for group in &mut section.groups {
             let mut above = false;
             group.items.retain_mut(|item| {
-                let about = fold(&format!(
-                    "{} {} {} {} {}",
-                    item.entry.id, item.label, item.text, section.label, group.label
-                ));
-                let fits = words.iter().all(|word| about.contains(word.as_str()));
+                let fits = ids.contains(&item.entry.id);
                 // Without the item it goes on from, it needs its heading.
                 item.joined &= above;
                 above = fits;
@@ -1019,6 +1035,10 @@ mod tests {
         choices.iter().map(|c| c.name).collect()
     }
 
+    fn hits(list: &[Section], typed: &str) -> Vec<Section> {
+        only(list, &search(list, typed))
+    }
+
     fn items(sections: &[Section]) -> impl Iterator<Item = &Item> {
         let groups = sections.iter().flat_map(|s| &s.groups);
         groups.flat_map(|g| &g.items)
@@ -1094,9 +1114,9 @@ mod tests {
         let joined = items(&list).filter(|i| i.joined).map(|i| i.entry.id);
         assert!(joined.eq(["kind-limits"]));
         // Found without the one above, they need their heading.
-        let alone = search(&list, "limits by kind");
+        let alone = hits(&list, "limits by kind");
         assert!(!item(&alone, "kind-limits").unwrap().joined);
-        let both = search(&list, "kept, pinned and grouped");
+        let both = hits(&list, "kept, pinned and grouped");
         assert!(item(&both, "max-age-days").is_some());
         assert!(item(&both, "kind-limits").unwrap().joined);
     }
@@ -1374,12 +1394,12 @@ mod tests {
 
             // It stays as long as one of the five is there, and is found by its words too.
             for id in five {
-                let found = search(&list, id);
+                let found = hits(&list, id);
                 assert_eq!(found[0].groups[0].note.as_ref(), Some(&spared), "{id}");
             }
-            let found = search(&list, "max-clip-mb");
+            let found = hits(&list, "max-clip-mb");
             assert!(found[0].groups[0].note.is_none());
-            let found = search(&list, &spared);
+            let found = hits(&list, &spared);
             assert!(five.iter().all(|id| item(&found, id).is_some()));
         }
     }
@@ -1525,7 +1545,7 @@ mod tests {
     fn search_looks_at_label_description_and_place() {
         let list = all(&Settings::default());
         let ids = |typed: &str| -> Vec<&'static str> {
-            let found = search(&list, typed);
+            let found = hits(&list, typed);
             let mut groups = found.iter().flat_map(|s| &s.groups);
             assert!(groups.all(|g| !g.items.is_empty()), "{typed}");
             assert!(found.iter().all(|s| !s.groups.is_empty()), "{typed}");
@@ -1547,7 +1567,7 @@ mod tests {
     #[test]
     fn a_hit_says_where_it_belongs() {
         let list = all(&Settings::default());
-        let found = search(&list, "row height");
+        let found = hits(&list, "row height");
         let (section, group) = (&found[0], &found[0].groups[0]);
         assert_eq!(
             place(section, group, &english()),
@@ -1857,7 +1877,7 @@ mod tests {
     fn search_finds_translated_words_and_ids() {
         let list = sections(&Settings::default(), State::default(), &german());
         let ids = |typed: &str| -> Vec<&'static str> {
-            let found = search(&list, typed);
+            let found = hits(&list, typed);
             items(&found).map(|i| i.entry.id).collect()
         };
         assert_eq!(ids("zeilenhöhe"), ["row-height"]);
