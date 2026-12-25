@@ -61,6 +61,10 @@ impl Platform for Windows {
         self.shell.set_hotkey(id, keys)
     }
 
+    fn register_again(&self) -> Vec<(u32, Error)> {
+        self.shell.register_again()
+    }
+
     // A listener that stays could tell of a change during the pause after its end: the message waits
     // until the event loop has a moment.
     // A new one knows only what comes after it.

@@ -75,6 +75,10 @@ impl Platform for Mac {
         self.shell.set_hotkey(id, keys)
     }
 
+    fn register_again(&self) -> Vec<(u32, Error)> {
+        self.shell.register_again()
+    }
+
     // A listener that stays could tell of a change during the pause after its end: it looks
     // for changes a few times a second.
     // A new one knows only what comes after it.

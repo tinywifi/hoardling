@@ -3,8 +3,11 @@
 #[cfg(any(windows, target_os = "macos"))]
 use crate::Target;
 use crate::clipboard::{Taken, assemble, reads_for_all};
-use crate::{Blocked, Clipboard, Copied, Error, Event, Fields, Pasted, Platform, TooLarge};
+use crate::{
+    Blocked, Clipboard, Copied, Error, Event, Fields, HotkeyProblem, Pasted, Platform, TooLarge,
+};
 use hoardling_core::{Capture, Format, Seen, Source, Wanted};
+use std::collections::BTreeMap;
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -54,6 +57,7 @@ struct State {
     blocked: Option<Blocked>,
     busy: u32,
     refused: Option<&'static str>,
+    hotkeys: BTreeMap<u32, String>,
     calls: Vec<&'static str>,
 }
 
@@ -112,6 +116,11 @@ impl Fake {
         self.state().refused = Some(call);
     }
 
+    /// Makes every call work again.
+    pub fn refuse_nothing(&self) {
+        self.state().refused = None;
+    }
+
     /// The calls so far that change something outside, in order.
     pub fn calls(&self) -> Vec<&'static str> {
         self.state().calls.clone()
@@ -166,8 +175,22 @@ impl Platform for Fake {
         Ok(true)
     }
 
-    fn set_hotkey(&self, _id: u32, _keys: &str) -> Result<(), Error> {
-        self.try_to("set_hotkey")
+    fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
+        let taken = |_| Error::Hotkey(keys.into(), HotkeyProblem::Taken);
+        self.try_to("set_hotkey").map_err(taken)?;
+        self.state().hotkeys.insert(id, keys.into());
+        Ok(())
+    }
+
+    fn register_again(&self) -> Vec<(u32, Error)> {
+        self.note("register_again");
+        let state = self.state();
+        if state.refused != Some("set_hotkey") {
+            return Vec::new();
+        }
+        let hotkeys = state.hotkeys.iter();
+        let taken = |keys: &String| Error::Hotkey(keys.clone(), HotkeyProblem::Taken);
+        hotkeys.map(|(id, keys)| (*id, taken(keys))).collect()
     }
 
     fn set_paused(&self, on: bool) -> Result<(), Error> {

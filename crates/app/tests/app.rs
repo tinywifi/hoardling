@@ -33,14 +33,17 @@ impl App {
     }
 
     fn with(store: Store, settings: Settings) -> App {
-        let mut loaded = Settings::load(Path::new("no such folder"));
-        loaded.settings = settings;
-        App::loaded(store, loaded)
+        App::on(Fake::default(), store, settings)
     }
 
-    fn loaded(store: Store, loaded: Loaded) -> App {
+    fn on(fake: Fake, store: Store, settings: Settings) -> App {
+        let mut loaded = Settings::load(Path::new("no such folder"));
+        loaded.settings = settings;
+        App::loaded(fake, store, loaded)
+    }
+
+    fn loaded(fake: Fake, store: Store, loaded: Loaded) -> App {
         i_slint_backend_testing::init_no_event_loop();
-        let fake = Fake::default();
         let (send, calls) = mpsc::channel();
         let post = move |call| {
             let _ = send.send(call);
@@ -771,7 +774,11 @@ fn a_clip_that_is_gone_is_told_at_once() {
 fn unreadable_settings_pause_recording() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("settings.toml"), "skip_apps = [").unwrap();
-    let app = App::loaded(Store::in_memory().unwrap(), Settings::load(dir.path()));
+    let app = App::loaded(
+        Fake::default(),
+        Store::in_memory().unwrap(),
+        Settings::load(dir.path()),
+    );
     app.copy("secret");
     app.view.open();
     let notice = app.window().get_notice();
@@ -1034,6 +1041,69 @@ fn after_a_failed_paste_the_next_one_is_for_the_app_in_front() {
     let next = paste(Blocked::NoTarget);
     assert_ne!(next, first);
     assert!(next.is_some());
+}
+
+#[test]
+fn a_hotkey_that_is_taken_is_tried_again() {
+    let app = App::new();
+    app.fake.refuse("set_hotkey");
+    app.view.on_woke();
+    let notice = |app: &App| {
+        app.view.open();
+        let notice = app.window().get_notice();
+        app.view.close();
+        notice
+    };
+    let taken = "The hotkey for \"Hotkey for the window\" does not work: it is already used by another program or hotkey. Choose other keys in the settings.";
+    assert_eq!(notice(&app), taken);
+    // It has been said.
+    assert_eq!(notice(&app), "");
+
+    app.fake.refuse_nothing();
+    assert_eq!(notice(&app), "");
+    assert_eq!(app.fake.calls().last(), Some(&"give_way"));
+    assert!(app.calls("register_again").contains(&"set_hotkey"));
+    let tries = |app: &App| {
+        let calls = app.fake.calls();
+        calls.iter().filter(|call| **call == "set_hotkey").count()
+    };
+    let before = tries(&app);
+    notice(&app);
+    assert_eq!(tries(&app), before);
+
+    // It is news when it is lost once more.
+    app.fake.refuse("set_hotkey");
+    app.view.on_woke();
+    assert_eq!(notice(&app), taken);
+}
+
+/// With Win+V on, and this call failing from the start.
+fn app_that_cannot(call: &'static str) -> App {
+    let settings = Settings {
+        win_v: true,
+        ..Settings::default()
+    };
+    let fake = Fake::default();
+    fake.refuse(call);
+    App::on(fake, Store::in_memory().unwrap(), settings)
+}
+
+#[test]
+fn win_v_that_cannot_be_had_is_told() {
+    let app = app_that_cannot("take_win_v");
+    app.view.open();
+    let why = "Win+V does not work: refused for a test.";
+    assert_eq!(app.window().get_notice(), why);
+}
+
+#[test]
+fn a_hotkey_that_is_free_again_is_not_told_of() {
+    let app = app_that_cannot("set_hotkey");
+    app.fake.refuse_nothing();
+    app.view.open();
+    assert_eq!(app.window().get_notice(), "");
+    app.view.on_event(Event::Hotkey(2));
+    assert!(!app.view.is_open());
 }
 
 #[test]

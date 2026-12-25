@@ -2,6 +2,7 @@ use crate::cli::Command;
 use crate::clipboard::{self, Done, Requests, is_late};
 use crate::direction::is_rtl;
 use crate::footer;
+use crate::health::{self, Health};
 use crate::instance::{Answer, wait_for_the_end};
 use crate::lang::Lang;
 use crate::preview::{Content, Preview};
@@ -149,6 +150,11 @@ pub struct View {
     waiting: RefCell<Vec<SharedString>>,
     /// What to say when the window opens.
     notice: RefCell<String>,
+    health: RefCell<Health>,
+    /// The hotkeys that are not there, for example because another program has them.
+    missing_keys: RefCell<Vec<u32>>,
+    /// What the person knows about them.
+    told_of_keys: RefCell<Vec<String>>,
     paused: Cell<bool>,
     /// The end of the pause is on its way.
     resuming: Cell<bool>,
@@ -213,6 +219,9 @@ impl View {
             search: Cell::default(),
             waiting: RefCell::default(),
             notice: RefCell::default(),
+            health: RefCell::default(),
+            missing_keys: RefCell::default(),
+            told_of_keys: RefCell::default(),
             paused: Cell::default(),
             resuming: Cell::default(),
             permission: Cell::new(Permission::NotNeeded),
@@ -246,16 +255,64 @@ impl View {
         if loaded.pause_recording || rule_problem.is_some() {
             self.pause(true);
         }
-        let settings = &loaded.settings;
-        if let Err(e) = self.platform.set_hotkey(WINDOW_KEY, &settings.hotkey) {
-            self.tell(&sentence(&format!("The hotkey does not work: {e}")));
+        let mut keys = vec![WINDOW_KEY];
+        if loaded.settings.win_v {
+            keys.push(WIN_V);
         }
-        if settings.win_v {
-            self.take_win_v();
+        drop(loaded);
+        self.missing_keys.replace(keys);
+        self.set_missing_keys();
+    }
+
+    /// Gives the sentences about those that are still missing.
+    fn set_missing_keys(&self) -> Vec<String> {
+        let (mut refused, mut other) = (Vec::new(), Vec::new());
+        self.missing_keys.borrow_mut().retain(|id| {
+            let (command, name, set) = match *id {
+                WINDOW_KEY => {
+                    let keys = &self.loaded.borrow().settings.hotkey;
+                    let set = self.platform.set_hotkey(WINDOW_KEY, keys);
+                    ("hotkey", "The hotkey", set)
+                }
+                _ => ("win-v", "Win+V", self.take_win_v()),
+            };
+            match set {
+                Ok(()) => return false,
+                Err(Error::Hotkey(keys, why)) => refused.push((command.into(), keys, why)),
+                Err(e) => other.push(sentence(&format!("{name} does not work: {e}"))),
+            }
+            true
+        });
+        let mut health = self.health.borrow_mut();
+        health.handle(health::Event::Hotkeys(refused));
+        let problems = health.status().hotkeys.iter();
+        other.extend(problems.map(|p| format!("{} {}", p.sentence, p.todo)));
+        other
+    }
+
+    /// The program that had a hotkey may have ended since. Says nothing twice.
+    fn look_after_keys(&self) {
+        let problems = self.set_missing_keys();
+        let told = self.told_of_keys.replace(problems.clone());
+        for problem in problems.iter().filter(|p| !told.contains(p)) {
+            self.tell(problem);
         }
     }
 
-    /// Asks the system to tell when the session ends. Belongs to the main thread, and nothing is
+    /// The system may have dropped the hotkeys while the computer slept.
+    pub fn on_woke(&self) {
+        let lost = self.platform.register_again();
+        let mut missing = self.missing_keys.borrow_mut();
+        for (id, _) in lost {
+            if !missing.contains(&id) {
+                missing.push(id);
+            }
+        }
+        drop(missing);
+        self.set_missing_keys();
+    }
+
+    /// Asks the system to tell when the session ends and when the computer wakes up. Belongs to the main thread, and nothing is
     /// told any more once the view is gone.
     pub fn watch_the_session(self: &Rc<Self>) {
         let view = Rc::downgrade(self);
@@ -264,14 +321,21 @@ impl View {
                 view.finish();
             }
         };
-        let watches = wake::watch(Box::new(|| {})).and_then(|wake| {
+        let woken = Rc::downgrade(self);
+        let woke = move || {
+            // It runs in the middle of a system call.
+            if let Some(view) = woken.upgrade() {
+                (view.post)(Box::new(|view| view.on_woke()));
+            }
+        };
+        let watches = wake::watch(Box::new(woke)).and_then(|wake| {
             let end = session_end::watch(&wake, Box::new(finish))?;
             Ok((end, wake))
         });
         match watches {
             Ok(watches) => drop(self.watches.replace(Some(watches))),
             Err(e) => self.tell(&sentence(&format!(
-                "Hoardling cannot tell when you sign out or shut down, so a copy made right before that can be lost: {e}"
+                "Hoardling cannot tell when the computer sleeps or shuts down, so hotkeys may stop working after sleep, and a copy made right before the end can be lost: {e}"
             ))),
         }
     }
@@ -287,20 +351,12 @@ impl View {
         }
     }
 
-    fn take_win_v(&self) {
-        let taken = self.platform.take_win_v().and_then(|free| {
-            if free {
-                self.platform.set_hotkey(WIN_V, "Win+V")?;
-            }
-            Ok(free)
-        });
-        match taken {
-            Ok(true) => {}
-            Ok(false) => {
-                self.tell("Win+V opens Hoardling once you have signed in to Windows again.")
-            }
-            Err(e) => self.tell(&sentence(&format!("Win+V does not work: {e}"))),
+    fn take_win_v(&self) -> Result<(), Error> {
+        if self.platform.take_win_v()? {
+            return self.platform.set_hotkey(WIN_V, "Win+V");
         }
+        self.tell("Win+V opens Hoardling once you have signed in to Windows again.");
+        Ok(())
     }
 
     pub fn on_event(self: &Rc<Self>, event: Event) {
@@ -337,6 +393,7 @@ impl View {
     fn show(self: &Rc<Self>) {
         if !self.is_open() {
             self.clipboard.opened();
+            self.look_after_keys();
             // The search runs while the window is being built.
             self.search.set(Search::UnderWay);
             self.list("");

@@ -132,6 +132,9 @@ pub trait Platform {
     fn take_win_v(&self) -> Result<bool, Error>;
     /// Replaces the hotkey with the same id.
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;
+    /// For the moments that `wake` tells about, after which the system may have dropped the
+    /// hotkeys. Gives those that it did not take back. On Windows it draws the tray icon again too.
+    fn register_again(&self) -> Vec<(u32, Error)>;
     /// Stops telling about changes of the clipboard, or starts again with the next one. The tray
     /// shows which it is.
     fn set_paused(&self, on: bool) -> Result<(), Error>;
