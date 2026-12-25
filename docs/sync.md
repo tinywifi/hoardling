@@ -129,6 +129,11 @@ these functions away from the thread that draws the window.
 
 ## What the app has to do
 
+- Not start sync while other programs of the user have fewer rights than Hoardling, as when it
+  runs as administrator and Windows asks before it gives such rights (`volume::lends_rights()`). Any
+  of them can write the list of paired machines, and could then have Hoardling read or write files
+  for it that only administrators may touch. Nothing is sent then, also not by hand, and nothing is
+  accepted.
 - Close the connection as soon as a function returns.
 - Listen for pairing on a port of its own, and only while a code is shown. Nothing in
   the first message tells the two kinds of connection apart, so on a shared port a clip
@@ -161,8 +166,9 @@ Accepting files is off for a new machine, and sending them is on. When accepting
 
 - Files go into one folder, which only the user can open. It is made when the first file
   arrives. If it is there already, it is made private again when sync starts, before the
-  first connection is taken, and the user becomes its owner. If it is a link, or on a drive
-  that cannot keep files private, files are refused and the user is told why.
+  first connection is taken, and the user becomes its owner. If it is a link, which is looked at
+  before each clip, or on a drive that cannot keep files private, files are refused and the user
+  is told why.
 - The folder holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
   not fit are refused.
 - The name loses its path, characters that Windows does not allow, and characters that

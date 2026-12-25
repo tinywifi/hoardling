@@ -268,6 +268,17 @@ fn blob(db: &Path, name: &str) -> Result<Option<Vec<u8>>, LockError> {
         .transpose()
 }
 
+/// Whether the password in the key file is undamaged, also if only the login was used to unlock.
+/// `change_password` repairs it.
+pub fn check_key_file(db: &Path) -> Result<(), LockError> {
+    let file = KeyFile::read(db)?;
+    let sound = file
+        .find("password")
+        .and_then(|line| line.rsplit_once(' '))
+        .is_some_and(|(line, sum)| sum == checksum(line));
+    sound.then_some(()).ok_or(LockError::KeyFileDamaged)
+}
+
 fn set_blob(db: &Path, name: &str, blob: Option<&[u8]>, max: usize) -> Result<(), LockError> {
     if blob.is_some_and(|b| b.is_empty() || b.len() > max) {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
