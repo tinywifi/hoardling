@@ -429,6 +429,8 @@ pub struct Restore {
     pub proposed: Option<usize>,
     /// Why that one, or why there is none.
     pub why: String,
+    /// The language key of that reason, which tells them apart.
+    pub reason: &'static str,
 }
 
 pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Restore {
@@ -469,6 +471,7 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
         rows: rows.collect(),
         proposed: before_loss.or(newest),
         why: lang.say(why, &[]),
+        reason: why,
     }
 }
 
