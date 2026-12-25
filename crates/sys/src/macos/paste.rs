@@ -1,5 +1,8 @@
+use super::clipboard;
+use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
 use crate::{Blocked, Error, Pasted};
 use objc2::MainThreadMarker;
+use objc2::rc::autoreleasepool;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{msg_send, sel};
 use objc2_app_kit::{
@@ -13,8 +16,7 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
 use std::ptr::NonNull;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 type Pid = i32;
@@ -26,24 +28,53 @@ const POLL: Duration = Duration::from_millis(10);
 const POLLS: u32 = 15;
 const SETTLE: Duration = Duration::from_millis(20);
 
-// Virtual key code of V on a US keyboard, used until a layout has been read.
-const ANSI_V: u16 = 9;
-static V_KEY: AtomicU16 = AtomicU16::new(ANSI_V);
+// What each key types with Command held, by virtual key code. The letter keys
+// and the punctuation among them all sit below 0x33.
+type Layout = [Option<char>; 0x33];
 
-trait Desktop {
+static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
+
+/// A character that one key press types, with that key and its modifiers.
+pub(super) type Typing = (char, u16, CGEventFlags);
+
+// Read along with `LAYOUT`, for typing text. Keys with fewer modifiers come first.
+pub(super) static TYPING: Mutex<Vec<Typing>> = Mutex::new(Vec::new());
+
+// The same for a US keyboard, used until a layout has been read. The gap is
+// the extra key of ISO keyboards.
+const US_KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `";
+
+// Left and right of Shift, Control, Option and Command.
+const MODIFIERS: [u16; 8] = [0x38, 0x3C, 0x3B, 0x3E, 0x3A, 0x3D, 0x37, 0x36];
+
+const FUNCTION_KEYS: [u16; 20] = [
+    0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A,
+    0x40, 0x4F, 0x50, 0x5A,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Step {
+    pub(super) code: u16,
+    pub(super) up: bool,
+    pub(super) flags: CGEventFlags,
+}
+
+pub(super) trait Desktop {
     fn trusted(&self) -> bool;
     fn frontmost(&self) -> Option<Pid>;
     fn running(&self, pid: Pid) -> bool;
     /// False when the system did not take the request.
     fn activate(&self, pid: Pid) -> bool;
-    fn send_paste(&self) -> Result<(), Error>;
+    fn change_count(&self) -> isize;
+    fn clipboard_is_empty(&self) -> bool;
+    fn type_steps(&self, chords: &[Step]) -> Result<(), Error>;
     fn pause(&self, time: Duration);
 }
 
 /// Main thread only: it reads the keyboard layout, which the system insists
 /// on being done there.
 pub fn remember_target() {
-    refresh_v_key();
+    refresh_layout();
     if let Some(pid) = System.frontmost().filter(|pid| *pid != own_pid()) {
         *lock_target() = Some(pid);
     }
@@ -57,6 +88,8 @@ pub fn give_way() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
+    // The layout may have changed while our window was open.
+    refresh_layout();
     let app = NSApplication::sharedApplication(mtm);
     let target = *lock_target();
     let running = target.and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
@@ -71,8 +104,30 @@ pub fn give_way() {
 /// For a worker thread, since it waits for the other app to come forward and
 /// may block for a fraction of a second. It never reads the layout.
 pub fn paste() -> Result<Pasted, Error> {
+    paste_with(&[Keystroke::PASTE])
+}
+
+/// `paste` for an app that takes other keys. They are sent in the order given.
+pub fn paste_with(keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     let target = *lock_target();
-    paste_with(&System, target)
+    autoreleasepool(|_| paste_into(&System, target, keystrokes))
+}
+
+/// Asks the remembered app to copy, and waits up to a second for something new
+/// that can be read. Call it from the worker thread, like `paste`.
+pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
+    let target = *lock_target();
+    autoreleasepool(|_| copy_from(&System, target, keystrokes))
+}
+
+/// The bundle identifier of the remembered app, such as `com.apple.Terminal`.
+/// `None` once that app has quit.
+pub fn target_app() -> Option<String> {
+    let pid = (*lock_target())?;
+    autoreleasepool(|_| {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+        Some(app.bundleIdentifier()?.to_string())
+    })
 }
 
 /// Shows the system's Accessibility prompt. Returns whether access is already granted.
@@ -85,22 +140,57 @@ pub fn request_permission() -> bool {
     unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
 }
 
-fn paste_with(desktop: &dyn Desktop, target: Option<Pid>) -> Result<Pasted, Error> {
+fn paste_into(
+    desktop: &dyn Desktop,
+    target: Option<Pid>,
+    keystrokes: &[Keystroke],
+) -> Result<Pasted, Error> {
+    let steps = chord_steps(keystrokes, lock_layout().as_ref())?;
+    if let Err(blocked) = reach(desktop, target) {
+        return Ok(Pasted::OnlyCopied(blocked));
+    }
+    desktop.type_steps(&steps)?;
+    Ok(Pasted::Sent)
+}
+
+fn copy_from(
+    desktop: &dyn Desktop,
+    target: Option<Pid>,
+    keystrokes: &[Keystroke],
+) -> Result<Copied, Error> {
+    let steps = chord_steps(keystrokes, lock_layout().as_ref())?;
+    if let Err(blocked) = reach(desktop, target) {
+        return Ok(Copied::NotSent(blocked));
+    }
+    let before = desktop.change_count();
+    desktop.type_steps(&steps)?;
+    // Clearing the clipboard is what moves the count, and the data comes after.
+    let arrived = || desktop.change_count() != before && !desktop.clipboard_is_empty();
+    let copied = wait_for_copy(arrived, |time| desktop.pause(time));
+    if copied == Copied::Changed {
+        // Some apps name the types just before they add the data. Only reading
+        // it would show that, and reading can make the system ask the user.
+        desktop.pause(POLL);
+    }
+    Ok(copied)
+}
+
+// Makes sure keys sent now go to the remembered app and nowhere else.
+pub(super) fn reach(desktop: &dyn Desktop, target: Option<Pid>) -> Result<(), Blocked> {
     if !desktop.trusted() {
-        return Ok(Pasted::OnlyCopied(Blocked::NeedsPermission));
+        return Err(Blocked::NeedsPermission);
     }
     let Some(pid) = target.filter(|pid| desktop.running(*pid)) else {
-        return Ok(Pasted::OnlyCopied(Blocked::NoTarget));
+        return Err(Blocked::NoTarget);
     };
     if !wait_for_front(desktop, pid) {
         // Hiding our app usually did it already; ask directly only if it did not.
         if !desktop.activate(pid) || !wait_for_front(desktop, pid) {
-            return Ok(Pasted::OnlyCopied(Blocked::NotInFront));
+            return Err(Blocked::NotInFront);
         }
     }
     desktop.pause(SETTLE);
-    desktop.send_paste()?;
-    Ok(Pasted::Sent)
+    Ok(())
 }
 
 fn wait_for_front(desktop: &dyn Desktop, pid: Pid) -> bool {
@@ -113,15 +203,87 @@ fn wait_for_front(desktop: &dyn Desktop, pid: Pid) -> bool {
     false
 }
 
-fn lock_target() -> std::sync::MutexGuard<'static, Option<Pid>> {
+pub(super) fn lock_target() -> MutexGuard<'static, Option<Pid>> {
     TARGET.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock_layout() -> MutexGuard<'static, Option<Layout>> {
+    LAYOUT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn chord_steps(keystrokes: &[Keystroke], layout: Option<&Layout>) -> Result<Vec<Step>, Error> {
+    let mut steps = Vec::new();
+    let mut flags = CGEventFlags::empty();
+    for (key, up) in keystrokes.iter().flat_map(|keystroke| keystroke.steps()) {
+        flags.set(flag_of(key), !up);
+        let code = key_code(key, layout)?;
+        steps.push(Step { code, up, flags });
+    }
+    if steps.is_empty() {
+        return Err(Error::Os("there is no keystroke to send".into()));
+    }
+    Ok(steps)
+}
+
+fn flag_of(key: Key) -> CGEventFlags {
+    match key {
+        Key::Ctrl => CGEventFlags::MaskControl,
+        Key::Alt => CGEventFlags::MaskAlternate,
+        Key::Shift => CGEventFlags::MaskShift,
+        Key::Cmd => CGEventFlags::MaskCommand,
+        _ => CGEventFlags::empty(),
+    }
+}
+
+fn key_code(key: Key, layout: Option<&Layout>) -> Result<u16, Error> {
+    Ok(match key {
+        Key::Ctrl => 0x3B,
+        Key::Alt => 0x3A,
+        Key::Shift => 0x38,
+        Key::Cmd => 0x37,
+        Key::Char(c) => key_typing(c, layout).ok_or_else(|| no_key_types(c))?,
+        Key::Function(number) => *FUNCTION_KEYS
+            .get(usize::from(number) - 1)
+            .ok_or_else(|| Error::Os(format!("Macs have no F{number} key; use F1 to F20")))?,
+        Key::Enter => 0x24,
+        Key::Escape => 0x35,
+        Key::Tab => 0x30,
+        Key::Space => 0x31,
+        Key::Backspace => 0x33,
+        // Help on Apple keyboards, in the place of Insert.
+        Key::Insert => 0x72,
+        Key::Delete => 0x75,
+        Key::Home => 0x73,
+        Key::End => 0x77,
+        Key::PageUp => 0x74,
+        Key::PageDown => 0x79,
+        Key::Left => 0x7B,
+        Key::Right => 0x7C,
+        Key::Up => 0x7E,
+        Key::Down => 0x7D,
+    })
+}
+
+// A shortcut goes to whichever key makes its letter while Command is held,
+// which for V is not key 9 on Dvorak, Colemak and similar layouts. Letters and
+// digits a layout does not have there keep their place on a US keyboard.
+fn key_typing(c: char, layout: Option<&Layout>) -> Option<u16> {
+    let on_us = || US_KEYS.chars().position(|key| key == c);
+    let code = match layout {
+        Some(layout) => layout
+            .iter()
+            .position(|key| *key == Some(c))
+            .or_else(|| on_us().filter(|_| c.is_ascii_alphanumeric())),
+        None => on_us(),
+    };
+    code.and_then(|code| u16::try_from(code).ok())
 }
 
 fn own_pid() -> Pid {
     std::process::id() as Pid
 }
 
-struct System;
+pub(super) struct System;
 
 impl Desktop for System {
     fn trusted(&self) -> bool {
@@ -154,14 +316,31 @@ impl Desktop for System {
         }
     }
 
-    fn send_paste(&self) -> Result<(), Error> {
+    fn change_count(&self) -> isize {
+        clipboard::change_count()
+    }
+
+    fn clipboard_is_empty(&self) -> bool {
+        clipboard::is_empty()
+    }
+
+    fn type_steps(&self, chords: &[Step]) -> Result<(), Error> {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
-        let key = V_KEY.load(Ordering::Relaxed);
-        for down in [true, false] {
-            let event = CGEvent::new_keyboard_event(source.as_deref(), key, down)
-                .ok_or_else(|| Error::Os("could not create the paste key event".into()))?;
-            CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
-            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        // All are made before the first is posted, so a failure leaves no key down.
+        let events = releases(chords, |code| {
+            CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, code)
+        })
+        .iter()
+        .chain(chords)
+        .map(|step| {
+            let event = CGEvent::new_keyboard_event(source.as_deref(), step.code, !step.up)
+                .ok_or_else(|| Error::Os("could not create a key event".into()))?;
+            CGEvent::set_flags(Some(&event), step.flags);
+            Ok(event)
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+        for event in &events {
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
         }
         Ok(())
     }
@@ -171,30 +350,68 @@ impl Desktop for System {
     }
 }
 
-// Cmd+V goes to whichever key makes a V while Command is held, which is not
-// key 9 on Dvorak, Colemak and similar layouts. Layouts without Latin letters
-// fall back to the ASCII-capable layout the system uses for shortcuts.
-fn find_v_key(letter_for: impl Fn(u16) -> Option<char>) -> Option<u16> {
-    // The letter keys and the punctuation among them all sit below 0x32.
-    (0..0x32).find(|code| letter_for(*code).is_some_and(|c| c.eq_ignore_ascii_case(&'v')))
+// A modifier still held from the hotkey would join the chord, and a key of the
+// chord that is already down would arrive as a repeat.
+pub(super) fn releases(chords: &[Step], is_down: impl Fn(u16) -> bool) -> Vec<Step> {
+    let mut codes = MODIFIERS.to_vec();
+    for step in chords {
+        if !codes.contains(&step.code) {
+            codes.push(step.code);
+        }
+    }
+    codes.retain(|code| is_down(*code));
+    let release = |code| Step {
+        code,
+        up: true,
+        flags: CGEventFlags::empty(),
+    };
+    codes.into_iter().map(release).collect()
 }
 
-fn refresh_v_key() {
+fn refresh_layout() {
     // The input source calls assert that they run on the main thread, and
     // that assertion aborts the process on recent systems.
     if unsafe { pthread_main_np() } == 0 {
         return;
     }
-    store_v_key(read_v_key());
+    // A failed read clears it rather than keeping a layout the user may have
+    // switched away from.
+    TYPING.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *lock_layout() = read_layout();
 }
 
-// A failed lookup drops back to the US key rather than keeping the code of a
-// layout the user may have switched away from.
-fn store_v_key(found: Option<u16>) {
-    V_KEY.store(found.unwrap_or(ANSI_V), Ordering::Relaxed);
+// An input method that is neither a plain layout nor in its letters mode takes
+// key presses to compose with. Main thread only.
+pub(super) fn input_method_composes() -> bool {
+    let Some(source) = NonNull::new(unsafe { TISCopyCurrentKeyboardInputSource() }) else {
+        return false;
+    };
+    // Copy rule: we own the source and release it when this drops.
+    let source: CFRetained<CFType> = unsafe { CFRetained::from_raw(source) };
+    let property = |key| unsafe { TISGetInputSourceProperty(&source, key) };
+    let kind = unsafe {
+        property(kTISPropertyInputSourceType)
+            .cast::<CFString>()
+            .as_ref()
+    };
+    let ascii = unsafe {
+        property(kTISPropertyInputSourceIsASCIICapable)
+            .cast::<CFBoolean>()
+            .as_ref()
+    };
+    composes(
+        kind == Some(unsafe { kTISTypeKeyboardLayout }),
+        ascii.is_some_and(CFBoolean::as_bool),
+    )
 }
 
-fn read_v_key() -> Option<u16> {
+fn composes(is_layout: bool, types_ascii: bool) -> bool {
+    !is_layout && !types_ascii
+}
+
+// Layouts without Latin letters give way to the ASCII-capable one the system
+// uses for shortcuts.
+fn read_layout() -> Option<Layout> {
     let source = NonNull::new(unsafe { TISCopyCurrentASCIICapableKeyboardLayoutInputSource() })?;
     // Copy rule: we own the source and release it when this drops.
     let source: CFRetained<CFType> = unsafe { CFRetained::from_raw(source) };
@@ -205,7 +422,7 @@ fn read_v_key() -> Option<u16> {
         return None;
     }
     let keyboard = CGEventSource::keyboard_type(None);
-    find_v_key(|code| {
+    let translate = |code, action, state, options| {
         let mut dead = 0u32;
         let mut length = 0usize;
         let mut text = [0u16; 4];
@@ -213,10 +430,10 @@ fn read_v_key() -> Option<u16> {
             UCKeyTranslate(
                 bytes.as_ptr(),
                 code,
-                KEY_ACTION_DISPLAY,
-                COMMAND_STATE,
+                action,
+                state,
                 keyboard,
-                NO_DEAD_KEYS,
+                options,
                 &mut dead,
                 text.len(),
                 &mut length,
@@ -227,10 +444,38 @@ fn read_v_key() -> Option<u16> {
             return None;
         }
         char::from_u32(u32::from(text[0]))
-    })
+    };
+    // Dead keys give nothing here, so they are not used for typing.
+    let states = [
+        (0, CGEventFlags::empty()),
+        (SHIFT_STATE, CGEventFlags::MaskShift),
+        (OPTION_STATE, CGEventFlags::MaskAlternate),
+        (
+            SHIFT_STATE | OPTION_STATE,
+            CGEventFlags::MaskShift | CGEventFlags::MaskAlternate,
+        ),
+    ];
+    *TYPING.lock().unwrap_or_else(|e| e.into_inner()) = states
+        .into_iter()
+        .flat_map(|(state, flags)| {
+            // 0x5D and 0x5E are the yen and underscore keys of Japanese keyboards.
+            (0..0x33).chain([0x5D, 0x5E]).filter_map(move |code| {
+                let c = translate(code, KEY_ACTION_DOWN, state, 0)?;
+                (!c.is_control()).then_some((c, code, flags))
+            })
+        })
+        .collect();
+    let typed_by = |code| {
+        translate(code, KEY_ACTION_DISPLAY, COMMAND_STATE, NO_DEAD_KEYS)
+            .map(|c| c.to_ascii_lowercase())
+    };
+    Some(std::array::from_fn(|code| typed_by(code as u16)))
 }
 
+const KEY_ACTION_DOWN: u16 = 0;
 const KEY_ACTION_DISPLAY: u16 = 3;
+const SHIFT_STATE: u32 = 2;
+const OPTION_STATE: u32 = 8;
 // cmdKey is 0x100 in event modifiers, and UCKeyTranslate takes them shifted right by 8.
 const COMMAND_STATE: u32 = 1;
 const NO_DEAD_KEYS: u32 = 1;
@@ -238,6 +483,10 @@ const NO_DEAD_KEYS: u32 = 1;
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+    static kTISPropertyInputSourceType: &'static CFString;
+    static kTISPropertyInputSourceIsASCIICapable: &'static CFString;
+    static kTISTypeKeyboardLayout: &'static CFString;
+    fn TISCopyCurrentKeyboardInputSource() -> *mut CFType;
     fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> *mut CFType;
     fn TISGetInputSourceProperty(source: &CFType, key: &CFString) -> *const CFData;
     #[allow(clippy::too_many_arguments)]
@@ -262,6 +511,7 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2_app_kit::NSPasteboard;
     use std::cell::{Cell, RefCell};
 
     const TARGET_PID: Pid = 42;
@@ -275,6 +525,12 @@ mod tests {
         front: Cell<Option<Pid>>,
         calls: Cell<u32>,
         log: RefCell<Vec<&'static str>>,
+        typed: RefCell<Vec<Step>>,
+        // What the app does with the clipboard when keys arrive.
+        clears: bool,
+        fills_after: Option<Duration>,
+        clipboard: Cell<isize>,
+        cleared_at: Cell<Option<Duration>>,
         slept: Cell<Duration>,
     }
 
@@ -288,6 +544,11 @@ mod tests {
                 front: Cell::new(Some(1)),
                 calls: Cell::new(0),
                 log: RefCell::new(Vec::new()),
+                typed: RefCell::new(Vec::new()),
+                clears: true,
+                fills_after: Some(Duration::ZERO),
+                clipboard: Cell::new(7),
+                cleared_at: Cell::new(None),
                 slept: Cell::new(Duration::ZERO),
             }
         }
@@ -322,8 +583,24 @@ mod tests {
             self.activation_works
         }
 
-        fn send_paste(&self) -> Result<(), Error> {
-            self.log.borrow_mut().push("paste");
+        fn change_count(&self) -> isize {
+            self.clipboard.get()
+        }
+
+        fn clipboard_is_empty(&self) -> bool {
+            self.cleared_at.get().is_some_and(|cleared| {
+                self.fills_after
+                    .is_none_or(|wait| self.slept.get() < cleared + wait)
+            })
+        }
+
+        fn type_steps(&self, chords: &[Step]) -> Result<(), Error> {
+            self.log.borrow_mut().push("type");
+            self.typed.borrow_mut().extend(chords);
+            if self.clears {
+                self.clipboard.set(self.clipboard.get() + 1);
+                self.cleared_at.set(Some(self.slept.get()));
+            }
             Ok(())
         }
 
@@ -332,34 +609,53 @@ mod tests {
         }
     }
 
+    fn paste(fake: &Fake) -> Result<Pasted, Error> {
+        paste_into(fake, Some(TARGET_PID), &[Keystroke::PASTE])
+    }
+
+    fn copy(fake: &Fake) -> Copied {
+        copy_from(fake, Some(TARGET_PID), &keys(&["Cmd+C"])).unwrap()
+    }
+
+    fn keys(texts: &[&str]) -> Vec<Keystroke> {
+        texts
+            .iter()
+            .map(|text| Keystroke::parse(text).expect(text))
+            .collect()
+    }
+
+    fn step(code: u16, up: bool, flags: CGEventFlags) -> Step {
+        Step { code, up, flags }
+    }
+
     #[test]
     fn already_in_front_is_pasted_without_activating() {
         let fake = Fake::new();
         fake.front.set(Some(TARGET_PID));
-        assert_eq!(paste_with(&fake, Some(TARGET_PID)).unwrap(), Pasted::Sent);
-        assert_eq!(fake.log(), ["paste"]);
+        assert_eq!(paste(&fake).unwrap(), Pasted::Sent);
+        assert_eq!(fake.log(), ["type"]);
     }
 
     #[test]
     fn target_that_comes_forward_after_give_way_is_not_activated() {
         let mut fake = Fake::new();
         fake.comes_by_itself_on_call = Some(4);
-        assert_eq!(paste_with(&fake, Some(TARGET_PID)).unwrap(), Pasted::Sent);
-        assert_eq!(fake.log(), ["paste"]);
+        assert_eq!(paste(&fake).unwrap(), Pasted::Sent);
+        assert_eq!(fake.log(), ["type"]);
     }
 
     #[test]
     fn activates_only_when_waiting_did_not_work() {
         let fake = Fake::new();
-        assert_eq!(paste_with(&fake, Some(TARGET_PID)).unwrap(), Pasted::Sent);
-        assert_eq!(fake.log(), ["activate", "paste"]);
+        assert_eq!(paste(&fake).unwrap(), Pasted::Sent);
+        assert_eq!(fake.log(), ["activate", "type"]);
     }
 
     #[test]
     fn refusal_gives_not_in_front_and_no_keystroke() {
         let mut fake = Fake::new();
         fake.activation_works = false;
-        let result = paste_with(&fake, Some(TARGET_PID)).unwrap();
+        let result = paste(&fake).unwrap();
         assert_eq!(result, Pasted::OnlyCopied(Blocked::NotInFront));
         assert_eq!(fake.log(), ["activate"]);
         assert!(fake.slept.get() <= Duration::from_millis(350));
@@ -369,7 +665,7 @@ mod tests {
     fn closed_target_gives_no_target_without_waiting() {
         let mut fake = Fake::new();
         fake.running = false;
-        let result = paste_with(&fake, Some(TARGET_PID)).unwrap();
+        let result = paste(&fake).unwrap();
         assert_eq!(result, Pasted::OnlyCopied(Blocked::NoTarget));
         assert!(fake.log().is_empty());
         assert_eq!(fake.slept.get(), Duration::ZERO);
@@ -378,7 +674,7 @@ mod tests {
     #[test]
     fn nothing_remembered_gives_no_target() {
         let fake = Fake::new();
-        let result = paste_with(&fake, None).unwrap();
+        let result = paste_into(&fake, None, &[Keystroke::PASTE]).unwrap();
         assert_eq!(result, Pasted::OnlyCopied(Blocked::NoTarget));
         assert!(fake.log().is_empty());
     }
@@ -387,28 +683,129 @@ mod tests {
     fn without_trust_nothing_is_activated_or_typed() {
         let mut fake = Fake::new();
         fake.trusted = false;
-        let result = paste_with(&fake, Some(TARGET_PID)).unwrap();
+        let result = paste(&fake).unwrap();
         assert_eq!(result, Pasted::OnlyCopied(Blocked::NeedsPermission));
         assert!(fake.log().is_empty());
     }
 
     #[test]
-    fn v_key_follows_the_layout() {
-        let qwerty = |code| (code == 9).then_some('v');
-        assert_eq!(find_v_key(qwerty), Some(9));
-        // Dvorak puts V where US keyboards have the period.
-        let dvorak = |code| (code == 47).then_some('V');
-        assert_eq!(find_v_key(dvorak), Some(47));
-        assert_eq!(find_v_key(|_| None), None);
-        assert_eq!(find_v_key(|_| Some('x')), None);
+    fn a_copy_is_reported_once_it_has_content() {
+        let mut fake = Fake::new();
+        fake.front.set(Some(TARGET_PID));
+        fake.fills_after = Some(Duration::from_millis(100));
+        assert_eq!(copy(&fake), Copied::Changed);
+        assert_eq!(fake.log(), ["type"]);
+        assert_eq!(fake.slept.get(), SETTLE + Duration::from_millis(100) + POLL);
     }
 
     #[test]
-    fn a_failed_lookup_resets_to_the_us_key() {
-        store_v_key(Some(47));
-        assert_eq!(V_KEY.load(Ordering::Relaxed), 47);
-        store_v_key(None);
-        assert_eq!(V_KEY.load(Ordering::Relaxed), ANSI_V);
+    fn a_copy_without_content_is_reported_as_nothing() {
+        for clears in [false, true] {
+            let mut fake = Fake::new();
+            fake.front.set(Some(TARGET_PID));
+            fake.clears = clears;
+            fake.fills_after = None;
+            assert_eq!(copy(&fake), Copied::Nothing);
+            assert_eq!(fake.slept.get(), SETTLE + Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn the_real_clipboard_is_empty_until_it_has_types() {
+        let before = clipboard::change_count();
+        NSPasteboard::generalPasteboard().clearContents();
+        assert_ne!(clipboard::change_count(), before);
+        assert!(clipboard::is_empty());
+        let text = hoardling_core::Format {
+            name: "text/plain".into(),
+            data: b"hi".to_vec(),
+        };
+        clipboard::write(&[text]).unwrap();
+        assert!(!clipboard::is_empty());
+    }
+
+    #[test]
+    fn a_blocked_copy_types_nothing() {
+        let mut fake = Fake::new();
+        fake.activation_works = false;
+        assert_eq!(copy(&fake), Copied::NotSent(Blocked::NotInFront));
+        fake.trusted = false;
+        assert_eq!(copy(&fake), Copied::NotSent(Blocked::NeedsPermission));
+        assert!(fake.typed.borrow().is_empty());
+    }
+
+    #[test]
+    fn chords_carry_the_modifiers_down_at_each_step() {
+        let command = CGEventFlags::MaskCommand;
+        let shift = CGEventFlags::MaskShift;
+        let none = CGEventFlags::empty();
+        assert_eq!(
+            chord_steps(&keys(&["Shift+Cmd+V", "Insert"]), None).unwrap(),
+            [
+                step(0x38, false, shift),
+                step(0x37, false, shift | command),
+                step(9, false, shift | command),
+                step(9, true, shift | command),
+                step(0x37, true, shift),
+                step(0x38, true, none),
+                step(0x72, false, none),
+                step(0x72, true, none),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unusable_keystroke_is_an_error_before_anything_happens() {
+        let fake = Fake::new();
+        for texts in [&["Cmd+V", "F21"][..], &["Cmd+?"], &[]] {
+            assert!(paste_into(&fake, Some(TARGET_PID), &keys(texts)).is_err());
+        }
+        assert!(fake.log().is_empty());
+    }
+
+    #[test]
+    fn held_keys_are_released_without_being_pressed_again() {
+        let chords = chord_steps(&[Keystroke::PASTE], None).unwrap();
+        let none = CGEventFlags::empty();
+        // Right Shift, V and an unrelated key are down.
+        let released = releases(&chords, |code| [0x3C, 9, 0x24].contains(&code));
+        assert_eq!(released, [step(0x3C, true, none), step(9, true, none)]);
+        assert!(releases(&chords, |_| false).is_empty());
+    }
+
+    #[test]
+    fn only_a_composing_input_method_is_refused() {
+        assert!(composes(false, false));
+        // A Russian layout, and the letters mode of a Japanese input method.
+        assert!(!composes(true, false) && !composes(false, true));
+    }
+
+    #[test]
+    fn letters_follow_the_layout() {
+        let mut dvorak: Layout = [None; 0x33];
+        dvorak[47] = Some('v');
+        assert_eq!(key_typing('v', Some(&dvorak)), Some(47));
+        // Not on this layout, so the US place is the best guess for a digit
+        // and there is none for punctuation.
+        assert_eq!(key_typing('1', Some(&dvorak)), Some(18));
+        assert_eq!(key_typing(';', Some(&dvorak)), None);
+    }
+
+    #[test]
+    fn without_a_layout_keys_are_those_of_a_us_keyboard() {
+        assert_eq!(US_KEYS.chars().count(), 0x33);
+        for (c, code) in [
+            ('a', 0),
+            ('v', 9),
+            ('b', 11),
+            ('0', 29),
+            (';', 41),
+            ('.', 47),
+            ('`', 50),
+        ] {
+            assert_eq!(key_typing(c, None), Some(code), "{c}");
+        }
+        assert_eq!(key_typing('?', None), None);
     }
 
     #[test]
@@ -420,7 +817,22 @@ mod tests {
 
     #[test]
     fn real_paste_with_nothing_remembered_types_nothing() {
-        let result = paste_with(&System, None).unwrap();
+        let result = paste_into(&System, None, &[Keystroke::PASTE]).unwrap();
         assert_ne!(result, Pasted::Sent);
+    }
+
+    #[test]
+    fn the_target_is_named_by_its_bundle() {
+        *lock_target() = None;
+        assert_eq!(target_app(), None);
+        let apps = NSWorkspace::sharedWorkspace().runningApplications();
+        let app = apps
+            .iter()
+            .find(|app| app.bundleIdentifier().is_some())
+            .expect("the desktop session runs some app");
+        *lock_target() = Some(app.processIdentifier());
+        let name = target_app();
+        *lock_target() = None;
+        assert_eq!(name, app.bundleIdentifier().map(|id| id.to_string()));
     }
 }

@@ -15,8 +15,8 @@ const FLAG_TITLE: u8 = 4;
 const FLAGS_KNOWN: u8 = FLAG_KEEP | FLAG_SOURCE | FLAG_TITLE;
 
 const MAX_FORMAT_BYTES: u64 = 1 << 30;
-const MAX_FORMATS: usize = 256;
-const MAX_GROUP_LEVELS: usize = 64;
+pub(crate) const MAX_FORMATS: usize = 256;
+pub(crate) const MAX_GROUP_LEVELS: usize = 64;
 const MAX_NAME_BYTES: u32 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -512,8 +512,31 @@ mod tests {
         b
     }
 
+    // Remembers the largest buffer it was asked to fill.
+    struct Watched<'a> {
+        bytes: &'a [u8],
+        largest: &'a std::cell::Cell<usize>,
+    }
+
+    impl Read for Watched<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.largest.set(self.largest.get().max(buf.len()));
+            self.bytes.read(buf)
+        }
+    }
+
     #[test]
     fn huge_length_does_not_allocate() {
+        let largest = std::cell::Cell::new(0);
+        let bytes = &crafted(1, MAX_FORMAT_BYTES, b"abcd")[..];
+        let watched = Watched {
+            bytes,
+            largest: &largest,
+        };
+        assert!(Reader::new(watched).unwrap().next().unwrap().is_err());
+        // Catches `vec![0; claimed]`, which the reader would be asked to fill, but not a capacity.
+        assert!(largest.get() < 1 << 20, "{}", largest.get());
+
         // claims just under the limit but supplies 4 bytes
         let items = read_all(&crafted(1, MAX_FORMAT_BYTES, b"abcd"));
         assert!(matches!(items[0], Err(ArchiveError::Truncated)));
@@ -548,5 +571,78 @@ mod tests {
         e.title = Some("x".repeat(MAX_NAME_BYTES as usize + 1));
         let mut w = Writer::new(Vec::new()).unwrap();
         assert!(w.add(&e).is_err());
+    }
+
+    // An entry with no formats, so that each test can change one thing.
+    fn entry_with(levels: u8, names: &[&[u8]]) -> Vec<u8> {
+        let mut body = 0i64.to_le_bytes().to_vec();
+        body.extend([0, levels]);
+        for name in names {
+            body.extend((name.len() as u32).to_le_bytes());
+            body.extend(*name);
+        }
+        body.extend(0u16.to_le_bytes());
+        let mut file = write_all(&[]);
+        file.truncate(MAGIC.len() + 4);
+        file.push(TAG_ENTRY);
+        file.extend(&body);
+        file.extend(blake3::hash(&body).as_bytes());
+        file.push(TAG_END);
+        file.extend(1u64.to_le_bytes());
+        file
+    }
+
+    #[test]
+    fn group_levels_and_names_are_limited_on_reading() {
+        let name: &[u8] = b"g";
+        let deepest = vec![name; MAX_GROUP_LEVELS];
+        assert!(read_all(&entry_with(64, &deepest))[0].is_ok());
+        let items = read_all(&entry_with(65, &[]));
+        assert!(matches!(
+            items[0],
+            Err(ArchiveError::TooLarge("group depth"))
+        ));
+
+        let longest = vec![b'a'; 64 * 1024];
+        assert!(read_all(&entry_with(1, &[&longest]))[0].is_ok());
+        let longer = vec![b'a'; 64 * 1024 + 1];
+        let items = read_all(&entry_with(1, &[&longer]));
+        assert!(matches!(items[0], Err(ArchiveError::TooLarge("name"))));
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_is_reported() {
+        let items = read_all(&entry_with(1, &[b"\xff"]));
+        assert!(matches!(
+            items[0],
+            Err(ArchiveError::Corrupt("text is not valid UTF-8"))
+        ));
+    }
+
+    #[test]
+    fn a_wrong_end_count_is_reported() {
+        let mut bytes = write_all(&[bare()]);
+        let at = bytes.len() - 8;
+        bytes[at] = 2;
+        let items = read_all(&bytes);
+        assert!(matches!(
+            items[1],
+            Err(ArchiveError::Corrupt("entry count does not match"))
+        ));
+    }
+
+    #[test]
+    fn version_0_is_no_archive_and_reserved_or_trailing_bytes_are_ignored() {
+        let mut bytes = write_all(&[bare()]);
+        bytes[10..12].copy_from_slice(&[7, 7]);
+        bytes.extend(b"more");
+        let items = read_all(&bytes);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].is_ok());
+        bytes[8..10].copy_from_slice(&[0, 0]);
+        assert!(matches!(
+            Reader::new(&bytes[..]),
+            Err(ArchiveError::NotAnArchive)
+        ));
     }
 }

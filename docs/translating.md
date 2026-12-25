@@ -1,0 +1,77 @@
+# Translating Hoardling
+
+## What can be translated today
+
+The names and descriptions of the commands and settings, the headings of the settings screen
+and one counted sentence. All other sentences of the program are still English and cannot be
+translated yet. The program does not show any translation until the new text module is
+connected to the window. The translations have not been checked by native speakers.
+
+## For translators
+
+You need no programming and no tools beyond a text editor.
+
+1. Take a copy of
+   [`de.toml`](../crates/app/lang/de.toml), the German file.
+2. Name the copy after your language code, such as `fr.toml` or `pt.toml`.
+3. Save it as UTF-8.
+4. Replace the German texts between the quotes with yours. The English texts are in
+   [`help.rs`](../crates/app/src/help.rs) and [`en.toml`](../crates/app/lang/en.toml). For
+   `[help.paste]`, search `help.rs` for `"paste"`: the two texts after it are the label and
+   the description. The names of the areas stand near the top.
+5. Open an issue and attach the file.
+
+In the file:
+
+    [help.paste]
+    label = "Einfügen"
+    text = "Fügt die ausgewählten Clips ..."
+
+- Change only what is between the quotes. The lines in square brackets and the words before
+  `=` stay as they are.
+- Keep names in braces, such as `{count}`, exactly as they are. You may move them.
+- Do not translate what people type: `kind:image`, `since:3d`, `is:kept`, `in:`, `app:`,
+  `hoardling show` and the other commands. The command line entries have no `label` for this
+  reason.
+- Where a text names another command, use the name you gave that command.
+- Write a backslash as `\\` and a double quote as `\"`.
+- `[say.clips]` holds one line for each plural form, such as `one` for one clip and `other`
+  for several. If your language has more forms, say so in the issue.
+
+## For the maintainer
+
+### Adding a language
+
+1. Put the file in `crates/app/lang/<code>.toml`.
+2. Add one line for it to `LANGUAGES` in `crates/app/src/lang.rs`.
+3. For a language other than English or German, add its plural rule to `plural` in the same
+   file, from the
+   [Unicode plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html).
+   A form that stands for more than one number must not leave out `{count}`; the check allows
+   that for `zero`, `one` and `two`, so change it if your rule needs that.
+4. Run the check.
+
+### The check
+
+    cargo test -p hoardling --lib lang:: -- --nocapture
+
+It fails for a key that nothing uses, a value that is not text in quotes, a lost or misspelt
+name in braces and a file that is not valid. It lists missing texts without failing, in the
+form the file uses, with the English text. Put them at the end of the file. If a heading in
+square brackets is already in the file, put the lines under that one, because a heading may
+stand only once. Replace the English before you save, because the check would count it as
+translated.
+
+A key in `[say]` must not end in `.one` or `.other` unless it is a plural form.
+
+### Before a release
+
+The check does not notice that an English text changed after it was translated.
+
+1. List the changes, and update the translations of what changed:
+
+        git diff <last release> -- crates/app/src/help.rs crates/app/lang/en.toml
+
+2. Make missing texts fail too:
+
+        HOARDLING_LANG_COMPLETE=1 cargo test -p hoardling --lib lang::

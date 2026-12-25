@@ -6,40 +6,36 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hoardling_core::{Capture, Format, Origin};
 use windows::Win32::Foundation::{
-    CloseHandle, GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows::Win32::System::DataExchange::{
-    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, EnumClipboardFormats,
-    GetClipboardData, GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber,
-    OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
+    AddClipboardFormatListener, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber,
+    RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, IsHungAppWindow, RegisterClassW,
-    SetWindowLongPtrW, WM_CLIPBOARDUPDATE, WNDCLASSW,
+    GetWindowLongPtrW, HWND_MESSAGE, IsHungAppWindow, RegisterClassW, SetWindowLongPtrW,
+    WM_CLIPBOARDUPDATE, WNDCLASSW,
 };
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{PCWSTR, w};
 
+use super::owner::{OpenedClipboard, executable, file_name, process_of};
 use crate::Error;
 
 const CF_DIB: u32 = 8;
-const CF_UNICODETEXT: u32 = 13;
+pub(super) const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
 const CF_DIBV5: u32 = 17;
 const REGISTERED: std::ops::RangeInclusive<u32> = 0xC000..=0xFFFF;
 
 const MAX_FORMAT_BYTES: usize = 64 << 20;
 const MAX_TOTAL_BYTES: usize = 128 << 20;
-const OPEN_TRIES: u32 = 10;
-const OPEN_WAIT: Duration = Duration::from_millis(20);
 // Covers the open retries plus a slow owner rendering or releasing its data.
 const DEADLINE: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
@@ -123,30 +119,6 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
-}
-
-struct OpenClipboardGuard;
-
-impl OpenClipboardGuard {
-    fn acquire(owner: Option<HWND>) -> Result<Self, Error> {
-        for attempt in 0..OPEN_TRIES {
-            if unsafe { OpenClipboard(owner) }.is_ok() {
-                return Ok(Self);
-            }
-            if attempt + 1 < OPEN_TRIES {
-                thread::sleep(OPEN_WAIT);
-            }
-        }
-        Err(Error::Busy)
-    }
-}
-
-impl Drop for OpenClipboardGuard {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseClipboard();
-        }
-    }
 }
 
 struct RawFormat {
@@ -259,10 +231,7 @@ fn run_with_deadline<T: Send + 'static>(
 }
 
 fn snapshot(ids: &Ids, cancelled: &AtomicBool) -> Result<Option<Snapshot>, Error> {
-    // Without an owner window every opener counts as the same one, so two
-    // programs could hold the clipboard at once.
-    let owner = OwnerWindow::create()?;
-    let _open = OpenClipboardGuard::acquire(Some(owner.0))?;
+    let _open = OpenedClipboard::acquire()?;
     let available = list_formats();
     if available.is_empty() {
         return Ok(None);
@@ -392,38 +361,12 @@ fn copy_format(id: u32, limit: usize) -> Option<Vec<u8>> {
 }
 
 fn source_app() -> Option<String> {
+    let program = |window| file_name(&executable(process_of(window)?)?);
     unsafe {
         let owner = GetClipboardOwner().ok();
         owner
-            .and_then(executable_of_window)
-            .or_else(|| executable_of_window(GetForegroundWindow()))
-    }
-}
-
-fn executable_of_window(window: HWND) -> Option<String> {
-    if window.0.is_null() {
-        return None;
-    }
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(window, Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let queried = QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        );
-        let _ = CloseHandle(process);
-        queried.ok()?;
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        let name = path.rsplit('\\').next()?;
-        (!name.is_empty()).then(|| name.to_string())
+            .and_then(program)
+            .or_else(|| program(GetForegroundWindow()))
     }
 }
 
@@ -496,9 +439,7 @@ pub fn write(formats: &[Format]) -> Result<(), Error> {
 
 fn put_items(ids: &Ids, items: &[(u32, Vec<u8>)], cancelled: &AtomicBool) -> Result<(), Error> {
     let stopped = || cancelled.load(Ordering::SeqCst);
-    // EmptyClipboard only lets us set data when the clipboard has an owner window.
-    let owner = OwnerWindow::create()?;
-    let _open = OpenClipboardGuard::acquire(Some(owner.0))?;
+    let _open = OpenedClipboard::acquire()?;
     if stopped() {
         return Err(Error::Busy);
     }
@@ -552,7 +493,7 @@ fn prepare(format: &Format, ids: &Ids, items: &mut Vec<(u32, Vec<u8>)>) {
     }
 }
 
-fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
+pub(super) fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
     unsafe {
         let global = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1))
             .map_err(|e| os_error("cannot allocate clipboard memory", e))?;
@@ -570,40 +511,6 @@ fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-struct OwnerWindow(HWND);
-
-impl OwnerWindow {
-    fn create() -> Result<Self, Error> {
-        let window = unsafe {
-            CreateWindowExW(
-                Default::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                Default::default(),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                None,
-                None,
-            )
-        };
-        window
-            .map(Self)
-            .map_err(|e| os_error("cannot create the clipboard owner window", e))
-    }
-}
-
-impl Drop for OwnerWindow {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DestroyWindow(self.0);
-        }
-    }
 }
 
 type Callback = Box<dyn Fn()>;
@@ -711,42 +618,9 @@ unsafe extern "system" fn window_proc(
 
 // Pure data conversion, kept free of Win32 calls so it can be tested anywhere.
 mod convert {
-    use std::fmt::Write as _;
-
-    const MAX_PIXELS: u64 = 32 << 20;
-    const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-
-    pub fn is_png(data: &[u8]) -> bool {
-        data.starts_with(&PNG_SIGNATURE)
-    }
-
-    pub fn trim_nul(data: &[u8]) -> &[u8] {
-        let end = data.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-        &data[..end]
-    }
-
-    fn u16_at(d: &[u8], at: usize) -> Option<u16> {
-        Some(u16::from_le_bytes(*d.get(at..)?.first_chunk()?))
-    }
-
-    fn u32_at(d: &[u8], at: usize) -> Option<u32> {
-        Some(u32::from_le_bytes(*d.get(at..)?.first_chunk()?))
-    }
-
-    fn i32_at(d: &[u8], at: usize) -> Option<i32> {
-        Some(i32::from_le_bytes(*d.get(at..)?.first_chunk()?))
-    }
-
-    pub fn utf16_text(data: &[u8]) -> String {
-        let units: Vec<u16> = data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .take_while(|&u| u != 0)
-            .collect();
-        String::from_utf16_lossy(&units)
-    }
+    pub use hoardling_core::windows_formats::{
+        MAX_PIXELS, dib_to_png, hdrop_to_uris, html_fragment, is_png, trim_nul, utf16_text,
+    };
 
     const HTML_PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";
     const HTML_SUFFIX: &str = "<!--EndFragment-->\r\n</body>\r\n</html>";
@@ -769,67 +643,6 @@ mod convert {
         out.extend_from_slice(HTML_SUFFIX.as_bytes());
         out.push(0);
         out
-    }
-
-    fn header_number(data: &[u8], key: &str) -> Option<usize> {
-        let head = &data[..data.len().min(1024)];
-        let at = head.windows(key.len()).position(|w| w == key.as_bytes())? + key.len();
-        let digits: Vec<u8> = head[at..]
-            .iter()
-            .copied()
-            .skip_while(|b| *b == b' ')
-            .take_while(u8::is_ascii_digit)
-            .collect();
-        std::str::from_utf8(&digits).ok()?.parse().ok()
-    }
-
-    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-        hay.windows(needle.len()).position(|w| w == needle)
-    }
-
-    pub fn html_fragment(data: &[u8]) -> Option<Vec<u8>> {
-        let data = trim_nul(data);
-        let by_offsets = header_number(data, "StartFragment:")
-            .zip(header_number(data, "EndFragment:"))
-            .filter(|(s, e)| s <= e && *e <= data.len())
-            .map(|(s, e)| &data[s..e]);
-        let fragment = by_offsets.or_else(|| {
-            const START: &[u8] = b"<!--StartFragment-->";
-            let from = find(data, START)? + START.len();
-            let len = find(&data[from..], b"<!--EndFragment-->")?;
-            Some(&data[from..from + len])
-        })?;
-        Some(String::from_utf8_lossy(fragment).into_owned().into_bytes())
-    }
-
-    pub fn hdrop_to_uris(data: &[u8], ansi: &dyn Fn(&[u8]) -> String) -> Option<String> {
-        let list_at = u32_at(data, 0)? as usize;
-        let wide = u32_at(data, 16)? != 0;
-        if list_at < 20 || list_at > data.len() {
-            return None;
-        }
-        let list = &data[list_at..];
-        let mut paths = Vec::new();
-        if wide {
-            let units: Vec<u16> = list
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes(*c))
-                .collect();
-            for path in units.split(|&u| u == 0).take_while(|p| !p.is_empty()) {
-                paths.push(String::from_utf16_lossy(path));
-            }
-        } else {
-            for path in list.split(|&b| b == 0).take_while(|p| !p.is_empty()) {
-                paths.push(ansi(path));
-            }
-        }
-        if paths.is_empty() {
-            return None;
-        }
-        let uris: Vec<String> = paths.iter().map(|p| path_to_uri(p)).collect();
-        Some(uris.join("\r\n"))
     }
 
     pub fn uris_to_hdrop(list: &str) -> Option<Vec<u8>> {
@@ -856,19 +669,6 @@ mod convert {
         Some(out)
     }
 
-    fn percent_encode(text: &str, out: &mut String) {
-        for b in text.bytes() {
-            match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                    out.push(b as char)
-                }
-                _ => {
-                    let _ = write!(out, "%{b:02X}");
-                }
-            }
-        }
-    }
-
     fn percent_decode(text: &str) -> Option<String> {
         let bytes = text.as_bytes();
         let mut out = Vec::with_capacity(bytes.len());
@@ -885,25 +685,6 @@ mod convert {
         }
         let decoded = String::from_utf8(out).ok()?;
         (!decoded.contains('\0')).then_some(decoded)
-    }
-
-    pub fn path_to_uri(path: &str) -> String {
-        let slashed = path.replace('\\', "/");
-        let mut uri = String::from("file:");
-        if let Some(unc) = slashed.strip_prefix("//") {
-            uri.push_str("//");
-            percent_encode(unc, &mut uri);
-            return uri;
-        }
-        uri.push_str("///");
-        let bytes = slashed.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            uri.push_str(&slashed[..2]);
-            percent_encode(&slashed[2..], &mut uri);
-        } else {
-            percent_encode(&slashed, &mut uri);
-        }
-        uri
     }
 
     pub fn uri_to_path(uri: &str) -> Option<String> {
@@ -927,191 +708,6 @@ mod convert {
                 path.replace('/', "\\")
             ))
         }
-    }
-
-    struct Masks {
-        red: u32,
-        green: u32,
-        blue: u32,
-        alpha: u32,
-    }
-
-    fn scale(value: u32, mask: u32) -> u8 {
-        if mask == 0 {
-            return 0;
-        }
-        let shift = mask.trailing_zeros();
-        let max = (1u64 << (mask >> shift).count_ones()) - 1;
-        let part = u64::from((value & mask) >> shift);
-        ((part * 255 + max / 2) / max).min(255) as u8
-    }
-
-    pub fn dib_to_png(d: &[u8]) -> Option<Vec<u8>> {
-        let header = u32_at(d, 0)? as usize;
-        if !matches!(header, 40 | 52 | 56 | 108 | 124) {
-            return None;
-        }
-        let width = i32_at(d, 4)?;
-        let height = i32_at(d, 8)?;
-        let bpp = u32::from(u16_at(d, 14)?);
-        let compression = u32_at(d, 16)?;
-        let colors_used = u64::from(u32_at(d, 32)?);
-        if width <= 0
-            || height == 0
-            || height == i32::MIN
-            || !matches!(bpp, 1 | 4 | 8 | 16 | 24 | 32)
-        {
-            return None;
-        }
-        let top_down = height < 0;
-        let (w, h) = (width as u32 as u64, u64::from(height.unsigned_abs()));
-        if w * h > MAX_PIXELS {
-            return None;
-        }
-
-        let masks = match compression {
-            0 => match bpp {
-                16 => Masks {
-                    red: 0x7C00,
-                    green: 0x03E0,
-                    blue: 0x001F,
-                    alpha: 0,
-                },
-                32 => Masks {
-                    red: 0xFF0000,
-                    green: 0xFF00,
-                    blue: 0xFF,
-                    alpha: 0,
-                },
-                _ => Masks {
-                    red: 0,
-                    green: 0,
-                    blue: 0,
-                    alpha: 0,
-                },
-            },
-            3 if bpp == 16 || bpp == 32 => {
-                let alpha = if header >= 56 { u32_at(d, 52)? } else { 0 };
-                let masks = Masks {
-                    red: u32_at(d, 40)?,
-                    green: u32_at(d, 44)?,
-                    blue: u32_at(d, 48)?,
-                    alpha,
-                };
-                if masks.red == 0 || masks.green == 0 || masks.blue == 0 {
-                    return None;
-                }
-                masks
-            }
-            _ => return None,
-        };
-
-        let mask_bytes = if header == 40 && compression == 3 {
-            12
-        } else {
-            0
-        };
-        let entries = match colors_used {
-            0 if bpp <= 8 => 1u64 << bpp,
-            n => n,
-        };
-        let palette_at = (header + mask_bytes) as u64;
-        let pixels_at = palette_at + entries * 4;
-        let stride = (w * u64::from(bpp)).div_ceil(32) * 4;
-        if pixels_at + stride * h > d.len() as u64 {
-            return None;
-        }
-        let palette: Vec<&[u8]> = if bpp <= 8 {
-            let table = &d[palette_at as usize..pixels_at as usize];
-            table
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .take(1 << bpp)
-                .map(|c| c.as_slice())
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let (w, h) = (w as usize, h as usize);
-        let (stride, pixels_at) = (stride as usize, pixels_at as usize);
-        let mut rgba = Vec::new();
-        rgba.try_reserve_exact(w * h * 4).ok()?;
-        let mut saw_alpha = false;
-        for y in 0..h {
-            let source = if top_down { y } else { h - 1 - y };
-            let row = &d[pixels_at + source * stride..][..stride];
-            for x in 0..w {
-                let pixel = match bpp {
-                    1 | 4 | 8 => {
-                        let bit = x * bpp as usize;
-                        let shift = 8 - bpp as usize - bit % 8;
-                        let index = usize::from(row[bit / 8] >> shift) & ((1 << bpp) - 1);
-                        let c = palette.get(index).copied().unwrap_or(&[0, 0, 0, 0]);
-                        [c[2], c[1], c[0], 255]
-                    }
-                    24 => [row[x * 3 + 2], row[x * 3 + 1], row[x * 3], 255],
-                    _ => {
-                        let value = if bpp == 16 {
-                            u32::from(u16::from_le_bytes([row[x * 2], row[x * 2 + 1]]))
-                        } else {
-                            u32::from_le_bytes([
-                                row[x * 4],
-                                row[x * 4 + 1],
-                                row[x * 4 + 2],
-                                row[x * 4 + 3],
-                            ])
-                        };
-                        let alpha = if masks.alpha != 0 {
-                            scale(value, masks.alpha)
-                        } else {
-                            255
-                        };
-                        saw_alpha |= alpha != 0;
-                        [
-                            scale(value, masks.red),
-                            scale(value, masks.green),
-                            scale(value, masks.blue),
-                            alpha,
-                        ]
-                    }
-                };
-                rgba.extend_from_slice(&pixel);
-            }
-        }
-        // Many programs leave the alpha byte of a 32-bit bitmap at zero.
-        if masks.alpha != 0 && !saw_alpha {
-            rgba.as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .for_each(|p| p[3] = 255);
-        }
-        encode_png(w as u32, h as u32, rgba)
-    }
-
-    fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<u8>> {
-        let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
-        let (color, data) = if opaque {
-            let rgb = rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|p| [p[0], p[1], p[2]])
-                .collect();
-            (png::ColorType::Rgb, rgb)
-        } else {
-            (png::ColorType::Rgba, rgba)
-        };
-        let mut out = Vec::new();
-        let mut encoder = png::Encoder::new(&mut out, width, height);
-        encoder.set_color(color);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut writer = encoder.write_header().ok()?;
-        writer.write_image_data(&data).ok()?;
-        writer.finish().ok()?;
-        Some(out)
     }
 
     pub fn png_to_dibv5(data: &[u8]) -> Option<Vec<u8>> {
@@ -1169,6 +765,11 @@ mod convert {
             }
         }
         Some(out)
+    }
+
+    #[cfg(test)]
+    fn u32_at(d: &[u8], at: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(*d.get(at..)?.first_chunk()?))
     }
 
     #[cfg(test)]

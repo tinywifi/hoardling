@@ -343,7 +343,7 @@ fn short_and_long_queries_see_the_same_text() {
 fn hostile_store(clips: usize) -> Store {
     let mut store = Store::in_memory().unwrap();
     for i in 0..clips {
-        let body = "a".repeat(200_000) + &i.to_string();
+        let body = format!("{}{i}", "a".repeat(200_000));
         store.add(&clip(&body, None, NOW + i as i64)).unwrap();
     }
     store
@@ -544,10 +544,14 @@ fn a_slow_clip_does_not_hide_the_ones_after_it() {
     let q = Query::parse("/[a-f]*a[a-f]{20}z|^abz$/", NOW, 0).unwrap();
 
     store.set_search_budget(Duration::from_secs(600));
-    let started = Instant::now();
-    assert!(!store.search_report(&q, 10).unwrap().cut_short);
+    // The first search is slower, because it also prepares the pattern.
+    let took = [(); 2].map(|_| {
+        let started = Instant::now();
+        assert!(!store.search_report(&q, 10).unwrap().cut_short);
+        started.elapsed()
+    });
     // Too little for all of the long clip, enough to find that out.
-    store.set_search_budget(started.elapsed() / 2);
+    store.set_search_budget(took[0].min(took[1]) / 4);
 
     let report = store.search_report(&q, 10).unwrap();
     assert!(report.cut_short);

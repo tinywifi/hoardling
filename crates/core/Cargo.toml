@@ -10,10 +10,13 @@ license.workspace = true
 default = ["store"]
 store = ["dep:rusqlite"]
 scripts = ["dep:rhai"]
+ditto = ["dep:rusqlite", "dep:tempfile", "windows-formats"]
+windows-formats = ["dep:png"]
 
 [dependencies]
 blake3.workspace = true
 getrandom.workspace = true
+png = { workspace = true, optional = true }
 qrcode.workspace = true
 regex.workspace = true
 regex-automata.workspace = true
@@ -21,8 +24,13 @@ rhai = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 serde.workspace = true
 similar.workspace = true
+tempfile = { workspace = true, optional = true }
 unicode-normalization.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "ditto"
+required-features = ["ditto"]
