@@ -49,7 +49,8 @@ semver = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 similar = { version = "3.3", default-features = false, features = ["std"] }
-slint = { version = "1.19", default-features = false, features = ["accessibility", "backend-winit", "compat-1-18", "renderer-software", "std"] }
+# The access to the events of winit can change with every minor version.
+slint = { version = "~1.19", default-features = false, features = ["accessibility", "backend-winit", "compat-1-18", "renderer-software", "std", "unstable-winit-030"] }
 slint-build = { version = "1.19", default-features = false, features = ["compat-1-18"] }
 # Snow does not build without a cipher and a curve of its own, though sync brings both.
 snow = { version = "0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }

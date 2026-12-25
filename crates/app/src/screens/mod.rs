@@ -16,6 +16,7 @@ pub mod text;
 pub mod transfer;
 pub mod unlock;
 
+use crate::keys::Stroke;
 use crate::lang::Lang;
 use crate::view::View;
 use crate::{KeyHint, MainWindow, Screen};
@@ -69,6 +70,12 @@ pub trait Page: Any {
 
     /// A command of the key map. `false` when it has no place here.
     fn run(&self, _: &MainWindow, _id: &str, _held: bool) -> bool {
+        false
+    }
+
+    /// Every key while this page records one, before anything else gets it. Modifiers come too, and a
+    /// hotkey of ours as a press and a release. `false` when it records none.
+    fn record(&self, _: &Rc<View>, _: &MainWindow, _: Stroke) -> bool {
         false
     }
 

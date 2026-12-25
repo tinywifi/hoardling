@@ -5,6 +5,8 @@ mod desk;
 use desk::*;
 use hoardling::commands::LISTS;
 use hoardling::help;
+use hoardling::hotkeys::{Press, record_window};
+use hoardling::keys::Stroke;
 use hoardling::lang::Lang;
 use hoardling::screens::commands::{answer, fitting};
 use hoardling::screens::{Head, News, Page};
@@ -12,7 +14,7 @@ use hoardling::settings::Settings;
 use hoardling::view::View;
 use hoardling::worker::Job;
 use hoardling::{
-    Commands, Frame, KeyHint, MainWindow, Screen, SettingKind, SettingLine, SettingRow,
+    Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine, SettingRow,
 };
 use hoardling::{SettingsSection, help::Control};
 use hoardling_core::Store;
@@ -118,6 +120,8 @@ struct Probe {
     left: Cell<u32>,
     answers: RefCell<Vec<&'static str>>,
     news: RefCell<Vec<News>>,
+    records: Cell<bool>,
+    strokes: RefCell<Vec<String>>,
     /// Goes up in the history when the page is left.
     saved: Arc<AtomicU32>,
 }
@@ -146,6 +150,16 @@ impl Page for Probe {
 
     fn stays(&self) -> bool {
         self.works.get()
+    }
+
+    fn record(&self, _: &Rc<View>, _: &MainWindow, stroke: Stroke) -> bool {
+        self.strokes.borrow_mut().push(match stroke {
+            Stroke::Down { press, repeat } => {
+                format!("down {} {} {repeat}", press.code, press.ctrl)
+            }
+            Stroke::Up(code) => format!("up {code}"),
+        });
+        self.records.get()
     }
 
     fn follow(&self, _: &Rc<View>, _: &MainWindow, news: News) {
@@ -641,6 +655,91 @@ fn a_question_goes_back_to_the_screen_that_asked() {
     app.press(Key::Return);
     app.arrived(Screen::Rules);
     assert_eq!(*told.borrow(), "Blue pen by pen bl");
+}
+
+fn plain(code: &str) -> Press<'_> {
+    Press {
+        code,
+        ..Press::default()
+    }
+}
+
+#[test]
+fn no_key_of_the_window_runs_while_one_is_recorded() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Keys);
+    assert!(!app.view.on_press(plain("Escape"), false));
+
+    let window = app.window();
+    let list = window.global::<KeyList>();
+    list.set_recording("window/delete".into());
+    for code in ["Escape", "Tab", "Enter", "KeyA", "ControlLeft"] {
+        assert!(app.view.on_press(plain(code), false), "{code}");
+        assert!(app.view.on_release(code), "{code}");
+    }
+    app.view.on_event(HOTKEY);
+    assert!(app.view.is_open());
+
+    list.set_recording("".into());
+    assert!(!app.view.on_release("Escape"));
+    app.view.on_event(HOTKEY);
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_hotkey_is_recorded_as_a_press_and_a_release() {
+    let mut settings = Settings::default();
+    settings.hotkey = "Ctrl+Shift+Num5".into();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    let page = probe(&app);
+    page.records.set(true);
+    app.view.on_event(HOTKEY);
+    assert_eq!(
+        *page.strokes.borrow(),
+        ["down Numpad5 true false", "up Numpad5"]
+    );
+}
+
+#[test]
+fn the_window_knows_every_key_that_the_recorder_takes() {
+    // Slint tells neither the number pad from the digits, nor what a key with Shift is without it.
+    let keys = [
+        ("Numpad5", "5", false),
+        ("Digit1", "!", true),
+        ("Digit1", "1", true),
+    ];
+    for (code, text, shift) in keys {
+        let press = Press {
+            code,
+            shift,
+            ctrl: true,
+            ..Press::default()
+        };
+        let chord = record_window("delete", press).unwrap().unwrap().chord;
+        let mut settings = Settings::default();
+        settings.keys.bind("delete", Some(&chord)).unwrap();
+        let app = App::with(Store::in_memory().unwrap(), settings);
+        app.copy("one");
+        app.view.open();
+        app.until("the rows", |app| app.lines() == ["one"]);
+
+        assert!(!app.view.on_press(press, false));
+        if shift {
+            app.hold(Key::Shift);
+        }
+        // Slint says Control for Cmd on macOS.
+        app.hold(if cfg!(target_os = "macos") {
+            Key::Meta
+        } else {
+            Key::Control
+        });
+        app.view.on_press(press, false);
+        app.press(text);
+        assert_eq!(app.lines(), [""; 0], "{chord}");
+        app.wait();
+        assert_eq!(app.pastes(), 0);
+    }
 }
 
 #[test]

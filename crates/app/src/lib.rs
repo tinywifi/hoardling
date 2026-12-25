@@ -18,6 +18,7 @@ pub mod hotkeys;
 pub mod images;
 pub mod instance;
 pub mod keymap;
+pub mod keys;
 pub mod lang;
 pub mod log;
 pub mod notices;

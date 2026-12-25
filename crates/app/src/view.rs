@@ -5,8 +5,10 @@ use crate::cues;
 use crate::direction::is_rtl;
 use crate::health::{self, Health, HotkeyFault, Unlogged};
 use crate::help;
+use crate::hotkeys::Press;
 use crate::instance::{Answer, wait_for_the_end};
 use crate::keymap::readable;
+use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
 use crate::palette::{Applies, MOST_RECENT};
 use crate::preview::{Content, Preview};
@@ -239,6 +241,8 @@ pub struct View {
     /// The moves and the paste since the search began. They are meant for its rows, not for the
     /// ones that happen to be there still.
     waiting: RefCell<Vec<SharedString>>,
+    /// The key that is on its way through the window.
+    pressed: RefCell<Option<Pressed>>,
     /// The person has clicked a row since the search began, so the keys are for the rows they see.
     clicked: Cell<bool>,
     saying: Timer,
@@ -345,6 +349,7 @@ impl View {
             ticket: Cell::default(),
             search: Cell::default(),
             waiting: RefCell::default(),
+            pressed: RefCell::default(),
             clicked: Cell::default(),
             saying: Timer::default(),
             notice: RefCell::default(),
@@ -594,6 +599,7 @@ impl View {
         match event {
             Event::ClipboardChanged if self.paused.get() => {}
             Event::ClipboardChanged => self.clipboard.read(),
+            Event::Hotkey(id) if self.record_hotkey(id) => {}
             Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() => self.close(),
             Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
             Event::Hotkey(_) => {}
@@ -703,6 +709,7 @@ impl View {
         });
         let view = with.clone();
         window.on_dismissed(move || view(&|view| view.close()));
+        keys::listen(self, window.window());
         window.window().on_close_requested(move || {
             with(&|view| view.close());
             CloseRequestResponse::KeepWindowShown
@@ -1204,13 +1211,47 @@ impl View {
         }
     }
 
+    /// A key goes down, and nothing in the window has heard of it. `true` when nothing may.
+    pub fn on_press(self: &Rc<Self>, press: Press, repeat: bool) -> bool {
+        let recorded = self.record(Stroke::Down { press, repeat });
+        self.pressed.replace((!recorded).then(|| press.into()));
+        recorded
+    }
+
+    pub fn on_release(self: &Rc<Self>, code: &str) -> bool {
+        self.record(Stroke::Up(code))
+    }
+
+    fn record(self: &Rc<Self>, stroke: Stroke) -> bool {
+        let page = self.window().zip(self.page());
+        page.is_some_and(|(window, page)| page.record(self, &window, stroke))
+    }
+
+    fn record_hotkey(self: &Rc<Self>, id: u32) -> bool {
+        let keys = match id {
+            WINDOW_KEY => self.loaded.borrow().settings.hotkey.clone(),
+            WIN_V => "Win+V".into(),
+            _ => return false,
+        };
+        Pressed::of_hotkey(&keys).is_some_and(|pressed| {
+            let press = pressed.press();
+            let repeat = false;
+            self.record(Stroke::Down { press, repeat }) | self.record(Stroke::Up(press.code))
+        })
+    }
+
     fn on_key(self: &Rc<Self>, text: &str, held: &KeyboardModifiers, repeated: bool) -> bool {
         let is_escape = text == SharedString::from(Key::Escape).as_str();
+        let pressed = self.pressed.take();
         let command = if is_escape && self.shown() != Screen::Clips {
             Some("clear".to_string())
         } else {
-            let loaded = self.loaded.borrow();
-            loaded.settings.keys.pressed(text, held).map(str::to_string)
+            let keys = &self.loaded.borrow().settings.keys;
+            let by_key = pressed.as_ref().and_then(|p| keys.on_press(p.press()));
+            // Such as an arrow of the number pad, or a digit that needs Shift.
+            by_key
+                .or_else(|| keys.pressed(text, held))
+                .map(str::to_string)
         };
         let Some(id) = command else {
             return self.type_in_search(text, held);

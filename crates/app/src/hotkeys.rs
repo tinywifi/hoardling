@@ -802,7 +802,7 @@ fn chord_of(press: Press) -> Result<String, Refusal> {
 }
 
 // The punctuation keys: W3C name, the name in the settings and the Windows virtual key.
-const PUNCTUATION: [(&str, &str, u16); 11] = [
+pub(crate) const PUNCTUATION: [(&str, &str, u16); 11] = [
     ("Semicolon", ";", 0xba),
     ("Equal", "=", 0xbb),
     ("Comma", ",", 0xbc),

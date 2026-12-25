@@ -1,4 +1,5 @@
 use super::{Head, Page};
+use crate::keys::Stroke;
 use crate::lang::Lang;
 use crate::view::View;
 use crate::{KeyHint, MainWindow};
@@ -20,5 +21,9 @@ impl Page for Keys {
 
     fn keys(&self, _: &View, _: &MainWindow) -> Vec<KeyHint> {
         Vec::new()
+    }
+
+    fn record(&self, _: &Rc<View>, window: &MainWindow, _: Stroke) -> bool {
+        !window.global::<crate::KeyList>().get_recording().is_empty()
     }
 }
