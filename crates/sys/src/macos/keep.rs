@@ -7,8 +7,8 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardType};
 use objc2_foundation::{NSArray, NSString};
 
 use super::clipboard::{
-    self, Access, CONCEALED_TYPE, OWN_TYPE, PRIVATE_TYPES, Reads, Verdict, access_behavior,
-    access_denied, items_for, items_of, judge, put, set_data,
+    self, Access, CONCEALED_TYPE, OWN_TYPE, PRIVATE_TYPES, Reads, TRANSIENT_TYPE, Verdict,
+    access_behavior, access_denied, items_for, items_of, judge, put, set_data,
 };
 use super::origin;
 use super::paste::{self, Target};
@@ -114,7 +114,11 @@ fn bytes_of(item: &NSPasteboardItem, ty: &str, limit: usize, reads: &mut Reads) 
 /// empty.
 ///
 /// Our mark is added. Private marks are there again if they were there before, which
-/// is only possible for what we wrote ourselves, and then it stays on this Mac again.
+/// is only possible for what we wrote ourselves.
+///
+/// It always stays on this Mac, so it can no longer be pasted on the user's other
+/// devices. An app can ask for that when it copies, and nothing tells us that it did.
+/// Without it we would give away what that app has kept here.
 pub fn put_back(kept: &Kept) -> Result<i64, Error> {
     autoreleasepool(|_| {
         let item = |parts: &Item| {
@@ -125,9 +129,7 @@ pub fn put_back(kept: &Kept) -> Result<i64, Error> {
             }
             item
         };
-        let mut types = kept.0.iter().flatten().map(|(ty, _)| ty);
-        let only_here = types.any(|ty| ty == CONCEALED_TYPE);
-        put(kept.0.iter().map(item).collect(), only_here)
+        put(kept.0.iter().map(item).collect(), true)
     })
 }
 
@@ -138,14 +140,16 @@ pub fn write(formats: &[Format]) -> Result<i64, Error> {
 
 /// `write` for a clip that is not to stay anywhere, such as one that is wiped after
 /// it was pasted: it stays on this Mac, so it does not reach the user's other devices
-/// through the Universal Clipboard, and it has the mark by which other programs that
-/// keep copies know a password. Every app here can still read it, and it is up to
-/// these programs to respect the mark.
+/// through the Universal Clipboard, and it has the marks by which other programs that
+/// keep copies know a password and what they are not to record. Every app here can
+/// still read it, and it is up to these programs to respect the marks.
 pub fn write_private(formats: &[Format]) -> Result<i64, Error> {
     autoreleasepool(|_| {
         let items = items_for(formats)?;
         if let Some(first) = items.first() {
-            set_data(first, b"1", CONCEALED_TYPE);
+            for mark in [CONCEALED_TYPE, TRANSIENT_TYPE] {
+                set_data(first, b"1", mark);
+            }
         }
         put(items, true)
     })

@@ -13,7 +13,7 @@ use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
 };
 use objc2_foundation::{NSArray, NSData, NSDate, NSDictionary, NSRunLoop, NSString};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -538,6 +538,41 @@ fn listener_reports_foreign_changes_only() {
     copy_elsewhere(&[&[("public.utf8-plain-text", b"two")]]);
     spin(1.0);
     assert_eq!(hits.get(), 1, "stopped listener still fired");
+}
+
+#[test]
+fn a_callback_may_drop_the_listener() {
+    struct Captured(Rc<Cell<bool>>);
+    impl Drop for Captured {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    let _guard = lock();
+    let dropped = Rc::new(Cell::new(false));
+    let while_running = Rc::new(Cell::new(None));
+    let slot = Rc::new(RefCell::new(None));
+    let captured = (
+        Captured(dropped.clone()),
+        while_running.clone(),
+        slot.clone(),
+    );
+    let listener = Listener::new(Box::new(move || {
+        let (captured, while_running, slot) = &captured;
+        // Copies, so that a mistake does not make this test read freed memory.
+        let (dropped, while_running) = (captured.0.clone(), while_running.clone());
+        drop::<Option<Listener>>(slot.take());
+        while_running.set(Some(dropped.get()));
+    }));
+    *slot.borrow_mut() = Some(listener.expect("listener"));
+
+    copy_elsewhere(&[&[("public.utf8-plain-text", b"one")]]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while while_running.get().is_none() && Instant::now() < deadline {
+        spin(0.05);
+    }
+    assert_eq!(while_running.get(), Some(false), "it was still running");
 }
 
 #[test]
