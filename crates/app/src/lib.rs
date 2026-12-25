@@ -27,4 +27,5 @@ pub mod startup;
 pub mod sync_net;
 pub mod themes;
 pub mod timers;
+pub mod transfer_view;
 pub mod update;

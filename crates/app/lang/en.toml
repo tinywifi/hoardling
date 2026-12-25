@@ -79,3 +79,64 @@ hotkey-needed-mac = "{key} is needed in other apps; hold Control, Option or Comm
 hotkey-copies = "Other apps use this key to copy, cut or paste, and will no longer get it."
 hotkey-altgr = "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
 hotkey-shortcut = "Other programs lose this shortcut while Hoardling runs."
+
+[say.transfer.ask]
+ditto = "The clips, groups and dates are copied into your history. The Ditto database is only read. Importing it twice adds nothing, and nothing changes if you cancel."
+history = "The clips of this history are added to yours. Clips you already have are merged. Nothing changes if you cancel."
+export = "The clips in this file are added to your history. Clips you already have are merged. Nothing changes if you cancel."
+
+[say.transfer]
+other-computers = "Also bring in lists of files on other computers. Opening or pasting one connects to that computer, which can then try to misuse your sign-in. Turn this on only if you know where the file comes from."
+stopping = "Stopping. Your history will stay as it was."
+cancelled = "The import was cancelled. Your history is as it was."
+again = "To bring in the lists of files on other computers, import the same file again with that choice turned on."
+
+[say.transfer.why]
+too-large = "too large: {count}"
+nothing = "nothing stored: {count}"
+empty = "empty: {count}"
+name = "unusable format name: {count}"
+too-many = "too many formats: {count}"
+formatted = "damaged formatted text: {count}"
+picture = "damaged picture: {count}"
+files = "damaged list of files: {count}"
+other-computer = "lists files on another computer: {count}"
+unknown = "other reasons: {count}"
+
+[say.transfer.fail]
+missing = "The file or folder was not found. Check that it is there and that its drive is connected, then try again."
+full = "The disk is full. Make room or choose another place, then try again."
+locked = "Another program is using the file. Close that program and try again."
+not-allowed = "Hoardling is not allowed to read or write there. Choose another place or change the permissions."
+not-ours = "Hoardling cannot import this file. Choose a Ditto database, an export or a Hoardling history."
+settings-file = "This is a settings file. Use \"Import settings\" to take it over."
+too-new = "This file is from a newer version of Hoardling. Update Hoardling and try again."
+damaged = "The file is damaged, so nothing was changed. Use another copy or an older backup."
+encrypted = "This file looks encrypted, so it cannot be read. Export the clips on the computer where it was made and import that file."
+ditto-encrypted = "This Ditto database is encrypted. Turn off its encryption in Ditto, then import it again."
+ditto-version = "This Ditto database is from a version that Hoardling does not know. Update Ditto and Hoardling, then try again."
+unexpected = "It did not work. Try again, or choose another file or folder."
+
+[say.transfer.found]
+one = "{count} clip was found."
+other = "{count} clips were found."
+
+[say.transfer.read]
+one = "{count} clip read"
+other = "{count} clips read"
+
+[say.transfer.read-of]
+one = "{done} of {count} clip read"
+other = "{done} of {count} clips read"
+
+[say.transfer.added]
+one = "Added {count} clip."
+other = "Added {count} clips."
+
+[say.transfer.merged]
+one = "Merged {count} clip with one you already had."
+other = "Merged {count} clips with ones you already had."
+
+[say.transfer.skipped]
+one = "Skipped {count} clip or part of a clip: {reasons}."
+other = "Skipped {count} clips or parts of clips: {reasons}."
