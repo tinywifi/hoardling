@@ -831,6 +831,17 @@ fn an_encrypted_history_can_be_deleted_in_two_tries() {
 }
 
 #[test]
+fn the_key_of_a_history_goes_after_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("clips.db.kept-1");
+    fs::write(&kept, [7; 100]).unwrap();
+    // This key cannot be deleted like a file.
+    fs::create_dir(dir.path().join("clips.db.kept-1.key")).unwrap();
+    assert!(Store::delete_set_aside(&kept).is_err());
+    assert!(!kept.exists());
+}
+
+#[test]
 fn only_a_history_is_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let refused = |path: &Path| {

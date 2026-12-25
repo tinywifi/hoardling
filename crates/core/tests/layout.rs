@@ -38,6 +38,8 @@ fn a_database_of_the_first_layout_opens() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
     old_file(&path);
+    // Only a new history can still have to get clips from this one.
+    std::fs::write(dir.path().join("clips.db.damaged-1"), "").unwrap();
     let opened = Store::open(&path).unwrap();
     assert!(opened.recovered_from.is_none());
     let mut store = opened.store;
