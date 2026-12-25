@@ -133,15 +133,24 @@ impl Drop for Listener {
 ///
 /// Gives up after a while, or later if the system may be asking the person.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
+    read_in_time(want, with, false).map_err(Error::from)
+}
+
+/// `read_pasteboard` for everybody who cannot wait for as long as another app likes.
+pub(super) fn read_in_time(
+    want: &dyn Fn(&Source) -> Wanted,
+    with: Fields,
+    unseen: bool,
+) -> Result<Option<Copied>, NotSaved> {
     let access = access_behavior(&NSPasteboard::generalPasteboard());
     let limit = match access {
         Access::Ask | Access::Default => ASKING_LIMIT,
         Access::AlwaysAllow | Access::AlwaysDeny | Access::Unknown => LIMIT,
     };
     let read = move |want: &dyn Fn(&Source) -> Wanted| {
-        autoreleasepool(|_| read_pasteboard(want, with, false))
+        autoreleasepool(|_| read_pasteboard(want, with, unseen))
     };
-    read_within(limit, want, read).map_err(Error::from)
+    read_within(limit, want, read)
 }
 
 /// Call from a worker thread for the same reasons as `read`. It gives `Error::Busy`
@@ -304,7 +313,7 @@ pub(super) fn items_of(pb: &NSPasteboard, count: isize) -> Vec<Retained<NSPasteb
 }
 
 /// `unseen` is for a copy that the listener need not have seen yet.
-pub(super) fn read_pasteboard(
+fn read_pasteboard(
     want: &dyn Fn(&Source) -> Wanted,
     with: Fields,
     unseen: bool,

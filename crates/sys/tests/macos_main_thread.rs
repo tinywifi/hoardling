@@ -16,7 +16,7 @@ mod macos {
     use hoardling_sys::macos::clipboard::{self, Listener};
     use hoardling_sys::shell::Shell;
     use hoardling_sys::{
-        Copied, Error, Event, Fields, HotkeyProblem, contrast, notice, session_end, wake,
+        Copied, Error, Event, Fields, HotkeyProblem, contrast, keep, notice, session_end, wake,
     };
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -275,7 +275,7 @@ mod macos {
                 println!("asked {ty}");
                 let how = std::env::var(PROMISE).unwrap_or_default();
                 if how == HANGS {
-                    thread::sleep(Duration::from_secs(60));
+                    thread::sleep(Duration::from_secs(120));
                 }
                 if how == NEVER {
                     // A program that hangs, without the wait for macOS to give up on it.
@@ -408,6 +408,8 @@ mod macos {
         let start = Instant::now();
         let result = read();
         println!("given up after {:?}: {result:?}", start.elapsed());
+        let taken = keep::take(&|_| Wanted::All, Fields::default());
+        println!("for a buffer after {:?}: {taken:?}", start.elapsed());
 
         // The next copy is not held up by it.
         let format = NSString::from_str(TEXT);
@@ -420,7 +422,8 @@ mod macos {
         let _ = child.wait();
         // macOS may give up sooner than we do when it could be asking the person.
         assert!(matches!(result, Err(Error::Os(_))));
-        assert!(start.elapsed() < Duration::from_secs(40));
+        assert!(matches!(taken, Err(Error::Os(_))));
+        assert!(start.elapsed() < Duration::from_secs(80));
         let next = next.unwrap().expect("the next copy");
         assert_eq!(next.capture.text(), Some("next"));
     }
