@@ -832,7 +832,7 @@ mod tests {
         ("sync.why.kind-off-images", "Sending images", "von Bildern an den anderen"),
         ("sync.why.kind-off-files", "Sending files", "von Dateien an den anderen"),
         ("sync.why.app", "all its clips can be sent", "alle ihre Clips"),
-        ("sync.why.app-unknown", "cannot be told", "nicht erkennen"),
+        ("sync.why.app-unknown", "cannot tell", "nicht erkennen"),
         ("sync.why.received", "came from another computer", "kam von einem anderen"),
         ("sync.why.only-by-hand", "to the other computer only when you send", "nur dann an den anderen Computer"),
         ("sync.why.wipe", "stay on both computers", "auf beiden Computern bleiben"),
@@ -1692,7 +1692,7 @@ mod tests {
         ] {
             assert_eq!(open_folder_button(&lang, why), None, "{why:?}");
         }
-        let large = "A clip from Desk was larger than your limit and was not kept. Raise \"Largest clip\" to keep such clips.";
+        let large = "A clip from Desk was larger than your limit and was not kept. Raise \"Maximum clip size\" to keep such clips.";
         assert_eq!(
             Reach::default()
                 .too_large(&lang, &peers, &id, at(0))
@@ -1797,7 +1797,7 @@ mod tests {
         let id = machine.id;
         let mut reach = Reach::default();
         let told = reach.too_large(&lang, &peers, &id, at(0)).unwrap();
-        assert!(told.contains("Largest clip"), "{told}");
+        assert!(told.contains("Maximum clip size"), "{told}");
         assert_eq!(reach.too_large(&lang, &peers, &id, at(60)), None);
         assert!(reach.too_large(&lang, &peers, &id, at(61)).is_some());
     }
