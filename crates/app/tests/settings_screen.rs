@@ -491,7 +491,7 @@ impl Keeper {
         let part = new.part().to_string();
         let old = &self.loaded.settings;
         let taken = match change_or_ask(old, id, new.clone(), &self.lang, self.clips) {
-            Ok(Changed::Taken(settings)) => self.take(id, &new, settings),
+            Ok(Changed::Taken(settings)) => self.take(id, &new, *settings),
             Ok(Changed::Asks(question)) => {
                 self.questions.retain(|q| !q.is(id, &part));
                 self.questions.push(question);
@@ -1610,7 +1610,8 @@ fn hoarder() -> Fixture {
 #[test]
 fn a_limit_that_deletes_clips_waits_for_a_yes() {
     i_slint_backend_testing::init_no_event_loop();
-    let ways: [(&str, fn(&Fixture)); 8] = [
+    type Way = (&'static str, fn(&Fixture));
+    let ways: [Way; 8] = [
         ("Enter", |f| f.press(Key::Return)),
         ("Tab", |f| f.press(Key::Tab)),
         ("Shift+Tab", |f| f.press(Key::Backtab)),
