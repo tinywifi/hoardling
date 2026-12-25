@@ -199,3 +199,6 @@ other = "{count} hours ago"
 [say.transfer.age.days]
 one = "{count} day ago"
 other = "{count} days ago"
+
+[say.rules]
+too-much-memory = "All patterns together need too much memory. Remove some, or lower counts such as {1000}. This one and all after it are not used."

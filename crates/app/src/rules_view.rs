@@ -4,14 +4,16 @@ use std::ops::Range;
 
 use hoardling_core::clean::{Action, Cleaner, Rule};
 use hoardling_core::{
-    App, AppFormats, Capture, FileRule, Kind, PatternSpec, Problem, Reason, RuleEffect, RuleList,
-    RulePart, RuleSpec, Rules, Seen, Source, Verdict, Wanted,
+    App, AppFormats, Capture, FileRule, Format, Kind, PatternSpec, Problem, Reason, RuleEffect,
+    RuleList, RulePart, RuleSpec, Rules, Seen, Source, Verdict, Wanted,
 };
 
+use crate::lang::Lang;
 use crate::settings::Loaded;
 
 const PLAIN: &str = "text/plain";
 const NOT_USED: &str = " The rule is not used.";
+const TOO_MUCH: &str = "rules.too-much-memory";
 
 /// A rule of the settings that cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +25,18 @@ pub struct RuleProblem {
     pub sentence: String,
     /// Recording has to pause until it is corrected or removed.
     pub pauses: bool,
+    /// The key in `lang/en.toml` of a sentence that is translated.
+    pub key: Option<&'static str>,
+}
+
+impl RuleProblem {
+    /// The sentence in the language of `lang`, where there is a translation.
+    pub fn text(&self, lang: &Lang) -> String {
+        match self.key {
+            Some(key) => lang.say(key, &[]),
+            None => self.sentence.clone(),
+        }
+    }
 }
 
 pub struct Compiled {
@@ -53,6 +67,8 @@ pub enum Outcome {
     Unreadable {
         rule: String,
     },
+    /// A text of no copy of its own is longer than what patterns look at.
+    TooLong,
     /// No format is left to save.
     Empty,
     Save {
@@ -210,7 +226,7 @@ fn problem(p: &Problem) -> RuleProblem {
     };
     if formats {
         text.push_str(" Recording is paused until you correct or remove this rule.");
-    } else if p.list == RuleList::FileRules {
+    } else if p.list == RuleList::FileRules && p.reason != Reason::TooMuchMemory {
         text.push_str(NOT_USED);
     }
     RuleProblem {
@@ -218,6 +234,7 @@ fn problem(p: &Problem) -> RuleProblem {
         at: p.at,
         sentence: text,
         pauses: p.is_privacy() || formats,
+        key: (p.reason == Reason::TooMuchMemory).then_some(TOO_MUCH),
     }
 }
 
@@ -227,6 +244,7 @@ fn clean_problem(list: &'static str, at: Option<usize>, reason: &Reason) -> Rule
         at,
         sentence: sentence(reason) + NOT_USED,
         pauses: false,
+        key: None,
     }
 }
 
@@ -243,14 +261,21 @@ fn sentence(reason: &Reason) -> String {
         }
         Reason::NotAFullPath => "Give the whole path, or only the name of the program.",
         Reason::ShortPath => {
-            "Short names such as PROGRA~1 never match. Give the long name of the folder."
+            "Short names such as PROGRA~1 never match. Give the long name. If it has a tilde, \
+             write ? for the ~."
         }
         Reason::HasArguments => "This never matches. Name only the program, with nothing after it.",
+        // As in lang/en.toml.
+        Reason::TooMuchMemory => {
+            "All patterns together need too much memory. Remove some, or lower counts such as \
+             {1000}. This one and all after it are not used."
+        }
         Reason::NoPathsOnMac => {
             "macOS tells no paths, so this never matches. Give the name or identifier of the app."
         }
         Reason::NotAWebAddress => {
-            "Only http and https addresses are known, so this never matches. Change or remove it."
+            "Only http and https addresses without a user name are known, so this never matches. \
+             Change or remove it."
         }
         Reason::UnknownFormat => {
             "There is no format with this name. Use text, html, rtf, image or files."
@@ -425,6 +450,66 @@ impl Compiled {
         (outcome, changed)
     }
 
+    /// For a text that is no copy of its own: a clip received from another computer, or
+    /// the text read from a picture that `app` copied. Only the text patterns count.
+    /// The capture of `Save` holds just this text.
+    pub fn judge_text(&self, text: &str, app: &App) -> Outcome {
+        if self.paused() {
+            return Outcome::Paused;
+        }
+        let capture = Capture {
+            formats: vec![Format {
+                name: PLAIN.into(),
+                data: text.into(),
+            }],
+            source_app: app.program.clone(),
+            at: 0,
+        };
+        if !self.rules.allows_text(text, app) {
+            return self.held_back(&capture, app);
+        }
+        Outcome::Save {
+            capture,
+            partly: false,
+            group: None,
+            cleaned: None,
+            clean_stopped: None,
+        }
+    }
+
+    // The core says only no, so the pattern is found by asking each one alone.
+    // shortcut: compiles the patterns again; let `allows_text` name the rule when this is slow.
+    fn held_back(&self, capture: &Capture, app: &App) -> Outcome {
+        let source = Source {
+            program: app.program.clone(),
+            path: app.path.clone(),
+            ..Source::default()
+        };
+        let mut long = false;
+        for row in &self.spec.skip_patterns {
+            let one = RuleSpec {
+                skip_patterns: vec![row.clone()],
+                ..Default::default()
+            };
+            match Rules::compile(&one).0.allows(capture, &source) {
+                Verdict::Yes => {}
+                Verdict::Partly => long = true,
+                Verdict::No { rule } => return Outcome::LeftOut { rule },
+                Verdict::Stopped { rule } => return Outcome::Stopped { rule },
+                Verdict::Unreadable { rule } => return Outcome::Unreadable { rule },
+            }
+        }
+        if long {
+            return Outcome::TooLong;
+        }
+        // Each passes alone, so their shared time ran out.
+        let mut rows = self.spec.skip_patterns.iter();
+        let first = rows.find(|row| !row.pattern.trim().is_empty());
+        Outcome::Stopped {
+            rule: first.map(|row| row.pattern.clone()).unwrap_or_default(),
+        }
+    }
+
     /// Each pattern gets the whole time limit again for its step, so call this off
     /// the window's thread.
     pub fn test(&self, capture: Capture, source: &Source) -> RuleTest {
@@ -522,6 +607,11 @@ impl Compiled {
         let mut steps = Vec::new();
         let (mut chosen, mut filed) = (false, false);
         for (list, at, one) in rows {
+            // A row with a problem is not used, although it may work on its own.
+            let unused = |p: &RuleProblem| p.list == list && p.at == at;
+            if at.is_some() && self.problems.iter().any(unused) {
+                continue;
+            }
             let (rules, _) = Rules::compile(&one);
             for found in rules.explain(capture, source) {
                 let unused = match found.effect {
@@ -659,6 +749,9 @@ fn verdict(outcome: &Outcome) -> &'static str {
         Outcome::Unreadable { .. } => {
             "This copy would not be saved, because its text cannot be checked. Copy it as plain text."
         }
+        Outcome::TooLong => {
+            "This text would not be saved, because it is too long to check. Copy less at once."
+        }
         Outcome::Empty => {
             "This copy would not be saved, because no format is left. Change the formats kept."
         }
@@ -678,7 +771,6 @@ fn markable(range: Option<Range<usize>>, text: &str) -> Option<Range<usize>> {
 mod tests {
     use super::*;
     use crate::settings::{self, Settings};
-    use hoardling_core::Format;
 
     fn loaded(settings: Settings) -> Loaded {
         let dir = tempfile::tempdir().unwrap();
@@ -1253,5 +1345,103 @@ mod tests {
         let refused = combine(vec![kept(&[PLAIN], false), Outcome::Paused]);
         assert!(refused == Outcome::Paused);
         assert!(combine(vec![]) == Outcome::Empty);
+    }
+
+    #[test]
+    fn patterns_that_need_too_much_memory_are_left_out_and_said_in_both_languages() {
+        let compiled = compile(&loaded(Settings {
+            skip_patterns: vec![pattern(&"x".repeat(16_000)); 200],
+            file_rules: vec![settings::FileRule {
+                app: None,
+                pattern: Some("last".into()),
+                group: vec!["Work".into()],
+            }],
+            ..Default::default()
+        }));
+        let [first, .., file] = &compiled.problems[..] else {
+            panic!("{:?}", compiled.problems.len())
+        };
+        assert!(first.list == "skip-patterns" && first.pauses);
+        assert!(file.list == "file-rules" && !file.pauses);
+        let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
+        for problem in [first, file] {
+            assert_eq!(problem.text(&en), problem.sentence);
+            assert!(problem.sentence.contains("{1000}"), "{}", problem.sentence);
+            assert!(
+                problem.sentence.ends_with("are not used."),
+                "{}",
+                problem.sentence
+            );
+            assert!(
+                problem.text(&de).contains("Entfernen Sie"),
+                "{}",
+                problem.text(&de)
+            );
+            assert!(problem.text(&de).contains("{1000}"));
+        }
+        // A row that is not used does nothing in the test, though it would on its own.
+        let found = compiled.test(typed("last"), &from("a"));
+        assert!(
+            found.steps.iter().all(|s| s.list != "file-rules"),
+            "{:?}",
+            found.steps
+        );
+    }
+
+    #[test]
+    fn a_text_of_no_copy_is_judged_by_patterns_alone() {
+        let compiled = compile(&loaded(Settings {
+            skip_apps: vec!["word".into()],
+            only_apps: vec!["excel".into()],
+            skip_patterns: vec![
+                pattern("zzz"),
+                pattern("hunter2"),
+                settings::PatternRule {
+                    pattern: "banking".into(),
+                    app: Some("bank".into()),
+                },
+            ],
+            clean_line_ends: true,
+            ..Default::default()
+        }));
+        let unknown = App::default();
+        let word = App {
+            program: Some("word".into()),
+            path: None,
+        };
+        let Outcome::Save {
+            capture,
+            group,
+            cleaned,
+            ..
+        } = compiled.judge_text("fine  ", &word)
+        else {
+            panic!("not saved")
+        };
+        assert_eq!(
+            (capture.text(), group, cleaned),
+            (Some("fine  "), None, None)
+        );
+        let left_out = |rule: &str| Outcome::LeftOut { rule: rule.into() };
+        assert!(compiled.judge_text("my hunter2", &word) == left_out("hunter2"));
+        assert!(compiled.judge_text("banking", &unknown) == left_out("banking"));
+        assert!(compiled.judge_text("banking", &word) != left_out("banking"));
+        let long = "a".repeat(300_000);
+        assert!(compiled.judge_text(&long, &word) == Outcome::TooLong);
+    }
+
+    #[test]
+    fn a_text_of_no_copy_is_held_back_in_doubt() {
+        let slow = "(a|aa|aaa|aaaa){1,1000}b";
+        let compiled = compile(&loaded(Settings {
+            skip_patterns: vec![pattern(slow)],
+            ..Default::default()
+        }));
+        let found = compiled.judge_text(&"a".repeat(100_000), &App::default());
+        assert!(found == Outcome::Stopped { rule: slow.into() });
+
+        let mut unread = loaded(Settings::default());
+        unread.pause_recording = true;
+        assert!(compile(&unread).judge_text("x", &App::default()) == Outcome::Paused);
     }
 }
