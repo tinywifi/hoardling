@@ -292,7 +292,9 @@ fn window_id(window: NonZeroIsize) -> Option<WindowId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+    use windows::Wdk::System::SystemServices::RtlGetVersion;
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
 
     #[test]
     fn a_blob_that_is_no_use_asks_nobody() {
@@ -323,17 +325,47 @@ mod tests {
         ));
     }
 
+    fn build() -> u32 {
+        let mut version = OSVERSIONINFOW {
+            dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the structure says its size.
+        unsafe { RtlGetVersion(&mut version) }.unwrap();
+        version.dwBuildNumber
+    }
+
     #[test]
     fn what_this_windows_has_is_told_without_a_question() {
         println!("available: {:?}", available());
-        // SAFETY: a plain query.
-        let desktop = NonZeroIsize::new(unsafe { GetDesktopWindow() }.0 as isize).unwrap();
-        println!("the id of a window: {:?}", window_id(desktop));
-        let manager = factory::<KeyCredentialManager, ICreateWithWindow>();
-        println!(
-            "a question can belong to a window: {:?}",
-            manager.map(|_| ())
-        );
+        // SAFETY: a window that nobody sees, of a class that every Windows has.
+        let id = unsafe {
+            let window = CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                PCWSTR::null(),
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let id = window_id(NonZeroIsize::new(window.0 as isize).unwrap());
+            DestroyWindow(window).unwrap();
+            id
+        };
+        let manager = factory::<KeyCredentialManager, ICreateWithWindow>().map(|_| ());
+        println!("a question can belong to a window: {id:?} {manager:?}");
+        // Windows 11 24H2 has both.
+        if build() >= 26100 {
+            assert!(id.is_some_and(|id| id.Value != 0));
+            assert_eq!(manager, Ok(()));
+        }
         // The name of a key that nobody made.
         let blob = join(MARK, &[b"Hoardling history of no key", &[1; 32], &[2; 72]]);
         println!("a key that is not there: {:?}", unguard(&blob, "", None));
