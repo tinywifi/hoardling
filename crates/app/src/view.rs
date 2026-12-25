@@ -10,6 +10,7 @@ use crate::instance::{Answer, wait_for_the_end};
 use crate::keymap::readable;
 use crate::keys::{self, Pressed, Stroke};
 use crate::lang::Lang;
+use crate::log;
 use crate::palette::{Applies, MOST_RECENT};
 use crate::preview::{Content, Preview};
 use crate::recording::Recording;
@@ -18,7 +19,7 @@ use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
 use crate::settings_view::{State, section_of, sections};
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
-use crate::worker::{self, Job, Reply, now_ms};
+use crate::worker::{self, ENDED_EARLY, Job, Reply, now_ms};
 use crate::{
     ClipRow, Describe, Frame, KeyHint, MainWindow, PickRow, PreviewData, PreviewFile, PreviewKind,
     Screen, Theme,
@@ -41,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{io, mem};
 
@@ -1147,6 +1148,7 @@ impl View {
             self.clipboard.stop(false);
         }
         Timer::single_shot(QUIT_WAIT, || {
+            log::note("history", ENDED_EARLY);
             let _ = slint::quit_event_loop();
         });
     }
@@ -1156,10 +1158,14 @@ impl View {
     pub fn finish(&self) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.clipboard.stop(true);
-        if self.ended.recv_timeout(FINISH_WAIT).is_err() {
+        let mut ended = self.ended.recv_timeout(FINISH_WAIT);
+        if ended.is_err() {
             // The program that the last copy comes from may be slow. The ones before it are safe.
             self.send(Job::Stop);
-            let _ = self.ended.recv_timeout(FINISH_WAIT);
+            ended = self.ended.recv_timeout(FINISH_WAIT);
+        }
+        if ended == Err(RecvTimeoutError::Timeout) {
+            log::note("history", ENDED_EARLY);
         }
         // An installer that wants to replace us waits until we end by ourselves.
         let _ = slint::quit_event_loop();

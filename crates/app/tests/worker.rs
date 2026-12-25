@@ -1,5 +1,6 @@
 use hoardling::clipboard::Aim;
 use hoardling::lang::Lang;
+use hoardling::log;
 use hoardling::preview::Content;
 use hoardling::recording::Recording;
 use hoardling::settings::Settings;
@@ -530,6 +531,22 @@ fn work_that_breaks_off_does_not_take_the_worker_with_it() {
     assert!(matches!(worker.next(), Reply::NoHistory));
     worker.send(Job::Stop);
     assert!(matches!(worker.next(), Reply::Stopped));
+}
+
+#[test]
+fn work_that_comes_after_the_end_is_in_the_log() {
+    let worker = Worker::new(&Settings::default());
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    worker.send(Job::With(Box::new(move |_| {
+        let _ = may_go_on.recv();
+        nothing()
+    })));
+    worker.send(Job::Stop);
+    worker.send(copy(&[("text/plain", b"late")]));
+    drop(go_on);
+    while !matches!(worker.next(), Reply::Stopped) {}
+    let lines = log::recent();
+    assert!(lines.iter().any(|line| line.contains("may be lost")));
 }
 
 #[test]

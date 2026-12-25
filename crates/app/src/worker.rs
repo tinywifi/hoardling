@@ -29,6 +29,8 @@ const MOST_UNSAVED: usize = 128 << 20;
 /// How often the worker looks whether the work on the closed history is done.
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 const NOT_OPEN: &str = "the history is not open";
+/// For the log, since nobody can be told any more.
+pub(crate) const ENDED_EARLY: &str = "Hoardling ended while work on the history was still going on. The last copies and changes may be lost.";
 
 /// Nobody but the worker has the history open while this runs. It gives the history to go on with,
 /// or none when that one has to stay closed.
@@ -249,6 +251,11 @@ impl<F: Fn(Reply)> Worker<F> {
         self.end_work();
         self.save_the_rest();
         drop(self.store);
+        // Such as the next step of longer work, which did not know of the end.
+        waiting.extend(queue.try_iter());
+        if waiting.iter().any(is_missed) {
+            log::note("history", ENDED_EARLY);
+        }
         (self.reply)(Reply::Stopped);
     }
 
@@ -323,6 +330,8 @@ impl<F: Fn(Reply)> Worker<F> {
             let lost = format!(
                 "While the history was closed too much was copied to keep it all. Copies that are lost: {not_kept}"
             );
+            // At the end nobody hears the reply.
+            log::note("history", &lost);
             (self.reply)(Reply::NotSaved(NotSaved::Other, lost));
         }
     }
@@ -597,6 +606,14 @@ fn next(queue: &Receiver<Job>, due: Option<Instant>) -> Result<Job, RecvTimeoutE
 
 fn is_preview(job: &Job) -> bool {
     matches!(job, Job::Preview { .. })
+}
+
+/// Whether something is lost if the job is never done.
+fn is_missed(job: &Job) -> bool {
+    matches!(
+        job,
+        Job::Capture(..) | Job::Paste { .. } | Job::Delete(_) | Job::With(_) | Job::Reopen(_)
+    )
 }
 
 fn is_outdated(job: &Job, later: &VecDeque<Job>) -> bool {
@@ -1050,5 +1067,6 @@ mod tests {
         assert!(
             matches!(next(), Reply::NotSaved(NotSaved::Other, why) if why.ends_with("lost: 2"))
         );
+        assert!(log::recent().iter().any(|line| line.ends_with("lost: 2")));
     }
 }
