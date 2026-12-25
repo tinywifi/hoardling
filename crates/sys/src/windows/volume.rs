@@ -91,7 +91,7 @@ fn removable(kind: u32) -> io::Result<bool> {
     }
 }
 
-fn names_a_share(path: &Path) -> bool {
+pub(crate) fn names_a_share(path: &Path) -> bool {
     matches!(
         path.components().next(),
         Some(Component::Prefix(prefix))

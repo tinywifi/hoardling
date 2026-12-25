@@ -21,6 +21,10 @@ pub(crate) fn on_removable(path: &Path) -> io::Result<bool> {
     Ok(flags(path)? & MNT_REMOVABLE != 0)
 }
 
+pub(crate) fn is_read_only(path: &Path) -> io::Result<bool> {
+    Ok(flags(path)? & libc::MNT_RDONLY as u32 != 0)
+}
+
 fn flags(path: &Path) -> io::Result<u32> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     let mut volume = MaybeUninit::<libc::statfs>::uninit();
@@ -38,7 +42,6 @@ fn flags(path: &Path) -> io::Result<u32> {
 mod tests {
     use super::flags;
     use crate::volume::{is_remote, is_removable, keeps_private};
-    use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -63,8 +66,7 @@ mod tests {
         assert!(!is_removable(Path::new("/")).unwrap());
     }
 
-    // A disk image is the only drive a runner can put in. What macOS calls it is
-    // written to the log, past the capture of the test harness.
+    // A disk image is the only drive a runner can put in.
     #[test]
     fn an_attached_image_answers() {
         let dir = tempfile::tempdir().unwrap();
@@ -88,11 +90,7 @@ mod tests {
         let _attached = Attached(mount.clone());
         let removable = is_removable(&mount).unwrap();
         let flags = flags(&mount).unwrap();
-        writeln!(
-            std::io::stderr(),
-            "disk image: flags {flags:#010x}, removable {removable}"
-        )
-        .unwrap();
+        assert!(removable, "disk image: flags {flags:#010x}");
     }
 
     // The map of network home folders is mounted on every Mac and is not local,

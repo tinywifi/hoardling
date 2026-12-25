@@ -1,6 +1,8 @@
+use super::volume;
 use crate::Error;
 use crate::autostart::{Entry, is_gone};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const LABEL: &str = "cc.tinywifi.hoardling";
@@ -28,11 +30,24 @@ fn entry(dir: &Path, exe: &Path) -> Result<Entry, Error> {
         return Ok(Entry::Current);
     }
     let program = program(&found)?;
-    Ok(if program == exe || may_exist(&program) {
+    Ok(if same_program(&program, exe) {
+        // Ours as we write it, but for the spelling of the path.
+        if found == body(&program)?.as_bytes() {
+            Entry::Current
+        } else {
+            Entry::Other
+        }
+    } else if may_exist(&program) {
         Entry::Other
     } else {
         Entry::Missing
     })
+}
+
+// Also through a link, or in another case where the disk takes no notice of it.
+fn same_program(one: &Path, other: &Path) -> bool {
+    let file = |path: &Path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+    one == other || file(one).is_some_and(|one| Some(one) == file(other))
 }
 
 fn read(dir: &Path) -> Result<Option<Vec<u8>>, Error> {
@@ -83,6 +98,15 @@ fn plist_path(dir: &Path) -> PathBuf {
 }
 
 fn enable(dir: &Path, exe: &Path) -> Result<(), Error> {
+    // A disk image, or the temporary folder that macOS runs a downloaded app
+    // from. Either is gone at a later login.
+    if volume::is_read_only(exe).unwrap_or(false) {
+        return Err(Error::Os(
+            "Hoardling runs from a disk image or a temporary place. Move it to the Applications \
+             folder, open it there and turn the switch on again."
+                .into(),
+        ));
+    }
     let body = body(exe)?;
     fs::create_dir_all(dir).map_err(io_error)?;
     let path = plist_path(dir);
@@ -97,7 +121,7 @@ fn disable(dir: &Path, exe: &Path) -> Result<(), Error> {
         return Ok(());
     };
     let program = program(&found)?;
-    if program != exe {
+    if !same_program(&program, exe) {
         return if may_exist(&program) {
             Err(Error::Os(
                 "the login entry belongs to another program and was left as it is".into(),
@@ -264,6 +288,41 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         assert!(entry(&dir, exe).is_err());
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_program_on_a_read_only_volume_is_not_entered() {
+        assert!(!volume::is_read_only(Path::new("/Applications")).unwrap());
+        // The sealed system volume is mounted read-only, as a disk image is.
+        let dir = temp_dir("autostart-read-only").join("LaunchAgents");
+        let error = enable(&dir, Path::new("/bin/ls")).unwrap_err();
+        assert!(error.to_string().contains("Applications folder"), "{error}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn another_spelling_is_still_this_program() {
+        let folder = temp_dir("autostart-spelling");
+        let dir = folder.join("LaunchAgents");
+        let (exe, link) = (folder.join("hoardling"), folder.join("link"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&exe, "").unwrap();
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        enable(&dir, &link).unwrap();
+        assert_eq!(entry(&dir, &exe).unwrap(), Entry::Current);
+        disable(&dir, &exe).unwrap();
+        assert_eq!(entry(&dir, &exe).unwrap(), Entry::Missing);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn an_entry_on_a_drive_that_is_not_there_is_left() {
+        let dir = temp_dir("autostart-away").join("LaunchAgents");
+        enable(&dir, Path::new("/Volumes/no such disk/hoardling")).unwrap();
+        let ours = std::env::current_exe().unwrap();
+        assert_eq!(entry(&dir, &ours).unwrap(), Entry::Other);
+        assert!(disable(&dir, &ours).is_err());
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 

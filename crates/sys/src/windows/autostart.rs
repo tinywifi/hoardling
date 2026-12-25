@@ -1,11 +1,14 @@
+use super::volume::names_a_share;
 use crate::Error;
 use crate::autostart::{Entry, is_gone};
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_UNSUPPORTED_TYPE, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_UNSUPPORTED_TYPE, WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_ROUTINE_FLAGS, REG_SZ,
-    RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW,
-    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW,
+    RegOpenKeyExW, RegSetValueExW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -35,18 +38,18 @@ fn entry(name: &str) -> Result<Entry, Error> {
         return Ok(Entry::SwitchedOff);
     }
     // Paths do not differ by case on Windows.
-    Ok(if command.eq_ignore_ascii_case(&launch_command()?) {
-        Entry::Current
-    } else if starts_this(&command)? || runs_something(&command) {
-        Entry::Other
-    } else {
-        Entry::Missing
+    Ok(match arguments_for_this(&command)? {
+        Some("--hidden") => Entry::Current,
+        Some(_) => Entry::Other,
+        None if runs_something(&command) => Entry::Other,
+        None => Entry::Missing,
     })
 }
 
 // The command line of the entry, if there is one.
 fn command(name: PCWSTR) -> Result<Option<String>, Error> {
-    match value(RUN_KEY, name, RRF_RT_REG_SZ | RRF_NOEXPAND) {
+    // An expandable string is expanded, as it is at login.
+    match value(RUN_KEY, name, RRF_RT_REG_SZ) {
         Ok(data) => Ok(data.map(|data| text(&data))),
         Err(ERROR_UNSUPPORTED_TYPE) => Err(Error::Os(
             "the startup entry is not plain text and was left as it is".into(),
@@ -68,15 +71,30 @@ fn programs(command: &str) -> impl Iterator<Item = &str> {
     quoted.into_iter().chain(parts.into_iter().flatten())
 }
 
-fn starts_this(command: &str) -> Result<bool, Error> {
-    let exe = own_executable()?.display().to_string();
-    Ok(programs(command).any(|program| program.eq_ignore_ascii_case(&exe)))
+// What follows the program of this command, if that program is this one.
+fn arguments_for_this(command: &str) -> Result<Option<&str>, Error> {
+    let exe = own_executable()?;
+    let quotes = if command.starts_with('"') { 2 } else { 0 };
+    Ok(programs(command)
+        .find(|program| same_program(Path::new(program), &exe))
+        .map(|program| command.get(program.len() + quotes..).unwrap_or("").trim()))
+}
+
+// Also when spelled another way, such as with a short name or through a link. A
+// share is not asked, since its server may not answer.
+fn same_program(one: &Path, other: &Path) -> bool {
+    let text = |path: &Path| path.to_string_lossy().to_lowercase();
+    let real = |path: &Path| (!names_a_share(path)).then(|| path.canonicalize().ok())?;
+    text(one) == text(other) || real(one).is_some_and(|one| Some(one) == real(other))
 }
 
 // Also yes when Windows cannot tell, so that the entry is left alone.
 fn runs_something(command: &str) -> bool {
     programs(command).any(|program| {
         let program = Path::new(program);
+        if names_a_share(program) {
+            return true;
+        }
         // The drive or the share, or nothing for a name without one.
         let volume = program.ancestors().last().unwrap_or(program);
         !program.is_dir() && !is_gone(program, volume, Path::try_exists)
@@ -93,19 +111,19 @@ fn value(
         // SAFETY: `data` is null or has room for `size` bytes.
         unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, kind, None, data, Some(size)) }
     };
-    let mut size = 0;
-    let mut answer = get(None, &mut size);
-    let mut data = vec![0u8; size as usize];
-    if answer.is_ok() {
-        answer = get(Some(data.as_mut_ptr().cast()), &mut size);
-    }
-    match answer {
-        ERROR_FILE_NOT_FOUND => Ok(None),
-        answer if answer.is_ok() => {
-            data.truncate(size as usize);
-            Ok(Some(data))
+    let mut data = vec![0u8; 1024];
+    loop {
+        let mut size = data.len() as u32;
+        match get(Some(data.as_mut_ptr().cast()), &mut size) {
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            // The size asked for can be short for an expanded string.
+            ERROR_MORE_DATA => data.resize((size as usize).max(data.len() * 2), 0),
+            answer if answer.is_ok() => {
+                data.truncate(size as usize);
+                return Ok(Some(data));
+            }
+            answer => return Err(answer),
         }
-        answer => Err(answer),
     }
 }
 
@@ -129,7 +147,7 @@ fn set_value(name: &str, on: bool) -> Result<(), Error> {
     let Some(command) = command(name)? else {
         return Ok(());
     };
-    if starts_this(&command)? {
+    if arguments_for_this(&command)?.is_some() {
         remove(name)
     } else if runs_something(&command) {
         Err(Error::Os(
@@ -220,7 +238,7 @@ fn registry_error(e: windows::core::Error) -> Error {
 mod tests {
     use super::*;
     use windows::Win32::System::Registry::{
-        REG_BINARY, REG_VALUE_TYPE, RegDeleteKeyValueW, RegSetKeyValueW,
+        REG_BINARY, REG_EXPAND_SZ, REG_VALUE_TYPE, RegDeleteKeyValueW, RegSetKeyValueW,
     };
 
     const TEST_NAME: &str = "HoardlingAutostartTest";
@@ -312,6 +330,28 @@ mod tests {
         }
         entries.run(r#""C:\elsewhere\hoardling.exe" --hidden"#);
         assert_eq!(is(), Entry::Missing);
+        // The drive or the server is not there, so the program may be.
+        for away in [
+            r#""B:\hoardling.exe" --hidden"#,
+            r#""\\no-such-server.invalid\s\h.exe""#,
+        ] {
+            entries.run(away);
+            assert_eq!(is(), Entry::Other, "{away}");
+        }
+        // Windows expands this at login.
+        let expandable = r"%SystemRoot%\System32\cmd.exe --hidden";
+        let data: Vec<u8> = wide(expandable)
+            .iter()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        entries.write(RUN_KEY, REG_EXPAND_SZ, &data);
+        assert_eq!(is(), Entry::Other);
+        // This program by another spelling.
+        let exe = std::env::current_exe().unwrap();
+        let folder = exe.parent().unwrap().display();
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        entries.run(&format!("\"{folder}\\.\\{name}\" --hidden"));
+        assert_eq!(is(), Entry::Current);
         entries.write(RUN_KEY, REG_BINARY, &[1, 2, 3]);
         assert!(entry(entries.0).is_err());
     }

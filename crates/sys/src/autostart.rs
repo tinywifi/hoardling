@@ -7,7 +7,8 @@ use std::path::Path;
 /// What the login entry of this user says about this program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
-    /// No entry, or one for a program that has been deleted or moved away.
+    /// No entry, or one for a program that has been deleted or moved away from a
+    /// drive that is there.
     Missing,
     /// Starts this program, hidden.
     Current,
@@ -19,7 +20,8 @@ pub enum Entry {
 }
 
 /// Reads the entry that `Platform::set_autostart` writes, and changes nothing.
-/// An error means that there is an entry but it cannot be read.
+/// An error means that there is an entry but it cannot be read. It can block on
+/// a drive or a server that does not answer.
 ///
 /// `set_autostart(false)` removes only an entry that starts this program. It
 /// answers with an error for one that starts another program that exists, or
