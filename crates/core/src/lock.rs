@@ -626,10 +626,21 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connectio
     // between would be lost. Nothing else here may open the history in that time: on Linux and
     // macOS the lock ends as soon as this program closes the file anywhere.
     let conn = open(db, from)?;
-    match write_copy(&conn, db, to) {
-        Err(LockError::Db(_)) if is_out_of_room(&conn) => Err(LockError::DriveFull),
-        written => written.map(|()| conn),
+    let new = beside(db, ".new");
+    // One that is here already can be all that is left of the history, and is not replaced.
+    let is_free = fs::symlink_metadata(&new).is_err();
+    let e = match write_copy(&conn, db, to) {
+        Ok(()) => return Ok(conn),
+        Err(LockError::Db(_)) if is_out_of_room(&conn) => LockError::DriveFull,
+        Err(e) => e,
+    };
+    drop(conn);
+    if is_free {
+        // An unfinished copy is of no use, and without its room on the drive the history could
+        // perhaps not be opened again.
+        let _ = discard(&new, from.is_some());
     }
+    Err(e)
 }
 
 fn write_copy(conn: &Connection, db: &Path, to: Option<&DbKey>) -> Result<(), LockError> {

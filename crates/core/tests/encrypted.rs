@@ -978,6 +978,29 @@ fn with_a_limit(task: &str, path: &Path, kilobytes: u32) -> String {
     said
 }
 
+// With the key file, the next `clean_up` deletes what is left. Without it, everything readable is
+// kept, because it can be the last copy.
+#[cfg(unix)]
+#[test]
+fn an_unfinished_copy_gives_its_room_back_when_the_key_file_is_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted(dir.path());
+    let said = with_a_limit("lose the key and decrypt", &path, 256);
+    assert!(said.contains("DriveFull, open: 400"), "{said}");
+    assert_eq!(names(dir.path()), ["clips.db"]);
+    fs::write(dir.path().join("clips.db.key"), &sample().key_file).unwrap();
+    assert_eq!(open(&path).recent(1000, None).unwrap().len() as i64, CLIPS);
+
+    // One that was here before is not touched.
+    let (new, key_file) = ("clips.db.new", dir.path().join("clips.db.key"));
+    fs::write(dir.path().join(new), &sample().plain).unwrap();
+    let mut store = open(&path);
+    fs::write(dir.path().join(new), &sample().plain).unwrap();
+    fs::remove_file(key_file).unwrap();
+    refused(&mut store, Store::decrypt);
+    assert!(fs::read(dir.path().join(new)).unwrap() == sample().plain);
+}
+
 // The limit does what a quota does: SQLite only says "disk I/O error" for it.
 #[cfg(unix)]
 #[test]
