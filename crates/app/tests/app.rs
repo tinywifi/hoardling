@@ -1479,7 +1479,7 @@ fn a_hotkey_that_is_taken_is_tried_again() {
         app.view.close();
         notice
     };
-    let taken = "The hotkey for “Hotkey for the window” does not work: another program or hotkey already uses it. Choose other keys in the settings.";
+    let taken = "The hotkey for the window does not work: another program or hotkey already uses it. Choose other keys in the settings.";
     assert_eq!(notice(&app), taken);
     // It has been said.
     assert_eq!(notice(&app), "");
@@ -1517,7 +1517,7 @@ fn app_that_cannot(call: &'static str) -> App {
 fn win_v_that_cannot_be_had_is_told() {
     let app = app_that_cannot("take_win_v");
     app.view.open();
-    let why = "The hotkey for “Open with Win+V” does not work: the system did not accept it. Turn “Open with Win+V” off and on again in the settings, then sign in to Windows again.";
+    let why = "Win+V does not work: the system did not accept it. Turn “Open with Win+V” off and on again in the settings, then sign in to Windows again.";
     assert_eq!(app.window().get_notice(), why);
 }
 
