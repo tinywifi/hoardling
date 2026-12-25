@@ -1,0 +1,543 @@
+// The app is built without an edition of the Slint language, and so is this. Slint warns about that
+// with a deprecated constant.
+#![allow(deprecated)]
+
+#[path = "clip_screens/changes.rs"]
+mod changes;
+mod clip_screens;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use changes::ChangeRows;
+use clip_screens::*;
+use hoardling::edit_view::{Comparison, comparison};
+use hoardling::lang::Lang;
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use slint::language::ColorScheme;
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+slint::slint! {
+    import { Theme } from "../ui/theme.slint";
+    import { Describe, Help } from "../ui/describe.slint";
+    import { Keys } from "../ui/parts.slint";
+    import { ChangeKind, ChangeLine, ChangeRow, Changes } from "../ui/changes.slint";
+    import { Compare, CompareScreen } from "../ui/compare.slint";
+    import { Around, FooterKey, Frame } from "clip_screens/frame.slint";
+
+    export { Around, ChangeKind, ChangeLine, ChangeRow, Compare, Describe, FooterKey, Help, Keys, Theme }
+
+    export component Stage inherits Frame {
+        // Only the lines, the way another screen has them.
+        in property <bool> alone;
+        in property <[ChangeRow]> rows;
+        in property <[int]> changes;
+
+        public function open() { screen.open(); }
+
+        screen := CompareScreen { visible: !root.alone; }
+
+        if root.alone: Changes {
+            rows: root.rows;
+            changes: root.changes;
+        }
+    }
+}
+
+impl Used for Stage {
+    fn all(&self, role: AccessibleRole) -> Vec<ElementHandle> {
+        all(self, role)
+    }
+}
+
+const LINES: &str = "Lines of both clips";
+
+const OLD_LETTER: &str = "Dear Mr Lindqvist,\n\nthe van with the shelves comes on Monday 12 January at 9 am. Please keep the loading bay free for about two hours.\n\nThe crew brings its own tools. They need:\n- the key to the north door\n- a trolley\n- a parking permit for one van\n\nThe old shelves stay in the hall until the recycling firm collects them.\n\nIf anything changes, call me on extension 214.\n\nKind regards,\nPriya Raman\n";
+const NEW_LETTER: &str = "Dear Mr Lindqvist,\n\nthe van with the shelves comes on Saturday 17 January at 4 pm. Please keep the loading bay free for about three hours.\n\nThe crew brings its own tools. They need:\n- the key to the north door\n- a parking permit for two vans\n\nThe old shelves stay in the hall until the recycling firm collects them.\nThe firm has promised to come before the exams start on 19 January.\n\nIf anything changes, call me on extension 214.\n\nKind regards,\nPriya Raman\n";
+
+const OLD_ARABIC: &str =
+    "تصل السيارة يوم الاثنين 12 يناير في الساعة 9 صباحا.\nالرفوف القديمة تبقى في القاعة.\n";
+const NEW_ARABIC: &str =
+    "تصل السيارة يوم السبت 17 يناير في الساعة 4 مساء.\nالرفوف القديمة تبقى في القاعة.\n";
+
+const OLD_CODE: &str = "use std::collections::HashMap;\n\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split(' ') {\n        *counts.entry(word.to_string()).or_insert(0) += 1;\n    }\n    counts\n}\n\npub fn most_common(text: &str) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1));\n    words\n}\n";
+const NEW_CODE: &str = "use std::collections::HashMap;\n\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        let word = word.trim_matches(|c: char| !c.is_alphanumeric());\n        if word.is_empty() {\n            continue;\n        }\n        *counts.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    counts\n}\n\npub fn most_common(text: &str, limit: usize) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1));\n    words.truncate(limit);\n    words\n}\n";
+
+fn help([label, description, cost]: [SharedString; 3]) -> Help {
+    Help {
+        label,
+        description,
+        cost,
+    }
+}
+
+struct Fixture {
+    stage: Stage,
+    lang: &'static str,
+    calls: Rc<RefCell<Vec<String>>>,
+}
+
+impl Fixture {
+    fn new(old: &str, new: &str) -> Fixture {
+        i_slint_backend_testing::init_no_event_loop();
+        Fixture::on_this_platform(old, new, "en")
+    }
+
+    fn on_this_platform(old: &str, new: &str, lang: &'static str) -> Fixture {
+        let stage = Stage::new().unwrap();
+        let words = Lang::new(lang, &[]);
+        let screen = stage.global::<Compare>();
+        let say = |key: &str| help(control(&words, &format!("compare.{key}"), &[]));
+        screen.set_lines(say("lines"));
+        screen.set_previous(say("previous"));
+        screen.set_next(say("next"));
+        screen.set_left_name("Yesterday, 16:42".into());
+        screen.set_right_name("Today, 09:15".into());
+        screen.on_place(move |present, count| {
+            let (number, count) = ((present + 1).to_string(), count.to_string());
+            let values = [("number", &*number), ("count", &*count)];
+            words.say("compare.place", &values).into()
+        });
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        let around = stage.global::<Around>();
+        around.on_left(move || log.borrow_mut().push("left".into()));
+        let fixture = Fixture { stage, lang, calls };
+        fixture.load(old, new);
+        fixture.stage.show().unwrap();
+        fixture.stage.send(WindowEvent::WindowActiveChanged(true));
+        fixture.stage.invoke_open();
+        wait(1);
+        fixture
+    }
+
+    /// What the feature does with two clips.
+    fn load(&self, old: &str, new: &str) {
+        let screen = self.stage.global::<Compare>();
+        let rows = match comparison(Some(old), Some(new)) {
+            Comparison::Sentence(sentence) => {
+                screen.set_sentence(sentence.into());
+                return;
+            }
+            Comparison::Rows(rows) => ChangeRows::new(rows, Lang::new(self.lang, &[])),
+        };
+        screen.set_sentence("".into());
+        screen.set_note(rows.note().unwrap_or_default().into());
+        screen.set_changes(ModelRc::new(VecModel::from(rows.firsts().to_vec())));
+        screen.set_present(0);
+        screen.set_rows(ModelRc::new(rows));
+        wait(1);
+    }
+
+    fn described(&self) -> SharedString {
+        self.stage.global::<Describe>().get_subject().help.label
+    }
+
+    fn rows(&self) -> Vec<ElementHandle> {
+        self.stage.all(AccessibleRole::ListItem)
+    }
+
+    /// The label of the first row of the present change, which has to be in view.
+    fn marked(&self) -> String {
+        let rows = self.rows();
+        let mut marked = rows
+            .iter()
+            .filter(|row| row.accessible_item_selected() == Some(true));
+        let row = marked.next().expect("the present change is there");
+        let list = self.stage.part(AccessibleRole::List, LINES);
+        let (top, at) = (list.absolute_position().y, row.absolute_position().y);
+        assert!(at >= top, "{at} {top}");
+        assert!(at + 20.0 <= top + list.size().height, "{at}");
+        row.accessible_label().unwrap().into()
+    }
+}
+
+/// 10,000 lines each, with a change in every thousand.
+fn long_texts() -> (String, String) {
+    let paths = ["/api/clips", "/api/login", "/assets/app.css", "/health"];
+    let line = |n: usize, time: usize| {
+        let path = paths[n * n % 4];
+        format!(
+            "{:02}:{:02}:{:02} GET {path} {time}ms #{n}\n",
+            n / 3_600,
+            n / 60 % 60,
+            n % 60
+        )
+    };
+    let old = (0..10_000).map(|n| line(n, 3 + n * 37 % 240));
+    let slow = |n: usize| if n % 1_000 == 500 { 4_000 } else { 0 };
+    let new = (0..10_000).map(|n| line(n, 3 + n * 37 % 240 + slow(n)));
+    (old.collect(), new.collect())
+}
+
+#[test]
+fn the_keys_go_from_change_to_change() {
+    let fixture = Fixture::new(OLD_LETTER, NEW_LETTER);
+    let stage = &fixture.stage;
+    assert!(stage.says("Change 1 of 3"), "{:?}", stage.sentences());
+    assert!(
+        fixture
+            .marked()
+            .starts_with("Changed: the van with the shelves")
+    );
+    let steps = [
+        (Key::DownArrow, "Change 2 of 3", "Removed: - a trolley"),
+        (
+            Key::DownArrow,
+            "Change 3 of 3",
+            "Added: The firm has promised",
+        ),
+        (Key::UpArrow, "Change 2 of 3", "Removed: - a trolley"),
+    ];
+    for (key, place, label) in steps {
+        stage.press(key);
+        assert!(stage.says(place), "{place} {:?}", stage.sentences());
+        assert!(fixture.marked().starts_with(label), "{}", fixture.marked());
+    }
+    stage.press(Key::UpArrow);
+    stage.press(Key::UpArrow);
+    assert!(
+        stage.says("Change 3 of 3"),
+        "the first one goes to the last"
+    );
+    stage.click_on("Next");
+    assert!(stage.says("Change 1 of 3"));
+    stage.click_on("Previous");
+    assert!(stage.says("Change 3 of 3"));
+
+    for label in [LINES, "Previous", "Next", LINES] {
+        while fixture.described() != label {
+            stage.press(Key::Tab);
+        }
+    }
+    stage.press(Key::Escape);
+    stage.press(Key::Escape);
+    assert_eq!(fixture.calls.take().last().unwrap(), "left");
+}
+
+#[test]
+fn a_screen_reader_gets_the_lines_with_what_happened_to_them() {
+    let fixture = Fixture::new("a\nport 80\nz\n", "a\nport 8080\nz\nend\n");
+    let list = fixture.stage.part(AccessibleRole::List, LINES);
+    assert_eq!(list.accessible_item_count(), Some(4));
+    let description = list.accessible_description().unwrap();
+    assert!(description.contains("Down and Up"), "{description}");
+    let rows = fixture.rows();
+    let labels: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.accessible_label())
+        .collect();
+    assert_eq!(
+        labels,
+        ["a", "Changed: port 80. Now: port 8080", "z", "Added: end"]
+    );
+    let places: Vec<_> = rows.iter().map(|row| row.accessible_item_index()).collect();
+    assert_eq!(places, [Some(0), Some(1), Some(2), Some(3)]);
+    for label in ["Previous", "Next"] {
+        let button = fixture.stage.part(AccessibleRole::Button, label);
+        assert!(!button.accessible_description().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn ten_thousand_lines_build_only_what_is_in_view() {
+    let (old, new) = long_texts();
+    let fixture = Fixture::new(&old, &new);
+    let stage = &fixture.stage;
+    // Everything that is the same is folded, so a text without folds comes from two that differ.
+    let count = |fixture: &Fixture| fixture.rows().len();
+    assert!(count(&fixture) < 60, "{}", count(&fixture));
+    for turn in 2..=10 {
+        stage.press(Key::DownArrow);
+        assert!(stage.says(&format!("Change {turn} of 10")));
+        let label = fixture.marked();
+        assert!(label.contains(&format!("#{}500", turn - 1)), "{label}");
+    }
+
+    let shifted = old.replace("GET", "HEAD");
+    fixture.load(&old, &shifted);
+    let list = stage.part(AccessibleRole::List, LINES);
+    assert_eq!(list.accessible_item_count(), Some(10_000));
+    for key in [Key::PageDown, Key::End, Key::PageUp, Key::Home] {
+        stage.press(key);
+        assert!((5..60).contains(&count(&fixture)), "{}", count(&fixture));
+    }
+    stage.press(Key::End);
+    let last = fixture.rows().last().unwrap().accessible_label().unwrap();
+    assert!(last.contains("#9999"), "{last}");
+}
+
+#[test]
+fn a_sentence_stands_there_when_there_is_nothing_to_show() {
+    let fixture = Fixture::new("the same\n", "the same\n");
+    let stage = &fixture.stage;
+    assert!(stage.says("Both texts are the same."));
+    assert!(fixture.rows().is_empty());
+    assert!(stage.all(AccessibleRole::Button).is_empty());
+    stage.press(Key::Escape);
+    assert_eq!(fixture.calls.take(), ["left"]);
+
+    // The comparison was still at work and is done now.
+    fixture.load("one\n", "two\n");
+    stage.press(Key::DownArrow);
+    assert_eq!(fixture.described(), LINES);
+    assert_eq!(fixture.marked(), "Changed: one. Now: two");
+    fixture.load("", "");
+    stage.press(Key::Escape);
+    assert_eq!(fixture.calls.take(), ["left"]);
+}
+
+#[test]
+fn a_description_comes_with_tab_and_not_from_the_pointer() {
+    let fixture = Fixture::new(OLD_CODE, NEW_CODE);
+    let stage = &fixture.stage;
+    let shown = || {
+        let describe = stage.global::<Describe>();
+        describe.get_shown() && !describe.get_subject().describes_itself
+    };
+    stage.press(Key::Tab);
+    stage.press(Key::Tab);
+    stage.press(Key::Tab);
+    assert_eq!(fixture.described(), LINES);
+    assert!(shown());
+    stage.click(300.0, 250.0);
+    stage.send(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(301.0, 251.0),
+    });
+    wait(600);
+    assert_eq!(fixture.described(), LINES);
+    assert!(!shown());
+}
+
+#[test]
+fn long_words_and_lines_stay_in_a_small_window() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::on_this_platform(OLD_LETTER, NEW_LETTER, "de");
+    let stage = &fixture.stage;
+    let screen = stage.global::<Compare>();
+    let long = |help: Help| Help {
+        label: format!("{0} {0}", help.label).into(),
+        ..help
+    };
+    screen.set_note(
+        "The comparison took too long, so some equal lines may show as removed and added.".into(),
+    );
+    screen.set_left_name("Montag, 24. November 2026, 16:42, aus Visual Studio Code".into());
+    for (width, height) in [(480.0, 260.0), (720.0, 440.0)] {
+        for _ in 0..2 {
+            stage.resize(width, height);
+            wait(1);
+            for button in stage.all(AccessibleRole::Button) {
+                assert!(is_inside(&button, width, height - 33.0), "{width}");
+                assert!(button.size().width > 20.0, "{width}");
+            }
+            for row in fixture.rows() {
+                let (at, size) = (row.absolute_position(), row.size());
+                assert!(at.x >= 0.0 && at.x + size.width <= width, "{width}");
+            }
+            screen.set_previous(long(screen.get_previous()));
+            screen.set_next(long(screen.get_next()));
+        }
+        let say = |key: &str| {
+            help(control(
+                &Lang::new("de", &[]),
+                &format!("compare.{key}"),
+                &[],
+            ))
+        };
+        screen.set_previous(say("previous"));
+        screen.set_next(say("next"));
+    }
+}
+
+#[test]
+fn another_screen_can_show_only_the_lines() {
+    let (old, new) = long_texts();
+    let fixture = Fixture::new("", "");
+    let stage = &fixture.stage;
+    let Comparison::Rows(rows) = comparison(Some(&old), Some(&new)) else {
+        panic!("they differ");
+    };
+    let rows = ChangeRows::new(rows, Lang::new("en", &[]));
+    stage.set_changes(ModelRc::new(VecModel::from(rows.firsts().to_vec())));
+    stage.set_rows(ModelRc::new(rows));
+    stage.set_alone(true);
+    wait(1);
+    let rows = fixture.rows();
+    let labels: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.accessible_label())
+        .collect();
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.starts_with("Changed: 00:08:20")),
+        "{labels:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.accessible_item_selected() == Some(false))
+    );
+}
+
+/// PICTURES=<folder> cargo test -p hoardling --test compare_screen -- --ignored pictures
+#[test]
+#[ignore = "draws pictures for a person to look at"]
+fn pictures() {
+    let folder = picture_folder();
+    let screen = screen();
+    let (old_log, new_log) = long_texts();
+    let wide = "SELECT id, title, created_at, app, kind, length FROM clips WHERE kept = 0 AND created_at < 1764547200 AND id NOT IN (SELECT clip_id FROM groups_clips) ORDER BY created_at LIMIT 500;";
+    let wide_new = wide
+        .replace("LIMIT 500", "LIMIT 5000")
+        .replace("title, ", "");
+    type Prepare<'a> = &'a dyn Fn(&Stage);
+    let states: [(&str, &str, &str, bool, (u32, u32), &str, Prepare); 11] = [
+        (
+            "prose",
+            OLD_LETTER,
+            NEW_LETTER,
+            false,
+            (720, 440),
+            "en",
+            &|_| {},
+        ),
+        (
+            "code",
+            OLD_CODE,
+            NEW_CODE,
+            true,
+            (720, 440),
+            "en",
+            &|stage| {
+                stage.press(Key::DownArrow);
+            },
+        ),
+        (
+            "long-text",
+            &old_log,
+            &new_log,
+            true,
+            (720, 440),
+            "en",
+            &|stage| {
+                for _ in 0..4 {
+                    stage.press(Key::DownArrow);
+                }
+            },
+        ),
+        (
+            "long-lines",
+            wide,
+            &wide_new,
+            true,
+            (720, 440),
+            "en",
+            &|_| {},
+        ),
+        (
+            "description",
+            OLD_CODE,
+            NEW_CODE,
+            true,
+            (720, 440),
+            "en",
+            &|stage| {
+                for _ in 0..3 {
+                    stage.press(Key::Tab);
+                }
+            },
+        ),
+        (
+            "rough",
+            OLD_LETTER,
+            NEW_LETTER,
+            false,
+            (720, 440),
+            "en",
+            &|stage| {
+                let note = "The comparison took too long, so some equal lines may show as removed and added.";
+                stage.global::<Compare>().set_note(note.into());
+            },
+        ),
+        (
+            "right-to-left",
+            OLD_ARABIC,
+            NEW_ARABIC,
+            false,
+            (720, 440),
+            "en",
+            &|_| {},
+        ),
+        (
+            "same",
+            OLD_LETTER,
+            OLD_LETTER,
+            false,
+            (720, 440),
+            "en",
+            &|_| {},
+        ),
+        (
+            "small",
+            OLD_LETTER,
+            NEW_LETTER,
+            false,
+            (480, 260),
+            "de",
+            &|_| {},
+        ),
+        (
+            "narrow",
+            OLD_LETTER,
+            NEW_LETTER,
+            false,
+            (560, 440),
+            "en",
+            &|_| {},
+        ),
+        (
+            "only-lines",
+            OLD_LETTER,
+            NEW_LETTER,
+            false,
+            (720, 440),
+            "en",
+            &|stage| {
+                let compare = stage.global::<Compare>();
+                stage.set_changes(compare.get_changes());
+                stage.set_rows(compare.get_rows());
+                stage.set_alone(true);
+            },
+        ),
+    ];
+    for (name, old, new, code, (width, height), lang, prepare) in states {
+        for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
+            for scale in [1.0, 2.0] {
+                let fixture = Fixture::on_this_platform(old, new, lang);
+                let stage = &fixture.stage;
+                stage.global::<Theme>().set_wanted(scheme);
+                stage.global::<Compare>().set_code(code);
+                let around = stage.global::<Around>();
+                around.set_name("Search".into());
+                let footer = [
+                    ("Down", "next change"),
+                    ("Up", "previous change"),
+                    ("Esc", "back"),
+                ];
+                let footer = footer.map(|(key, action)| FooterKey {
+                    key: key.into(),
+                    action: action.into(),
+                });
+                around.set_footer(ModelRc::new(VecModel::from(footer.to_vec())));
+                set_size(&screen, width, height, scale);
+                prepare(stage);
+                wait(1);
+                draw(&screen);
+                let file = format!("{name}-{theme}-{}.png", (scale * 100.0) as u32);
+                save(&screen, &folder.join(file));
+            }
+        }
+    }
+}
