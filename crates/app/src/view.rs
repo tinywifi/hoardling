@@ -171,8 +171,7 @@ impl View {
         }
         if loaded.pause_recording {
             self.tell("To record again, switch off \"Pause recording\" in the tray menu.");
-            self.paused.set(true);
-            self.platform.set_paused(true);
+            self.pause(true);
         }
         let settings = &loaded.settings;
         if let Err(e) = self.platform.set_hotkey(WINDOW_KEY, &settings.hotkey) {
@@ -314,12 +313,23 @@ impl View {
     }
 
     pub fn pause(&self, on: bool) {
+        if on == self.paused.get() {
+            return;
+        }
+        if on {
+            self.clipboard.pause();
+        }
+        if let Err(e) = self.platform.set_paused(on) {
+            self.tell(&sentence(&format!("Copies are still not recorded: {e}")));
+            // The menu may have changed its mark by itself.
+            let _ = self.platform.set_paused(true);
+            return;
+        }
         if !on {
             // The person has decided to go on with the settings as they are.
             self.loaded.borrow_mut().pause_recording = false;
         }
         self.paused.set(on);
-        self.platform.set_paused(on);
     }
 
     /// Copies that are already on their way are still saved.

@@ -12,16 +12,16 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod macos {
     use hoardling_sys::shell::Shell;
-    use hoardling_sys::{Error, HotkeyProblem, contrast, notice, session_end, wake};
+    use hoardling_sys::{Error, Event, HotkeyProblem, contrast, notice, session_end, wake};
     use objc2::MainThreadMarker;
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification,
-        NSEventMask, NSStatusWindowLevel, NSWorkspace,
+        NSEventMask, NSPasteboard, NSPasteboardTypeString, NSStatusWindowLevel, NSWorkspace,
         NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
         NSWorkspaceDidWakeNotification,
     };
-    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSNotificationCenter};
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSNotificationCenter, NSString};
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
@@ -36,7 +36,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 5] = [
+        let tests: [(&str, Test); 6] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -54,6 +54,10 @@ mod macos {
                 "contrast_that_stayed_the_same_is_not_reported",
                 contrast_that_stayed_the_same_is_not_reported,
             ),
+            (
+                "a_change_during_a_pause_is_not_reported_after_it",
+                a_change_during_a_pause_is_not_reported_after_it,
+            ),
         ];
         let mut failed = false;
         for (name, test) in tests {
@@ -62,6 +66,34 @@ mod macos {
             failed |= !passed;
         }
         std::process::exit(failed.into());
+    }
+
+    fn a_change_during_a_pause_is_not_reported_after_it(app: &NSApplication) {
+        let count = Rc::new(Cell::new(0u32));
+        let seen = count.clone();
+        let platform = hoardling_sys::start(move |event| {
+            if event == Event::ClipboardChanged {
+                seen.set(seen.get() + 1);
+            }
+        })
+        .unwrap();
+        let copy = |text: &str| {
+            let board = NSPasteboard::generalPasteboard();
+            board.clearContents();
+            // SAFETY: the type is a constant.
+            let kind = unsafe { NSPasteboardTypeString };
+            assert!(board.setString_forType(&NSString::from_str(text), kind));
+        };
+
+        platform.set_paused(true).unwrap();
+        copy("secret");
+        platform.set_paused(false).unwrap();
+        run(app, Duration::from_secs(1));
+        assert_eq!(count.get(), 0);
+
+        copy("later");
+        run(app, Duration::from_secs(1));
+        assert!(count.get() > 0, "no change was reported");
     }
 
     fn run(app: &NSApplication, time: Duration) {

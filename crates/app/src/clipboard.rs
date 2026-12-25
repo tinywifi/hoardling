@@ -2,7 +2,7 @@ use crate::worker::Job;
 use hoardling_core::Format;
 use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use std::{io, thread};
@@ -26,7 +26,8 @@ pub struct Aim {
 }
 
 enum Request {
-    Read,
+    /// With the number of pauses there had been by then.
+    Read(u64),
     Paste(Vec<Format>, Aim),
     Stop,
 }
@@ -44,15 +45,30 @@ pub enum Done {
 /// copy does not hold up a search.
 pub struct Requests {
     queue: Sender<Request>,
-    read_waits: Arc<AtomicBool>,
+    reads: Arc<Reads>,
+}
+
+#[derive(Default)]
+struct Reads {
+    waits: AtomicBool,
+    pauses: AtomicU64,
 }
 
 impl Requests {
     /// One read is enough for several changes, since it sees what is there by then.
     pub fn read(&self) {
-        if !self.read_waits.swap(true, Ordering::SeqCst) {
-            let _ = self.queue.send(Request::Read);
+        if !self.reads.waits.swap(true, Ordering::SeqCst) {
+            let pauses = self.reads.pauses.load(Ordering::SeqCst);
+            let _ = self.queue.send(Request::Read(pauses));
         }
+    }
+
+    /// Comes when the recording stops. What has not been read to its end by now is dropped, since
+    /// the clipboard can already hold something that was copied during the pause.
+    pub fn pause(&self) {
+        self.reads.pauses.fetch_add(1, Ordering::SeqCst);
+        // The one that waits is worthless, so the next copy asks again.
+        self.reads.waits.store(false, Ordering::SeqCst);
     }
 
     pub fn paste(&self, formats: Vec<Format>, aim: Aim) {
@@ -74,28 +90,36 @@ pub fn spawn(
     let (send, queue) = mpsc::channel();
     let requests = Requests {
         queue: send,
-        read_waits: Arc::default(),
+        reads: Arc::default(),
     };
-    let read_waits = requests.read_waits.clone();
+    let reads = requests.reads.clone();
     thread::Builder::new()
         .name("clipboard".into())
-        .spawn(move || run(&*clipboard, &queue, &read_waits, &jobs, done))?;
+        .spawn(move || run(&*clipboard, &queue, &reads, &jobs, done))?;
     Ok(requests)
 }
 
 fn run(
     clipboard: &dyn Clipboard,
     queue: &Receiver<Request>,
-    read_waits: &AtomicBool,
+    reads: &Reads,
     jobs: &Sender<Job>,
     done: impl Fn(Done),
 ) {
     for request in queue {
         match request {
-            Request::Read => {
+            Request::Read(pauses) => {
                 thread::sleep(SETTLE);
-                read_waits.store(false, Ordering::SeqCst);
-                match clipboard.read() {
+                reads.waits.store(false, Ordering::SeqCst);
+                let paused_since = || reads.pauses.load(Ordering::SeqCst) != pauses;
+                if paused_since() {
+                    continue;
+                }
+                let read = clipboard.read();
+                if paused_since() {
+                    continue;
+                }
+                match read {
                     Ok(Some(clip)) => {
                         let _ = jobs.send(Job::Capture(clip));
                     }

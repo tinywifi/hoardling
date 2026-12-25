@@ -47,6 +47,7 @@ struct State {
     reads: u32,
     blocked: Option<Blocked>,
     busy: u32,
+    refused: Option<&'static str>,
     calls: Vec<&'static str>,
 }
 
@@ -91,6 +92,11 @@ impl Fake {
         self.state().busy = writes;
     }
 
+    /// Makes every call with this name fail.
+    pub fn refuse(&self, call: &'static str) {
+        self.state().refused = Some(call);
+    }
+
     /// The calls so far that change something outside, in order.
     pub fn calls(&self) -> Vec<&'static str> {
         self.state().calls.clone()
@@ -102,6 +108,14 @@ impl Fake {
 
     fn note(&self, call: &'static str) {
         self.state().calls.push(call);
+    }
+
+    fn try_to(&self, call: &'static str) -> Result<(), Error> {
+        self.note(call);
+        if self.state().refused == Some(call) {
+            return Err(Error::Os("refused for a test".into()));
+        }
+        Ok(())
     }
 }
 
@@ -133,17 +147,16 @@ impl Platform for Fake {
     }
 
     fn take_win_v(&self) -> Result<bool, Error> {
-        self.note("take_win_v");
+        self.try_to("take_win_v")?;
         Ok(true)
     }
 
     fn set_hotkey(&self, _id: u32, _keys: &str) -> Result<(), Error> {
-        self.note("set_hotkey");
-        Ok(())
+        self.try_to("set_hotkey")
     }
 
-    fn set_paused(&self, on: bool) {
-        self.note(if on { "pause" } else { "resume" });
+    fn set_paused(&self, on: bool) -> Result<(), Error> {
+        self.try_to(if on { "pause" } else { "resume" })
     }
 
     fn set_autostart(&self, _on: bool) -> Result<(), Error> {

@@ -4,24 +4,31 @@ use crate::keystroke::Keystroke;
 use crate::shell::Shell;
 use crate::{Clipboard, Error, Event, Pasted, Platform};
 use hoardling_core::{Capture, Format};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 struct Windows {
     shell: Shell,
-    _listener: clipboard::Listener,
+    on_event: Rc<dyn Fn(Event)>,
+    listener: RefCell<Option<clipboard::Listener>>,
 }
 
 /// Call on the UI thread once its event loop is running. `on_event` runs in the middle of system
 /// calls, so it should only post the event.
 pub fn start(on_event: impl Fn(Event) + 'static) -> Result<Box<dyn Platform>, Error> {
     let on_event: Rc<dyn Fn(Event)> = Rc::new(on_event);
-    let changed = on_event.clone();
-    let shell = Shell::new(on_event)?;
-    let listener = clipboard::Listener::new(Box::new(move || changed(Event::ClipboardChanged)))?;
+    let shell = Shell::new(on_event.clone())?;
+    let listener = listen(&on_event)?;
     Ok(Box::new(Windows {
         shell,
-        _listener: listener,
+        on_event,
+        listener: RefCell::new(Some(listener)),
     }))
+}
+
+fn listen(on_event: &Rc<dyn Fn(Event)>) -> Result<clipboard::Listener, Error> {
+    let on_event = on_event.clone();
+    clipboard::Listener::new(Box::new(move || on_event(Event::ClipboardChanged)))
 }
 
 impl Platform for Windows {
@@ -54,9 +61,19 @@ impl Platform for Windows {
         self.shell.set_hotkey(id, keys)
     }
 
-    fn set_paused(&self, on: bool) {
+    // A listener that stays could tell of a change during the pause after its end: the message waits
+    // until the event loop has a moment.
+    // A new one knows only what comes after it.
+    fn set_paused(&self, on: bool) -> Result<(), Error> {
+        let listener = if on {
+            None
+        } else {
+            Some(listen(&self.on_event)?)
+        };
+        self.listener.replace(listener);
         // The menu shows it in any case. The icon can stay behind while there is no taskbar.
         let _ = self.shell.set_paused(on);
+        Ok(())
     }
 
     fn set_autostart(&self, on: bool) -> Result<(), Error> {

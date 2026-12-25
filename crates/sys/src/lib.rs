@@ -129,8 +129,9 @@ pub trait Platform {
     fn take_win_v(&self) -> Result<bool, Error>;
     /// Replaces the hotkey with the same id.
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;
-    /// Shows in the tray whether copies are being recorded.
-    fn set_paused(&self, on: bool);
+    /// Stops telling about changes of the clipboard, or starts again with the next one. The tray
+    /// shows which it is.
+    fn set_paused(&self, on: bool) -> Result<(), Error>;
     fn set_autostart(&self, on: bool) -> Result<(), Error>;
 }
 

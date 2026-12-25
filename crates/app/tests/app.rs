@@ -58,6 +58,12 @@ impl App {
         }
     }
 
+    /// Handles what they send for long enough that a copy would have shown up in the list.
+    fn wait(&self) {
+        let end = Instant::now() + Duration::from_millis(300);
+        self.until("some time has passed", |_| Instant::now() > end);
+    }
+
     fn copy(&self, text: &str) {
         self.fake.copy(Capture {
             formats: vec![format("text/plain", text), format("text/html", text)],
@@ -564,6 +570,8 @@ fn unreadable_settings_pause_recording() {
     app.view.open();
     let notice = app.window().get_notice();
     assert!(notice.contains("settings.toml") && notice.contains("Pause recording"));
+    app.wait();
+    assert_eq!(app.lines(), [""; 0]);
 
     app.view.on_event(Event::TrayPause);
     assert_eq!(app.calls("come_forward"), ["resume"]);
@@ -622,10 +630,66 @@ fn nothing_is_recorded_while_paused() {
     let app = App::open_with(&["one"]);
     app.view.on_event(Event::TrayPause);
     app.copy("secret");
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
     app.view.on_event(Event::TrayPause);
     assert_eq!(app.calls("come_forward"), ["pause", "resume"]);
     app.copy("two");
     app.until("the next copy", |app| app.lines() == ["two", "one"]);
+}
+
+#[test]
+fn a_pause_reaches_a_read_that_is_still_to_come() {
+    let app = App::open_with(&["one"]);
+    app.copy("two");
+    app.view.pause(true);
+    app.copy("secret");
+    app.view.pause(false);
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
+}
+
+#[test]
+fn a_pause_reaches_a_read_that_is_under_way() {
+    let app = App::open_with(&["one"]);
+    let held = app.fake.hold_reads();
+    app.copy("two");
+    app.until("the read", |app| app.fake.reads() == 2);
+    app.view.pause(true);
+    app.copy("secret");
+    app.view.pause(false);
+    drop(held);
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
+}
+
+#[test]
+fn the_first_copy_after_a_pause_is_recorded() {
+    let app = App::open_with(&["one"]);
+    let held = app.fake.hold_reads();
+    app.copy("two");
+    app.until("the read", |app| app.fake.reads() == 2);
+    // This one waits behind the slow one, and the pause makes it worthless.
+    app.copy("three");
+    app.view.pause(true);
+    app.view.pause(false);
+    app.copy("four");
+    drop(held);
+    app.until("the copy", |app| app.lines() == ["four", "one"]);
+}
+
+#[test]
+fn a_pause_that_cannot_end_goes_on() {
+    let app = App::open_with(&["one"]);
+    app.fake.refuse("resume");
+    app.view.pause(true);
+    app.view.pause(false);
+    assert_eq!(app.calls("come_forward"), ["pause", "resume", "pause"]);
+    let notice = app.window().get_notice();
+    assert!(notice.contains("still not recorded"), "{notice}");
+    app.copy("secret");
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
 }
 
 #[test]
