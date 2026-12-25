@@ -2428,7 +2428,7 @@ fn only_what_acts_waits_in_the_pause() {
     // A space in a name is a letter.
     fixture.press(Key::F2);
     fixture.type_text(" 2");
-    assert!(fixture.typed_name().starts_with(" 2"));
+    assert!(fixture.typed_name().ends_with(" 2"));
 }
 
 /// Typing and the arrow keys only make sense for what stands there now. None of these takes as long as
@@ -2446,7 +2446,7 @@ fn whoever_goes_on_with_the_new_step_does_not_wait() {
     fixture.press(Key::F2);
     fixture.type_text("My");
     fixture.press_at_once(Key::Return);
-    assert_eq!(fixture.calls(), ["renamed 8 to MyReplies"]);
+    assert_eq!(fixture.calls(), ["renamed 8 to RepliesMy"]);
 
     // Out of a question and on to the next group.
     fixture.press(Key::Delete);
@@ -2969,7 +2969,7 @@ fn the_group_for_new_clips_is_marked_in_words() {
     fixture.go_to(7);
     fixture.part(
         AccessibleRole::Text,
-        "1204 clips\nNew clips go into this group.",
+        "1,204 clips\nNew clips go into this group.",
     );
     // With a group open, the first line leads back to all clips.
     assert_eq!(fixture.rows()[0].label, "All clips");

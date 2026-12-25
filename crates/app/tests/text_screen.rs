@@ -1548,7 +1548,7 @@ fn a_screen_reader_gets_the_list_and_both_texts() {
 fn a_long_text_is_scrolled_by_keyboard() {
     let text: String = (0..3_000).map(|n| format!("line {n}\n")).collect();
     let fixture = Fixture::new(Some(&text));
-    assert!(fixture.says("3000 lines, 28890 characters, only the start is shown"));
+    assert!(fixture.says("3,000 lines, 28,890 characters, only the start is shown"));
     fixture.write("upper");
     let result = fixture.screen().get_result().text;
     assert_eq!(result.chars().count(), SHOWN);

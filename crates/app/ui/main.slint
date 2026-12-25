@@ -1153,10 +1153,6 @@ export component MainWindow inherits Window {
         if event.text == Key.Delete && alone && (input.has-selection || root.text-follows-cursor()) {
             return reject;
         }
-        // Whoever removes clips with this key still corrects a search with it.
-        if event.text == Key.Backspace && alone && !root.query.is-empty {
-            return reject;
-        }
         root.held-down = event.repeat;
         let done = root.key(event.text, event.modifiers, event.repeat);
         root.held-down = false;

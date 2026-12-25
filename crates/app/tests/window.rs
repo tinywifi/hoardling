@@ -2143,21 +2143,6 @@ fn an_input_method_gets_the_keys_while_it_composes() {
 }
 
 #[test]
-fn backspace_corrects_the_search_before_it_removes_a_clip() {
-    let mut keys = Keymap::default();
-    keys.bind("delete", Some("Backspace")).unwrap();
-    let fixture = Fixture::with_keys(clips(3), keys);
-    fixture.type_text("ab");
-    fixture.press(Key::Backspace);
-    assert_eq!(fixture.window.get_query(), "a");
-    fixture.press(Key::Backspace);
-    assert_eq!(fixture.window.get_query(), "");
-    assert_eq!(fixture.calls().len(), 4, "all of them searches");
-    fixture.press(Key::Backspace);
-    assert_eq!(fixture.calls(), [Call::Removed(0)]);
-}
-
-#[test]
 fn alt_types_nothing_except_on_macos() {
     let fixture = Fixture::new(clips(3));
     fixture.key_down(Key::Alt);
