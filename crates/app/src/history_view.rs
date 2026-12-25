@@ -1532,6 +1532,13 @@ mod tests {
     }
 
     #[test]
+    fn clearing_without_undo_leaves_nothing_to_bring_back() {
+        let (mut store, _) = stored(&["a"]);
+        Change::Clear { undo: false }.apply(&mut store).unwrap();
+        assert_eq!(store.undo_delete().unwrap(), None);
+    }
+
+    #[test]
     fn highlight_stays_when_the_clip_below_is_copied_again() {
         let keep = Change::Keep {
             ids: vec![ClipId(4)],
