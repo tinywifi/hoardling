@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 fn main() -> ExitCode {
     // A child that reads images must do nothing else first.
     hoardling::reader::run_if_child();
+    log::watch_panics();
 
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     // For the uninstaller, so it is not in the help.
