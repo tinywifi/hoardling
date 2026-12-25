@@ -1887,7 +1887,10 @@ fn paused_recording_is_said_above_the_rows() {
         fixture.press(Key::Backspace);
     }
     fixture.press(Key::Return);
-    fixture.part(AccessibleRole::Text, "Press Delete to remove it.");
+    fixture.part(
+        AccessibleRole::Text,
+        "Press Esc and then Delete to remove it.",
+    );
     fixture.press(Key::Escape);
     settle();
     fixture.press(Key::UpArrow);
