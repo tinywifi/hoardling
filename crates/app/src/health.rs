@@ -174,7 +174,7 @@ fn broken_rule(rules: &[String]) -> Problem {
             let key = rule.rsplit('.').next().unwrap_or(rule);
             help::entry(&key.replace('_', "-")).map_or_else(
                 || "a privacy rule".to_string(),
-                |entry| format!("\"{}\"", entry.label),
+                |entry| format!("“{}”", entry.label),
             )
         })
         .collect();
@@ -208,7 +208,7 @@ fn listener_problem(fault: ListenerFault) -> Problem {
 fn hotkey_problem(command: &str, keys: &str, why: HotkeyProblem) -> Problem {
     let name = help::entry(command).map_or_else(
         || format!("The hotkey {keys}"),
-        |entry| format!("The hotkey for \"{}\"", entry.label),
+        |entry| format!("The hotkey for “{}”", entry.label),
     );
     let why = match why {
         HotkeyProblem::Taken => "is already used by another program or hotkey",

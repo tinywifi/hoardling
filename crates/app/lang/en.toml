@@ -58,14 +58,14 @@ not-measured = "not measured yet"
 always-on = "This is always on."
 windows-only = "Windows only."
 admin-command-line = "Hoardling is running as administrator, so it takes only show, hide and quit from the command line."
-admin-programs = "Hoardling is running as administrator, so scripts cannot start programs and \"Edit in another program\" is refused."
+admin-programs = "Hoardling is running as administrator, so scripts cannot start programs and “Edit in another program” is refused."
 admin-backup = "Scheduled backups do not run while Hoardling runs as administrator. Make a backup by hand, or quit it and start it without administrator rights."
 admin-scripts = "Hoardling runs as administrator, so your scripts do not run on a paste into an administrator window. The clip goes there unchanged."
 admin-keys = "Hoardling is running as administrator, so it does not use these keys in windows of other administrator programs."
-scripts-off = "Does nothing while \"Scripts\" is off."
-programs-off = "Does nothing while \"Let scripts start programs\" is off."
-sync-off = "Does nothing while \"Sync with your other computers\" is off."
-nothing-cleans = "Does nothing while \"Remove trackers on copy\", \"Remove empty lines on copy\" and \"Trim line ends on copy\" are off and \"Replace text on copy\" is empty."
+scripts-off = "Does nothing while “Scripts” is off."
+programs-off = "Does nothing while “Let scripts start programs” is off."
+sync-off = "Does nothing while “Sync with your other computers” is off."
+nothing-cleans = "Does nothing while “Remove trackers on copy”, “Remove empty lines on copy” and “Trim line ends on copy” are off and “Replace text on copy” is empty."
 own-screen = "{setting} is changed on its own screen."
 no-parts = "{setting} has no parts."
 out-of-range = "{setting} must be a whole number from {min} to {max}."
@@ -91,18 +91,18 @@ cut-off = "The connection to the other computer was lost. Check the network and 
 [say.sync.why]
 not-paired = "That computer is no longer paired with this one. Pair them again first."
 no-kind = "Only text, images and files can be sent, and this clip has none of them. Choose another clip."
-app = "The clip comes from an app under \"Never send from these apps\", so it stays here. If you take the app off the list, all its clips can be sent, not only this one."
-only-by-hand = "Clips go to the other computer only when you send them. Send it yourself, or turn on \"Send every copy\" for that computer."
+app = "The clip comes from an app under “Never send from these apps”, so it stays here. If you take the app off the list, all its clips can be sent, not only this one."
+only-by-hand = "Clips go to the other computer only when you send them. Send it yourself, or turn on “Send every copy” for that computer."
 wipe = "The clip is to be wiped after one paste, so no copy of it is sent. Turn that off only if the clip may stay on both computers."
 public-address = "The address of the other computer is not on a local network. Pair it again over your own network."
 too-large = "The clip is larger than 64 MB. Move it another way, or send fewer files at once."
 too-many-files = "One clip holds at most 1,000 files. Copy fewer files at once."
 file-kind = "One of the files is a shortcut, a theme or a settings file, and those are never sent. Copy the other files without it."
 unreadable = "One of the files is gone, cannot be read or is a folder. Copy the files again, without folders."
-kind-off-text = "Sending text to the other computer is turned off here. Turn it on under \"What is sent\"."
-kind-off-images = "Sending images to the other computer is turned off here. Turn it on under \"What is sent\"."
-kind-off-files = "Sending files to the other computer is turned off here. Turn it on under \"What is sent\"."
-app-unknown = "Hoardling cannot tell if the clip comes from an app under \"Never send from these apps\", so it is not sent automatically. Send it yourself if it may go."
+kind-off-text = "Sending text to the other computer is turned off here. Turn it on under “What is sent”."
+kind-off-images = "Sending images to the other computer is turned off here. Turn it on under “What is sent”."
+kind-off-files = "Sending files to the other computer is turned off here. Turn it on under “What is sent”."
+app-unknown = "Hoardling cannot tell if the clip comes from an app under “Never send from these apps”, so it is not sent automatically. Send it yourself if it may go."
 received = "The clip came from another computer, so it does not go on by itself. Send it yourself if it should go there."
 
 [say.sync.refusal]
@@ -113,9 +113,9 @@ no-mark = "This drive cannot mark files as coming from another computer, so none
 link = "The folder for received files is a link to another place, so none are accepted. Remove the link, and Hoardling makes the folder itself."
 not-private = "The drive with the folder for received files cannot keep them from other accounts, so none are accepted. Move Hoardling to a drive with NTFS on Windows or APFS on macOS."
 not-saved = "The files could not be saved in the folder for received files. Check that this folder can be opened."
-kind-off-text = "A clip with text was not accepted, since accepting text from that computer is turned off here. Turn it on under \"What is accepted\"."
-kind-off-images = "Accepting images from that computer is turned off here. Turn it on under \"What is accepted\"."
-kind-off-files = "Accepting files from that computer is turned off here. Turn it on under \"What is accepted\"."
+kind-off-text = "A clip with text was not accepted, since accepting text from that computer is turned off here. Turn it on under “What is accepted”."
+kind-off-images = "Accepting images from that computer is turned off here. Turn it on under “What is accepted”."
+kind-off-files = "Accepting files from that computer is turned off here. Turn it on under “What is accepted”."
 kind-off-other = "A clip without text, images or files was not accepted."
 
 [say.sync.pair]
@@ -146,7 +146,7 @@ sending = "Sending to {name}. Press Esc to stop."
 [say.sync.notice]
 not-reached = "Clips did not reach {name}."
 refused = "Files from {name} were not saved."
-too-large = "A clip from {name} was larger than your limit and was not kept. Raise \"Maximum clip size\" to keep such clips."
+too-large = "A clip from {name} was larger than your limit and was not kept. Raise “Maximum clip size” to keep such clips."
 not-saved = "The change could not be saved and is lost at the next start. Check that the data folder can be written to."
 kind-off = "Clips from {name} were not kept."
 
@@ -162,12 +162,12 @@ not-sent = "Not sent to it: {kinds}."
 accepts = "Accepted from it: {kinds}."
 accepts-nothing = "Nothing is accepted from it."
 not-accepted = "Not accepted from it: {kinds}."
-every-copy = "New copies of these kinds are sent to it automatically. A copy stays here if its app is under \"Never send from these apps\" or cannot be told, if it is wiped after one paste, or if it is over 64 MB, a folder or a shortcut."
+every-copy = "New copies of these kinds are sent to it automatically. A copy stays here if its app is excluded or unknown, if it is wiped after one paste, or if it is over 64 MB, a folder or a shortcut."
 by-hand = "Clips go to it only when you send them."
 never-reached = "Not reached since Hoardling started."
 reached-now = "Reached just now."
 unreached = "The last clip did not reach it."
-empty = "No computer is paired yet. Choose \"Pair a computer\" to add one."
+empty = "No computer is paired yet. Choose “Pair a computer” to add one."
 
 [say.sync.list.minutes]
 one = "Reached {count} minute ago."
@@ -187,7 +187,7 @@ question = "Forget {name}? Nothing is sent to it any more, and nothing from it i
 [say.sync.target]
 no-picture = "Only the text is sent. The picture stays on this computer."
 no-pictures = "Where a clip holds text and a picture, only the text is sent."
-unsure-clip = "Hoardling cannot tell if this clip comes from an app under \"Never send from these apps\". Check it before you send it."
+unsure-clip = "Hoardling cannot tell if this clip comes from an app under “Never send from these apps”. Check it before you send it."
 
 [say.sync.step]
 offering = "Type one of these addresses, the port and the code on the other computer. If it cannot connect, allow Hoardling in the firewall of this computer."
@@ -229,8 +229,8 @@ one = "{count} of {total} clips cannot go there."
 other = "{count} of {total} clips cannot go there."
 
 [say.sync.target.unsure]
-one = "Hoardling cannot tell if {count} of these clips comes from an app under \"Never send from these apps\". Check it before you send."
-other = "Hoardling cannot tell if {count} of these clips come from an app under \"Never send from these apps\". Check them before you send."
+one = "Hoardling cannot tell if {count} of these clips comes from an app under “Never send from these apps”. Check it before you send."
+other = "Hoardling cannot tell if {count} of these clips come from an app under “Never send from these apps”. Check them before you send."
 
 [say.sync.button]
 open-folder = "Open the folder"
@@ -245,7 +245,7 @@ history = "The clips of this history are added to yours. Clips you already have 
 export = "The clips in this file are added to your history. Clips you already have are merged. Nothing changes if you cancel."
 
 [say.transfer]
-offer-ditto = "Hoardling found the clips of Ditto on this computer. Import them? You can also do this later with \"Import from Ditto\"."
+offer-ditto = "Hoardling found the clips of Ditto on this computer. Import them? You can also do this later with “Import from Ditto”."
 other-computers = "Also bring in lists of files on other computers"
 other-computers-warning = "Opening or pasting one connects to that computer, which can then try to misuse your sign-in. Turn this on only if you know where the file comes from."
 stopping = "Stopping. Your history will stay as it was."
@@ -270,7 +270,7 @@ full = "The disk is full. Make room or choose another place, then try again."
 locked = "Another program is using the file. Close that program and try again."
 not-allowed = "Hoardling is not allowed to read or write there. Choose another place or change the permissions."
 not-ours = "Hoardling cannot import this file. Choose a Ditto database, an export or a Hoardling history."
-settings-file = "This is a settings file. Use \"Import settings\" to take it over."
+settings-file = "This is a settings file. Use “Import settings” to take it over."
 too-new = "This file is from a newer version of Hoardling. Update Hoardling and try again."
 damaged = "The file is damaged, so nothing was changed. Use another copy or an older backup."
 encrypted = "This file looks encrypted, so it cannot be read. Export the clips on the computer where it was made and import that file."
@@ -279,7 +279,7 @@ ditto-version = "This Ditto database is from a version that Hoardling does not k
 unexpected = "It did not work. Try again, or choose another file or folder."
 
 [say.transfer.export]
-hoard = "The file does not keep pins, hotkeys, expiry times or \"Wipe after one paste\"."
+hoard = "The file does not keep pins, hotkeys, expiry times or “Wipe after one paste”."
 text = "Only text clips go into the file. Copied images go into a folder, with the time in their names."
 unencrypted = "The export is not encrypted. Anyone who can open it can read your clips."
 
