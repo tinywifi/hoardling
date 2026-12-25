@@ -18,6 +18,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// Takes the clips of an import one by one, with an `Err` for each one that its
@@ -219,8 +220,12 @@ impl Store {
     /// [`Store::holds_deleted_text`] says yes.
     ///
     /// After an error `to` is as it was before. A full disk is `StorageFull` once
-    /// the error is made an [`io::Error`].
+    /// the error is made an [`io::Error`]. Two backups in this program wait for each
+    /// other, but two programs must not write to the same name at once.
     pub fn backup(&self, to: &Path) -> Result<(), Error> {
+        // Two at once with one name would each clear away what the other has written.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         if self.holds_deleted_text()? {
             return Err(Error::HoldsDeletedText);
         }
@@ -232,7 +237,8 @@ impl Store {
             Ok(file) if file.len() > 0 => {
                 return Err(io::Error::from(ErrorKind::AlreadyExists).into());
             }
-            found => found.is_ok(),
+            Ok(_) => true,
+            Err(_) => File::create_new(&to).map(|_| false)?,
         };
         let written = self.conn.execute("VACUUM INTO ?1", [name]);
         let done = written.map_err(Error::from).and_then(|_| flush(&to));

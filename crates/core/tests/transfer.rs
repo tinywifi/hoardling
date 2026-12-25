@@ -997,6 +997,32 @@ fn a_backup_waits_until_no_deleted_text_is_left() {
 }
 
 #[test]
+fn two_backups_to_one_name_do_not_spoil_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let long = "x".repeat(2000);
+    let clips: Vec<Incoming> = (0..1500)
+        .map(|i| incoming(&format!("clip {i} {long}"), i))
+        .collect();
+    import(&mut open(&path), &clips);
+    for round in 0..10 {
+        let to = dir.path().join(format!("backup {round}.db"));
+        let back_up = |wait| {
+            let store = open(&path);
+            thread::sleep(Duration::from_micros(wait));
+            store.backup(&to).is_ok()
+        };
+        let made = thread::scope(|s| {
+            let second = s.spawn(|| back_up(round * 1000));
+            [back_up(0), second.join().unwrap()]
+        });
+        assert_eq!(made.iter().filter(|made| **made).count(), 1, "{round}");
+        assert_eq!(check_backup(&to, None).unwrap(), 1500, "{round}");
+        fs::remove_file(&to).unwrap();
+    }
+}
+
+#[test]
 fn a_history_can_be_restored_from_itself_and_from_what_was_set_aside() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
