@@ -318,7 +318,7 @@ impl<E: fmt::Display> fmt::Display for JoinError<E> {
             JoinError::Read(error) => write!(f, "{error}"),
             JoinError::TooLarge => write!(
                 f,
-                "together the clips are larger than {} MiB",
+                "together the clips are larger than {} MB",
                 MAX_FILLED / (1024 * 1024)
             ),
         }
@@ -1007,7 +1007,7 @@ mod tests {
         assert_eq!(error, JoinError::TooLarge);
         assert_eq!(
             error.to_string(),
-            "together the clips are larger than 16 MiB"
+            "together the clips are larger than 16 MB"
         );
         let text = [(TEXT, half.as_str())];
         assert_eq!(join(&[&text, &text], "").unwrap().left_out, 0);
