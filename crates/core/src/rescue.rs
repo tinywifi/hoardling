@@ -69,6 +69,8 @@ pub struct Rescue {
     next_seq: i64,
     columns: Vec<String>,
     has_groups: bool,
+    // See `Store::set_app_name`.
+    app_names: HashMap<String, String>,
 }
 
 // What a clip has beside its formats.
@@ -118,6 +120,7 @@ impl Rescue {
             next_seq: into.conn.query_row(next_seq, [], |r| r.get(0))?,
             columns,
             has_groups: both("group_id"),
+            app_names: readable(names_of_apps(&old))?.unwrap_or_default(),
             old,
         })
     }
@@ -360,10 +363,17 @@ impl Rescue {
         }
         index_clip(tx, id)?;
         // One row that cannot be read would spoil every list of the new history.
-        tx.prepare_cached(&format!(
-            "SELECT {ROW_COLUMNS} FROM clips c WHERE c.id = ?1"
-        ))?
-        .query_row([id], row_from)?;
+        let row = tx
+            .prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM clips c WHERE c.id = ?1"
+            ))?
+            .query_row([id], row_from)?;
+        let app = row.source_app.unwrap_or_default();
+        if let Some(name) = self.app_names.get(&app) {
+            // One that is there already was seen later.
+            tx.prepare_cached("INSERT OR IGNORE INTO apps (id, name) VALUES (?1, ?2)")?
+                .execute([&app, name])?;
+        }
         Ok(())
     }
 }
@@ -419,6 +429,12 @@ fn group_in(conn: &Connection, path: &[String]) -> rusqlite::Result<Option<i64>>
 fn columns_of_clips(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT name FROM pragma_table_info('clips')")?
         .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+fn names_of_apps(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+    conn.prepare("SELECT id, name FROM apps")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
 }
 

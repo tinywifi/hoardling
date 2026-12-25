@@ -169,6 +169,40 @@ const ORGANISED: &str =
      LEFT JOIN clip_groups p ON p.id = g.parent ORDER BY c.preview";
 
 #[test]
+fn apps_are_found_by_their_names_after_a_rescue() {
+    let (dir, old, new) = two_histories();
+    let mut store = open(&old);
+    for (i, app) in ["org.a", "org.b", "org.c"].iter().enumerate() {
+        let mut copy = text(app, i as i64);
+        copy.source_app = Some((*app).into());
+        add(&mut store, &copy);
+    }
+    store.set_app_name("org.a", "Letters").unwrap();
+    store.set_app_name("org.b", "Pictures").unwrap();
+    drop(store);
+    let find = |store: &Store, input: &str| -> Vec<String> {
+        let q = Query::parse(input, 0, 0).unwrap();
+        let rows = store.search(&q, 10).unwrap();
+        rows.into_iter().map(|r| r.preview).collect()
+    };
+
+    let mut store = open(&new);
+    // The name that was seen last is the one that counts.
+    store.set_app_name("org.b", "Photos").unwrap();
+    assert_eq!(rescue_all(&old, &mut store), (3, 0));
+    assert_eq!(find(&store, "app:letters"), ["org.a"]);
+    assert_eq!(find(&store, "app:photos"), ["org.b"]);
+    assert!(find(&store, "app:pictures").is_empty());
+
+    // The clips come without the names if those cannot be read.
+    damage_pages(&old, "apps", "leaf", &[0]);
+    let mut store = open(&dir.path().join("third.db"));
+    assert_eq!(rescue_all(&old, &mut store), (3, 0));
+    assert!(find(&store, "app:letters").is_empty());
+    assert_eq!(find(&store, "app:org."), ["org.c", "org.b", "org.a"]);
+}
+
+#[test]
 fn groups_titles_and_pins_come_back() {
     let (_dir, old, new) = two_histories();
     for (path, names) in [(&old, ["a", "b", "c", "d", "e"].as_slice()), (&new, &["d"])] {
