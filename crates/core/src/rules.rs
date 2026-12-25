@@ -808,6 +808,7 @@ fn letters(text: &str) -> Vec<char> {
         match c {
             '\u{307}' if letters.last() == Some(&'i') => {}
             'ı' => letters.push('i'),
+            '\u{2010}' | '\u{2011}' => letters.push('-'),
             c if c.is_whitespace() => letters.push(' '),
             c if markup::is_invisible(c) => {}
             c => letters.push(c),
@@ -2074,6 +2075,8 @@ mod tests {
             ("my key", "my\u{a0}key"),
             ("mot de passe :", "mot de\u{a0}passe\u{202f}: x"),
             ("mot de\u{a0}passe", "mot de passe"),
+            ("123-45", "123\u{2011}45"),
+            ("hunter2", "hun\u{fe0f}ter2"),
             ("mot de\u{a0}passe", "mot de\u{a0}passe"),
             ("hun\u{200b}ter2", "hunter2"),
             ("Schlu\u{308}ssel", "Schlu\u{200b}\u{308}ssel"),
@@ -2263,6 +2266,7 @@ mod tests {
             "News - InPrivate - Microsoft\u{200b}\u{a0}Edge"
         ));
         assert!(skips("a - b", "\u{2068}a\u{2069} -\u{2060} b"));
+        assert!(skips("e-mail", "My E\u{2011}Mail"));
         for rule in ["iş bankası", "İş Bankası", "İŞ BANKASI"] {
             assert!(skips(rule, "Giriş - İş Bankası"), "{rule}");
         }

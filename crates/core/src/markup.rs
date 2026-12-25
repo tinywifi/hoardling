@@ -34,7 +34,9 @@ impl From<Exceeded> for NoText {
 pub(crate) fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// A space that does not break, or of another width.
@@ -45,6 +47,8 @@ fn is_odd_space(c: char) -> bool {
 fn push(out: &mut String, c: char) {
     if is_odd_space(c) {
         out.push(' ');
+    } else if matches!(c, '\u{2010}' | '\u{2011}') {
+        out.push('-');
     } else if !is_invisible(c) {
         out.push(c);
     }
@@ -56,7 +60,7 @@ pub(crate) fn as_seen(text: &str) -> Option<String> {
     if text.is_ascii() {
         return None;
     }
-    let is_odd = |c| is_invisible(c) || is_odd_space(c);
+    let is_odd = |c| is_invisible(c) || is_odd_space(c) || matches!(c, '\u{2010}' | '\u{2011}');
     if !text.contains(is_odd) && is_nfc_quick(text.chars()) == IsNormalized::Yes {
         return None;
     }
