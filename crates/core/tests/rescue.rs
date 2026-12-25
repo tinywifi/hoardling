@@ -306,26 +306,71 @@ fn a_clip_that_is_read_in_part_comes_back_in_part() {
     assert_eq!((part.used_at, part.size), (2, 9));
 }
 
-// SQLite does not notice every damaged byte. One wrong value must not end up in
-// the new history, where no list with it could be read.
+// SQLite does not notice every damaged byte. A wrong value must not end up in the
+// new history, where a list or a timer could then not be read.
 #[test]
-fn a_clip_with_a_value_of_the_wrong_kind_is_left_behind() {
+fn a_value_of_the_wrong_kind_is_left_out_and_the_clip_comes_back() {
+    let damaged = [
+        "source_app = x'ff00'",
+        "source_app = CAST(x'ff00' AS TEXT)",
+        "created_at = 'then'",
+        "used_at = 'then'",
+        "keep = 'yes'",
+        "pin = 'top', keep = 0",
+        "pin_order = x'01'",
+        "expires_at = 'soon'",
+        "wipe_after_paste = 'no'",
+        "template = 'no'",
+        "title = x'ff'",
+        "window_title = x'ff'",
+        "page_address = x'ff'",
+        "received_from = x'ff'",
+        "group_id = 'work'",
+        "hotkey = x'ff'",
+        "hash = 'none'",
+        "size = 'large'",
+    ];
     let (_dir, old, new) = two_histories();
     let mut store = open(&old);
-    for (i, name) in ["a", "b", "c", "d", "e"].iter().enumerate() {
-        add(&mut store, &text(name, i as i64));
+    add(&mut store, &text("whole", 1));
+    for (i, change) in damaged.iter().enumerate() {
+        add(&mut store, &text(change, i as i64 + 2));
     }
     drop(store);
-    sql(
-        &old,
-        "UPDATE clips SET source_app = x'ff00' WHERE preview = 'b';
-         UPDATE clips SET source_app = CAST(x'ff00' AS TEXT) WHERE preview = 'c';
-         UPDATE clips SET used_at = 'then' WHERE preview = 'd';",
-    );
+    for (i, change) in damaged.iter().enumerate() {
+        let change = format!("UPDATE clips SET {change} WHERE id = {}", i + 2);
+        sql(&old, &format!("PRAGMA foreign_keys = OFF; {change}"));
+    }
+
     let mut store = open(&new);
-    assert_eq!(rescue_all(&old, &mut store), (2, 3));
-    assert_eq!(previews(&store), ["e", "a"]);
+    assert_eq!(rescue_all(&old, &mut store), (1, damaged.len() as u64));
+    let mut expected = damaged.to_vec();
+    expected.reverse();
+    expected.push("whole");
+    assert_eq!(previews(&store), expected);
+    assert_eq!(store.next_expiry().unwrap(), None);
+    for row in store.recent(100, None).unwrap() {
+        assert!(store.details(row.id).unwrap().is_some());
+    }
     assert!(!store.is_damaged().unwrap());
+
+    // The limits spare what could have been protected, and a clip is not old
+    // because its time is lost.
+    let rule = Expiry {
+        max_clips: None,
+        max_age_days: Some(1),
+    };
+    while store.expire(&rule, 86_400_000 + 100).unwrap() {}
+    assert_eq!(
+        previews(&store),
+        [
+            "hotkey = x'ff'",
+            "group_id = 'work'",
+            "pin = 'top', keep = 0",
+            "keep = 'yes'",
+            "used_at = 'then'",
+        ]
+    );
 }
 
 #[test]
@@ -496,6 +541,78 @@ fn a_clip_that_is_there_already_follows_the_rules_for_two_that_become_one() {
         panic!("{own:?}")
     };
     assert_eq!(marks(own), (None, false));
+}
+
+#[test]
+fn a_clip_that_is_there_already_becomes_a_template() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    let id = add(&mut store, &text("Dear {name}", 1));
+    store.set_template(id, true).unwrap();
+    drop(store);
+    let mut store = open(&new);
+    let id = add(&mut store, &text("Dear {name}", 2));
+    assert_eq!(rescue_all(&old, &mut store), (1, 0));
+    assert!(store.details(id).unwrap().unwrap().template);
+}
+
+#[test]
+fn a_clip_that_waits_for_an_undo_comes_back_with_its_twin() {
+    let (_dir, old, new) = two_histories();
+    let mut store = open(&old);
+    let id = add(&mut store, &text("wanted", 1));
+    store.set_pin(&[id], Some(Pin::Top)).unwrap();
+    drop(store);
+    let mut store = open(&new);
+    let id = add(&mut store, &text("wanted", 2));
+    let group = store.add_group(None, "gone").unwrap();
+    store.set_group(&[id], Some(group)).unwrap();
+    store.remove_group(group, true).unwrap();
+    assert_eq!(rescue_all(&old, &mut store), (1, 0));
+    store.end_undo().unwrap();
+    while store.purge_deleted(0).unwrap() {}
+    let row = &store.pinned().unwrap()[0];
+    assert_eq!((row.preview.as_str(), row.group), ("wanted", None));
+}
+
+#[test]
+fn a_clip_that_is_there_with_less_does_not_count_as_copied() {
+    let (_dir, old, new) = two_histories();
+    let formatted = |name: &'static str| {
+        clip(
+            &[("text/plain", name.as_bytes()), ("text/html", b"<b>x</b>")],
+            1,
+        )
+    };
+    let mut store = open(&old);
+    add(&mut store, &formatted("same"));
+    add(&mut store, &formatted("without html"));
+    store
+        .add_cleaned(&text("without  original", 1), "without original")
+        .unwrap();
+    drop(store);
+    let mut store = open(&new);
+    add(&mut store, &formatted("same"));
+    add(&mut store, &text("without html", 2));
+    add(&mut store, &text("without original", 2));
+    assert_eq!(rescue_all(&old, &mut store), (1, 2));
+}
+
+#[test]
+fn a_time_that_is_over_does_not_expire_a_new_copy() {
+    let (_dir, old, new) = two_histories();
+    for (expires_at, expected) in [(49, None), (50, None), (51, Some(51))] {
+        let name = format!("until {expires_at}");
+        let mut store = open(&old);
+        let id = add(&mut store, &text(&name, 1));
+        store.set_expires_at(&[id], Some(expires_at)).unwrap();
+        drop(store);
+        let mut store = open(&new);
+        let id = add(&mut store, &text(&name, 50));
+        rescue_all(&old, &mut store);
+        let details = store.details(id).unwrap().unwrap();
+        assert_eq!(details.expires_at, expected, "{name}");
+    }
 }
 
 #[test]

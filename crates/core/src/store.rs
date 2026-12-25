@@ -1186,8 +1186,8 @@ pub(crate) fn format_set(
         .collect()
 }
 
-// Puts a clip that is there already on top, as number ?2 at the time ?3.
-const MOVE_UP: &str = "UPDATE clips SET seq = ?2, used_at = ?3, deleted_at = NULL,
+// Takes back that a clip was deleted, if it was.
+pub(crate) const BRING_BACK: &str = "deleted_at = NULL,
     group_id = (SELECT g.id FROM clip_groups g WHERE g.id = group_id AND g.deleted_at IS NULL)";
 
 pub(crate) fn add_in(
@@ -1207,14 +1207,17 @@ pub(crate) fn add_in(
     let seq = next_seq(conn)?;
     let (id, moved, indexed) = match existing {
         Some(id) if from.is_some() => {
-            conn.prepare_cached(&format!("{MOVE_UP} WHERE id = ?1"))?
-                .execute(params![id, seq, c.at])?;
+            conn.prepare_cached(&format!(
+                "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK} WHERE id = ?1"
+            ))?
+            .execute(params![id, seq, c.at])?;
             return Ok(Added::Moved(ClipId(id)));
         }
         Some(id) => {
             conn.prepare_cached(&format!(
-                "{MOVE_UP}, preview = ?4, source_app = ?5, size = ?6, window_title = ?7,
-                    page_address = ?8, received_from = NULL
+                "UPDATE clips SET seq = ?2, used_at = ?3, {BRING_BACK}, preview = ?4,
+                    source_app = ?5, size = ?6, window_title = ?7, page_address = ?8,
+                    received_from = NULL
                  WHERE id = ?1"
             ))?
             .execute(params![
