@@ -55,6 +55,7 @@ slint::slint! {
         in property <string> refusal: "That is not a name.";
         in property <bool> takes-nothing: true;
         in property <bool> preselected;
+        in property <bool> code;
 
         callback edited(what: string);
         callback take(text: string) -> bool;
@@ -143,6 +144,7 @@ slint::slint! {
                         text-line := TextLine {
                             help: root.helps[3];
                             preselected: root.preselected;
+                            code: root.code;
                             held: root.held;
                             locked: root.locked;
                             value: root.text;
@@ -1877,6 +1879,36 @@ fn the_caret_stands_behind_an_old_text() {
     fixture.click(field.x + 1.0, field.y + 10.0);
     fixture.type_text("z");
     assert_eq!(value(), "zGr\u{fc}\u{df}e.exe");
+}
+
+#[test]
+fn a_pattern_stands_in_the_font_for_code() {
+    let (fixture, screen) = Fixture::drawn(480, 440);
+    let line = area_of(&fixture.find("Program for editing"));
+    let drawn = || {
+        let picture = draw(&screen);
+        picture[line.y as usize * 480..(line.y + line.height) as usize * 480].to_vec()
+    };
+    for (text, changes) in [("^[0-9]{4}$", true), ("", false)] {
+        fixture.sheet.set_text(text.into());
+        wait(1);
+        // While it is only shown, and while it is written.
+        for focused in [false, true] {
+            // The caret is as high as its font, also without a letter.
+            if focused && text.is_empty() {
+                break;
+            }
+            if focused {
+                fixture.sheet.invoke_focus_text();
+            }
+            fixture.sheet.set_code(false);
+            let usual = drawn();
+            fixture.sheet.set_code(true);
+            assert_eq!(drawn() != usual, changes, "{text:?} {focused}");
+        }
+        fixture.sheet.invoke_focus_number();
+        wait(1);
+    }
 }
 
 #[test]
