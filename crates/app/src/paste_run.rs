@@ -4,7 +4,7 @@
 use crate::settings::Settings;
 use hoardling_core::template::{self, MAX_FILLED, TooLarge, Values};
 use hoardling_core::transform::Transform;
-use hoardling_core::{App, AppList, Capture, ClipId, Format, Kind};
+use hoardling_core::{App, AppList, Capture, ClipId, Format, Kind, Origin};
 use hoardling_sys::keystroke::{Keystroke, ParseError, SUGGESTIONS};
 use hoardling_sys::type_text::Typed;
 use hoardling_sys::{Blocked, Error, Pasted};
@@ -302,6 +302,7 @@ pub fn as_chosen(clip: Vec<Format>, plain: bool, settings: &Settings) -> Combine
         formats: clip,
         source_app: None,
         at: 0,
+        origin: Origin::default(),
     };
     match form_of(clip.kind(), plain, settings) {
         Form::AsCopied => (),
@@ -1465,6 +1466,7 @@ mod desktop_tests {
             formats,
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         };
         match store.add(&capture).unwrap() {
             Added::New(id) | Added::Moved(id) => id,

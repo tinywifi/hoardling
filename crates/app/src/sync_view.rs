@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use hoardling_core::{App, Capture, Kind};
+use hoardling_core::{App, Capture, Kind, Origin};
 use hoardling_sync::SyncError;
 
 use crate::{
@@ -533,6 +533,7 @@ fn check(switches: &Switches, clip: &Selected) -> Result<AppCheck, WhyNot> {
             formats: Vec::new(),
             source_app: None,
             at: 0,
+            origin: Origin::default(),
         },
         apps: clip.apps.clone(),
         wipe: clip.wipe,

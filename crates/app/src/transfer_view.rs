@@ -629,7 +629,7 @@ fn size(lang: &Lang, bytes: u64) -> String {
 mod tests {
     use std::time::Duration;
 
-    use hoardling_core::Capture;
+    use hoardling_core::{Capture, Origin};
 
     use super::*;
 
@@ -774,6 +774,7 @@ mod tests {
                 formats,
                 source_app: None,
                 at: 0,
+                origin: Origin::default(),
             },
             group: Vec::new(),
             keep: false,

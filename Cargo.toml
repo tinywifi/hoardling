@@ -40,7 +40,7 @@ rqrr = { version = "0.11", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 regex-automata = { version = "0.4", default-features = false, features = ["std", "unicode", "meta", "syntax", "nfa-thompson"] }
 rhai = { version = "1.27", default-features = false, features = ["std", "sync", "no_module", "no_time", "no_closure", "no_custom_syntax"] }
-rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher", "cache", "blob"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher", "cache", "blob", "functions", "hooks"] }
 security-framework = { version = "3.7", default-features = false }
 semver = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }

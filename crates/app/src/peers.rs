@@ -626,7 +626,7 @@ pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> Result<(), NotPr
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use hoardling_core::Format;
+    use hoardling_core::{Format, Origin};
     use std::slice;
 
     fn peer(name: &str, key: u8) -> Peer {
@@ -649,6 +649,7 @@ pub(crate) mod tests {
                 }],
                 source_app: None,
                 at: 0,
+                origin: Origin::default(),
             },
             apps: vec![App {
                 program: Some(app.to_string()),

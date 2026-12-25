@@ -1,4 +1,5 @@
-use hoardling_core::{Capture, ClipId, Expiry, Format, Store};
+use hoardling_core::{Capture, ClipId, Expiry, Format, Origin, Store};
+use std::time::{Duration, Instant};
 
 const DAY: i64 = 86_400_000;
 
@@ -10,6 +11,7 @@ fn text(s: &str, at: i64) -> Capture {
         }],
         source_app: None,
         at,
+        origin: Origin::default(),
     }
 }
 
@@ -32,13 +34,25 @@ fn rule(max_clips: Option<u32>, max_age_days: Option<u32>) -> Expiry {
     }
 }
 
+// Returns how many clips went.
+fn expire_all(store: &mut Store, rule: &Expiry, now: i64) -> usize {
+    let count = |store: &Store| store.recent(u32::MAX, None).unwrap().len();
+    let before = count(store);
+    let mut steps = 0;
+    while store.expire(rule, now).unwrap() {
+        steps += 1;
+        assert!(steps < 5000, "expiry never ends");
+    }
+    before - count(store)
+}
+
 #[test]
 fn count_limit_drops_oldest() {
     let mut store = Store::in_memory().unwrap();
     for i in 0..12 {
         add(&mut store, &format!("clip {i}"), i);
     }
-    assert_eq!(store.expire(&rule(Some(10), None), 100).unwrap(), 2);
+    assert_eq!(expire_all(&mut store, &rule(Some(10), None), 100), 2);
     let left = previews(&store);
     assert_eq!(left.len(), 10);
     assert_eq!(left.last().unwrap(), "clip 2");
@@ -53,7 +67,7 @@ fn age_limit_uses_last_use() {
     store.touch(old, 29 * DAY).unwrap();
 
     let now = 31 * DAY;
-    assert_eq!(store.expire(&rule(None, Some(30)), now).unwrap(), 1);
+    assert_eq!(expire_all(&mut store, &rule(None, Some(30)), now), 1);
     assert_eq!(previews(&store), ["old but used", "recent"]);
 }
 
@@ -62,7 +76,7 @@ fn age_limit_is_exclusive_at_the_edge() {
     let mut store = Store::in_memory().unwrap();
     add(&mut store, "edge", 0);
     add(&mut store, "just over", -1);
-    assert_eq!(store.expire(&rule(None, Some(1)), DAY).unwrap(), 1);
+    assert_eq!(expire_all(&mut store, &rule(None, Some(1)), DAY), 1);
     assert_eq!(previews(&store), ["edge"]);
 }
 
@@ -74,25 +88,28 @@ fn kept_clips_never_expire() {
         ids.push(add(&mut store, &format!("clip {i}"), i));
     }
     for id in &ids[0..3] {
-        store.set_keep(*id, true).unwrap();
+        store.set_keep(&[*id], true).unwrap();
     }
     // Nine clips are not kept; the three kept ones sit outside the limit.
-    assert_eq!(store.expire(&rule(Some(5), Some(1)), 400 * DAY).unwrap(), 9);
+    assert_eq!(
+        expire_all(&mut store, &rule(Some(5), Some(1)), 400 * DAY),
+        9
+    );
     assert_eq!(previews(&store), ["clip 2", "clip 1", "clip 0"]);
 
-    store.set_keep(ids[0], false).unwrap();
-    assert_eq!(store.expire(&rule(None, Some(1)), 400 * DAY).unwrap(), 1);
+    store.set_keep(&[ids[0]], false).unwrap();
+    assert_eq!(expire_all(&mut store, &rule(None, Some(1)), 400 * DAY), 1);
 }
 
 #[test]
 fn kept_clips_do_not_count_toward_the_limit() {
     let mut store = Store::in_memory().unwrap();
     let first = add(&mut store, "kept", 0);
-    store.set_keep(first, true).unwrap();
+    store.set_keep(&[first], true).unwrap();
     for i in 1..=5 {
         add(&mut store, &format!("clip {i}"), i);
     }
-    assert_eq!(store.expire(&rule(Some(5), None), 100).unwrap(), 0);
+    assert_eq!(expire_all(&mut store, &rule(Some(5), None), 100), 0);
     assert_eq!(previews(&store).len(), 6);
 }
 
@@ -102,7 +119,7 @@ fn no_limits_removes_nothing() {
     for i in 0..5 {
         add(&mut store, &format!("clip {i}"), i);
     }
-    assert_eq!(store.expire(&rule(None, None), i64::MAX).unwrap(), 0);
+    assert_eq!(expire_all(&mut store, &rule(None, None), i64::MAX), 0);
     assert_eq!(previews(&store).len(), 5);
 }
 
@@ -111,7 +128,39 @@ fn a_zero_count_limit_removes_every_unkept_clip() {
     let mut store = Store::in_memory().unwrap();
     let a = add(&mut store, "a", 1);
     add(&mut store, "b", 2);
-    store.set_keep(a, true).unwrap();
-    assert_eq!(store.expire(&rule(Some(0), None), 10).unwrap(), 1);
+    store.set_keep(&[a], true).unwrap();
+    assert_eq!(expire_all(&mut store, &rule(Some(0), None), 10), 1);
     assert_eq!(previews(&store), ["a"]);
+}
+
+#[test]
+fn many_clips_expire_in_short_steps_from_the_oldest() {
+    let mut store = Store::in_memory().unwrap();
+    for i in 0..500 {
+        add(&mut store, &format!("clip {i}"), i);
+    }
+    let limit = rule(Some(50), Some(30));
+    assert!(store.expire(&limit, 1000).unwrap());
+    let left = store.recent(u32::MAX, None).unwrap();
+    let gone = 500 - left.len();
+    assert!((1..=100).contains(&gone), "{gone} clips in one step");
+    assert_eq!(left.last().unwrap().preview, format!("clip {gone}"));
+
+    assert_eq!(expire_all(&mut store, &limit, 1000), 450 - gone);
+    assert!(!store.expire(&limit, 1000).unwrap());
+}
+
+#[test]
+fn expire_does_not_wait_for_a_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    add(&mut store, "a", 1);
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = Instant::now();
+    assert!(store.expire(&rule(Some(0), None), 10).unwrap());
+    assert!(started.elapsed() < Duration::from_millis(1000));
+    side.execute_batch("COMMIT").unwrap();
+    assert_eq!(expire_all(&mut store, &rule(Some(0), None), 10), 1);
 }
