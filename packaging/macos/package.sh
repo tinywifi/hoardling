@@ -41,7 +41,9 @@ if [ -n "${MACOS_CERTIFICATE:-}" ]; then
 else
   echo "Not signed: there is no MACOS_CERTIFICATE secret."
   # Apple silicon refuses to run code without at least this kind of signature.
-  codesign --force --sign - "$app"
+  # The hardened runtime stops other programs from loading code into the app,
+  # which would get its Accessibility permission.
+  codesign --force --options runtime --sign - "$app"
 fi
 
 hdiutil create -volname Hoardling -srcfolder "$work/disk" -fs HFS+ -format UDZO -ov "$dmg"
