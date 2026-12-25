@@ -2761,6 +2761,56 @@ fn a_screen_can_have_the_descriptions_in_place_of_a_box() {
 }
 
 #[test]
+fn settings_with_a_description_stand_apart() {
+    let fixture = Fixture::new();
+    let bottom = |element: &ElementHandle| {
+        let area = area_of(element);
+        area.y + area.height
+    };
+    // How much of a part is left free below what can be seen of it.
+    let room = |role: AccessibleRole, label: &str| {
+        let part = fixture.part(role, label);
+        let inner = |name: &str| part.query_descendants().match_inherits(name).find_all();
+        let last = match label {
+            "Apps to leave out" => fixture.part(AccessibleRole::Button, "Add an app"),
+            "Age by kind" => fixture.part(AccessibleRole::Spinbox, "Images, days"),
+            "Compact the history file" => inner("Sentence").pop().unwrap(),
+            // The ring of the focus goes around what is read together, and not around the room.
+            _ => inner("Highlight").remove(0),
+        };
+        bottom(&part) - bottom(&last)
+    };
+    let mut texts = helps();
+    // A text that belongs to the choice above it has no description of its own.
+    texts[10].description = "".into();
+    fixture.sheet.set_held("Not now.".into());
+    fixture.describe_in_place(texts);
+    for (role, label) in DESCRIBED {
+        let own = match label {
+            "Own text" => 0.0,
+            // The sentence that says why has room of its own below it.
+            "Apps to leave out" => 29.0,
+            "Compact the history file" => 16.0,
+            _ => 8.0,
+        };
+        assert_eq!(room(role, label), own, "{label}");
+    }
+    assert_eq!(room(AccessibleRole::Spinbox, "Images, days"), 0.0);
+
+    // Where a box says it, the rows stand as close as ever.
+    fixture.sheet.global::<Describe>().set_in_place(false);
+    wait(1);
+    for (role, label) in DESCRIBED {
+        let own = match label {
+            "Apps to leave out" => 21.0,
+            "Compact the history file" => 8.0,
+            _ => 0.0,
+        };
+        assert_eq!(room(role, label), own, "{label}");
+    }
+}
+
+#[test]
 fn what_is_not_one_of_the_parts_keeps_its_box() {
     let window = Anywhere::placed();
     window.resize(480.0, 440.0);
