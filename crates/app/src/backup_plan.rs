@@ -334,7 +334,7 @@ impl BackupPlan {
         let prefix = format!("hoardling-backup-{tag}-");
         let names = disk.list(folder).map_err(|e| trouble(&e))?;
         let on_list = |name: &str| list.iter().find(|b| b.name() == name);
-        let (mut ours, mut foreign) = (Vec::new(), false);
+        let (mut ours, mut foreign, mut stuck) = (Vec::new(), false, None);
         for name in names.iter().filter(|name| name.starts_with(&prefix)) {
             let path = folder.join(name);
             match (disk.is_foreign(&path), on_list(name)) {
@@ -345,7 +345,11 @@ impl BackupPlan {
                 (_, None) if is_named_like_one(name, &prefix) => foreign = true,
                 // We hold the lock, so it does not belong to a running backup.
                 (Ok(false), None) if is_leftover(name, &names, |b| on_list(b).is_some()) => {
-                    let _ = disk.remove(&path);
+                    if let Err(e) = disk.remove(&path)
+                        && name.ends_with(".tmp")
+                    {
+                        stuck = Some(trouble(&e));
+                    }
                 }
                 (_, None) => {}
             }
@@ -362,6 +366,8 @@ impl BackupPlan {
         if let Some(wait) = due_in(recent, settings.every, now).filter(|d| !d.is_zero()) {
             return Ok((Step::Waiting, wait));
         }
+        // Where nothing can be deleted, each try would leave one more copy of the history.
+        stuck.map_or(Ok(()), Err)?;
 
         let highest = list.iter().map(|b| b.number).max();
         let mut new = Backup {
@@ -1106,6 +1112,45 @@ mod tests {
         assert_eq!(s.run(0).step, Step::Waiting);
         assert!(!Path::new(&ours).exists());
         assert!(made.exists());
+    }
+
+    /// Nothing in the folder can be deleted.
+    struct AddOnly {
+        renames: bool,
+    }
+
+    impl Disk for AddOnly {
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if self.renames {
+                return RealDisk.rename(from, to);
+            }
+            Err(ErrorKind::PermissionDenied.into())
+        }
+        fn remove(&self, _: &Path) -> io::Result<()> {
+            Err(ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    // Some shares are set up like this on purpose.
+    #[test]
+    fn a_folder_where_nothing_can_be_deleted_gets_one_unfinished_backup_and_no_more() {
+        let disk = AddOnly { renames: false };
+        let mut s = Setup::new(1);
+        give_key(&s);
+        for day in 0..3 {
+            s.plan.failure = None;
+            let ran = (s.plan).run_on(&disk, &s.settings, at(day), noise, |_, _| Some(1));
+            let tell = Some(Trouble::NotWritable);
+            assert_eq!(ran.step, Step::Failed { tell });
+            assert_eq!(s.names().len(), 2, "{day}: {:?}", s.names());
+        }
+        s.plan.failure = None;
+        let made = s.made(3);
+        assert_eq!(s.names().len(), 1);
+        // Nobody needs to hear of it while no backup is due.
+        fs::write(format!("{}.tmp", made.display()), "half").unwrap();
+        let ran = s.plan.run_on(&disk, &s.settings, at(3), write, check);
+        assert_eq!(ran.step, Step::Waiting);
     }
 
     #[test]
