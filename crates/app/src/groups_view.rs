@@ -217,6 +217,22 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "Deleted “{group}”. Undo brings it back, for 10 minutes or until Hoardling quits.",
         "„{group}“ gelöscht. Rückgängig holt sie zurück, 10 Minuten lang oder bis zum Beenden von Hoardling.",
     ),
+    (
+        "groups.find",
+        "Find or make a group",
+        "Gruppe suchen oder anlegen",
+    ),
+    ("groups.find-only", "Find a group", "Gruppe suchen"),
+    (
+        "groups.empty",
+        "Groups keep clips together. Type a name to make the first one.",
+        "Gruppen halten Clips zusammen. Geben Sie einen Namen ein, um die erste anzulegen.",
+    ),
+    (
+        "groups.nothing",
+        "No group has that in its name. Try another word.",
+        "Keine Gruppe hat das im Namen. Versuchen Sie ein anderes Wort.",
+    ),
 ];
 
 /// A sentence for a person: what `Lang::say` or `Lang::count` takes.
@@ -332,6 +348,15 @@ impl Pick {
     /// Whether a name that no group has makes one.
     fn makes(&self) -> bool {
         matches!(self, Pick::Open | Pick::MoveClips(_) | Pick::Active)
+    }
+
+    /// Stands in the search field while nothing is typed.
+    pub fn hint(&self) -> Say {
+        Say::new(if self.makes() {
+            "groups.find"
+        } else {
+            "groups.find-only"
+        })
     }
 }
 
@@ -632,6 +657,15 @@ impl Groups {
     /// answers depend on it.
     pub fn clips(&self, id: GroupId) -> u64 {
         self.node(id).map_or(0, |n| n.total)
+    }
+
+    /// What an empty list says.
+    pub fn nothing(&self, pick: &Pick) -> Say {
+        Say::new(if self.nodes.is_empty() && pick.makes() {
+            "groups.empty"
+        } else {
+            "groups.nothing"
+        })
     }
 
     /// The first step of a command. `selected` are the chosen clips.
@@ -1604,6 +1638,38 @@ mod tests {
     }
 
     #[test]
+    fn the_search_field_only_offers_to_make_a_group_where_that_works() {
+        let mut f = Fixture::new();
+        let empty = f.groups();
+        let work = f.group("Work");
+        let groups = f.groups();
+        let nothing = |groups: &Groups, pick: &Pick| groups.nothing(pick).english();
+        for (pick, makes) in [
+            (Pick::Open, true),
+            (Pick::MoveClips(vec![ClipId(1)]), true),
+            (Pick::Active, true),
+            (Pick::NewParent, false),
+            (Pick::Rename, false),
+            (Pick::MoveWhich, false),
+            (Pick::MoveInto(work), false),
+            (Pick::Delete, false),
+        ] {
+            let choices = groups.choices(&pick, "zebra", &Chosen::default());
+            assert_eq!(choices.len(), usize::from(makes), "{pick:?}");
+            let hint = if makes {
+                "Find or make a group"
+            } else {
+                "Find a group"
+            };
+            assert_eq!(pick.hint().english(), hint, "{pick:?}");
+            let none = "No group has that in its name. Try another word.";
+            assert_eq!(nothing(&groups, &pick), none);
+            let first = "Groups keep clips together. Type a name to make the first one.";
+            assert_eq!(nothing(&empty, &pick), if makes { first } else { none });
+        }
+    }
+
+    #[test]
     fn without_groups_there_is_nothing_to_pick() {
         let groups = Fixture::new().groups();
         for command in [Command::Rename, Command::Move, Command::Delete] {
@@ -2097,8 +2163,8 @@ mod tests {
             assert_eq!(places(english), places(german), "{key}");
             let (stem, count) = match key.rsplit_once('.') {
                 Some((stem, "one")) => (stem, Some(1)),
-                Some((stem, _)) => (stem, Some(2)),
-                None => (key, None),
+                Some((stem, "other")) => (stem, Some(2)),
+                _ => (key, None),
             };
             let mut say = Say::new(stem);
             say.count = count;
@@ -2129,6 +2195,8 @@ mod tests {
             Pick::Active,
         ];
         let mut said: Vec<Say> = picks.iter().map(|p| groups.title(p)).collect();
+        said.extend(picks.iter().map(Pick::hint));
+        said.extend(picks.iter().map(|pick| groups.nothing(pick)));
         said.push(groups.delete_title(work));
         said.push(groups.name_title(&Named::New(None)));
         said.push(groups.name_title(&Named::Rename(work)));
