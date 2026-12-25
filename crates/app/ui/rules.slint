@@ -161,6 +161,8 @@ global State {
     // What was typed into the field in focus.
     in-out property <int> field;
     in-out property <string> draft;
+    // The rule whose last text was not taken. Its list may be another one by the time somebody looks.
+    in-out property <int> refused;
     // Goes up when something else stands under the pointer or the keys than a moment ago.
     out property <int> changes;
     // Open this one as soon as its list is there.
@@ -392,8 +394,6 @@ component RuleRows inherits Described {
     property <string> ready;
     // The rule that the keys are on, which another list from elsewhere may move.
     property <int> marked;
-    // The rule whose last text was not taken.
-    property <int> refused;
     // A key may still be meant for the text that was open.
     property <bool> just-closed;
 
@@ -436,7 +436,7 @@ component RuleRows inherits Described {
         scope.focus();
         root.then = what;
         root.rule = rule;
-        root.refused = 0;
+        State.refused = 0;
     }
 
     function act() {
@@ -705,7 +705,7 @@ component RuleRows inherits Described {
                     edited(text) => {
                         let taken = Rules.edited(rule.id, place, text);
                         if !taken {
-                            root.refused = rule.id;
+                            State.refused = rule.id;
                         }
                         return taken;
                     }
@@ -745,7 +745,7 @@ component RuleRows inherits Described {
             }
 
             // While the rule is open its field says so.
-            if root.refused == rule.id && !row.open: Wrong { text: Rules.refusal; }
+            if State.refused == rule.id && !row.open: Wrong { text: Rules.refusal; }
 
             if row.replaced && !rule.problem.is-empty: Wrong { text: rule.problem; }
 

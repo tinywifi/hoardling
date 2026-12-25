@@ -2942,8 +2942,19 @@ fn an_existing_rule_refuses_an_empty_text() {
         assert!(fixture.says(&missing), "{kind}");
         assert_eq!(fixture.settings(), lived_in());
     }
-    // And when the window goes away.
+    // Also if a click leads to another kind, until the next step in a list.
     fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.press(Key::Backspace);
+    fixture.click(&fixture.part(AccessibleRole::ListItem, "Text, 3 rules"));
+    assert!(!fixture.says(&missing));
+    fixture.enter("apps");
+    assert!(fixture.says(&missing));
+    fixture.press(Key::Return);
+    fixture.press(Key::Escape);
+    assert!(!fixture.says(&missing));
+
+    // And when the window goes away.
     fixture.press(Key::Return);
     fixture.press(Key::Backspace);
     fixture.frame.invoke_leave();
