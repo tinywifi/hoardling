@@ -1,12 +1,13 @@
-//! What goes in and out of a history as a whole.
+//! What goes in and out of a history as a whole: an import and an export.
 
-use crate::store::{Error, Store, add_formats, index_clip, total_size};
-use crate::{Incoming, Skipped, organise};
+use crate::archive::{Entry, MAX_GROUP_LEVELS, Writer, check_entry};
+use crate::store::{Error, Store, add_formats, format_set, index_clip, total_size};
+use crate::{Capture, ClipId, GroupId, Incoming, Skipped, organise};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
-use std::io::{self, ErrorKind};
+use std::io::{self, BufWriter, ErrorKind, Write};
 
 /// Takes the clips of an import one by one, with an `Err` for each one that its
 /// source had to leave out. Once it returns false, nothing more is taken.
@@ -17,7 +18,8 @@ pub struct Outcome {
     pub added: u64,
     /// Clips that were there already. They were not added a second time.
     pub merged: u64,
-    /// Why a clip was left out, once for each of those.
+    /// Why something was left out, once for each clip and also for each format of a
+    /// clip that came without it.
     pub skipped: Vec<&'static str>,
 }
 
@@ -117,7 +119,86 @@ impl Store {
         self.ignore(self.empty_log());
         done.map_err(|e| stopped.take().unwrap_or(ImportError::Store(e)))
     }
+
+    /// Writes clips to an export file, the oldest first, and returns how many. Not
+    /// among them are those that are gone by now, and any with a title, group or
+    /// format that such a file has no room for.
+    pub fn export(&self, ids: &[ClipId], out: impl Write) -> Result<u64, Error> {
+        let mut order = Vec::new();
+        for id in ids {
+            let seq: Option<i64> = self
+                .conn
+                .prepare_cached("SELECT seq FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
+                .query_row([id.0], |r| r.get(0))
+                .optional()?;
+            order.extend(seq.map(|seq| (seq, *id)));
+        }
+        order.sort_unstable();
+        order.dedup();
+        let groups = self.group_names()?;
+        let mut file = Writer::new(BufWriter::new(out))?;
+        let mut written = 0;
+        for (_, id) in order {
+            let Some(clip) = self.outgoing(id, &groups)? else {
+                continue;
+            };
+            let entry = Entry {
+                formats: clip.capture.formats,
+                source_app: clip.capture.source_app,
+                used_at: clip.capture.at,
+                title: clip.title,
+                group: clip.group,
+                keep: clip.keep,
+            };
+            if check_entry(&entry).is_ok() {
+                file.add(&entry)?;
+                written += 1;
+            }
+        }
+        file.finish()?;
+        Ok(written)
+    }
+
+    // The name of every group and what it is in.
+    pub(crate) fn group_names(&self) -> Result<GroupNames, Error> {
+        let groups = self.groups()?.into_iter();
+        Ok(groups.map(|g| (g.id, (g.parent, g.name))).collect())
+    }
+
+    // Pins and hotkeys belong to one history. What they say everywhere is that the
+    // clip is not to be deleted.
+    pub(crate) fn outgoing(
+        &self,
+        id: ClipId,
+        groups: &GroupNames,
+    ) -> Result<Option<Incoming>, Error> {
+        let (Some(row), Some(details)) = (self.row(id)?, self.details(id)?) else {
+            return Ok(None);
+        };
+        let mut path = Vec::new();
+        let mut at = row.group;
+        while let Some((parent, name)) = at.and_then(|id| groups.get(&id))
+            && path.len() < MAX_GROUP_LEVELS
+        {
+            path.push(name.clone());
+            at = *parent;
+        }
+        path.reverse();
+        Ok(Some(Incoming {
+            capture: Capture {
+                formats: format_set(&self.conn, id, false)?,
+                source_app: row.source_app,
+                at: row.used_at,
+                origin: details.origin,
+            },
+            group: path,
+            keep: row.keep || row.pin.is_some() || row.hotkey.is_some(),
+            title: row.title,
+        }))
+    }
 }
+
+pub(crate) type GroupNames = HashMap<GroupId, (Option<GroupId>, String)>;
 
 struct Intake<'a> {
     conn: &'a Connection,
@@ -277,7 +358,7 @@ impl Intake<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Capture, CleanUp, Format, Origin, Query};
+    use crate::{CleanUp, Format, Origin, Query};
     use std::path::Path;
 
     fn incoming(text: String, at: i64) -> Incoming {

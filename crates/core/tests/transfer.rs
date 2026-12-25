@@ -1,9 +1,10 @@
+use hoardling_core::archive::{ArchiveError, Reader};
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Expiry, Format, ImportError, Incoming, Origin, Outcome, Query,
-    Skipped, Store,
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, HotkeyTarget, ImportError, Incoming,
+    Origin, Outcome, Pin, Query, Skipped, Store,
 };
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 fn clip(formats: &[(&str, &[u8])], at: i64) -> Capture {
@@ -69,6 +70,19 @@ fn came(added: u64, merged: u64) -> Outcome {
         added,
         merged,
         skipped: Vec::new(),
+    }
+}
+
+fn read_file(
+    bytes: &[u8],
+) -> impl FnMut(&mut hoardling_core::Clips<'_>) -> Result<(), ArchiveError> {
+    move |each| {
+        for entry in Reader::new(bytes)? {
+            if !each(Ok(entry?.into())) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -346,6 +360,42 @@ fn cancelled_import_changes_nothing() {
 }
 
 #[test]
+fn an_import_that_cannot_be_read_to_its_end_changes_nothing() {
+    let mut source = Store::in_memory().unwrap();
+    let ids: Vec<ClipId> = (0..20)
+        .map(|i| add(&mut source, &format!("clip {i}"), i))
+        .collect();
+    let mut file = Vec::new();
+    source.export(&ids, &mut file).unwrap();
+
+    let mut store = Store::in_memory().unwrap();
+    add(&mut store, "here", 100);
+    let before = everything(&store);
+    let whole = store.import(read_file(&file), |_| true).unwrap();
+    assert_eq!(whole, came(20, 0));
+    let mut store = Store::in_memory().unwrap();
+    add(&mut store, "here", 100);
+    for cut in [file.len() - 1, file.len() - 9, file.len() / 2, 13] {
+        let failed = store.import(read_file(&file[..cut]), |_| true);
+        assert!(
+            matches!(failed, Err(ImportError::Read(ArchiveError::Truncated))),
+            "{cut}: {failed:?}"
+        );
+        assert_eq!(everything(&store), before);
+    }
+    // A length far beyond the end of the file.
+    let mut lying = file.clone();
+    let at = file.windows(10).position(|w| w == b"text/plain").unwrap() + 10;
+    lying[at..at + 8].copy_from_slice(&(1u64 << 29).to_le_bytes());
+    let failed = store.import(read_file(&lying), |_| true);
+    assert!(
+        matches!(failed, Err(ImportError::Read(ArchiveError::Truncated))),
+        "{failed:?}"
+    );
+    assert_eq!(everything(&store), before);
+}
+
+#[test]
 fn what_cannot_be_taken_is_counted_with_its_reason() {
     let mut store = Store::in_memory().unwrap();
     store.set_max_clip_bytes(10);
@@ -461,4 +511,123 @@ fn the_limits_take_imported_clips_by_their_own_dates() {
     };
     while store.expire(&rule, 1000).unwrap() {}
     assert_eq!(previews(&store), ["today", "kept"]);
+}
+
+#[test]
+fn export_then_import_is_the_same() {
+    let mut store = Store::in_memory().unwrap();
+    // Two with the same date, to see that they keep their order.
+    let ids = ["one", "two", "three"].map(|s| add(&mut store, s, 100));
+    let rich = clip(
+        &[("text/plain", b"rich"), ("text/html", b"<b>rich</b>")],
+        200,
+    );
+    let Added::New(rich) = store.add(&rich).unwrap() else {
+        panic!()
+    };
+    let Added::New(image) = store
+        .add(&clip(&[("image/png", &[7; 100_000])], 300))
+        .unwrap()
+    else {
+        panic!()
+    };
+    let outer = store.add_group(None, "outer").unwrap();
+    let inner = store.add_group(Some(outer), "inner").unwrap();
+    store.set_group(&ids[..2], Some(inner)).unwrap();
+    store.set_title(ids[1], Some("a title")).unwrap();
+    store.set_keep(&[rich, image], true).unwrap();
+    let everyone: Vec<ClipId> = store
+        .recent(10, None)
+        .unwrap()
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    let before = everything(&store);
+
+    let mut file = Vec::new();
+    assert_eq!(store.export(&everyone, &mut file).unwrap(), 5);
+    let mut new = Store::in_memory().unwrap();
+    assert_eq!(new.import(read_file(&file), |_| true).unwrap(), came(5, 0));
+    assert_eq!(everything(&new), before);
+    // Back into the history it is from.
+    assert_eq!(
+        store.import(read_file(&file), |_| true).unwrap(),
+        came(0, 5)
+    );
+    assert_eq!(everything(&store), before);
+}
+
+#[test]
+fn a_clip_that_is_protected_here_is_kept_where_it_arrives() {
+    let mut store = Store::in_memory().unwrap();
+    let ids = ["pinned", "with a key", "plain", "deleted"].map(|s| add(&mut store, s, 100));
+    store.set_pin(&ids[..1], Some(Pin::Bottom)).unwrap();
+    store
+        .set_hotkey(HotkeyTarget::Clip(ids[1]), Some("Ctrl+1"))
+        .unwrap();
+    store.delete(&ids[3..]).unwrap();
+    let mut file = Vec::new();
+    // One that is gone is left out, and one that is named twice is written once.
+    let named = [ids[2], ids[0], ids[1], ids[3], ids[0], ClipId(99)];
+    assert_eq!(store.export(&named, &mut file).unwrap(), 3);
+    let mut new = Store::in_memory().unwrap();
+    new.import(read_file(&file), |_| true).unwrap();
+    let kept: Vec<_> = new
+        .recent(10, None)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.preview, r.keep))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("plain".into(), false),
+            ("with a key".into(), true),
+            ("pinned".to_string(), true)
+        ]
+    );
+}
+
+#[test]
+fn a_clip_that_no_file_can_hold_does_not_stop_the_export() {
+    let mut store = Store::in_memory().unwrap();
+    let ids = ["one", "two", "three"].map(|s| add(&mut store, s, 100));
+    store.set_title(ids[1], Some(&"t".repeat(70_000))).unwrap();
+    let mut file = Vec::new();
+    assert_eq!(store.export(&ids, &mut file).unwrap(), 2);
+    let mut new = Store::in_memory().unwrap();
+    new.import(read_file(&file), |_| true).unwrap();
+    assert_eq!(previews(&new), ["three", "one"]);
+}
+
+#[test]
+fn an_export_that_cannot_be_written_says_so() {
+    struct Full(usize);
+    impl Write for Full {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.0 < bytes.len() {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.0 -= bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut store = Store::in_memory().unwrap();
+    let ids: Vec<ClipId> = (0..5)
+        .map(|i| add(&mut store, &format!("{i}{}", "x".repeat(9000)), i))
+        .collect();
+    // The last one is short by the end mark alone.
+    let mut whole = Vec::new();
+    store.export(&ids, &mut whole).unwrap();
+    for room in [0, 20_000, whole.len() - 1] {
+        let failed = store.export(&ids, Full(room));
+        assert!(
+            matches!(&failed, Err(Error::Io(e)) if e.kind() == io::ErrorKind::StorageFull),
+            "{room}: {failed:?}"
+        );
+    }
+    assert_eq!(store.export(&ids, Full(whole.len())).unwrap(), 5);
 }
