@@ -503,18 +503,19 @@ password-damaged = "The password in the key file {file} is damaged and opens not
 [say.unlock.presence]
 use = "Use {name}"
 waiting = "{name} is waiting for you."
-not-now = "{name} cannot be used right now, for example after too many tries or with the lid closed."
 failed = "{name} did not work this time."
 reason = "open your clipboard history"
 
 [say.unlock.presence.touch-id]
 label = "Unlock with Touch ID"
 about = "Opens the encrypted history with your fingerprint. The password still works, and is needed again after you add or remove a finger."
+not-now = "Touch ID cannot be used right now, for example after too many tries or with the lid closed."
 gone = "Touch ID cannot open this history any more. That happens after a finger was added or removed, and on another computer. You can turn it on again once the history is open."
 
 [say.unlock.presence.windows-hello]
 label = "Unlock with Windows Hello"
-about = "Opens the encrypted history with your face, your fingerprint or the PIN of this computer, so whoever knows the PIN can open it. The password still works. Windows asks for you several times while you turn this on."
+about = "Opens the encrypted history with your face, your fingerprint or the PIN of this computer, so whoever knows the PIN can open it. The password still works. Windows may ask for you twice while you turn this on."
+not-now = "Windows Hello cannot be used right now, for example after too many tries. Try again or restart the PC. The password always works."
 gone = "Windows Hello cannot open this history any more. That happens after the PIN was set up anew, and on another computer. You can turn it on again once the history is open."
 no-tpm = "This PC has no TPM. Whoever takes its disk could guess your PIN and open the history."
 

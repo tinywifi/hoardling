@@ -572,7 +572,7 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
         (Refused::Login, _) => say("login-refused"),
         // It has no name here.
         (_, None) => say("home.login-failed"),
-        (Refused::ReaderNotNow, _) => say("presence.not-now"),
+        (Refused::ReaderNotNow, Some(reader)) => reader.say(lang, "not-now"),
         (Refused::ReaderGone, Some(reader)) => reader.say(lang, "gone"),
         (Refused::Reader, _) => say("presence.failed"),
     });
@@ -808,10 +808,10 @@ pub fn view(lang: &Lang, state: State, facts: &Facts) -> View {
             }
         }),
         reader_on: facts.reader_on,
-        reader_problem: match facts.refused {
-            Some(Refused::ReaderNotNow) => say("presence.not-now"),
-            Some(Refused::ReaderGone | Refused::Reader) => problem,
-            Some(Refused::Login) | None => String::new(),
+        reader_problem: match (facts.refused, facts.reader) {
+            (Some(Refused::Login) | None, _) => String::new(),
+            (Some(Refused::ReaderNotNow), Some(reader)) => reader.say(lang, "not-now"),
+            (Some(Refused::ReaderNotNow | Refused::ReaderGone | Refused::Reader), _) => problem,
         },
         change: words("change.start", ""),
         off: words("home.off", "home.off-about"),
@@ -1532,18 +1532,21 @@ mod tests {
     #[test]
     fn home_says_what_the_reader_answered() {
         let lang = Lang::new("en", &[]);
-        for (refused, says) in [
-            (Refused::ReaderNotNow, "Touch ID cannot be used right now"),
-            (Refused::Reader, "That did not work"),
-            (Refused::ReaderGone, "That did not work"),
+        let (touch_id, hello) = (Reader::TouchId, Reader::WindowsHello);
+        let not_now = Refused::ReaderNotNow;
+        for (reader, refused, says) in [
+            (touch_id, not_now, "Touch ID cannot be used right now"),
+            (hello, not_now, "Try again or restart the PC. The password"),
+            (touch_id, Refused::Reader, "That did not work"),
+            (hello, Refused::ReaderGone, "That did not work"),
         ] {
             let facts = Facts {
-                reader: Some(Reader::TouchId),
+                reader: Some(reader),
                 refused: Some(refused),
                 ..facts()
             };
             let problem = view(&lang, State::Home, &facts).reader_problem;
-            assert!(problem.starts_with(says), "{refused:?}: {problem}");
+            assert!(problem.contains(says), "{refused:?}: {problem}");
         }
     }
 

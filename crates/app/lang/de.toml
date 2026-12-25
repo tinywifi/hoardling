@@ -1128,18 +1128,19 @@ password-damaged = "Das Passwort in der Schlüsseldatei {file} ist beschädigt u
 [say.unlock.presence]
 use = "{name} verwenden"
 waiting = "{name} wartet auf Sie."
-not-now = "{name} lässt sich gerade nicht verwenden, etwa nach zu vielen Versuchen oder bei geschlossenem Deckel."
 failed = "{name} hat diesmal nicht funktioniert."
 reason = "den Verlauf Ihrer Zwischenablage zu öffnen"
 
 [say.unlock.presence.touch-id]
 label = "Mit Touch ID entsperren"
 about = "Öffnet den verschlüsselten Verlauf mit Ihrem Fingerabdruck. Das Passwort gilt weiterhin und ist wieder nötig, nachdem Sie einen Finger hinzugefügt oder entfernt haben."
+not-now = "Touch ID lässt sich gerade nicht verwenden, etwa nach zu vielen Versuchen oder bei geschlossenem Deckel."
 gone = "Touch ID kann diesen Verlauf nicht mehr öffnen. Das passiert, nachdem ein Finger hinzugefügt oder entfernt wurde, und auf einem anderen Computer. Sobald der Verlauf offen ist, können Sie es wieder einschalten."
 
 [say.unlock.presence.windows-hello]
 label = "Mit Windows Hello entsperren"
-about = "Öffnet den verschlüsselten Verlauf mit Ihrem Gesicht, Ihrem Fingerabdruck oder der PIN dieses Computers; wer die PIN kennt, kann ihn also öffnen. Das Passwort gilt weiterhin. Beim Einschalten fragt Windows mehrmals nach Ihnen."
+about = "Öffnet den verschlüsselten Verlauf mit Ihrem Gesicht, Ihrem Fingerabdruck oder der PIN dieses Computers; wer die PIN kennt, kann ihn also öffnen. Das Passwort gilt weiterhin. Beim Einschalten fragt Windows möglicherweise zweimal nach Ihnen."
+not-now = "Windows Hello lässt sich gerade nicht verwenden, etwa nach zu vielen Versuchen. Versuchen Sie es noch einmal oder starten Sie den PC neu. Das Passwort funktioniert immer."
 gone = "Windows Hello kann diesen Verlauf nicht mehr öffnen. Das passiert, nachdem die PIN neu eingerichtet wurde, und auf einem anderen Computer. Sobald der Verlauf offen ist, können Sie es wieder einschalten."
 no-tpm = "Dieser PC hat kein TPM. Wer seine Festplatte mitnimmt, könnte Ihre PIN erraten und den Verlauf öffnen."
 

@@ -448,6 +448,12 @@ fn case(name: &str) -> (State, Facts<'static>) {
             facts.reader_on = true;
             State::Locked
         }
+        "hello-not-now" => {
+            facts.reader = Some(Reader::WindowsHello);
+            facts.reader_on = true;
+            facts.refused = Some(Refused::ReaderNotNow);
+            State::Locked
+        }
         "hello-gone" => {
             facts.reader = Some(Reader::WindowsHello);
             facts.refused = Some(Refused::ReaderGone);
@@ -1669,7 +1675,8 @@ fn the_password_counts_while_the_system_asks_for_the_person() {
     assert_eq!(fixture.calls(), ["unlock the password"]);
 
     for (state, why, stays) in [
-        ("touch-id-not-now", "presence.not-now", true),
+        ("touch-id-not-now", "presence.touch-id.not-now", true),
+        ("hello-not-now", "presence.windows-hello.not-now", true),
         ("touch-id-failed", "presence.failed", true),
         ("touch-id-gone", "presence.touch-id.gone", false),
         ("hello-gone", "presence.windows-hello.gone", false),
@@ -1679,7 +1686,8 @@ fn the_password_counts_while_the_system_asks_for_the_person() {
         assert!(fixture.announced().contains(&fixture.say(why)), "{state}");
         assert_eq!(fixture.focused(), "Password", "{state}");
         let buttons = labels(sheet, AccessibleRole::Button);
-        assert_eq!(buttons.contains(&"Use Touch ID".into()), stays, "{state}");
+        let offers = buttons.iter().any(|label| label.starts_with("Use "));
+        assert_eq!(offers, stays, "{state}");
     }
     // Neither for a new history nor without a reader.
     for state in ["locked", "gone"] {
@@ -2110,6 +2118,7 @@ const STATES: &[&str] = &[
     "touch-id-failed",
     "touch-id-gone",
     "hello",
+    "hello-not-now",
     "hello-gone",
     "gone",
     "all-gone",
