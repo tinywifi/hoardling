@@ -86,7 +86,8 @@ pub struct RuleSpec {
     /// every app in it. On macOS an app also goes by its bundle identifier. The
     /// app in front counts as well as the one that owns the clipboard. If neither
     /// is known, every entry counts as a match, and so does a name if only the
-    /// identifier of one is known. Copies from another device are not left out.
+    /// identifier of one is known. A copy from another device goes only by the app
+    /// that it names, and is not left out if it names none.
     pub skip_apps: Vec<String>,
     /// The app in front counts only if the owner is unknown or a helper of it.
     /// Copies from another device are left out.
@@ -1216,16 +1217,17 @@ impl Rules {
     }
 
     fn left_out_by(&self, s: &Source) -> impl Iterator<Item = Matched> {
+        // What is in front here says nothing about a copy from another device.
+        let front = (!s.remote).then_some(&s.front);
         // Any app could be the one to leave out if nobody can tell which it was.
-        let nowhere = owner_is_unknown(s) && s.front == App::default();
-        let apps = self.skip_apps.iter().filter(|_| !s.remote);
-        let apps = apps.filter_map(move |a| {
-            let part = a.find(s).or_else(|| a.find_front(s));
+        let nowhere = owner_is_unknown(s) && front == Some(&App::default());
+        let apps = self.skip_apps.iter().filter_map(move |a| {
+            let part = a.find(s).or_else(|| front.and(a.find_front(s)));
             let is_nameless =
                 |program, path: &Option<String>| path.is_some() && a.cannot_tell(program, path);
             let in_doubt = nowhere
                 || is_nameless(&s.program, &s.path)
-                || is_nameless(&s.front.program, &s.front.path);
+                || front.is_some_and(|f| is_nameless(&f.program, &f.path));
             let part = part.or(in_doubt.then_some(RulePart::Unreadable))?;
             Some((a.rule.clone(), part))
         });
@@ -1479,7 +1481,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_from_another_device_has_no_app() {
+    fn copy_from_another_device_goes_only_by_the_app_it_names() {
         let skip = rules(RuleSpec {
             skip_apps: strs(&["keepass"]),
             skip_patterns: vec![pat("hunter2", Some("chrome"))],
@@ -1490,25 +1492,38 @@ mod tests {
             ..Default::default()
         });
         let keepass = || app("KeePass.exe", r"C:\KeePass.exe");
-        let remote = |owner: App, front| Source {
-            program: owner.program,
-            path: owner.path,
-            front,
-            remote: true,
-            ..Default::default()
+        let notes = || app("Notes", "com.apple.Notes");
+        let nameless = App {
+            program: None,
+            path: Some("com.example.passwords".into()),
         };
-        for s in [
-            remote(App::default(), App::default()),
-            remote(App::default(), keepass()),
-            remote(keepass(), App::default()),
+        let left_out = |rule: &str| Wanted::Nothing { rule: rule.into() };
+        for (owner, front, saved) in [
+            (App::default(), App::default(), true),
+            (App::default(), keepass(), true),
+            (notes(), keepass(), true),
+            (keepass(), App::default(), false),
+            (keepass(), notes(), false),
+            // The rule has a name and the copy an identifier, so it could be the one.
+            (nameless, App::default(), false),
         ] {
-            assert_eq!(skip.before_reading(&s), Wanted::All, "{s:?}");
-            assert_eq!(skip.allows(&clip("x", None), &s), Verdict::Yes, "{s:?}");
-            let rule = "hunter2".to_string();
-            let verdict = skip.allows(&clip("hunter2", None), &s);
-            assert_eq!(verdict, Verdict::No { rule }, "{s:?}");
-            let rule = "keepass".to_string();
-            assert_eq!(only.before_reading(&s), Wanted::Nothing { rule }, "{s:?}");
+            let s = Source {
+                program: owner.program,
+                path: owner.path,
+                front,
+                remote: true,
+                ..Default::default()
+            };
+            assert_eq!(only.before_reading(&s), left_out("keepass"), "{s:?}");
+            let no = |rule: &str| Verdict::No { rule: rule.into() };
+            let (wanted, verdict, secret) = if saved {
+                (Wanted::All, Verdict::Yes, no("hunter2"))
+            } else {
+                (left_out("keepass"), no("keepass"), no("keepass"))
+            };
+            assert_eq!(skip.before_reading(&s), wanted, "{s:?}");
+            assert_eq!(skip.allows(&clip("x", None), &s), verdict, "{s:?}");
+            assert_eq!(skip.allows(&clip("hunter2", None), &s), secret, "{s:?}");
         }
     }
 
