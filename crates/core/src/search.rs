@@ -195,17 +195,20 @@ impl Store {
                 self.scan(q, limit, None)
             }
             Match::All => {
-                let mut sql = Sql::new(q);
-                sql.within("c.seq", self.places(q)?);
                 let mut rows = Vec::new();
-                self.list("clips c", "c.seq", sql, limit, &mut rows)?;
+                self.in_one_view(q, |places| {
+                    let mut sql = Sql::new(q);
+                    sql.within("c.seq", places);
+                    self.list("clips c", "c.seq", sql, limit, &mut rows)
+                })?;
                 Ok(indexed(rows))
             }
             Match::Plain(text) => {
                 let re = scan_regex(&words_pattern(text), true)?;
                 let fits = text.chars().count() >= 3;
                 if fits && self.index_is_whole()? && !self.leaves_few_clips(q)? {
-                    let found = self.search_index(q, text, &re, limit);
+                    let found = self
+                        .in_one_view(q, |places| self.search_index(q, text, &re, limit, places));
                     if let Some(found) = self.past(may_be_the_index, found)? {
                         return Ok(found);
                     }
@@ -250,6 +253,25 @@ impl Store {
         Ok(())
     }
 
+    // Gives `work` the places of the asked time, and one view of the history for all
+    // of its steps, or a clip that another connection moves in between is missed.
+    fn in_one_view<T>(
+        &self,
+        q: &Query,
+        work: impl FnOnce(Places) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let view = self.conn.unchecked_transaction()?;
+        let e = match self.places(q) {
+            Ok(places) => return work(places),
+            Err(e) => e,
+        };
+        // Where damage hides the times, the clips at all places are asked for theirs.
+        drop(view);
+        self.past(is_damage, Err::<(), _>(e))?;
+        let _view = self.conn.unchecked_transaction()?;
+        work(ALL_PLACES)
+    }
+
     // Where in the list the clips of the asked time are. Others can lie between
     // them, because the clock may have been set back.
     fn places(&self, q: &Query) -> rusqlite::Result<Places> {
@@ -259,12 +281,11 @@ impl Store {
                 "SELECT {last}(+seq) FROM clips INDEXED BY clips_used
                  WHERE deleted_at IS NULL AND used_at {over} ?1"
             );
-            let found = self
+            let found: Option<i64> = self
                 .conn
                 .prepare_cached(&sql)?
-                .query_row([time], |r| r.get::<_, Option<i64>>(0));
-            let found = self.past(is_damage, found)?;
-            Ok::<_, rusqlite::Error>(found.map_or(all, |seq| seq.unwrap_or(none)))
+                .query_row([time], |r| r.get(0))?;
+            Ok::<_, rusqlite::Error>(found.unwrap_or(none))
         };
         Ok((
             edge("min", ">=", q.after, i64::MIN, i64::MAX)?,
@@ -322,11 +343,8 @@ impl Store {
         text: &str,
         re: &meta::Regex,
         limit: u32,
+        places: Places,
     ) -> rusqlite::Result<Found> {
-        let places = self.places(q)?;
-        // One view of the history for all steps, or a clip that another
-        // connection moves in between is missed.
-        let _view = self.conn.unchecked_transaction()?;
         let phrase = phrase(text);
         let is_whole = text.chars().count() <= PHRASE_LETTERS;
         let few = if is_whole {
@@ -435,8 +453,7 @@ impl Store {
     }
 
     fn scan_all(&self, q: &Query, scan: &mut Scan<'_>) -> rusqlite::Result<()> {
-        let places = self.places(q)?;
-        let all = self.scan_between(q, places, scan);
+        let all = self.in_one_view(q, |places| self.scan_between(q, places, scan));
         if self.past(is_damage, all)?.is_some() {
             return Ok(());
         }

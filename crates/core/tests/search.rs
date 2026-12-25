@@ -3,6 +3,7 @@ use hoardling_core::{
     Store,
 };
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const DAY: i64 = 86_400_000;
@@ -588,6 +589,53 @@ fn a_link_is_found_among_very_many_that_begin_like_it() {
         let rows: Vec<&str> = found.rows.iter().map(|r| r.preview.as_str()).collect();
         assert_eq!((rows, found.cut_short), (vec![link.as_str()], false));
     }
+}
+
+// The app reads with one connection and writes with another. A clip goes to the top
+// when it is pasted, and it is in the history all the time.
+#[test]
+fn a_clip_that_moves_during_a_search_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.set_search_budget(Duration::from_secs(600));
+    let mut ids = Vec::new();
+    for i in 0..1000 {
+        let word = if i % 50 == 0 { "needle" } else { "hay" };
+        let added = store
+            .add(&clip(&format!("{word} {i}"), None, NOW - 1000))
+            .unwrap();
+        if let (Added::New(id), "needle") = (added, word) {
+            ids.push(id);
+        }
+    }
+    let done = AtomicBool::new(false);
+    let missed = std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut writer = Store::open(&path).unwrap().store;
+            while !done.load(Ordering::Relaxed) {
+                for id in &ids {
+                    writer.touch(*id, NOW).unwrap();
+                }
+            }
+        });
+        let mut missed = Vec::new();
+        for (input, all) in [
+            ("needle", ids.len()),
+            ("needle until:today", ids.len()),
+            ("/needle/ until:today", ids.len()),
+            ("until:today", 1000),
+        ] {
+            let q = Query::parse(input, NOW, 0).unwrap();
+            let short = (0..200)
+                .filter(|_| store.search(&q, 2000).unwrap().len() != all)
+                .count();
+            missed.push((input, short));
+        }
+        done.store(true, Ordering::Relaxed);
+        missed
+    });
+    assert!(missed.iter().all(|(_, n)| *n == 0), "{missed:?}");
 }
 
 #[test]

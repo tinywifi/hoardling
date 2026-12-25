@@ -1562,6 +1562,36 @@ fn a_scan_goes_past_clips_that_cannot_be_read() {
 }
 
 #[test]
+fn a_search_by_time_goes_on_without_the_index_of_the_times() {
+    const DAY: i64 = 86_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    for (filter, damaged) in [("until:1d", 0), ("since:1d", 100)] {
+        let _ = fs::remove_file(&path);
+        let mut store = Store::open(&path).unwrap().store;
+        for i in 0..600 {
+            store.add(&text(&format!("filler {i}"), i)).unwrap();
+        }
+        let ask = |store: &Store| {
+            ["", "filler ", "/filler/ "].map(|word| {
+                let q = Query::parse(&format!("{word}{filter}"), DAY + 300, 0).unwrap();
+                let found = store.search_report(&q, 1000).unwrap();
+                assert!(!found.cut_short, "{word}{filter}");
+                assert_eq!(found.rows.len(), 300, "{word}{filter}");
+                found.rows
+            })
+        };
+        store.set_search_budget(Duration::from_secs(600));
+        let before = ask(&store);
+        drop(store);
+        damage_page(&path, "clips_used", damaged);
+        let mut store = Store::open(&path).unwrap().store;
+        store.set_search_budget(Duration::from_secs(600));
+        assert_eq!(ask(&store), before);
+    }
+}
+
+#[test]
 fn expiry_and_purge_go_past_clips_that_cannot_be_removed() {
     type Prepare = fn(&mut Store, &[ClipId]);
     type Step = fn(&mut Store) -> bool;
