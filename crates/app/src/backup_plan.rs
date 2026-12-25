@@ -10,6 +10,7 @@ use hoardling_core::lock::hold_lock;
 use hoardling_sys::volume::{self, Access, Links};
 use tempfile::TempPath;
 
+use crate::lang::Lang;
 use crate::settings::{Every, ScheduledBackup, new_private_file};
 
 /// In the data folder: tells our backups from those of another copy, and is locked while we work.
@@ -20,18 +21,43 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(60 * 60);
 /// What the settings accept, and what they use for a number outside it.
 const MOST_KEPT: u32 = 100;
 
-const NO_FOLDER: &str = "Choose a folder for backups in the settings.";
-const MISSING: &str = "The backup folder was not found. Connect its drive or choose another folder. It will be tried again.";
-const NOT_WRITABLE: &str = "The backup folder cannot be written to. Allow writing or choose another folder. It will be tried again.";
-const FULL: &str =
-    "The backup folder is full. Make room or choose another folder. It will be tried again.";
-const NOT_READABLE: &str =
-    "The new backup could not be read back, so the older ones were kept. It will be tried again.";
-const FAILED: &str = "The backup could not be made. Check the backup folder or choose another. It will be tried again.";
-const NOT_FLUSHED: &str = "The backup was made, but its folder could not be saved to disk, so older backups were not removed. Check the backup folder or choose another.";
-const REPLACED: &str = "Another account put its own file in the place of the new backup and may have a copy of your history. Choose a folder in which other accounts cannot change anything.";
-const FOREIGN: &str = "The backup folder holds files that are named like your backups, but are links or belong to another account. Hoardling leaves them alone, so restore one only if you know where it comes from.";
-const OWN_FOLDER: &str = "The backup could not be made because Hoardling cannot write to its own data folder. It will be tried again.";
+/// What the user should hear about scheduled backups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    NoFolder,
+    Missing,
+    NotWritable,
+    Full,
+    /// The new backup could not be read back.
+    NotReadable,
+    Failed,
+    /// The backup was made, but the old ones could not be removed safely.
+    NotFlushed,
+    /// Another account put a file in the place of the new backup.
+    Replaced,
+    /// Files of others with names like ours lie in the folder.
+    Foreign,
+    /// The data folder cannot be written to.
+    OwnFolder,
+}
+
+impl Trouble {
+    pub fn sentence(self, lang: &Lang) -> String {
+        let key = match self {
+            Trouble::NoFolder => "no-folder",
+            Trouble::Missing => "missing",
+            Trouble::NotWritable => "not-writable",
+            Trouble::Full => "full",
+            Trouble::NotReadable => "not-readable",
+            Trouble::Failed => "failed",
+            Trouble::NotFlushed => "not-flushed",
+            Trouble::Replaced => "replaced",
+            Trouble::Foreign => "foreign",
+            Trouble::OwnFolder => "own-folder",
+        };
+        lang.say(&format!("backup.{key}"), &[])
+    }
+}
 
 /// How long until a backup is due, given when the good ones were made. `None` means never.
 ///
@@ -72,12 +98,12 @@ pub enum Step {
     /// `tell` is set the first time the old backups could not be removed safely.
     Made {
         path: PathBuf,
-        tell: Option<&'static str>,
+        tell: Option<Trouble>,
     },
     /// Another run has not finished.
     Busy,
     /// `tell` is set the first time only.
-    Failed { tell: Option<&'static str> },
+    Failed { tell: Option<Trouble> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,14 +113,14 @@ pub struct Ran {
     pub again_in: Option<Duration>,
     /// Set the first time that files of others with names like ours lie in the folder, whatever
     /// the step is.
-    pub foreign: Option<&'static str>,
+    pub foreign: Option<Trouble>,
 }
 
 struct Failure {
     at: SystemTime,
     pause: Duration,
     folder: String,
-    told: &'static str,
+    told: Trouble,
 }
 
 /// Keep one for as long as the app runs.
@@ -102,9 +128,9 @@ pub struct BackupPlan {
     data_dir: PathBuf,
     machine: String,
     failure: Option<Failure>,
-    /// The backup folder about which `NOT_FLUSHED` was told.
+    /// The backup folder about which `Trouble::NotFlushed` was told.
     unflushed: Option<String>,
-    /// The one about which `FOREIGN` was told.
+    /// The one about which `Trouble::Foreign` was told.
     foreign: Option<String>,
 }
 
@@ -160,7 +186,7 @@ impl BackupPlan {
         self.failure.take_if(|f| f.folder != settings.folder);
         if let Some(failure) = &self.failure {
             // The next backup in that folder could be taken as well.
-            if failure.told == REPLACED {
+            if failure.told == Trouble::Replaced {
                 return Ran {
                     step: Step::Failed { tell: None },
                     again_in: None,
@@ -182,7 +208,7 @@ impl BackupPlan {
         }
         let told = self.foreign.clone();
         let attempt = self.attempt(disk, settings, interval, now, &mut write, &check);
-        let foreign = (self.foreign.is_some() && self.foreign != told).then_some(FOREIGN);
+        let foreign = (self.foreign.is_some() && self.foreign != told).then_some(Trouble::Foreign);
         match attempt {
             Ok((step, again_in)) => {
                 if step != Step::Busy {
@@ -194,19 +220,19 @@ impl BackupPlan {
                     foreign,
                 }
             }
-            Err(sentence) => {
+            Err(trouble) => {
                 let before = self.failure.as_ref();
                 let pause = before.map_or(FIRST_PAUSE, |f| (f.pause * 2).min(LONGEST_PAUSE));
-                let tell = (before.is_none_or(|f| f.told != sentence)).then_some(sentence);
+                let tell = (before.is_none_or(|f| f.told != trouble)).then_some(trouble);
                 self.failure = Some(Failure {
                     at: now,
                     pause,
                     folder: settings.folder.clone(),
-                    told: sentence,
+                    told: trouble,
                 });
                 Ran {
                     step: Step::Failed { tell },
-                    again_in: (sentence != REPLACED).then_some(pause),
+                    again_in: (trouble != Trouble::Replaced).then_some(pause),
                     foreign,
                 }
             }
@@ -221,20 +247,20 @@ impl BackupPlan {
         now: SystemTime,
         write: &mut impl FnMut(&Path) -> io::Result<()>,
         check: &impl Fn(&Path) -> Option<u64>,
-    ) -> Result<(Step, Duration), &'static str> {
+    ) -> Result<(Step, Duration), Trouble> {
         // A relative path would depend on where the app was started from.
         let folder = Path::new(&settings.folder);
         if !folder.is_absolute() {
-            return Err(NO_FOLDER);
+            return Err(Trouble::NoFolder);
         }
         // Locked until the end of this function, or until the process dies.
         let Some((_lock, tag)) =
-            lock_and_tag(&self.data_dir, &self.machine).map_err(|_| OWN_FOLDER)?
+            lock_and_tag(&self.data_dir, &self.machine).map_err(|_| Trouble::OwnFolder)?
         else {
             return Ok((Step::Busy, FIRST_PAUSE));
         };
         let prefix = format!("hoardling-backup-{tag}-");
-        let names = disk.list(folder).map_err(|e| sentence(&e))?;
+        let names = disk.list(folder).map_err(|e| trouble(&e))?;
         let (mut not_foreign, mut foreign) = (Vec::new(), false);
         for name in names.iter().filter(|name| name.starts_with(&prefix)) {
             match disk.is_foreign(&folder.join(name)) {
@@ -270,7 +296,7 @@ impl BackupPlan {
         let name = (number..=u64::MAX)
             .map(|number| format!("{prefix}{number:06}-{seconds}.db"))
             .find(|name| !names.iter().any(|taken| begins_with(taken, name)))
-            .ok_or(FAILED)?;
+            .ok_or(Trouble::Failed)?;
         let path = folder.join(&name);
         let temporary = folder.join(format!("{name}.tmp"));
         // The folder may be open to others. What is in the backup is not for them.
@@ -278,35 +304,35 @@ impl BackupPlan {
             drop(file);
             write(&temporary)
         });
-        let written = written.map_err(|e| sentence(&e)).and_then(|()| {
-            let clips = check(&temporary).ok_or(NOT_READABLE)?;
+        let written = written.map_err(|e| trouble(&e)).and_then(|()| {
+            let clips = check(&temporary).ok_or(Trouble::NotReadable)?;
             disk.flush(&temporary)
                 .or_else(without_flushing)
-                .map_err(|e| sentence(&e))?;
+                .map_err(|e| trouble(&e))?;
             // Whoever may delete in the folder can have done so before `write` opened the file.
-            if disk.is_foreign(&temporary).map_err(|e| sentence(&e))? {
-                return Err(REPLACED);
+            if disk.is_foreign(&temporary).map_err(|e| trouble(&e))? {
+                return Err(Trouble::Replaced);
             }
-            disk.rename(&temporary, &path).map_err(|e| sentence(&e))?;
+            disk.rename(&temporary, &path).map_err(|e| trouble(&e))?;
             Ok(clips)
         });
         let clips = match written {
             Ok(clips) => clips,
-            Err(sentence) => {
+            Err(trouble) => {
                 for suffix in LEFTOVERS {
                     let left = folder.join(format!("{name}{suffix}"));
                     if matches!(disk.is_foreign(&left), Ok(false)) {
                         let _ = disk.remove(&left);
                     }
                 }
-                return Err(sentence);
+                return Err(trouble);
             }
         };
 
         // Old ones go only once the new name is on the disk. Some file systems cannot say.
         if disk.flush_folder(folder).or_else(without_flushing).is_err() {
             let told = self.unflushed.replace(settings.folder.clone());
-            let tell = (told.as_ref() != Some(&settings.folder)).then_some(NOT_FLUSHED);
+            let tell = (told.as_ref() != Some(&settings.folder)).then_some(Trouble::NotFlushed);
             return Ok((Step::Made { path, tell }, interval));
         }
         self.unflushed = None;
@@ -462,13 +488,13 @@ fn lock_and_tag(data_dir: &Path, machine: &str) -> io::Result<Option<(impl Sized
     Ok(Some((lock, tag)))
 }
 
-fn sentence(error: &io::Error) -> &'static str {
+fn trouble(error: &io::Error) -> Trouble {
     use io::ErrorKind::*;
     match error.kind() {
-        NotFound | NotADirectory => MISSING,
-        PermissionDenied | ReadOnlyFilesystem => NOT_WRITABLE,
-        StorageFull | QuotaExceeded | FileTooLarge => FULL,
-        _ => FAILED,
+        NotFound | NotADirectory => Trouble::Missing,
+        PermissionDenied | ReadOnlyFilesystem => Trouble::NotWritable,
+        StorageFull | QuotaExceeded | FileTooLarge => Trouble::Full,
+        _ => Trouble::Failed,
     }
 }
 
@@ -557,6 +583,32 @@ mod tests {
 
     fn write(path: &Path) -> io::Result<()> {
         fs::write(path, GOOD)
+    }
+
+    #[test]
+    fn every_trouble_has_its_own_sentence_in_both_languages() {
+        use Trouble::*;
+        let all = [
+            NoFolder,
+            Missing,
+            NotWritable,
+            Full,
+            NotReadable,
+            Failed,
+            NotFlushed,
+            Replaced,
+            Foreign,
+            OwnFolder,
+        ];
+        let langs = ["en", "de"].map(|code| Lang::new(code, &[]));
+        let mut said: Vec<String> = langs
+            .iter()
+            .flat_map(|lang| all.map(|trouble| trouble.sentence(lang)))
+            .collect();
+        assert!(said.iter().all(|s| !s.contains("backup.")), "{said:?}");
+        said.sort();
+        said.dedup();
+        assert_eq!(said.len(), 2 * all.len());
     }
 
     struct Setup {
@@ -782,7 +834,7 @@ mod tests {
         let mut pauses = Vec::new();
         for attempt in 0..9 {
             let ran = s.plan.run(&s.settings, now, write, check);
-            let tell = (attempt == 0).then_some(MISSING);
+            let tell = (attempt == 0).then_some(Trouble::Missing);
             assert_eq!(ran.step, Step::Failed { tell }, "{attempt}");
             let pause = ran.again_in.unwrap();
             // Asking early changes nothing.
@@ -818,7 +870,7 @@ mod tests {
             assert_eq!(
                 s.run(0).step,
                 Step::Failed {
-                    tell: Some(NO_FOLDER)
+                    tell: Some(Trouble::NoFolder)
                 }
             );
         }
@@ -827,9 +879,9 @@ mod tests {
     #[test]
     fn a_failed_write_keeps_the_old_ones_and_says_why() {
         let cases = [
-            (ErrorKind::StorageFull, FULL),
-            (ErrorKind::PermissionDenied, NOT_WRITABLE),
-            (ErrorKind::Other, FAILED),
+            (ErrorKind::StorageFull, Trouble::Full),
+            (ErrorKind::PermissionDenied, Trouble::NotWritable),
+            (ErrorKind::Other, Trouble::Failed),
         ];
         for (kind, sentence) in cases {
             let mut s = Setup::new(1);
@@ -859,7 +911,7 @@ mod tests {
         assert_eq!(
             ran.step,
             Step::Failed {
-                tell: Some(NOT_READABLE)
+                tell: Some(Trouble::NotReadable)
             }
         );
         assert!(old.exists());
@@ -1002,7 +1054,7 @@ mod tests {
             told.push((matches!(ran.step, Step::Made { .. }), ran.foreign));
         }
         let want = [
-            (false, Some(FOREIGN)),
+            (false, Some(Trouble::Foreign)),
             (false, None),
             (true, None),
             (true, None),
@@ -1018,7 +1070,7 @@ mod tests {
         assert_eq!(ran.foreign, None);
         plant();
         let ran = s.plan.run_on(&theirs, &s.settings, at(2), write, check);
-        assert_eq!(ran.foreign, Some(FOREIGN));
+        assert_eq!(ran.foreign, Some(Trouble::Foreign));
     }
 
     // Without owners the file counts as ours. The next number would be one too many.
@@ -1057,7 +1109,7 @@ mod tests {
         let old = s.made(0);
         let swapped = |path: &Path| fs::write(path, format!("{GOOD} 1000"));
         let ran = (s.plan).run_on(&Theirs(&["1000"]), &s.settings, at(1), swapped, check);
-        let tell = Some(REPLACED);
+        let tell = Some(Trouble::Replaced);
         assert_eq!((ran.step, ran.again_in), (Step::Failed { tell }, None));
         assert!(old.exists());
         // Nothing goes there again before the folder changes.
@@ -1166,7 +1218,7 @@ mod tests {
             flush_folder: Some(ErrorKind::Other),
             ..Recording::default()
         };
-        for (day, tell) in [(1, Some(NOT_FLUSHED)), (2, None)] {
+        for (day, tell) in [(1, Some(Trouble::NotFlushed)), (2, None)] {
             let step = disk.run(&mut s, day);
             assert!(
                 matches!(step, Step::Made { tell: said, .. } if said == tell),

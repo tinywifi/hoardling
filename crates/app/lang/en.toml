@@ -240,6 +240,18 @@ open-folder = "Open the folder"
 machine = "From {name}"
 forgotten = "From a computer that is not in the list any more"
 
+[say.backup]
+no-folder = "Choose a folder for backups in the settings."
+missing = "The backup folder was not found. Connect its drive or choose another folder. It will be tried again."
+not-writable = "The backup folder cannot be written to. Allow writing or choose another folder. It will be tried again."
+full = "The backup folder is full. Make room or choose another folder. It will be tried again."
+not-readable = "The new backup could not be read back, so the older ones were kept. It will be tried again."
+failed = "The backup could not be made. Check the backup folder or choose another. It will be tried again."
+not-flushed = "The backup was made, but its folder could not be saved to disk, so older backups were not removed. Check the backup folder or choose another."
+replaced = "Another account put its own file in the place of the new backup and may have a copy of your history. Choose a folder in which other accounts cannot change anything."
+foreign = "The backup folder holds files that are named like your backups, but are links or belong to another account. Hoardling leaves them alone, so restore one only if you know where it comes from."
+own-folder = "The backup could not be made because Hoardling cannot write to its own data folder. It will be tried again."
+
 [say.transfer.ask]
 ditto = "The clips, groups and dates are copied into your history. The Ditto database is only read. Importing it twice adds nothing, and nothing changes if you cancel."
 history = "The clips of this history are added to yours. Clips you already have are merged. Nothing changes if you cancel."

@@ -866,6 +866,18 @@ open-folder = "Ordner öffnen"
 machine = "Von {name}"
 forgotten = "Von einem Computer, der nicht mehr in der Liste ist"
 
+[say.backup]
+no-folder = "Wählen Sie in den Einstellungen einen Ordner für Sicherungen."
+missing = "Der Sicherungsordner wurde nicht gefunden. Schließen Sie sein Laufwerk an oder wählen Sie einen anderen Ordner. Es wird erneut versucht."
+not-writable = "In den Sicherungsordner kann nicht geschrieben werden. Erlauben Sie das Schreiben oder wählen Sie einen anderen Ordner. Es wird erneut versucht."
+full = "Der Sicherungsordner ist voll. Schaffen Sie Platz oder wählen Sie einen anderen Ordner. Es wird erneut versucht."
+not-readable = "Die neue Sicherung ließ sich nicht wieder lesen, deshalb wurden die älteren behalten. Es wird erneut versucht."
+failed = "Die Sicherung konnte nicht erstellt werden. Prüfen Sie den Sicherungsordner oder wählen Sie einen anderen. Es wird erneut versucht."
+not-flushed = "Die Sicherung wurde erstellt, aber ihr Ordner konnte nicht auf dem Datenträger gespeichert werden, deshalb wurden ältere Sicherungen nicht gelöscht. Prüfen Sie den Sicherungsordner oder wählen Sie einen anderen."
+replaced = "Ein anderes Konto hat die neue Sicherung durch eine eigene Datei ersetzt und hat möglicherweise eine Kopie Ihres Verlaufs. Wählen Sie einen Ordner, in dem andere Konten nichts ändern können."
+foreign = "Im Sicherungsordner liegen Dateien, die wie Ihre Sicherungen heißen, aber Verknüpfungen sind oder einem anderen Konto gehören. Hoardling lässt sie unberührt, stellen Sie eine davon also nur wieder her, wenn Sie wissen, woher sie stammt."
+own-folder = "Die Sicherung konnte nicht erstellt werden, weil Hoardling nicht in seinen eigenen Datenordner schreiben kann. Es wird erneut versucht."
+
 [say.transfer.ask]
 ditto = "Die Clips, Gruppen und Zeitangaben werden in Ihren Verlauf kopiert. Die Datenbank von Ditto wird nur gelesen. Ein zweiter Import fügt nichts hinzu, und wenn Sie abbrechen, ändert sich nichts."
 history = "Die Clips dieses Verlaufs kommen zu Ihrem hinzu. Clips, die Sie schon haben, werden zusammengeführt. Wenn Sie abbrechen, ändert sich nichts."
