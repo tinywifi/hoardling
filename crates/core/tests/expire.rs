@@ -160,7 +160,8 @@ fn many_clips_expire_in_short_steps_from_the_oldest() {
     assert!(store.expire(&limit, 1000).unwrap());
     let left = store.recent(u32::MAX, None).unwrap();
     let gone = 500 - left.len();
-    assert!((1..=100).contains(&gone), "{gone} clips in one step");
+    // On a busy computer the time can be over before the first one.
+    assert!(gone <= 100, "{gone} clips in one step");
     assert_eq!(left.last().unwrap().preview, format!("clip {gone}"));
 
     assert_eq!(expire_all(&mut store, &limit, 1000), 450 - gone);

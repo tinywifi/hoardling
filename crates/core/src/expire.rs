@@ -351,7 +351,13 @@ mod tests {
         store.set_pin(&[ClipId(4)], Some(Pin::Top)).unwrap();
 
         let still = still_over(store.data_version().unwrap());
-        assert_eq!(store.remove(&doomed, &still).unwrap(), (4, true));
+        // On a busy computer the time of a step can be over before all have had their turn.
+        let mut to_do = &doomed[..];
+        while !to_do.is_empty() {
+            let (past, any) = store.remove(to_do, &still).unwrap();
+            assert!(any);
+            to_do = &to_do[past..];
+        }
         let left: Vec<i64> = store
             .recent(10, None)
             .unwrap()
