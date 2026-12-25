@@ -729,8 +729,10 @@ fn ansi_to_string(bytes: &[u8]) -> String {
 
 /// Rises with every change of the clipboard, and is 0 when the system does not let
 /// us ask. Data that a program has only promised raises it once more when somebody
-/// asks for it, according to Microsoft. So the same copy can have several numbers:
-/// hand it back to `clear_if_unchanged` instead of comparing it.
+/// asks for it, according to Microsoft, but not in our tests on the builds 20348 and
+/// 26100. There it rises, with an event, when a program ends that has promised with
+/// OLE. So the same copy can have several numbers: hand it back to
+/// `clear_if_unchanged` instead of comparing it.
 ///
 /// It belongs to whatever is there at this moment. For a copy that was read use
 /// `Copied::number`. After a write, take it first, and use it only if

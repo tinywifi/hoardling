@@ -1457,6 +1457,7 @@ fn taker() {
     }
 }
 
+/// The app takes every new number for a new copy.
 #[test]
 fn a_delivery_to_another_program_does_not_look_like_a_new_copy() {
     let _turn = serial();
@@ -1478,9 +1479,12 @@ fn a_delivery_to_another_program_does_not_look_like_a_new_copy() {
         let (owner, program) = if promises_with_ole {
             let script = format!(
                 "Add-Type -AssemblyName System.Windows.Forms; \
+                 Add-Type -Namespace Test -Name Ole -MemberDefinition \
+                 '[DllImport(\"ole32.dll\")] public static extern int OleFlushClipboard();'; \
                  [Windows.Forms.Clipboard]::SetDataObject('promised', $false); \
                  while (Test-Path '{}') {{ \
-                 [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }}",
+                 [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }}; \
+                 [Test.Ole]::OleFlushClipboard()",
                 goes_on.path().display(),
             );
             (None, Some(thread::spawn(move || powershell(&script))))
@@ -1512,16 +1516,19 @@ fn a_delivery_to_another_program_does_not_look_like_a_new_copy() {
         }
         let (taken, events) = look();
 
+        // A program that wants its copy to outlive it delivers everything at its end.
         goes_on.close().unwrap();
         drop(owner);
         if let Some(program) = program {
             program.join().unwrap();
         }
         let (ended, last_events) = look();
+        let left = read().map(|copied| copied.and_then(|c| c.capture.text().map(str::to_string)));
         let name = |is_ole| if is_ole { "OLE" } else { "Win32" };
         report(&format!(
             "number, promised with {} and taken with {}: {promised} promised (taken \
-             before us: {too_early:?}), {taken} taken ({events} events), {ended} after the end ({last_events} events)",
+             before us: {too_early:?}), {taken} taken ({events} events), {ended} after the end ({last_events} events), \
+             left: {left:?}",
             name(promises_with_ole),
             name(takes_with_ole),
         ));
