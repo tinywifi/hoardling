@@ -350,9 +350,14 @@ fn opening_twice_keeps_the_lock_on_the_file() {
     let mut store = Store::open(&path).unwrap().store;
     store.add(&text("first", 1)).unwrap();
     let inode = format!(":{} ", fs::metadata(&path).unwrap().ino());
+    // The list is of the whole system, and a line can be missing from it when
+    // another program takes or drops a lock while it is read.
     let locks = || {
-        let all = fs::read_to_string("/proc/locks").unwrap();
-        all.lines().filter(|l| l.contains(&inode)).count()
+        let lists = (0..20).map(|_| fs::read_to_string("/proc/locks").unwrap());
+        lists
+            .map(|all| all.lines().filter(|l| l.contains(&inode)).count())
+            .max()
+            .unwrap()
     };
     assert_eq!(locks(), 1);
     let _second = Store::open(&path).unwrap().store;
