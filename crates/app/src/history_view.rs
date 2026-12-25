@@ -155,64 +155,44 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "Keiner der ausgewählten Clips ist angeheftet.",
     ),
     (
-        "kept-key.one",
-        "{count} clip kept, {key} removes the mark.",
-        "{count} Clip wird behalten, {key} entfernt die Markierung.",
+        "kept.one",
+        "{count} clip kept.",
+        "{count} Clip wird behalten.",
     ),
     (
-        "kept-key.other",
-        "{count} clips kept, {key} removes the mark.",
-        "{count} Clips werden behalten, {key} entfernt die Markierung.",
+        "kept.other",
+        "{count} clips kept.",
+        "{count} Clips werden behalten.",
     ),
     (
-        "kept-command.one",
-        "{count} clip kept, “Keep” again removes the mark.",
-        "{count} Clip wird behalten, erneut „Behalten“ entfernt die Markierung.",
+        "unkept.one",
+        "{count} clip no longer kept.",
+        "{count} Clip wird nicht mehr behalten.",
     ),
     (
-        "kept-command.other",
-        "{count} clips kept, “Keep” again removes the mark.",
-        "{count} Clips werden behalten, erneut „Behalten“ entfernt die Markierung.",
-    ),
-    (
-        "unkept-key.one",
-        "{count} clip no longer kept, {key} keeps it again.",
-        "{count} Clip wird nicht mehr behalten, {key} behält ihn wieder.",
-    ),
-    (
-        "unkept-key.other",
-        "{count} clips no longer kept, {key} keeps them again.",
-        "{count} Clips werden nicht mehr behalten, {key} behält sie wieder.",
-    ),
-    (
-        "unkept-command.one",
-        "{count} clip no longer kept, “Keep” keeps it again.",
-        "{count} Clip wird nicht mehr behalten, „Behalten“ behält ihn wieder.",
-    ),
-    (
-        "unkept-command.other",
-        "{count} clips no longer kept, “Keep” keeps them again.",
-        "{count} Clips werden nicht mehr behalten, „Behalten“ behält sie wieder.",
+        "unkept.other",
+        "{count} clips no longer kept.",
+        "{count} Clips werden nicht mehr behalten.",
     ),
     (
         "pinned-top.one",
-        "{count} clip pinned to the top, “Unpin” puts it back.",
-        "{count} Clip oben angeheftet, „Lösen“ setzt ihn zurück.",
+        "{count} clip pinned to the top.",
+        "{count} Clip oben angeheftet.",
     ),
     (
         "pinned-top.other",
-        "{count} clips pinned to the top, “Unpin” puts them back.",
-        "{count} Clips oben angeheftet, „Lösen“ setzt sie zurück.",
+        "{count} clips pinned to the top.",
+        "{count} Clips oben angeheftet.",
     ),
     (
         "pinned-bottom.one",
-        "{count} clip pinned to the bottom, “Unpin” puts it back.",
-        "{count} Clip unten angeheftet, „Lösen“ setzt ihn zurück.",
+        "{count} clip pinned to the bottom.",
+        "{count} Clip unten angeheftet.",
     ),
     (
         "pinned-bottom.other",
-        "{count} clips pinned to the bottom, “Unpin” puts them back.",
-        "{count} Clips unten angeheftet, „Lösen“ setzt sie zurück.",
+        "{count} clips pinned to the bottom.",
+        "{count} Clips unten angeheftet.",
     ),
     (
         "unpinned.one",
@@ -308,13 +288,13 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ("expires-now", "Expires now", "Läuft jetzt ab"),
     (
         "expiry-set.one",
-        "{count} clip will expire, choose “Never” to stop that.",
-        "{count} Clip läuft ab. Wählen Sie „Nie“, um das zu verhindern.",
+        "{count} clip will expire.",
+        "{count} Clip läuft ab.",
     ),
     (
         "expiry-set.other",
-        "{count} clips will expire, choose “Never” to stop that.",
-        "{count} Clips laufen ab. Wählen Sie „Nie“, um das zu verhindern.",
+        "{count} clips will expire.",
+        "{count} Clips laufen ab.",
     ),
     (
         "expiry-removed.one",
@@ -598,7 +578,6 @@ impl Change {
     pub fn taken_back_by(&self) -> Option<&'static str> {
         match self {
             Change::Delete { undo: true, .. } | Change::Clear { undo: true } => Some("undo-delete"),
-            Change::Keep { .. } => Some("keep"),
             _ => None,
         }
     }
@@ -738,17 +717,7 @@ pub fn footer(
             Some(_) => counted("brought-back"),
         },
         Change::Forget { count } => Some(Say::counted("forgotten", *count)),
-        Change::Keep { on, .. } if n > 0 => {
-            let name = match (on, key.is_empty()) {
-                (true, false) => "kept-key",
-                (true, true) => "kept-command",
-                (false, false) => "unkept-key",
-                (false, true) => "unkept-command",
-            };
-            let mut say = Say::counted(name, n);
-            say.values.push(("key", key.to_string()));
-            Some(say)
-        }
+        Change::Keep { on, .. } if n > 0 => counted(if *on { "kept" } else { "unkept" }),
         Change::Pin { pin, .. } if n > 0 => counted(match pin {
             Some(Pin::Top) => "pinned-top",
             Some(Pin::Bottom) => "pinned-bottom",
@@ -1274,8 +1243,8 @@ mod tests {
         assert_eq!(store.pinned().unwrap()[0].id, ids[0]);
 
         let said = footer(&keep, Some(2), "Ctrl+K", false, 0, 0).unwrap();
-        assert_eq!(said.english(), "2 clips kept, Ctrl+K removes the mark.");
-        assert_eq!(keep.taken_back_by(), Some("keep"));
+        assert_eq!(said.english(), "2 clips kept.");
+        assert_eq!(keep.taken_back_by(), None);
         assert_eq!(
             footer(&pin, Some(1), "", false, 0, 0).unwrap().key,
             "pinned-top"
@@ -1456,6 +1425,39 @@ mod tests {
         assert_eq!(toggled(Command::OpenOn), Change::OpenOnLast(true));
         assert_eq!(toggled(Command::ShowKept), Change::ShowKept(true));
         assert_eq!(toggled(Command::KeptFirst), Change::KeptFirst(true));
+    }
+
+    fn after_apply(change: &Change, done: u64) -> Say {
+        footer(change, Some(done), "Ctrl+Z", false, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn no_way_back_names_a_key_that_acts_on_another_clip() {
+        let ids = vec![ClipId(1)];
+        let kept = |on| {
+            after_apply(
+                &Change::Keep {
+                    ids: ids.clone(),
+                    on,
+                },
+                1,
+            )
+            .english()
+        };
+        assert_eq!(kept(true), "1 clip kept.");
+        assert_eq!(kept(false), "1 clip no longer kept.");
+        let off = Change::Keep {
+            ids: ids.clone(),
+            on: false,
+        };
+        assert_eq!(off.taken_back_by(), None);
+        let pinned = Change::Pin {
+            ids: ids.clone(),
+            pin: Some(Pin::Bottom),
+        };
+        assert_eq!(after_apply(&pinned, 1).german(), "1 Clip unten angeheftet.");
+        let expiring = Change::Expire { ids, at: Some(1) };
+        assert_eq!(after_apply(&expiring, 2).english(), "2 clips will expire.");
     }
 
     #[test]
