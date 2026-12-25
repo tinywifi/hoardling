@@ -37,5 +37,7 @@ valid, so a cut-off file still yields its intact part. A file without an end
 marker is reported as cut off even if its last entry is complete. Bytes after
 the end marker are ignored.
 
+The first version is 1, so a file that says version 0 is not an export file.
 A reader refuses a version higher than it knows. New versions may add fields
-only by raising the version number.
+only by raising the version number. For the same reason the reserved field is
+written as zero and not looked at.

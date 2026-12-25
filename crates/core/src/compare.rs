@@ -28,12 +28,18 @@ pub struct Counts {
 
 /// Line diff. Line endings are ignored, so CRLF and LF texts compare equal.
 /// After about a second the search stops and the rest is reported as a
-/// coarser, still valid diff.
-pub fn compare(old: &str, new: &str) -> Vec<Line> {
+/// coarser, still valid diff, and the flag is true.
+pub fn compare(old: &str, new: &str) -> (Vec<Line>, bool) {
+    compare_within(old, new, DEADLINE)
+}
+
+fn compare_within(old: &str, new: &str, limit: Duration) -> (Vec<Line>, bool) {
     let old: Vec<&str> = old.lines().collect();
     let new: Vec<&str> = new.lines().collect();
-    let deadline = Instant::now().checked_add(DEADLINE);
+    let deadline = Instant::now().checked_add(limit);
     let ops = capture_diff_slices_deadline(Algorithm::Myers, &old, &new, deadline);
+    // The diff does not say whether it gave up, only the clock does.
+    let coarse = deadline.is_some_and(|end| Instant::now() >= end);
     let mut out = Vec::with_capacity(old.len().max(new.len()));
     for op in ops {
         for change in op.iter_changes(&old, &new) {
@@ -48,7 +54,7 @@ pub fn compare(old: &str, new: &str) -> Vec<Line> {
             });
         }
     }
-    out
+    (out, coarse)
 }
 
 pub fn counts(text: &str) -> Counts {
@@ -72,16 +78,32 @@ mod tests {
             .collect()
     }
 
+    // A diff is only a diff if both texts can be read back from it.
+    fn assert_rebuilds(out: &[Line], old: &str, new: &str) {
+        let without = |other: Change| {
+            let kept = out.iter().filter(|line| line.change != other);
+            kept.map(|line| line.text.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(without(Change::Added), old.lines().collect::<Vec<_>>());
+        assert_eq!(without(Change::Removed), new.lines().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_mixed_edit_gives_both_texts_back() {
+        let (old, new) = ("a\nb\nc\nd\ne", "b\nx\nc\ne\na");
+        assert_rebuilds(&compare(old, new).0, old, new);
+    }
+
     #[test]
     fn equal_texts_have_no_changes() {
-        let out = compare("a\nb\nc", "a\nb\nc");
+        let out = compare("a\nb\nc", "a\nb\nc").0;
         assert_eq!(out.len(), 3);
         assert!(out.iter().all(|l| l.change == Change::Same));
     }
 
     #[test]
     fn one_changed_line() {
-        let out = compare("a\nb\nc\n", "a\nx\nc\n");
+        let out = compare("a\nb\nc\n", "a\nx\nc\n").0;
         assert_eq!(lines(&out, Change::Removed), ["b"]);
         assert_eq!(lines(&out, Change::Added), ["x"]);
         assert_eq!(lines(&out, Change::Same), ["a", "c"]);
@@ -89,7 +111,7 @@ mod tests {
 
     #[test]
     fn crlf_and_lf_compare_equal() {
-        let out = compare("a\r\nb\r\n", "a\nb\n");
+        let out = compare("a\r\nb\r\n", "a\nb\n").0;
         assert!(out.iter().all(|l| l.change == Change::Same));
     }
 
@@ -100,10 +122,19 @@ mod tests {
             .map(|i| format!("new line {}\n", i * 7))
             .collect();
         let start = Instant::now();
-        let out = compare(&old, &new);
+        let (out, _) = compare(&old, &new);
         assert!(start.elapsed() < Duration::from_secs(2));
         assert_eq!(lines(&out, Change::Removed).len(), 20_000);
         assert_eq!(lines(&out, Change::Added).len(), 20_000);
+        assert_rebuilds(&out, &old, &new);
+    }
+
+    #[test]
+    fn a_search_that_ran_out_of_time_says_so() {
+        assert!(!compare("a", "b").1);
+        let (out, coarse) = compare_within("a\nb", "a\nc", Duration::ZERO);
+        assert!(coarse);
+        assert_eq!(lines(&out, Change::Added).last(), Some(&"c"));
     }
 
     #[test]

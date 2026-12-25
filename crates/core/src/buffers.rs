@@ -1,5 +1,5 @@
 use crate::Format;
-use crate::store::{Error, Store, ask_for_scrub, format_from, total_size};
+use crate::store::{Error, Store, count_deleted, format_from, total_size};
 use rusqlite::params;
 
 const SLOTS: std::ops::RangeInclusive<u8> = 1..=3;
@@ -24,7 +24,7 @@ impl Store {
             }
         }
         if replaced > 0 {
-            ask_for_scrub(&tx)?;
+            count_deleted(&tx, 1)?;
         }
         tx.commit()?;
         Ok(())

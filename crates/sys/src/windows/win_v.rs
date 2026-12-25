@@ -144,27 +144,34 @@ impl Value {
             .collect()
     }
 
-    /// The part with no variable names in it, whose letters are not keys. In a
-    /// plain string a percent sign is itself a key: the left arrow.
-    fn split_variables(&self) -> (Vec<u16>, Vec<u16>) {
-        let mut keys = self.keys();
-        let start = if self.kind == REG_EXPAND_SZ {
-            let last = keys.iter().rposition(|&key| key == u16::from(b'%'));
-            last.map_or(0, |at| at + 1)
-        } else {
-            0
-        };
-        let plain = keys.split_off(start);
-        (keys, plain)
+    /// Each key, and whether it is a key at all and not part of a `%NAME%`.
+    /// In a plain string a percent sign is itself a key: the left arrow.
+    fn marked_keys(&self) -> Vec<(u16, bool)> {
+        let keys = self.keys();
+        let mut plain = vec![true; keys.len()];
+        if self.kind == REG_EXPAND_SZ {
+            let mut open = None;
+            for (at, &key) in keys.iter().enumerate() {
+                if key == u16::from(b'%') {
+                    match open.take() {
+                        Some(from) => plain[from..=at].fill(false),
+                        None => open = Some(at),
+                    }
+                }
+            }
+        }
+        keys.into_iter().zip(plain).collect()
     }
 
     fn has_v(&self) -> bool {
-        self.split_variables().1.contains(&V)
+        self.marked_keys().contains(&(V, true))
     }
 
     fn without_v(&self) -> Value {
-        let (mut keys, plain) = self.split_variables();
-        keys.extend(plain.into_iter().filter(|&key| key != V));
+        let keys: Vec<u16> = (self.marked_keys().into_iter())
+            .filter(|&marked| marked != (V, true))
+            .map(|(key, _)| key)
+            .collect();
         Value::list(self.kind, &keys)
     }
 }
@@ -375,6 +382,16 @@ mod tests {
             assert_eq!(read(REMEMBERED).unwrap(), None);
             assert!(!state().unwrap());
         }
+    }
+
+    #[test]
+    fn a_v_between_variables_is_seen() {
+        let list = expandable("%A%V%B%");
+        assert!(list.has_v());
+        assert_eq!(list.without_v(), expandable("%A%%B%"));
+        assert!(!expandable("%VAR%").has_v());
+        // A percent sign without a second one names nothing.
+        assert!(expandable("V%").has_v());
     }
 
     #[test]

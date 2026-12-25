@@ -63,6 +63,11 @@ control, Win+V and elevated mode.
 
 A feature that is off starts no thread, opens no socket and loads no library, and
 its commands are hidden. Turning one off takes effect at once, without a restart.
+The encrypted database is the exception, because SQLite is always built with its
+cipher. So two things differ for everybody, also with the switch off: 48 KB are set
+aside at start, and a large sort stays in memory where it would otherwise move to a
+file. SQLite must not be older than 3.55.0, because older ones leave pieces of deleted
+clips in the file.
 
 Features that are on follow nearly the same rule: they load on first use and are
 released after two idle minutes. The exception is receiving over sync, which has
@@ -89,6 +94,22 @@ images older than 30 days. Limits are applied when idle. Pinned clips, grouped
 clips, clips with a hotkey and clips marked "keep" never expire. A clip can also
 have an expiry time of its own, or be marked to be wiped after one paste, and both
 of those win over "keep". History can be cleared when Hoardling quits.
+
+An encrypted history is a SQLCipher file with a random key. `<history>.key` beside
+it holds that key, wrapped with the password, and with the login as well if that is
+switched on. A new password rewrites only this small file. Turning encryption on or
+off writes a second history, checks it and swaps it in, so a crash or a full disk
+leaves the old one in place. The readable file is then overwritten and deleted.
+Solid-state disks, snapshots and backups can still hold parts of it. So can the
+free space of the disk, because SQLite deletes its log without overwriting it.
+Older files stay readable as they are: histories that were set aside
+(`*.damaged-*`, `*.kept-*`, `*.left-*`), copies from before an update, backups and
+exports.
+
+`<history>.lock` keeps a second Hoardling away while the encryption changes. It is
+empty and stays there. A key file that is already there when encryption is turned
+on is kept as `<history>.key.old-<time>`, because it may belong to a history that
+was moved away.
 
 The database is checked once after each start, when idle, and copied before its
 layout changes. Settings show where it is, how large it is, and a button that
@@ -197,7 +218,7 @@ the choice being read. Elsewhere it is a small flat box beside the control.
 
 Features that use noticeable memory, disk, time or network also show an estimated
 cost. An estimate always comes from a measurement in `docs/performance.md` and names
-the kind of machine. A feature that has not been measured says "not measured yet".
+the kind of machine. A feature that has not been measured shows no cost.
 
 ## Platform limits
 
@@ -206,6 +227,15 @@ the kind of machine. A feature that has not been measured says "not measured yet
   position need the same permission.
 - On Windows a normal process cannot paste into an elevated window. An opt-in
   elevated mode covers that.
+- That mode does not work with the data folder on a `subst` drive letter, which an
+  elevated program does not see.
+- An elevated shell inside an ordinary window, such as `sudo` in Windows Terminal,
+  is not noticed, so Hoardling asks nothing before it pastes there.
+- The old and the new copy compare accounts only while the old one still runs,
+  which it does for at least five seconds.
+- An elevated Hoardling takes only show, hide and quit from the command line, so
+  that a normal program cannot drive it. With User Account Control turned off,
+  Windows elevates every program, and the other commands never work there.
 - Page addresses are known only when the browser puts them on the clipboard. Some
   apps do not report their caret, and then the window opens at the pointer.
 - A hotkey works with the left and the right modifier key alike. Binding one side

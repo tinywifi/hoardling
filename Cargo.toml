@@ -10,15 +10,23 @@ license = "MIT"
 
 [workspace.dependencies]
 hoardling-core = { path = "crates/core", default-features = false }
+hoardling-sync = { path = "crates/sync" }
+hoardling-sys = { path = "crates/sys" }
 global-hotkey = { version = "0.11", default-features = false }
 tray-icon = { version = "0.29", default-features = false }
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 blake3 = { version = "1", features = ["pure"] }
 block2 = { version = "0.6", default-features = false, features = ["std"] }
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+cbc = { version = "0.2", features = ["zeroize"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
 getrandom = "0.4"
 hkdf = "0.13"
 hmac = { version = "0.13", features = ["zeroize"] }
 libc = "0.2"
+minisign = "0.11"
+minisign-verify = { version = "0.3", default-features = false }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }
 objc2-application-services = { version = "0.3", default-features = false }
@@ -27,9 +35,14 @@ objc2-core-graphics = { version = "0.3", default-features = false }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "objc2-core-foundation"] }
 png = { version = "0.18", default-features = false }
 qrcode = { version = "0.15", default-features = false }
+raw-window-handle = { version = "0.6", default-features = false }
+rqrr = { version = "0.11", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["std", "unicode", "meta", "syntax", "nfa-thompson"] }
 rhai = { version = "1.27", default-features = false, features = ["std", "sync", "no_module", "no_time", "no_closure", "no_custom_syntax"] }
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "blob", "functions", "hooks"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher", "cache", "blob", "functions", "hooks"] }
+security-framework = { version = "3.7", default-features = false }
+semver = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 similar = { version = "3.3", default-features = false, features = ["std"] }
@@ -51,6 +64,11 @@ zeroize = "1.9"
 curve25519-dalek.opt-level = 3
 spake2.opt-level = 3
 x25519-dalek.opt-level = 3
+# The same for a password and an encrypted history.
+aes.opt-level = 3
+argon2.opt-level = 3
+blake2.opt-level = 3
+sha2.opt-level = 3
 
 [profile.release]
 opt-level = "s"
@@ -58,3 +76,16 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# An encrypted history runs every page through these, and a password through argon2 and blake2.
+[profile.release.package]
+aes.opt-level = 3
+argon2.opt-level = 3
+blake2.opt-level = 3
+cbc.opt-level = 3
+hmac.opt-level = 3
+sha2.opt-level = 3
+
+# For the reason see its manifest.
+[patch.crates-io]
+sqlcipher-src = { path = "vendor/sqlcipher-src" }

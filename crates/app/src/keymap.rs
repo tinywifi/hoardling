@@ -1,142 +1,340 @@
-use toml_edit::TableLike;
+use crate::help;
+use crate::hotkeys;
+use crate::settings::Stored;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use toml_edit::{InlineTable, Value};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Action {
-    Paste,
-    PastePlain,
-    Delete,
-    Clear,
-    Up,
-    Down,
-    PageUp,
-    PageDown,
-    First,
-    Last,
-    Preview,
-    Keep,
-}
+const PREVIEW: &str = if cfg!(target_os = "macos") {
+    "Cmd+P"
+} else {
+    "Ctrl+P"
+};
+const KEEP: &str = if cfg!(target_os = "macos") {
+    "Cmd+K"
+} else {
+    "Ctrl+K"
+};
 
-impl Action {
-    pub const ALL: [Action; 12] = [
-        Action::Paste,
-        Action::PastePlain,
-        Action::Delete,
-        Action::Clear,
-        Action::Up,
-        Action::Down,
-        Action::PageUp,
-        Action::PageDown,
-        Action::First,
-        Action::Last,
-        Action::Preview,
-        Action::Keep,
-    ];
+const DEFAULTS: [(&str, &str); 12] = [
+    ("paste", "Enter"),
+    ("paste-plain", "Shift+Enter"),
+    ("delete", "Delete"),
+    ("clear", "Escape"),
+    ("up", "Up"),
+    ("down", "Down"),
+    ("page-up", "PageUp"),
+    ("page-down", "PageDown"),
+    ("first", "Home"),
+    ("last", "End"),
+    ("preview", PREVIEW),
+    ("keep", KEEP),
+];
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Action::Paste => "paste",
-            Action::PastePlain => "paste_plain",
-            Action::Delete => "delete",
-            Action::Clear => "clear",
-            Action::Up => "up",
-            Action::Down => "down",
-            Action::PageUp => "page_up",
-            Action::PageDown => "page_down",
-            Action::First => "first",
-            Action::Last => "last",
-            Action::Preview => "preview",
-            Action::Keep => "keep",
-        }
-    }
-
-    fn default_chord(self) -> &'static str {
-        match self {
-            Action::Paste => "Enter",
-            Action::PastePlain => "Shift+Enter",
-            Action::Delete => "Delete",
-            Action::Clear => "Escape",
-            Action::Up => "Up",
-            Action::Down => "Down",
-            Action::PageUp => "PageUp",
-            Action::PageDown => "PageDown",
-            Action::First => "Home",
-            Action::Last => "End",
-            Action::Preview => "Space",
-            Action::Keep if cfg!(target_os = "macos") => "Cmd+K",
-            Action::Keep => "Ctrl+K",
-        }
-    }
-}
-
+/// The keys of the window, by command id. What follows a colon in an id says which one, as in
+/// `buffer-copy:2`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Keymap {
-    bindings: Vec<(Action, String)>,
+    // A command that lost its default key stays here with an empty chord.
+    bindings: BTreeMap<String, String>,
 }
 
 impl Default for Keymap {
     fn default() -> Self {
-        let bindings = Action::ALL
-            .iter()
-            .map(|&a| (a, a.default_chord().to_string()))
-            .collect();
-        Keymap { bindings }
+        let bindings = DEFAULTS.map(|(id, chord)| (id.to_string(), chord.to_string()));
+        Keymap {
+            bindings: bindings.into(),
+        }
     }
 }
 
 impl Keymap {
-    pub fn action(&self, chord: &str) -> Option<Action> {
-        let chord = normalize(chord)?;
-        self.bindings
-            .iter()
-            .find(|(_, c)| *c == chord)
-            .map(|(a, _)| *a)
+    pub fn command(&self, chord: &str) -> Option<&str> {
+        self.commands_on(&normalize(chord)?).first().copied()
     }
 
-    pub fn chord(&self, action: Action) -> &str {
-        self.bindings
-            .iter()
-            .find(|(a, _)| *a == action)
-            .map_or("", |(_, c)| c.as_str())
+    /// Empty when the command has no key.
+    pub fn chord(&self, id: &str) -> &str {
+        self.bindings.get(id).map_or("", String::as_str)
     }
 
-    pub fn set(&mut self, action: Action, chord: &str) -> bool {
-        let Some(chord) = normalize(chord) else {
-            return false;
+    /// Any id is taken, also one that only a newer version knows. `None` takes the key away.
+    pub fn bind(&mut self, id: &str, chord: Option<&str>) -> Result<(), String> {
+        let chord = match chord {
+            Some(text) => normalize(text).ok_or_else(|| {
+                format!("“{text}” is not a key combination; write it like Ctrl+Shift+V")
+            })?,
+            None => String::new(),
         };
-        if let Some(slot) = self.bindings.iter_mut().find(|(a, _)| *a == action) {
-            slot.1 = chord;
+        if is_typed(&chord) {
+            return Err(format!(
+                "{chord} is needed for typing; hold Ctrl, Alt or Cmd with it"
+            ));
         }
-        true
+        if ["Enter", "Numenter"].contains(&split_chord(&chord).1) && !suits_enter(id) {
+            return Err(format!("{chord} only pastes, copies or opens"));
+        }
+        if chord.is_empty() && default_chord(id).is_none() {
+            self.bindings.remove(id);
+        } else {
+            self.bindings.insert(id.to_string(), chord);
+        }
+        Ok(())
     }
 
-    pub fn conflicts(&self) -> Vec<(String, Vec<Action>)> {
-        let mut found: Vec<(String, Vec<Action>)> = Vec::new();
-        for (action, chord) in &self.bindings {
-            match found.iter_mut().find(|(c, _)| c == chord) {
-                Some((_, actions)) => actions.push(*action),
-                None => found.push((chord.clone(), vec![*action])),
+    /// Keys with more than one command. The first command named is the one that runs: a key that
+    /// someone chose goes before a default, also before one that a later version adds.
+    pub fn conflicts(&self) -> Vec<(String, Vec<String>)> {
+        let chords: BTreeSet<&String> = self.bindings.values().filter(|c| !c.is_empty()).collect();
+        let mut found = Vec::new();
+        for chord in chords {
+            let ids = self.commands_on(chord);
+            if ids.len() > 1 {
+                let ids = ids.into_iter().map(str::to_string).collect();
+                found.push((chord.clone(), ids));
             }
         }
-        found.retain(|(_, actions)| actions.len() > 1);
         found
     }
 
-    pub fn from_table(table: &dyn TableLike, problems: &mut Vec<String>) -> Keymap {
-        let mut map = Keymap::default();
-        for action in Action::ALL {
-            let Some(item) = table.get(action.name()) else {
+    /// Ids with a key that are no command in this version.
+    pub fn unknown(&self) -> Vec<&str> {
+        let ids = self.bindings.keys().map(String::as_str);
+        ids.filter(|id| help::entry(split(id).0).is_none())
+            .collect()
+    }
+
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        let conflicts = self.conflicts().into_iter();
+        let mut found: Vec<String> = conflicts
+            .map(|(chord, ids)| format!("{chord} is bound to {}", ids.join(" and ")))
+            .collect();
+        for id in self.unknown() {
+            found.push(format!(
+                "{} is bound to {id}, which is not a command",
+                self.chord(id)
+            ));
+        }
+        found
+    }
+
+    fn commands_on(&self, chord: &str) -> Vec<&str> {
+        let on_chord = self.bindings.iter().filter(|(_, c)| *c == chord);
+        let mut ids: Vec<&str> = on_chord.map(|(id, _)| id.as_str()).collect();
+        ids.sort_by_key(|id| default_chord(id) == Some(chord));
+        ids
+    }
+}
+
+fn default_chord(id: &str) -> Option<&'static str> {
+    let found = DEFAULTS.iter().find(|(known, _)| *known == id);
+    found.map(|(_, chord)| *chord)
+}
+
+/// A key that works in every app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalHotkey {
+    pub chord: String,
+    /// What it takes away from other apps, to show before it is set.
+    pub warning: Option<Warning>,
+}
+
+/// Why a key cannot work in every app. It prints as the English sentence, without a full stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    NotACombination,
+    NotAHotkeyKey,
+    NumberPadEnter,
+    /// Without a modifier the key is lost to every other app. `shown` is what a person reads.
+    Needed {
+        shown: String,
+    },
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Refused::NotACombination => "This is not a key combination; write it like Ctrl+Shift+V",
+            Refused::NotAHotkeyKey => "This key cannot be used for a hotkey; choose another one",
+            Refused::NumberPadEnter => {
+                "Windows cannot tell Number pad Enter from Enter; choose another key"
+            }
+            Refused::Needed { shown } => {
+                let held = if cfg!(target_os = "macos") {
+                    "Control, Option or Command"
+                } else {
+                    "Ctrl, Alt or the Windows key"
+                };
+                return write!(
+                    f,
+                    "{shown} is needed in other apps; hold {held} with it, or use an F key"
+                );
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Warning {
+    Copies,
+    AltGr,
+    Shortcut,
+}
+
+impl Warning {
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Warning::Copies => {
+                "Other apps use this key to copy, cut or paste, and will no longer get it."
+            }
+            Warning::AltGr => {
+                "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
+            }
+            Warning::Shortcut => "Other apps lose this shortcut while Hoardling runs.",
+        }
+    }
+}
+
+/// Every key that is registered with the system has to pass this: the one for the window, and those
+/// for commands, clips and groups.
+pub fn global_hotkey(text: &str) -> Result<GlobalHotkey, Refused> {
+    let chord = normalize(text).ok_or(Refused::NotACombination)?;
+    let (held, key) = split_chord(&chord);
+    if !can_be_registered(key) {
+        return Err(Refused::NotAHotkeyKey);
+    }
+    // It is registered as the main Enter key there, which would then fire too.
+    if cfg!(windows) && key == "Numenter" {
+        return Err(Refused::NumberPadEnter);
+    }
+    let holds = |name: &str| held.split('+').any(|part| part == name);
+    if !is_function_key(key) && !["Ctrl", "Alt", "Cmd"].into_iter().any(holds) {
+        let shown = hotkeys::name(&chord, |_| None);
+        return Err(Refused::Needed { shown });
+    }
+    let mac = cfg!(target_os = "macos");
+    let common = held == if mac { "Cmd+" } else { "Ctrl+" };
+    let copies = common && ["C", "X", "V"].contains(&key);
+    let letter = key.len() == 1 && key.starts_with(|c: char| c.is_ascii_alphabetic());
+    let warning = if copies {
+        Some(Warning::Copies)
+    } else if !mac && holds("Ctrl") && holds("Alt") && key.len() == 1 {
+        Some(Warning::AltGr)
+    } else if (common && letter) || (!mac && chord == "Alt+F4") {
+        Some(Warning::Shortcut)
+    } else {
+        None
+    };
+    Ok(GlobalHotkey { chord, warning })
+}
+
+fn is_function_key(key: &str) -> bool {
+    (1..=24).any(|n| key == format!("F{n}"))
+}
+
+// The names that the hotkey library knows, without those that no keyboard for typing has.
+fn can_be_registered(key: &str) -> bool {
+    const NAMED: [&str; 18] = [
+        "Backspace",
+        "Delete",
+        "Down",
+        "End",
+        "Enter",
+        "Escape",
+        "Home",
+        "Insert",
+        "Left",
+        "PageDown",
+        "PageUp",
+        "Pause",
+        "Printscreen",
+        "Right",
+        "Scrolllock",
+        "Space",
+        "Tab",
+        "Up",
+    ];
+    const ON_NUMBER_PAD: [&str; 16] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "add", "decimal", "divide", "enter",
+        "multiply", "subtract",
+    ];
+    let character = |c: char| c.is_ascii_alphanumeric() || "`\\[],=-.';/".contains(c);
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => character(c),
+        _ => {
+            NAMED.contains(&key)
+                || is_function_key(key)
+                || (key.strip_prefix("Num")).is_some_and(|rest| ON_NUMBER_PAD.contains(&rest))
+        }
+    }
+}
+
+// Whatever types a character belongs to the search field.
+fn is_typed(chord: &str) -> bool {
+    let (held, key) = split_chord(chord);
+    let on_number_pad = |rest: &str| !["enter", "lock"].contains(&rest);
+    let types = key == "Space"
+        || key.chars().count() == 1
+        || key.strip_prefix("Num").is_some_and(on_number_pad);
+    ["", "Shift+"].contains(&held) && types
+}
+
+// People press Enter without looking, so it must never remove a clip.
+fn suits_enter(id: &str) -> bool {
+    let verb = id.split(['-', ':']).next();
+    verb.is_some_and(|verb| ["paste", "copy", "open"].contains(&verb))
+}
+
+// "Ctrl+Shift+" and "V". The key itself can be a plus sign.
+fn split_chord(chord: &str) -> (&str, &str) {
+    let last = chord.char_indices().next_back().map_or(0, |(at, _)| at);
+    chord.split_at(chord[..last].rfind('+').map_or(0, |plus| plus + 1))
+}
+
+fn split(id: &str) -> (&str, &str) {
+    id.split_at(id.find(':').unwrap_or(id.len()))
+}
+
+// The file has `paste_plain` for `paste-plain`, like its other keys. What follows a colon may be a
+// name that someone chose, so it stays as it is.
+impl Stored for Keymap {
+    fn value(&self) -> Value {
+        let pairs = self.bindings.iter().map(|(id, chord)| {
+            let (command, which) = split(id);
+            (command.replace('-', "_") + which, chord.as_str())
+        });
+        Value::InlineTable(pairs.collect::<InlineTable>())
+    }
+
+    fn read(&mut self, name: &str, value: &Value, problems: &mut Vec<String>) {
+        let Some(table) = value.as_inline_table() else {
+            problems.push(format!("{name} must be a table"));
+            return;
+        };
+        *self = Keymap::default();
+        for (key, chord) in table {
+            let (command, which) = split(key);
+            if command.contains('-') {
+                let right = command.replace('-', "_") + which;
+                problems.push(format!("{name}.{key} must be written as {right}"));
                 continue;
+            }
+            let id = command.replace('_', "-") + which;
+            let bound = match chord.as_str() {
+                // With a chord, `warnings` names it; without one it would pass in silence.
+                Some("") if help::entry(split(&id).0).is_none() => {
+                    problems.push(format!("{name}.{key} is not a command"));
+                    continue;
+                }
+                Some("") => self.bind(&id, None),
+                Some(text) => self.bind(&id, Some(text)),
+                None => Err("must be text".to_string()),
             };
-            let name = action.name();
-            if !item.as_str().is_some_and(|text| map.set(action, text)) {
-                problems.push(format!("keys.{name} is not a valid key chord"));
+            if let Err(why) = bound {
+                problems.push(format!("{name}.{key}: {why}"));
             }
         }
-        for (chord, actions) in map.conflicts() {
-            let names: Vec<_> = actions.iter().map(|a| a.name()).collect();
-            problems.push(format!("{chord} is bound to {}", names.join(" and ")));
-        }
-        map
     }
 }
 
@@ -217,77 +415,260 @@ mod tests {
     #[test]
     fn chords_ignore_order_and_case() {
         let mut map = Keymap::default();
-        assert!(map.set(Action::Delete, "shift+CTRL+v"));
-        assert_eq!(map.action("Ctrl+Shift+V"), Some(Action::Delete));
-        assert_eq!(map.chord(Action::Delete), "Ctrl+Shift+V");
+        map.bind("delete", Some("shift+CTRL+v")).unwrap();
+        assert_eq!(map.command("Ctrl+Shift+V"), Some("delete"));
+        assert_eq!(map.chord("delete"), "Ctrl+Shift+V");
     }
 
     #[test]
     fn defaults_have_no_conflicts() {
-        assert!(Keymap::default().conflicts().is_empty());
+        let map = Keymap::default();
+        assert!(map.conflicts().is_empty());
+        assert!(map.warnings().is_empty());
     }
 
     #[test]
-    fn conflicts_are_listed() {
+    fn conflicts_are_listed_with_the_winner_first() {
         let mut map = Keymap::default();
-        map.set(Action::Delete, "enter");
-        let found = map.conflicts();
-        assert_eq!(
-            found,
-            vec![("Enter".to_string(), vec![Action::Paste, Action::Delete])]
-        );
+        map.bind("paste-plain", Some("enter")).unwrap();
+        map.bind("copy-only", Some("Enter")).unwrap();
+        let ids = ["copy-only", "paste-plain", "paste"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(map.conflicts(), [("Enter".to_string(), ids)]);
+        assert_eq!(map.command("Enter"), Some("copy-only"));
+    }
+
+    #[test]
+    fn enter_only_pastes_copies_or_opens() {
+        let mut map = Keymap::default();
+        for id in ["delete", "clear-history", "wipe-after-paste", "newer"] {
+            for enter in [
+                "Enter",
+                "return",
+                "NumEnter",
+                "Ctrl+Enter",
+                "Shift+NumEnter",
+            ] {
+                assert!(map.bind(id, Some(enter)).is_err(), "{id} on {enter}");
+            }
+        }
+        assert_eq!(map, Keymap::default());
+        for id in ["paste-plain", "copy-only", "open-group:Work"] {
+            map.bind(id, Some("Enter")).unwrap();
+        }
     }
 
     #[test]
     fn bad_chords_are_refused() {
         let mut map = Keymap::default();
         for bad in ["", "Ctrl+", "A+B", "Ctrl+Shift"] {
-            assert!(!map.set(Action::Paste, bad), "{bad}");
+            assert!(map.bind("paste", Some(bad)).is_err(), "{bad}");
         }
-        assert_eq!(map.chord(Action::Paste), "Enter");
+        assert_eq!(map.chord("paste"), "Enter");
+    }
+
+    #[test]
+    fn hotkeys_need_a_modifier_or_a_function_key() {
+        for (text, chord) in [
+            ("shift+alt+v", "Alt+Shift+V"),
+            ("Win+Shift+1", "Shift+Cmd+1"),
+            ("ctrl+;", "Ctrl+;"),
+            ("Ctrl+Num5", "Ctrl+Num5"),
+            ("f9", "F9"),
+            ("Shift+F24", "Shift+F24"),
+            ("Ctrl+PrintScreen", "Ctrl+Printscreen"),
+        ] {
+            let found = global_hotkey(text).unwrap();
+            assert_eq!((found.chord.as_str(), found.warning), (chord, None));
+        }
+        for bad in [
+            "a",
+            "Space",
+            "Enter",
+            "Shift+A",
+            "Shift+Enter",
+            "7",
+            "F",
+            "F0",
+            "F01",
+            "F25",
+            "F+1",
+            "Ctrl+Banana",
+            "Ctrl+Ü",
+            "Ctrl++",
+            "Ctrl+Num",
+            "Ctrl+F25",
+            "Ctrl",
+            "",
+        ] {
+            assert!(global_hotkey(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn refused_hotkeys_say_what_to_do_in_plain_words() {
+        for bad in [
+            "Ctrl+",
+            "Ctrl+Banana",
+            "Ctrl+NumLock",
+            "Num5",
+            "Shift+NumAdd",
+        ] {
+            let why = global_hotkey(bad).unwrap_err().to_string();
+            let says = ["write", "choose", "hold"];
+            assert!(says.iter().any(|word| why.contains(word)), "{why}");
+            assert!(why.starts_with(char::is_uppercase), "{why}");
+            assert!(!why.contains("chord") && !why.contains("Numadd"), "{why}");
+            assert!(!why.contains("Num5"), "{why}");
+        }
+    }
+
+    #[test]
+    fn number_pad_enter_is_no_hotkey_on_windows() {
+        for text in ["Ctrl+NumEnter", "Ctrl+Shift+numenter"] {
+            assert_eq!(global_hotkey(text).is_err(), cfg!(windows), "{text}");
+        }
+    }
+
+    #[test]
+    fn hotkeys_that_take_something_away_come_with_a_warning() {
+        let copy = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        for key in ["C", "X", "V"] {
+            let warning = global_hotkey(&format!("{copy}+{key}")).unwrap().warning;
+            assert!(warning == Some(Warning::Copies), "{key}");
+            let free = global_hotkey(&format!("{copy}+Shift+{key}")).unwrap();
+            assert_eq!(free.warning, None);
+        }
+        for text in ["Ctrl+Alt+E", "Ctrl+Alt+7", "Ctrl+Alt+Shift+Q"] {
+            let warning = global_hotkey(text).unwrap().warning;
+            let expected = !cfg!(target_os = "macos");
+            assert_eq!(warning == Some(Warning::AltGr), expected);
+        }
+        assert_eq!(global_hotkey("Ctrl+Alt+F5").unwrap().warning, None);
+    }
+
+    #[test]
+    fn common_shortcuts_of_other_programs_come_with_a_warning() {
+        let mac = cfg!(target_os = "macos");
+        let held = if mac { "Cmd" } else { "Ctrl" };
+        let lost = |text: &str| {
+            let warning = global_hotkey(text).unwrap().warning;
+            warning == Some(Warning::Shortcut)
+        };
+        assert!(lost(&format!("{held}+A")) && lost(&format!("{held}+Z")));
+        for free in ["1", "F5", "Shift+A"] {
+            assert!(!lost(&format!("{held}+{free}")), "{free}");
+        }
+        assert_eq!(lost("Alt+F4"), !mac);
+        assert!(!lost("Ctrl+Alt+F4"));
+    }
+
+    #[test]
+    fn typing_keys_stay_with_the_search_field() {
+        let mut map = Keymap::default();
+        for typed in [
+            "j",
+            "7",
+            "Space",
+            "Shift+A",
+            "Shift+Space",
+            ">",
+            "+",
+            "Num5",
+            "Shift+num0",
+            "NumAdd",
+        ] {
+            assert!(map.bind("keep", Some(typed)).is_err(), "{typed}");
+        }
+        assert_eq!(map, Keymap::default());
+        for fine in [
+            "Ctrl+Space",
+            "Alt+7",
+            "Ctrl+Num5",
+            "F5",
+            "Shift+Tab",
+            "Insert",
+        ] {
+            assert!(map.bind("keep", Some(fine)).is_ok(), "{fine}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_key_beats_a_default() {
+        let mut map = Keymap::default();
+        let taken = map.chord("preview").to_string();
+        map.bind("text-upper", Some(&taken)).unwrap();
+        assert_eq!(map.command(&taken), Some("text-upper"));
+        let ids = ["text-upper", "preview"].map(String::from).to_vec();
+        assert_eq!(map.conflicts(), [(taken, ids)]);
     }
 
     #[test]
     fn plus_key_can_be_bound() {
         let mut map = Keymap::default();
-        assert!(map.set(Action::Up, "ctrl++"));
-        assert_eq!(map.chord(Action::Up), "Ctrl++");
-        assert!(map.set(Action::Down, "+"));
-        assert_eq!(map.action("+"), Some(Action::Down));
-        assert!(!map.set(Action::Down, "Ctrl+++"));
-        assert!(!map.set(Action::Down, "++"));
+        map.bind("up", Some("ctrl++")).unwrap();
+        assert_eq!(map.chord("up"), "Ctrl++");
+        map.bind("down", Some("Alt++")).unwrap();
+        assert_eq!(map.command("Alt++"), Some("down"));
+        assert!(map.bind("down", Some("Ctrl+++")).is_err());
+        assert!(map.bind("down", Some("++")).is_err());
     }
 
     #[test]
     fn default_key_table_is_complete() {
-        let keep = if cfg!(target_os = "macos") {
-            "Cmd+K"
+        let (keep, preview) = if cfg!(target_os = "macos") {
+            ("Cmd+K", "Cmd+P")
         } else {
-            "Ctrl+K"
+            ("Ctrl+K", "Ctrl+P")
         };
         let expect = [
-            (Action::Paste, "Enter"),
-            (Action::PastePlain, "Shift+Enter"),
-            (Action::Delete, "Delete"),
-            (Action::Clear, "Escape"),
-            (Action::Up, "Up"),
-            (Action::Down, "Down"),
-            (Action::PageUp, "PageUp"),
-            (Action::PageDown, "PageDown"),
-            (Action::First, "Home"),
-            (Action::Last, "End"),
-            (Action::Preview, "Space"),
-            (Action::Keep, keep),
+            ("paste", "Enter"),
+            ("paste-plain", "Shift+Enter"),
+            ("delete", "Delete"),
+            ("clear", "Escape"),
+            ("up", "Up"),
+            ("down", "Down"),
+            ("page-up", "PageUp"),
+            ("page-down", "PageDown"),
+            ("first", "Home"),
+            ("last", "End"),
+            ("preview", preview),
+            ("keep", keep),
         ];
         let map = Keymap::default();
-        for (action, chord) in expect {
-            assert_eq!(map.chord(action), chord);
-            assert_eq!(map.action(chord), Some(action));
+        for (id, chord) in expect {
+            assert_eq!(map.chord(id), chord);
+            assert_eq!(map.command(chord), Some(id));
         }
+        assert_eq!(map.command("Space"), None);
     }
 
     #[test]
-    fn unknown_chord_has_no_action() {
-        assert_eq!(Keymap::default().action("Ctrl+Q"), None);
+    fn unknown_chord_has_no_command() {
+        let map = Keymap::default();
+        assert_eq!(map.command("Ctrl+Q"), None);
+        assert_eq!(map.command(""), None);
+        assert_eq!(map.chord("text-upper"), "");
+    }
+
+    #[test]
+    fn any_command_can_be_bound_and_unbound() {
+        let mut map = Keymap::default();
+        map.bind("text-upper", Some("Ctrl+U")).unwrap();
+        map.bind("buffer-copy:2", Some("Ctrl+2")).unwrap();
+        map.bind("paste", None).unwrap();
+        assert_eq!(map.command("Ctrl+U"), Some("text-upper"));
+        assert_eq!(map.command("Ctrl+2"), Some("buffer-copy:2"));
+        assert_eq!(map.command("Enter"), None);
+        assert!(map.unknown().is_empty() && map.conflicts().is_empty());
+        map.bind("text-upper", None).unwrap();
+        map.bind("clear", None).unwrap();
+        assert_eq!(map.command("Ctrl+U"), None);
+        assert!(map.conflicts().is_empty(), "two without a key are fine");
     }
 }

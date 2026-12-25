@@ -1,7 +1,8 @@
 # Sync protocol
 
 Two of a person's own machines are paired once with a short code. After that they
-can send clips to each other over the local network. The code is in `crates/sync`.
+can send clips to each other over the local network, or over a private one such as
+Tailscale. A public address is refused. The code is in `crates/sync`.
 It works over any stream and opens no sockets itself.
 
 Every message is a frame: a length in two bytes, big end first, then that many
@@ -87,6 +88,13 @@ ahead, and the sender sends no part of the clip until then. A frame can never ho
 more than the receiver still expects. Memory grows as data comes in, whatever was
 announced. A clip has at most 1,000 formats.
 
+**Refused early.** The app can look at the size of the clip, and then at the name and the
+length of each format, before the receiver reads any further. If it does not want the
+clip, the connection ends there. By then the sender has shown that it holds the key of
+a paired machine, which a recorded message cannot do. If the clip is of a kind that is
+turned off there, Hoardling on the receiving machine tells its user, since the sender does not
+learn why. It stays silent about strangers and about a machine from which nothing is accepted.
+
 **Cut short.** The size is encrypted and authenticated like everything else, so an
 early end is an error. The receiver returns nothing until it has the whole clip.
 The sender reports success only after message 6.
@@ -94,6 +102,18 @@ The sender reports success only after message 6.
 **No requests.** The receiver can say "go ahead" and "done", and any other message
 ends the connection. There is no way for it to ask for a clip, a file or a path. A
 machine gets only the clips that someone chose to send to it.
+
+## What stays here
+
+Clips from the apps on a list are never sent, whoever asks. A new copy is compared by both
+names that the system gives for its app: the file name and the path on Windows, the name
+and the identifier on macOS. The history keeps only the file name on Windows and the
+identifier on macOS. If an entry of the list needs the name that is missing, or cannot be
+used, nobody can tell if the clip comes from such an app. It is then not sent by itself, and
+the user hears of the doubt before sending it by hand. The same holds for every clip if the
+list could not be read whole from the settings.
+
+A clip that came from another machine does not go on to the next one by itself.
 
 ## Time limits
 
@@ -116,14 +136,51 @@ these functions away from the thread that draws the window.
 - Make a new code only when the user asks for one, never after a failed attempt, and
   never store one.
 - Keep the private key somewhere only the user can read, and wipe the copy that
-  `to_bytes` gives.
-- Limit how many connections it handles at once.
+  `to_bytes` gives. A stick with FAT or exFAT has no access lists, and Windows reports no
+  error when one is set there. macOS ignores the owner of a file on external drives until
+  the user changes that. Hoardling looks at the drive first and does not start sync on such
+  a one. For a folder on a network share it believes what the server says about access lists,
+  and whoever runs that server can read the key in any case.
+- Limit how many connections it handles at once, and let one that has not shown whose it
+  is never keep a paired machine out.
 - Treat a received clip as untrusted. Nothing here is written to disk, and names of
   formats and machines are plain text that may hold slashes or `..`. Code that saves
   a received file must choose the path itself and use no part of these as one.
 - Not put a received list of file paths on the clipboard unchanged. The paths belong
   to the other machine. Here they can point at different files, or at a network
   share that gets the user's Windows login when it is opened.
+
+## Files
+
+A copied file travels as a format named `file:` and the name of the file, with the
+contents as its data. A clip holds either files or the formats `text/plain`,
+`text/html`, `text/rtf` and `image/png`. Anything else is dropped. A list of paths is
+never sent, and a clip that has one without files is refused.
+
+Accepting files is off for a new machine, and sending them is on. When accepting is turned on:
+
+- Files go into one folder, which only the user can open. It is made when the first file
+  arrives. If it is there already, it is made private again when sync starts, before the
+  first connection is taken, and the user becomes its owner. If it is a link, or on a drive
+  that cannot keep files private, files are refused and the user is told why.
+- The folder holds at most 2 GB, where each file counts as at least 4 KiB, and clips that do
+  not fit are refused.
+- The name loses its path, characters that Windows does not allow, and characters that
+  turn the reading direction. A file that is there already is never replaced.
+- Each file is marked as coming from another computer, with a `Zone.Identifier` stream
+  for zone 3 on Windows and with `com.apple.quarantine` on macOS. The system can then ask
+  before it runs a program. If the drive cannot store the mark, the files are refused, and
+  the user is told why.
+- Some kinds are never sent or accepted, on any system. Windows can load an icon that such
+  a file names while it only shows the folder. If the icon is on a network share, the
+  share gets the user's login. They are `desktop.ini`, `autorun.inf` and files that end in
+  `.appref-ms`, `.deskthemepack`, `.library-ms`, `.lnk`, `.pif`, `.scf`, `.search-ms`,
+  `.searchconnector-ms`, `.settingcontent-ms`, `.shb`, `.theme`, `.themepack`, `.url`,
+  `.website` or `.xnk`. Not every one of them is known to do this. The others are
+  shortcuts or themes, which name other files in the same way.
+
+An archive that holds such a file is accepted, so unpacking one from an untrusted machine
+is still a risk.
 
 ## What this does not protect against
 

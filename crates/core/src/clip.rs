@@ -224,7 +224,7 @@ fn file_name(uri: &str) -> String {
     percent_decode(name)
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -249,8 +249,14 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn png_size(data: &[u8]) -> Option<(u32, u32)> {
-    if data.len() < 24 || &data[..8] != b"\x89PNG\r\n\x1a\n" || &data[12..16] != b"IHDR" {
+/// Whether the data starts with the PNG signature.
+pub fn is_png(data: &[u8]) -> bool {
+    data.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// Width and height as the header of a PNG states them, which may be zero.
+pub fn png_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 24 || !is_png(data) || &data[12..16] != b"IHDR" {
         return None;
     }
     let w = u32::from_be_bytes(data[16..20].try_into().ok()?);
@@ -361,6 +367,13 @@ mod tests {
         assert_eq!(c.preview(), "Image 640x480");
         let bad = capture(vec![fmt("image/png", b"nope")]);
         assert_eq!(bad.preview(), "Image");
+    }
+
+    #[test]
+    fn png_size_needs_the_whole_header() {
+        assert_eq!(png_size(&png(30, 0)), Some((30, 0)));
+        assert_eq!(png_size(&png(30, 12)[..23]), None);
+        assert!(is_png(&png(30, 12)[..8]) && !is_png(&png(30, 12)[..7]));
     }
 
     #[test]

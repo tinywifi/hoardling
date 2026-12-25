@@ -1,7 +1,7 @@
 use crate::expire::UNPROTECTED;
 use crate::search::fold;
 use crate::store::{
-    Error, ROW_COLUMNS, Row, Store, add_formats, ask_for_scrub, delete_in, format_set, index_text,
+    Error, ROW_COLUMNS, Row, Store, add_formats, count_deleted, delete_in, format_set, index_clip,
     plain_text, row_from, total_size,
 };
 use crate::{Capture, ClipId, Format, Origin};
@@ -112,7 +112,7 @@ impl Store {
         need_group(&tx, id)?;
         tx.prepare_cached("UPDATE clip_groups SET name = ?2 WHERE id = ?1")?
             .execute(params![id.0, name])?;
-        ask_for_scrub(&tx)?;
+        count_deleted(&tx, 1)?;
         tx.commit()?;
         Ok(())
     }
@@ -164,7 +164,7 @@ impl Store {
                 tx.prepare_cached(&format!("{BRANCH} {change} IN (SELECT id FROM branch)"))?
                     .execute([id.0])?;
             }
-            ask_for_scrub(&tx)?;
+            count_deleted(&tx, 1)?;
         }
         tx.commit()?;
         Ok(())
@@ -181,6 +181,17 @@ impl Store {
             ids,
             "UPDATE clips SET group_id = ?2 WHERE id = ?1 AND deleted_at IS NULL",
             group.map(|g| g.0),
+        )?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn set_keep(&mut self, ids: &[ClipId], keep: bool) -> Result<(), Error> {
+        let tx = self.begin()?;
+        set_each(
+            &tx,
+            ids,
+            "UPDATE clips SET keep = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            keep,
         )?;
         Ok(tx.commit()?)
     }
@@ -246,19 +257,21 @@ impl Store {
     /// A title is found by every search, beside the text of the clip.
     pub fn set_title(&mut self, id: ClipId, title: Option<&str>) -> Result<(), Error> {
         let title = title.map(str::trim).filter(|t| !t.is_empty());
-        let tx = self.begin()?;
-        let old: Option<String> = tx
-            .prepare_cached("SELECT title FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
-            .query_row([id.0], |r| r.get(0))
-            .optional()?
-            .ok_or(Error::Missing)?;
-        tx.prepare_cached("UPDATE clips SET title = ?2 WHERE id = ?1")?
-            .execute(params![id.0, title])?;
-        index_text(&tx, id.0)?;
-        if old.is_some() {
-            ask_for_scrub(&tx)?;
-        }
-        tx.commit()?;
+        self.write(|tx| {
+            let old: Option<String> = tx
+                .prepare_cached("SELECT title FROM clips WHERE id = ?1 AND deleted_at IS NULL")?
+                .query_row([id.0], |r| r.get(0))
+                .optional()?
+                .ok_or(Error::Missing)?;
+            tx.prepare_cached("UPDATE clips SET title = ?2 WHERE id = ?1")?
+                .execute(params![id.0, title])?;
+            index_clip(tx, id.0)?;
+            if old.is_some() {
+                count_deleted(tx, 1)?;
+            }
+            Ok(())
+        })?;
+        self.merge_a_little();
         Ok(())
     }
 
@@ -272,24 +285,31 @@ impl Store {
         if text.len() as u64 > self.max_clip_bytes {
             return Err(Error::TooLarge);
         }
-        let tx = self.begin()?;
-        need_clip(&tx, id)?;
-        let kept = replace_formats(&tx, id, vec![plain_text(text)])?;
-        tx.commit()?;
-        Ok(kept)
+        self.change_formats(id, |_| Ok(vec![plain_text(text)]))
     }
 
     /// Undoes the cleaning of a text. Like `set_text`, this can end in another
     /// clip that already has the same text. Without an original nothing changes.
     pub fn restore_original(&mut self, id: ClipId) -> Result<ClipId, Error> {
-        let tx = self.begin()?;
-        need_clip(&tx, id)?;
-        let formats = format_set(&tx, id, true)?;
-        if formats.is_empty() {
-            return Ok(id);
-        }
-        let kept = replace_formats(&tx, id, formats)?;
-        tx.commit()?;
+        self.change_formats(id, |tx| format_set(tx, id, true))
+    }
+
+    // `new` reads with the lock held, so nothing can change in between. If it
+    // finds no formats, the clip stays as it is.
+    fn change_formats(
+        &mut self,
+        id: ClipId,
+        new: impl Fn(&Connection) -> rusqlite::Result<Vec<Format>>,
+    ) -> Result<ClipId, Error> {
+        let kept = self.write(|tx| {
+            need_clip(tx, id)?;
+            let formats = new(tx)?;
+            if formats.is_empty() {
+                return Ok(id);
+            }
+            replace_formats(tx, id, formats)
+        })?;
+        self.merge_a_little();
         Ok(kept)
     }
 
@@ -299,17 +319,10 @@ impl Store {
     pub fn set_hotkey(&mut self, target: HotkeyTarget, keys: Option<&str>) -> Result<(), Error> {
         let keys = keys.filter(|k| !k.trim().is_empty());
         let tx = self.begin()?;
-        if let Some(keys) = keys {
-            for table in ["clips", "clip_groups"] {
-                tx.prepare_cached(&format!(
-                    "UPDATE {table} SET hotkey = NULL WHERE hotkey = ?1 AND deleted_at IS NOT NULL"
-                ))?
-                .execute([keys])?;
-            }
-            let owner = hotkeys_in(&tx)?.into_iter().find(|(k, _)| k == keys);
-            if let Some((_, owner)) = owner.filter(|(_, owner)| *owner != target) {
-                return Err(Error::HotkeyTaken(owner));
-            }
+        if let Some(keys) = keys
+            && let Some(owner) = hotkey_owner(&tx, keys)?.filter(|owner| *owner != target)
+        {
+            return Err(Error::HotkeyTaken(owner));
         }
         let (sql, id) = match target {
             HotkeyTarget::Clip(id) => (
@@ -418,7 +431,7 @@ fn replace_formats(conn: &Connection, id: ClipId, formats: Vec<Format>) -> Resul
             let has = format_set(conn, target, false)?;
             if c.formats.iter().all(|f| has.contains(f)) {
                 // The title may be new.
-                index_text(conn, twin)?;
+                index_clip(conn, twin)?;
                 return Ok(target);
             }
         }
@@ -440,8 +453,8 @@ fn replace_formats(conn: &Connection, id: ClipId, formats: Vec<Format>) -> Resul
     conn.prepare_cached("DELETE FROM formats WHERE clip_id = ?1")?
         .execute([target.0])?;
     add_formats(conn, target.0, &c.formats, false)?;
-    index_text(conn, target.0)?;
-    ask_for_scrub(conn)?;
+    index_clip(conn, target.0)?;
+    count_deleted(conn, 1)?;
     Ok(target)
 }
 
@@ -503,6 +516,21 @@ fn insert_group(
     conn.prepare_cached("INSERT INTO clip_groups (parent, name) VALUES (?1, ?2)")?
         .insert(params![parent.map(|p| p.0), name])
         .map(GroupId)
+}
+
+// The clip or group that has these keys. One that is deleted loses them first.
+pub(crate) fn hotkey_owner(
+    conn: &Connection,
+    keys: &str,
+) -> rusqlite::Result<Option<HotkeyTarget>> {
+    for table in ["clips", "clip_groups"] {
+        conn.prepare_cached(&format!(
+            "UPDATE {table} SET hotkey = NULL WHERE hotkey = ?1 AND deleted_at IS NOT NULL"
+        ))?
+        .execute([keys])?;
+    }
+    let mut hotkeys = hotkeys_in(conn)?.into_iter();
+    Ok(hotkeys.find(|(k, _)| k == keys).map(|(_, owner)| owner))
 }
 
 fn hotkeys_in(conn: &Connection) -> rusqlite::Result<Vec<(String, HotkeyTarget)>> {

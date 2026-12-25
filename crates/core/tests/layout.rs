@@ -81,11 +81,11 @@ fn a_database_of_the_first_layout_opens() {
         max_clips: Some(0),
         max_age_days: None,
     };
-    assert_eq!(store.expire(&rule, 2000).unwrap(), 1);
+    while store.expire(&rule, 2000).unwrap() {}
 
     drop(store);
     let store = Store::open(&path).unwrap().store;
-    assert_eq!(list(&store).len(), 3);
+    assert_eq!(list(&store), ["ısı ölçer", "budget.xlsx", "first words"]);
 }
 
 // Everything that decides how a file behaves: tables, indexes, and the settings
@@ -117,7 +117,10 @@ fn old_and_new_databases_end_up_with_one_layout() {
     old_file(&old);
     drop(Store::open(&old).unwrap());
     drop(Store::open(&new).unwrap());
-    assert_eq!(layout(&old), layout(&new));
+    let new = layout(&new);
+    assert_eq!(layout(&old), new);
+    // The index is merged by `add` and `compact`, never within some commit.
+    assert!(new.contains(&"automerge = 0".into()));
 }
 
 #[test]

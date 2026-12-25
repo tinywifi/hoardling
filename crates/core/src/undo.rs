@@ -1,13 +1,11 @@
 use crate::ClipId;
-use crate::expire::{UNPROTECTED, clips};
-use crate::store::{Error, STEP_TIME, Store, ask_for_scrub, delete_in, now_ms, set_automerge};
+use crate::expire::UNPROTECTED;
+use crate::store::{Error, Store, count_deleted, is_damage, now_ms};
 use rusqlite::{Connection, Params, Transaction};
 use std::ops::RangeInclusive;
-use std::time::Instant;
 
 /// How long a delete can be undone.
 pub const UNDO_MS: i64 = 10 * 60 * 1000;
-const CLIPS_PER_STEP: u32 = 100;
 
 impl Store {
     /// Takes the clips out of every list and search. For `UNDO_MS` they stay in
@@ -38,6 +36,25 @@ impl Store {
             .execute([step])?;
         tx.commit()?;
         Ok(deleted)
+    }
+
+    /// How many clips `clear_history` would delete.
+    pub fn clearable(&self) -> Result<u64, Error> {
+        self.count(UNPROTECTED)
+    }
+
+    /// How many deleted clips are still in the file, also those that no undo can
+    /// bring back any more. `end_undo` and then `purge_deleted` remove them all.
+    pub fn deleted_waiting(&self) -> Result<u64, Error> {
+        self.count("deleted_at IS NOT NULL")
+    }
+
+    fn count(&self, which: &str) -> Result<u64, Error> {
+        let clips: i64 = self
+            .conn
+            .prepare_cached(&format!("SELECT COUNT(*) FROM clips WHERE {which}"))?
+            .query_row([], |r| r.get(0))?;
+        Ok(clips.max(0) as u64)
     }
 
     /// Brings back what the last delete removed and returns how many clips that
@@ -81,37 +98,30 @@ impl Store {
     ///
     /// The store runs no timer, so call this at the start, after `end_undo`, and a
     /// little more than `UNDO_MS` after each delete. The write lock is held for
-    /// short transactions only. Pause a few milliseconds between calls, so that a
-    /// waiting `add` on another connection gets its turn.
+    /// short transactions only. As with `compact`, pause 5 ms between calls, and
+    /// take true as well to mean that another connection held the lock.
     ///
     /// The removed text stays in the file until `compact` has run. Start that
-    /// after the last step, because it goes through the whole search index.
+    /// after the last step, because it goes through the whole search index. After
+    /// an error stop, as with `compact`.
     pub fn purge_deleted(&mut self, now: i64) -> Result<bool, Error> {
+        let left = self.background_step(|store| store.purge_step(now))?;
+        Ok(left.unwrap_or(true))
+    }
+
+    fn purge_step(&self, now: i64) -> Result<bool, Error> {
         let span = undo_span(now, self.undo_ended);
-        let tx = self.begin()?;
-        // Picked with the lock held, so none of them can have come back since.
-        let mut doomed = waiting(&tx, "deleted_at < ?1", *span.start())?;
-        if doomed.is_empty() {
-            doomed = waiting(&tx, "deleted_at > ?1", *span.end())?;
+        if self.remove_where("deleted_at", "<", *span.start())?
+            || self.remove_where("deleted_at", ">", *span.end())?
+        {
+            return Ok(true);
         }
-        if doomed.is_empty() {
-            purge_groups(&tx, &span)?;
-            set_automerge(&tx, true)?;
-            tx.commit()?;
-            return Ok(false);
+        match self.write(|tx| Ok(purge_groups(tx, &span)?)) {
+            // A clip of theirs lies on a damaged page. The groups stay, too.
+            Err(Error::Db(e)) if self.go_on_after(&e, is_damage) => {}
+            purged => purged?,
         }
-        // FTS5 counts a deleted row like a written page and would merge a good
-        // part of the index at every step.
-        set_automerge(&tx, false)?;
-        let started = Instant::now();
-        for id in doomed {
-            delete_in(&tx, &[id])?;
-            if started.elapsed() >= STEP_TIME {
-                break;
-            }
-        }
-        tx.commit()?;
-        Ok(true)
+        Ok(false)
     }
 
     // A delete is known by its time, so two of them may not share one.
@@ -148,14 +158,6 @@ fn last_step(conn: &Connection, span: &RangeInclusive<i64>) -> rusqlite::Result<
     .query_row([span.start(), span.end()], |r| r.get(0))
 }
 
-fn waiting(conn: &Connection, when: &str, at: i64) -> rusqlite::Result<Vec<ClipId>> {
-    clips(
-        conn,
-        &format!("{when} ORDER BY deleted_at LIMIT {CLIPS_PER_STEP}"),
-        at,
-    )
-}
-
 // Only runs once their clips are gone, except for those that an undo may still
 // bring back.
 fn purge_groups(conn: &Connection, span: &RangeInclusive<i64>) -> rusqlite::Result<()> {
@@ -166,7 +168,7 @@ fn purge_groups(conn: &Connection, span: &RangeInclusive<i64>) -> rusqlite::Resu
         .prepare_cached(&format!("DELETE FROM clip_groups WHERE {due}"))?
         .execute(span)?;
     if removed > 0 {
-        ask_for_scrub(conn)?;
+        count_deleted(conn, removed)?;
     }
     Ok(())
 }

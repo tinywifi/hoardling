@@ -1,0 +1,44 @@
+name: bench
+
+# By hand.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Runs per program
+        default: "3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: ./packaging/windows/build.ps1 -Version 0.0.0
+        shell: pwsh
+      - name: Measure
+        # Leaves time to upload what was measured if it does not finish.
+        timeout-minutes: 65
+        shell: pwsh
+        env:
+          ROUNDS: ${{ inputs.rounds || '3' }}
+        run: |
+          Set-ItemProperty (New-Item 'HKCU:\Software\Microsoft\Clipboard' -Force).PSPath EnableClipboardHistory 0 -Type DWord
+          ./scripts/compare.ps1 -Hoardling target\x86_64-pc-windows-msvc\release\hoardling.exe -Rounds $env:ROUNDS -Out "$env:RUNNER_TEMP\bench-out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: bench
+          path: |
+            ${{ runner.temp }}/bench-out/*.json
+            ${{ runner.temp }}/bench-out/*.md
+            ${{ runner.temp }}/bench-out/*.png

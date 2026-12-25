@@ -1,6 +1,6 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Origin, Pin, Query, Row,
-    Store,
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, GroupId, HotkeyTarget, Origin, Pin,
+    Query, Row, Store,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -56,12 +56,19 @@ fn row(store: &Store, id: ClipId) -> Row {
     rows.into_iter().find(|r| r.id == id).unwrap()
 }
 
+fn expire(store: &mut Store, rule: &Expiry, now: i64) {
+    while store.expire(rule, now).unwrap() {}
+}
+
+// How many clips went.
 fn expire_all(store: &mut Store) -> usize {
     let rule = Expiry {
         max_clips: Some(0),
         max_age_days: Some(1),
     };
-    store.expire(&rule, NOW + 400 * DAY).unwrap()
+    let before = list(store).len();
+    expire(store, &rule, NOW + 400 * DAY);
+    before - list(store).len()
 }
 
 fn group_names(store: &Store) -> Vec<String> {
@@ -484,7 +491,7 @@ fn purge(store: &mut Store) {
 }
 
 fn clean_up(store: &mut Store) {
-    while store.compact(1000).unwrap() > 0 {}
+    while store.compact(1000).unwrap() != CleanUp::Done {}
 }
 
 #[test]
@@ -597,7 +604,7 @@ fn editing_into_an_existing_clip_merges() {
     store
         .set_hotkey(HotkeyTarget::Clip(b), Some("Ctrl+1"))
         .unwrap();
-    store.set_keep(b, true).unwrap();
+    store.set_keep(&[b], true).unwrap();
 
     assert_eq!(store.set_text(b, "a").unwrap(), a);
     assert_eq!(list(&store), ["d", "c", "a"]);
@@ -664,7 +671,7 @@ fn deleted_clips_leave_every_list_at_once() {
 
     // Nothing but an undo or a new copy may bring it back.
     store.touch(a, NOW + 5).unwrap();
-    store.set_keep(a, true).unwrap();
+    store.set_keep(&[a], true).unwrap();
     store.set_pin(&[a], Some(Pin::Bottom)).unwrap();
     store.set_group(&[a], None).unwrap();
     assert!(matches!(store.set_title(a, None), Err(Error::Missing)));
@@ -758,14 +765,20 @@ fn copying_a_deleted_clip_again_brings_it_back() {
 
 #[test]
 fn a_clip_copied_again_does_not_return_to_a_removed_group() {
-    let (mut store, [a]) = store_with(["a"]);
-    let group = store.add_group(None, "one").unwrap();
-    store.set_group(&[a], Some(group)).unwrap();
-    store.remove_group(group, true).unwrap();
-    store.add(&text("a")).unwrap();
-    assert_eq!(row(&store, a).group, None);
-    purge(&mut store);
-    assert_eq!(list(&store), ["a"]);
+    for arrives in [false, true] {
+        let (mut store, [a]) = store_with(["a"]);
+        let group = store.add_group(None, "one").unwrap();
+        store.set_group(&[a], Some(group)).unwrap();
+        store.remove_group(group, true).unwrap();
+        if arrives {
+            store.add_received(&received("a"), "desk").unwrap();
+        } else {
+            store.add(&text("a")).unwrap();
+        }
+        assert_eq!(row(&store, a).group, None);
+        purge(&mut store);
+        assert_eq!(list(&store), ["a"]);
+    }
 }
 
 #[test]
@@ -1039,6 +1052,80 @@ fn details_tell_where_a_clip_came_from() {
     assert_eq!(store.details(ClipId(999)).unwrap(), None);
 }
 
+fn received(s: &str) -> Capture {
+    Capture {
+        source_app: None,
+        ..text(s)
+    }
+}
+
+#[test]
+fn a_received_clip_tells_who_sent_it_until_it_is_copied_here() {
+    let mut store = Store::in_memory().unwrap();
+    let sender = |store: &Store, id| store.details(id).unwrap().unwrap().received_from;
+    let Added::New(id) = store.add_received(&received("one a"), "desk").unwrap() else {
+        panic!("not new")
+    };
+    assert_eq!(sender(&store, id).as_deref(), Some("desk"));
+    assert_eq!(row(&store, id).source_app, None);
+    assert_eq!(find(&store, "one"), ["one a"]);
+    let again = store.add_received(&received("one a"), "laptop").unwrap();
+    assert_eq!(again, Added::Moved(id));
+    assert_eq!(sender(&store, id).as_deref(), Some("desk"));
+
+    assert_eq!(store.add(&text("one a")).unwrap(), Added::Moved(id));
+    assert_eq!(sender(&store, id), None);
+    assert_eq!(row(&store, id).source_app.as_deref(), Some("notes"));
+
+    let Added::New(id) = store.add_received(&received("two"), "desk").unwrap() else {
+        panic!("not new")
+    };
+    let cleaned = store.add_cleaned(&text("two?spy=1"), "two").unwrap();
+    assert_eq!(cleaned, Added::Moved(id));
+    assert_eq!(sender(&store, id), None);
+}
+
+#[test]
+fn a_clip_that_arrives_again_only_moves_to_the_top() {
+    let mut store = Store::in_memory().unwrap();
+    let Added::New(id) = store.add_cleaned(&rich_link(), "see x").unwrap() else {
+        panic!("not new")
+    };
+    store.set_title(id, Some("titled")).unwrap();
+    store.set_keep(&[id], true).unwrap();
+    add(&mut store, "b");
+    let before = row(&store, id);
+    let rest = |store: &Store| {
+        let original = store.original(id).unwrap();
+        (
+            store.details(id).unwrap(),
+            store.formats(id).unwrap(),
+            original,
+        )
+    };
+    let rest_before = rest(&store);
+    let mut arrived = received("see x");
+    arrived.formats.push(format("text/html", "<b>see x</b>"));
+    for (at, deleted) in [(NOW + 5, false), (NOW + 6, true)] {
+        if deleted {
+            store.delete(&[id]).unwrap();
+        }
+        arrived.at = at;
+        let added = store.add_received(&arrived, "desk").unwrap();
+        assert_eq!(added, Added::Moved(id));
+        assert_eq!(list(&store), ["see x", "b"]);
+        let after = row(&store, id);
+        let expected = Row {
+            seq: after.seq,
+            used_at: at,
+            ..before.clone()
+        };
+        assert_eq!(after, expected);
+        assert_eq!(rest(&store), rest_before);
+        assert_eq!(store.undo_delete().unwrap(), None);
+    }
+}
+
 const NO_LIMITS: Expiry = Expiry {
     max_clips: None,
     max_age_days: None,
@@ -1049,7 +1136,7 @@ fn own_expiry_beats_keep() {
     let (mut store, ids) = store_with(["a", "b", "c", "d", "e", "f"]);
     let [a, b, c, d, e, _] = ids;
     let group = store.add_group(None, "one").unwrap();
-    store.set_keep(a, true).unwrap();
+    store.set_keep(&[a], true).unwrap();
     store.set_pin(&[b], Some(Pin::Top)).unwrap();
     store.set_group(&[c], Some(group)).unwrap();
     store
@@ -1059,8 +1146,9 @@ fn own_expiry_beats_keep() {
     store.set_expires_at(&[e], None).unwrap();
     store.delete(&[a]).unwrap();
 
-    assert_eq!(store.expire(&NO_LIMITS, NOW + 9).unwrap(), 0);
-    assert_eq!(store.expire(&NO_LIMITS, NOW + 10).unwrap(), 5);
+    expire(&mut store, &NO_LIMITS, NOW + 9);
+    assert_eq!(list(&store), ["f", "e", "d", "c", "b"]);
+    expire(&mut store, &NO_LIMITS, NOW + 10);
     assert_eq!(list(&store), ["e"]);
     // Such a clip has to be gone, so an undo does not bring it back.
     assert_eq!(store.undo_delete().unwrap(), None);
@@ -1074,7 +1162,7 @@ fn an_expired_clip_does_not_count_toward_the_limit() {
         max_clips: Some(2),
         max_age_days: None,
     };
-    assert_eq!(store.expire(&rule, NOW).unwrap(), 1);
+    expire(&mut store, &rule, NOW);
     assert_eq!(list(&store), ["b", "a"]);
 }
 
@@ -1087,7 +1175,7 @@ fn next_expiry_is_none_without_one() {
     assert_eq!(store.next_expiry().unwrap(), Some(NOW + 10));
     store.set_expires_at(&[b], None).unwrap();
     assert_eq!(store.next_expiry().unwrap(), Some(NOW + 20));
-    store.expire(&NO_LIMITS, NOW + 20).unwrap();
+    expire(&mut store, &NO_LIMITS, NOW + 20);
     assert_eq!(store.next_expiry().unwrap(), None);
 }
 
@@ -1284,10 +1372,37 @@ fn a_template_mark_stays_with_the_clip() {
     assert!(matches!(store.set_template(a, true), Err(Error::Missing)));
 }
 
+#[test]
+fn many_clips_are_kept_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|t| add(&mut store, t));
+    store.delete(&[b]).unwrap();
+    store.set_keep(&[a, b, ClipId(999), c], true).unwrap();
+    assert_eq!(find(&store, "is:kept"), ["c", "a"]);
+    store.undo_delete().unwrap();
+    assert_eq!(find(&store, "is:kept"), ["c", "a"]);
+    store.set_keep(&[], false).unwrap();
+    store.set_keep(&[a, d], false).unwrap();
+    assert_eq!(find(&store, "is:kept"), ["c"]);
+
+    // All or nothing, so it is one transaction.
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch(&format!(
+        "CREATE TRIGGER stop BEFORE UPDATE OF keep ON clips WHEN NEW.id = {}
+         BEGIN SELECT RAISE(ABORT, 'stop'); END",
+        d.0
+    ))
+    .unwrap();
+    store.set_keep(&[a, b, d], true).unwrap_err();
+    assert_eq!(find(&store, "is:kept"), ["c"]);
+}
+
 fn store_with_protected_clips() -> Store {
     let (mut store, [a, b, c, d, e, _]) = store_with(["a", "b", "c", "d", "e", "f"]);
     let group = store.add_group(None, "one").unwrap();
-    store.set_keep(a, true).unwrap();
+    store.set_keep(&[a], true).unwrap();
     store.set_pin(&[b], Some(Pin::Bottom)).unwrap();
     store.set_group(&[c], Some(group)).unwrap();
     store
@@ -1322,6 +1437,27 @@ fn clear_is_one_undo_step() {
     assert_eq!(store.recent(10, None).unwrap(), before);
 }
 
+#[test]
+fn the_numbers_for_the_questions_before_a_clear_match_what_goes() {
+    let mut store = store_with_protected_clips();
+    assert_eq!(store.clearable().unwrap(), 2);
+    assert_eq!(store.deleted_waiting().unwrap(), 0);
+    let kept = store.pinned().unwrap()[0].id;
+    store.delete(&[kept]).unwrap();
+    assert_eq!(store.clear_history().unwrap(), 2);
+    assert_eq!(store.clearable().unwrap(), 0);
+    assert_eq!(store.deleted_waiting().unwrap(), 3);
+
+    store.undo_delete().unwrap();
+    assert_eq!(store.clearable().unwrap(), 2);
+    assert_eq!(store.deleted_waiting().unwrap(), 1);
+    // Out of reach of an undo, but still in the file.
+    store.end_undo().unwrap();
+    assert_eq!(store.deleted_waiting().unwrap(), 1);
+    purge(&mut store);
+    assert_eq!(store.deleted_waiting().unwrap(), 0);
+}
+
 // Marks look like ZQ00000042, so every one left in the file can be found.
 fn marks_in(bytes: &[u8]) -> BTreeSet<String> {
     bytes
@@ -1351,7 +1487,7 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
     for _ in 0..1500 {
         let rows = store.recent(1000, None).unwrap();
         let some = (!rows.is_empty()).then(|| rows[pick(rows.len())].id);
-        match (pick(12), some) {
+        match (pick(13), some) {
             (0..=3, _) | (_, None) => {
                 let mut copied = from_page(&mark(pick(300)), &mark(pick(20)), &mark(pick(9)));
                 copied.formats.push(format("text/html", &mark(pick(900))));
@@ -1371,6 +1507,10 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
                 };
                 assert_eq!(store.add(&moved).unwrap(), Added::Moved(id));
             }
+            (9, Some(_)) => {
+                let new = received(&mark(pick(300)));
+                store.add_received(&new, &mark(0)).unwrap();
+            }
             (_, Some(id)) => {
                 store.delete(&[id]).unwrap();
             }
@@ -1381,8 +1521,12 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
 
     let mut stored = BTreeSet::new();
     for row in store.recent(1000, None).unwrap() {
-        let origin = store.details(row.id).unwrap().unwrap().origin;
-        let texts = [row.title, origin.window_title, origin.page_address];
+        let details = store.details(row.id).unwrap().unwrap();
+        let Origin {
+            window_title,
+            page_address,
+        } = details.origin;
+        let texts = [row.title, window_title, page_address, details.received_from];
         for text in texts.into_iter().flatten() {
             stored.extend(marks_in(text.as_bytes()));
         }
@@ -1512,13 +1656,13 @@ fn an_edit_brings_no_expiry_to_a_protected_clip() {
     let (mut store, ids) = store_with(["a", "b", "c", "d", "e"]);
     let [kept, pinned, grouped, with_keys, own] = ids;
     let group = store.add_group(None, "one").unwrap();
-    store.set_keep(kept, true).unwrap();
+    store.set_keep(&[kept], true).unwrap();
     store.set_pin(&[pinned], Some(Pin::Top)).unwrap();
     store.set_group(&[grouped], Some(group)).unwrap();
     store
         .set_hotkey(HotkeyTarget::Clip(with_keys), Some("Ctrl+1"))
         .unwrap();
-    store.set_keep(own, true).unwrap();
+    store.set_keep(&[own], true).unwrap();
     store.set_expires_at(&[own], Some(NOW + 50)).unwrap();
     for (id, name, expected) in [
         (kept, "a", None),
@@ -1529,7 +1673,7 @@ fn an_edit_brings_no_expiry_to_a_protected_clip() {
     ] {
         // The edited clip is protected as well, which does not count.
         let edited = add(&mut store, "edited");
-        store.set_keep(edited, true).unwrap();
+        store.set_keep(&[edited], true).unwrap();
         store.set_expires_at(&[edited], Some(NOW + 10)).unwrap();
         store.set_wipe_after_paste(&[edited], true).unwrap();
         assert_eq!(store.set_text(edited, name).unwrap(), id);

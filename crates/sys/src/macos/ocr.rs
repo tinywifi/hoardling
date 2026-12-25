@@ -1,4 +1,5 @@
 use crate::ocr::OcrError;
+use hoardling_core::png_size;
 use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{msg_send, sel};
@@ -8,7 +9,6 @@ use std::sync::OnceLock;
 
 const MAX_PIXELS: u64 = 100_000_000;
 const VISION: &CStr = c"/System/Library/Frameworks/Vision.framework/Vision";
-const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 
 // VNRequestTextRecognitionLevelAccurate
 const LEVEL_ACCURATE: isize = 0;
@@ -30,12 +30,7 @@ pub fn recognise(png: &[u8]) -> Result<String, OcrError> {
 }
 
 fn check_size(png: &[u8]) -> Result<(), OcrError> {
-    let header = png.get(..24).ok_or(OcrError::BadImage)?;
-    if header[..8] != PNG_SIGNATURE || &header[12..16] != b"IHDR" {
-        return Err(OcrError::BadImage);
-    }
-    let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
-    let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
+    let (width, height) = png_size(png).ok_or(OcrError::BadImage)?;
     let pixels = u64::from(width) * u64::from(height);
     if pixels == 0 || pixels > MAX_PIXELS {
         return Err(OcrError::BadImage);
@@ -69,7 +64,7 @@ fn run(png: &[u8]) -> Result<String, OcrError> {
     }
 }
 
-// Linking the Vision crate would load the framework when the app starts.
+// Linking Vision would load it at start even on systems where AppKit does not.
 fn load_vision() -> Result<(), OcrError> {
     static LOADED: OnceLock<bool> = OnceLock::new();
     let loaded = *LOADED.get_or_init(|| {
@@ -187,7 +182,7 @@ mod tests {
     }
 
     fn header(width: u32, height: u32) -> Vec<u8> {
-        let mut png = PNG_SIGNATURE.to_vec();
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
         png.extend_from_slice(&13u32.to_be_bytes());
         png.extend_from_slice(b"IHDR");
         png.extend_from_slice(&width.to_be_bytes());
