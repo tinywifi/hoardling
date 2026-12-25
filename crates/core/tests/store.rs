@@ -297,6 +297,26 @@ fn a_history_set_aside_on_request_keeps_its_key_and_log() {
     }
 }
 
+// Without this lock another program can take itself for the last one that uses
+// the history, and delete its log.
+#[cfg(target_os = "linux")]
+#[test]
+fn opening_twice_keeps_the_lock_on_the_file() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    store.add(&text("first", 1)).unwrap();
+    let inode = format!(":{} ", fs::metadata(&path).unwrap().ino());
+    let locks = || {
+        let all = fs::read_to_string("/proc/locks").unwrap();
+        all.lines().filter(|l| l.contains(&inode)).count()
+    };
+    assert_eq!(locks(), 1);
+    let _second = Store::open(&path).unwrap().store;
+    assert_eq!(locks(), 1, "after opening it again");
+}
+
 #[test]
 fn locked_is_an_error_not_a_reset() {
     let dir = tempfile::tempdir().unwrap();

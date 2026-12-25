@@ -189,8 +189,10 @@ impl Store {
     /// beside it: that is [`Error::NotPlain`], and [`Store::set_aside`] is there
     /// for a person who wants to start with an empty history.
     ///
-    /// Open a history once per process. On macOS and Linux, opening it again
-    /// drops the locks that keep other processes out.
+    /// While a store is open, this process must never read or copy the file by
+    /// any other way than the store, not even to back it up. On macOS and Linux
+    /// that drops the locks on it when it closes the file. Another program can
+    /// then delete the log, and with it the clips that are only in there.
     pub fn open(path: &Path) -> Result<Opened, Error> {
         if !is_plain(path)? {
             return Err(Error::NotPlain);
@@ -762,8 +764,14 @@ fn is_plain(path: &Path) -> std::io::Result<bool> {
         file => file?,
     };
     let mut start = Vec::new();
-    file.take(PLAIN_START.len() as u64)
-        .read_to_end(&mut start)?;
+    let read = (&file)
+        .take(PLAIN_START.len() as u64)
+        .read_to_end(&mut start);
+    // Closing any handle of a file drops every lock this process has on it, and
+    // a store may be open on it. That costs one open file for each `open`.
+    #[cfg(unix)]
+    std::mem::forget(file);
+    read?;
     Ok(start.is_empty() || start == PLAIN_START)
 }
 
