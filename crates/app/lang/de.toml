@@ -1912,6 +1912,7 @@ unknown = "Es gibt kein Werkzeug namens „{step}“."
 
 [say.screens]
 not-recording = "Nichts wird aufgezeichnet. Das Hoardling-Symbol sagt, warum."
+unread-settings = "Es wird nichts aufgezeichnet, bis Sie die Datei settings.toml korrigieren und Hoardling neu starten."
 back = "zurück"
 close = "schließen"
 choose = "auswählen"

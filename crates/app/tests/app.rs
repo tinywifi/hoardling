@@ -5,6 +5,7 @@ mod desk;
 use desk::*;
 use hoardling::PreviewKind;
 use hoardling::cli::Command;
+use hoardling::commands;
 use hoardling::instance::Answer;
 use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
@@ -719,14 +720,95 @@ fn unreadable_settings_pause_recording() {
     app.copy("secret");
     app.view.open();
     let notice = app.window().get_notice();
-    assert!(notice.contains("settings.toml") && notice.contains("Pause recording"));
+    assert!(notice.contains("could not be read: "), "{notice}");
+    assert!(notice.ends_with(UNREAD), "{notice}");
     app.wait();
     assert_eq!(app.lines(), [""; 0]);
+}
 
-    app.view.on_event(Event::TrayPause);
-    app.until("the end", |app| app.calls("come_forward") == ["resume"]);
+const UNREAD: &str =
+    "Nothing is recorded until you correct the file settings.toml and start Hoardling again.";
+
+fn app_with_unread_settings() -> App {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("settings.toml"), "skip_apps = ['Vault', 7]").unwrap();
+    let loaded = Settings::load(dir.path());
+    let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
+    app.view.open();
+    app
+}
+
+fn still_records_nothing(app: &App, way: &str) {
+    app.wait();
+    let notice = app.window().get_notice();
+    assert!(notice.ends_with(UNREAD), "{way}: {notice}");
+    app.copy("secret");
+    app.wait();
+    assert!(app.view.is_paused() && app.lines().is_empty(), "{way}");
+    assert!(!app.fake.calls().contains(&"resume"), "{way}");
+}
+
+#[test]
+fn only_record_anyway_goes_on_without_the_settings_that_were_not_read() {
+    type Way = fn(&App);
+    let ways: [(&str, Way); 4] = [
+        ("the tray", |app| app.view.on_event(Event::TrayPause)),
+        ("the list of commands", |app| {
+            let pause = commands::find("pause").unwrap();
+            (pause.run)(&app.view, &app.view.marked());
+        }),
+        ("the command line", |app| {
+            assert!(app.answer(Command::Resume).is_err());
+        }),
+        ("a mended rule", |app| {
+            app.view.change_settings(broken_rule());
+            // It fails because of the rule.
+            app.view.record_anyway();
+            app.until("the reason", |app| {
+                app.window().get_notice().contains(BROKEN_RULE)
+            });
+            app.view.change_settings(Settings::default());
+        }),
+    ];
+    let app = app_with_unread_settings();
+    for (name, way) in ways {
+        app.window().set_notice("".into());
+        way(&app);
+        still_records_nothing(&app, name);
+    }
+
+    app.view.record_anyway();
+    app.until("the end of the pause", |app| !app.view.is_paused());
     app.copy("two");
-    app.until("the next copy", |app| app.lines() == ["two"]);
+    app.until("the copy", |app| app.lines() == ["two"]);
+    // From now on a pause is one like any other.
+    app.view.pause(true);
+    app.resume();
+    app.copy("three");
+    app.until("the next copy", |app| app.lines() == ["three", "two"]);
+}
+
+#[test]
+fn a_try_to_record_anyway_that_fails_changes_nothing() {
+    let app = app_with_unread_settings();
+    app.fake.refuse("resume");
+    app.view.record_anyway();
+    app.until("the reason", |app| {
+        app.window().get_notice().contains("still not recorded")
+    });
+    app.fake.refuse_nothing();
+    app.view.on_event(Event::TrayPause);
+    app.wait();
+    assert!(app.view.is_paused());
+    assert_eq!(app.window().get_notice(), UNREAD);
+
+    // Paused again before it had its turn.
+    app.view.record_anyway();
+    app.view.pause(true);
+    app.wait();
+    app.view.pause(false);
+    app.wait();
+    assert!(app.view.is_paused());
 }
 
 #[test]

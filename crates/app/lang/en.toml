@@ -1266,6 +1266,7 @@ unknown = "There is no tool called “{step}”."
 
 [say.screens]
 not-recording = "Nothing is recorded. The Hoardling icon says why."
+unread-settings = "Nothing is recorded until you correct the file settings.toml and start Hoardling again."
 back = "back"
 close = "close"
 choose = "choose"

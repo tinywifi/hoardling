@@ -383,7 +383,7 @@ impl View {
             self.tell(&sentence(&format!("About the settings: {problem}")));
         }
         if loaded.pause_recording {
-            self.tell("To record again, switch off \"Pause recording\" in the tray menu.");
+            self.tell(&self.lang().say("screens.unread-settings", &[]));
         }
         if let Some(problem) = &rule_problem {
             self.tell(problem);
@@ -1062,6 +1062,19 @@ impl View {
         self.stop_recording();
     }
 
+    /// "Record anyway": the person has decided to go on without the settings that could not be read.
+    /// Nothing else ends that pause before the next start.
+    pub fn record_anyway(&self) {
+        self.resuming.set(true);
+        (self.post)(Box::new(|view| {
+            let was_unread = mem::take(&mut view.loaded.borrow_mut().pause_recording);
+            view.end_pause();
+            if view.paused.get() {
+                view.loaded.borrow_mut().pause_recording = was_unread;
+            }
+        }));
+    }
+
     fn stop_recording(&self) {
         if self.paused.replace(true) {
             return;
@@ -1083,29 +1096,23 @@ impl View {
     }
 
     fn record_again(&self) -> Result<(), String> {
-        let mut loaded = self.loaded.borrow_mut();
-        // The person has decided to go on with the settings as they are.
-        let was_unread = mem::replace(&mut loaded.pause_recording, false);
-        let recording = Recording::new(&loaded, self.lang.borrow().clone());
+        let loaded = self.loaded.borrow();
+        if loaded.pause_recording {
+            return Err(self.lang().say("screens.unread-settings", &[]));
+        }
+        let recording = Recording::new(&loaded, self.lang());
+        if let Some(problem) = recording.problem() {
+            self.broken_rule.replace(Some(problem.clone()));
+            return Err(problem);
+        }
         // Taken after the start it could be that of a copy whose event is on its way.
         let number = self.platform.clipboard().number();
-        let started = match recording.problem() {
-            Some(problem) => {
-                self.broken_rule.replace(Some(problem.clone()));
-                Err(problem)
-            }
-            None => self
-                .platform
-                .set_paused(false)
-                .map_err(|e| sentence(&format!("Copies are still not recorded: {e}"))),
-        };
-        if started.is_err() {
-            loaded.pause_recording = was_unread;
-        } else {
-            self.clipboard.resume(number, Arc::new(recording));
-            self.paused.set(false);
-        }
-        started
+        self.platform
+            .set_paused(false)
+            .map_err(|e| sentence(&format!("Copies are still not recorded: {e}")))?;
+        self.clipboard.resume(number, Arc::new(recording));
+        self.paused.set(false);
+        Ok(())
     }
 
     /// Copies that are already on their way are still saved.
