@@ -135,6 +135,16 @@ impl Fixture {
         self.stage.global::<Describe>().get_subject().help.label
     }
 
+    fn tab_to(&self, label: &str) {
+        for _ in 0..4 {
+            self.stage.press(Key::Tab);
+            if self.described() == label {
+                return;
+            }
+        }
+        panic!("no {label}");
+    }
+
     fn rows(&self) -> Vec<ElementHandle> {
         self.stage.all(AccessibleRole::ListItem)
     }
@@ -176,7 +186,12 @@ fn long_texts() -> (String, String) {
 fn the_keys_go_from_change_to_change() {
     let fixture = Fixture::new(OLD_LETTER, NEW_LETTER);
     let stage = &fixture.stage;
-    assert!(stage.says("Change 1 of 3"), "{:?}", stage.sentences());
+    // Nothing else tells a screen reader what the keys lead to.
+    let told = |place: &str| {
+        let sentence = format!("{place}. {}", fixture.marked());
+        assert!(stage.says(&sentence), "{sentence} {:?}", stage.sentences());
+    };
+    told("Change 1 of 3");
     assert!(
         fixture
             .marked()
@@ -193,19 +208,17 @@ fn the_keys_go_from_change_to_change() {
     ];
     for (key, place, label) in steps {
         stage.press(key);
-        assert!(stage.says(place), "{place} {:?}", stage.sentences());
+        told(place);
         assert!(fixture.marked().starts_with(label), "{}", fixture.marked());
     }
+    // The one before the first is the last.
     stage.press(Key::UpArrow);
     stage.press(Key::UpArrow);
-    assert!(
-        stage.says("Change 3 of 3"),
-        "the first one goes to the last"
-    );
+    told("Change 3 of 3");
     stage.click_on("Next");
-    assert!(stage.says("Change 1 of 3"));
+    told("Change 1 of 3");
     stage.click_on("Previous");
-    assert!(stage.says("Change 3 of 3"));
+    told("Change 3 of 3");
 
     for label in [LINES, "Previous", "Next", LINES] {
         while fixture.described() != label {
@@ -251,8 +264,8 @@ fn ten_thousand_lines_build_only_what_is_in_view() {
     assert!(count(&fixture) < 60, "{}", count(&fixture));
     for turn in 2..=10 {
         stage.press(Key::DownArrow);
-        assert!(stage.says(&format!("Change {turn} of 10")));
         let label = fixture.marked();
+        assert!(stage.says(&format!("Change {turn} of 10. {label}")));
         assert!(label.contains(&format!("#{}500", turn - 1)), "{label}");
     }
 
@@ -378,6 +391,59 @@ fn another_screen_can_show_only_the_lines() {
         rows.iter()
             .all(|row| row.accessible_item_selected() == Some(false))
     );
+}
+
+/// The colours of what is drawn, which nothing else can tell.
+#[test]
+fn the_marked_change_is_tinted_and_has_a_ring() {
+    let screen = screen();
+    let fixture = Fixture::on_this_platform("a\nb\nc\nd\n", "a\nx\nc\nd\ne\nf\n", "en");
+    set_size(&screen, 720, 440, 1.0);
+    let rows: Vec<_> = fixture
+        .rows()
+        .iter()
+        .map(|row| (row.absolute_position().y, row.size().height))
+        .collect();
+    assert_eq!(rows.len(), 6);
+    let theme = fixture.stage.global::<Theme>();
+    let colour = |brush: slint::Brush| {
+        let colour = brush.color();
+        [colour.red(), colour.green(), colour.blue()]
+    };
+    let seen = |x: usize, y: f32| {
+        let pixel = draw(&screen)[y as usize * 720 + x];
+        [pixel.r, pixel.g, pixel.b]
+    };
+    let accent = colour(theme.get_accent().into());
+    let (marked, other) = (
+        colour(theme.get_marked().into()),
+        colour(theme.get_hover().into()),
+    );
+    assert_ne!(marked, other);
+    // An added line has its colour only at the right.
+    let inside = |row: usize| seen(690, rows[row].0 + rows[row].1 - 4.0);
+    let ring = |row: usize| {
+        let (y, height) = rows[row];
+        [
+            seen(5, y + height / 2.0),
+            seen(711, y + height / 2.0),
+            seen(330, y + 1.0),
+            seen(330, y + height - 1.0),
+        ]
+        .map(|pixel| pixel == accent)
+    };
+    assert_eq!((inside(1), inside(4)), (marked, other));
+    assert_ne!(inside(0), other);
+    assert_eq!((ring(0), ring(1)), ([false; 4], [true; 4]));
+
+    // The second change has two rows and one ring.
+    fixture.stage.press(Key::DownArrow);
+    assert_eq!((inside(1), inside(4)), (other, marked));
+    assert_eq!(ring(1), [false; 4]);
+    assert_eq!(ring(4), [true, true, true, false]);
+    assert_eq!(ring(5), [true, true, false, true]);
+    fixture.tab_to("Next");
+    assert_eq!(ring(4), [false; 4]);
 }
 
 /// PICTURES=<folder> cargo test -p hoardling --test compare_screen -- --ignored pictures

@@ -36,7 +36,7 @@ impl ChangeRows {
         let (mut shown, mut firsts) = (Vec::new(), Vec::new());
         let (mut old, mut new) = (Vec::new(), Vec::new());
         for index in 0..=rows.len() {
-            match rows.row(index) {
+            match rows.row(index, None) {
                 Some(Row::Line {
                     change: Change::Removed,
                     ..
@@ -75,8 +75,8 @@ impl ChangeRows {
         self.rows.note(&self.lang)
     }
 
-    fn line(&self, index: usize) -> Option<Line<'_>> {
-        match self.rows.row(index)? {
+    fn line(&self, index: usize, beside: Option<usize>) -> Option<Line<'_>> {
+        match self.rows.row(index, beside)? {
             Row::Line {
                 left,
                 right,
@@ -94,8 +94,17 @@ impl ChangeRows {
         }
     }
 
-    fn say(&self, key: &str, values: &[(&str, &str)]) -> slint::SharedString {
-        self.lang.say(&format!("compare.{key}"), values).into()
+    fn say(&self, key: &str, values: &[(&str, &str)]) -> String {
+        self.lang.say(&format!("compare.{key}"), values)
+    }
+
+    /// The text for a screen reader, which passes over an ellipsis.
+    fn read(&self, line: &Line) -> String {
+        if line.cut == (false, false) {
+            line.text.into()
+        } else {
+            self.say("cut", &[("text", line.text)])
+        }
     }
 }
 
@@ -139,7 +148,7 @@ impl Model for ChangeRows {
         };
         let (old, new, change) = match *self.shown.get(row)? {
             Shown::Alone(index) => {
-                return Some(match self.rows.row(index)? {
+                return Some(match self.rows.row(index, None)? {
                     Row::Folded(count) => ChangeRow {
                         kind: ChangeKind::Folded,
                         folded: folded_sentence(count, &self.lang).into(),
@@ -147,12 +156,12 @@ impl Model for ChangeRows {
                         ..empty
                     },
                     Row::Line { .. } => {
-                        let line = self.line(index)?;
+                        let line = self.line(index, None)?;
                         ChangeRow {
                             kind: ChangeKind::Same,
                             left: line.shown(line.left, &[(line.text, false)]),
                             right: line.shown(line.right, &[(line.text, false)]),
-                            spoken: line.text.into(),
+                            spoken: self.read(&line).into(),
                             ..empty
                         }
                     }
@@ -160,8 +169,7 @@ impl Model for ChangeRows {
             }
             Shown::Changed { old, new, change } => (old, new, change),
         };
-        let old = old.and_then(|index| self.line(index));
-        let new = new.and_then(|index| self.line(index));
+        let [old, new] = [(old, new), (new, old)].map(|(index, beside)| self.line(index?, beside));
         let row = ChangeRow { change, ..empty };
         Some(match (old, new) {
             (Some(old), Some(new)) => {
@@ -170,14 +178,19 @@ impl Model for ChangeRows {
                     kind: ChangeKind::Changed,
                     left: old.shown(old.left, &left),
                     right: new.shown(new.right, &right),
-                    spoken: self.say("changed", &[("old", old.text), ("new", new.text)]),
+                    spoken: self
+                        .say(
+                            "changed",
+                            &[("old", &self.read(&old)), ("new", &self.read(&new))],
+                        )
+                        .into(),
                     ..row
                 }
             }
             (Some(old), None) => ChangeRow {
                 kind: ChangeKind::Removed,
                 left: old.shown(old.left, &[(old.text, false)]),
-                spoken: self.say("removed", &[("text", old.text)]),
+                spoken: self.say("removed", &[("text", &self.read(&old))]).into(),
                 ..row
             },
             (None, new) => {
@@ -185,7 +198,7 @@ impl Model for ChangeRows {
                 ChangeRow {
                     kind: ChangeKind::Added,
                     right: new.shown(new.right, &[(new.text, false)]),
-                    spoken: self.say("added", &[("text", new.text)]),
+                    spoken: self.say("added", &[("text", &self.read(&new))]).into(),
                     ..row
                 }
             }
@@ -201,21 +214,17 @@ impl Model for ChangeRows {
 /// Which removed line stands beside which added one, in their order. Lines that begin and end alike
 /// belong together, and what is left between them stands side by side as it comes.
 fn pairs(rows: &Rows, old: &[usize], new: &[usize]) -> Vec<(Option<usize>, Option<usize>)> {
-    // shortcut: more lines than this in one change are only taken as they come, because the time
-    // grows with the square.
-    let small = old.len() * new.len() <= 2_500;
-    let text = |&index: &usize| match rows.row(index) {
-        Some(Row::Line { text, .. }) => text,
-        _ => "",
-    };
-    let (olds, news): (Vec<_>, Vec<_>) = if small {
-        (
-            old.iter().map(text).collect(),
-            new.iter().map(text).collect(),
-        )
-    } else {
-        Default::default()
-    };
+    let text = |&index: &usize| rows.line(index).unwrap_or_default();
+    let mut olds: Vec<_> = old.iter().map(text).collect();
+    let mut news: Vec<_> = new.iter().map(text).collect();
+    // shortcut: a change with more lines or longer ones than this is only taken as it comes, because
+    // the time grows with the square. These are 50 lines on each side, or 8 of 1 MB each.
+    let bytes = |lines: &[&str]| lines.iter().map(|line| line.len()).sum::<usize>();
+    let work = bytes(&olds).min(bytes(&news)) * olds.len().max(news.len());
+    if olds.len() * news.len() > 2_500 || work > 64 << 20 {
+        olds.clear();
+        news.clear();
+    }
     // The best that can be had from these two lines on.
     let mut best = vec![vec![0; news.len() + 1]; olds.len() + 1];
     for i in (0..olds.len()).rev() {
@@ -394,13 +403,18 @@ fn only_the_words_that_differ_are_marked() {
     assert!(old.iter().chain(&new).all(|(_, changed)| !changed));
 }
 
-#[test]
-fn a_removed_line_stands_beside_the_one_that_took_its_place() {
+#[cfg(test)]
+fn compared(old: &str, new: &str) -> ChangeRows {
     use hoardling::edit_view::{Comparison, comparison};
-    let Comparison::Rows(rows) = comparison(Some("a\nb\nc\nd\n"), Some("a\nx\nc\nd\ne\n")) else {
+    let Comparison::Rows(rows) = comparison(Some(old), Some(new)) else {
         panic!("they differ");
     };
-    let rows = ChangeRows::new(rows, Lang::new("en", &[]));
+    ChangeRows::new(rows, Lang::new("en", &[]))
+}
+
+#[test]
+fn a_removed_line_stands_beside_the_one_that_took_its_place() {
+    let rows = compared("a\nb\nc\nd\n", "a\nx\nc\nd\ne\n");
     let kinds: Vec<_> = rows.iter().map(|row| (row.kind, row.change)).collect();
     use ChangeKind::*;
     assert_eq!(
@@ -415,13 +429,9 @@ fn a_removed_line_stands_beside_the_one_that_took_its_place() {
 
 #[test]
 fn a_changed_line_finds_its_old_one_past_a_removed_one() {
-    use hoardling::edit_view::{Comparison, comparison};
     let old = "- a trolley\n- a permit for one van\n- tea\n";
     let new = "- a permit for two vans\n- tea\n- milk\n";
-    let Comparison::Rows(rows) = comparison(Some(old), Some(new)) else {
-        panic!("they differ");
-    };
-    let rows = ChangeRows::new(rows, Lang::new("en", &[]));
+    let rows = compared(old, new);
     let spoken: Vec<_> = rows.iter().map(|row| row.spoken).collect();
     assert_eq!(
         spoken,
@@ -432,4 +442,61 @@ fn a_changed_line_finds_its_old_one_past_a_removed_one() {
             "Added: - milk"
         ]
     );
+}
+
+/// The numbers and the marks as the window gets them.
+#[test]
+fn a_row_has_its_numbers_and_its_marks() {
+    let old = "a\nold line\nb\nport 80 is open\n\u{5d0} \u{5d1}\nz\n";
+    let new = "a\nb\nport 8080 is open\n\u{5d0} \u{5d1}\nz\nnew line\n";
+    let rows = compared(old, new);
+    let numbers: Vec<_> = rows
+        .iter()
+        .map(|row| [row.left.number, row.right.number].map(String::from))
+        .collect();
+    let expected = [
+        ["1", "1"],
+        ["2", ""],
+        ["3", "2"],
+        ["4", "3"],
+        ["5", "4"],
+        ["6", "5"],
+        ["", "6"],
+    ];
+    assert_eq!(numbers, expected);
+
+    let marked = |text| StyledText::from_markdown(text).unwrap();
+    let row = rows.row_data(3).unwrap();
+    assert_eq!(row.kind, ChangeKind::Changed);
+    assert_eq!(row.left.text, marked("port <u>80</u> is open"));
+    assert_eq!(row.right.text, marked("port <u>8080</u> is open"));
+    let rtl: Vec<_> = rows
+        .iter()
+        .map(|row| (row.left.rtl, row.right.rtl))
+        .collect();
+    assert_eq!(rtl[4], (true, true));
+    assert_eq!(rtl.iter().filter(|rtl| rtl.0 || rtl.1).count(), 1);
+}
+
+#[test]
+fn two_long_lines_show_where_they_differ() {
+    let long = "word ".repeat(400);
+    let rows = compared(&format!("short\n{long}old"), &format!("{long}new"));
+    let kinds: Vec<_> = rows.iter().map(|row| row.kind).collect();
+    assert_eq!(kinds, [ChangeKind::Removed, ChangeKind::Changed]);
+    let row = rows.row_data(1).unwrap();
+    let shown = "word ".repeat(16);
+    for (line, word) in [(row.left, "old"), (row.right, "new")] {
+        let text = format!("\u{2026}{shown}<u>{word}</u>");
+        assert_eq!(line.text, StyledText::from_markdown(&text).unwrap());
+    }
+    assert_eq!(
+        row.spoken,
+        format!("Changed: {shown}old, shortened. Now: {shown}new, shortened")
+    );
+    // At the end as well, and in a line that stands alone.
+    let rows = compared("a", &format!("a\n{long}"));
+    let row = rows.row_data(1).unwrap();
+    assert!(format!("{:?}", row.right.text).contains("word \u{2026}"));
+    assert!(row.spoken.ends_with(", shortened"), "{}", row.spoken);
 }

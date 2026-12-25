@@ -264,8 +264,6 @@ enum Item {
         index: usize,
         left: Option<usize>,
         right: Option<usize>,
-        /// Where the shown text starts in the line.
-        from: usize,
     },
     Folded(usize),
 }
@@ -335,7 +333,6 @@ fn items(lines: &[Line]) -> Vec<Item> {
             hidden if same && hidden > 1 => head..head + hidden,
             _ => 0..0,
         };
-        let from = if same { Vec::new() } else { starts(run) };
         for (i, line) in run.iter().enumerate() {
             left += usize::from(line.change != Change::Added);
             right += usize::from(line.change != Change::Removed);
@@ -344,7 +341,6 @@ fn items(lines: &[Line]) -> Vec<Item> {
                     index: index + i,
                     left: (line.change != Change::Added).then_some(left),
                     right: (line.change != Change::Removed).then_some(right),
-                    from: from.get(i).copied().unwrap_or(0),
                 });
             } else if i == hidden.start {
                 items.push(Item::Folded(hidden.len()));
@@ -355,20 +351,8 @@ fn items(lines: &[Line]) -> Vec<Item> {
     items
 }
 
-/// Where each changed line starts to be shown. The first removed line answers the
-/// first added one, and so on.
-fn starts(run: &[Line]) -> Vec<usize> {
-    let mut from = vec![0; run.len()];
-    let of = |change| (0..run.len()).filter(move |&i| run[i].change == change);
-    for (old, new) in of(Change::Removed).zip(of(Change::Added)) {
-        let start = shown_from(&run[old].text, &run[new].text);
-        from[old] = start;
-        from[new] = start;
-    }
-    from
-}
-
-/// 0, unless the cut starts of two lines would not show where they differ.
+/// Where to begin with two lines that stand side by side. 0, unless their cut starts would
+/// not show where they differ.
 fn shown_from(old: &str, new: &str) -> usize {
     let ((old_start, old_cut), (new_start, new_cut)) = (cut(old), cut(new));
     if !old_cut && !new_cut {
@@ -417,16 +401,22 @@ impl Rows {
     pub fn note(&self, lang: &Lang) -> Option<String> {
         self.coarse.then(|| lang.say("edit.rough", &[]))
     }
-    pub fn row(&self, index: usize) -> Option<Row<'_>> {
+    /// All of a line, however long it is.
+    pub fn line(&self, index: usize) -> Option<&str> {
+        match *self.items.get(index)? {
+            Item::Folded(_) => None,
+            Item::Line { index, .. } => Some(&self.lines[index].text),
+        }
+    }
+    /// `beside` is the row that this one is shown next to. Two long lines are cut so that both
+    /// show the first place where they differ.
+    pub fn row(&self, index: usize, beside: Option<usize>) -> Option<Row<'_>> {
+        let other = beside.and_then(|beside| self.line(beside));
         Some(match *self.items.get(index)? {
             Item::Folded(count) => Row::Folded(count),
-            Item::Line {
-                index,
-                left,
-                right,
-                from,
-            } => {
+            Item::Line { index, left, right } => {
                 let line = &self.lines[index];
+                let from = other.map_or(0, |other| shown_from(&line.text, other));
                 let (text, cut_end) = cut(&line.text[from..]);
                 Row::Line {
                     change: line.change,
@@ -717,7 +707,7 @@ mod tests {
 
     fn drawn(rows: &Rows) -> Vec<String> {
         (0..rows.len())
-            .map(|i| match rows.row(i).unwrap() {
+            .map(|i| match rows.row(i, None).unwrap() {
                 Row::Folded(n) => folded_sentence(n, &en()),
                 Row::Line {
                     change,
@@ -772,7 +762,7 @@ mod tests {
             format!("a{}", "\u{301}".repeat(5000)),
         ] {
             let rows = rows(&long, "short");
-            let Some(Row::Line { text, cut_end, .. }) = rows.row(0) else {
+            let Some(Row::Line { text, cut_end, .. }) = rows.row(0, None) else {
                 panic!("no row");
             };
             assert!(cut_end);
@@ -780,7 +770,7 @@ mod tests {
             assert!(text.graphemes(true).count() <= LINE_CHARS);
         }
         let rows = rows(&"é".repeat(600), "é");
-        let Some(Row::Line { text, cut_end, .. }) = rows.row(0) else {
+        let Some(Row::Line { text, cut_end, .. }) = rows.row(0, None) else {
             panic!("no row");
         };
         assert_eq!((text.chars().count(), cut_end), (LINE_CHARS, true));
@@ -852,31 +842,33 @@ mod tests {
         );
     }
 
-    /// The text of each row, and whether its start and its end are cut.
-    fn pieces(rows: &Rows) -> Vec<(&str, bool, bool)> {
-        (0..rows.len())
-            .filter_map(|i| match rows.row(i)? {
-                Row::Line {
-                    text,
-                    cut_start,
-                    cut_end,
-                    ..
-                } => Some((text, cut_start, cut_end)),
-                Row::Folded(_) => None,
-            })
-            .collect()
+    /// The text of two rows side by side, and whether its start and its end are cut.
+    fn pieces(rows: &Rows, old: usize, new: usize) -> [(&str, bool, bool); 2] {
+        [(old, new), (new, old)].map(|(row, beside)| match rows.row(row, Some(beside)) {
+            Some(Row::Line {
+                text,
+                cut_start,
+                cut_end,
+                ..
+            }) => (text, cut_start, cut_end),
+            _ => panic!("no line"),
+        })
     }
 
     #[test]
     fn long_lines_that_differ_far_in_show_the_difference() {
         let old = format!("{}old{}", "é".repeat(3000), "z".repeat(3000));
         let new = old.replace("old", "new");
-        let rows = rows(&old, &new);
-        let pieces = pieces(&rows);
-        for (piece, word) in pieces.iter().zip(["old", "new"]) {
-            assert!(piece.0.starts_with(&"é".repeat(40)));
-            assert!(piece.0.contains(word));
-            assert_eq!((piece.1, piece.2), (true, true));
+        // Another line above it must not get in the way.
+        for (before, at) in [("", 0), ("short\n", 1)] {
+            let rows = rows(&format!("{before}{old}"), &new);
+            let pieces = pieces(&rows, at, at + 1);
+            for (piece, word) in pieces.iter().zip(["old", "new"]) {
+                assert!(piece.0.starts_with(&"é".repeat(40)));
+                assert!(piece.0.contains(word));
+                assert_eq!((piece.1, piece.2), (true, true));
+            }
+            assert_eq!(rows.line(at), Some(&*old));
         }
     }
 
@@ -884,7 +876,7 @@ mod tests {
     fn a_difference_near_the_start_leaves_the_start_alone() {
         let old = "a".repeat(600);
         let rows = rows(&old, &format!("b{old}"));
-        assert!(pieces(&rows).iter().all(|piece| !piece.1));
+        assert!(pieces(&rows, 0, 1).iter().all(|piece| !piece.1));
     }
 
     #[test]
