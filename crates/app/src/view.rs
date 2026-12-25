@@ -888,15 +888,21 @@ impl View {
         self.turns.set(self.turns.get() + 1);
         let frame = window.global::<Frame>();
         self.set_place(&frame, going.to, &going.at);
-        let mut open = self.take_kept(going.to).filter(|_| going.page.is_none());
-        if open.is_none() {
-            let page = going.page.or_else(|| screens::page(going.to));
-            open = page.map(|page| Open {
-                screen: going.to,
-                serial: self.turns.get(),
-                page,
-            });
-        }
+        let new = |page| Open {
+            screen: going.to,
+            serial: self.turns.get(),
+            page,
+        };
+        let open = match going.page {
+            Some(page) => {
+                let kept = self.take_kept(|open| Rc::ptr_eq(&open.page, &page));
+                Some(kept.unwrap_or_else(|| new(page)))
+            }
+            None => {
+                let kept = self.take_kept(|open| open.screen == going.to);
+                kept.or_else(|| screens::page(going.to).map(new))
+            }
+        };
         let page = open.as_ref().map(|open| open.page.clone());
         self.page.replace(open);
         let head = page.as_ref().map(|page| page.head(&self.lang()));
@@ -941,10 +947,19 @@ impl View {
         frame.set_at(at.into());
     }
 
-    fn take_kept(&self, screen: Screen) -> Option<Open> {
+    /// The last one that is meant.
+    fn take_kept(&self, is_meant: impl Fn(&Open) -> bool) -> Option<Open> {
         let mut kept = self.kept.borrow_mut();
-        let at = kept.iter().position(|open| open.screen == screen)?;
+        let at = kept.iter().rposition(is_meant)?;
         Some(kept.remove(at))
+    }
+
+    /// A page that is open or still has work, for `go_with`: the one about a certain clip, for example.
+    pub fn find_page<P: Page>(&self, is_meant: impl Fn(&P) -> bool) -> Option<Rc<P>> {
+        let (page, kept) = (self.page.borrow(), self.kept.borrow());
+        let pages = page.iter().chain(kept.iter().rev());
+        let mut pages = pages.filter_map(|open| (open.page.clone() as Rc<dyn Any>).downcast().ok());
+        pages.find(|page: &Rc<P>| is_meant(page))
     }
 
     /// Drops the pages that were left and have no work any more. A page calls it when its work ends.
@@ -1009,15 +1024,16 @@ impl View {
         }
     }
 
-    /// Work on the history for what only the page `P` wants to know. The answer is dropped if that page
+    /// Work on the history for what only this page wants to know. The answer is dropped if that page
     /// was left, also when the same screen is open again. A change of the history sends `Job::With`
     /// itself, because its failure has to be told in any case.
     pub fn ask<P: Page, T: Send + 'static>(
         &self,
+        page: &P,
         work: impl FnOnce(&mut Store) -> T + Send + 'static,
         then: impl FnOnce(&Rc<View>, &P, T) + Send + 'static,
     ) {
-        let Some(serial) = self.serial::<P>() else {
+        let Some(serial) = self.serial(page) else {
             return;
         };
         self.send(Job::With(Box::new(move |store| {
@@ -1030,12 +1046,12 @@ impl View {
         })));
     }
 
-    /// The number of the page `P` for `still_open`.
-    pub fn serial<P: Page>(&self) -> Option<u64> {
-        let is_one = |open: &&Open| (open.page.clone() as Rc<dyn Any>).is::<P>();
-        let (page, kept) = (self.page.borrow(), self.kept.borrow());
-        let mut pages = page.iter().chain(kept.iter());
-        pages.find(is_one).map(|open| open.serial)
+    /// The number of this page for `still_open`. Another one of the same screen can be there too.
+    pub fn serial(&self, page: &impl Page) -> Option<u64> {
+        let (open, kept) = (self.page.borrow(), self.kept.borrow());
+        let mut pages = open.iter().chain(kept.iter());
+        let it = pages.find(|open| std::ptr::addr_eq(Rc::as_ptr(&open.page), page))?;
+        Some(it.serial)
     }
 
     /// The page that asked, for an answer from another thread. `None` once it was left.

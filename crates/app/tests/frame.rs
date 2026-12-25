@@ -516,8 +516,9 @@ fn a_text_typed_in_a_field_is_saved_when_the_window_hides_or_the_screen_is_left(
 #[test]
 fn an_answer_for_a_screen_that_was_left_is_dropped() {
     let app = App::open_with(&["one"]);
-    let ask = |what: &'static str| {
-        app.view.ask::<Probe, _>(
+    let ask = |page: &Probe, what: &'static str| {
+        app.view.ask(
+            page,
             |store| store.recent(9, None).unwrap().len(),
             move |_, page, found| {
                 assert_eq!(found, 1);
@@ -526,7 +527,7 @@ fn an_answer_for_a_screen_that_was_left_is_dropped() {
         );
     };
     let first = probe(&app);
-    ask("first");
+    ask(&first, "first");
     app.until("the answer", |_| *first.answers.borrow() == ["first"]);
 
     // The answer is on its way while the screen is left and opened again.
@@ -536,15 +537,49 @@ fn an_answer_for_a_screen_that_was_left_is_dropped() {
         held.wait();
         Box::new(|_| {})
     })));
-    ask("too late");
+    ask(&first, "too late");
     app.go(Screen::Clips);
     let second = probe(&app);
-    ask("second");
+    ask(&second, "second");
     gate.wait();
     app.until("the answer", |_| !second.answers.borrow().is_empty());
     app.wait();
     assert_eq!(*first.answers.borrow(), ["first"]);
     assert_eq!(*second.answers.borrow(), ["second"]);
+}
+
+// Such as a clip in an outside editor while another one is opened here.
+#[test]
+fn a_page_with_work_keeps_its_answers_when_its_screen_opens_with_another_page() {
+    let app = App::open_with(&["one"]);
+    let ask = |page: &Probe, what: &'static str| {
+        let then = move |_: &Rc<View>, page: &Probe, ()| page.answers.borrow_mut().push(what);
+        app.view.ask(page, |_| (), then);
+    };
+    let first = probe(&app);
+    first.works.set(true);
+    ask(&first, "before");
+    app.go(Screen::Clips);
+    let second = probe(&app);
+    ask(&first, "after");
+    ask(&second, "its own");
+    app.wait();
+    assert_eq!(*first.answers.borrow(), ["before", "after"]);
+    assert_eq!(*second.answers.borrow(), ["its own"]);
+
+    // The last one comes back by itself, and any other one if it is looked for.
+    second.works.set(true);
+    app.go(Screen::Clips);
+    app.go(Screen::Status);
+    assert_eq!((first.shown.get(), second.shown.get()), (1, 2));
+    let found = app
+        .view
+        .find_page(|page: &Probe| page.answers.borrow().len() == 2);
+    ask(&first, "on the way");
+    app.view.go_with(Screen::Status, found.unwrap());
+    app.wait();
+    assert_eq!((first.shown.get(), second.shown.get()), (2, 2));
+    assert_eq!(first.answers.borrow().last(), Some(&"on the way"));
 }
 
 #[test]
