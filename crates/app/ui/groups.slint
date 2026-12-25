@@ -547,7 +547,12 @@ export component GroupsScreen inherits Rectangle {
             }
         }
 
-        // Clicks end here until the pause is over, and one that began in it does not act after it.
-        TouchArea { enabled: Groups.too-soon || self.pressed; }
+        // Clicks end here until the pause is over, and one that began in it does not act after it. The
+        // lines begin a little before the text above them.
+        TouchArea {
+            x: -Theme.gap;
+            width: parent.width + Theme.gap;
+            enabled: Groups.too-soon || self.pressed;
+        }
     }
 }

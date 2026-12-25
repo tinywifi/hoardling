@@ -2548,18 +2548,32 @@ fn a_second_click_or_enter_asks_a_slow_store_nothing() {
 #[test]
 fn a_click_that_began_in_the_pause_does_nothing_after_it() {
     let fixture = Fixture::new();
+    let button = PointerEventButton::Left;
+    let slow_click = |position: LogicalPosition| {
+        fixture.send(WindowEvent::PointerMoved { position });
+        fixture.send(WindowEvent::PointerPressed { position, button });
+        wait(PAUSE);
+        // No hand keeps still for so long.
+        let position = LogicalPosition::new(position.x + 1.0, position.y);
+        fixture.send(WindowEvent::PointerMoved { position });
+        fixture.send(WindowEvent::PointerReleased { position, button });
+        wait(10);
+    };
     fixture.go_to(8);
     fixture.press(Key::Delete);
     let position = fixture.point_on(&fixture.button("Delete the clips too"));
-    let button = PointerEventButton::Left;
-    fixture.send(WindowEvent::PointerMoved { position });
-    fixture.send(WindowEvent::PointerPressed { position, button });
-    wait(PAUSE);
-    fixture.send(WindowEvent::PointerReleased { position, button });
-    wait(10);
+    slow_click(position);
     assert!(fixture.calls().is_empty());
     assert_eq!(fixture.described(), "Keep the clips");
-    fixture.click_at(position);
+    fixture.press(Key::Escape);
+
+    // The lines begin a little further left than the answers.
+    let line = area_of(&fixture.button("New group"));
+    slow_click(LogicalPosition::new(line.x + 2.0, line.y + 14.0));
+    assert_eq!(fixture.screen().get_title(), "Open a group");
+
+    fixture.press(Key::Delete);
+    fixture.click(&fixture.button("Delete the clips too"));
     assert_eq!(fixture.calls(), ["deleted 8, clips true"]);
 }
 
