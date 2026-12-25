@@ -350,6 +350,43 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] If you have an Intel Mac or macOS 11, start the app, paste and read text in
   a picture. **Expected:** all work.
 
+# Both systems: the screens of the window
+
+- [ ] Open the settings, type a name into a field and press the hotkey at once.
+  Open the window again. **Expected:** the clips are there, and the name is saved.
+- [ ] Open each screen from the command list with a double click on its line, also
+  on the last line of the list. Set the double-click time of the system to its
+  longest first. **Expected:** the second click does nothing on the new screen.
+- [ ] On each screen press the hotkey twice within a second, and again after two
+  minutes. **Expected:** the clips come back with an empty search, and Enter
+  pastes the newest one. After two minutes the memory is as low as it is with the
+  clips alone.
+- [ ] Press the hotkey while a screen of Hoardling, a file dialog of Hoardling and
+  a window with administrator rights are in front. **Expected:** the window opens
+  or closes, and nothing is pasted into the wrong place.
+- [ ] Open the settings and click into another program. **Expected:** the window
+  stays open behind it. With the clips or the command list it closes.
+- [ ] In the key recorder press Alt+F4, Cmd+Q, Win with a letter, Print Screen, a
+  dead key, and a key that was held while the recorder opened. Do it with a
+  German, a French and an Arabic keyboard layout. **Expected:** nothing else
+  happens, and the key is shown as it is printed or refused with a reason. A
+  recorded key works in the window afterwards.
+- [ ] Type Japanese and Pinyin with an input method into the search field, into a
+  name and into the editor. **Expected:** Enter and the arrow keys belong to the
+  input method until the word is done. It is off in a password field.
+- [ ] Move the window between two monitors with different scaling, and press Win+Up
+  on Windows. **Expected:** every screen stays sharp and nothing is cut off.
+- [ ] Shut down with an unsaved edit in the editor, while the history is being
+  encrypted, and one second after a copy. **Expected:** the edit and the copy are
+  there afterwards, and the history opens.
+- [ ] Go through the screens with Narrator and VoiceOver. **Expected:** each one
+  says its title once, and the list of clips behind it says nothing.
+- [ ] Break the settings file (`theme = [`), then sign out and in with the start at
+  login on. **Expected:** no window opens. A few words on the screen say that
+  nothing is recorded, the icon has its mark, and a click on it says why.
+- [ ] Measure the size of the program and the time until the window opens for the
+  first time. **Expected:** close to the numbers in `docs/performance.md`.
+
 # Sync, with both machines
 
 - [ ] Turn sync on on both. **Expected:** Windows asks about the firewall and
