@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use hoardling::help::{self, Cost};
 use hoardling::lang::Lang;
 use hoardling::transfer_view::{self, BackupFile, Failure, Form, Import, Source};
+use hoardling_core::transform::timestamp;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -95,6 +96,22 @@ fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     model(items.into_iter().map(SharedString::from).collect())
 }
 
+/// Nothing gives the offset of the computer or the way a language writes a date yet. This is the
+/// stand-in of the pictures: one hour east of Greenwich.
+fn when(made: SystemTime) -> SharedString {
+    let since = made.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    timestamp(since.as_millis() as i64, 60).into()
+}
+
+/// The short form of the reason that `restore_list` gives.
+fn hint(lang: &Lang, why: &str) -> String {
+    let key = ["newest", "newest-with-clips", "before-loss"]
+        .into_iter()
+        .find(|key| lang.say(&format!("transfer.restore.{key}"), &[]) == why)
+        .unwrap();
+    lang.say(&format!("transfer.screen.hint-{key}"), &[])
+}
+
 /// The rows of `restore_list`. Whether one is encrypted the logic does not say yet.
 fn backups(
     lang: &Lang,
@@ -106,9 +123,16 @@ fn backups(
     let lines = restore
         .rows
         .iter()
-        .map(|row| BackupLine {
+        .enumerate()
+        .map(|(at, row)| BackupLine {
             id: row.file.path.to_string_lossy().as_ref().into(),
             age: row.age.as_str().into(),
+            when: when(row.file.made),
+            hint: if restore.proposed == Some(at) {
+                hint(lang, &restore.why).into()
+            } else {
+                SharedString::new()
+            },
             note: match row.file.clips {
                 Some(_) => format!("{} \u{b7} {}", row.clips, row.size).into(),
                 None => row.clips.as_str().into(),
@@ -117,7 +141,7 @@ fn backups(
             encrypted,
         })
         .collect();
-    let proposed = restore.proposed.map_or(0, |at| at as i32);
+    let proposed = restore.proposed.map_or(-1, |at| at as i32);
     (lines, proposed, restore.why)
 }
 
@@ -132,6 +156,16 @@ fn texts(sheet: &Sheet, lang: &Lang) {
     data.set_restore_help(help_of(lang, "restore-backup"));
     data.set_regular_help(help_of(lang, "scheduled-backup"));
     data.set_regular_state(say("choice.every.week"));
+    data.set_import_section(say("transfer.screen.section-import"));
+    data.set_export_section(say("transfer.screen.section-export"));
+    data.set_backup_section(say("transfer.screen.section-backups"));
+    data.set_last_short(
+        lang.say(
+            "transfer.screen.last-short",
+            &[("age", &lang.count("transfer.age.hours", 3, &[]))],
+        )
+        .into(),
+    );
     data.set_cancel_help(words(lang, "cancel", ""));
     data.set_back_help(words(lang, "back", ""));
     data.set_what_help(words(lang, "what", "what-about"));
@@ -442,14 +476,13 @@ fn a_backup_is_chosen_by_its_path_and_a_broken_one_cannot_be() {
     let fixture = Fixture::new();
     fixture.show(TransferPage::Restore);
     assert_eq!(fixture.focused(), "Backups");
-    assert!(fixture.reads("This is the newest backup that opens."));
     let rows = fixture.all(AccessibleRole::ListItem);
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[2].accessible_enabled(), Some(false));
-    assert_eq!(
-        rows[2].accessible_description().unwrap(),
-        "cannot be opened"
-    );
+    let description = rows[0].accessible_description().unwrap();
+    assert!(description.ends_with("newest that opens"), "{description}");
+    let description = rows[2].accessible_description().unwrap();
+    assert!(description.ends_with("cannot be opened"), "{description}");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), [format!("ask {}", fixture.id(0))]);
     fixture.press(Key::DownArrow);
@@ -568,6 +601,7 @@ fn no_backups_says_what_to_do() {
         .sheet
         .global::<Transfer>()
         .set_why(restore.why.into());
+    fixture.sheet.global::<Transfer>().set_proposed(-1);
     fixture.show(TransferPage::Restore);
     assert!(fixture.reads("No backups were found."));
     assert_eq!(fixture.focused(), "Choose another file\u{2026}");
@@ -609,6 +643,34 @@ fn save(screen: &MinimalSoftwareWindow, path: PathBuf) {
     picture.write_image_data(&bytes).unwrap();
 }
 
+/// Folders and notes as a right to left language writes them.
+fn right_to_left(fixture: &Fixture) {
+    let data = fixture.sheet.global::<Transfer>();
+    data.set_folder("E:\\\u{5d2}\u{5d9}\u{5d1}\u{5d5}\u{5d9}\u{5d9}\u{5dd}\\Hoardling".into());
+    for at in 0..fixture.lines.row_count() {
+        let mut line = fixture.lines.row_data(at).unwrap();
+        line.note = "\u{661}\u{662} \u{645}\u{642}\u{637}\u{639}\u{627} (14 MB)".into();
+        fixture.lines.set_row_data(at, line);
+    }
+}
+
+/// Theme, the end of the file name, the scale, the logical size and whether names are right to left.
+const VARIANTS: [(ColorScheme, &str, f32, (f32, f32), bool); 7] = [
+    (ColorScheme::Light, "light-100", 1.0, (720.0, 360.0), false),
+    (ColorScheme::Light, "light-200", 2.0, (720.0, 360.0), false),
+    (ColorScheme::Dark, "dark-100", 1.0, (720.0, 360.0), false),
+    (ColorScheme::Dark, "dark-200", 2.0, (720.0, 360.0), false),
+    (ColorScheme::Light, "light-150", 1.5, (720.0, 360.0), false),
+    (
+        ColorScheme::Light,
+        "smallest-100",
+        1.0,
+        (480.0, 260.0),
+        false,
+    ),
+    (ColorScheme::Light, "rtl-100", 1.0, (720.0, 360.0), true),
+];
+
 /// PICTURES=<folder> cargo test -p hoardling --test transfer_screen -- --ignored
 #[test]
 #[ignore = "draws pictures for a person to look at"]
@@ -617,84 +679,82 @@ fn pictures() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
 
-    for (scheme, theme) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
-        for scale in [1u32, 2] {
-            for (state, page) in [
-                ("home", TransferPage::Home),
-                ("offer", TransferPage::Offer),
-                ("ask", TransferPage::Ask),
-                ("running", TransferPage::Running),
-                ("done", TransferPage::Message),
-                ("failed", TransferPage::Message),
-                ("export", TransferPage::Export),
-                ("restore", TransferPage::Restore),
-                ("restore-long", TransferPage::Restore),
-                ("confirm", TransferPage::Confirm),
-                ("confirm-password", TransferPage::Confirm),
-                ("regular", TransferPage::Regular),
-                ("german", TransferPage::Regular),
-            ] {
-                let code = if state == "german" { "de" } else { "en" };
-                let fixture = Fixture::on_this_platform(code);
-                screen.dispatch_event(WindowEvent::ScaleFactorChanged {
-                    scale_factor: scale as f32,
-                });
-                screen.set_size(PhysicalSize::new(720 * scale, 360 * scale));
-                fixture.sheet.global::<Theme>().set_wanted(scheme);
-                let data = fixture.sheet.global::<Transfer>();
-                let lang = &fixture.lang;
-                match state {
-                    "offer" => {
-                        data.set_lines(strings([lang.say("transfer.offer-ditto", &[])]));
-                        data.set_yes_help(words(lang, "import", ""));
-                        data.set_no_help(words(lang, "not-now", ""));
-                    }
-                    "ask" => ask(&fixture, Source::Ditto, Some(3_412)),
-                    "running" => running(&fixture),
-                    "done" => {
-                        data.set_lines(strings(done().lines(lang)));
-                        data.set_back_help(words(lang, "done", ""));
-                    }
-                    "failed" => {
-                        data.set_lines(strings(
-                            Import::Failed(Failure::DittoEncrypted).lines(lang),
-                        ));
-                        data.set_back_help(words(lang, "done", ""));
-                    }
-                    "export" => export(&fixture, Form::Hoard),
-                    "restore-long" => {
-                        let first = fixture.lines.row_data(1).unwrap();
-                        for days in 9..40 {
-                            let mut line = first.clone();
-                            line.id = format!("D:/Backups/day-{days}.db").into();
-                            line.age = lang.count("transfer.age.days", days, &[]).into();
-                            fixture.lines.push(line);
-                        }
-                    }
-                    "confirm" | "confirm-password" => {
-                        let restore = transfer_view::restore_list(
-                            lang,
-                            files(SystemTime::now()),
-                            SystemTime::now(),
-                        );
-                        data.set_lines(strings(transfer_view::restore_question(
-                            lang,
-                            &restore.rows[1],
-                            2_203,
-                        )));
-                        data.set_password_needed(state == "confirm-password");
-                    }
-                    "regular" | "german" => regular(&fixture, true),
-                    _ => {}
+    for (scheme, name, scale, (width, height), rtl) in VARIANTS {
+        for (state, page) in [
+            ("home", TransferPage::Home),
+            ("offer", TransferPage::Offer),
+            ("ask", TransferPage::Ask),
+            ("running", TransferPage::Running),
+            ("done", TransferPage::Message),
+            ("failed", TransferPage::Message),
+            ("export", TransferPage::Export),
+            ("restore", TransferPage::Restore),
+            ("restore-long", TransferPage::Restore),
+            ("confirm", TransferPage::Confirm),
+            ("confirm-password", TransferPage::Confirm),
+            ("regular", TransferPage::Regular),
+            ("german", TransferPage::Regular),
+        ] {
+            let code = if state == "german" { "de" } else { "en" };
+            let fixture = Fixture::on_this_platform(code);
+            screen.dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+            screen.set_size(PhysicalSize::new(
+                (width * scale) as u32,
+                (height * scale) as u32,
+            ));
+            fixture.sheet.global::<Theme>().set_wanted(scheme);
+            let data = fixture.sheet.global::<Transfer>();
+            let lang = &fixture.lang;
+            match state {
+                "offer" => {
+                    data.set_lines(strings([lang.say("transfer.offer-ditto", &[])]));
+                    data.set_yes_help(words(lang, "import", ""));
+                    data.set_no_help(words(lang, "not-now", ""));
                 }
-                fixture.show(page);
-                let percent = scale * 100;
-                save(
-                    &screen,
-                    folder.join(format!("{state}-{theme}-{percent}.png")),
-                );
-                fixture.sheet.hide().unwrap();
+                "ask" => ask(&fixture, Source::Ditto, Some(3_412)),
+                "running" => running(&fixture),
+                "done" => {
+                    data.set_lines(strings(done().lines(lang)));
+                    data.set_back_help(words(lang, "done", ""));
+                }
+                "failed" => {
+                    data.set_lines(strings(Import::Failed(Failure::DittoEncrypted).lines(lang)));
+                    data.set_back_help(words(lang, "done", ""));
+                }
+                "export" => export(&fixture, Form::Hoard),
+                "restore-long" => {
+                    let first = fixture.lines.row_data(1).unwrap();
+                    for days in 9..40 {
+                        let mut line = first.clone();
+                        line.id = format!("D:/Backups/day-{days}.db").into();
+                        line.age = lang.count("transfer.age.days", days, &[]).into();
+                        fixture.lines.push(line);
+                    }
+                }
+                "confirm" | "confirm-password" => {
+                    let restore = transfer_view::restore_list(
+                        lang,
+                        files(SystemTime::now()),
+                        SystemTime::now(),
+                    );
+                    data.set_lines(strings(transfer_view::restore_question(
+                        lang,
+                        &restore.rows[1],
+                        2_203,
+                    )));
+                    data.set_password_needed(state == "confirm-password");
+                }
+                "regular" | "german" => regular(&fixture, true),
+                _ => {}
             }
+            if rtl {
+                right_to_left(&fixture);
+            }
+            fixture.show(page);
+            save(&screen, folder.join(format!("{state}-{name}.png")));
+            fixture.sheet.hide().unwrap();
         }
     }
 }

@@ -25,9 +25,9 @@ use slint::{
 slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Describe, Descriptions, Help } from "../ui/describe.slint";
-    import { SyncComputer, SyncField, SyncPage, SyncRow, SyncScreen, SyncSwitch, Syncing } from "../ui/sync.slint";
+    import { SyncAddress, SyncComputer, SyncField, SyncPage, SyncRow, SyncScreen, SyncSwitch, Syncing } from "../ui/sync.slint";
 
-    export { Describe, Help, SyncComputer, SyncField, SyncPage, SyncRow, SyncSwitch, Syncing, Theme }
+    export { Describe, Help, SyncAddress, SyncComputer, SyncField, SyncPage, SyncRow, SyncSwitch, Syncing, Theme }
 
     // The frame as far as this screen needs it.
     export component Sheet inherits Window {
@@ -558,7 +558,13 @@ fn offer(fixture: &Fixture) {
     };
     let data = fixture.sheet.global::<Syncing>();
     data.set_addresses_label(fixture.home.lang.say("sync.screen.addresses", &[]).into());
-    data.set_addresses(model(offer.addresses.into_iter().map(Into::into).collect()));
+    // The names come from a function of the system that is not there yet, so they are empty.
+    let addresses = offer.addresses.into_iter().map(|address| SyncAddress {
+        address: address.into(),
+        connection: SharedString::new(),
+    });
+    data.set_addresses(model(addresses.collect()));
+    data.set_offer_waiting(fixture.home.lang.say("sync.screen.waiting", &[]).into());
     data.set_port_shown(offer.port.into());
     data.set_code_shown(offer.code.into());
     data.set_offer_hint(hint.into());
@@ -767,6 +773,37 @@ fn a_long_name_and_long_words_stay_inside_the_window() {
     }
 }
 
+/// Names, notes and typed text as a right to left language writes them.
+fn right_to_left(fixture: &Fixture) {
+    for at in 0..fixture.rows.row_count() {
+        let mut row = fixture.rows.row_data(at).unwrap();
+        row.title = "\u{645}\u{643}\u{62a}\u{628} \u{645}\u{64a}\u{631}\u{627} (Mac 2)".into();
+        fixture.rows.set_row_data(at, row);
+    }
+    let data = fixture.sheet.global::<Syncing>();
+    let mut computer = data.get_computer();
+    computer.name =
+        "\u{5d4}\u{5de}\u{5d7}\u{5e9}\u{5d1} \u{5e9}\u{5dc} \u{5de}\u{5d9}\u{5e8}\u{5d4}".into();
+    data.set_computer(computer);
+}
+
+/// Theme, the end of the file name, the scale, the logical size and whether names are right to left.
+const VARIANTS: [(ColorScheme, &str, f32, (f32, f32), bool); 7] = [
+    (ColorScheme::Light, "light-100", 1.0, (720.0, 360.0), false),
+    (ColorScheme::Light, "light-200", 2.0, (720.0, 360.0), false),
+    (ColorScheme::Dark, "dark-100", 1.0, (720.0, 360.0), false),
+    (ColorScheme::Dark, "dark-200", 2.0, (720.0, 360.0), false),
+    (ColorScheme::Light, "light-150", 1.5, (720.0, 360.0), false),
+    (
+        ColorScheme::Light,
+        "smallest-100",
+        1.0,
+        (480.0, 260.0),
+        false,
+    ),
+    (ColorScheme::Light, "rtl-100", 1.0, (720.0, 360.0), true),
+];
+
 /// PICTURES=<folder> cargo test -p hoardling --test sync_screen -- --ignored
 #[test]
 #[ignore = "draws pictures for a person to look at"]
@@ -775,102 +812,101 @@ fn pictures() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
 
-    for (scheme, theme) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
-        for scale in [1u32, 2] {
-            for (state, page) in [
-                ("off", SyncPage::Off),
-                ("list", SyncPage::List),
-                ("list-notice", SyncPage::List),
-                ("list-empty", SyncPage::List),
-                ("computer", SyncPage::Computer),
-                ("forget", SyncPage::Forget),
-                ("role", SyncPage::Role),
-                ("offering", SyncPage::Offering),
-                ("typing", SyncPage::Typing),
-                ("failed", SyncPage::Message),
-                ("waiting", SyncPage::Message),
-                ("send-to", SyncPage::SendTo),
-                ("warning", SyncPage::Warning),
-                ("sending", SyncPage::Sending),
-                ("german", SyncPage::Computer),
-            ] {
-                let code = if state == "german" { "de" } else { "en" };
-                let fixture = Fixture::on_this_platform(code);
-                screen.dispatch_event(WindowEvent::ScaleFactorChanged {
-                    scale_factor: scale as f32,
-                });
-                screen.set_size(PhysicalSize::new(720 * scale, 360 * scale));
-                fixture.sheet.global::<Theme>().set_wanted(scheme);
-                let data = fixture.sheet.global::<Syncing>();
-                let (lang, peers) = (&fixture.home.lang, &fixture.home.peers);
-                let id = &fixture.home.ids[0];
-                match state {
-                    "list-notice" => {
-                        let mut reach = Reach::default();
-                        let notice = reach
-                            .sent(
-                                lang,
-                                peers,
-                                id,
-                                Kind::Text,
-                                &Err(SendError::NoAnswer),
-                                fixture.home.now,
-                            )
-                            .unwrap();
-                        data.set_notice(notice.into());
-                    }
-                    "list-empty" => {
-                        while fixture.rows.row_count() > 0 {
-                            fixture.rows.remove(0);
-                        }
-                    }
-                    "offering" => offer(&fixture),
-                    "typing" => {
-                        data.set_address("192.168.1".into());
-                        data.set_port("49731".into());
-                        data.set_code("4827".into());
-                        data.set_join_locked(true);
-                        if let Typed::Wrong(why) =
-                            sync_view::typed_address(lang, "192.168.1.300", &[])
-                        {
-                            data.set_address("192.168.1.300".into());
-                            data.set_address_wrong(why.into());
-                        }
-                    }
-                    "failed" => {
-                        if let PairStep::Failed(why) = sync_view::ended_step(
+    for (scheme, name, scale, (width, height), rtl) in VARIANTS {
+        for (state, page) in [
+            ("off", SyncPage::Off),
+            ("list", SyncPage::List),
+            ("list-notice", SyncPage::List),
+            ("list-empty", SyncPage::List),
+            ("computer", SyncPage::Computer),
+            ("forget", SyncPage::Forget),
+            ("role", SyncPage::Role),
+            ("offering", SyncPage::Offering),
+            ("typing", SyncPage::Typing),
+            ("failed", SyncPage::Message),
+            ("waiting", SyncPage::Message),
+            ("send-to", SyncPage::SendTo),
+            ("warning", SyncPage::Warning),
+            ("sending", SyncPage::Sending),
+            ("german", SyncPage::Computer),
+        ] {
+            let code = if state == "german" { "de" } else { "en" };
+            let fixture = Fixture::on_this_platform(code);
+            screen.dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+            screen.set_size(PhysicalSize::new(
+                (width * scale) as u32,
+                (height * scale) as u32,
+            ));
+            fixture.sheet.global::<Theme>().set_wanted(scheme);
+            let data = fixture.sheet.global::<Syncing>();
+            let (lang, peers) = (&fixture.home.lang, &fixture.home.peers);
+            let id = &fixture.home.ids[0];
+            match state {
+                "list-notice" => {
+                    let mut reach = Reach::default();
+                    let notice = reach
+                        .sent(
                             lang,
                             peers,
-                            &Err(PairError::Net(SendError::NoAnswer)),
-                        ) {
-                            data.set_message(why.into());
-                        }
-                        data.set_again_help(words(lang, "again", ""));
-                    }
-                    "waiting" => {
-                        if let PairStep::Waiting(what) = sync_view::waiting_step(lang) {
-                            data.set_message(what.into());
-                        }
-                        data.set_busy(true);
-                    }
-                    "send-to" => data.set_targets(model(targets(lang, peers, &selection()))),
-                    "warning" => {
-                        data.set_warning(lang.say("sync.target.unsure-clip", &[]).into());
-                    }
-                    "sending" => {
-                        data.set_sending(sync_view::sending(lang, peers, id).unwrap().into());
-                    }
-                    _ => {}
+                            id,
+                            Kind::Text,
+                            &Err(SendError::NoAnswer),
+                            fixture.home.now,
+                        )
+                        .unwrap();
+                    data.set_notice(notice.into());
                 }
-                fixture.show(page);
-                settle(&screen);
-                let percent = scale * 100;
-                save(
-                    &screen,
-                    folder.join(format!("{state}-{theme}-{percent}.png")),
-                );
-                fixture.sheet.hide().unwrap();
+                "list-empty" => {
+                    while fixture.rows.row_count() > 0 {
+                        fixture.rows.remove(0);
+                    }
+                }
+                "offering" => offer(&fixture),
+                "typing" => {
+                    data.set_address("192.168.1".into());
+                    data.set_port("49731".into());
+                    data.set_code("4827".into());
+                    data.set_join_locked(true);
+                    if let Typed::Wrong(why) = sync_view::typed_address(lang, "192.168.1.300", &[])
+                    {
+                        data.set_address("192.168.1.300".into());
+                        data.set_address_wrong(why.into());
+                    }
+                }
+                "failed" => {
+                    if let PairStep::Failed(why) = sync_view::ended_step(
+                        lang,
+                        peers,
+                        &Err(PairError::Net(SendError::NoAnswer)),
+                    ) {
+                        data.set_message(why.into());
+                    }
+                    data.set_again_help(words(lang, "again", ""));
+                }
+                "waiting" => {
+                    if let PairStep::Waiting(what) = sync_view::waiting_step(lang) {
+                        data.set_message(what.into());
+                    }
+                    data.set_busy(true);
+                }
+                "send-to" => data.set_targets(model(targets(lang, peers, &selection()))),
+                "warning" => {
+                    data.set_warning(lang.say("sync.target.unsure-clip", &[]).into());
+                }
+                "sending" => {
+                    data.set_sending(sync_view::sending(lang, peers, id).unwrap().into());
+                }
+                _ => {}
             }
+            if rtl {
+                right_to_left(&fixture);
+            }
+            fixture.show(page);
+            settle(&screen);
+            save(&screen, folder.join(format!("{state}-{name}.png")));
+            fixture.sheet.hide().unwrap();
         }
     }
 }

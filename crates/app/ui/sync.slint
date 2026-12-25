@@ -3,6 +3,14 @@ import { Describe, Described, Help } from "describe.slint";
 import { Button, Keys, Label, QuietLabel, Switch, Table, TextLine } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
+// Where the text of a page begins: where that of a clip does, or earlier in a narrow window, so
+// that no word is cut for the sake of an empty column.
+export global Column {
+    public pure function start(width: length) -> length {
+        return width < 560px ? 2 * Theme.gap : Theme.edge;
+    }
+}
+
 // A sentence, or several, at the left edge of the controls.
 export component Words inherits VerticalLayout {
     in property <string> text;
@@ -20,13 +28,13 @@ export component Words inherits VerticalLayout {
     }
 }
 
-// The buttons under a page, the harmless one first.
+// The buttons under a page: the way back at the left, what the page is for at the right.
 export component Buttons inherits HorizontalLayout {
     vertical-stretch: 0;
     padding: Theme.gap;
     padding-bottom: 0;
     spacing: Theme.gap;
-    alignment: start;
+    alignment: space-between;
 }
 
 // A page that scrolls when the window is low, keeps the control in focus in sight, and says that it
@@ -56,6 +64,9 @@ export component Page inherits Rectangle {
             x: 0;
             width: view.width;
             alignment: start;
+            // The controls have a gap of their own before their text. The scroll mark has the right.
+            padding-left: Column.start(root.width) - Theme.gap;
+            padding-right: Theme.rail;
             padding-top: Theme.gap;
             padding-bottom: Theme.gap;
 
@@ -107,6 +118,10 @@ export struct SyncRow {
 // Computers, one under the other. The list has the focus, and the arrows move in it.
 component Computers inherits Described {
     in property <[SyncRow]> rows;
+    // A row opens a page.
+    in property <bool> opens-page;
+    // How far a row reaches to the left of the controls, as a row of the list of clips does.
+    in property <length> hang;
     // The id of the marked row, so that the mark stays on its computer when the list changes.
     in-out property <string> marked;
     callback picked(id: string);
@@ -189,9 +204,6 @@ component Computers inherits Described {
                     }
                 }
 
-                border-radius: Theme.radius;
-                background: self.chosen ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
-
                 accessible-role: list-item;
                 accessible-label: row.title;
                 accessible-description: row.below + " " + row.note;
@@ -203,11 +215,18 @@ component Computers inherits Described {
                     root.pick();
                 }
 
-                touch := TouchArea {
-                    clicked => {
-                        scope.focus();
-                        root.mark(index);
-                        root.pick();
+                Rectangle {
+                    x: -root.hang;
+                    width: parent.width + root.hang;
+                    border-radius: Theme.radius;
+                    background: line.chosen ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+
+                    touch := TouchArea {
+                        clicked => {
+                            scope.focus();
+                            root.mark(index);
+                            root.pick();
+                        }
                     }
                 }
 
@@ -232,6 +251,12 @@ component Computers inherits Described {
                             text: row.note;
                             color: line.faint;
                         }
+
+                        if root.opens-page: Label {
+                            accessible-role: none;
+                            text: "\u{203a}";
+                            color: line.faint;
+                        }
                     }
 
                     if !row.below.is-empty: QuietLabel {
@@ -246,10 +271,16 @@ component Computers inherits Described {
     }
 }
 
+export struct SyncAddress {
+    address: string,
+    // What the system calls the connection, such as Wi-Fi. Empty if that is not known.
+    connection: string,
+}
+
 // What a person reads aloud or copies by eye: large, and each on its own line.
 component Loud inherits VerticalLayout {
     in property <string> name;
-    in property <[string]> values;
+    in property <[SyncAddress]> values;
 
     padding: Theme.gap;
     padding-top: 4px;
@@ -260,13 +291,22 @@ component Loud inherits VerticalLayout {
         text: root.name;
     }
 
-    for value[index] in root.values: Text {
-        text: value;
-        color: Theme.text;
-        font-family: Theme.code-font;
-        font-size: 2 * Theme.body;
-        wrap: word-wrap;
-        accessible-label: root.name + " " + value;
+    for value in root.values: HorizontalLayout {
+        alignment: start;
+        spacing: 2 * Theme.gap;
+
+        Text {
+            text: value.address;
+            color: Theme.text;
+            font-family: Theme.code-font;
+            font-size: 2 * Theme.body;
+            accessible-label: root.name + " " + value.address + (value.connection.is-empty ? "" : ", " + value.connection);
+        }
+
+        QuietLabel {
+            accessible-role: none;
+            text: value.connection;
+        }
     }
 }
 
@@ -328,12 +368,13 @@ export global Syncing {
     in property <Help> show-help;
     in property <Help> enter-help;
     in property <string> addresses-label;
-    in property <[string]> addresses;
+    in property <[SyncAddress]> addresses;
     in property <Help> port-help;
     in property <string> port-shown;
     in property <Help> code-help;
     in property <string> code-shown;
     in property <string> offer-hint;
+    in property <string> offer-waiting;
     in property <Help> address-help;
     in-out property <string> address;
     in-out property <string> port;
@@ -414,6 +455,12 @@ component List inherits Page {
         }
     }
 
+    Switch {
+        help: Syncing.sync-help;
+        on: true;
+        edited(on) => { Syncing.turn(on); }
+    }
+
     if !Syncing.notice.is-empty: Words { text: Syncing.notice; }
 
     if !Syncing.folder-help.label.is-empty: Buttons {
@@ -431,23 +478,17 @@ component List inherits Page {
         visible: Syncing.computers.length > 0;
         help: Syncing.list-help;
         rows: Syncing.computers;
+        opens-page: true;
+        hang: Column.start(root.width) - 2 * Theme.gap;
         marked <=> Syncing.marked;
         picked(id) => { Syncing.open-computer(id); }
     }
 
     Buttons {
-        padding-bottom: Theme.gap;
-
         pair := Button {
             help: Syncing.pair-help;
             chosen => { Syncing.pair(); }
         }
-    }
-
-    Switch {
-        help: Syncing.sync-help;
-        on: true;
-        edited(on) => { Syncing.turn(on); }
     }
 }
 
@@ -458,17 +499,16 @@ component Computer inherits Page {
     }
 
     name := TextLine {
-        help: Syncing.name-help;
+        help: {
+            label: Syncing.name-help.label,
+            // When it was reached stands with the name, small and quiet.
+            description: Syncing.computer.reached,
+        };
         value: Syncing.computer.name;
         edited(text) => {
             Syncing.rename(Syncing.computer.id, text);
             return true;
         }
-    }
-
-    Words {
-        text: Syncing.computer.reached;
-        ink: Theme.quiet;
     }
 
     Table {
@@ -570,14 +610,19 @@ component Role inherits Page {
     Words { text: Syncing.role-words; }
 
     Buttons {
-        show := Button {
-            help: Syncing.show-help;
-            chosen => { Syncing.show-code(); }
-        }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            alignment: start;
 
-        Button {
-            help: Syncing.enter-help;
-            chosen => { Syncing.enter-code(); }
+            show := Button {
+                help: Syncing.show-help;
+                chosen => { Syncing.show-code(); }
+            }
+
+            Button {
+                help: Syncing.enter-help;
+                chosen => { Syncing.enter-code(); }
+            }
         }
     }
 }
@@ -588,24 +633,73 @@ component Offering inherits Page {
         go => { cancel.focus(); }
     }
 
-    Loud {
+    // In a low window the addresses go beside the two numbers, so that the code stays in view.
+    property <bool> short: root.height < 320px;
+
+    if !root.short: Loud {
         name: Syncing.code-help.label;
-        values: [Syncing.code-shown];
+        values: [{ address: Syncing.code-shown }];
     }
 
-    Loud {
+    if !root.short: Loud {
         name: Syncing.addresses-label;
         values: Syncing.addresses;
     }
 
-    Loud {
+    if !root.short: Loud {
         name: Syncing.port-help.label;
-        values: [Syncing.port-shown];
+        values: [{ address: Syncing.port-shown }];
+    }
+
+    if root.short: HorizontalLayout {
+        alignment: start;
+        spacing: 2 * Theme.gap;
+
+        VerticalLayout {
+            Loud {
+                name: Syncing.code-help.label;
+                values: [{ address: Syncing.code-shown }];
+            }
+
+            Loud {
+                name: Syncing.port-help.label;
+                values: [{ address: Syncing.port-shown }];
+            }
+        }
+
+        VerticalLayout {
+            alignment: start;
+
+            Loud {
+                name: Syncing.addresses-label;
+                values: Syncing.addresses;
+            }
+        }
     }
 
     Words {
         text: Syncing.offer-hint;
         ink: Theme.quiet;
+    }
+
+    HorizontalLayout {
+        padding: Theme.gap;
+        padding-bottom: 0;
+        spacing: Theme.gap;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+        }
+
+        QuietLabel { text: Syncing.offer-waiting; }
     }
 
     Buttons {
@@ -728,6 +822,7 @@ component SendTo inherits Page {
         visible: Syncing.targets.length > 0;
         help: Syncing.target-help;
         rows: Syncing.targets;
+        hang: Column.start(root.width) - 2 * Theme.gap;
         marked <=> Syncing.marked-target;
         picked(id) => { Syncing.pick(id); }
     }

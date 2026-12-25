@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
 import { Button, Choice, Keys, Label, Link, Number, QuietLabel, Switch } from "parts.slint";
-import { Begin, Buttons, Page, Words } from "sync.slint";
+import { Begin, Buttons, Column, Page, Words } from "sync.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
 export enum TransferPage { home, offer, ask, running, message, export, restore, confirm, regular }
@@ -12,8 +12,12 @@ export struct BackupLine {
     // The path, which no other has.
     id: string,
     age: string,
+    // Date and time, as the language writes them.
+    when: string,
     // Clips and size, or why it cannot be restored.
     note: string,
+    // Why this one is proposed. Empty for the others.
+    hint: string,
     opens: bool,
     // It needs the password from that time.
     encrypted: bool,
@@ -32,6 +36,11 @@ export global Transfer {
     in property <Help> regular-help;
     // How often, or "Never".
     in property <string> regular-state;
+    // "Last: 3 hours ago", or empty.
+    in property <string> last-short;
+    in property <string> import-section;
+    in property <string> export-section;
+    in property <string> backup-section;
 
     // What the page says, one sentence or two in each line.
     in property <[string]> lines;
@@ -57,7 +66,7 @@ export global Transfer {
     in property <int> form;
     in property <Help> write-help;
 
-    // Restore. `why` says why one is marked, or why there is none.
+    // Restore. `why` says why none can be restored. The proposed one says why on its row.
     in property <Help> backups-help;
     in property <[BackupLine]> backups;
     // The place of the backup that is marked at first.
@@ -112,11 +121,24 @@ component Lines inherits VerticalLayout {
     for line in Transfer.lines: Words { text: line; }
 }
 
+component Section inherits VerticalLayout {
+    in property <string> text;
+
+    padding-left: Theme.gap;
+
+    QuietLabel {
+        height: Theme.row;
+        text: root.text;
+    }
+}
+
 component Home inherits Page {
     Begin {
         ask: Transfer.opens;
         go => { first.focus(); }
     }
+
+    Section { text: Transfer.import-section; }
 
     first := Link {
         help: Transfer.import-ditto-help;
@@ -128,6 +150,8 @@ component Home inherits Page {
         opened => { Transfer.open(TransferAction.import-file); }
     }
 
+    Section { text: Transfer.export-section; }
+
     Link {
         help: Transfer.export-file-help;
         opened => { Transfer.open(TransferAction.export-file); }
@@ -138,8 +162,11 @@ component Home inherits Page {
         opened => { Transfer.open(TransferAction.export-text); }
     }
 
+    Section { text: Transfer.backup-section; }
+
     Link {
         help: Transfer.backup-now-help;
+        state: Transfer.last-short;
         opened => { Transfer.open(TransferAction.backup-now); }
     }
 
@@ -280,6 +307,7 @@ component Export inherits Page {
 // The backups, newest first. Only the rows in view are built.
 component Backups inherits Described {
     property <int> current;
+    property <length> column: Column.start(self.width);
 
     property <int> count: Transfer.backups.length;
 
@@ -370,12 +398,10 @@ component Backups inherits Described {
 
                 width: rows.visible-width;
                 height: Theme.row;
-                border-radius: Theme.radius;
-                background: self.lit ? Theme.accent : self.chosen ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
 
                 accessible-role: list-item;
                 accessible-label: backup.age;
-                accessible-description: backup.note;
+                accessible-description: backup.when + ", " + backup.note + (backup.hint.is-empty ? "" : ", " + backup.hint);
                 accessible-enabled: backup.opens;
                 accessible-item-index: index;
                 accessible-item-selectable: true;
@@ -385,24 +411,44 @@ component Backups inherits Described {
                     root.pick();
                 }
 
-                touch := TouchArea {
-                    clicked => {
-                        scope.focus();
-                        root.mark(index);
+                Rectangle {
+                    x: Theme.gap;
+                    width: parent.width - Theme.gap - Theme.rail;
+                    border-radius: Theme.radius;
+                    background: line.lit ? Theme.accent : line.chosen ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+
+                    touch := TouchArea {
+                        clicked => {
+                            scope.focus();
+                            root.mark(index);
+                        }
+                        double-clicked => { root.pick(); }
                     }
-                    double-clicked => { root.pick(); }
                 }
 
                 HorizontalLayout {
-                    padding-left: Theme.gap;
-                    padding-right: Theme.rail;
-                    spacing: Theme.gap;
+                    padding-left: root.column;
+                    padding-right: Theme.rail + Theme.gap;
+                    spacing: 2 * Theme.gap;
 
                     Label {
                         accessible-role: none;
-                        horizontal-stretch: 1;
                         text: backup.age;
                         color: line.lit ? Theme.on-accent : backup.opens ? Theme.text : Theme.quiet;
+                    }
+
+                    QuietLabel {
+                        accessible-role: none;
+                        text: backup.when;
+                        color: line.lit ? Theme.on-accent : Theme.quiet;
+                    }
+
+                    QuietLabel {
+                        accessible-role: none;
+                        horizontal-stretch: 1;
+                        min-width: 0;
+                        text: backup.hint;
+                        color: line.lit ? Theme.on-accent : Theme.quiet;
                     }
 
                     QuietLabel {
@@ -429,6 +475,8 @@ component Backups inherits Described {
 }
 
 component Restore inherits Rectangle {
+    property <length> inset: Column.start(self.width) - Theme.gap;
+
     Begin {
         ask: Transfer.opens;
         go => {
@@ -445,7 +493,13 @@ component Restore inherits Rectangle {
         padding-top: Theme.gap;
         padding-bottom: Theme.gap;
 
-        Words { text: Transfer.why; }
+        if Transfer.proposed < 0: VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: root.inset;
+            padding-right: Theme.rail;
+
+            Words { text: Transfer.why; }
+        }
 
         list := Backups {
             visible: Transfer.backups.length > 0;
@@ -453,22 +507,31 @@ component Restore inherits Rectangle {
             min-height: 2 * Theme.row;
         }
 
-        Buttons {
-            padding-top: Theme.gap;
+        VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: root.inset;
+            padding-right: Theme.rail;
 
-            Button {
-                help: Transfer.back-help;
-                chosen => { Transfer.back(); }
-            }
+            Buttons {
+                HorizontalLayout {
+                    spacing: Theme.gap;
+                    alignment: start;
 
-            other := Button {
-                help: Transfer.other-file-help;
-                chosen => { Transfer.other-file(); }
-            }
+                    Button {
+                        help: Transfer.back-help;
+                        chosen => { Transfer.back(); }
+                    }
 
-            if Transfer.backups.length > 0: Button {
-                help: Transfer.choose-help;
-                chosen => { list.pick-marked(); }
+                    other := Button {
+                        help: Transfer.other-file-help;
+                        chosen => { Transfer.other-file(); }
+                    }
+                }
+
+                if Transfer.backups.length > 0: Button {
+                    help: Transfer.choose-help;
+                    chosen => { list.pick-marked(); }
+                }
             }
         }
     }
