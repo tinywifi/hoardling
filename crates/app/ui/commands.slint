@@ -319,7 +319,8 @@ export component Paragraph inherits Text {
 }
 
 // The right side, where a clip has its preview, up to the edge of the window. What goes inside is a
-// little wider than the text above it on both sides, to leave room for the marks of the controls.
+// little wider than the text above it on both sides, to leave room for the marks of the controls, and
+// ends 12px before the edge, so that nothing lies under the scroll mark.
 export component PickPane inherits Rectangle {
     in property <string> source;
     in property <string> detail;
@@ -331,7 +332,7 @@ export component PickPane inherits Rectangle {
     out property <length> content-height: scroll.content-height;
 
     property <length> inset: Theme.gap;
-    property <length> measure: root.width - 2 * root.inset;
+    property <length> measure: root.width - 12px - root.inset;
 
     changed subject => { root.content-y = 0; }
 
@@ -402,8 +403,7 @@ export component PickPane inherits Rectangle {
         ScrollMark {
             y: 0;
             height: parent.height - Theme.gap;
-            // Between the marks of the controls and the edge of the window.
-            inset: 3px;
+            inset: 4px;
             spare: 2 * Theme.gap;
             view: scroll.height;
             content: scroll.content-height;

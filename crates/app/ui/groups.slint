@@ -52,11 +52,15 @@ export global Groups {
     in property <string> hint;
     // Why the last name was not taken.
     in property <string> refusal;
+    // The button that does the same as Enter.
+    in property <Help> done;
 
     // The step `ask`, one sentence each.
     in property <[string]> question;
     in property <Help> no;
     in property <Help> yes;
+    // Out of either of the last two steps, like Esc.
+    in property <Help> back;
 
     // The mark went to another row, by a person or by `settle`. The actions and the footer depend on it.
     callback moved(id: string);
@@ -67,6 +71,7 @@ export global Groups {
     // Enter on the old name.
     callback name-kept();
     callback answered(with-clips: bool);
+    callback left();
 
     // Belongs after every change of the rows. `row` is where the one with `marked-id` stands now, or
     // -1, also when the screen opens. `best` is the one to mark if there is no reason for another.
@@ -260,6 +265,11 @@ export component GroupsScreen inherits Rectangle {
                     help: action.help;
                     state: action.key;
                     opened => {
+                        // A click that ended the step before this one goes up over a line that did
+                        // not see it go down, and so did not take the focus.
+                        if self.pointed && !self.focused {
+                            return;
+                        }
                         // This line may be gone after it. The next step takes the focus from there.
                         root.search();
                         Groups.act(action.id, Groups.marked-id);
@@ -273,32 +283,60 @@ export component GroupsScreen inherits Rectangle {
             }
         }
 
-        if Groups.step == GroupStep.name: field := TextLine {
-            property <bool> taken;
+        if Groups.step == GroupStep.name: VerticalLayout {
+            // The last text was offered to the app, whether it took it or not.
+            property <bool> offered;
 
-            help: Groups.field;
-            value: Groups.old-name;
-            hint: Groups.hint;
-            refusal: Groups.refusal;
-            init => {
-                Groups.text-y = 0;
-                self.focus();
-            }
-            edited(text) => {
-                self.taken = Groups.named(text);
-                return self.taken;
-            }
-            accepted => {
-                // With an empty field there is nothing to go on with.
-                if !self.taken && !Groups.old-name.is-empty {
+            // With an empty field there is nothing to go on with.
+            function keep-name() {
+                if !self.offered && !Groups.old-name.is-empty {
                     Groups.name-kept();
                 }
-                self.taken = false;
+                self.offered = false;
+            }
+
+            spacing: Theme.gap;
+
+            TextLine {
+                help: Groups.field;
+                value: Groups.old-name;
+                hint: Groups.hint;
+                refusal: Groups.refusal;
+                init => {
+                    Groups.text-y = 0;
+                    self.focus();
+                }
+                edited(text) => {
+                    // The text also comes when the focus leaves the field. Then it is not wanted if a
+                    // person clicked on the way back or the step is over.
+                    if Groups.step != GroupStep.name || (back.focused && back.pointed) {
+                        return true;
+                    }
+                    parent.offered = true;
+                    return Groups.named(text);
+                }
+                accepted => { parent.keep-name(); }
+            }
+
+            HorizontalLayout {
+                padding-left: Theme.gap;
+                padding-right: Theme.gap;
+                alignment: space-between;
+
+                back := Button {
+                    help: Groups.back;
+                    chosen => { Groups.left(); }
+                }
+
+                Button {
+                    help: Groups.done;
+                    chosen => { keep-name(); }
+                }
             }
         }
 
         if Groups.step == GroupStep.ask: VerticalLayout {
-            property <length> column: max(no.button-width, yes.button-width);
+            property <length> column: max(no.button-width, yes.button-width, stay.button-width);
 
             padding-left: Theme.gap;
             padding-right: Theme.gap;
@@ -338,6 +376,17 @@ export component GroupsScreen inherits Rectangle {
                 help: Groups.yes;
                 column: parent.column;
                 chosen => { Groups.answered(true); }
+                changed focused => {
+                    if self.focused {
+                        pane.show(self.top, self.height);
+                    }
+                }
+            }
+
+            stay := Answer {
+                help: Groups.back;
+                column: parent.column;
+                chosen => { Groups.left(); }
                 changed focused => {
                     if self.focused {
                         pane.show(self.top, self.height);

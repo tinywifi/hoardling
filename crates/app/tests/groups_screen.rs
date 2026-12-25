@@ -621,6 +621,11 @@ fn ask_for_name(frame: &Frame, state: &RefCell<State>, then: Named) {
             (state.text("title-new-name", &state.path(id)), old)
         }
     };
+    let done = if old.is_empty() { "make" } else { "rename" };
+    screen.set_done(Help {
+        label: state.borrow().say(done).into(),
+        ..Default::default()
+    });
     screen.set_title(title.into());
     screen.set_old_name(old.into());
     go_to(frame, state, GroupStep::Name);
@@ -674,16 +679,18 @@ fn connect(frame: &Frame, state: &Rc<RefCell<State>>) {
         now.borrow_mut().typed = query.into();
         settle(&weak.unwrap(), &now, true, false);
     });
-    let (weak, now) = hold();
-    frame.on_escaped(move || {
-        let frame = weak.unwrap();
+    let back = |frame: &Frame, state: &RefCell<State>| {
         if frame.global::<Groups>().get_step() == GroupStep::Pick {
-            now.borrow_mut().calls.push("closed".into());
+            state.borrow_mut().calls.push("closed".into());
         } else {
-            go_to(&frame, &now, GroupStep::Pick);
-            settle(&frame, &now, false, false);
+            go_to(frame, state, GroupStep::Pick);
+            settle(frame, state, false, false);
         }
-    });
+    };
+    let (weak, now) = hold();
+    frame.on_escaped(move || back(&weak.unwrap(), &now));
+    let (weak, now) = hold();
+    screen.on_left(move || back(&weak.unwrap(), &now));
     let (weak, now) = hold();
     screen.on_moved(move |id: SharedString| {
         let hints = now.borrow().footer(GroupStep::Pick, &id);
@@ -801,6 +808,11 @@ impl Fixture {
             screen.set_field(Help {
                 label: now.say("field").into(),
                 description: now.lang.say("groups.field-text", &[("max", "100")]).into(),
+                cost: "".into(),
+            });
+            screen.set_back(Help {
+                label: now.say("back").into(),
+                description: now.say("back-text").into(),
                 cost: "".into(),
             });
             frame.set_hint(now.say("find").into());
@@ -1067,6 +1079,39 @@ fn groups_are_changed_with_the_mouse() {
     fixture.press(Key::Home);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["group into nowhere"]);
+}
+
+#[test]
+fn a_name_is_written_and_given_up_with_the_mouse() {
+    let fixture = Fixture::new();
+    fixture.go_to(12);
+    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.write("Lisbon in May");
+    fixture.click(&fixture.button("Back"));
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+    assert!(fixture.calls().is_empty());
+    assert_eq!(fixture.row(12).label, "Trip to Lisbon");
+
+    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.write("Recipes");
+    fixture.click(&fixture.button("Rename"));
+    assert_eq!(fixture.screen().get_step(), GroupStep::Name);
+    fixture.part(AccessibleRole::Text, &fixture.screen().get_refusal());
+    fixture.click(&fixture.part(AccessibleRole::TextInput, "Name"));
+    fixture.write("Lisbon in May");
+    fixture.click(&fixture.button("Rename"));
+    assert_eq!(fixture.calls(), ["renamed 12 to Lisbon in May"]);
+
+    // Nothing was written, so there is nothing to rename.
+    fixture.click(&fixture.button("Rename group, F2"));
+    fixture.click(&fixture.button("Rename"));
+    assert_eq!(fixture.calls(), ["kept"]);
+
+    fixture.click(&fixture.button("Delete group, Delete"));
+    fixture.click(&fixture.button("Back"));
+    assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
+    assert!(fixture.calls().is_empty());
+    assert!(fixture.frame.get_searching());
 }
 
 #[test]
@@ -1417,12 +1462,12 @@ fn the_focus_brings_a_control_into_view() {
     assert_eq!(fixture.described(), "Delete group");
     let last = area_of(&fixture.button("Delete group, Delete"));
     assert!(last.y > 49.0 && last.y + last.height <= end, "{last:?}");
-    // As far from the edge of the window as a marked row, which leaves room for the scroll mark.
-    assert_eq!(last.x + last.width, 480.0 - 8.0);
+    // Beside the scroll mark, not under it.
+    assert_eq!(last.x + last.width, 480.0 - 12.0);
 
     fixture.go_to(2);
     fixture.press(Key::Return);
-    for answer in ["No", "Yes"] {
+    for answer in ["No", "Yes", "Back"] {
         assert_eq!(fixture.described(), answer);
         let button = area_of(&fixture.button(answer));
         assert!(button.y > 49.0 && button.y + 28.0 <= end, "{button:?}");
