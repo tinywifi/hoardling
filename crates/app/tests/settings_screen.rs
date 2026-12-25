@@ -1927,6 +1927,28 @@ fn a_question_that_ends_by_itself_leaves_the_keyboard_in_its_field() {
 }
 
 #[test]
+fn a_yes_is_for_the_number_that_stands_there() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = hoarder();
+    // The sentence is the same for every number then.
+    fixture.keeper.borrow_mut().clips = |_| None;
+    fixture.tab_to("max-clips", "");
+    fixture.enter("500");
+    settle();
+    for _ in 0..3 {
+        fixture.press(Key::Backspace);
+    }
+    fixture.type_text("5");
+    fixture.press(Key::Tab);
+    fixture.press(Key::RightArrow);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5000));
+    settle();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.settings().max_clips, Some(5));
+}
+
+#[test]
 fn a_number_that_comes_later_is_read_before_it_is_answered() {
     i_slint_backend_testing::init_no_event_loop();
     let fixture = hoarder();

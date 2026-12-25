@@ -417,7 +417,8 @@ component Control inherits VerticalLayout {
 
     changed here => { if root.focused { Settings.enter(root.here); } }
     changed roll => { if root.focused { Settings.enter(root.here); } }
-    property <string> question: root.line.question;
+    // Without a count the words are the same for every number.
+    property <string> question: root.asks ? root.line.question + root.line.value : "";
     changed question => { Settings.shifts += 1; }
 
     if root.line.kind == SettingKind.switch: Switch {
