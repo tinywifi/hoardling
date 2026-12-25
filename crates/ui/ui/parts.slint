@@ -50,17 +50,26 @@ export component Calm inherits FocusScope {
     // The id of what is asked about belongs in it too. The same words about the next clip would be no
     // change, and then there is no pause.
     in property <string> page;
+    // For pages without a question. Whoever types a letter or moves with the arrow keys, Home or End has
+    // seen the change, so Enter works again from then on. Clicks still wait.
+    in property <bool> keys-go-on;
 
     // Also for a frame that takes keys before Slint sees them.
     out property <bool> fresh: true;
+    property <bool> gone-on;
     // The page that the key went down on, or none.
     property <int> began: -1;
 
     focus-on-click: false;
     focus-on-tab-navigation: false;
     capture-key-pressed(event) => {
+        // In the order of the keys, all letters stand between the blank and the arrows.
+        let goes-on = event.text > " " && event.text <= Key.RightArrow && event.text != Key.Delete;
+        if goes-on || event.text == Key.Home || event.text == Key.End {
+            root.gone-on = root.keys-go-on;
+        }
         if !event.repeat {
-            root.began = root.fresh ? -1 : Describe.turns;
+            root.began = root.fresh && !root.gone-on ? -1 : Describe.turns;
         }
         // A blank in a text confirms nothing. A text field takes Enter whatever is held with it.
         let confirms = event.text == Key.Return || (Keys.press(event) && !TextInputInterface.text-input-focused);
@@ -72,6 +81,7 @@ export component Calm inherits FocusScope {
     public function restart() {
         Describe.turn-page();
         root.fresh = true;
+        root.gone-on = false;
         pause.restart();
     }
 

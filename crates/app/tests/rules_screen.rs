@@ -205,18 +205,20 @@ const READY: [Ready; 10] = [
     leave_out(
         "passwords",
         concat!(
-            r"(?i)(?:\b|_)(?:password|passwort|kennwort|passphrase|passcode|passwd|pwd|pw)",
+            // The short ones are a part of other words, such as NOPASSWD in a list of rights.
+            r"(?i)(?:password|passwort|kennwort|passphrase|passcode|(?:\b|_)(?:passwd|pwd|pw))",
             r#"["']?\s*[:=]\s*\S"#,
             // Pins of a circuit have numbers too, but short ones.
             r#"|\bpin["']?\s*[:=]\s*["']?\d{4}"#,
         ),
-        "Password: tulip-49-harbour",
+        "Password: tulip",
     ),
     leave_out(
         "keys",
-        // The digit or capital sets them apart from names such as sk-estimator-html-doc-link.
+        // The digit or capital sets them apart from names such as sk-estimator-html.
         concat!(
-            r"\b(?:(?:sk-|[rs]k_live_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_",
+            r"\b(?:(?:sk-|[rs]k_live_|gh[pousr]_|github",
+            r"_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_",
             r"|GOCSPX-|AIza)[0-9A-Za-z_-]*[0-9A-Z][0-9A-Za-z_-]{15}",
             r"|A[KS]IA[0-9A-Z]{16}\b|SG\.[0-9A-Za-z_-]{22}\.|eyJ[0-9A-Za-z_-]{8,}\.eyJ)",
         ),
@@ -228,7 +230,7 @@ const READY: [Ready; 10] = [
             r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
             r"|PuTTY-User-Key-File-|---- BEGIN SSH2 ENCRYPTED PRIVATE KEY",
         ),
-        concat!("-----", "BEGIN PRIVATE KEY-----"),
+        concat!("-----BEGIN ", "PRIVATE KEY-----"),
     ),
     leave_out(
         "accounts",
@@ -255,6 +257,14 @@ const READY: [Ready; 10] = [
     ),
     clean("spaces", "\u{a0}", " ", "10\u{a0}000\u{a0}\u{20ac}"),
 ];
+
+/// Nobody would see the spaces at its ends.
+fn quoted(text: &str) -> String {
+    match text.trim() == text {
+        true => text.into(),
+        false => format!("\u{201c}{text}\u{201d}"),
+    }
+}
 
 fn say(lang: &Lang, key: &str) -> SharedString {
     say_with(lang, key, &[])
@@ -383,21 +393,27 @@ impl Rule {
         }
     }
 
+    /// It writes something else into copies, and does not only take from them.
+    fn rewrites(&self) -> bool {
+        matches!(self, Rule::Clean(rule) if !rule.pattern.is_empty() && !rule.replace.is_empty())
+    }
+
     fn write(&mut self, field: usize, text: &str) {
         let name = text.trim().to_string();
         let maybe = (!name.is_empty()).then(|| name.clone());
         match (self, field) {
             (Rule::Name(old), _) => *old = name,
-            // Spaces are a part of a pattern, and of what takes the place of a match.
-            (Rule::Pattern(rule), 0) => rule.pattern = text.into(),
+            // The end of a line that was pasted would keep it from ever matching.
+            (Rule::Pattern(rule), 0) => rule.pattern = name,
             (Rule::Pattern(rule), _) => rule.app = maybe,
             (Rule::Formats(rule), _) => rule.app = name,
-            (Rule::File(rule), 0) => rule.pattern = maybe.map(|_| text.into()),
+            (Rule::File(rule), 0) => rule.pattern = maybe,
             (Rule::File(rule), 1) => rule.app = maybe,
             (Rule::File(rule), _) => {
                 let names = name.split('/').map(str::trim).filter(|n| !n.is_empty());
                 rule.group = names.map(String::from).collect();
             }
+            // Here spaces can be what somebody wants to change.
             (Rule::Clean(rule), 0) => rule.pattern = text.into(),
             (Rule::Clean(rule), 1) => rule.replace = text.into(),
             (Rule::Clean(rule), _) => rule.app = maybe,
@@ -463,6 +479,35 @@ fn every_list() -> impl Iterator<Item = &'static str> {
 struct Kept {
     id: i32,
     rule: Rule,
+    /// Somebody added it and has not closed it on purpose since.
+    unfinished: bool,
+    /// The rule with a text that stood in a field when the window went away. It does not count until
+    /// it is handed over.
+    typed: Option<Rule>,
+}
+
+impl Kept {
+    /// It is on the screen but not in the settings. A new rule without a text is none yet. One for
+    /// clean-up would remove what it finds until its replacement is written, so it waits for that or
+    /// until somebody closes it and means it like this.
+    fn waits(&self) -> bool {
+        let removes = matches!(&self.rule, Rule::Clean(rule) if rule.replace.is_empty());
+        self.unfinished && (removes || self.rule.is_blank())
+    }
+
+    /// The rule with another text in one of its fields, or the key of the sentence that says why the
+    /// text is not taken.
+    fn with(&self, field: usize, text: &str) -> Result<Rule, &'static str> {
+        let mut rule = self.rule.clone();
+        rule.write(field, text);
+        // Only a new one may be without its text. What protected something would be gone otherwise.
+        let loses = !self.rule.lacks_something() && rule.lacks_something()
+            || !self.rule.is_blank() && rule.is_blank();
+        match loses && text.trim().is_empty() {
+            true => Err("rules.unfinished"),
+            false => Ok(rule),
+        }
+    }
 }
 
 /// The rule that was removed last.
@@ -484,10 +529,8 @@ struct Desk {
     /// not one that `waits`.
     rules: HashMap<&'static str, Vec<Kept>>,
     last_id: i32,
-    /// Somebody added it and is still in it.
-    new: Option<i32>,
-    /// What is wrong with it while it waits.
-    new_problem: SharedString,
+    /// What is wrong with those for clean-up that wait.
+    wrong: HashMap<i32, SharedString>,
     gone: Option<Gone>,
     clip: Option<Tested>,
     /// The test takes longer than until the next key.
@@ -540,8 +583,7 @@ impl Desk {
             loaded,
             rules: HashMap::new(),
             last_id: 0,
-            new: None,
-            new_problem: "".into(),
+            wrong: HashMap::new(),
             gone: None,
             clip: None,
             slow: false,
@@ -569,8 +611,7 @@ impl Desk {
         self.loaded.settings = settings;
         for list in every_list() {
             let old = self.rules.remove(list).unwrap_or_default();
-            let (waiting, mut old): (Vec<_>, Vec<_>) =
-                old.into_iter().partition(|kept| self.waits(list, kept));
+            let (waiting, mut old): (Vec<_>, Vec<_>) = old.into_iter().partition(Kept::waits);
             let mut rules = Vec::new();
             for rule in rules_of(&self.loaded.settings, list) {
                 let same = old.iter().position(|kept| kept.rule == rule);
@@ -579,6 +620,8 @@ impl Desk {
                     None => Kept {
                         id: self.next_id(),
                         rule,
+                        unfinished: false,
+                        typed: None,
                     },
                 });
             }
@@ -593,16 +636,10 @@ impl Desk {
         self.rules.get(list).map_or(&[], |rules| rules)
     }
 
-    /// A new rule without a text is none yet. One for clean-up would remove what it finds until its
-    /// replacement is written, so it waits until it is closed.
-    fn waits(&self, list: &str, kept: &Kept) -> bool {
-        self.new == Some(kept.id) && (kept.rule.is_blank() || list == "clean-replace")
-    }
-
     /// Those of the settings, at the places that `compiled` gives them.
     fn in_force(&self, list: &str) -> impl Iterator<Item = &Kept> {
         let all = self.all(list).iter();
-        all.filter(move |kept| !self.waits(list, kept))
+        all.filter(|kept| !kept.waits())
     }
 
     /// The list and the row of a rule. It may be gone.
@@ -613,9 +650,8 @@ impl Desk {
         })
     }
 
-    fn rule(&self, id: i32) -> Option<&Rule> {
-        let (list, at) = self.find(id)?;
-        Some(&self.all(list).get(at)?.rule)
+    fn kept_mut(&mut self, id: i32) -> Option<&mut Kept> {
+        self.rules.values_mut().flatten().find(|kept| kept.id == id)
     }
 
     /// Nothing that was removed before can be put back after it.
@@ -630,13 +666,23 @@ impl Desk {
             let rules = rules.collect();
             set_rules(&mut self.loaded.settings, list, rules);
         }
-        self.new_problem = "".into();
-        if let Some(Rule::Clean(rule)) = self.new.and_then(|id| self.rule(id)).cloned() {
-            let at = self.loaded.settings.clean_replace.len();
-            self.loaded.settings.clean_replace.push(rule);
+        let waiting = self.all("clean-replace").iter().filter(|kept| kept.waits());
+        let waiting: Vec<_> = waiting
+            .filter_map(|kept| match &kept.rule {
+                Rule::Clean(rule) => Some((kept.id, rule.clone())),
+                _ => None,
+            })
+            .collect();
+        self.wrong.clear();
+        if !waiting.is_empty() {
+            let first = self.loaded.settings.clean_replace.len();
+            let rules = waiting.iter().map(|(_, rule)| rule.clone());
+            self.loaded.settings.clean_replace.extend(rules);
             let compiled = compile(&self.loaded, &self.lang);
-            self.new_problem = problem(&compiled, "clean-replace", Some(at));
-            self.loaded.settings.clean_replace.pop();
+            let wrong = |at| problem(&compiled, "clean-replace", Some(at));
+            let places = waiting.iter().zip(first..);
+            self.wrong = places.map(|((id, _), at)| (*id, wrong(at))).collect();
+            self.loaded.settings.clean_replace.truncate(first);
         }
         self.compiled = compile(&self.loaded, &self.lang);
     }
@@ -723,12 +769,15 @@ impl Desk {
         let mut ready = READY.iter().filter(|ready| ready.list == list);
         match ready.find(|ready| ready.pattern == pattern) {
             Some(ready) => (say(&self.lang, &format!("ready-made.{}", ready.key)), false),
-            // Spaces alone would look like nothing.
-            None if pattern.trim().is_empty() && !pattern.is_empty() => {
-                (format!("\u{201c}{pattern}\u{201d}").into(), true)
-            }
-            None => (pattern.into(), true),
+            None => (quoted(pattern).into(), true),
         }
+    }
+
+    /// What a ready-made rule takes beyond its name.
+    fn also(&self, pattern: &str) -> Option<String> {
+        let is_it = |ready: &Ready| ready.key == "passwords" && ready.pattern == pattern;
+        let found = READY.iter().any(is_it);
+        found.then(|| say(&self.lang, "ready-made.passwords-also").into())
     }
 
     fn detail(&self, rule: &Rule) -> String {
@@ -736,17 +785,21 @@ impl Desk {
         let mut parts = Vec::new();
         let app = match rule {
             Rule::Name(_) => None,
-            Rule::Pattern(rule) => rule.app.as_ref(),
+            Rule::Pattern(rule) => {
+                parts.extend(self.also(&rule.pattern));
+                rule.app.as_ref()
+            }
             Rule::Clean(rule) => {
                 let text = rule.replace.as_str();
                 if rule.pattern.is_empty() {
                 } else if text.is_empty() {
                     parts.push(say(lang, "removed").to_string());
-                } else if text.trim().is_empty() {
+                } else if text.chars().all(|letter| letter == ' ') {
                     let spaces = text.chars().count() as u64;
                     parts.push(lang.count("rules-screen.spaces", spaces, &[]));
                 } else {
-                    parts.push(say_with(lang, "becomes", &[("text", text)]).to_string());
+                    let text = quoted(text);
+                    parts.push(say_with(lang, "becomes", &[("text", &text)]).to_string());
                 }
                 rule.app.as_ref()
             }
@@ -783,14 +836,27 @@ impl Desk {
         let mut places = 0..;
         let row = |kept: &Kept| {
             let (name, code) = self.name(&kept.rule);
+            let waits = kept.waits();
+            let wrong = match waits {
+                true => self.wrong.get(&kept.id).cloned().unwrap_or_default(),
+                false => problem(&self.compiled, list, places.next()),
+            };
             RuleRow {
                 id: kept.id,
                 name,
                 code,
-                detail: self.detail(&kept.rule).into(),
-                problem: match self.waits(list, kept) {
-                    true => self.new_problem.clone(),
-                    false => problem(&self.compiled, list, places.next()),
+                // One that waits removes nothing.
+                detail: match waits {
+                    true => "".into(),
+                    false => self.detail(&kept.rule).into(),
+                },
+                problem: match waits && wrong.is_empty() && self.open != kept.id {
+                    true => self.lang.say("rules.unfinished", &[]).into(),
+                    false => wrong,
+                },
+                pending: match kept.typed.is_some() && !waits {
+                    true => say(&self.lang, "pending"),
+                    false => "".into(),
                 },
             }
         };
@@ -810,7 +876,10 @@ impl Desk {
         left.map(|ready| ReadyRule {
             id: ready.key.into(),
             name: say(&self.lang, &format!("ready-made.{}", ready.key)),
-            sample: ready.sample.into(),
+            sample: match self.also(ready.pattern) {
+                Some(also) => format!("{}, {also}", ready.sample).into(),
+                None => ready.sample.into(),
+            },
         })
         .collect()
     }
@@ -871,6 +940,7 @@ impl Desk {
                 cost: "".into(),
             },
             value: value.into(),
+            pending: false,
             hint: match key {
                 "only-app" => say(lang, "every-app"),
                 _ => "".into(),
@@ -897,6 +967,15 @@ impl Desk {
                 _ => vec![field("app", name)],
             },
         }
+    }
+
+    /// Those of an open rule. What was typed before the window went away stands there again.
+    fn open_fields(&self, list: &str, kept: &Kept) -> Vec<RuleField> {
+        let mut rows = self.field_rows(list, kept.typed.as_ref().unwrap_or(&kept.rule));
+        for (row, old) in rows.iter_mut().zip(self.field_rows(list, &kept.rule)) {
+            row.pending = row.value != old.value;
+        }
+        rows
     }
 
     fn part_rows(&self, rule: &Rule) -> Vec<RuleSwitch> {
@@ -928,33 +1007,58 @@ impl Desk {
 
     /// The key of the sentence that says why the text is not taken.
     fn edit(&mut self, id: i32, field: usize, text: &str) -> Result<(), &'static str> {
-        let Some((list, at)) = self.find(id) else {
-            return Err("rules-screen.gone");
-        };
-        let Some(kept) = self.rules.get_mut(list).and_then(|rules| rules.get_mut(at)) else {
-            return Err("rules-screen.gone");
-        };
-        let mut rule = kept.rule.clone();
-        rule.write(field, text);
-        // Only a new one may be without its text. What protected something would be gone otherwise.
-        let loses = !kept.rule.lacks_something() && rule.lacks_something()
-            || !kept.rule.is_blank() && rule.is_blank();
-        if loses && text.trim().is_empty() {
-            return Err("rules.unfinished");
-        }
+        let kept = self.kept_mut(id).ok_or("rules-screen.gone")?;
+        let rule = kept.with(field, text)?;
+        kept.typed = None;
         if rule != kept.rule {
             kept.rule = rule;
-            self.change();
+            self.commit();
         }
         Ok(())
     }
 
-    fn switch_part(&mut self, id: i32, part: &str, on: bool) {
-        let Some((list, at)) = self.find(id) else {
+    /// The window went away while this text stands in a field. A new rule takes it, since the person
+    /// may be gone for good. One that is in force goes on as it was, because a letter typed over its
+    /// pattern can match nearly every copy. One for clean-up must not begin to change copies either.
+    fn look_away(&mut self, id: i32, field: usize, text: &str) {
+        let Some(kept) = self.kept_mut(id).filter(|kept| kept.unfinished) else {
             return;
         };
-        let kept = self.rules.get_mut(list).and_then(|rules| rules.get_mut(at));
-        let Some(Rule::Formats(rule)) = kept.map(|kept| &mut kept.rule) else {
+        if let Ok(rule) = kept.with(field, text)
+            && !rule.rewrites()
+        {
+            kept.typed = None;
+            kept.rule = rule;
+            self.commit();
+        }
+    }
+
+    /// Without Enter or Esc. What does not count yet stays with the rule.
+    fn put_aside(&mut self, id: i32, field: Option<usize>, text: &str) {
+        if let Some(field) = field {
+            self.look_away(id, field, text);
+        }
+        self.open = 0;
+        let Some(kept) = self.kept_mut(id) else {
+            return;
+        };
+        let typed = field.and_then(|field| kept.with(field, text).ok());
+        kept.typed = typed.filter(|rule| *rule != kept.rule);
+        kept.unfinished = kept.waits();
+        if kept.unfinished && kept.rule.is_blank() {
+            self.remove(id);
+        }
+    }
+
+    /// Back to the text that counts.
+    fn drop_typed(&mut self, id: i32) {
+        if let Some(kept) = self.kept_mut(id) {
+            kept.typed = None;
+        }
+    }
+
+    fn switch_part(&mut self, id: i32, part: &str, on: bool) {
+        let Some(Rule::Formats(rule)) = self.kept_mut(id).map(|kept| &mut kept.rule) else {
             return;
         };
         let (named, mut rest) = formats(rule);
@@ -982,19 +1086,24 @@ impl Desk {
         self.change();
     }
 
-    fn push(&mut self, list: &str, rule: Rule) -> i32 {
+    fn push(&mut self, list: &str, rule: Rule, unfinished: bool) -> i32 {
         let id = self.next_id();
         match self.rules.get_mut(list) {
-            Some(rules) => rules.push(Kept { id, rule }),
+            Some(rules) => rules.push(Kept {
+                id,
+                rule,
+                unfinished,
+                typed: None,
+            }),
             None => return 0,
         }
         id
     }
 
+    /// The screen opens it at once.
     fn add(&mut self, list: &str) -> i32 {
-        let id = self.push(list, Rule::new(list));
-        self.new = Some(id);
-        id
+        self.open = self.push(list, Rule::new(list), true);
+        self.open
     }
 
     fn take(&mut self, list: &str, key: &str) -> i32 {
@@ -1015,7 +1124,7 @@ impl Desk {
             }),
             _ => Rule::Pattern(PatternRule { pattern, app: None }),
         };
-        let id = self.push(list, rule);
+        let id = self.push(list, rule, false);
         self.change();
         id
     }
@@ -1024,16 +1133,15 @@ impl Desk {
         let Some((list, at)) = self.find(id) else {
             return;
         };
-        let was_new = self.new == Some(id);
-        if was_new {
-            self.new = None;
+        if self.open == id {
+            self.open = 0;
         }
         let Some(rules) = self.rules.get_mut(list) else {
             return;
         };
         let kept = rules.remove(at);
         // Of a new one without a text there is nothing to put back.
-        if !(was_new && kept.rule.is_blank()) {
+        if !(kept.unfinished && kept.rule.is_blank()) {
             self.gone = Some(Gone { list, at, kept });
             self.commit();
         }
@@ -1048,18 +1156,21 @@ impl Desk {
         }
     }
 
+    /// On purpose.
     fn close(&mut self, id: i32) {
         self.open = 0;
-        if self.new != Some(id) {
+        let Some(kept) = self.kept_mut(id) else {
             return;
-        }
-        if self.rule(id).is_some_and(Rule::is_blank) {
+        };
+        kept.typed = None;
+        if kept.unfinished && kept.rule.is_blank() {
             self.remove(id);
             return;
         }
-        self.new = None;
-        if matches!(self.rule(id), Some(Rule::Clean(_))) {
-            self.change();
+        let waited = kept.waits();
+        kept.unfinished = false;
+        if waited {
+            self.commit();
         }
     }
 
@@ -1221,10 +1332,11 @@ impl Desk {
         if self.switches.row_count() > 0 {
             bring(&self.switches, self.switch_rows(), |a, b| a.id == b.id);
         }
-        if let (Some((list, _)), Some(rule)) = (self.find(self.open), self.rule(self.open)) {
+        if let Some((list, at)) = self.find(self.open) {
+            let kept = &self.all(list)[at];
             let same = |a: &RuleField, b: &RuleField| a.help.label == b.help.label;
-            bring(&self.fields, self.field_rows(list, rule), same);
-            bring(&self.parts, self.part_rows(rule), |a, b| a.id == b.id);
+            bring(&self.fields, self.open_fields(list, kept), same);
+            bring(&self.parts, self.part_rows(&kept.rule), |a, b| a.id == b.id);
         }
         // Without the settings it is not known what to leave out, and no rule is to blame for that.
         let (paused, go_on) = match (self.loaded.pause_recording, self.compiled.paused()) {
@@ -1265,9 +1377,10 @@ impl Desk {
         // New ones, because the fields of another rule may have the same names.
         self.fields = Rc::default();
         self.parts = Rc::default();
-        if let (Some((list, _)), Some(rule)) = (self.find(id), self.rule(id)) {
-            self.fields.extend(self.field_rows(list, rule));
-            self.parts.extend(self.part_rows(rule));
+        if let Some((list, at)) = self.find(id) {
+            let kept = &self.all(list)[at];
+            self.fields.extend(self.open_fields(list, kept));
+            self.parts.extend(self.part_rows(&kept.rule));
         }
         rules.set_fields(self.fields.clone().into());
         rules.set_parts(self.parts.clone().into());
@@ -1377,7 +1490,10 @@ fn connect(frame: &Frame, desk: &Rc<RefCell<Desk>>) {
         desk.draw(&rules);
         id
     });
-    on!(on_opened, |desk, rules, id| desk.show_rule(&rules, id));
+    on!(on_opened, |desk, rules, id| {
+        desk.show_rule(&rules, id);
+        desk.draw(&rules);
+    });
     on!(on_edited, |desk, rules, id, field, text| {
         match desk.edit(id, field as usize, &text) {
             Ok(()) => {
@@ -1394,8 +1510,20 @@ fn connect(frame: &Frame, desk: &Rc<RefCell<Desk>>) {
         desk.switch_part(id, &part, on);
         desk.draw(&rules);
     });
+    on!(on_looked_away, |desk, rules, id, field, text| {
+        desk.look_away(id, field as usize, &text);
+        desk.draw(&rules);
+    });
+    on!(on_dropped, |desk, rules, id| {
+        desk.drop_typed(id);
+        desk.draw(&rules);
+    });
     on!(on_closed, |desk, rules, id| {
         desk.close(id);
+        desk.draw(&rules);
+    });
+    on!(on_put_aside, |desk, rules, id, field, text| {
+        desk.put_aside(id, usize::try_from(field).ok(), &text);
         desk.draw(&rules);
     });
     on!(on_removed, |desk, rules, id| {
@@ -1497,6 +1625,35 @@ impl Fixture {
         for _ in 0..count {
             self.press(key);
         }
+    }
+
+    /// The window goes away, and somebody comes back to the screen.
+    fn hide(&self) {
+        self.frame.invoke_leave();
+        self.frame.invoke_open();
+        turns();
+    }
+
+    /// To the first rule of a kind.
+    fn enter_list(&self, kind: &str) {
+        self.enter(kind);
+        if kind == "clean" {
+            self.times(CLEAN_SWITCHES.len(), Key::Tab);
+        }
+    }
+
+    /// What is saved of a text.
+    fn cleaned(&self, text: &str) -> String {
+        let desk = self.desk.borrow();
+        match desk.compiled.judge(typed(text), &from("Slack.exe")) {
+            Outcome::Save { cleaned, .. } => cleaned.unwrap_or(text.into()),
+            _ => panic!("no rule leaves it out"),
+        }
+    }
+
+    /// To the end of the text in a field. On a Mac the key End does not do that.
+    fn to_the_end(&self) {
+        self.press(Key::RightArrow);
     }
 
     fn write(&self, text: &str) {
@@ -1763,12 +1920,21 @@ fn a_ready_made_rule_needs_one_key() {
     assert_eq!(fixture.listed(), ["Card numbers"]);
     // It is offered no more, and the keys are on the new rule.
     assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 5);
+    // One says before and after that it takes more than its name tells.
+    let offer = fixture.part(AccessibleRole::Button, "Passwords with a label");
+    let sample = offer.accessible_description().unwrap();
+    assert_eq!(sample, "Password: tulip, also in code");
+    fixture.click(&offer);
+    let taken = "Passwords with a label, also in code";
+    fixture.click(&fixture.part(AccessibleRole::ListItem, taken));
+    fixture.click(&fixture.part(AccessibleRole::Button, "Remove"));
     fixture.press(Key::Delete);
     assert!(fixture.settings().skip_patterns.is_empty());
     assert_eq!(fixture.desk.borrow().ready("skip-patterns").len(), 6);
 }
 
-/// Invented texts in the shapes that a ready-made rule is for.
+/// Invented texts in the shapes that a ready-made rule is for. Those that look like keys are in two
+/// pieces, because the file would be refused wherever somebody searches for leaked keys.
 const FOUND: [(&str, &[&str]); 9] = [
     (
         "cards",
@@ -1799,35 +1965,46 @@ const FOUND: [(&str, &[&str]); 9] = [
             "\"password\": \"tulip-49\"",
             "PIN: 4711",
             "{\"pin\": \"471100\"}",
+            "PGPASSWORD=tulip",
+            "passwd: tulip",
+            "DB_PASSWD=tulip-49",
+            "dbPassword: tulip",
+            "\"dbPassword\": \"tulip\"",
             "user: mira\npwd: tulip",
         ],
     ),
     (
         "keys",
         &[
-            concat!("sk-p", "roj-Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0123456789"),
-            concat!("sk_l", "ive_51HxAbCdEfGhIjKlMnOpQrSt"),
+            concat!("sk-proj-", "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0123456789"),
+            concat!("sk_live_", "51HxAbCdEfGhIjKlMnOpQrSt"),
             concat!("ghp_", "16C7e42F292c6912E7710c838347Ae178B4a"),
-            concat!("gith", "ub_pat_11ABCDEFG0aBcDeFgHiJkLmNoPqRsTuVwXyZ"),
-            concat!("glpa", "t-Ab3dEf6hIj9kLmNoPqRs"),
-            concat!("xoxb", "-123456789012-1234567890123-AbCdEfGhIjKl"),
+            concat!("github", "_pat_11ABCDEFG0aBcDeFgHiJkLmNoPqRsTuVwXyZ"),
+            concat!("glpat-", "Ab3dEf6hIj9kLmNoPqRs"),
+            concat!("xoxb-", "123456789012-1234567890123-AbCdEfGhIjKl"),
             concat!("export AWS_ACCESS_KEY_ID=ASIA", "IOSFODNN7EXAMPLE"),
             concat!("npm_", "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ012345678"),
-            concat!("hf_A", "bCdEfGhIjKlMnOpQrStUvWxYz01234567"),
-            concat!("SG.A", "b3dEf6hIj9kLmNoPqRsTu.VwXyZ0123456789AbCdEfGhIjKlMnOpQrStUvWxYz01"),
-            concat!("GOCS", "PX-Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0"),
+            concat!("hf_", "AbCdEfGhIjKlMnOpQrStUvWxYz01234567"),
+            concat!(
+                "SG.",
+                "Ab3dEf6hIj9kLmNoPqRsTu.VwXyZ0123456789AbCdEfGhIjKlMnOpQrStUvWxYz01"
+            ),
+            concat!("GOCSPX-", "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0"),
             concat!("AIza", "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"),
-            concat!("Bearer eyJh", "bGciOiJIUzI1NiJ9.eyJzdWIiOiJtaXJhIn0.c2lnbmF0dXJl"),
+            concat!(
+                "Bearer eyJ",
+                "hbGciOiJIUzI1NiJ9.eyJzdWIiOiJtaXJhIn0.c2lnbmF0dXJl"
+            ),
         ],
     ),
     (
         "private-keys",
         &[
-            concat!("-----", "BEGIN RSA PRIVATE KEY-----"),
-            concat!("-----", "BEGIN OPENSSH PRIVATE KEY-----"),
-            concat!("-----", "BEGIN PGP PRIVATE KEY BLOCK-----"),
+            concat!("-----BEGIN ", "RSA PRIVATE KEY-----"),
+            concat!("-----BEGIN ", "OPENSSH PRIVATE KEY-----"),
+            concat!("-----BEGIN ", "PGP PRIVATE KEY BLOCK-----"),
             "PuTTY-User-Key-File-3: ssh-ed25519",
-            concat!("----", " BEGIN SSH2 ENCRYPTED PRIVATE KEY ----"),
+            concat!("---- BEGIN ", "SSH2 ENCRYPTED PRIVATE KEY ----"),
         ],
     ),
     (
@@ -1850,7 +2027,7 @@ const FOUND: [(&str, &[&str]); 9] = [
 ];
 
 /// Ordinary texts that no ready-made rule touches.
-const LEFT_ALONE: [&str; 32] = [
+const LEFT_ALONE: [&str; 35] = [
     "Could we move Thursday's call to 3 pm? The room is booked until half past two.",
     "Order 492817 arrives on 2026-12-28",
     "2026-12-25 14:02:11.482915",
@@ -1873,7 +2050,10 @@ const LEFT_ALONE: [&str; 32] = [
     "Pin: 3 (GPIO 17)",
     "const int LED_PIN = 13;",
     "Spin: 4500 rpm",
-    "sk-estimator-html-doc-link",
+    "ppw = 2",
+    "%sudo ALL=(ALL) NOPASSWD: ALL",
+    "mira ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx",
+    concat!("sk-", "estimator-html-doc-link"),
     "npm_config_user_agent_is_set",
     "hf_text_generation_pipeline",
     "ASIA-PACIFIC-REGION-2026.xlsx",
@@ -1887,10 +2067,11 @@ const LEFT_ALONE: [&str; 32] = [
 
 /// Ordinary texts that one takes all the same. A pattern that spares them would miss more of what it
 /// is for, or nobody could read it.
-const KNOWN: [(&str, &str); 5] = [
+const KNOWN: [(&str, &str); 6] = [
     ("120000", "codes"),
     ("251225", "codes"),
     ("password: string", "passwords"),
+    ("showPassword: boolean", "passwords"),
     ("5000 6000 7000 8000", "cards"),
     ("JD01 1600 0061 2345 6789", "accounts"),
 ];
@@ -2044,7 +2225,7 @@ fn a_rule_that_cannot_be_used_says_so_where_it_is() {
     fixture.enter("apps");
     fixture.times(3, Key::DownArrow);
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.times(8, Key::Backspace);
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().skip_apps[3], "backup.exe");
@@ -2127,7 +2308,7 @@ fn a_rule_is_known_by_its_id_and_not_by_its_row() {
     fixture.enter("text");
     fixture.times(2, Key::DownArrow);
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.write("x");
 
     // Another window or the settings file puts one before it.
@@ -2164,7 +2345,7 @@ fn what_was_typed_is_handed_over_before_the_page_changes() {
     let fixture = Fixture::new(lived_in());
     fixture.enter("apps");
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.write("2");
     fixture.click(&fixture.part(AccessibleRole::ListItem, "Text, 3 rules"));
     assert_eq!(fixture.settings().skip_apps[0], "KeePassXC.exe2");
@@ -2174,7 +2355,7 @@ fn what_was_typed_is_handed_over_before_the_page_changes() {
     fixture.enter("text");
     fixture.times(2, Key::DownArrow);
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.write("s");
     fixture.click(&fixture.part(AccessibleRole::ListItem, "Card numbers"));
     let patterns = fixture.settings().skip_patterns;
@@ -2401,11 +2582,13 @@ fn the_test_shows_the_cleaned_text_and_what_was_not_checked() {
     let link = "https://www.bahn.de/buchung?from=Berlin&utm_source=newsletter";
     fixture.test(typed(link), from("firefox.exe"));
     assert!(fixture.says("https://www.bahn.de/buchung?from=Berlin"));
+    assert!(fixture.says("the text that is saved") && fixture.says("not checked"));
+    // The font decides whether they are in sight before.
+    fixture.press(Key::PageDown);
     let desk = fixture.desk.borrow();
     for note in ["rules.note-no-title", "rules.note-app-only"] {
         assert!(fixture.says(&desk.lang.say(note, &[])), "{note}");
     }
-    assert!(fixture.says("the text that is saved") && fixture.says("not checked"));
 }
 
 #[test]
@@ -2488,15 +2671,33 @@ fn everything_stays_inside_the_smallest_window() {
     let mut settings = lived_in();
     settings.skip_patterns.push(pattern(&"longword".repeat(60)));
     settings.skip_apps[0] = format!("C:\\Program Files\\{}", "Long Name ".repeat(30));
+    settings.skip_patterns.push(pattern("(?i)w{9,}"));
     let fixture = Fixture::new(settings);
-    fixture.resize(480.0, 260.0);
+    let is_inside = |width: f32, page: &str| {
+        for element in ElementQuery::from_root(&fixture.frame).find_all() {
+            let end = element.absolute_position().x + element.size().width;
+            assert!(
+                end <= width + 1.0,
+                "{page}: {:?} ends at {end}",
+                element.id()
+            );
+        }
+    };
+    // Words without a space, one that matches and one in a text that is changed.
+    let word = "w".repeat(600);
+    let address = format!("https://a.org/{}?utm_source=news", "x".repeat(600));
+    for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
+        fixture.resize(width, height);
+        for text in [&word, &address] {
+            fixture.test(typed(text), from("Slack.exe"));
+            is_inside(width, &fixture.rules().get_verdict());
+        }
+        assert!(!fixture.rules().get_result().is_empty());
+    }
     for kind in 0..=TEST {
         fixture.press(Key::Home);
         fixture.times(kind, Key::DownArrow);
-        for element in ElementQuery::from_root(&fixture.frame).find_all() {
-            let end = element.absolute_position().x + element.size().width;
-            assert!(end <= 481.0, "{kind}: {:?} ends at {end}", element.id());
-        }
+        is_inside(480.0, &kind.to_string());
     }
     // Each row that the keys are on is there with all of its height.
     for (kind, lists) in KINDS {
@@ -2665,7 +2866,7 @@ fn a_removed_rule_can_be_put_back() {
     assert_eq!(fixture.settings(), lived_in());
     assert_eq!(fixture.spot(), RuleSpot::Rule);
 
-    // Another kind in between does not matter, but the next change does.
+    // Neither another kind in between nor another text matters, but the next change does.
     fixture.press(Key::Delete);
     let undo = "Removed \u{201c}mstsc.exe\u{201d}. Undo";
     fixture.enter("text");
@@ -2675,19 +2876,22 @@ fn a_removed_rule_can_be_put_back() {
     fixture.write("Signal.exe");
     assert!(is_there(undo));
     fixture.press(Key::Return);
+    assert!(is_there(undo));
+    fixture.press(Key::Delete);
+    let undo = "Removed \u{201c}Signal.exe\u{201d}. Undo";
+    assert!(is_there(undo));
+    fixture.enter("clean");
+    fixture.press(" ");
+    fixture.enter("apps");
     assert!(!is_there(undo));
 
     fixture.press(Key::Delete);
-    assert!(is_there("Removed \u{201c}Signal.exe\u{201d}. Undo"));
+    let undo = "Removed \u{201c}1Password.exe\u{201d}. Undo";
+    assert!(is_there(undo));
     fixture.frame.invoke_leave();
     fixture.frame.invoke_open();
     turns();
-    assert!(
-        !fixture
-            .labels(AccessibleRole::Button)
-            .iter()
-            .any(|b| b.ends_with("Undo"))
-    );
+    assert!(!is_there(undo));
 
     // What an open rule holds comes back with it.
     fixture.enter("formats");
@@ -2700,12 +2904,128 @@ fn a_removed_rule_can_be_put_back() {
 }
 
 #[test]
+fn undo_works_while_another_rule_holds_a_change() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    fixture.press(Key::Delete);
+    fixture.press(Key::Return);
+    fixture.write("x");
+    fixture.click(&fixture.pointer_word("Undo"));
+    let expected = ["KeePassXC.exe", "x", "mstsc.exe"];
+    assert_eq!(fixture.settings().skip_apps, expected);
+
+    // Neither does a new one for clean-up that somebody closes, which brings it into force.
+    let patterns = || -> Vec<String> {
+        let rules = fixture.settings().clean_replace.into_iter();
+        rules.map(|rule| rule.pattern).collect()
+    };
+    let add = |text: &str| {
+        fixture.press(Key::Home);
+        fixture.press(Key::Return);
+        fixture.write(text);
+    };
+    fixture.enter_list("clean");
+    fixture.press(Key::Delete);
+    add("teh");
+    fixture.press(Key::Return);
+    fixture.press(Key::Escape);
+    assert_eq!(patterns(), ["teh"]);
+    fixture.click(&fixture.pointer_word("Undo"));
+    assert_eq!(patterns(), [ready("quotes").pattern, "teh"]);
+    // The click itself only puts it aside.
+    fixture.press(Key::Delete);
+    add("tha");
+    fixture.click(&fixture.pointer_word("Undo"));
+    assert_eq!(patterns(), [ready("quotes").pattern, "teh"]);
+    fixture.part(AccessibleRole::ListItem, "tha");
+}
+
+#[test]
+fn a_second_delete_spares_the_next_rule() {
+    let fixture = Fixture::new(lived_in());
+    fixture.frame.global::<Keys>().set_is_mac(true);
+    fixture.enter("apps");
+    for key in [Key::Delete, Key::Backspace] {
+        for pause in [0, 120, 300] {
+            fixture.press(key);
+            wait(pause);
+            fixture.hit(key);
+            assert_eq!(fixture.settings().skip_apps, ["1Password.exe", "mstsc.exe"]);
+            fixture.click(&fixture.pointer_word("Undo"));
+            assert_eq!(fixture.settings(), lived_in());
+        }
+    }
+}
+
+#[test]
+fn undo_goes_when_the_list_changes() {
+    let fixture = Fixture::new(lived_in());
+    let is_there = || {
+        let buttons = fixture.labels(AccessibleRole::Button);
+        buttons.iter().any(|button| button.ends_with("Undo"))
+    };
+    fixture.enter("apps");
+    fixture.press(Key::Delete);
+    assert!(is_there());
+    // Somebody has put it back in the settings file.
+    fixture.change_elsewhere(lived_in());
+    assert!(!is_there());
+
+    fixture.enter("text");
+    fixture.press(Key::Delete);
+    assert!(is_there());
+    fixture.click(&fixture.part(AccessibleRole::Button, "Card numbers"));
+    assert!(!is_there());
+    let names = ["Codes of six digits", r"\bACME-\d{5}\b", "Card numbers"];
+    assert_eq!(fixture.listed(), names);
+}
+
+#[test]
+fn a_quick_writer_loses_no_enter() {
+    let fixture = Fixture::new(Settings::default());
+    for pause in [150, 200, 240] {
+        fixture.change_elsewhere(Settings::default());
+        fixture.enter("apps");
+        fixture.press(Key::Return);
+        let quick = |key: SharedString| {
+            wait(pause);
+            fixture.hit(key);
+        };
+        let write = |name: &str| name.chars().for_each(|letter| quick(letter.into()));
+        write("Signal.exe");
+        quick(Key::Return.into());
+        quick(Key::Home.into());
+        quick(Key::Return.into());
+        write("Discord.exe");
+        quick(Key::Return.into());
+        let expected = ["Signal.exe", "Discord.exe"];
+        assert_eq!(fixture.settings().skip_apps, expected, "{pause} ms");
+    }
+}
+
+#[test]
+fn enter_after_a_correction_is_not_lost() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.press(Key::Backspace);
+    fixture.press(Key::Return);
+    assert!(fixture.says(&fixture.rules().get_refusal()));
+    // The sentence goes, and what stands below it moves up.
+    fixture.hit("x");
+    assert!(!fixture.says(&fixture.rules().get_refusal()));
+    fixture.hit(Key::Return);
+    assert_eq!(fixture.settings().skip_apps[0], "x");
+    assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 0);
+}
+
+#[test]
 fn the_key_that_deletes_letters_spares_the_rule() {
     let fixture = Fixture::new(lived_in());
     fixture.frame.global::<Keys>().set_is_mac(true);
     fixture.enter("apps");
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.hit(Key::Backspace);
     fixture.hit(Key::Return);
     fixture.hit(Key::Backspace);
@@ -2840,8 +3160,19 @@ fn an_existing_rule_refuses_an_empty_text() {
         assert!(fixture.says(&missing), "{kind}");
         assert_eq!(fixture.settings(), lived_in());
     }
-    // And when the window goes away.
+    // Also if a click leads to another kind, until the next step in a list.
     fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.press(Key::Backspace);
+    fixture.click(&fixture.part(AccessibleRole::ListItem, "Text, 3 rules"));
+    assert!(!fixture.says(&missing));
+    fixture.enter("apps");
+    assert!(fixture.says(&missing));
+    fixture.press(Key::Return);
+    fixture.press(Key::Escape);
+    assert!(!fixture.says(&missing));
+
+    // And when the window goes away.
     fixture.press(Key::Return);
     fixture.press(Key::Backspace);
     fixture.frame.invoke_leave();
@@ -2856,6 +3187,17 @@ fn an_existing_rule_refuses_an_empty_text() {
     fixture.press(Key::Backspace);
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().skip_patterns[2].app, None);
+
+    // Unless there is nothing else in the rule.
+    let mut settings = lived_in();
+    settings.skip_patterns[2].pattern = "".into();
+    fixture.change_elsewhere(settings.clone());
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    fixture.press(Key::Backspace);
+    fixture.press(Key::Return);
+    assert!(fixture.says(&missing));
+    assert_eq!(fixture.settings(), settings);
 }
 
 #[test]
@@ -2964,6 +3306,58 @@ fn rules_that_change_elsewhere_keep_their_ids() {
 }
 
 #[test]
+fn a_change_elsewhere_spares_the_rule_that_is_being_added() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Return);
+    fixture.write("Disc");
+    let mut settings = fixture.settings();
+    settings.skip_apps.push("Signal.exe".into());
+    assert!(!fixture.change_elsewhere(settings.clone()));
+    fixture.write("ord.exe");
+    fixture.press(Key::Return);
+    settings.skip_apps.push("Discord.exe".into());
+    assert_eq!(fixture.settings(), settings);
+
+    // One that was removed while it was open is open no more, so nothing has to open again.
+    fixture.press(Key::Return);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.spot(), RuleSpot::Remove);
+    fixture.press(Key::Return);
+    assert!(!fixture.change_elsewhere(fixture.settings()));
+}
+
+#[test]
+fn the_end_of_a_pasted_line_is_no_part_of_a_pattern() {
+    let fixture = Fixture::new(Settings::default());
+    let write = |list: &str, field, text: &str| {
+        let id = fixture.desk.borrow_mut().add(list);
+        assert!(fixture.rules().invoke_edited(id, field, text.into()));
+        fixture.rules().invoke_closed(id);
+    };
+    // A field makes a blank of the end of a line.
+    write("skip-patterns", 0, "ACME secret\r ");
+    let desk = fixture.desk.borrow();
+    let outcome = desk
+        .compiled
+        .judge(typed("ACME secret"), &from("excel.exe"));
+    assert!(matches!(outcome, Outcome::LeftOut { .. }));
+    drop(desk);
+    write("file-rules", 0, " invoice ");
+    let file = &fixture.settings().file_rules[0];
+    assert_eq!(file.pattern.as_deref(), Some("invoice"));
+
+    // For clean-up it is, and can be seen.
+    for (text, name) in [("a ", "\u{201c}a \u{201d}"), (" a", "\u{201c} a\u{201d}")] {
+        write("clean-replace", 0, text);
+        let desk = fixture.desk.borrow();
+        let rule = &desk.all("clean-replace").last().unwrap().rule;
+        assert_eq!(desk.name(rule).0, name);
+    }
+}
+
+#[test]
 fn spaces_belong_to_a_pattern_and_not_to_a_name() {
     let mut settings = lived_in();
     settings.clean_links = false;
@@ -2996,19 +3390,28 @@ fn spaces_belong_to_a_pattern_and_not_to_a_name() {
         }))
     };
     assert_eq!(spaces(4), "becomes 4 spaces");
+    // Pasted with the end of its line, and with a space that somebody forgot.
+    for (replace, shown) in [("the\r ", "the\r "), (" the", " the"), ("\r", "\r")] {
+        let detail = desk.detail(&Rule::Clean(CleanReplace {
+            pattern: "teh".into(),
+            replace: replace.into(),
+            app: None,
+        }));
+        assert_eq!(detail, format!("becomes \u{201c}{shown}\u{201d}"));
+    }
     drop(desk);
 
     // The space at the end of a ready-made one survives a change.
     fixture.press(Key::UpArrow);
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.write("x");
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().clean_replace[0].pattern, r"(?m)^\$ x");
 }
 
 #[test]
-fn a_new_clean_up_rule_waits_until_it_is_closed() {
+fn a_new_clean_up_rule_waits_for_its_replacement() {
     let fixture = Fixture::new(Settings::default());
     fixture.enter("clean");
     fixture.times(CLEAN_SWITCHES.len(), Key::Tab);
@@ -3026,7 +3429,7 @@ fn a_new_clean_up_rule_waits_until_it_is_closed() {
     fixture.press(Key::Backtab);
     let field = fixture.part(AccessibleRole::TextInput, "Pattern");
     assert_eq!(field.accessible_value().unwrap(), "teh (");
-    fixture.press(Key::End);
+    fixture.to_the_end();
     fixture.times(2, Key::Backspace);
     fixture.press(Key::Return);
     assert!(!wrong(&fixture));
@@ -3037,13 +3440,301 @@ fn a_new_clean_up_rule_waits_until_it_is_closed() {
             _ => panic!("no rule leaves it out"),
         }
     };
-    // Without its replacement it would only remove.
+    // Without it the rule would only remove.
     assert_eq!(cleaned(&fixture), None);
     fixture.write("the");
     fixture.press(Key::Return);
-    assert_eq!(cleaned(&fixture), None);
-    fixture.press(Key::Escape);
     assert_eq!(cleaned(&fixture).as_deref(), Some("the cat"));
+    fixture.press(Key::Backtab);
+    fixture.to_the_end();
+    fixture.times(3, Key::Backspace);
+    fixture.press(Key::Return);
+    assert_eq!(cleaned(&fixture), None);
+    // Whoever closes it means it like this.
+    fixture.press(Key::Escape);
+    assert_eq!(cleaned(&fixture).as_deref(), Some(" cat"));
+}
+
+#[test]
+fn a_clean_up_rule_without_its_replacement_is_only_put_aside() {
+    let fixture = Fixture::new(Settings::default());
+    let missing = fixture.desk.borrow().lang.say("rules.unfinished", &[]);
+    let begin = |text: &str| {
+        fixture.enter_list("clean");
+        fixture.press(Key::Home);
+        fixture.press(Key::Return);
+        fixture.write(text);
+    };
+    let is_unfinished = |name: &str, way: &str| {
+        let row = fixture.part(AccessibleRole::ListItem, name);
+        let about = row.accessible_description().unwrap();
+        assert_eq!(about, missing.as_str(), "{way}");
+        assert!(fixture.says(&missing), "{way}");
+        assert!(fixture.settings().clean_replace.is_empty(), "{way}");
+        row
+    };
+    let click = |role, label: &str| fixture.click(&fixture.part(role, label));
+    let ways: [(&str, &dyn Fn()); 6] = [
+        ("hidden", &|| fixture.hide()),
+        ("opened anew", &|| {
+            fixture.frame.invoke_open();
+            turns();
+        }),
+        ("behind and then hidden", &|| {
+            fixture.send(WindowEvent::WindowActiveChanged(false));
+            fixture.frame.invoke_leave();
+            fixture.send(WindowEvent::WindowActiveChanged(true));
+            fixture.frame.invoke_open();
+        }),
+        ("another kind", &|| {
+            click(AccessibleRole::ListItem, "Text, 0 rules");
+        }),
+        ("another rule", &|| {
+            click(AccessibleRole::Button, "Add a pattern");
+        }),
+        ("back with Shift and Tab", &|| fixture.press(Key::Backtab)),
+    ];
+    for (way, go) in ways {
+        begin(r"\d");
+        go();
+        assert_eq!(fixture.cleaned("Room 41"), "Room 41", "{way}");
+        fixture.enter_list("clean");
+        fixture.click(&is_unfinished(r"\d", way));
+        // It is being filled in now.
+        assert!(!fixture.says(&missing), "{way}");
+        fixture.press(Key::Return);
+        fixture.write("#");
+        fixture.press(Key::Return);
+        assert_eq!(fixture.cleaned("Room 41"), "Room ##", "{way}");
+        fixture.press(Key::Escape);
+        fixture.press(Key::Delete);
+        assert_eq!(fixture.listed(), [""; 0], "{way}");
+    }
+
+    // Half of a replacement is none either.
+    begin("teh");
+    fixture.press(Key::Return);
+    fixture.write("t");
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    assert_eq!(fixture.cleaned("teh cat"), "teh cat");
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.write("h");
+    fixture.hide();
+    assert_eq!(fixture.cleaned("teh cat"), "teh cat");
+    fixture.enter_list("clean");
+    is_unfinished("teh", "half");
+    fixture.press(Key::Return);
+    let field = fixture.part(AccessibleRole::TextInput, "Replace with");
+    assert_eq!(field.accessible_value().unwrap(), "th");
+    fixture.write("e");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.cleaned("teh cat"), "the cat");
+    fixture.press(Key::Escape);
+    fixture.press(Key::Delete);
+
+    // "Undo" brings back what was there, and that did not count.
+    begin("teh");
+    fixture.press(Key::Return);
+    fixture.times(2, Key::Tab);
+    assert_eq!(fixture.spot(), RuleSpot::Remove);
+    fixture.press(Key::Return);
+    fixture.click(&fixture.pointer_word("Undo"));
+    assert_eq!(fixture.cleaned("teh cat"), "teh cat");
+    is_unfinished("teh", "undone");
+    // A click on its row closes it as Enter and Esc do.
+    fixture.press(Key::Return);
+    click(AccessibleRole::ListItem, "teh");
+    assert_eq!(fixture.cleaned("teh cat"), " cat");
+    assert!(!fixture.says(&missing));
+
+    // A space is a replacement, and counts while the rule is still open.
+    begin("_");
+    fixture.press(Key::Return);
+    fixture.write(" ");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.spot(), RuleSpot::Inside);
+    assert_eq!(fixture.cleaned("a_b"), "a b");
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    assert_eq!(fixture.cleaned("a_b"), "a b");
+}
+
+#[test]
+fn a_change_does_not_count_because_the_window_goes() {
+    let fixture = Fixture::new(lived_in());
+    let pending = say(&fixture.desk.borrow().lang, "pending");
+    type Case = (&'static str, usize, usize, &'static str, fn(&mut Settings));
+    // The kind, the rule, the field, its label, and the settings with the change.
+    let cases: [Case; 8] = [
+        ("apps", 0, 0, "App", |s| s.skip_apps[0] = "t".into()),
+        ("text", 2, 0, "Pattern", |s| {
+            s.skip_patterns[2].pattern = "t".into();
+        }),
+        ("text", 2, 1, "Only in this app", |s| {
+            s.skip_patterns[2].app = Some("t".into());
+        }),
+        ("formats", 1, 0, "App", |s| {
+            s.app_formats[1].app = "t".into()
+        }),
+        ("groups", 0, 0, "Pattern", |s| {
+            s.file_rules[0].pattern = Some("t".into());
+        }),
+        ("groups", 0, 2, "Group", |s| {
+            s.file_rules[0].group = strings(&["t"]);
+        }),
+        ("clean", 0, 0, "Pattern", |s| {
+            s.clean_replace[0].pattern = "t".into();
+        }),
+        ("clean", 0, 1, "Replace with", |s| {
+            s.clean_replace[0].replace = "t".into();
+        }),
+    ];
+    for (kind, rule, field, label, change) in cases {
+        let what = format!("{label} of {kind}");
+        let stands = || {
+            let field = fixture.part(AccessibleRole::TextInput, label);
+            let value = field.accessible_value().unwrap().to_string();
+            (value, fixture.spot())
+        };
+        let go = || {
+            fixture.enter_list(kind);
+            fixture.times(rule, Key::DownArrow);
+        };
+        let write = || {
+            fixture.press(Key::Return);
+            fixture.times(field, Key::Return);
+            let old = stands().0;
+            fixture.write("t");
+            old
+        };
+        let draft = ("t".to_string(), RuleSpot::Draft);
+        go();
+        let old = write();
+        // Behind another window it stays where it is.
+        fixture.send(WindowEvent::WindowActiveChanged(false));
+        assert_eq!(fixture.settings(), lived_in(), "{what}");
+        fixture.send(WindowEvent::WindowActiveChanged(true));
+        assert_eq!(stands(), draft, "{what}");
+        // Hidden, and once more without a look at it.
+        fixture.hide();
+        fixture.hide();
+        assert_eq!(fixture.settings(), lived_in(), "{what}");
+        go();
+        assert!(fixture.says(&pending), "{what}");
+        fixture.press(Key::Return);
+        assert!(!fixture.says(&pending), "{what}");
+        assert_eq!(stands(), draft, "{what}");
+        // Hidden while it stands there again.
+        fixture.hide();
+        go();
+        assert!(fixture.says(&pending), "{what}");
+        // Esc gives it up, and the next one closes the rule.
+        fixture.press(Key::Return);
+        fixture.press(Key::Escape);
+        assert_eq!(stands(), (old, RuleSpot::Inside), "{what}");
+        fixture.press(Key::Escape);
+        assert_eq!(fixture.spot(), RuleSpot::Rule, "{what}");
+        assert!(!fixture.says(&pending), "{what}");
+        fixture.hide();
+        go();
+        assert!(!fixture.says(&pending), "{what}");
+        assert_eq!(fixture.settings(), lived_in(), "{what}");
+        // Enter brings it into force.
+        write();
+        fixture.hide();
+        go();
+        fixture.press(Key::Return);
+        fixture.press(Key::Return);
+        let mut changed = lived_in();
+        change(&mut changed);
+        assert_eq!(fixture.settings(), changed, "{what}");
+        fixture.hide();
+        go();
+        assert!(!fixture.says(&pending), "{what}");
+        fixture.change_elsewhere(lived_in());
+    }
+}
+
+#[test]
+fn a_change_that_waits_is_handed_over_like_any_text() {
+    let fixture = Fixture::new(lived_in());
+    let pending = say(&fixture.desk.borrow().lang, "pending");
+    let acme = r"\bACME-\d{5}\b";
+    let row = format!("{acme}, only in Slack.exe");
+    let pattern = || fixture.settings().skip_patterns[2].pattern.clone();
+    let go = || {
+        fixture.enter("text");
+        fixture.times(2, Key::DownArrow);
+    };
+    let put_aside = || {
+        go();
+        fixture.press(Key::Return);
+        fixture.write("t");
+        fixture.hide();
+        go();
+        assert_eq!(pattern(), acme);
+        assert!(fixture.says(&pending));
+    };
+    let click = |label: &str| fixture.click(&fixture.part(AccessibleRole::ListItem, label));
+    let ways: [(&str, &dyn Fn()); 6] = [
+        ("t", &|| fixture.press(Key::Tab)),
+        ("t", &|| fixture.press(Key::Backtab)),
+        ("t", &|| click(&row)),
+        ("t", &|| click("Card numbers")),
+        ("t", &|| click("Formats, 2 rules")),
+        // The caret is behind it.
+        ("tu", &|| {
+            fixture.write("u");
+            fixture.press(Key::Return);
+        }),
+    ];
+    for (at, (expected, go_on)) in ways.into_iter().enumerate() {
+        put_aside();
+        fixture.press(Key::Return);
+        go_on();
+        assert_eq!(pattern(), expected, "way {at}");
+        fixture.enter("text");
+        assert!(!fixture.says(&pending), "way {at}");
+        fixture.change_elsewhere(lived_in());
+    }
+
+    // It stays with its rule when others change, and when the rule goes and comes back.
+    put_aside();
+    let mut settings = lived_in();
+    settings.skip_patterns.remove(0);
+    fixture.change_elsewhere(settings.clone());
+    assert!(fixture.says(&pending));
+    fixture.press(Key::Delete);
+    assert!(!fixture.says(&pending));
+    fixture.click(&fixture.pointer_word("Undo"));
+    assert!(fixture.says(&pending));
+    assert_eq!(fixture.settings(), settings);
+    fixture.change_elsewhere(lived_in());
+
+    // A window that is behind another one can hide too.
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.write("t");
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    fixture.frame.invoke_leave();
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    fixture.frame.invoke_open();
+    fixture.enter("apps");
+    assert!(fixture.says(&pending));
+    // The rule goes on as it was, so nothing is wrong with it.
+    let row = fixture.part(AccessibleRole::ListItem, "KeePassXC.exe");
+    assert_eq!(row.accessible_description().unwrap(), pending);
+    fixture.part(AccessibleRole::ListItem, "Apps and windows, 4 rules");
+    assert_eq!(fixture.settings(), lived_in());
+
+    // Nothing at all is no text to keep.
+    fixture.press(Key::Return);
+    fixture.press(Key::Escape);
+    fixture.write("x");
+    fixture.press(Key::Backspace);
+    fixture.hide();
+    fixture.enter("apps");
+    assert!(!fixture.says(&pending));
+    assert_eq!(fixture.settings(), lived_in());
 }
 
 #[test]
@@ -3229,8 +3920,8 @@ fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
     picture.write_image_data(&bytes).unwrap();
 }
 
-/// Whether the row of pixels at `middle` ends with an ellipsis, which has nothing but its dots at
-/// the foot of the letters.
+/// Whether the row of pixels at `middle` ends with an ellipsis, whose dots are lower than any letter
+/// is high.
 fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, across: Range<f32>, middle: f32) -> bool {
     let rows = middle as usize - 7..middle as usize + 7;
     // Between two letters or lines, whatever stands there.
@@ -3246,9 +3937,8 @@ fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, across: Range<f32>, middl
     let Some(&(last, ..)) = inked.last() else {
         return false;
     };
-    let bottom = inked.iter().map(|(_, _, low)| *low).max().unwrap();
     let mut end = inked.iter().filter(|(x, ..)| x + 6 > last);
-    end.all(|(_, top, _)| top + 3 > bottom)
+    end.all(|(_, top, low)| low - top < 4)
 }
 
 #[test]
@@ -3329,6 +4019,38 @@ fn pictures() {
         settings.skip_apps.push("backup.exe --quiet".into());
         settings.skip_patterns.insert(1, pattern("(salary|bonus"));
         settings
+    };
+    let keys = || {
+        let mut settings = lived_in();
+        settings.skip_patterns.push(pattern(ready("keys").pattern));
+        settings
+    };
+    let spaced = || {
+        let mut settings = lived_in();
+        settings.clean_replace.push(CleanReplace {
+            pattern: "tel. ".into(),
+            replace: "phone ".into(),
+            app: None,
+        });
+        settings
+    };
+    let unfinished = |f: &Fixture| {
+        f.enter_list("clean");
+        f.press(Key::UpArrow);
+        f.press(Key::Return);
+        f.write(r"\d");
+        f.hide();
+        f.enter_list("clean");
+        f.press(Key::DownArrow);
+    };
+    let waiting = |f: &Fixture| {
+        f.enter("text");
+        f.times(2, Key::DownArrow);
+        f.press(Key::Return);
+        f.write("t");
+        f.hide();
+        f.enter("text");
+        f.times(2, Key::DownArrow);
     };
     let mail = "Hi Mira, please book the train with 4111 1111 1111 1111, valid until 04/28. The seats are in coach 7. Thanks!";
     let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5de}\u{5d9}\u{5e8}\u{5d4}, \u{5d4}\u{5db}\u{5e8}\u{5d8}\u{5d9}\u{5e1} \u{5d4}\u{5d5}\u{5d0} 5500 0000 0000 0004 \u{5d5}\u{5d4}\u{5e8}\u{5db}\u{5d1}\u{5ea} \u{5de}\u{5d2}\u{5d9}\u{5e2}\u{5d4} \u{5d1}-14:20";
@@ -3526,6 +4248,27 @@ fn pictures() {
             }),
         ),
         (
+            "test-long-address",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(|f| {
+                let page = "k7Qm2xVb9T".repeat(12);
+                let link = format!("https://shop.example.org/{page}?utm_source=newsletter");
+                f.test(typed(&link), from("firefox.exe"));
+            }),
+        ),
+        (
+            "test-long-word",
+            normal,
+            "en",
+            keys(),
+            Box::new(|f| {
+                let key = format!("sk-proj-{}", "Ab3dEf6hIj9kLmNoPqRs".repeat(30));
+                f.test(typed(&key), from("Slack.exe"));
+            }),
+        ),
+        (
             "test-formats",
             normal,
             "en",
@@ -3622,6 +4365,50 @@ fn pictures() {
                 f.enter("text");
                 f.press(Key::DownArrow);
             }),
+        ),
+        (
+            "small-long-address",
+            (480, 260),
+            "de",
+            lived_in(),
+            Box::new(|f| {
+                let page = "k7Qm2xVb9T".repeat(24);
+                let link = format!("https://shop.example.org/{page}?utm_source=newsletter");
+                f.test(typed(&link), from("firefox.exe"));
+            }),
+        ),
+        (
+            "clean-spaces",
+            normal,
+            "en",
+            spaced(),
+            Box::new(|f| {
+                f.enter("clean");
+                f.times(CLEAN_SWITCHES.len(), Key::Tab);
+                f.press(Key::DownArrow);
+            }),
+        ),
+        (
+            "clean-unfinished",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(unfinished),
+        ),
+        ("text-pending", normal, "en", lived_in(), Box::new(waiting)),
+        (
+            "small-unfinished",
+            (480, 260),
+            "de",
+            lived_in(),
+            Box::new(unfinished),
+        ),
+        (
+            "small-pending",
+            (480, 260),
+            "de",
+            lived_in(),
+            Box::new(waiting),
         ),
         (
             "small-test",

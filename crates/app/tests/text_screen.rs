@@ -256,6 +256,8 @@ fn own_ids(chains: &[TextChain]) -> Vec<String> {
 
 /// What stands on the right.
 struct Shown {
+    /// The clip that it was made from.
+    text: String,
     steps: Vec<Transform>,
     /// All of it, also when the screen has only the start.
     result: String,
@@ -494,7 +496,7 @@ impl Bench {
         } else if !all.is_empty() {
             // A step that was added has its result already.
             let made = match before {
-                Some(before) if before.steps == all => Ok(before.result),
+                Some(before) if before.steps == all && before.text == *text => Ok(before.result),
                 _ => chain(text, &all),
             };
             match made {
@@ -503,6 +505,7 @@ impl Bench {
                     let code = self.code || all.last().is_some_and(|tool| json.contains(tool));
                     result = self.side("result", &made, code, made == *text);
                     shown = Some(Shown {
+                        text: text.clone(),
                         steps: all.clone(),
                         result: made,
                     });
@@ -1049,6 +1052,31 @@ fn a_chain_is_kept_under_a_name() {
 }
 
 #[test]
+fn a_name_waits_for_the_result() {
+    let fixture = Fixture::new(Some(LIST));
+    fixture.write("each");
+    fixture.with_control(Key::Return);
+    fixture.write("sort");
+    fixture.times(2, Key::Tab);
+    assert!(!fixture.frame.get_searching());
+    // Something else asks for the result once more.
+    fixture.bench.borrow_mut().slow = true;
+    let picked = fixture.bench.borrow().picked.clone();
+    fixture.screen().invoke_picked(picked.into());
+    fixture.write("tidy");
+    fixture.press(Key::Return);
+    assert!(!fixture.frame.get_searching());
+    assert!(fixture.bench.borrow().chains.is_empty());
+
+    fixture.bench.borrow_mut().show(&fixture.screen());
+    turns();
+    fixture.write("tidy");
+    fixture.press(Key::Return);
+    let expected = own("tidy", &["trim-lines", "sort-lines"]);
+    assert_eq!(fixture.bench.borrow().chains, [expected]);
+}
+
+#[test]
 fn a_tool_is_known_by_its_id_and_not_by_its_row() {
     let fixture = Fixture::new(Some(LIST));
     fixture.press(Key::DownArrow);
@@ -1152,6 +1180,50 @@ fn what_is_shown_is_what_is_pasted() {
 }
 
 #[test]
+fn a_result_belongs_to_its_clip() {
+    let fixture = Fixture::new(Some("first clip"));
+    fixture.press(Key::DownArrow);
+    assert!(fixture.says("FIRST CLIP"));
+    fixture.bench.borrow_mut().text = Some("second clip".into());
+    fixture.bench.borrow_mut().show(&fixture.screen());
+    turns();
+    assert!(fixture.says("SECOND CLIP"));
+    fixture.press(Key::Return);
+    assert_eq!(fixture.pasted(), ["SECOND CLIP"]);
+}
+
+#[test]
+fn a_quick_writer_pastes_at_once() {
+    let fixture = Fixture::new(Some(LIST));
+    for pause in [60, 100, 150] {
+        let pasted_once = || {
+            fixture.hit(Key::Return);
+            let pasted = std::mem::take(&mut fixture.bench.borrow_mut().pasted);
+            assert_eq!(pasted, [LIST.to_uppercase()], "{pause} ms");
+        };
+        let write = || {
+            for letter in "up".chars() {
+                wait(pause);
+                fixture.hit(letter);
+            }
+            wait(pause);
+        };
+        // Right after the screen appeared, after a step and after the letters were deleted.
+        fixture.frame.invoke_open();
+        write();
+        pasted_once();
+        fixture.with_control(Key::Return);
+        write();
+        pasted_once();
+        fixture.times(2, Key::Backspace);
+        write();
+        pasted_once();
+        fixture.times(2, Key::Backspace);
+        fixture.press(Key::Backspace);
+    }
+}
+
+#[test]
 fn a_second_click_or_enter_confirms_nothing_new() {
     let fixture = Fixture::with(Some(LIST), vec![own("Tidy", &["trim", "upper"])]);
     let steps = || fixture.screen().get_steps();
@@ -1159,11 +1231,12 @@ fn a_second_click_or_enter_confirms_nothing_new() {
     fixture.press(Key::DownArrow);
     fixture.hit_with_control(Key::Return);
     assert_eq!(steps(), 2);
-    // Where the button was that adds a step.
-    fixture.hit(Key::DownArrow);
     fixture.hit_with_control(Key::Return);
     fixture.hit(Key::Return);
     fixture.hit_with_control("s");
+    // An arrow key lets Enter work again, but no click and no key that takes something away. The
+    // first button stands where the one was that adds a step.
+    fixture.hit(Key::DownArrow);
     fixture.hit(Key::Delete);
     fixture.click_times(&button("Paste"), 2);
     fixture.click_times(&button("Take back"), 2);
@@ -1187,6 +1260,15 @@ fn a_second_click_or_enter_confirms_nothing_new() {
     fixture.write("sort");
     fixture.hit(Key::Return);
     assert_eq!(fixture.pasted().len(), 2);
+    // The letters set only the keys free.
+    fixture.write(" l");
+    assert_eq!(fixture.picked(), "Sort lines");
+    fixture.click_times(&button("Paste"), 1);
+    fixture.click_times(&button("Add step"), 1);
+    fixture.click_times(&button("New clip"), 1);
+    assert_eq!((fixture.pasted().len(), steps()), (2, 1));
+    assert_eq!(fixture.bench.borrow().saved.len(), 1);
+    fixture.times(2, Key::Backspace);
     // One Backspace too many takes no step.
     fixture.times(3, Key::Backspace);
     fixture.hit(Key::Backspace);
@@ -1199,10 +1281,40 @@ fn a_second_click_or_enter_confirms_nothing_new() {
     fixture.press(Key::DownArrow);
     fixture.frame.invoke_open();
     fixture.hit(Key::DownArrow);
-    fixture.hit(Key::Return);
+    fixture.click_times(&button("Paste"), 2);
     assert_eq!(fixture.pasted().len(), 2);
-    fixture.press(Key::Return);
+    fixture.hit(Key::Return);
+    fixture.hit(Key::Return);
     assert_eq!(fixture.pasted().len(), 3);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.pasted().len(), 4);
+}
+
+#[test]
+fn the_keys_of_the_list_and_enter_work_at_every_speed() {
+    let tidy = own("Tidy", &["trim", "upper"]);
+    let fixture = Fixture::with(Some(LIST), vec![tidy]);
+    for pause in [0, 60, 150, 240] {
+        for key in [Key::DownArrow, Key::PageDown, Key::Home] {
+            let go = || {
+                wait(pause);
+                fixture.hit(key);
+                wait(pause);
+                fixture.hit(Key::Return);
+                let pasted = std::mem::take(&mut fixture.bench.borrow_mut().pasted);
+                assert_eq!(pasted.len(), 1, "{:?} after {pause} ms", fixture.picked());
+            };
+            // Right after the screen appeared, and after a step.
+            fixture.frame.invoke_open();
+            go();
+            fixture.with_control(Key::Return);
+            go();
+            fixture.frame.invoke_open();
+            while fixture.screen().get_steps() > 0 {
+                fixture.press(Key::Backspace);
+            }
+        }
+    }
 }
 
 /// What a screen reader is told by itself, apart from sentences that can be seen.
@@ -1256,10 +1368,12 @@ fn an_old_result_does_not_pass_for_the_new_one() {
 #[test]
 fn a_mac_removes_with_its_own_key() {
     let fixture = Fixture::with(Some(LIST), vec![own("Tidy", &["trim", "upper"])]);
+    let keys = fixture.frame.global::<Keys>();
+    keys.set_is_mac(false);
     fixture.press(Key::DownArrow);
     fixture.press(Key::Backspace);
     assert_eq!(fixture.bench.borrow().chains.len(), 1);
-    fixture.frame.global::<Keys>().set_is_mac(true);
+    keys.set_is_mac(true);
     fixture.with_control(Key::Return);
     fixture.press(Key::DownArrow);
     // The steps come first, whatever is picked.
@@ -1387,9 +1501,17 @@ fn many_steps_leave_room_for_the_buttons() {
         inside("failed");
         let from = fixture.screen().get_failed_from() as usize;
         assert!(fixture.screen().get_line()[from..].starts_with("33\u{a0}"));
-        // It stands after 32 of 60.
-        let middle = line().absolute_position().y + line().size().height * 32.5 / 60.0;
-        assert!((top - 8.0..top + tall + 8.0).contains(&middle), "{middle}");
+        // The line that it ends in is in sight. Which one that is depends on the font, so the steps
+        // up to there are measured by themselves.
+        let at = line().absolute_position().y;
+        let screen = fixture.screen();
+        let all = screen.get_line();
+        screen.set_line(screen.get_failed_line());
+        turns();
+        let end = at + line().size().height;
+        screen.set_line(all);
+        turns();
+        assert!((top + 14.0..=top + tall).contains(&end), "{end} {top}");
         // And the whole sentence can be read.
         let failure = fixture.screen().get_failure();
         let sentence = || fixture.part(AccessibleRole::Text, &failure);
@@ -1473,6 +1595,28 @@ fn a_held_key_works_once() {
     }
     fixture.send(WindowEvent::KeyReleased { text });
     assert_eq!(fixture.pasted().len(), 1);
+
+    // Also for longer than a second key has to wait.
+    let hold = |text: SharedString| {
+        fixture.press(text.clone());
+        for _ in 0..3 {
+            wait(600);
+            fixture.send(WindowEvent::KeyPressRepeated { text: text.clone() });
+        }
+    };
+    let control = SharedString::from(Key::Control);
+    fixture.send(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    hold("s".into());
+    fixture.send(WindowEvent::KeyReleased { text: control });
+    assert_eq!(fixture.bench.borrow().saved.len(), 1);
+    fixture.with_control(Key::Return);
+    fixture.press(Key::DownArrow);
+    fixture.with_control(Key::Return);
+    assert_eq!(fixture.screen().get_steps(), 2);
+    hold(Key::Backspace.into());
+    assert_eq!(fixture.screen().get_steps(), 1);
 }
 
 #[test]
@@ -1548,7 +1692,10 @@ fn a_screen_reader_gets_the_list_and_both_texts() {
 fn a_long_text_is_scrolled_by_keyboard() {
     let text: String = (0..3_000).map(|n| format!("line {n}\n")).collect();
     let fixture = Fixture::new(Some(&text));
-    assert!(fixture.says("3,000 lines, 28,890 characters, only the start is shown"));
+    let lang = Lang::new("en", &[]);
+    let count = |key: &str, count| lang.count(&format!("text-tools.{key}"), count, &[]);
+    let (lines, letters) = (count("lines", 3_000), count("characters", 28_890));
+    assert!(fixture.says(&format!("{lines}, {letters}, only the start is shown")));
     fixture.write("upper");
     let result = fixture.screen().get_result().text;
     assert_eq!(result.chars().count(), SHOWN);
