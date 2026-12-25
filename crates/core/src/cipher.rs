@@ -284,3 +284,26 @@ unsafe extern "C" fn cipher(
     };
     if done { OK } else { ERROR }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // SQLCipher writes the page if it hears nothing of the failure.
+    #[test]
+    fn a_failed_call_is_an_error() {
+        let (key, iv, page) = ([1; 32], [2; 16], [3; 32]);
+        let run = |mode, key_len, len| {
+            let mut out = [0; 32];
+            let out = out.as_mut_ptr();
+            let (key, iv, page) = (key.as_ptr(), iv.as_ptr(), page.as_ptr());
+            unsafe { cipher(ptr::null_mut(), mode, key, key_len, iv, page, len, out) }
+        };
+        for mode in [ENCRYPT, 0] {
+            assert_eq!(run(mode, 32, 32), OK);
+            for (key_len, len) in [(31, 32), (0, 32), (32, 31), (32, -1)] {
+                assert_ne!(run(mode, key_len, len), OK, "{mode} {key_len} {len}");
+            }
+        }
+    }
+}
