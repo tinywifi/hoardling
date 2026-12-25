@@ -220,9 +220,9 @@ impl fmt::Display for Error {
             Error::TooLarge => write!(f, "the clip would be too large"),
             Error::NoSuchBuffer(slot) => write!(f, "there is no copy buffer {slot}"),
             Error::EmptyText => write!(f, "a clip needs some text"),
-            Error::NotPlain => f.write_str(
-                "the history is encrypted or was changed by something else, and was left alone",
-            ),
+            Error::NotPlain => {
+                f.write_str("the history was changed by something else, and was left alone")
+            }
             Error::NotSetAside => write!(f, "that is not a history that was set aside"),
             Error::NeedsPassword { .. } => write!(f, "the history needs its password"),
             Error::NotEncrypted => write!(f, "the history is not encrypted any more"),
