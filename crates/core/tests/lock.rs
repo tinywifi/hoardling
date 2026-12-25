@@ -701,6 +701,30 @@ fn a_readable_copy_from_before_an_update_goes_too() {
     assert_eq!(plain_copy(&db), Some(copy("1")));
 }
 
+// A second name of a file shows what is left on the drive when the first is deleted.
+#[test]
+fn a_readable_copy_is_overwritten_with_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = dir.path().join("h.db.before-update-0000000000001");
+    let log = dir.path().join("h.db.before-update-0000000000001-wal");
+    fs::copy(&db, &copy).unwrap();
+    fs::write(&log, format!("the log with {MARKER}")).unwrap();
+    let left = [(&copy, "left"), (&log, "left-log")].map(|(file, name)| {
+        let left = dir.path().join(name);
+        fs::hard_link(file, &left).unwrap();
+        left
+    });
+    let holds_text = |file: &PathBuf| {
+        let bytes = fs::read(file).unwrap();
+        bytes.windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+    };
+    assert!(left.iter().all(holds_text));
+    encrypt(&db, PASSWORD).unwrap();
+    assert!(!copy.exists() && !log.exists());
+    assert!(!left.iter().any(holds_text));
+}
+
 // The log cannot be deleted, because a folder has its name.
 #[test]
 fn a_readable_copy_that_is_stuck_does_not_keep_the_others() {

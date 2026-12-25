@@ -492,6 +492,11 @@ pub(crate) fn delete_readable_copies(conn: &Connection) -> Result<(), Error> {
     copies.retain(|copy| copy.made.is_none() || is_plain(&copy.path).unwrap_or(false));
     let removed = copies.iter().map(|copy| {
         discard(&copy.path, true)?;
+        let log = beside(&copy.path, "-wal");
+        if is_ordinary(&log) {
+            // As in `discard`.
+            let _ = overwrite(&log);
+        }
         before_update::remove(&copy.path)
     });
     // One that is stuck does not keep the others.
