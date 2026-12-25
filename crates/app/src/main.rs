@@ -102,13 +102,16 @@ fn start(dir: &Path, hidden: bool) -> Result<bool, String> {
         ));
     }
     view.install();
-    // It can wait for a server that does not answer.
-    let asked = thread::Builder::new().name("login entry".into()).spawn(|| {
-        let found = autostart::current();
-        view::post(Box::new(|view| view.on_login_entry(found)));
-    });
-    if let Err(e) = asked {
-        view.tell(&format!("The start at login could not be checked: {e}."));
+    // What stands in for settings that cannot be read is not what the person wants.
+    if !paused {
+        // It can wait for a server that does not answer.
+        let asked = thread::Builder::new().name("login entry".into()).spawn(|| {
+            let found = autostart::current();
+            view::post(Box::new(|view| view.on_login_entry(found)));
+        });
+        if let Err(e) = asked {
+            view.tell(&format!("The start at login could not be checked: {e}."));
+        }
     }
     if !hidden || paused {
         view.open();

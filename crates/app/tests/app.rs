@@ -762,8 +762,6 @@ fn unreadable_settings_pause_recording() {
     app.view.open();
     let notice = app.window().get_notice();
     assert!(notice.contains("settings.toml") && notice.contains("Pause recording"));
-    app.view.on_login_entry(Ok(LoginEntry::Current));
-    assert_eq!(app.calls("come_forward"), [""; 0]);
     app.wait();
     assert_eq!(app.lines(), [""; 0]);
 
