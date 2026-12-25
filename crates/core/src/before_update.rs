@@ -99,57 +99,52 @@ pub(crate) struct Aside {
 }
 
 /// All of this history that lie beside it.
-pub(crate) fn asides(history: &Path) -> Vec<Aside> {
+pub(crate) fn asides(history: &Path) -> io::Result<Vec<Aside>> {
     let name = history.file_name().and_then(|name| name.to_str());
     let unfinished = with_ending(history, UNFINISHED);
-    let folder = history.parent().map(std::fs::read_dir);
-    let files = folder.into_iter().flatten().flatten().flatten();
-    let paths: BTreeSet<PathBuf> = files
-        .filter_map(|file| {
-            let file = file.file_name().into_string().ok()?;
+    let folder = history.parent().filter(|f| !f.as_os_str().is_empty());
+    let mut paths = BTreeSet::new();
+    for file in std::fs::read_dir(folder.unwrap_or(Path::new(".")))? {
+        if let Some(file) = file?.file_name().to_str() {
             let ending = ENDINGS[1..].iter().find(|ending| file.ends_with(*ending));
             let whole = &file[..file.len() - ending.map_or(0, |ending| ending.len())];
-            Some(history.with_file_name(whole))
-        })
-        .collect();
-    let aside = |path: PathBuf| {
-        if path == unfinished {
-            let (is_copy, made) = (true, None);
-            return Some(Aside {
-                path,
-                is_copy,
-                made,
-            });
+            paths.insert(history.with_file_name(whole));
         }
-        let (of, why, ms) = aside_name(&path)?;
-        let (is_copy, made) = (why == WHY, path.exists().then_some(ms));
-        (Some(of) == name).then(|| Aside {
-            path: path.clone(),
+    }
+    let aside = |path: PathBuf| {
+        let (is_copy, made) = if path == unfinished {
+            (true, None)
+        } else {
+            let (_, why, ms) = aside_name(&path).filter(|(of, ..)| Some(*of) == name)?;
+            (why == WHY, path.exists().then_some(ms))
+        };
+        Some(Aside {
+            path,
             is_copy,
             made,
         })
     };
-    paths.into_iter().filter_map(aside).collect()
+    Ok(paths.into_iter().filter_map(aside).collect())
 }
 
 /// The copies that may be deleted. One stays as long as a history that was set
 /// aside later lies beside it: what that one has lost may only be in the copy.
-pub(crate) fn deletable(history: &Path) -> Vec<Aside> {
-    let mut copies = asides(history);
+pub(crate) fn deletable(history: &Path) -> io::Result<Vec<Aside>> {
+    let mut copies = asides(history)?;
     let others = copies.iter().filter(|aside| !aside.is_copy);
     let last = others.filter_map(|aside| aside.made).max();
     copies.retain(|copy| copy.is_copy && (copy.made.is_none() || copy.made > last));
-    copies
+    Ok(copies)
 }
 
 /// Deletes the copies that have had their time, and all earlier ones once there
 /// is a new one.
 pub(crate) fn delete_old(history: &Path, new: Option<&Path>, now: i64) {
-    for copy in deletable(history) {
+    // What cannot be deleted now is tried again at the next start.
+    for copy in deletable(history).unwrap_or_default() {
         // One from the future has the time of a clock that was wrong.
         let old = |made| (now as u128).abs_diff(made) > KEPT_MS;
         if new.map_or(copy.made.is_none_or(old), |new| new != copy.path) {
-            // What cannot be deleted now is tried again at the next start.
             let _ = remove(&copy.path);
         }
     }
@@ -192,6 +187,7 @@ mod tests {
         }
         delete_old(&history, None, NOW);
         let mut ages: Vec<i64> = deletable(&history)
+            .unwrap()
             .into_iter()
             .map(|copy| NOW - copy.made.unwrap() as i64)
             .collect();
@@ -213,7 +209,7 @@ mod tests {
         key.apply(&conn).unwrap();
         drop(Store::setup(conn).unwrap());
         assert_eq!(lock::plain_copy(&path), None);
-        assert!(deletable(&path).is_empty());
+        assert!(deletable(&path).unwrap().is_empty());
     }
 
     #[test]

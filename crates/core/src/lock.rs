@@ -323,12 +323,12 @@ pub fn decrypt(db: &Path, key: &DbKey) -> Result<(), LockError> {
 pub fn plain_copy(db: &Path) -> Option<PathBuf> {
     // Without a key file the history was never encrypted, and its beginning is damaged.
     let encrypted = KeyFile::read(db).is_ok();
-    let copies = encrypted.then(|| before_update::asides(db));
-    let copies = copies.into_iter().flatten().filter(|aside| aside.is_copy);
+    let mut copies = before_update::asides(db).unwrap_or_default();
+    copies.retain(|aside| aside.is_copy && encrypted);
     [".old", ".new"]
         .map(|suffix| beside(db, suffix))
         .into_iter()
-        .chain(copies.map(|copy| copy.path))
+        .chain(copies.into_iter().map(|copy| copy.path))
         .find(|copy| is_plain(copy).unwrap_or(true))
 }
 
@@ -454,7 +454,7 @@ fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
 /// key has opened the history: without that its beginning may be damaged, and such a copy can be
 /// all that is left.
 pub(crate) fn delete_readable_copies(db: &Path) -> io::Result<()> {
-    for copy in before_update::deletable(db) {
+    for copy in before_update::deletable(db)? {
         if copy.made.is_none() || is_plain(&copy.path).unwrap_or(false) {
             discard(&copy.path, true)?;
             before_update::remove(&copy.path)?;
@@ -627,14 +627,10 @@ impl KeyFile {
     // old password that opens one of them opens the history of today. This comes last: after an
     // error or a crash the old password counts, and nobody takes it for changed.
     fn write_all(&self, db: &Path) -> Result<(), LockError> {
-        for aside in before_update::asides(db) {
+        let check = self.find("check");
+        for aside in before_update::asides(db)? {
             match KeyFile::read(&aside.path) {
-                Ok(its)
-                    if self
-                        .0
-                        .iter()
-                        .any(|l| l.starts_with("check ") && its.0.contains(l)) =>
-                {
+                Ok(its) if check.is_some() && its.find("check") == check => {
                     self.write(&aside.path)?;
                 }
                 Err(LockError::Io(e)) => return Err(e.into()),

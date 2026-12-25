@@ -58,11 +58,10 @@ impl Store {
     /// [`Error::Io`] the undo has ended, but the copy is still there.
     pub fn forget_deleted(&mut self) -> Result<(), Error> {
         self.end_undo()?;
-        for copy in path_of(&self.conn)
-            .into_iter()
-            .flat_map(before_update::deletable)
-        {
-            before_update::remove(&copy.path)?;
+        if let Some(path) = path_of(&self.conn) {
+            for copy in before_update::deletable(path)? {
+                before_update::remove(&copy.path)?;
+            }
         }
         Ok(())
     }
