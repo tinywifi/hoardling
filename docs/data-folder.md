@@ -120,7 +120,9 @@ backup, its key file stays where it is.
 
 If you turn encryption off, also if you turn it on again later, Hoardling can no longer look into the
 encrypted backups from before. It does not count them and never deletes them, so delete them yourself
-when you no longer need them.
+when you no longer need them. While encryption is off, they are all the backups with a key file. If you
+turned it on again, look into the key files with a text editor, without changing them: beside a backup
+from before, the line that begins with `check` is not the same as in `hoardling.db.key`.
 
 If others can write to the folder, they can put files there that are named like your backups.
 Hoardling keeps a list of the backups it made, in the file `backup-id` in the data folder. It
@@ -131,6 +133,9 @@ A backup stays on the list until Hoardling itself deletes it. So you can use two
 go back to a folder you had before: the number of backups to keep holds for each folder by itself,
 and Hoardling deletes the older ones there with the next backup it makes there. A backup that you
 move away counts again when you put it back.
+
+If you want your old backups in another folder, move them there, do not copy them. Once Hoardling has
+deleted one of two copies, the other is no longer on its list and stays until you delete it.
 
 If you use one data folder on two computers in turn, such as a portable copy, each computer counts
 and deletes only the backups it made. The same folder with another path counts as another computer
