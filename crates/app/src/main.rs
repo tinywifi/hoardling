@@ -182,7 +182,9 @@ fn start(
             view.tell(&format!("The start at login could not be checked: {e}."));
         }
     }
-    if !hidden || view.is_paused() {
+    if hidden {
+        view.start_hidden();
+    } else {
         view.open();
     }
     Ok(view.gate())

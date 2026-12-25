@@ -76,7 +76,7 @@ export component Calm inherits FocusScope {
     }
 
     pause := Timer {
-        interval: 500ms;
+        interval: Describe.pause;
         running: root.fresh;
         triggered => { root.fresh = false; }
     }

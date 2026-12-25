@@ -1,10 +1,47 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
-import { Label, QuietLabel } from "parts.slint";
+import { Calm, Keys, Label, QuietLabel } from "parts.slint";
+import { Describe, Described, Descriptions, Help } from "describe.slint";
+import { Frame, Screen } from "frame.slint";
+import { CommandsScreen } from "commands.slint";
+import { CompareScreen } from "compare.slint";
+import { EditorScreen } from "editor.slint";
+import { Groups, GroupsScreen, GroupStep } from "groups.slint";
+import { KeysScreen } from "keys.slint";
+import { QrScreen } from "qr.slint";
+import { RulesScreen } from "rules.slint";
+import { ScriptsScreen } from "scripts.slint";
+import { Settings, SettingsScreen } from "settings.slint";
+import { StatusScreen } from "status.slint";
+import { SyncScreen } from "sync.slint";
+import { TextScreen, TextTools } from "text.slint";
+import { TransferScreen } from "transfer.slint";
+import { UnlockScreen } from "unlock.slint";
 
-// The tests need Palette to stand in for the system. The app sets Theme.wanted.
+// The tests need Palette to stand in for the system, and Keys for the kind of keyboard. The app sets
+// Theme.wanted.
 export { Palette, Theme }
+export { Keys } from "parts.slint";
+export { Describe, Help } from "describe.slint";
+export { Frame, Screen } from "frame.slint";
+
+// Everything on the screens that the app fills.
+export { ChangeKind, ChangeLine, ChangeRow } from "changes.slint";
+export { Commands, Hit, PickRow } from "commands.slint";
+export { Compare } from "compare.slint";
+export { Editor, EditorAct, EditorPart, EditorWords } from "editor.slint";
+export { GroupAction, Groups, GroupStep } from "groups.slint";
+export { KeyList, KeyRow, KeyWords } from "keys.slint";
+export { Qr } from "qr.slint";
+export { ReadyRule, RuleField, RuleKind, RuleList, RuleRow, Rules, RuleSpot, RuleStep, RuleSwitch } from "rules.slint";
+export { ScriptChange, ScriptList, ScriptRow, ScriptWords } from "scripts.slint";
+export { SettingInFocus, SettingKind, SettingLine, SettingRow, Settings, SettingsNotice, SettingsSection } from "settings.slint";
+export { Condition, StatusFact, StatusPoint } from "status.slint";
+export { SyncAddress, SyncComputer, SyncField, Syncing, SyncPage, SyncRow, SyncSwitch } from "sync.slint";
+export { NamePart, TextTools, ToolRow, ToolText } from "text.slint";
+export { BackupLine, Transfer, TransferAction, TransferPage } from "transfer.slint";
+export { Passwords, Unlock, UnlockPage } from "unlock.slint";
 
 export enum PreviewKind { nothing, prose, code, colour, image, files }
 
@@ -847,18 +884,23 @@ component Gear inherits Rectangle {
     }
 }
 
-component KeyHelp inherits HorizontalLayout {
+component KeyHelp inherits Described {
     in property <KeyHint> hint;
-    spacing: 5px;
 
-    QuietLabel {
-        text: root.hint.key;
-        color: Theme.text;
-    }
+    help: { label: root.hint.label, description: root.hint.description };
 
-    QuietLabel {
-        text: root.hint.action;
-        accessible-description: root.hint.description;
+    HorizontalLayout {
+        spacing: 5px;
+
+        QuietLabel {
+            text: root.hint.key;
+            color: Theme.text;
+        }
+
+        QuietLabel {
+            text: root.hint.action;
+            accessible-description: root.hint.description;
+        }
     }
 }
 
@@ -868,7 +910,8 @@ export component MainWindow inherits Window {
     in property <[ClipRow]> rows;
     // With several clips marked, this is the one that was picked last, and it is one of them.
     in-out property <int> selected;
-    in-out property <string> query;
+    // On a screen that is searched it belongs to that one.
+    in-out property <string> query <=> TextTools.typed;
     // "12 / 140" for a search and "140" otherwise, or empty. The app writes it, because a search may
     // stop counting: "200+ / 14,000".
     in property <string> count;
@@ -908,7 +951,12 @@ export component MainWindow inherits Window {
     pure callback wrap-code(text: string, matches: [Span], columns: int) -> WrappedCode;
     callback dismissed();
 
+    out property <bool> searching: input.has-focus;
+
     property <bool> focused: input.has-focus || gear.has-focus;
+    // Where a click elsewhere closes the window. On every other screen people look something up there.
+    property <bool> brief: Frame.shown == Screen.clips || Frame.shown == Screen.commands;
+    property <bool> searched: Frame.title.is-empty;
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
     // False once a person used the mouse in the list, so that nothing pulls it away.
@@ -945,7 +993,9 @@ export component MainWindow inherits Window {
 
     changed focused => {
         root.follow = true;
-        if root.focused {
+        if !root.brief {
+            root.control-held = false;
+        } else if root.focused {
             // The window may have lost it at the button, and typing always searches at first.
             input.focus();
         } else {
@@ -1066,6 +1116,40 @@ export component MainWindow inherits Window {
         return false;
     }
 
+    // Before a change of screens. A field hands over what was typed once the focus is gone.
+    public function focus-search() {
+        input.focus();
+    }
+
+    public function write-query(text: string) {
+        root.query = text;
+        input.select-all();
+        let end = input.cursor-position-byte-offset;
+        input.set-selection-offsets(end, end);
+    }
+
+    // Text that nothing else on the screen had a use for.
+    public function type-in-search(text: string) {
+        input.focus();
+        root.write-query(root.query + text);
+        root.edited();
+    }
+
+    function edited() {
+        // Whoever goes on searching wants no name and no answer any more.
+        if Frame.shown == Screen.groups && Groups.step != GroupStep.pick {
+            Groups.left();
+        }
+        root.follow = true;
+        if root.query.is-empty {
+            root.drop-status();
+        } else if !root.typing {
+            root.kept-news = root.news;
+            root.typing = true;
+        }
+        root.search(root.query);
+    }
+
     pure function number-in(command: string) -> int {
         return command == "paste-row:1" ? 1 : command == "paste-row:2" ? 2 : command == "paste-row:3" ? 3 : command == "paste-row:4" ? 4 : command == "paste-row:5" ? 5 : command == "paste-row:6" ? 6 : command == "paste-row:7" ? 7 : command == "paste-row:8" ? 8 : command == "paste-row:9" ? 9 : 0;
     }
@@ -1139,6 +1223,9 @@ export component MainWindow inherits Window {
         if !input.preedit-text.is-empty {
             return reject;
         }
+        if Frame.shown == Screen.text && TextTools.key(event) {
+            return accept;
+        }
         if event.text == Key.Control || event.text == Key.ControlR {
             if !event.repeat {
                 root.numbered = false;
@@ -1153,12 +1240,21 @@ export component MainWindow inherits Window {
         if event.text == Key.Delete && alone && (input.has-selection || root.text-follows-cursor()) {
             return reject;
         }
-        root.held-down = event.repeat;
-        let done = root.key(event.text, event.modifiers, event.repeat);
-        root.held-down = false;
+        // As everywhere, it takes back the typing first. In an empty field it brings back clips.
+        if event.text.to-lowercase() == "z" && event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta && !root.query.is-empty {
+            return reject;
+        }
+        let done = root.take(event);
         // Only macOS types other characters with this key. AltGr is not reported as Alt.
         let types-nothing = event.modifiers.alt && !event.modifiers.control && Platform.os != OperatingSystemType.macos;
         return done || types-nothing ? accept : reject;
+    }
+
+    function take(event: KeyEvent) -> bool {
+        root.held-down = event.repeat;
+        let done = root.key(event.text, event.modifiers, event.repeat);
+        root.held-down = false;
+        return done;
     }
 
     function let-go(event: KeyEvent) -> EventResult {
@@ -1168,257 +1264,355 @@ export component MainWindow inherits Window {
         return reject;
     }
 
-    VerticalLayout {
-        Rectangle {
-            height: 48px;
+    Descriptions {
+        // The list of clips closes at once.
+        takes-escape: Frame.shown != Screen.clips;
+        // What nothing on a screen has taken. The search field and the button ask for themselves.
+        key-pressed(event) => { return !root.focused && root.take(event) ? accept : reject; }
 
-            WindowMoveArea { }
+        VerticalLayout {
+            Rectangle {
+                height: 48px;
 
-            Magnifier { x: Theme.edge - 10px - self.width; }
+                WindowMoveArea { }
 
-            count := QuietLabel {
-                x: gear.x - 4px - self.width;
-                width: self.preferred-width;
-                text: root.count;
-                visible: !self.text.is-empty;
-                accessible-description: root.query.is-empty ? @tr("How many clips there are") : @tr("How many clips match, and how many there are");
-            }
-
-            hint := QuietLabel {
-                x: Theme.edge;
-                text: @tr("Search");
-                font-size: 15px;
-                visible: root.query.is-empty && input.preedit-text.is-empty;
-                accessible-role: none;
-            }
-
-            input := TextInput {
-                // Keeps the cursor off the first letter of the hint.
-                x: hint.visible ? Theme.edge - 4px : Theme.edge;
-                width: count.x - 2 * Theme.gap - self.x;
-                text <=> root.query;
-                color: Theme.text;
-                font-size: 15px;
-                text-cursor-width: 2px;
-                selection-background-color: Theme.accent;
-                selection-foreground-color: Theme.on-accent;
-                vertical-alignment: center;
-                accessible-label: @tr("Search clips");
-                edited => {
-                    root.follow = true;
-                    if self.text.is-empty {
-                        root.drop-status();
-                    } else if !root.typing {
-                        root.kept-news = root.news;
-                        root.typing = true;
-                    }
-                    root.search(self.text);
-                }
-                key-pressed(event) => { return root.handle(event); }
-                key-released(event) => { return root.let-go(event); }
-            }
-
-            gear := FocusScope {
-                x: parent.width - 2 * Theme.gap - teeth.width - teeth.x;
-                width: 32px;
-                height: 32px;
-                focus-on-click: false;
-                accessible-role: button;
-                accessible-label: root.settings.label;
-                accessible-description: root.settings.description + (root.settings.key.is-empty ? "" : " " + root.settings.key);
-                accessible-action-default => { root.command("settings"); }
-                key-pressed(event) => {
-                    let held = event.modifiers;
-                    let alone = !held.control && !held.alt && !held.shift && !held.meta;
-                    if alone && (event.text == Key.Return || event.text == Key.Space) {
-                        if !event.repeat {
-                            root.command("settings");
-                        }
-                        return accept;
-                    }
-                    return root.handle(event);
-                }
-                key-released(event) => { return root.let-go(event); }
-
-                touch := TouchArea {
-                    clicked => { root.command("settings"); }
+                Magnifier {
+                    x: Theme.edge - 10px - self.width;
+                    visible: root.searched;
                 }
 
-                teeth := Gear {
-                    x: floor((parent.width - self.width) / 2 / 1phx) * 1phx;
-                    y: self.x;
-                    ink: touch.has-hover ? Theme.text : Theme.quiet;
-                }
+                count := Described {
+                    x: corner.x - 4px - self.width;
+                    width: number.preferred-width;
+                    visible: !root.count.is-empty && Frame.shown == Screen.clips;
+                    names-itself: true;
+                    help: {
+                        label: root.count,
+                        description: root.query.is-empty ? @tr("How many clips there are") : @tr("How many clips match, and how many there are"),
+                    };
 
-                if gear.has-focus: ring := Rectangle {
-                    border-radius: Theme.radius;
-                    border-width: 2px;
-                    border-color: Theme.accent;
-                }
-            }
-        }
-
-        Rectangle {
-            height: 1px;
-            background: Theme.line;
-        }
-
-        Rectangle {
-            vertical-stretch: 1;
-
-            list-pane := Rectangle {
-                x: 0;
-                // A whole number of pixels keeps the line beside it and the images sharp.
-                width: round(0.4 * parent.width / 1phx) * 1phx;
-
-                clips := ListView {
-                    accessible-role: list;
-                    accessible-label: @tr("Clips");
-                    accessible-item-count: root.rows.length;
-                    flicked => { root.follow = false; }
-
-                    for clip[index] in root.rows: row := VerticalLayout {
-                        // Counted from the upper edge of the list, where a new row is until the list has placed it.
-                        property <length> top: self.y + clips.content-y;
-                        property <length> end: self.top + self.height;
-                        property <int> serial;
-                        property <bool> placed: root.placed >= self.serial;
-                        // The rows at both edges know whether they are cut there. A pixel does not count.
-                        property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
-                        property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == root.rows.length - 1) ? (self.top + entry.y + Theme.row < clips.height + 1px ? index : index - 1) : -1;
-                        width: clips.width;
-                        init => {
-                            root.built += 1;
-                            self.serial = root.built;
-                        }
-                        changed first => { root.note-edges(self.first, self.last); }
-                        changed last => { root.note-edges(self.first, self.last); }
-                        // One that gives its place up later than the next one takes it leaves the old number.
-                        property <int> asked: root.asked;
-                        changed asked => { root.note-edges(self.first, self.last); }
-
-                        // Inside the list, so that rows scroll out under the lines above and below it.
-                        padding-top: index == 0 ? Theme.gap : 0;
-                        padding-bottom: index == root.rows.length - 1 ? Theme.gap : 0;
-
-                        if clip.starts-section && clip.pinned: Rectangle {
-                            height: Theme.row;
-                            QuietLabel {
-                                x: Theme.edge;
-                                text: @tr("kept");
-                            }
-                        }
-
-                        if clip.starts-section && !clip.pinned: Rectangle {
-                            height: 2 * Theme.gap;
-                            Rectangle {
-                                x: Theme.edge;
-                                width: parent.width - Theme.edge - Theme.gap - Theme.rail;
-                                height: 1px;
-                                background: Theme.line;
-                            }
-                        }
-
-                        entry := Clip {
-                            data: clip;
-                            selected: index == root.selected;
-                            number: root.control-held && root.numbered && index >= root.first-row && index <= root.last-row ? root.row-keys[index - root.first-row] : "";
-                            joined-above: clip.marked && index > 0 && !clip.starts-section && root.rows[index - 1].marked;
-                            joined-below: clip.marked && root.rows[index + 1].marked && !root.rows[index + 1].starts-section;
-                            picked(modifiers) => { root.pick(index, modifiers); }
-                            chosen => { root.chosen(index, false); }
-
-                            accessible-role: list-item;
-                            accessible-label: root.label-of(clip);
-                            accessible-item-index: index;
-                            accessible-item-selectable: true;
-                            accessible-item-selected: self.selected || clip.marked;
-                            accessible-action-default => {
-                                // Without the marks of other clips, like a double click.
-                                root.pick(index, { shift: false });
-                                root.chosen(index, false);
-                            }
-                        }
+                    number := QuietLabel {
+                        text: root.count;
+                        accessible-description: count.help.description;
                     }
                 }
 
-                if !root.nothing.is-empty: Label {
+                hint := QuietLabel {
                     x: Theme.edge;
-                    y: Theme.gap;
-                    width: parent.width - self.x - Theme.gap;
-                    height: Theme.row;
-                    text: root.nothing;
-                    color: Theme.quiet;
+                    text: Frame.hint.is-empty ? @tr("Search") : Frame.hint;
+                    font-size: 15px;
+                    visible: root.searched && root.query.is-empty && input.preedit-text.is-empty;
+                    accessible-role: none;
                 }
 
-                Fade {
-                    spare: Theme.gap;
-                    content: clips.content-height;
-                    offset: clips.content-y;
+                // It stays where a screen has a title, since it has to hold the focus during a change.
+                // Without this around it no field would hear that the focus is gone.
+                Described {
+                    // Keeps the cursor off the first letter of the hint.
+                    x: hint.visible ? Theme.edge - 4px : Theme.edge;
+                    width: count.x - 2 * Theme.gap - self.x;
+                    describes-itself: true;
+                    focused: input.has-focus;
+
+                    input := TextInput {
+                        text <=> root.query;
+                        color: Theme.text;
+                        font-size: 15px;
+                        read-only: !root.searched;
+                        text-cursor-width: root.searched ? 2px : 0px;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: Theme.on-accent;
+                        vertical-alignment: center;
+                        accessible-label: !root.searched ? Frame.title : Frame.hint.is-empty ? @tr("Search clips") : Frame.hint;
+                        edited => { root.edited(); }
+                        key-pressed(event) => { return root.handle(event); }
+                        key-released(event) => { return root.let-go(event); }
+                    }
                 }
 
-                ScrollMark {
-                    height: parent.height - 2 * Theme.gap;
-                    inset: 6px;
-                    spare: Theme.gap;
-                    view: clips.height;
-                    content: clips.content-height;
-                    offset <=> clips.content-y;
-                    dragged => { root.follow = false; }
+                if Frame.shown == Screen.groups && Groups.step != GroupStep.pick: TouchArea {
+                    x: Theme.edge;
+                    width: count.x - 2 * Theme.gap - self.x;
+                    mouse-cursor: text;
+                    clicked => { Groups.left(); }
+                }
+
+                if !root.searched: WindowMoveArea { }
+
+                if !root.searched: title := Label {
+                    x: Theme.edge;
+                    width: count.x - 2 * Theme.gap - self.x;
+                    text: Frame.title;
+                    font-size: 15px;
+                    accessible-live-region: polite;
+                }
+
+                corner := Described {
+                    x: parent.width - 2 * Theme.gap - teeth.width - teeth.x;
+                    width: 32px;
+                    height: 32px;
+                    help: {
+                        label: root.settings.label,
+                        description: root.settings.description + (root.settings.key.is-empty ? "" : " " + root.settings.key),
+                    };
+                    focused: gear.has-focus;
+                    clicked => { root.command("settings"); }
+
+                    gear := FocusScope {
+                        focus-on-click: false;
+                        accessible-role: button;
+                        accessible-label: root.settings.label;
+                        accessible-description: corner.help.description;
+                        accessible-action-default => { root.command("settings"); }
+                        key-pressed(event) => {
+                            let held = event.modifiers;
+                            let alone = !held.control && !held.alt && !held.shift && !held.meta;
+                            if alone && (event.text == Key.Return || event.text == Key.Space) {
+                                if !event.repeat {
+                                    root.command("settings");
+                                }
+                                return accept;
+                            }
+                            return root.handle(event);
+                        }
+                        key-released(event) => { return root.let-go(event); }
+
+                        teeth := Gear {
+                            x: floor((parent.width - self.width) / 2 / 1phx) * 1phx;
+                            y: self.x;
+                            ink: corner.pointed ? Theme.text : Theme.quiet;
+                        }
+
+                        if gear.has-focus: ring := Rectangle {
+                            border-radius: Theme.radius;
+                            border-width: 2px;
+                            border-color: Theme.accent;
+                        }
+                    }
                 }
             }
 
-            line := Rectangle {
-                x: list-pane.width;
-                width: 1px;
+            Rectangle {
+                height: 1px;
                 background: Theme.line;
             }
 
             Rectangle {
-                x: line.x + line.width;
-                width: parent.width - self.x;
-                preview-pane := Preview {
-                    x: 20px;
-                    y: Theme.gap;
-                    width: parent.width - self.x - 4px;
-                    height: parent.height - self.y;
-                    data: root.preview;
-                    wrap-code(text, matches, columns) => { return root.wrap-code(text, matches, columns); }
+                vertical-stretch: 1;
+
+                // Hidden and not taken away, since `run` reaches into it.
+                Rectangle {
+                    visible: Frame.shown == Screen.clips;
+
+                    list-pane := Rectangle {
+                        x: 0;
+                        // A whole number of pixels keeps the line beside it and the images sharp.
+                        width: round(0.4 * parent.width / 1phx) * 1phx;
+
+                        clips := ListView {
+                            accessible-role: list;
+                            accessible-label: @tr("Clips");
+                            accessible-item-count: root.rows.length;
+                            flicked => { root.follow = false; }
+
+                            for clip[index] in root.rows: row := VerticalLayout {
+                                // Counted from the upper edge of the list, where a new row is until the list has placed it.
+                                property <length> top: self.y + clips.content-y;
+                                property <length> end: self.top + self.height;
+                                property <int> serial;
+                                property <bool> placed: root.placed >= self.serial;
+                                // The rows at both edges know whether they are cut there. A pixel does not count.
+                                property <int> first: self.placed && self.top < 0.5px && self.end > -0.5px ? (self.top + entry.y > -1px ? index : index + 1) : -1;
+                                property <int> last: self.placed && self.top < clips.height + 0.5px && (self.end > clips.height - 0.5px || index == root.rows.length - 1) ? (self.top + entry.y + Theme.row < clips.height + 1px ? index : index - 1) : -1;
+                                width: clips.width;
+                                init => {
+                                    root.built += 1;
+                                    self.serial = root.built;
+                                }
+                                changed first => { root.note-edges(self.first, self.last); }
+                                changed last => { root.note-edges(self.first, self.last); }
+                                // One that gives its place up later than the next one takes it leaves the old number.
+                                property <int> asked: root.asked;
+                                changed asked => { root.note-edges(self.first, self.last); }
+
+                                // Inside the list, so that rows scroll out under the lines above and below it.
+                                padding-top: index == 0 ? Theme.gap : 0;
+                                padding-bottom: index == root.rows.length - 1 ? Theme.gap : 0;
+
+                                if clip.starts-section && clip.pinned: Rectangle {
+                                    height: Theme.row;
+                                    QuietLabel {
+                                        x: Theme.edge;
+                                        text: @tr("kept");
+                                    }
+                                }
+
+                                if clip.starts-section && !clip.pinned: Rectangle {
+                                    height: 2 * Theme.gap;
+                                    Rectangle {
+                                        x: Theme.edge;
+                                        width: parent.width - Theme.edge - Theme.gap - Theme.rail;
+                                        height: 1px;
+                                        background: Theme.line;
+                                    }
+                                }
+
+                                entry := Clip {
+                                    data: clip;
+                                    selected: index == root.selected;
+                                    number: root.control-held && root.numbered && index >= root.first-row && index <= root.last-row ? root.row-keys[index - root.first-row] : "";
+                                    joined-above: clip.marked && index > 0 && !clip.starts-section && root.rows[index - 1].marked;
+                                    joined-below: clip.marked && root.rows[index + 1].marked && !root.rows[index + 1].starts-section;
+                                    picked(modifiers) => { root.pick(index, modifiers); }
+                                    chosen => { root.chosen(index, false); }
+
+                                    accessible-role: list-item;
+                                    accessible-label: root.label-of(clip);
+                                    accessible-item-index: index;
+                                    accessible-item-selectable: true;
+                                    accessible-item-selected: self.selected || clip.marked;
+                                    accessible-action-default => {
+                                        // Without the marks of other clips, like a double click.
+                                        root.pick(index, { shift: false });
+                                        root.chosen(index, false);
+                                    }
+                                }
+                            }
+                        }
+
+                        if !root.nothing.is-empty: Label {
+                            x: Theme.edge;
+                            y: Theme.gap;
+                            width: parent.width - self.x - Theme.gap;
+                            height: Theme.row;
+                            text: root.nothing;
+                            color: Theme.quiet;
+                        }
+
+                        Fade {
+                            spare: Theme.gap;
+                            content: clips.content-height;
+                            offset: clips.content-y;
+                        }
+
+                        ScrollMark {
+                            height: parent.height - 2 * Theme.gap;
+                            inset: 6px;
+                            spare: Theme.gap;
+                            view: clips.height;
+                            content: clips.content-height;
+                            offset <=> clips.content-y;
+                            dragged => { root.follow = false; }
+                        }
+                    }
+
+                    line := Rectangle {
+                        x: list-pane.width;
+                        width: 1px;
+                        background: Theme.line;
+                    }
+
+                    Rectangle {
+                        x: line.x + line.width;
+                        width: parent.width - self.x;
+                        preview-pane := Preview {
+                            x: 20px;
+                            y: Theme.gap;
+                            width: parent.width - self.x - 4px;
+                            height: parent.height - self.y;
+                            data: root.preview;
+                            wrap-code(text, matches, columns) => { return root.wrap-code(text, matches, columns); }
+                        }
+                    }
+                }
+
+                if Frame.shown != Screen.clips: Calm {
+                    page: Frame.turn;
+
+                    if Frame.shown == Screen.commands: CommandsScreen { init => { self.open(); } }
+                    if Frame.shown == Screen.groups: GroupsScreen {
+                        search => { root.focus-search(); }
+                        init => { self.open(); }
+                    }
+                    if Frame.shown == Screen.text: TextScreen {
+                        active: input.has-focus;
+                        finished => { root.focus-search(); }
+                        init => { self.open(); }
+                    }
+                    if Frame.shown == Screen.settings: SettingsScreen {
+                        property <int> asks: Frame.asks;
+
+                        function go() {
+                            if !Frame.at.is-empty {
+                                self.open-at(Settings.section-of(Frame.at), Frame.at);
+                            }
+                        }
+
+                        init => {
+                            self.open();
+                            self.go();
+                        }
+                        changed asks => { self.go(); }
+                    }
+                    if Frame.shown == Screen.rules: RulesScreen { init => { self.open(); } }
+                    if Frame.shown == Screen.keys: KeysScreen { init => { self.open(); } }
+                    if Frame.shown == Screen.scripts: ScriptsScreen { init => { self.open(); } }
+                    if Frame.shown == Screen.editor: EditorScreen {
+                        property <int> asks: Frame.asks;
+
+                        function go() {
+                            if Frame.at == "find" {
+                                self.find();
+                            }
+                        }
+
+                        init => {
+                            self.open();
+                            self.go();
+                        }
+                        changed asks => { self.go(); }
+                    }
+                    if Frame.shown == Screen.compare: CompareScreen { init => { self.open(); } }
+                    if Frame.shown == Screen.qr: QrScreen { init => { self.open(); } }
+                    if Frame.shown == Screen.status: StatusScreen { init => { self.open(); } }
+                    if Frame.shown == Screen.sync: SyncScreen { init => { self.open(); } }
+                    if Frame.shown == Screen.transfer: TransferScreen { init => { self.open(); } }
+                    if Frame.shown == Screen.unlock: UnlockScreen { init => { self.open(); } }
                 }
             }
-        }
 
-        Rectangle {
-            height: 1px;
-            background: Theme.line;
-        }
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
 
-        Rectangle {
-            min-height: 32px;
-            vertical-stretch: 0;
+            Rectangle {
+                min-height: 32px;
+                vertical-stretch: 0;
 
-            WindowMoveArea { }
+                WindowMoveArea { }
 
-            HorizontalLayout {
-                padding-left: Theme.edge;
-                padding-right: 2 * Theme.gap;
+                HorizontalLayout {
+                    padding-left: Theme.edge;
+                    padding-right: 2 * Theme.gap;
 
-                if !root.notice.is-empty: Label {
-                    text: root.notice;
-                    font-size: Theme.small;
-                    wrap: word-wrap;
-                    accessible-live-region: polite;
-                }
+                    if !root.notice.is-empty: Label {
+                        text: root.notice;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
 
-                if root.notice.is-empty: room := Rectangle {
-                    HorizontalLayout {
-                        x: 0;
-                        width: self.preferred-width;
-                        spacing: 2 * Theme.gap;
+                    if root.notice.is-empty: room := Rectangle {
+                        HorizontalLayout {
+                            x: 0;
+                            width: self.preferred-width;
+                            spacing: 2 * Theme.gap;
 
-                        for shown in root.keys: KeyHelp {
-                            hint: shown;
-                            visible: self.x + self.width <= room.width;
+                            for shown in root.keys: KeyHelp {
+                                hint: shown;
+                                visible: self.x + self.width <= room.width;
+                            }
                         }
                     }
                 }
@@ -1434,8 +1628,9 @@ export component MainWindow inherits Window {
         width: 1px;
         height: 1px;
         accessible-role: text;
-        // A hidden window has no focus. It would report every row that the app clears.
-        accessible-label: !root.focused ? "" : root.typing && root.rows.length > 0 ? root.kept-news : root.news;
+        // A hidden window has no focus. It would report every row that the app clears. The screens speak
+        // for themselves.
+        accessible-label: !root.focused || Frame.shown != Screen.clips ? "" : root.typing && root.rows.length > 0 ? root.kept-news : root.news;
         accessible-live-region: polite;
     }
 

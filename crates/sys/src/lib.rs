@@ -13,6 +13,7 @@ pub mod guard;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod http;
 pub mod keep;
+pub mod keyboard;
 // Only the Windows and macOS code sends the steps.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub mod keystroke;

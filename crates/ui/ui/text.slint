@@ -559,7 +559,7 @@ export component TextScreen inherits Rectangle {
     }
 
     moment := Timer {
-        interval: 500ms;
+        interval: Describe.pause;
         running: TextTools.settling;
         triggered => { TextTools.settling = false; }
     }

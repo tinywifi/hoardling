@@ -227,7 +227,7 @@ component Computers inherits Described {
     init => { root.settle(); }
 
     pause := Timer {
-        interval: 500ms;
+        interval: Describe.pause;
         running: root.paused;
         triggered => { root.paused = false; }
     }

@@ -1,0 +1,776 @@
+//! One screen after the other in the place of the clips.
+
+mod desk;
+
+use desk::*;
+use hoardling::commands::LISTS;
+use hoardling::help;
+use hoardling::hotkeys::{Press, record_window};
+use hoardling::keys::Stroke;
+use hoardling::lang::Lang;
+use hoardling::screens::commands::{answer, fitting};
+use hoardling::screens::{Head, News, Page};
+use hoardling::settings::Settings;
+use hoardling::view::View;
+use hoardling::worker::Job;
+use hoardling::{
+    Commands, Frame, KeyHint, KeyList, MainWindow, Screen, SettingKind, SettingLine, SettingRow,
+};
+use hoardling::{SettingsSection, help::Control};
+use hoardling_core::Store;
+use hoardling_sys::Event;
+use i_slint_backend_testing::mock_elapsed_time;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, VecModel};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+const SCREENS: [Screen; 14] = [
+    Screen::Commands,
+    Screen::Groups,
+    Screen::Text,
+    Screen::Settings,
+    Screen::Rules,
+    Screen::Keys,
+    Screen::Scripts,
+    Screen::Editor,
+    Screen::Compare,
+    Screen::Qr,
+    Screen::Status,
+    Screen::Sync,
+    Screen::Transfer,
+    Screen::Unlock,
+];
+
+/// These have the field of the window as their own.
+const SEARCHED: [Screen; 5] = [
+    Screen::Commands,
+    Screen::Groups,
+    Screen::Text,
+    Screen::Settings,
+    Screen::Keys,
+];
+
+/// Until a second Enter or click counts again.
+fn pause() {
+    mock_elapsed_time(Duration::from_millis(501));
+}
+
+impl App {
+    fn arrived(&self, at: Screen) {
+        self.until(&format!("the screen {at:?}"), |app| {
+            let window = app.window();
+            app.view.shown() == at && window.global::<Frame>().get_shown() == at
+        });
+        // The screen takes the focus once it is built.
+        self.activate(true);
+        settle();
+    }
+
+    fn activate(&self, active: bool) {
+        let window = self.window();
+        let event = WindowEvent::WindowActiveChanged(active);
+        window.window().dispatch_event(event);
+        settle();
+    }
+
+    fn go(&self, to: Screen) {
+        self.view.go(to, "");
+        self.arrived(to);
+    }
+
+    fn has_title(&self) -> bool {
+        let window = self.window();
+        !window.global::<Frame>().get_title().is_empty()
+    }
+
+    fn click(&self, x: f32, y: f32) {
+        let (window, position) = (self.window(), LogicalPosition::new(x, y));
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            window.window().dispatch_event(event);
+        }
+        settle();
+    }
+
+    fn pastes(&self) -> usize {
+        let calls = self.fake.calls();
+        calls.iter().filter(|call| **call == "write").count()
+    }
+
+    fn offered(&self) -> Vec<String> {
+        let window = self.window();
+        let rows = window.global::<Commands>().get_rows();
+        rows.iter().map(|row| row.id.into()).collect()
+    }
+}
+
+/// A screen of the tests. It is shown as `Status`, which is empty without its texts.
+#[derive(Default)]
+struct Probe {
+    works: Cell<bool>,
+    shown: Cell<u32>,
+    left: Cell<u32>,
+    answers: RefCell<Vec<&'static str>>,
+    news: RefCell<Vec<News>>,
+    records: Cell<bool>,
+    strokes: RefCell<Vec<String>>,
+    /// Goes up in the history when the page is left.
+    saved: Arc<AtomicU32>,
+}
+
+impl Page for Probe {
+    fn head(&self, _: &Lang) -> Head {
+        Head::Title("Probe".into())
+    }
+
+    fn show(self: Rc<Self>, _: &Rc<View>, _: &MainWindow, _: &str) {
+        self.shown.set(self.shown.get() + 1);
+    }
+
+    fn leave(&self, view: &Rc<View>, _: &MainWindow) {
+        self.left.set(self.left.get() + 1);
+        let saved = self.saved.clone();
+        view.send(Job::With(Box::new(move |_| {
+            saved.fetch_add(1, Ordering::SeqCst);
+            Box::new(|_| {})
+        })));
+    }
+
+    fn keys(&self, _: &View, _: &MainWindow) -> Vec<KeyHint> {
+        Vec::new()
+    }
+
+    fn stays(&self) -> bool {
+        self.works.get()
+    }
+
+    fn record(&self, _: &Rc<View>, _: &MainWindow, stroke: Stroke) -> bool {
+        self.strokes.borrow_mut().push(match stroke {
+            Stroke::Down { press, repeat } => {
+                format!("down {} {} {repeat}", press.code, press.ctrl)
+            }
+            Stroke::Up(code) => format!("up {code}"),
+        });
+        self.records.get()
+    }
+
+    fn follow(&self, _: &Rc<View>, _: &MainWindow, news: News) {
+        self.news.borrow_mut().push(news);
+    }
+}
+
+fn probe(app: &App) -> Rc<Probe> {
+    let page = Rc::new(Probe::default());
+    app.view.go_with(Screen::Status, page.clone());
+    app.arrived(Screen::Status);
+    page
+}
+
+#[test]
+fn every_screen_opens_and_closes_by_escape() {
+    let app = App::open_with(&["one"]);
+    for screen in SCREENS {
+        app.go(screen);
+        assert_eq!(app.has_title(), !SEARCHED.contains(&screen), "{screen:?}");
+        app.press(Key::Escape);
+        app.arrived(Screen::Clips);
+        assert!(app.window().get_searching(), "{screen:?}");
+        assert_eq!(app.lines(), ["one"], "{screen:?}");
+    }
+}
+
+#[test]
+fn the_first_enter_after_the_hotkey_pastes_also_after_a_screen() {
+    for screen in SCREENS {
+        let app = App::open_with(&["one"]);
+        app.go(screen);
+        app.view.on_event(HOTKEY);
+        app.view.on_event(HOTKEY);
+        app.press(Key::Return);
+        app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+        assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+    }
+}
+
+#[test]
+fn letters_go_to_the_search_field_on_every_screen_that_has_one() {
+    let app = App::open_with(&["one"]);
+    for screen in SCREENS {
+        app.go(screen);
+        app.type_text("qx");
+        let typed = match screen {
+            Screen::Commands => ">qx",
+            screen if SEARCHED.contains(&screen) => "qx",
+            _ => "",
+        };
+        assert_eq!(app.window().get_query(), typed, "{screen:?}");
+        app.press(Key::Escape);
+        app.arrived(Screen::Clips);
+        assert_eq!(app.window().get_query(), "", "{screen:?}");
+    }
+}
+
+#[test]
+fn the_clips_get_their_search_back() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.type_text("apple");
+    app.until("the matches", |app| app.lines().len() == 2);
+    app.go(Screen::Settings);
+    app.type_text("q");
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+    assert_eq!(app.window().get_query(), "apple");
+    app.wait();
+    assert_eq!(app.lines(), ["apple pie", "apple"]);
+    // Typing goes on behind it.
+    app.press(' ');
+    app.press('p');
+    app.until("one match", |app| app.lines() == ["apple pie"]);
+}
+
+#[test]
+fn a_greater_sign_opens_the_command_list_and_without_it_the_clips_come_back() {
+    let app = App::open_with(&["one", "two"]);
+    app.press('>');
+    app.arrived(Screen::Commands);
+    let all = app.offered();
+    app.type_text("pause");
+    assert!(app.offered().len() < all.len() && app.offered().contains(&"pause".to_string()));
+    for _ in 0..5 {
+        app.press(Key::Backspace);
+    }
+    assert_eq!(app.offered(), all);
+    app.press(Key::Backspace);
+    app.arrived(Screen::Clips);
+    assert_eq!(app.window().get_query(), "");
+    app.type_text("tw");
+    app.until("the match", |app| app.lines() == ["two"]);
+}
+
+#[test]
+fn a_command_from_a_key_the_list_a_click_and_a_hotkey_does_the_same() {
+    let ways: [(&str, fn(&App)); 4] = [
+        ("key", |app| app.press(Key::Delete)),
+        ("list", |app| {
+            app.type_text(">delete");
+            app.arrived(Screen::Commands);
+            pause();
+            app.press(Key::Return);
+            app.arrived(Screen::Clips);
+        }),
+        ("click", |app| app.window().invoke_removed(1)),
+        ("hotkey", |app| {
+            let here = app.view.marked();
+            assert!(app.view.run_on("delete", &here));
+        }),
+    ];
+    for (way, delete) in ways {
+        let app = App::open_with(&["one", "two", "three"]);
+        app.select(1);
+        delete(&app);
+        app.until(way, |app| app.lines() == ["three", "one"]);
+        assert_eq!(app.selected_line(), "one", "{way}");
+        assert_eq!(app.pastes(), 0);
+    }
+}
+
+#[test]
+fn the_command_list_works_with_the_clip_that_was_marked_when_it_opened() {
+    let app = App::open_with(&["one", "two"]);
+    app.select(1);
+    app.type_text(">paste");
+    app.arrived(Screen::Commands);
+    app.copy("three");
+    app.wait();
+    pause();
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+}
+
+#[test]
+fn a_clip_command_does_nothing_on_a_screen() {
+    let app = App::open_with(&["one", "two"]);
+    for screen in SCREENS {
+        app.go(screen);
+        pause();
+        for id in ["delete", "paste-row:1", "paste", "paste-plain"] {
+            // In the command list Enter runs what is marked there.
+            if screen != Screen::Commands || !id.starts_with("paste") {
+                app.view.run(id, false);
+            }
+        }
+        app.press(Key::Delete);
+        assert_eq!(app.view.shown(), screen);
+        app.press(Key::Escape);
+        app.arrived(Screen::Clips);
+        app.wait();
+        assert_eq!(app.lines(), ["two", "one"], "{screen:?}");
+        assert_eq!(app.pastes(), 0, "{screen:?}");
+    }
+}
+
+#[test]
+fn a_command_that_is_not_built_is_not_offered() {
+    let app = App::open_with(&["one"]);
+    app.press('>');
+    app.arrived(Screen::Commands);
+    let built: Vec<_> = LISTS.iter().copied().flatten().map(|c| c.id).collect();
+    let offered = app.offered();
+    assert!(offered.contains(&"paste".to_string()));
+    for id in &offered {
+        let is_setting = help::entry(id).unwrap().control != Control::None;
+        assert!(is_setting || built.contains(&id.as_str()), "{id}");
+    }
+}
+
+#[test]
+fn every_command_in_the_lists_is_in_help() {
+    for command in LISTS.iter().copied().flatten() {
+        assert!(help::entry(command.id).is_some(), "{}", command.id);
+    }
+}
+
+#[test]
+fn a_second_enter_or_click_confirms_nothing() {
+    let app = App::open_with(&["one", "two"]);
+    let twice = |app: &App, at: Screen| {
+        for _ in 0..2 {
+            app.press(Key::Return);
+            for y in [80.0, 200.0, 400.0] {
+                app.click(120.0, y);
+                app.click(120.0, y);
+            }
+        }
+        assert_eq!(app.view.shown(), at);
+        assert_eq!(app.pastes(), 0, "{at:?}");
+        assert_eq!(app.lines(), ["two", "one"], "{at:?}");
+    };
+    for screen in SCREENS {
+        app.go(screen);
+        twice(&app, screen);
+        pause();
+        app.press(Key::Escape);
+        app.arrived(Screen::Clips);
+        twice(&app, Screen::Clips);
+        pause();
+    }
+    app.select(1);
+    app.press(Key::Return);
+    app.until("the paste", |app| app.pastes() == 1);
+}
+
+#[test]
+fn a_second_enter_in_the_command_list_pastes_nothing() {
+    let app = App::open_with(&["one", "two"]);
+    app.type_text(">delete");
+    app.arrived(Screen::Commands);
+    pause();
+    app.press(Key::Return);
+    app.press(Key::Return);
+    app.arrived(Screen::Clips);
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
+    assert_eq!(app.pastes(), 0);
+}
+
+#[test]
+fn a_copy_during_every_screen_is_saved() {
+    let app = App::open_with(&["one"]);
+    for (n, screen) in SCREENS.into_iter().enumerate() {
+        app.go(screen);
+        let searching = app.window().get_searching();
+        app.copy(&format!("copy {n}"));
+        app.wait();
+        assert_eq!(app.view.shown(), screen);
+        assert_eq!(app.window().get_searching(), searching, "{screen:?}");
+        app.press(Key::Escape);
+        app.arrived(Screen::Clips);
+        app.until("the copy", |app| app.lines()[0] == format!("copy {n}"));
+    }
+}
+
+#[test]
+fn hiding_leaves_nothing_behind() {
+    let ways: [fn(&App); 3] = [
+        |app| app.view.on_event(HOTKEY),
+        |app| app.view.close(),
+        |app| {
+            app.window()
+                .window()
+                .dispatch_event(WindowEvent::CloseRequested);
+        },
+    ];
+    let app = App::open_with(&["one"]);
+    for (n, screen) in SCREENS.into_iter().enumerate() {
+        app.go(screen);
+        app.type_text("q");
+        let window = app.window();
+        ways[n % 3](&app);
+        assert!(!app.view.is_open());
+        app.until("the page is left", |app| app.view.shown() == Screen::Clips);
+        assert_eq!(window.global::<Frame>().get_shown(), Screen::Clips);
+        assert_eq!(window.global::<Commands>().get_rows().row_count(), 0);
+        assert_eq!(window.get_rows().row_count(), 0);
+        assert_eq!(window.get_query(), "");
+        assert_eq!(window.global::<Frame>().get_title(), "");
+
+        app.view.on_event(HOTKEY);
+        app.until("the clips", |app| app.lines() == ["one"]);
+        assert_eq!(app.window().get_query(), "", "{screen:?}");
+    }
+}
+
+#[test]
+fn a_page_is_left_once_and_gone_when_the_window_hides() {
+    let app = App::open_with(&["one"]);
+    let page = probe(&app);
+    app.view.on_event(HOTKEY);
+    app.until("the page is left", |_| page.left.get() == 1);
+    app.wait();
+    assert_eq!((page.left.get(), Rc::strong_count(&page)), (1, 1));
+}
+
+#[test]
+fn hiding_during_work_keeps_the_page() {
+    let app = App::open_with(&["one"]);
+    let page = probe(&app);
+    page.works.set(true);
+    app.view.on_event(HOTKEY);
+    app.until("the page is left", |_| page.left.get() == 1);
+    app.view.on_event(HOTKEY);
+    app.until("the clips", |app| app.lines() == ["one"]);
+
+    app.go(Screen::Status);
+    assert_eq!(page.shown.get(), 2);
+    app.go(Screen::Clips);
+    page.works.set(false);
+    app.view.let_go();
+    assert_eq!(Rc::strong_count(&page), 1);
+    app.go(Screen::Status);
+    assert_eq!(page.shown.get(), 2);
+}
+
+/// A settings screen with one name in it. The text arrives in `written`.
+fn with_a_name(app: &App) -> Rc<RefCell<String>> {
+    let window = app.window();
+    let settings = window.global::<hoardling::Settings>();
+    let section = |id: &str, up: &str, down: &str| SettingsSection {
+        id: id.into(),
+        label: id.into(),
+        up: up.into(),
+        down: down.into(),
+        ..SettingsSection::default()
+    };
+    let sections = vec![section("a", "", "b"), section("b", "a", "")];
+    settings.set_sections(ModelRc::new(VecModel::from(sections)));
+    let name = SettingRow {
+        line: SettingLine {
+            kind: SettingKind::Text,
+            id: "name".into(),
+            ..SettingLine::default()
+        },
+        ..SettingRow::default()
+    };
+    settings.set_rows(ModelRc::new(VecModel::from(vec![name])));
+    let written = Rc::new(RefCell::default());
+    let text = written.clone();
+    settings.on_written(move |_, _, typed| {
+        text.replace(typed.into());
+        true
+    });
+    written
+}
+
+#[test]
+fn a_text_typed_in_a_field_is_saved_when_the_window_hides_or_the_screen_is_left() {
+    let ways: [fn(&App); 3] = [
+        |app| app.view.on_event(HOTKEY),
+        |app| app.view.go(Screen::Clips, ""),
+        |app| app.view.quit(),
+    ];
+    for leave in ways {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        let written = with_a_name(&app);
+        settle();
+        app.press(Key::Tab);
+        app.type_text("ok");
+        assert_eq!(app.window().get_query(), "");
+        assert_eq!(*written.borrow(), "");
+        leave(&app);
+        app.until("the page is left", |app| app.view.shown() == Screen::Clips);
+        assert_eq!(*written.borrow(), "ok");
+    }
+}
+
+#[test]
+fn an_answer_for_a_screen_that_was_left_is_dropped() {
+    let app = App::open_with(&["one"]);
+    let ask = |what: &'static str| {
+        app.view.ask::<Probe, _>(
+            |store| store.recent(9, None).unwrap().len(),
+            move |_, page, found| {
+                assert_eq!(found, 1);
+                page.answers.borrow_mut().push(what);
+            },
+        );
+    };
+    let first = probe(&app);
+    ask("first");
+    app.until("the answer", |_| *first.answers.borrow() == ["first"]);
+
+    // The answer is on its way while the screen is left and opened again.
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    let held = gate.clone();
+    app.view.send(Job::With(Box::new(move |_| {
+        held.wait();
+        Box::new(|_| {})
+    })));
+    ask("too late");
+    app.go(Screen::Clips);
+    let second = probe(&app);
+    ask("second");
+    gate.wait();
+    app.until("the answer", |_| !second.answers.borrow().is_empty());
+    app.wait();
+    assert_eq!(*first.answers.borrow(), ["first"]);
+    assert_eq!(*second.answers.borrow(), ["second"]);
+}
+
+#[test]
+fn an_open_screen_hears_of_new_clips_and_settings() {
+    let app = App::open_with(&["one"]);
+    let page = probe(&app);
+    app.copy("two");
+    app.until("the news", |_| *page.news.borrow() == [News::Clips]);
+    assert!(app.view.change_settings(Settings::default()));
+    assert_eq!(*page.news.borrow(), [News::Clips, News::Settings]);
+}
+
+#[test]
+fn losing_the_focus_closes_the_list_and_not_a_screen() {
+    for screen in SCREENS {
+        let app = App::open_with(&["one"]);
+        app.go(screen);
+        app.activate(false);
+        app.wait();
+        assert_eq!(app.view.is_open(), screen != Screen::Commands, "{screen:?}");
+    }
+}
+
+#[test]
+fn quitting_saves_what_a_screen_still_has() {
+    let app = App::open_with(&["one"]);
+    let page = probe(&app);
+    app.view.on_event(Event::TrayQuit);
+    // Both threads have ended when nobody can send any more.
+    let end = std::time::Instant::now() + PATIENCE;
+    while page.saved.load(Ordering::SeqCst) == 0 {
+        assert!(std::time::Instant::now() < end);
+        if let Ok(call) = app.calls.recv_timeout(Duration::from_millis(10)) {
+            call(&app.view);
+        }
+        settle();
+    }
+    assert_eq!(page.left.get(), 1);
+}
+
+#[test]
+fn without_a_history_escape_closes_the_window() {
+    let app = App::open_with(&["one"]);
+    app.view.set_no_history(true);
+    app.go(Screen::Unlock);
+    app.press(Key::Escape);
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_detour_goes_back_to_where_it_came_from() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Settings);
+    app.view.go_and_back(Screen::Rules, "", "skip-apps");
+    app.arrived(Screen::Rules);
+    app.press(Key::Escape);
+    app.arrived(Screen::Settings);
+    let window = app.window();
+    assert_eq!(window.global::<Frame>().get_at(), "skip-apps");
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+}
+
+#[test]
+fn a_question_takes_one_answer_and_stays_after_a_refusal() {
+    let app = App::open_with(&["one"]);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let given = answers.clone();
+    let rows = |_: &str| vec![answer("no", "No", ""), answer("yes", "Yes", "Deletes it.")];
+    app.view.choose("Delete it?", rows, move |_, id, _| {
+        given.borrow_mut().push(id.to_string());
+        if given.borrow().len() == 1 {
+            return Err("Not now.".into());
+        }
+        Ok(())
+    });
+    app.arrived(Screen::Commands);
+    assert_eq!(app.window().global::<Frame>().get_hint(), "Delete it?");
+    app.press(Key::Return);
+    assert!(answers.borrow().is_empty());
+    pause();
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    assert_eq!(app.window().get_notice(), "Not now.");
+    assert_eq!(app.view.shown(), Screen::Commands);
+    app.press(Key::Return);
+    app.press(Key::Return);
+    app.arrived(Screen::Clips);
+    assert_eq!(*answers.borrow(), ["yes", "yes"]);
+    assert_eq!(app.pastes(), 0);
+}
+
+#[test]
+fn a_question_goes_back_to_the_screen_that_asked() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Rules);
+    let names = ["Red pen", "Blue pen", "Ruler"].map(|name| answer(name, name, ""));
+    let rows = move |typed: &str| fitting(&names, typed);
+    let told = Rc::new(RefCell::default());
+    let given = told.clone();
+    app.view.choose("Which one?", rows, move |_, id, typed| {
+        given.replace(format!("{id} by {typed}"));
+        Ok(())
+    });
+    app.arrived(Screen::Commands);
+    app.type_text("pen bl");
+    assert_eq!(app.offered(), ["Blue pen"]);
+    pause();
+    app.press(Key::Return);
+    app.arrived(Screen::Rules);
+    assert_eq!(*told.borrow(), "Blue pen by pen bl");
+}
+
+fn plain(code: &str) -> Press<'_> {
+    Press {
+        code,
+        ..Press::default()
+    }
+}
+
+#[test]
+fn no_key_of_the_window_runs_while_one_is_recorded() {
+    let app = App::open_with(&["one"]);
+    app.go(Screen::Keys);
+    assert!(!app.view.on_press(plain("Escape"), false));
+
+    let window = app.window();
+    let list = window.global::<KeyList>();
+    list.set_recording("window/delete".into());
+    for code in ["Escape", "Tab", "Enter", "KeyA", "ControlLeft"] {
+        assert!(app.view.on_press(plain(code), false), "{code}");
+        assert!(app.view.on_release(code), "{code}");
+    }
+    app.view.on_event(HOTKEY);
+    assert!(app.view.is_open());
+
+    list.set_recording("".into());
+    assert!(!app.view.on_release("Escape"));
+    app.view.on_event(HOTKEY);
+    assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_hotkey_is_recorded_as_a_press_and_a_release() {
+    let mut settings = Settings::default();
+    settings.hotkey = "Ctrl+Shift+Num5".into();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    let page = probe(&app);
+    page.records.set(true);
+    app.view.on_event(HOTKEY);
+    assert_eq!(
+        *page.strokes.borrow(),
+        ["down Numpad5 true false", "up Numpad5"]
+    );
+}
+
+#[test]
+fn the_window_knows_every_key_that_the_recorder_takes() {
+    // Slint tells neither the number pad from the digits, nor what a key with Shift is without it.
+    let keys = [
+        ("Numpad5", "5", false),
+        ("Digit1", "!", true),
+        ("Digit1", "1", true),
+    ];
+    for (code, text, shift) in keys {
+        let press = Press {
+            code,
+            shift,
+            ctrl: true,
+            ..Press::default()
+        };
+        let chord = record_window("delete", press).unwrap().unwrap().chord;
+        let mut settings = Settings::default();
+        settings.keys.bind("delete", Some(&chord)).unwrap();
+        let app = App::with(Store::in_memory().unwrap(), settings);
+        app.copy("one");
+        app.view.open();
+        app.until("the rows", |app| app.lines() == ["one"]);
+
+        assert!(!app.view.on_press(press, false));
+        if shift {
+            app.hold(Key::Shift);
+        }
+        // Slint says Control for Cmd on macOS.
+        app.hold(if cfg!(target_os = "macos") {
+            Key::Meta
+        } else {
+            Key::Control
+        });
+        app.view.on_press(press, false);
+        app.press(text);
+        assert_eq!(app.lines(), [""; 0], "{chord}");
+        app.wait();
+        assert_eq!(app.pastes(), 0);
+    }
+}
+
+#[test]
+fn a_held_key_repeats_only_moves() {
+    let app = App::open_with(&["one", "two", "three"]);
+    let repeat = |key: Key| {
+        let window = app.window();
+        let text = key.into();
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text });
+        settle();
+    };
+    app.press(Key::Delete);
+    repeat(Key::Delete);
+    assert_eq!(app.lines(), ["two", "one"]);
+    app.hold(Key::DownArrow);
+    repeat(Key::DownArrow);
+    assert_eq!(app.selected_line(), "one");
+    repeat(Key::Return);
+    app.wait();
+    assert!(app.view.is_open() && app.pastes() == 0);
+}
+
+#[test]
+fn on_a_screen_escape_always_goes_back() {
+    let mut settings = Settings::default();
+    settings.keys.bind("clear", Some("F9")).unwrap();
+    let app = App::with(Store::in_memory().unwrap(), settings);
+    app.view.open();
+    app.go(Screen::Rules);
+    app.press(Key::Escape);
+    app.arrived(Screen::Clips);
+}

@@ -1,224 +1,27 @@
 //! The app without a system: the real window, worker and store, on a clipboard in memory.
 
+mod desk;
+
+use desk::*;
+use hoardling::PreviewKind;
 use hoardling::cli::Command;
 use hoardling::instance::Answer;
-use hoardling::settings::{Loaded, PatternRule, Settings, Theme};
+use hoardling::settings::{PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
-use hoardling::view::{self, Call, View};
-use hoardling::{MainWindow, PreviewKind};
+use hoardling::view;
 use hoardling_core::{Capture, Format, Origin, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event, Platform};
 use i_slint_backend_testing::ElementHandle;
-use slint::language::{ColorScheme, KeyboardModifiers};
+use slint::language::ColorScheme;
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, PhysicalSize};
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, UNIX_EPOCH};
-use tempfile::TempDir;
-
-const PATIENCE: Duration = Duration::from_secs(20);
-const HOTKEY: Event = Event::Hotkey(1);
-
-struct App {
-    view: Rc<View>,
-    fake: Fake,
-    calls: Receiver<Call>,
-    post: Sender<Call>,
-    /// Where the settings are saved.
-    dir: TempDir,
-}
-
-impl App {
-    fn new() -> App {
-        App::with(Store::in_memory().unwrap(), Settings::default())
-    }
-
-    fn with(store: Store, settings: Settings) -> App {
-        App::on(Fake::default(), store, settings)
-    }
-
-    fn on(fake: Fake, store: Store, settings: Settings) -> App {
-        let mut loaded = Settings::load(Path::new("no such folder"));
-        loaded.settings = settings;
-        App::loaded(fake, store, loaded)
-    }
-
-    fn loaded(fake: Fake, store: Store, loaded: Loaded) -> App {
-        i_slint_backend_testing::init_no_event_loop();
-        let (post, calls) = mpsc::channel();
-        let send = post.clone();
-        let later = move |call| {
-            let _ = send.send(call);
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let platform = Box::new(fake.clone());
-        let view = View::new(dir.path(), store, loaded, platform, later).unwrap();
-        App {
-            view,
-            fake,
-            calls,
-            post,
-            dir,
-        }
-    }
-
-    /// As the thread of the command line does it.
-    fn obey(&self, command: Command) -> JoinHandle<Answer> {
-        let (gate, post) = (self.view.gate(), self.post.clone());
-        thread::spawn(move || {
-            view::obey(command, &gate, |call| {
-                let _ = post.send(call);
-            })
-        })
-    }
-
-    fn answer(&self, command: Command) -> Answer {
-        let answer = self.obey(command);
-        self.until("an answer", |_| answer.is_finished());
-        answer.join().unwrap()
-    }
-
-    /// Handles what the other threads send until `done` holds.
-    fn until(&self, what: &str, done: impl Fn(&App) -> bool) {
-        let end = Instant::now() + PATIENCE;
-        while !done(self) {
-            assert!(Instant::now() < end, "still waiting: {what}");
-            if let Ok(call) = self.calls.recv_timeout(Duration::from_millis(10)) {
-                call(&self.view);
-            }
-            settle();
-        }
-    }
-
-    /// Lets the pause come to its end.
-    fn resume(&self) {
-        self.view.pause(false);
-        self.until("the end of the pause", |app| {
-            app.fake.calls().ends_with(&["resume"])
-        });
-    }
-
-    /// Handles what they send for long enough that a copy would have shown up in the list.
-    fn wait(&self) {
-        let end = Instant::now() + Duration::from_millis(300);
-        self.until("some time has passed", |_| Instant::now() > end);
-    }
-
-    fn copy(&self, text: &str) {
-        self.fake.copy(capture(text), vec![source("notepad.exe")]);
-        self.view.on_event(Event::ClipboardChanged);
-    }
-
-    /// Opens the window on these clips, the last one on top.
-    fn open_with(texts: &[&str]) -> App {
-        let app = App::new();
-        app.view.on_event(HOTKEY);
-        for (n, text) in texts.iter().enumerate() {
-            app.copy(text);
-            app.until("the copy is listed", |app| app.lines().len() == n + 1);
-        }
-        app.select(0);
-        app
-    }
-
-    fn window(&self) -> MainWindow {
-        self.view.window().expect("an open window")
-    }
-
-    fn lines(&self) -> Vec<String> {
-        let rows = self.view.window().map(|w| w.get_rows());
-        let rows = rows
-            .into_iter()
-            .flat_map(|rows| rows.iter().collect::<Vec<_>>());
-        rows.map(|row| row.line.into()).collect()
-    }
-
-    /// Like a click on that row.
-    fn select(&self, index: i32) {
-        let window = self.window();
-        window.set_selected(index);
-        window.invoke_moved(index, KeyboardModifiers::default());
-        settle();
-    }
-
-    fn selected_line(&self) -> String {
-        self.lines()[self.window().get_selected() as usize].clone()
-    }
-
-    fn press(&self, key: impl Into<SharedString>) {
-        let text = key.into();
-        let window = self.window();
-        window
-            .window()
-            .dispatch_event(WindowEvent::WindowActiveChanged(true));
-        window
-            .window()
-            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        window
-            .window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
-        settle();
-    }
-
-    fn resize(&self, width: u32, height: u32) {
-        let size = slint::PhysicalSize::new(width, height);
-        self.window().window().set_size(size);
-        settle();
-    }
-
-    fn hold(&self, key: Key) {
-        let text = key.into();
-        self.window()
-            .window()
-            .dispatch_event(WindowEvent::KeyPressed { text });
-    }
-
-    fn type_text(&self, text: &str) {
-        for letter in text.chars() {
-            self.press(letter);
-        }
-    }
-
-    fn calls(&self, after: &str) -> Vec<&'static str> {
-        let calls = self.fake.calls();
-        let at = calls.iter().rposition(|call| *call == after).unwrap();
-        calls[at + 1..].to_vec()
-    }
-}
-
-fn settle() {
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-}
-
-fn capture(text: &str) -> Capture {
-    Capture {
-        formats: vec![format("text/plain", text), format("text/html", text)],
-        source_app: None,
-        at: UNIX_EPOCH.elapsed().unwrap().as_millis() as i64,
-        origin: Origin::default(),
-    }
-}
-
-fn source(program: &str) -> Source {
-    Source {
-        program: Some(program.into()),
-        ..Source::default()
-    }
-}
-
-fn format(name: &str, text: &str) -> Format {
-    Format {
-        name: name.into(),
-        data: text.into(),
-    }
-}
+use std::time::{Duration, Instant};
 
 #[test]
 fn copy_shows_up_in_the_list() {
@@ -924,6 +727,20 @@ fn unreadable_settings_pause_recording() {
     app.until("the end", |app| app.calls("come_forward") == ["resume"]);
     app.copy("two");
     app.until("the next copy", |app| app.lines() == ["two"]);
+}
+
+#[test]
+fn a_start_with_the_computer_opens_no_window_even_if_nothing_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("settings.toml"), "theme = [").unwrap();
+    let loaded = Settings::load(dir.path());
+    let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
+    app.view.start_hidden();
+    assert!(app.view.is_paused() && !app.view.is_open());
+
+    app.view.on_event(Event::TrayOpen);
+    let notice = app.window().get_notice();
+    assert!(notice.starts_with("About the settings: "), "{notice}");
 }
 
 #[test]
@@ -1737,7 +1554,7 @@ fn quitting_keeps_the_last_copy() {
 #[test]
 fn a_row_key_pastes_that_row() {
     let app = App::open_with(&["apple", "pear"]);
-    app.view.run("paste-row:2");
+    app.view.run("paste-row:2", false);
     app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
     assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
 }
@@ -1746,10 +1563,10 @@ fn a_row_key_pastes_that_row() {
 fn a_row_key_during_a_search_pastes_no_old_row() {
     let app = App::open_with(&["apple", "pear"]);
     app.type_text("apple");
-    app.view.run("paste-row:1");
+    app.view.run("paste-row:1", false);
     app.wait();
     assert_eq!(app.fake.written(), []);
-    app.view.run("paste-row:1");
+    app.view.run("paste-row:1", false);
     app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
     assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
 }
@@ -1759,7 +1576,7 @@ fn a_row_key_pastes_nothing_after_a_failed_search() {
     let app = App::open_with(&["apple", "pear"]);
     app.type_text("/[/");
     app.until("the error", |app| !app.window().get_notice().is_empty());
-    app.view.run("paste-row:1");
+    app.view.run("paste-row:1", false);
     app.wait();
     assert_eq!(app.fake.written(), []);
 }
