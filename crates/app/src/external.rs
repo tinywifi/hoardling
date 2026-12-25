@@ -1605,6 +1605,10 @@ pub(crate) mod tests {
     // Notepad puts the name of the file it really opened in its title.
     #[cfg(windows)]
     fn opens_in_notepad(program: Option<&Path>) {
+        // On Windows 11 all files share one Notepad, and ending it would close a person's texts.
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let odd = dir.path().join("a b & %PATH% é");
         let mut session = open(&odd, b"one", Kind::Text, program, LIMIT).unwrap();

@@ -680,6 +680,24 @@ mod tests {
     }
 
     #[test]
+    fn a_large_file_gets_more_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.db");
+        let [main, data] = [&MAIN_COLUMNS[..], &DATA_COLUMNS[..]].map(|c| c.join(", "));
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE Main({main}); CREATE TABLE Data({data});
+             INSERT INTO Data(ooData) VALUES (zeroblob({}));
+             WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 9999)
+             INSERT INTO Main(lID) SELECT i FROM n;",
+            3 * SLOWEST
+        ))
+        .unwrap();
+        drop(db);
+        assert!(open_within(Duration::ZERO, &path).is_ok());
+    }
+
+    #[test]
     fn a_save_shows_even_when_size_and_time_stay_the_same() {
         for mode in ["DELETE", "WAL"] {
             let folder = tempfile::tempdir().unwrap();
