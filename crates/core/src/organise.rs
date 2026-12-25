@@ -46,10 +46,11 @@ impl Pin {
     }
 }
 
-// Group ?1 and every group below it.
+// Group ?1 and every group below it, without those that wait for an undo.
 const BRANCH: &str = "WITH RECURSIVE branch(id) AS (
         SELECT ?1
         UNION SELECT g.id FROM clip_groups g JOIN branch ON g.parent = branch.id
+        WHERE g.deleted_at IS NULL
     )";
 
 impl Store {
@@ -159,6 +160,7 @@ impl Store {
         } else {
             for change in [
                 "UPDATE clips SET group_id = NULL, keep = 1 WHERE group_id",
+                "UPDATE clip_groups SET parent = NULL WHERE deleted_at IS NOT NULL AND parent",
                 "DELETE FROM clip_groups WHERE id",
             ] {
                 tx.prepare_cached(&format!("{BRANCH} {change} IN (SELECT id FROM branch)"))?
