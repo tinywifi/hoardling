@@ -49,6 +49,8 @@ pub struct Ran {
     pub outcome: Outcome,
     /// For the log and the person. It never holds clip text.
     pub error: Option<String>,
+    /// A script for this use failed or could not run, so no change was kept.
+    pub failed: bool,
 }
 
 pub struct Scripts {
@@ -78,6 +80,8 @@ struct Item {
     script: Result<Script, Problem>,
     /// Whether the log was told that this one has no use.
     told: bool,
+    /// The file was there and could not be read, so it is read again next time.
+    unread: bool,
 }
 
 struct Problem {
@@ -85,6 +89,12 @@ struct Problem {
     /// The engine's own words. They quote the script, which may hold a secret,
     /// so only the list shows them.
     detail: Option<String>,
+}
+
+impl Item {
+    fn said(&self) -> Option<&str> {
+        self.script.as_ref().err().map(|p| p.said.as_str())
+    }
 }
 
 impl From<String> for Problem {
@@ -183,7 +193,13 @@ impl Scripts {
         self.last_used = Some(start);
         let items = match self.load() {
             Ok(items) => items,
-            Err(e) => return unchanged(clip, Some(format!("{e} {LEFT}"))),
+            Err(e) => {
+                let ran = unchanged(clip, Some(format!("{e} {LEFT}")));
+                return Ran {
+                    failed: true,
+                    ..ran
+                };
+            }
         };
 
         let allowed = switches.outside_programs && !switches.elevated;
@@ -249,6 +265,7 @@ impl Scripts {
                     return Ran {
                         outcome: Outcome::Skip,
                         error: (!said.is_empty()).then(|| said.join(" ")),
+                        failed,
                     };
                 }
                 Err(e) => {
@@ -276,6 +293,7 @@ impl Scripts {
         Ran {
             outcome: Outcome::Keep(current),
             error,
+            failed,
         }
     }
 
@@ -291,6 +309,15 @@ impl Scripts {
                 .map(|(at, entry)| read_script(entry, at < MAX_SCRIPTS))
                 .collect();
             self.loaded = Some(Loaded { seen, items });
+        } else if let Some(loaded) = &mut self.loaded {
+            // Whoever held a file can let go of it without changing size or time.
+            for (at, (entry, item)) in loaded.seen.iter().zip(&mut loaded.items).enumerate() {
+                if item.unread {
+                    let mut again = read_script(entry, at < MAX_SCRIPTS);
+                    again.told = item.told && again.said() == item.said();
+                    *item = again;
+                }
+            }
         }
         Ok(self.loaded.as_mut().map_or(&mut [], |l| &mut l.items))
     }
@@ -300,6 +327,7 @@ fn unchanged(clip: ScriptClip, error: Option<String>) -> Ran {
     Ran {
         outcome: Outcome::Keep(clip),
         error,
+        failed: false,
     }
 }
 
@@ -313,9 +341,9 @@ fn look(folder: &Path) -> io::Result<Vec<Seen>> {
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        let is_script = path
-            .extension()
-            .is_some_and(|x| x.eq_ignore_ascii_case("rhai"));
+        // Notepad can add .txt, and such a script must not be left out unsaid.
+        let file_name = entry.file_name().to_string_lossy().to_lowercase();
+        let is_script = file_name.ends_with(".rhai") || file_name.ends_with(".rhai.txt");
         let hidden = entry.file_name().as_encoded_bytes().starts_with(b".");
         if !is_script || hidden || entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
@@ -339,6 +367,20 @@ fn look(folder: &Path) -> io::Result<Vec<Seen>> {
 }
 
 fn read_script(entry: &Seen, within_count: bool) -> Item {
+    if entry
+        .path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("txt"))
+    {
+        let said = "Rename the file so that its name ends in .rhai, not .rhai.txt.";
+        return Item {
+            name: entry.name.clone(),
+            used: None,
+            script: Err(said.to_owned().into()),
+            told: false,
+            unread: false,
+        };
+    }
     let mut bytes = Vec::new();
     // Anything but a file, a pipe for one, could block the read.
     let read = if entry.file {
@@ -357,6 +399,7 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let used = use_of(text);
+    let unread = entry.file && read.is_err();
     let script = if let Err(e) = read {
         Err(format!("The file could not be read ({e}). Check that you may open it.").into())
     } else if !within_count {
@@ -385,6 +428,7 @@ fn read_script(entry: &Seen, within_count: bool) -> Item {
         used,
         script,
         told: false,
+        unread,
     }
 }
 
@@ -916,6 +960,84 @@ mod tests {
         let mut s = Scripts::new(dir.path());
         let error = copy(&mut s, "a").error.unwrap();
         assert!(error.contains("The clip was left unchanged."), "{error}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_could_not_be_read_is_tried_again_and_named_once() {
+        let (dir, mut s) = folder(&[]);
+        let file = dir.path().join("scripts/skip.rhai");
+        // Opens, but cannot be read, and root cannot either.
+        std::os::unix::fs::symlink("/proc/self/mem", &file).unwrap();
+        assert!(
+            copy(&mut s, "a")
+                .error
+                .unwrap()
+                .contains("could not be read")
+        );
+        assert_eq!(copy(&mut s, "a").error, None);
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, "// use: copy\nskip();").unwrap();
+        // As when another program lets go of a file: no size or time differs.
+        s.loaded.as_mut().unwrap().seen = look(&s.folder).unwrap();
+        assert_eq!(copy(&mut s, "a").outcome, Outcome::Skip);
+    }
+
+    #[test]
+    fn a_name_that_ends_in_txt_is_listed_and_named() {
+        let (_dir, mut s) = folder(&[
+            ("a.rhai", "// use: copy\nclip.text = \"changed\";"),
+            ("skip.RHAI.txt", "// use: copy\nskip();"),
+            ("notes.txt", ""),
+        ]);
+        let ran = copy(&mut s, "a");
+        assert_eq!(text(&ran), "changed");
+        assert!(ran.error.unwrap().contains("ends in .rhai, not .rhai.txt"));
+        let listed = s.list(Instant::now()).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!((listed[1].used, listed[1].problem.is_some()), (None, true));
+    }
+
+    #[test]
+    fn an_edit_of_the_same_length_counts_by_its_time() {
+        let (dir, mut s) = folder(&[("a.rhai", "// use: copy\nclip.text += \"1\";")]);
+        let file = dir.path().join("scripts/a.rhai");
+        assert_eq!(text(&copy(&mut s, "")), "1");
+        let before = fs::metadata(&file).unwrap().modified().unwrap();
+        fs::write(&file, "// use: copy\nclip.text += \"2\";").unwrap();
+        let edited = fs::File::options().write(true).open(&file).unwrap();
+        edited
+            .set_modified(before + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(text(&copy(&mut s, "")), "2");
+    }
+
+    #[test]
+    fn a_value_thrown_inside_a_function_is_not_quoted() {
+        let (_dir, mut s) = folder(&[(
+            "a.rhai",
+            "// use: copy\nfn inner(t) { throw t; }\nfn outer(t) { inner(t) }\nouter(clip.text);",
+        )]);
+        let error = copy(&mut s, "hunter2").error.unwrap();
+        assert!(!error.contains("hunter2"), "{error}");
+    }
+
+    #[test]
+    fn the_answer_says_whether_a_script_failed() {
+        let stray = ("z.rhai", "no use");
+        for (body, failed) in [("clip.text += \"b\";", false), ("nothing();", true)] {
+            let script = format!("// use: copy\n{body}");
+            let (_dir, mut s) = folder(&[("a.rhai", &script), stray]);
+            assert_eq!(copy(&mut s, "a").failed, failed, "{body}");
+        }
+        let (_dir, mut s) = folder(&[
+            ("a.rhai", "// use: copy\nnothing();"),
+            ("b.rhai", "// use: copy\nskip();"),
+        ]);
+        assert!(copy(&mut s, "a").failed);
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("scripts"), "").unwrap();
+        assert!(copy(&mut Scripts::new(dir.path()), "a").failed);
     }
 
     #[test]

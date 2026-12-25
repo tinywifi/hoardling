@@ -28,9 +28,12 @@ change of permissions alone is seen when you open the list of scripts, or after 
 minutes without a copy or paste.
 
 A file may be at most 64 KiB, and only the first 32 files run. Files whose name starts
-with a dot are ignored. One copy or paste can take about 15 seconds at worst, and
+with a dot are ignored. A name that ends in `.rhai.txt`, which some editors make, does not
+run; rename the file. One copy or paste can take about 15 seconds at worst, and
 longer with many slow scripts: after 10 seconds no script may start a program, and a
-script that has started is stopped only by its own limits.
+script that has started is stopped only by its own limits. If a script is still waiting
+to run after 10 seconds, none of the changes of any script are kept, even if no script
+failed.
 
 **A clip is kept when the script that would have dropped it fails.** If a script for
 that use fails or cannot run, none of the changes are kept and the message names the
@@ -110,7 +113,7 @@ only what you trust.
 
 Time spent waiting for programs does not count against the 250 ms below. It has a limit of its own:
 once a script has waited 5 seconds in total, the next `run` is an error. The script and its programs
-together therefore take up to about 15 seconds at worst.
+together therefore take up to about 10 seconds at worst.
 
 An error from `run` stops the script and leaves the clip as it was, unless the script catches it
 with `try { ... } catch { ... }`.
@@ -145,7 +148,8 @@ if clip.app == "KeePassXC.exe" || clip.app == "1Password.exe"
 }
 ```
 
-On copy, strip tracking parameters from links and file them in a group:
+On copy, strip tracking parameters from links and file them in a group. It also removes a
+`?` or `&` at the end of a link that had no such parameter:
 
 ```rust
 // use: copy
