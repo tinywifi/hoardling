@@ -638,6 +638,9 @@ impl Store {
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // On macOS a plain fsync leaves the data in the cache of the drive, and
+        // a power cut could then damage the file. Does nothing elsewhere.
+        conn.pragma_update(None, "checkpoint_fullfsync", true)?;
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
         // Zeroes what is deleted inside a page, but not pages that become free,
         // or deleting a large image would write it out once more. `compact`
@@ -880,6 +883,16 @@ mod tests {
             assert_eq!(there.unwrap(), ending);
         }
         assert!(!to.exists() && !with_ending(&to, "-wal").exists());
+    }
+
+    #[test]
+    fn copying_the_log_empties_the_cache_of_the_drive() {
+        let store = Store::in_memory().unwrap();
+        let on: i64 = store
+            .conn
+            .query_row("PRAGMA checkpoint_fullfsync", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(on, 1);
     }
 
     #[test]
