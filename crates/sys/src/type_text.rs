@@ -174,7 +174,7 @@ pub(crate) fn drive(
 fn after(typed: usize, error: Error) -> Error {
     match typed {
         0 => error,
-        _ => Error::Os(format!("part of the text was typed, then {error}")),
+        _ => Error::Os(format!("only part of the text was typed: {error}")),
     }
 }
 
@@ -333,7 +333,10 @@ mod tests {
             ..fake(&stop)
         };
         let error = drive("ab", Duration::ZERO, &stop, &mut fake).unwrap_err();
-        assert!(error.to_string().contains("part of"), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "only part of the text was typed: refused"
+        );
     }
 
     fn run(text: &str, leaves_after: usize, stop_after: usize) -> (Typed, Vec<Piece>) {

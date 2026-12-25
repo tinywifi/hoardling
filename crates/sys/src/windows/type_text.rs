@@ -33,7 +33,7 @@ const IMC_GETCONVERSIONMODE: usize = 1;
 const IMC_GETOPENSTATUS: usize = 5;
 const COMPOSING_MODES: usize = 1 | 8;
 // A busy program can take a while, and giving up leaves half of the text there.
-const ANSWER_MS: u32 = 1000;
+const ANSWER_MS: u32 = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stroke {
