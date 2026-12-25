@@ -324,6 +324,22 @@ fn a_copy_stays_while_a_history_that_was_set_aside_later_lies_beside_it() {
     assert_eq!(names(&path), ["clips.db.damaged-1000"]);
 }
 
+// The clock was set back in between, and the last start ended before it had made a
+// new history.
+#[test]
+fn a_copy_does_not_hide_a_damaged_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let damaged = dir.path().join("clips.db.damaged-1000");
+    for (name, content) in [
+        ("damaged-1000", "damaged"),
+        ("before-update-2000", "a copy"),
+    ] {
+        fs::write(dir.path().join(format!("clips.db.{name}")), content).unwrap();
+    }
+    assert_eq!(Store::open(&path).unwrap().recovered_from, Some(damaged));
+}
+
 #[test]
 fn a_copy_stays_until_its_clips_are_all_copied_back() {
     let (dir, path) = old_history();

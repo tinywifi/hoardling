@@ -1742,16 +1742,16 @@ struct Aside {
     path: PathBuf,
 }
 
-// Of the histories that were at `path`, the one that was set aside last. One with
-// a time that is still to come is from a clock that was wrong, and it counts only
-// if there is no other.
+// Of the histories that were at `path`, the one that was set aside last, and none
+// that was only copied. One with a time that is still to come is from a clock that
+// was wrong, and it counts only if there is no other.
 fn last_aside(path: &Path) -> Option<Aside> {
     let history = path.file_name()?.to_str()?;
     let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
         let path = path.with_file_name(file.ok()?.file_name());
         let (of, why, ms) = aside_name(&path)?;
         let damaged = why == "damaged";
-        (of == history).then(|| Aside {
+        (of == history && why != before_update::WHY).then(|| Aside {
             ms,
             damaged,
             path: path.clone(),
