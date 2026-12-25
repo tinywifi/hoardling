@@ -274,10 +274,12 @@ fn plain(capture: &Capture) -> Option<&[u8]> {
 }
 
 /// Patterns see HTML and RTF only where there is no plain text to go by.
-fn has_unjudged(capture: &Capture) -> bool {
-    let plain = plain(capture).map(String::from_utf8_lossy);
-    plain.is_some_and(|text| !text.trim().is_empty())
-        && capture.formats.iter().any(|f| {
+fn has_unjudged(read: &Capture, saved: &Capture) -> bool {
+    // Blank as the core has it, which counts the sign left for a picture.
+    let blank = |c: char| c.is_whitespace() || c.is_control() || c == '\u{fffc}';
+    let plain = plain(read).map(String::from_utf8_lossy);
+    plain.is_some_and(|text| !text.chars().all(blank))
+        && saved.formats.iter().any(|f| {
             [
                 "text/html",
                 "text/rtf",
@@ -287,6 +289,45 @@ fn has_unjudged(capture: &Capture) -> bool {
             .iter()
             .any(|name| f.name.starts_with(name))
         })
+}
+
+/// Makes one outcome of those for every app that can have made a copy, the one for
+/// `Copied::source` first. It is saved only if all of them allow it, and only with
+/// the formats that all of them keep.
+pub fn combine(results: Vec<Outcome>) -> Outcome {
+    let mut results = results.into_iter();
+    let Some(mut all) = results.next() else {
+        return Outcome::Empty;
+    };
+    for next in results {
+        let Outcome::Save {
+            capture: kept,
+            partly,
+            cleaned,
+            ..
+        } = &mut all
+        else {
+            break;
+        };
+        let Outcome::Save {
+            capture,
+            partly: more,
+            ..
+        } = next
+        else {
+            return next;
+        };
+        let also = |name: &str| capture.formats.iter().any(|f| f.name == name);
+        kept.formats.retain(|f| also(&f.name));
+        *partly |= more;
+        if kept.text().is_none() {
+            *cleaned = None;
+        }
+        if kept.formats.is_empty() {
+            return Outcome::Empty;
+        }
+    }
+    all
 }
 
 /// The app that clean-up rules go by.
@@ -395,7 +436,8 @@ impl Compiled {
             Wanted::Nothing { .. } => capture,
             _ => read(capture, &wanted),
         };
-        let mut steps = self.rule_steps(&capture, source, &outcome);
+        let read = capture;
+        let mut steps = self.rule_steps(&read, source, &outcome);
         let mut notes = self.notes(source);
         if let Outcome::Save {
             capture,
@@ -407,7 +449,7 @@ impl Compiled {
             if invalid && !self.clean_rules.is_empty() {
                 notes.push("The text is not valid UTF-8, so it is not cleaned up.");
             }
-            if self.has_patterns() && has_unjudged(capture) {
+            if self.has_patterns() && has_unjudged(&read, capture) {
                 notes.push(
                     "HTML and RTF that come with plain text are saved without being checked \
                      by your text patterns.",
@@ -514,8 +556,8 @@ impl Compiled {
                         "The text cannot be read, so this rule files nothing.".to_string()
                     }
                     RuleEffect::File => {
-                        "This rule could not check the text in time, so it files nothing. \
-                         Make its pattern simpler."
+                        "Checking took too long, so this rule files nothing. Simplify the patterns \
+                         or copy less."
                             .to_string()
                     }
                 };
@@ -578,7 +620,7 @@ impl Compiled {
         if app_only && self.rules.needs_front() {
             notes.push(
                 "The path of the app and the app in front are not known, so rules for them \
-                 were not tried. A copy from another device that names no app passes the apps to leave out.",
+                 could not be tried as they ran. A copy from another device that names no app passes the apps to leave out.",
             );
         }
         notes
@@ -815,6 +857,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rule_test_does_not_see_what_the_recording_does_not_read() {
+        let compiled = compile(&loaded(Settings {
+            app_formats: vec![settings::AppFormats {
+                app: "word".into(),
+                keep: vec![],
+                skip: vec!["rtf".into()],
+            }],
+            file_rules: vec![settings::FileRule {
+                app: None,
+                pattern: Some("secret".into()),
+                group: vec!["Work".into()],
+            }],
+            ..Default::default()
+        }));
+        let word = from("word.exe");
+        let copy = with_format(typed("  "), "text/rtf", r"{\rtf1 secret}");
+        let wanted = compiled.rules.before_reading(&word);
+        let mut as_recorded = copy.clone();
+        as_recorded
+            .formats
+            .retain(|f| wanted.reads(&[PLAIN, "text/rtf"]).contains(&&f.name[..]));
+        let found = compiled.test(copy, &word);
+        assert!(found.outcome == compiled.judge(as_recorded, &word));
+        assert!(matches!(found.outcome, Outcome::Save { group: None, .. }));
+        assert!(found.steps.iter().all(|s| s.list != "file-rules"));
+    }
+
     fn saved(compiled: &Compiled, copy: Capture, source: &Source) -> (Option<String>, RuleTest) {
         let found = compiled.test(copy, source);
         match &found.outcome {
@@ -937,6 +1007,11 @@ mod tests {
             "{}",
             steps[0].sentence
         );
+        assert!(
+            !steps[0].sentence.contains("its pattern"),
+            "{}",
+            steps[0].sentence
+        );
     }
 
     #[test]
@@ -1033,6 +1108,7 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("another device that names no app"))
         );
+        assert!(found.notes.iter().any(|n| n.contains("as they ran")));
         let remote = Source {
             remote: true,
             ..Default::default()
@@ -1116,5 +1192,66 @@ mod tests {
             ..Default::default()
         }));
         assert!(apps.refused_by_app_list(&titled));
+    }
+
+    #[test]
+    fn a_dropped_text_that_patterns_saw_is_noted() {
+        let compiled = compile(&loaded(Settings {
+            skip_patterns: vec![pattern("hunter2")],
+            app_formats: vec![settings::AppFormats {
+                app: "word".into(),
+                keep: vec![],
+                skip: vec!["text".into()],
+            }],
+            ..Default::default()
+        }));
+        for (plain, noted) in [("harmless", true), ("\u{fffc}", false)] {
+            let copy = with_format(typed(plain), "text/html", "<p>x</p>");
+            let found = compiled.test(copy, &from("word"));
+            let note = found
+                .notes
+                .iter()
+                .any(|n| n.contains("without being checked"));
+            assert_eq!(note, noted, "{plain:?}");
+        }
+    }
+
+    fn kept(names: &[&str], partly: bool) -> Outcome {
+        let mut capture = typed("x ");
+        capture.formats = vec![];
+        for name in names {
+            capture = with_format(capture, name, "x ");
+        }
+        Outcome::Save {
+            capture,
+            partly,
+            group: Some(vec!["Work".into()]),
+            cleaned: Some("x".into()),
+            clean_stopped: None,
+        }
+    }
+
+    #[test]
+    fn a_copy_of_several_apps_keeps_only_what_all_of_them_allow() {
+        let both = combine(vec![
+            kept(&[PLAIN, "text/html"], false),
+            kept(&[PLAIN], true),
+        ]);
+        assert!(both == kept(&[PLAIN], true));
+        let Outcome::Save {
+            capture, cleaned, ..
+        } = combine(vec![
+            kept(&[PLAIN, "text/html"], false),
+            kept(&["text/html"], false),
+        ])
+        else {
+            panic!("not saved")
+        };
+        assert_eq!((capture.formats.len(), cleaned), (1, None));
+        let none = combine(vec![kept(&[PLAIN], false), kept(&["text/html"], false)]);
+        assert!(none == Outcome::Empty);
+        let refused = combine(vec![kept(&[PLAIN], false), Outcome::Paused]);
+        assert!(refused == Outcome::Paused);
+        assert!(combine(vec![]) == Outcome::Empty);
     }
 }
