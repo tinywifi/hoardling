@@ -4,9 +4,6 @@ use crate::Error;
 use crate::store::MIGRATIONS;
 use rusqlite::Connection;
 
-/// Kind, name, table and definition of everything in a database.
-type Entries = Vec<[String; 4]>;
-
 /// Whether the history holds the tables and indexes that Hoardling makes, each
 /// as Hoardling makes it, and nothing more. A trigger in a file from outside
 /// would change later clips, and a condition in a table can take hours to check.
@@ -28,41 +25,17 @@ pub fn holds_only_ours(conn: &Connection) -> Result<bool, Error> {
     for sql in &MIGRATIONS[..found as usize] {
         empty.execute_batch(sql)?;
     }
-    let ours = entries(&empty)?;
-    let mut theirs = entries(conn)?;
-    theirs.retain(|entry| !is_set_aside(entry, &ours));
-    Ok(theirs == ours)
+    Ok(entries(conn)? == entries(&empty)?)
 }
 
-fn entries(conn: &Connection) -> rusqlite::Result<Entries> {
+/// Kind, name, table and definition of everything in a database.
+fn entries(conn: &Connection) -> rusqlite::Result<Vec<[String; 4]>> {
     conn.prepare(
         "SELECT type, name, tbl_name, coalesce(sql, '') FROM main.sqlite_schema
          ORDER BY type, name, tbl_name, sql",
     )?
     .query_map([], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]))?
     .collect()
-}
-
-/// Whether this is a table of a damaged search index, which the store gives
-/// another name when it makes a new one.
-fn is_set_aside([kind, name, table, sql]: &[String; 4], ours: &Entries) -> bool {
-    let Some((number, part)) = name
-        .strip_prefix("bad")
-        .and_then(|rest| rest.split_once('_'))
-    else {
-        return false;
-    };
-    kind == "table"
-        && name == table
-        && part.starts_with("clip_text_")
-        && !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
-        && ours.iter().any(|[_, our_name, _, our_sql]| {
-            our_name == part
-                && our_sql.split_once('(').is_some_and(|(_, columns)| {
-                    *sql == format!("CREATE TABLE \"{name}\"({columns}")
-                })
-        })
 }
 
 #[cfg(test)]
@@ -182,39 +155,6 @@ mod tests {
             set(newer);
             let refused = holds_only_ours(&conn);
             assert!(matches!(refused, Err(Error::NewerSchema { found, .. }) if found == newer));
-        }
-    }
-
-    // The store does this when a page of the search index is damaged.
-    #[test]
-    fn a_search_index_that_was_set_aside_is_ours() {
-        let mut set_aside = String::new();
-        for number in 0..2 {
-            for part in ["data", "idx", "docsize", "config"] {
-                let layout: String = with("")
-                    .query_row(
-                        "SELECT sql FROM sqlite_schema WHERE name = 'clip_text_' || ?1",
-                        [part],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                set_aside += &format!(
-                    "ALTER TABLE clip_text_{part} RENAME TO bad{number}_clip_text_{part}; {layout};"
-                );
-            }
-        }
-        assert!(holds_only_ours(&with(&set_aside)).unwrap());
-        for more in [
-            "CREATE TABLE bad2_clip_text_data (data BLOB);",
-            "CREATE TABLE bad_clip_text_data (id INTEGER PRIMARY KEY, block BLOB);",
-            "CREATE TRIGGER bad3_clip_text_data AFTER DELETE ON clips BEGIN SELECT 1; END;",
-            "ALTER TABLE bad0_clip_text_data ADD COLUMN more;",
-            "CREATE VIRTUAL TABLE bad3_clip_text_data USING rtree(id, low, high);",
-        ] {
-            assert!(
-                !holds_only_ours(&with(&format!("{set_aside}{more}"))).unwrap(),
-                "{more}"
-            );
         }
     }
 }
