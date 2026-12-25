@@ -23,8 +23,8 @@ use crate::{
 use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
-    Blocked, Error, Event, Pasted, Platform, double_click_time, session_end, utc_offset_minutes,
-    wake,
+    Blocked, Error, Event, Pasted, Platform, double_click_time, notice, session_end,
+    utc_offset_minutes, wake,
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::Key;
@@ -626,6 +626,16 @@ impl View {
             self.platform.remember_target();
         }
         self.show();
+    }
+
+    /// A start with the computer opens no window. If nothing is recorded, a few words on the screen say
+    /// so, the icon in the tray has its mark, and the window tells the reason once it opens.
+    pub fn start_hidden(self: &Rc<Self>) {
+        let is_told = !self.is_paused()
+            || notice::show(&self.lang().say("screens.not-recording", &[])).is_ok();
+        if !is_told {
+            self.open();
+        }
     }
 
     fn show(self: &Rc<Self>) {

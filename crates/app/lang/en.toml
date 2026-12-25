@@ -1265,6 +1265,7 @@ large = "The result would be larger than {limit} MB."
 unknown = "There is no tool called “{step}”."
 
 [say.screens]
+not-recording = "Nothing is recorded. The Hoardling icon says why."
 back = "back"
 close = "close"
 choose = "choose"

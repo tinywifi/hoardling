@@ -1911,6 +1911,7 @@ large = "Das Ergebnis wäre größer als {limit} MB."
 unknown = "Es gibt kein Werkzeug namens „{step}“."
 
 [say.screens]
+not-recording = "Nichts wird aufgezeichnet. Das Hoardling-Symbol sagt, warum."
 back = "zurück"
 close = "schließen"
 choose = "auswählen"

@@ -730,6 +730,20 @@ fn unreadable_settings_pause_recording() {
 }
 
 #[test]
+fn a_start_with_the_computer_opens_no_window_even_if_nothing_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("settings.toml"), "theme = [").unwrap();
+    let loaded = Settings::load(dir.path());
+    let app = App::loaded(Fake::default(), Store::in_memory().unwrap(), loaded);
+    app.view.start_hidden();
+    assert!(app.view.is_paused() && !app.view.is_open());
+
+    app.view.on_event(Event::TrayOpen);
+    let notice = app.window().get_notice();
+    assert!(notice.starts_with("About the settings: "), "{notice}");
+}
+
+#[test]
 fn win_v_is_taken_before_it_is_registered() {
     let settings = Settings {
         win_v: true,
