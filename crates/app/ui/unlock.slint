@@ -94,6 +94,8 @@ export component Password inherits Rectangle {
     in property <length> spare;
     // Says that the password is being checked. Until it is empty again, Enter does nothing.
     in property <string> busy;
+    // What was typed is on its way, so it stays as it is.
+    in property <bool> locked;
     // What is kept free for the sentence under the field, so that nothing below it moves.
     in property <length> room;
     in-out property <string> text <=> input.text;
@@ -173,9 +175,12 @@ export component Password inherits Rectangle {
         accessible-role: text-input;
         accessible-label: root.help.label;
         accessible-description: self.spoken + (root.why.is-empty ? "" : " " + root.why);
+        accessible-read-only: root.locked;
         accessible-action-set-value(text) => {
-            input.text = text;
-            root.typed();
+            if !root.locked {
+                input.text = text;
+                root.typed();
+            }
         }
 
         // Slint tells a screen reader the dots of the first text field in here, which gives away how
@@ -240,6 +245,7 @@ export component Password inherits Rectangle {
                             width: max(parent.width, self.preferred-width + self.text-cursor-width);
                             height: parent.height;
                             input-type: password;
+                            read-only: root.locked;
                             accessible-role: none;
                             color: root.shown ? transparent : Theme.text;
                             font-size: Theme.body;
@@ -680,6 +686,7 @@ component NewPassword inherits VerticalLayout {
     callback accepted();
 
     property <bool> checking: Unlock.checking;
+    property <bool> locked: Unlock.checking || Unlock.asking;
 
     forward-focus: first;
     changed checking => { first.hide(); }
@@ -710,6 +717,7 @@ component NewPassword inherits VerticalLayout {
         help: Unlock.new-help;
         show: Unlock.show-help;
         nearby: repeat.has-focus;
+        locked: root.locked;
         accepted => { repeat.focus(); }
     }
 
@@ -717,6 +725,7 @@ component NewPassword inherits VerticalLayout {
         help: Unlock.repeat-help;
         also-shown: first.shown;
         spare: first.beside;
+        locked: root.locked;
         // If there is a field for the present password, that one says it.
         busy: root.checking && !Unlock.old-needed ? Unlock.checking-words : "";
         edited => { first.hide(); }

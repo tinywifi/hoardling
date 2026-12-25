@@ -1275,6 +1275,61 @@ fn a_new_password_is_hidden_while_the_present_one_is_checked() {
     }
 }
 
+/// Or the first of the two fields would be set, and nobody compared it with the second one again.
+#[test]
+fn a_new_password_stays_as_it_is_while_something_else_is_asked() {
+    let fixture = Fixture::new();
+    let sheet = &fixture.sheet;
+    let names = ["change.new", "on.repeat"];
+    for (state, asks) in [
+        ("change", false),
+        ("change-login", false),
+        ("change-touch-id", true),
+    ] {
+        fixture.show(state);
+        if state == "change" {
+            type_text(sheet, OTHER);
+            press(sheet, Key::Return);
+        }
+        fixture.type_twice();
+        let sent = fixture.calls();
+        if asks {
+            fixture.data().set_asking(true);
+        } else {
+            fixture.data().invoke_start_check();
+        }
+        wait(5);
+        for name in names {
+            let field = part(sheet, AccessibleRole::TextInput, &fixture.say(name));
+            assert_eq!(field.accessible_read_only(), Some(true), "{state} {name}");
+            field.set_accessible_value(OTHER);
+            click(sheet, &field);
+            assert_eq!(fixture.focused(), fixture.say(name));
+            type_text(sheet, "x");
+            press(sheet, Key::Backspace);
+            press(sheet, Key::Backspace);
+        }
+        if asks {
+            fixture.data().set_asking(false);
+        } else {
+            fixture.data().invoke_end_check(fixture.say("wrong").into());
+        }
+        wait(5);
+        if state == "change" {
+            type_text(sheet, OTHER);
+        }
+        click(sheet, &fixture.button("change.start"));
+        // Both fields hold what they held before, or it would not be sent.
+        assert_eq!(fixture.calls(), sent, "{state}");
+        let field = part(sheet, AccessibleRole::TextInput, &fixture.say(names[1]));
+        click(sheet, &field);
+        type_text(sheet, "x");
+        click(sheet, &fixture.button("change.start"));
+        assert!(fixture.reads(&fixture.say("differ")), "{state}");
+        assert_eq!(fixture.calls(), NOTHING, "{state}");
+    }
+}
+
 #[test]
 fn a_damaged_history_can_be_replaced_and_what_it_leaves_can_be_read() {
     let fixture = Fixture::new();
