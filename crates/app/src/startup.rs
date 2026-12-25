@@ -35,11 +35,15 @@ pub fn check_login_entry(
             "The entry for start at login was missing or led to a program that is gone, so Hoardling wrote it again.",
         ),
         Ok(LoginEntry::Other) => {
+            // macOS refuses the switch for a copy on a disk image or in a
+            // temporary place.
             return check(
                 false,
-                Some(
-                    "The login entry starts another copy of Hoardling or starts it in another way. Turn the switch on to have it start this one. To remove the entry, turn the switch on and off again.",
-                ),
+                Some(if cfg!(target_os = "macos") {
+                    "The login entry starts another copy of Hoardling or starts it in another way. To have it start this one, turn the switch on in Hoardling from the Applications folder. To remove the entry, turn the switch on and off again there."
+                } else {
+                    "The login entry starts another copy of Hoardling or starts it in another way. Turn the switch on to have it start this one. To remove the entry, turn the switch on and off again."
+                }),
             );
         }
         Ok(LoginEntry::SwitchedOff) if wanted => {
@@ -55,9 +59,11 @@ pub fn check_login_entry(
         Err(_) => {
             return check(
                 false,
-                Some(
-                    "Hoardling could not read its login entry and left it as it is. Turning the switch on writes it again.",
-                ),
+                Some(if cfg!(target_os = "macos") {
+                    "Hoardling could not read its login entry and left it as it is. Turning the switch on in Hoardling from the Applications folder writes it again."
+                } else {
+                    "Hoardling could not read its login entry and left it as it is. Turning the switch on writes it again."
+                }),
             );
         }
     };
