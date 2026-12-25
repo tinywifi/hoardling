@@ -499,7 +499,8 @@ impl Loaded {
         let mut doc = in_file.unwrap_or_default();
         write_changes(doc.as_table_mut(), &before, &table_of(&self.settings));
         fs::create_dir_all(dir)?;
-        replace_file(dir, &path, doc.to_string().as_bytes())?;
+        let target = linked_to(path, crate::instance::elevated());
+        replace_private(&target, doc.to_string().as_bytes())?;
         self.saved = self.settings.clone();
         Ok(())
     }
@@ -939,10 +940,17 @@ fn back_up(path: &Path, bytes: &[u8]) -> io::Result<()> {
     ))
 }
 
-fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    // Another copy of the app may be saving at the same time.
-    let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-    let result = write_synced(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+/// Puts a new file in the place of `path`, which only its owner can read on Unix. On a failure the
+/// old one stays as it was. A link at `path` is replaced, not followed.
+pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (tmp, mut file) = new_beside(path)?;
+    let written = file.write_all(bytes).and_then(|()| match file.sync_all() {
+        // macOS says this for drives that cannot sync, though the write worked.
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => Ok(()),
+        synced => synced,
+    });
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -950,15 +958,44 @@ fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     // so a failure here is not one of the save.
     #[cfg(unix)]
     if result.is_ok() {
-        let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
+        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let _ = fs::File::open(dir.unwrap_or(Path::new("."))).and_then(|dir| dir.sync_all());
     }
     result
 }
 
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+fn new_beside(path: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let mut options = fs::File::options();
+    // `create_new` does not follow a link that someone put there.
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    // Another copy of the app may be saving at the same time, and a crash may have left a file.
+    let mut n = 0;
+    loop {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{}.{n}.tmp", std::process::id()));
+        let tmp = path.with_file_name(name);
+        match options.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+// People link the settings file into a synced folder. The file the link leads to is replaced then,
+// also when it is not there yet. A loop of links has already failed when the file was read.
+// Not while running as administrator: any program of the person could have planted the link, to
+// have a protected file replaced. The link itself is replaced then.
+fn linked_to(mut path: PathBuf, elevated: bool) -> PathBuf {
+    for _ in 0..if elevated { 0 } else { 40 } {
+        let Ok(to) = fs::read_link(&path) else {
+            break;
+        };
+        path = path.parent().unwrap_or(Path::new("")).join(to);
+    }
+    path
 }
 
 pub fn data_dir() -> PathBuf {
@@ -1019,6 +1056,85 @@ mod tests {
         how(&mut file.settings);
         file.save(dir).unwrap();
         file.settings
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_saved_file_is_only_for_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        for before in [0o644, 0o400] {
+            let _ = fs::remove_file(&path);
+            write(dir.path(), "max_clips = 5\n");
+            fs::set_permissions(&path, fs::Permissions::from_mode(before)).unwrap();
+            change(dir.path(), |s| s.max_clips = Some(6));
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_replaced_and_the_link_stays() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (data, synced) = (dir.path().join("data"), dir.path().join("synced"));
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&synced).unwrap();
+        let target = synced.join("mine.toml");
+        symlink("../synced/mine.toml", data.join(FILE)).unwrap();
+        // The second time the file is there, the first time the link leads nowhere yet.
+        for n in [5, 6] {
+            change(&data, |s| s.max_clips = Some(n));
+            assert!(fs::symlink_metadata(data.join(FILE)).unwrap().is_symlink());
+            let text = fs::read_to_string(&target).unwrap();
+            assert!(text.contains(&format!("max_clips = {n}")), "{text}");
+        }
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&synced).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_an_earlier_crash_left_does_not_stop_a_save_and_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        fs::write(&other, "keep me").unwrap();
+        let pid = std::process::id();
+        for name in [format!("{FILE}.{pid}.tmp"), format!("{FILE}.{pid}.0.tmp")] {
+            std::os::unix::fs::symlink(&other, dir.path().join(name)).unwrap();
+        }
+        change(dir.path(), |s| s.max_clips = Some(5));
+        assert!(read(dir.path()).contains("max_clips = 5"));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep me");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_followed_as_administrator() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join(FILE);
+        std::os::unix::fs::symlink("protected", &link).unwrap();
+        assert_eq!(linked_to(link.clone(), true), link);
+        assert_eq!(linked_to(link, false), dir.path().join("protected"));
+    }
+
+    #[test]
+    fn a_failed_replacement_keeps_the_old_file_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        // With the ending of the temporary file the name is too long to be created.
+        let long = dir.path().join("x".repeat(250));
+        fs::write(&long, "old").unwrap();
+        assert!(replace_private(&long, b"new").is_err());
+        assert_eq!(fs::read_to_string(&long).unwrap(), "old");
+        // Here the temporary file is written and only the rename fails.
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("old"), "old").unwrap();
+        assert!(replace_private(&folder, b"new").is_err());
+        assert_eq!(fs::read_to_string(folder.join("old")).unwrap(), "old");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

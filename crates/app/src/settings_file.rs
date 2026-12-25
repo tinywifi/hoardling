@@ -1,8 +1,8 @@
 use crate::help::{self, Control, Entry};
 use crate::keymap::{global_hotkey, normalize};
-use crate::settings::Settings;
+use crate::settings::{Settings, replace_private};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::Read;
 use std::path::Path;
 use toml_edit::{DocumentMut, InlineTable, Item, Value};
 
@@ -157,29 +157,10 @@ pub fn export(settings: &Settings, path: &Path) -> Result<(), String> {
         }
     }
     let text = format!("{HEADER}{}\n{doc}", env!("CARGO_PKG_VERSION"));
-    replace(path, text.as_bytes()).map_err(|_| {
+    // The file holds rules, which nobody else on this computer has to read.
+    replace_private(path, text.as_bytes()).map_err(|_| {
         "The settings could not be written. Choose another folder and try again.".to_string()
     })
-}
-
-fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = path.with_file_name(name);
-    // `create_new` does not follow a link that someone put there.
-    let mut options = fs::File::options();
-    options.write(true).create_new(true);
-    // The file holds rules, which nobody else on this computer has to read.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&tmp)?;
-    let result = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let result = result.and_then(|()| fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
 }
 
 // The version that wrote the file, and what it holds.
