@@ -133,8 +133,13 @@ pub trait Platform {
     /// Asks Windows for Win+V. `false` while something still holds it, which ends when the person
     /// signs in the next time. Comes before the key is registered.
     fn take_win_v(&self) -> Result<bool, Error>;
-    /// Replaces the hotkey with the same id.
+    /// Windows uses Win+V itself again from the next time that the person signs in. Comes after the
+    /// key is cleared.
+    fn give_back_win_v(&self) -> Result<(), Error>;
+    /// Replaces the hotkey with the same id. When the new keys are refused, the old ones stay.
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error>;
+    /// Does nothing if there is none with this id.
+    fn clear_hotkey(&self, id: u32) -> Result<(), Error>;
     /// For the moments that `wake` tells about, after which the system may have dropped the
     /// hotkeys. Gives those that it did not take back. On Windows it draws the tray icon again too.
     fn register_again(&self) -> Vec<(u32, Error)>;

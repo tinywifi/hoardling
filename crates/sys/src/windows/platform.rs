@@ -57,8 +57,16 @@ impl Platform for Windows {
         Ok(win_v::take()? == win_v::Taken::Now)
     }
 
+    fn give_back_win_v(&self) -> Result<(), Error> {
+        win_v::give_back()
+    }
+
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
         self.shell.set_hotkey(id, keys)
+    }
+
+    fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
+        self.shell.clear_hotkey(id)
     }
 
     fn register_again(&self) -> Vec<(u32, Error)> {

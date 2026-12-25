@@ -71,8 +71,16 @@ impl Platform for Mac {
         Err(Error::Os("only Windows has it".into()))
     }
 
+    fn give_back_win_v(&self) -> Result<(), Error> {
+        Err(Error::Os("only Windows has it".into()))
+    }
+
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
         self.shell.set_hotkey(id, keys)
+    }
+
+    fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
+        self.shell.clear_hotkey(id)
     }
 
     fn register_again(&self) -> Vec<(u32, Error)> {

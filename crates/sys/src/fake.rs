@@ -121,6 +121,10 @@ impl Fake {
         self.state().refused = None;
     }
 
+    pub fn hotkeys(&self) -> BTreeMap<u32, String> {
+        self.state().hotkeys.clone()
+    }
+
     /// The calls so far that change something outside, in order.
     pub fn calls(&self) -> Vec<&'static str> {
         self.state().calls.clone()
@@ -175,10 +179,20 @@ impl Platform for Fake {
         Ok(true)
     }
 
+    fn give_back_win_v(&self) -> Result<(), Error> {
+        self.try_to("give_back_win_v")
+    }
+
     fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
         let taken = |_| Error::Hotkey(keys.into(), HotkeyProblem::Taken);
         self.try_to("set_hotkey").map_err(taken)?;
         self.state().hotkeys.insert(id, keys.into());
+        Ok(())
+    }
+
+    fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
+        self.try_to("clear_hotkey")?;
+        self.state().hotkeys.remove(&id);
         Ok(())
     }
 
