@@ -1004,6 +1004,8 @@ fn text_is_readable_in_both_themes() {
             let ratio = contrast(text, behind);
             assert!(ratio >= 4.5, "{text:?} on {behind:?} is {ratio:.2}");
         }
+        // The age in the selected row is small.
+        assert!(contrast(theme.get_on_accent(), theme.get_accent()) >= 5.5);
     }
 }
 

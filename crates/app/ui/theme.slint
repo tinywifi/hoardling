@@ -12,9 +12,11 @@ export global Theme {
     out property <color> mark: dark ? #5c5a54 : #b5b1a8;
     out property <color> hover: dark ? #262624 : #eceae4;
     out property <color> marked: dark ? #543b29 : #ecd8cb;
-    // White on the light one is 4.6:1, enough for body text. #c2571a just misses 4.5:1.
-    out property <color> accent: dark ? #e58a4e : #c0561a;
+    // White on the light one is 5.8:1. Small text looks washed out on it below 5.5:1, and thin strokes
+    // still do.
+    out property <color> accent: dark ? #e58a4e : #a84813;
     out property <color> on-accent: dark ? #1c1c1a : #ffffff;
+    out property <int> on-accent-weight: dark ? 400 : 600;
 
     out property <length> body: 13px;
     out property <length> small: 11px;

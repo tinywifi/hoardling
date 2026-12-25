@@ -126,6 +126,8 @@ component Clip inherits Rectangle {
     property <color> ink: root.selected ? Theme.on-accent : Theme.text;
     property <color> age-ink: root.selected ? Theme.on-accent : root.data.marked ? Theme.text : Theme.quiet;
 
+    property <int> age-weight: root.selected ? Theme.on-accent-weight : 400;
+
     height: Theme.row;
 
     Rectangle {
@@ -144,6 +146,7 @@ component Clip inherits Rectangle {
         horizontal-alignment: right;
         text: root.data.age;
         color: root.age-ink;
+        font-weight: root.age-weight;
     }
 
     QuietLabel {
@@ -151,6 +154,7 @@ component Clip inherits Rectangle {
         x: 37px;
         text: root.data.age-unit;
         color: root.age-ink;
+        font-weight: root.age-weight;
     }
 
     HorizontalLayout {
