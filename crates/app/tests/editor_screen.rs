@@ -782,6 +782,8 @@ fn long_words_stay_in_a_small_window() {
 
 const LETTER: &str = "Dear Ms Okafor,\n\nthank you for sending the offer for the reading room so quickly. We have gone through it with the building office, and there are three points we would like to settle before we sign.\n\nFirst, the shelves along the north wall have to stay clear of the radiators. The drawing from 14 November shows them 4 cm apart, but the fire rules ask for 10 cm. Second, the delivery in the week of 12 January clashes with the exams. Could the van come after 4 pm, or on Saturday 17 January instead?\n\nThird, the offer lists 38 shelves and the drawing shows 36. Please send us an offer that matches the drawing, and we will return it signed the same day.\n\nThe room is open on weekdays from 8 am to 6 pm if you want to measure again. Mr Lindqvist at the front desk has the key and knows about it.\n\nKind regards,\nPriya Raman\nLibrary of the Faculty of Law";
 
+const ARABIC: &str = "السيدة أوكافور المحترمة،\n\nشكرا على إرسال عرض رفوف قاعة القراءة بهذه السرعة. يصل العمال يوم السبت 17 يناير في الساعة 4 مساء، ويحتاجون إلى مفتاح الباب الشمالي.\n\nمع أطيب التحيات،\nبريا رامان";
+
 const CODE: &str = "use std::collections::HashMap;\n\n/// Counts how often each word is in the text.\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        let word = word.trim_matches(|c: char| !c.is_alphanumeric());\n        if word.is_empty() {\n            continue;\n        }\n        *counts.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    counts\n}\n\n/// The words that are there most often, with equal ones in the order of the alphabet.\npub fn most_common(text: &str, limit: usize) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));\n    words.truncate(limit);\n    words\n}\n";
 
 fn server_log() -> String {
@@ -825,7 +827,7 @@ fn pictures() {
         fixture.stage.press(Key::Return);
     };
     let log = server_log();
-    let states: [(&str, &str, bool, (u32, u32), &Lang, Prepare); 14] = [
+    let states: [(&str, &str, bool, (u32, u32), &Lang, Prepare); 15] = [
         (
             "prose",
             LETTER,
@@ -927,6 +929,14 @@ fn pictures() {
             },
         ),
         ("empty", "", false, (720, 440), &english, &|_, _| {}),
+        (
+            "right-to-left",
+            ARABIC,
+            false,
+            (720, 440),
+            &english,
+            &|fixture, _| fixture.editor().set_rtl(true),
+        ),
         ("small", LETTER, false, (480, 260), &english, &|_, _| {}),
         ("small-find", CODE, true, (480, 260), &german, search),
         (

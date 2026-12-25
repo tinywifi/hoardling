@@ -56,6 +56,11 @@ const LINES: &str = "Lines of both clips";
 const OLD_LETTER: &str = "Dear Mr Lindqvist,\n\nthe van with the shelves comes on Monday 12 January at 9 am. Please keep the loading bay free for about two hours.\n\nThe crew brings its own tools. They need:\n- the key to the north door\n- a trolley\n- a parking permit for one van\n\nThe old shelves stay in the hall until the recycling firm collects them.\n\nIf anything changes, call me on extension 214.\n\nKind regards,\nPriya Raman\n";
 const NEW_LETTER: &str = "Dear Mr Lindqvist,\n\nthe van with the shelves comes on Saturday 17 January at 4 pm. Please keep the loading bay free for about three hours.\n\nThe crew brings its own tools. They need:\n- the key to the north door\n- a parking permit for two vans\n\nThe old shelves stay in the hall until the recycling firm collects them.\nThe firm has promised to come before the exams start on 19 January.\n\nIf anything changes, call me on extension 214.\n\nKind regards,\nPriya Raman\n";
 
+const OLD_ARABIC: &str =
+    "تصل السيارة يوم الاثنين 12 يناير في الساعة 9 صباحا.\nالرفوف القديمة تبقى في القاعة.\n";
+const NEW_ARABIC: &str =
+    "تصل السيارة يوم السبت 17 يناير في الساعة 4 مساء.\nالرفوف القديمة تبقى في القاعة.\n";
+
 const OLD_CODE: &str = "use std::collections::HashMap;\n\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split(' ') {\n        *counts.entry(word.to_string()).or_insert(0) += 1;\n    }\n    counts\n}\n\npub fn most_common(text: &str) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1));\n    words\n}\n";
 const NEW_CODE: &str = "use std::collections::HashMap;\n\npub fn count_words(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        let word = word.trim_matches(|c: char| !c.is_alphanumeric());\n        if word.is_empty() {\n            continue;\n        }\n        *counts.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    counts\n}\n\npub fn most_common(text: &str, limit: usize) -> Vec<(String, usize)> {\n    let mut words: Vec<_> = count_words(text).into_iter().collect();\n    words.sort_by(|a, b| b.1.cmp(&a.1));\n    words.truncate(limit);\n    words\n}\n";
 
@@ -388,7 +393,7 @@ fn pictures() {
         .replace("LIMIT 500", "LIMIT 5000")
         .replace("title, ", "");
     type Prepare<'a> = &'a dyn Fn(&Stage);
-    let states: [(&str, &str, &str, bool, (u32, u32), &str, Prepare); 10] = [
+    let states: [(&str, &str, &str, bool, (u32, u32), &str, Prepare); 11] = [
         (
             "prose",
             OLD_LETTER,
@@ -455,6 +460,15 @@ fn pictures() {
                 let note = "The comparison took too long, so some equal lines may show as removed and added.";
                 stage.global::<Compare>().set_note(note.into());
             },
+        ),
+        (
+            "right-to-left",
+            OLD_ARABIC,
+            NEW_ARABIC,
+            false,
+            (720, 440),
+            "en",
+            &|_| {},
         ),
         (
             "same",
