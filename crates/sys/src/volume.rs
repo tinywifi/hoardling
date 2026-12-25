@@ -27,9 +27,9 @@ use on_network as on_removable;
 /// Answers for the nearest folder that exists, since the one asked about may not
 /// be made yet. An error means that nobody can tell, for example because a drive
 /// is not connected, so it must not be taken for "local". A server that does not
-/// answer can hold this up, so keep it off the interface thread. On macOS the
-/// folder of a share is gone while it is not mounted, so a "local" for a folder
-/// that does not exist yet holds only until it is made.
+/// answer can hold this up, so keep it off the interface thread. On macOS a share
+/// can also be mounted outside of `/Volumes`, and its folder is gone while it is
+/// not. So a "local" for a folder that does not exist yet holds only until it is made.
 pub fn is_remote(path: &Path) -> io::Result<bool> {
     nearest(path, on_network)
 }
@@ -49,7 +49,8 @@ fn nearest(path: &Path, ask: fn(&Path) -> io::Result<bool>) -> io::Result<bool> 
         // A link that leads nowhere is there all the same, and the folder it is
         // in cannot answer for it. Neither can the parents of a lost share, and
         // each would wait for the server again.
-        if !missing || is_lost_share(&answer) || folder.symlink_metadata().is_ok() {
+        let is_lost = is_lost_share(&answer) || is_drive(folder);
+        if !missing || is_lost || folder.symlink_metadata().is_ok() {
             return answer;
         }
     }
@@ -305,6 +306,11 @@ fn allowed_by(about: &std::fs::Metadata) -> Access {
     }
 }
 
+/// macOS makes the folder of a drive when it is connected and removes it afterwards.
+fn is_drive(folder: &Path) -> bool {
+    cfg!(target_os = "macos") && folder.parent() == Some(Path::new("/Volumes"))
+}
+
 fn is_lost_share(answer: &io::Result<bool>) -> bool {
     const ERROR_BAD_NETPATH: i32 = 53;
     const ERROR_BAD_NET_NAME: i32 = 67;
@@ -353,6 +359,17 @@ mod tests {
         assert!(!is_remote(&missing).unwrap());
         assert!(!is_remote(Path::new("not made yet")).unwrap());
         assert!(!is_removable(&missing).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_drive_that_is_not_connected_is_an_error() {
+        let drive = Path::new("/Volumes/Hoardling has no such drive");
+        for path in [drive.to_path_buf(), drive.join("data/history.db")] {
+            assert!(is_remote(&path).is_err());
+            assert!(is_removable(&path).is_err());
+        }
+        assert!(!is_remote(Path::new("/Volumes")).unwrap());
     }
 
     #[test]
