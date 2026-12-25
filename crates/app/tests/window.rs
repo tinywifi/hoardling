@@ -991,14 +991,21 @@ fn a_click_moves_nothing() {
 fn more_below_fades_out() {
     let fixture = Fixture::new(clips(1000));
     let fades = || ElementHandle::find_by_element_id(&fixture.window, "Fade::shade").count();
-    let show = |lines: usize| {
+    let above = || ElementHandle::find_by_element_id(&fixture.window, "Preview::above").count();
+    let preview = |kind, lines: usize| {
+        let file = PreviewFile {
+            name: "file".into(),
+            folder: "".into(),
+        };
         fixture.window.set_preview(PreviewData {
-            kind: PreviewKind::Prose,
+            kind,
             text: "line\n".repeat(lines).into(),
+            files: ModelRc::new(VecModel::from(vec![file; lines])),
             ..Default::default()
         });
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     };
+    let show = |lines| preview(PreviewKind::Prose, lines);
     show(3);
     assert_eq!(fades(), 1, "the list goes on");
     // All of the text fits, only the room below it does not.
@@ -1013,9 +1020,13 @@ fn more_below_fades_out() {
     show(fitting + 2);
     assert_eq!((fades(), marks()), (2, 2));
     show(200);
-    assert_eq!(fades(), 2, "so does the text");
+    assert_eq!((fades(), above()), (2, 0), "so does the text");
     fixture.scroll(500.0, 200.0, -100_000.0);
-    assert_eq!(fades(), 1, "the text is at its end");
+    assert_eq!((fades(), above()), (1, 1), "the text is at its end");
+    preview(PreviewKind::Files, 200);
+    assert_eq!((fades(), above()), (2, 0), "files start at the top");
+    fixture.scroll(500.0, 200.0, -100_000.0);
+    assert_eq!((fades(), above()), (1, 1));
     fixture.window.set_selected(999);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     assert_eq!(fades(), 0, "and the list as well");

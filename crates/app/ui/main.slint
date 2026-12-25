@@ -75,7 +75,8 @@ component Fade inherits Rectangle {
     // Slint estimates the height of a list, so its end is not exact.
     if root.content - root.spare + root.offset > root.height + 1px: shade := Rectangle {
         y: parent.height - self.height;
-        height: Theme.row;
+        // Higher, it would cover a last row that is there with all its letters.
+        height: Theme.row / 2;
         background: @linear-gradient(180deg, Theme.surface.with-alpha(0), Theme.surface 90%);
     }
 }
@@ -469,6 +470,15 @@ component Preview inherits Rectangle {
                 content: files.content-height;
                 offset <=> root.content-y;
             }
+        }
+
+        // No line is above it that a cut row of letters could end at.
+        if root.content-y < -1px: above := Rectangle {
+            x: 0;
+            y: 0;
+            width: root.measure;
+            height: Theme.row / 2;
+            background: @linear-gradient(0deg, Theme.surface.with-alpha(0), Theme.surface);
         }
     }
 }
