@@ -180,18 +180,27 @@ pub struct Question {
     id: &'static str,
     part: String,
     value: u32,
-    /// How many clips would go, if somebody could count them.
-    lost: Option<u64>,
+    /// The limits that were handed out to be counted with, and how many clips would go, as soon as
+    /// somebody has said so.
+    count: Option<(Limits, Option<u64>)>,
 }
 
 impl Question {
-    pub fn is(&self, id: &str, part: &str) -> bool {
+    fn is(&self, id: &str, part: &str) -> bool {
         self.id == id && self.part == part
     }
 
-    /// For `change`, once the person has said yes.
-    pub fn new_value(&self) -> New {
-        part_of(&self.part, New::Number(self.value.into()))
+    /// The settings with the limit that was typed.
+    fn taken(&self, settings: &Settings, lang: &Lang) -> Settings {
+        let new = part_of(&self.part, New::Number(self.value.into()));
+        // It was in range when it was typed.
+        change(settings, self.id, new, lang).unwrap_or_else(|_| settings.clone())
+    }
+
+    /// Nothing if another limit has changed since it was counted.
+    fn lost(&self, settings: &Settings, lang: &Lang) -> Option<u64> {
+        let (counted, lost) = self.count?;
+        (counted == limits(&self.taken(settings, lang))).then_some(lost)?
     }
 }
 
@@ -505,7 +514,7 @@ fn widget(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -
             let value = value.as_ref().and_then(settings::number).unwrap_or(0);
             let range = (min, max, zero_means_none);
             let number = number(entry.id, lang.label(entry), value, range, lang);
-            Widget::Number(asked(number, state, entry.id, "", lang))
+            Widget::Number(asked(settings, number, state, entry.id, "", lang))
         }
         Control::Choice(names) => Widget::Choice {
             choices: named(entry.id, names, lang),
@@ -658,7 +667,7 @@ fn fields(settings: &Settings, state: State, entry: &help::Entry, lang: &Lang) -
             let mut fields = parts(&table, lang);
             for field in &mut fields {
                 if let Part::Number(number) = &mut field.part {
-                    *number = asked(number.clone(), state, entry.id, &field.name, lang);
+                    *number = asked(settings, number.clone(), state, entry.id, &field.name, lang);
                 }
             }
             fields
@@ -736,13 +745,21 @@ fn number(of: &str, label: &str, value: u32, range: Range, lang: &Lang) -> Numbe
 }
 
 /// With the limit that waits for an answer in the place of the one in force.
-fn asked(old: Number, state: State, id: &str, part: &str, lang: &Lang) -> Number {
+fn asked(
+    settings: &Settings,
+    old: Number,
+    state: State,
+    id: &str,
+    part: &str,
+    lang: &Lang,
+) -> Number {
     let Some(question) = state.questions.iter().find(|q| q.is(id, part)) else {
         return old;
     };
-    let delete = lang.count("settings.delete", question.lost.unwrap_or(0), &[]);
+    let lost = question.lost(settings, lang);
+    let delete = lang.count("settings.delete", lost.unwrap_or(0), &[]);
     let keep = match (old.value, id) {
-        (0, _) => lang.say("settings.keep-all", &[]),
+        (0, _) => lang.count("settings.keep-all", lost.unwrap_or(0), &[]),
         // The question names the clips.
         (value, "max-clips") => {
             let value = lang.number(value.into());
@@ -758,7 +775,7 @@ fn asked(old: Number, state: State, id: &str, part: &str, lang: &Lang) -> Number
         value: question.value,
         unit: unit(of, question.value, lang),
         asks: Some(Asks {
-            question: match question.lost {
+            question: match lost {
                 Some(lost) => lang.count("settings.lost", lost, &[]),
                 None => lang.say("settings.lost-uncounted", &[]),
             },
@@ -1049,22 +1066,16 @@ fn fold(text: &str) -> String {
     }
 }
 
-/// What the person's own hand does to the settings.
-pub enum Changed {
-    Taken(Box<Settings>),
-    /// Nothing has changed, because clips would go.
-    Asks(Question),
-}
-
-/// Like `change`, except that no limit deletes clips before the person has said yes. `lost` counts the
-/// clips that a clean-up with the limits of these settings would delete, or says `None` if it cannot.
+/// What the person's own hand does to the settings: like `change`, except that no limit deletes clips
+/// before the person has said yes. Nothing comes back if it has become a question, which takes the
+/// place of an older one about the same limit. A number that is taken ends that one too.
 pub fn change_or_ask(
     settings: &Settings,
+    questions: &mut Vec<Question>,
     id: &str,
     new: New,
     lang: &Lang,
-    lost: impl FnOnce(&Settings) -> Option<u64>,
-) -> Result<Changed, String> {
+) -> Result<Option<Settings>, String> {
     let part = new.part().to_string();
     let value = match &new {
         New::Part(_, new) => new.as_ref(),
@@ -1075,39 +1086,91 @@ pub fn change_or_ask(
         _ => None,
     };
     let changed = change(settings, id, new, lang)?;
+    questions.retain(|question| !question.is(id, &part));
     if let Some(value) = value
         && let Some(entry) = help::entry(id)
         && stricter(settings, &changed)
     {
-        let lost = lost(&changed);
-        if lost != Some(0) {
-            let id = entry.id;
-            return Ok(Changed::Asks(Question {
-                id,
-                part,
-                value,
-                lost,
-            }));
-        }
+        questions.push(Question {
+            id: entry.id,
+            part,
+            value,
+            count: None,
+        });
+        return Ok(None);
     }
-    Ok(Changed::Taken(Box::new(changed)))
+    Ok(Some(changed))
 }
 
-fn stricter(old: &Settings, new: &Settings) -> bool {
-    let limits = |settings: &Settings| {
-        let age = settings.max_age_days;
-        let kinds = &settings.kind_limits;
-        // A kind without a limit of its own goes with all clips.
-        [
-            settings.max_clips,
-            settings.max_history_mb,
-            age,
-            kinds.image.or(age),
-            kinds.files.or(age),
-            kinds.other.or(age),
-        ]
-        .map(|limit| limit.unwrap_or(u32::MAX))
-    };
+/// Ends a question. After a yes the changed settings come back.
+pub fn answer(
+    settings: &Settings,
+    questions: &mut Vec<Question>,
+    id: &str,
+    part: &str,
+    delete: bool,
+    lang: &Lang,
+) -> Option<Settings> {
+    let at = questions.iter().position(|q| q.is(id, part))?;
+    let question = questions.remove(at);
+    delete.then(|| question.taken(settings, lang))
+}
+
+/// What has to be counted, for `counted`: how many clips a clean-up with the limits of each of these
+/// settings would delete. To be asked after every new question and after every change of the settings,
+/// because another limit can change the number. Each comes only once.
+pub fn to_count(settings: &Settings, questions: &mut [Question], lang: &Lang) -> Vec<Settings> {
+    let mut wanted = Vec::new();
+    for question in questions {
+        let taken = question.taken(settings, lang);
+        let limits = limits(&taken);
+        if question.count.is_none_or(|(counted, _)| counted != limits) {
+            question.count = Some((limits, None));
+            wanted.push(taken);
+        }
+    }
+    wanted
+}
+
+/// Gives the question about `wanted`, which came from `to_count`, its number, or `None` if nobody can
+/// count. A number that comes too late, because the question is gone or a limit has changed, is dropped.
+/// If nothing would be deleted, the question ends without a yes, and the changed settings come back.
+pub fn counted(
+    settings: &Settings,
+    questions: &mut Vec<Question>,
+    wanted: &Settings,
+    lost: Option<u64>,
+    lang: &Lang,
+) -> Option<Settings> {
+    let counted = limits(wanted);
+    let about = |q: &Question| limits(&q.taken(settings, lang)) == counted;
+    let at = questions.iter().position(about)?;
+    if lost == Some(0) || !stricter(settings, wanted) {
+        return Some(questions.remove(at).taken(settings, lang));
+    }
+    questions[at].count = Some((counted, lost));
+    None
+}
+
+type Limits = [u32; 6];
+
+fn limits(settings: &Settings) -> Limits {
+    let age = settings.max_age_days;
+    let kinds = &settings.kind_limits;
+    // A kind without a limit of its own goes with all clips.
+    [
+        settings.max_clips,
+        settings.max_history_mb,
+        age,
+        kinds.image.or(age),
+        kinds.files.or(age),
+        kinds.other.or(age),
+    ]
+    .map(|limit| limit.unwrap_or(u32::MAX))
+}
+
+/// Whether the new settings can delete clips that the old ones keep.
+pub(crate) fn stricter(old: &Settings, new: &Settings) -> bool {
     let (old, new) = (limits(old), limits(new));
     old.iter().zip(new).any(|(old, new)| new < *old)
 }
@@ -1765,9 +1828,65 @@ mod tests {
         assert!(!said(Every::Off, "") && !said(Every::Week, whole.to_str().unwrap()));
     }
 
+    fn kind(name: &str, days: i64) -> New {
+        part_of(name, New::Number(days))
+    }
+
+    fn by_hand(
+        settings: &Settings,
+        questions: &mut Vec<Question>,
+        id: &str,
+        new: New,
+    ) -> Option<Settings> {
+        change_or_ask(settings, questions, id, new, &english()).unwrap()
+    }
+
+    /// Counts whatever is wanted and takes what comes of it, as the app does.
+    fn count_all(
+        settings: &mut Settings,
+        questions: &mut Vec<Question>,
+        lost: impl Fn(&Settings) -> Option<u64>,
+    ) {
+        loop {
+            let wanted = to_count(settings, questions, &english());
+            if wanted.is_empty() {
+                return;
+            }
+            for wanted in wanted {
+                let lost = lost(&wanted);
+                if let Some(taken) = counted(settings, questions, &wanted, lost, &english()) {
+                    *settings = taken;
+                }
+            }
+        }
+    }
+
+    /// The number in the field of a limit, and the question, yes and no beneath it.
+    fn asked_about(
+        settings: &Settings,
+        questions: &[Question],
+        (id, part): (&str, &str),
+        lang: &Lang,
+    ) -> Option<(u32, [String; 3])> {
+        let state = State {
+            questions,
+            ..State::default()
+        };
+        let list = sections(settings, state, lang);
+        let found = item(&list, id).unwrap();
+        let number = match &found.widget {
+            Widget::Number(number) => number,
+            _ => match &found.fields.iter().find(|f| f.name == part).unwrap().part {
+                Part::Number(number) => number,
+                _ => panic!("no number"),
+            },
+        };
+        let asks = number.asks.clone()?;
+        Some((number.value, [asks.question, asks.delete, asks.keep]))
+    }
+
     #[test]
     fn a_limit_that_would_delete_clips_asks_first() {
-        let kind = |name: &str, n| part_of(name, New::Number(n));
         let mut set = Settings {
             max_clips: Some(5000),
             max_age_days: Some(50),
@@ -1775,27 +1894,34 @@ mod tests {
             ..Settings::default()
         };
         set.kind_limits.image = Some(90);
-        let ask = |settings: &Settings, id, new, lost: &dyn Fn() -> Option<u64>| {
-            change_or_ask(settings, id, new, &english(), |_| lost()).unwrap()
-        };
-        for (id, new) in [
-            ("max-clips", New::Number(5)),
-            ("max-age-days", New::Number(49)),
-            ("max-history-mb", New::Number(499)),
-            ("kind-limits", kind("image", 89)),
+        let mut own = set.clone();
+        own.kind_limits.files = Some(90);
+        own.kind_limits.other = Some(90);
+        for (set, id, new) in [
+            (&set, "max-clips", New::Number(5)),
+            (&set, "max-age-days", New::Number(49)),
+            (&set, "max-history-mb", New::Number(499)),
+            (&set, "kind-limits", kind("image", 89)),
             // They went with all clips until now, and now go sooner. The images did not.
-            ("kind-limits", kind("files", 7)),
-            ("kind-limits", kind("other", 49)),
-            ("kind-limits", kind("image", 0)),
+            (&set, "kind-limits", kind("files", 7)),
+            (&set, "kind-limits", kind("other", 49)),
+            // And these go with all clips from now on, which is sooner too.
+            (&own, "kind-limits", kind("image", 0)),
+            (&own, "kind-limits", kind("files", 0)),
+            (&own, "kind-limits", kind("other", 0)),
         ] {
-            for lost in [Some(1), None] {
-                let changed = ask(&set, id, new.clone(), &|| lost);
-                assert!(matches!(changed, Changed::Asks(_)), "{id}");
+            let name = format!("{id} {}", new.part());
+            let mut questions = Vec::new();
+            assert!(by_hand(set, &mut questions, id, new).is_none(), "{name}");
+            let wanted = to_count(set, &mut questions, &english()).remove(0);
+            for lost in [None, Some(1)] {
+                let taken = counted(set, &mut questions, &wanted, lost, &english());
+                assert!(taken.is_none() && questions.len() == 1, "{name}");
             }
-            let Changed::Taken(changed) = ask(&set, id, new, &|| Some(0)) else {
-                panic!("{id} asks for nothing");
-            };
-            assert!(*changed != set, "{id}");
+            // Nothing would go, so nobody has to say yes.
+            let taken = counted(set, &mut questions, &wanted, Some(0), &english());
+            assert!(taken.unwrap() == wanted && wanted != *set, "{name}");
+            assert!(questions.is_empty(), "{name}");
         }
         for (id, new) in [
             ("max-clips", New::Number(5001)),
@@ -1814,111 +1940,255 @@ mod tests {
             max_clips: None,
             ..Settings::default()
         };
-        let first = ask(&none, "max-clips", New::Number(10_000_000), &|| Some(3));
-        assert!(matches!(first, Changed::Asks(_)));
-        let wrong = change_or_ask(&set, "max-clips", New::Number(-5), &english(), |_| None);
-        assert!(wrong.is_err());
+        let first = New::Number(10_000_000);
+        assert!(by_hand(&none, &mut Vec::new(), "max-clips", first).is_none());
+        let wrong = New::Number(-5);
+        assert!(change_or_ask(&set, &mut Vec::new(), "max-clips", wrong, &english()).is_err());
     }
 
     #[test]
     fn a_question_shows_the_new_limit_and_names_the_old_one() {
-        let mut settings = Settings {
+        let settings = Settings {
             max_clips: Some(5000),
             max_age_days: Some(50),
             max_history_mb: Some(500),
             ..Settings::default()
         };
-        let ask = |settings: &Settings, id, new, lost| match change_or_ask(
-            settings,
-            id,
-            new,
-            &english(),
-            |_| lost,
-        ) {
-            Ok(Changed::Asks(question)) => question,
-            _ => panic!("{id} does not ask"),
-        };
-        let shown = |settings: &Settings, question: &Question, lang: &Lang| {
-            let questions = [question.clone()];
-            let state = State {
-                questions: &questions,
-                ..State::default()
-            };
-            let list = sections(settings, state, lang);
-            let found = item(&list, question.id).unwrap();
-            let number = match &found.widget {
-                Widget::Number(number) => number.clone(),
-                _ => {
-                    let mut parts = found.fields.iter();
-                    match &parts.find(|f| f.name == question.part).unwrap().part {
-                        Part::Number(number) => number.clone(),
-                        _ => panic!("no number"),
-                    }
-                }
-            };
-            let asks = number.asks.unwrap();
-            (number.value, asks.question, asks.delete, asks.keep)
-        };
-        for (id, part, new, lost, want) in [
+        let clips = ("max-clips", "");
+        for (lang, (id, part), new, lost, want) in [
             (
-                "max-clips",
-                "",
+                english(),
+                clips,
                 5,
                 Some(4995),
-                (
+                [
                     "4,995 clips would be deleted for good.",
                     "Delete them",
                     "Keep 5,000",
-                ),
+                ],
             ),
             (
-                "max-age-days",
-                "",
+                english(),
+                ("max-age-days", ""),
                 1,
                 Some(1),
-                (
+                [
                     "1 clip would be deleted for good.",
                     "Delete it",
                     "Keep 50 days",
-                ),
+                ],
             ),
             (
-                "max-history-mb",
-                "",
+                english(),
+                ("max-history-mb", ""),
                 20,
                 None,
-                (
+                [
                     "Clips could be deleted for good.",
                     "Delete them",
                     "Keep 500 MB",
-                ),
+                ],
             ),
             (
-                "kind-limits",
-                "files",
+                english(),
+                ("kind-limits", "files"),
                 7,
                 Some(12),
-                (
+                [
                     "12 clips would be deleted for good.",
                     "Delete them",
                     "Keep them",
-                ),
+                ],
+            ),
+            (
+                english(),
+                ("kind-limits", "files"),
+                7,
+                Some(1),
+                ["1 clip would be deleted for good.", "Delete it", "Keep it"],
+            ),
+            (
+                german(),
+                clips,
+                5,
+                Some(4995),
+                [
+                    "4.995 Clips würden endgültig gelöscht.",
+                    "Löschen",
+                    "5.000 behalten",
+                ],
             ),
         ] {
-            let question = ask(&settings, id, part_of(part, New::Number(new)), lost);
-            let (value, sentence, delete, keep) = shown(&settings, &question, &english());
-            assert_eq!(i64::from(value), new);
-            assert_eq!((&*sentence, &*delete, &*keep), want);
-            assert!(question.is(id, part) && !question.is(id, "image"));
+            let mut now = settings.clone();
+            let mut questions = Vec::new();
+            let number = part_of(part, New::Number(new.into()));
+            assert!(by_hand(&now, &mut questions, id, number).is_none());
+            count_all(&mut now, &mut questions, |_| lost);
+            let asks = asked_about(&now, &questions, (id, part), &lang);
+            assert_eq!(asks, Some((new, want.map(str::to_string))));
         }
-        let question = ask(&settings, "max-clips", New::Number(5), Some(4995));
-        let (_, sentence, delete, keep) = shown(&settings, &question, &german());
-        assert_eq!(sentence, "4.995 Clips würden endgültig gelöscht.");
-        assert_eq!((&*delete, &*keep), ("Löschen", "5.000 behalten"));
+    }
+
+    #[test]
+    fn an_answer_ends_its_own_question_and_no_other() {
+        let mut settings = Settings {
+            max_clips: Some(5000),
+            ..Settings::default()
+        };
+        let mut questions = Vec::new();
+        for (id, new) in [
+            ("max-clips", New::Number(500)),
+            ("max-age-days", New::Number(30)),
+            // It takes the place of the first one.
+            ("max-clips", New::Number(5)),
+            ("kind-limits", kind("image", 7)),
+        ] {
+            assert!(by_hand(&settings, &mut questions, id, new).is_none());
+        }
+        assert_eq!(questions.len(), 3);
         // Yes changes this limit and nothing that has changed since.
         settings.sync = true;
-        let after = changed_to(&settings, "max-clips", question.new_value()).unwrap();
-        assert!(after.max_clips == Some(5) && after.sync);
+        let mut say = |settings: &Settings, id, part, delete| {
+            let after = answer(settings, &mut questions, id, part, delete, &english());
+            (after, questions.len())
+        };
+        let (after, left) = say(&settings, "max-clips", "", true);
+        let after = after.unwrap();
+        assert_eq!((after.max_clips, after.max_age_days), (Some(5), None));
+        assert!(after.sync && left == 2);
+        // Without a question there is nothing to say yes to.
+        assert!(say(&after, "max-clips", "", true) == (None, 2));
+        assert!(say(&after, "kind-limits", "files", true) == (None, 2));
+        assert!(say(&after, "kind-limits", "image", false) == (None, 1));
+        // A number that is taken ends the question about the one before.
+        let taken = by_hand(&after, &mut questions, "max-age-days", New::Number(0));
+        assert!(taken == Some(after) && questions.is_empty());
+    }
+
+    #[test]
+    fn a_number_that_comes_too_late_is_dropped() {
+        let mut settings = Settings {
+            max_clips: Some(5000),
+            ..Settings::default()
+        };
+        let mut questions = Vec::new();
+        let ask = |settings: &Settings, questions: &mut Vec<Question>, clips| {
+            let new = New::Number(clips);
+            assert!(by_hand(settings, questions, "max-clips", new).is_none());
+            let mut wanted = to_count(settings, questions, &english());
+            // It is on its way, so nobody has to count it twice.
+            assert!(to_count(settings, questions, &english()).is_empty());
+            wanted.remove(0)
+        };
+        let said = |settings: &Settings, questions: &[Question]| {
+            let asks = asked_about(settings, questions, ("max-clips", ""), &english());
+            asks.map(|(value, [question, ..])| (value, question))
+        };
+        let uncounted = "Clips could be deleted for good.".to_string();
+        let first = ask(&settings, &mut questions, 500);
+        let second = ask(&settings, &mut questions, 5);
+        let come = |settings: &Settings, questions: &mut Vec<Question>, wanted, lost| {
+            counted(settings, questions, wanted, lost, &english()).is_none()
+        };
+        // About another value.
+        for lost in [Some(4500), Some(0)] {
+            assert!(come(&settings, &mut questions, &first, lost));
+            assert_eq!(said(&settings, &questions), Some((5, uncounted.clone())));
+        }
+        assert!(come(&settings, &mut questions, &second, Some(4995)));
+        let known = Some((5, "4,995 clips would be deleted for good.".to_string()));
+        assert_eq!(said(&settings, &questions), known);
+        // What has nothing to do with limits changes no number.
+        settings.sync = true;
+        assert!(to_count(&settings, &mut questions, &english()).is_empty());
+        assert_eq!(said(&settings, &questions), known);
+
+        // Counted with another limit beside it. It is not even shown until somebody counts again.
+        settings.max_age_days = Some(90);
+        assert_eq!(said(&settings, &questions), Some((5, uncounted.clone())));
+        let third = to_count(&settings, &mut questions, &english()).remove(0);
+        assert!(come(&settings, &mut questions, &second, Some(0)));
+        assert_eq!(said(&settings, &questions), Some((5, uncounted.clone())));
+        // Nobody can count while the history is locked, and that is no reason to ask for ever.
+        assert!(come(&settings, &mut questions, &third, None));
+        assert!(to_count(&settings, &mut questions, &english()).is_empty());
+
+        // The question is gone.
+        assert!(
+            answer(
+                &settings,
+                &mut questions,
+                "max-clips",
+                "",
+                false,
+                &english()
+            )
+            .is_none()
+        );
+        assert!(come(&settings, &mut questions, &third, Some(0)));
+        assert!(come(&settings, &mut questions, &third, Some(7)));
+        assert!(questions.is_empty());
+    }
+
+    #[test]
+    fn a_change_counts_every_open_question_again() {
+        let about = |settings: &Settings, questions: &[Question], id: &str| {
+            let asks = asked_about(settings, questions, (id, "image"), &english());
+            asks.map(|(_, [question, ..])| question)
+        };
+        // 100 texts older than 30 days, and 300 images between 31 and 330 days old.
+        let old = |settings: &Settings| {
+            let age = settings.max_age_days.unwrap_or(u32::MAX);
+            let days = settings.kind_limits.image.unwrap_or(age);
+            let texts = if age <= 30 { 100 } else { 0 };
+            Some(texts + u64::from(330 - days.clamp(30, 330)))
+        };
+        let mut settings = Settings::default();
+        settings.kind_limits.image = Some(365);
+        let mut questions = Vec::new();
+        assert!(by_hand(&settings, &mut questions, "max-age-days", New::Number(30)).is_none());
+        count_all(&mut settings, &mut questions, old);
+        let texts = "100 clips would be deleted for good.";
+        let said = about(&settings, &questions, "max-age-days");
+        assert_eq!(said.as_deref(), Some(texts));
+        // Without a limit for all clips this one is no stricter. The images go with the others now.
+        settings = by_hand(&settings, &mut questions, "kind-limits", kind("image", 0)).unwrap();
+        count_all(&mut settings, &mut questions, old);
+        let all = "400 clips would be deleted for good.";
+        let said = about(&settings, &questions, "max-age-days");
+        assert_eq!(said.as_deref(), Some(all));
+
+        // Two questions. After the yes to one, five clips are left, and the other deletes none of them.
+        let left = |settings: &Settings| {
+            let kept = settings.max_clips.unwrap_or(5000).min(5000);
+            let young = settings.max_age_days.unwrap_or(5000).min(5000);
+            Some(u64::from(kept - kept.min(young)))
+        };
+        let mut settings = Settings {
+            max_clips: Some(5000),
+            ..Settings::default()
+        };
+        assert!(by_hand(&settings, &mut questions, "max-age-days", New::Number(30)).is_none());
+        assert!(by_hand(&settings, &mut questions, "max-clips", New::Number(5)).is_none());
+        count_all(&mut settings, &mut questions, |_| Some(4970));
+        assert_eq!((settings.max_age_days, questions.len()), (None, 2));
+        settings = answer(&settings, &mut questions, "max-clips", "", true, &english()).unwrap();
+        count_all(&mut settings, &mut questions, left);
+        assert_eq!((settings.max_age_days, questions.len()), (Some(30), 0));
+
+        // The images would have gone after 365 instead of 400 days. Nothing goes after 500, even if
+        // nobody can count.
+        let mut settings = Settings {
+            max_age_days: Some(365),
+            ..Settings::default()
+        };
+        settings.kind_limits.image = Some(400);
+        assert!(by_hand(&settings, &mut questions, "kind-limits", kind("image", 0)).is_none());
+        count_all(&mut settings, &mut questions, |_| None);
+        assert_eq!(questions.len(), 1);
+        settings = by_hand(&settings, &mut questions, "max-age-days", New::Number(500)).unwrap();
+        count_all(&mut settings, &mut questions, |_| None);
+        assert_eq!((settings.kind_limits.image, questions.len()), (None, 0));
     }
 
     #[test]

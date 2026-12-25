@@ -12,9 +12,9 @@ use hoardling::lang::Lang;
 use hoardling::rules_view::{RuleProblem, compile};
 use hoardling::settings as stored;
 use hoardling::settings_view::{
-    Changed, Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, Widget,
-    change, change_or_ask, entry_problem, notice, only, own_separator, part_of, place, search,
-    section_of, sections,
+    Fault, Field, Item, Leads, Named, New, Number, Part, Question, Section, State, Widget, answer,
+    change_or_ask, counted, entry_problem, notice, only, own_separator, part_of, place, search,
+    section_of, sections, to_count,
 };
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, ElementQuery, ElementRoot, mock_elapsed_time,
@@ -422,6 +422,9 @@ struct Keeper {
     unsaved: bool,
     /// How many clips a clean-up with these limits would delete.
     clips: fn(&stored::Settings) -> Option<u64>,
+    /// What the worker still has to count, and whether it takes its time.
+    to_count: Vec<stored::Settings>,
+    is_slow: bool,
     shown: Rc<VecModel<SettingRow>>,
     left: Rc<VecModel<SettingsSection>>,
     calls: Vec<String>,
@@ -516,24 +519,40 @@ impl Keeper {
         if let Some(settings) = self.intruder.take() {
             self.loaded.settings = settings;
         }
-        let part = new.part().to_string();
-        let old = &self.loaded.settings;
-        let taken = match change_or_ask(old, id, new.clone(), &self.lang, self.clips) {
-            Ok(Changed::Taken(settings)) => self.take(id, &new, *settings),
-            Ok(Changed::Asks(question)) => {
-                self.questions.retain(|q| !q.is(id, &part));
-                self.questions.push(question);
-                self.show(frame);
-                return false;
-            }
+        let (settings, questions) = (&self.loaded.settings, &mut self.questions);
+        let changed = change_or_ask(settings, questions, id, new.clone(), &self.lang);
+        let taken = match changed {
+            Ok(Some(settings)) => self.take(id, &new, settings).map(|()| true),
+            Ok(None) => Ok(false),
             Err(why) => Err(why),
         };
-        match &taken {
-            Ok(()) => self.questions.retain(|q| !q.is(id, &part)),
-            Err(why) => frame.global::<Settings>().set_refusal(why.into()),
+        if let Err(why) = &taken {
+            frame.global::<Settings>().set_refusal(why.into());
         }
+        self.count();
         self.show(frame);
-        taken.is_ok()
+        taken.unwrap_or(false)
+    }
+
+    /// Whenever a question or a setting is new. In the app the worker counts, and the answer comes later.
+    fn count(&mut self) {
+        let wanted = to_count(&self.loaded.settings, &mut self.questions, &self.lang);
+        self.to_count.extend(wanted);
+        if !self.is_slow {
+            self.counted();
+        }
+    }
+
+    /// The numbers arrive. The app saves the settings here too.
+    fn counted(&mut self) {
+        while let Some(wanted) = self.to_count.pop() {
+            let lost = (self.clips)(&wanted);
+            let (settings, questions) = (&self.loaded.settings, &mut self.questions);
+            if let Some(settings) = counted(settings, questions, &wanted, lost, &self.lang) {
+                self.loaded.settings = settings;
+                self.count();
+            }
+        }
     }
 
     /// Unless it is an entry that would stop all recording. The app saves the settings here.
@@ -552,17 +571,12 @@ impl Keeper {
     }
 
     fn answer(&mut self, frame: &Frame, id: &str, part: &str, delete: bool) {
-        let asked = self.questions.iter().position(|q| q.is(id, part));
-        let Some(question) = asked.map(|at| self.questions.remove(at)) else {
-            return;
-        };
-        let new = question.new_value();
-        if delete
-            && let Ok(settings) = change(&self.loaded.settings, id, new.clone(), &self.lang)
-            && let Err(why) = self.take(id, &new, settings)
-        {
-            frame.global::<Settings>().set_refusal(why.into());
+        let (settings, questions) = (&self.loaded.settings, &mut self.questions);
+        // The app saves these like any others.
+        if let Some(settings) = answer(settings, questions, id, part, delete, &self.lang) {
+            self.loaded.settings = settings;
         }
+        self.count();
         self.show(frame);
     }
 }
@@ -610,6 +624,8 @@ impl Fixture {
             faults: Vec::new(),
             unsaved: false,
             clips: |_| Some(0),
+            to_count: Vec::new(),
+            is_slow: false,
             shown: Rc::default(),
             left: Rc::default(),
             calls: Vec::new(),
@@ -711,6 +727,7 @@ impl Fixture {
         let mut keeper = self.keeper.borrow_mut();
         change(&mut keeper.loaded.settings);
         keeper.problems = compile(&keeper.loaded, &keeper.lang).problems;
+        keeper.count();
         drop(keeper);
         self.show();
     }
@@ -810,6 +827,13 @@ impl Fixture {
         self.frame.set_shown(true);
         self.frame.show().unwrap();
         settle();
+    }
+
+    /// The worker has counted.
+    fn arrive(&self) {
+        self.keeper.borrow_mut().counted();
+        self.keeper.borrow().show(&self.frame);
+        wait(1);
     }
     /// Goes to a control of the section with Tab.
     fn tab_to(&self, id: &str, part: &str) {
@@ -1250,7 +1274,11 @@ fn typing_narrows_the_settings_and_says_where_they_belong() {
 
 #[test]
 fn a_click_on_a_section_first_hands_over_what_was_typed() {
-    let fixture = Fixture::new();
+    // More than that needs no question.
+    let fixture = Fixture::with(stored::Settings {
+        max_clips: Some(400),
+        ..stored::Settings::default()
+    });
     fixture.tab_to("max-clips", "");
     fixture.type_text("500");
     let privacy = area(&fixture.part(AccessibleRole::ListItem, "Privacy"));

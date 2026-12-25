@@ -207,7 +207,6 @@ no-key = "keine Taste"
 other-clips = "Clips anderer Art, also weder Text noch Bilder noch Dateien."
 lost-uncounted = "Clips könnten endgültig gelöscht werden."
 keep = "{value} behalten"
-keep-all = "Behalten"
 paused = "Die Aufzeichnung ist angehalten. Der Grund ist „{setting}“."
 paused-until = "Die Aufzeichnung ist angehalten, bis Sie das korrigieren."
 all-paused = "Die Aufzeichnung ist angehalten, weil die Einstellungen nicht vollständig gelesen werden konnten."
@@ -258,6 +257,10 @@ other = "{count} Clips würden endgültig gelöscht."
 [say.settings.delete]
 one = "Löschen"
 other = "Löschen"
+
+[say.settings.keep-all]
+one = "Behalten"
+other = "Behalten"
 
 [say.settings.hits]
 one = "{count} Einstellung passt."

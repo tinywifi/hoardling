@@ -187,7 +187,6 @@ no-key = "no key"
 other-clips = "Clips of other kinds, neither text, image nor files."
 lost-uncounted = "Clips could be deleted for good."
 keep = "Keep {value}"
-keep-all = "Keep them"
 paused = "Recording is paused because of “{setting}”."
 paused-until = "Recording is paused until you correct it."
 all-paused = "Recording is paused, because the settings could not be read whole."
@@ -238,6 +237,10 @@ other = "{count} clips would be deleted for good."
 [say.settings.delete]
 one = "Delete it"
 other = "Delete them"
+
+[say.settings.keep-all]
+one = "Keep it"
+other = "Keep them"
 
 [say.settings.hits]
 one = "{count} setting matches."
