@@ -571,6 +571,11 @@ fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
         return Ok(());
     }
     let (plain, encrypted) = (is_plain(db)?, is_encrypted(db)?);
+    // Nobody can open the history then, and what is readable here is all that is left. If the history
+    // is set aside, `finish_or_undo` puts the old one back.
+    if encrypted && !KeyFile::read(db).is_ok_and(|file| file.is_whole()) {
+        return Ok(());
+    }
     // The new history never went live, whatever state it is in.
     let new_is_gone = discard(&new, !plain);
     if plain || encrypted {
@@ -762,6 +767,12 @@ impl KeyFile {
         }
     }
 
+    // Whether the password can open the history with it.
+    fn is_whole(&self) -> bool {
+        let line = self.find("password").and_then(parse);
+        line.is_some() && self.find("check").is_some()
+    }
+
     fn write(&self, db: &Path) -> Result<(), LockError> {
         let (new, key) = (beside(db, ".key-new"), beside(db, ".key"));
         let written = (|| {
@@ -808,47 +819,55 @@ fn checksum(line: &str) -> String {
     hex(&blake3::hash(line.as_bytes()).as_bytes()[..8])
 }
 
-fn unwrap(line: &str, password: &str) -> Result<DbKey, LockError> {
-    let parsed = || {
-        let (line, sum) = line.rsplit_once(' ')?;
-        if sum != checksum(line) {
-            return None;
-        }
-        let [memory, passes, lanes, salt, nonce, wrapped, tag] =
-            line.split(' ').collect::<Vec<_>>()[..]
-        else {
-            return None;
-        };
-        let within = |text: &str, least: u32, most: u32| {
-            text.parse().ok().filter(|n| (least..=most).contains(n))
-        };
+struct Wrapped {
+    settings: String,
+    cost: [u32; 3],
+    salt: [u8; 16],
+    nonce: [u8; 24],
+    key: DbKey,
+    tag: [u8; 16],
+}
+
+fn parse(line: &str) -> Option<Wrapped> {
+    let (line, sum) = line.rsplit_once(' ')?;
+    if sum != checksum(line) {
+        return None;
+    }
+    let [memory, passes, lanes, salt, nonce, wrapped, tag] =
+        line.split(' ').collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    let within = |text: &str, least: u32, most: u32| {
+        text.parse().ok().filter(|n| (least..=most).contains(n))
+    };
+    Some(Wrapped {
+        settings: format!("{memory} {passes} {lanes} {salt}"),
         // Below what is written here, somebody has made the password easier to guess.
-        let cost = [
+        cost: [
             within(memory, MEMORY, MEMORY_MAX)?,
             within(passes, PASSES, PASSES_MAX)?,
             within(lanes, LANES, LANES_MAX)?,
-        ];
-        let settings = format!("{memory} {passes} {lanes} {salt}");
-        let key = DbKey(Box::new(bytes(wrapped)?));
-        Some((
-            settings,
-            cost,
-            bytes::<16>(salt)?,
-            bytes::<24>(nonce)?,
-            key,
-            bytes::<16>(tag)?,
-        ))
-    };
-    let (settings, cost, salt, nonce, mut key, tag) = parsed().ok_or(LockError::KeyFileDamaged)?;
-    XChaCha20Poly1305::new((&*stretch(password, &salt, cost)?.0).into())
+        ],
+        salt: bytes(salt)?,
+        nonce: bytes(nonce)?,
+        key: DbKey(Box::new(bytes(wrapped)?)),
+        tag: bytes(tag)?,
+    })
+}
+
+fn unwrap(line: &str, password: &str) -> Result<DbKey, LockError> {
+    let mut wrapped = parse(line).ok_or(LockError::KeyFileDamaged)?;
+    let stretched = stretch(password, &wrapped.salt, wrapped.cost)?;
+    XChaCha20Poly1305::new((&*stretched.0).into())
         .decrypt_inout_detached(
-            &XNonce::from(nonce),
-            settings.as_bytes(),
-            key.0.as_mut_slice().into(),
-            &tag.into(),
+            &XNonce::from(wrapped.nonce),
+            wrapped.settings.as_bytes(),
+            wrapped.key.0.as_mut_slice().into(),
+            &wrapped.tag.into(),
         )
         .map_err(|_| LockError::WrongPassword)?;
-    Ok(key)
+    Ok(wrapped.key)
 }
 
 fn bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
@@ -1058,11 +1077,15 @@ mod tests {
         (db, key)
     }
 
-    // A key file without a password, because stretching one takes half a second.
+    // A key file that no password opens, because stretching one takes half a second.
     fn write_check(db: &Path, key: &DbKey) {
+        let zeros = |bytes: usize| "00".repeat(bytes);
+        let numbers = [16, 24, 32, 16].map(zeros).join(" ");
+        let line = format!("{MEMORY} {PASSES} {LANES} {numbers}");
         KeyFile(vec![
             KEY_FILE_HEADER.into(),
             format!("check {}", key.check()),
+            format!("password {line} {}", checksum(&line)),
         ])
         .write(db)
         .unwrap();
