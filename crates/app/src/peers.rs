@@ -352,7 +352,7 @@ impl Peers {
                 return Err(err);
             }
             let why = format!(
-                "{err}. Others may have read the key for sync there, so delete {KEY_FILE} and {FILE} and pair again"
+                "{err}. Others may have read the key for sync there, so move {KEY_FILE} and {FILE} out of the data folder and pair again"
             );
             return Err(io::Error::new(err.kind(), why));
         }
@@ -553,7 +553,7 @@ fn load_key(dir: &Path, may_be_new: bool) -> io::Result<Identity> {
     match make_private(&path, Links::Refuse) {
         Err(NotPrivate::Os(err)) if err.kind() == io::ErrorKind::NotFound => {
             if !may_be_new {
-                let why = "it is missing. Put it back, or delete peers.toml and pair again";
+                let why = "it is missing. Put it back, or move peers.toml out of the data folder and pair again";
                 return Err(damaged(KEY_FILE, why));
             }
             let me = Identity::generate();
@@ -968,7 +968,7 @@ pub(crate) mod tests {
         assert!(!refused().contains(KEY_FILE));
         assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
         fs::write(dir.join(KEY_FILE), [1; 32]).unwrap();
-        assert!(refused().contains("delete sync.key and peers.toml"));
+        assert!(refused().contains("move sync.key and peers.toml out"));
         fs::remove_file(dir.join(KEY_FILE)).unwrap();
     }
 
