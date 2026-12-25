@@ -903,6 +903,39 @@ fn a_backup_that_is_put_back_never_gets_the_log_of_the_old_history() {
     }
 }
 
+#[test]
+fn a_backup_that_cannot_be_encrypted_is_still_not_opened_unasked() {
+    for damaged in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encrypted(dir.path());
+        fs::write(&path, &sample().plain).unwrap();
+        // Another program has it open.
+        let mut other = None;
+        if damaged {
+            damage(&path, pages(&path, "leaf")["formats"][3]);
+        } else {
+            let conn = Connection::open(&path).unwrap();
+            conn.query_row("SELECT count(*) FROM clips", [], |_| Ok(()))
+                .unwrap();
+            other = Some(conn);
+        }
+        let before = files_in(dir.path());
+        let e = lock::encrypt(&path, "another").err().unwrap();
+        let known = matches!(
+            (&e, damaged),
+            (LockError::Damaged, true) | (LockError::Busy, false)
+        );
+        assert!(known, "{e:?}");
+        assert_eq!(names(dir.path()), ["clips.db", "clips.db.key"]);
+        assert!(files_in(dir.path())["clips.db.key"] == before["clips.db.key"]);
+        for _ in 0..2 {
+            let refused = Store::open(&path).err();
+            assert!(matches!(refused, Some(Error::NotEncrypted)), "{refused:?}");
+        }
+        drop(other);
+    }
+}
+
 // SQLite copies the log again after a power cut, so the history only looks lost.
 #[test]
 fn a_history_whose_first_page_is_in_its_log_comes_back_whole() {

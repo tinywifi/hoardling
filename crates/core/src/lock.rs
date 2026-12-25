@@ -410,7 +410,7 @@ pub fn change_password(db: &Path, key: &DbKey, password: &str) -> Result<(), Loc
 }
 
 /// Needs a closed history and free space for a second one. If it fails, the old history is still
-/// there and the password was not set.
+/// there, the password was not set, and a key file that was here before has its place again.
 ///
 /// The plain file is overwritten and deleted at the end. `plain_copy` tells if that worked.
 pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
@@ -429,21 +429,30 @@ pub fn encrypt(db: &Path, password: &str) -> Result<DbKey, LockError> {
     file.set("check", Some(key.check()));
     file.set("password", Some(wrap(&key, password)?));
     // A key file that is here already can be the only one of a history that was moved away.
-    keep_old_key(db)?;
-    file.write(db)?;
-    switch(db, None, Some(&key))?;
-    Ok(key)
+    let old_key = keep_old_key(db)?;
+    let done = file.write(db).and_then(|()| switch(db, None, Some(&key)));
+    if done.is_err() && is_plain(db).unwrap_or(false) {
+        // Nobody needs the new one. The old one tells the next start that the history was encrypted.
+        let present = beside(db, ".key");
+        let _ = match old_key {
+            Some(old) => fs::rename(old, present),
+            None => remove(&present),
+        };
+    }
+    done.map(|()| key)
 }
 
-fn keep_old_key(db: &Path) -> io::Result<()> {
+fn keep_old_key(db: &Path) -> io::Result<Option<PathBuf>> {
     let present = beside(db, ".key");
-    if present.try_exists()? {
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        fs::rename(present, beside(db, &format!(".key.old-{ms}")))?;
+    if !present.try_exists()? {
+        return Ok(None);
     }
-    Ok(())
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let old = beside(db, &format!(".key.old-{ms}"));
+    fs::rename(present, &old)?;
+    Ok(Some(old))
 }
 
 /// Gives the key file beside a readable history another name, for a person who has been told that
@@ -453,7 +462,8 @@ pub fn stay_readable(db: &Path) -> Result<(), LockError> {
     if !is_plain(db)? {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
-    Ok(keep_old_key(db)?)
+    keep_old_key(db)?;
+    Ok(())
 }
 
 /// Needs a closed history and free space for a second one, but not the key file. If it fails, the
@@ -479,12 +489,6 @@ fn switch(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<(), Loc
     if let Err(e) = copy(db, from, to).and_then(|conn| swap(db, conn)) {
         // The first error is the one that says what went wrong.
         let _ = finish_or_undo(db);
-        if let Some(key) = to
-            && is_plain(db).unwrap_or(false)
-            && KeyFile::read(db).is_ok_and(|file| file.confirm(key).is_ok())
-        {
-            let _ = remove(&beside(db, ".key"));
-        }
         return Err(e);
     }
     step(5);
@@ -1485,7 +1489,7 @@ mod tests {
         write_check(&db, &key);
         full(with(faults, || switch(&db, None, Some(&key))).unwrap_err());
         assert_whole(&db, None);
-        assert_eq!(files(dir.path()), ["h.db"]);
+        assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
 
         let dir = tempfile::tempdir().unwrap();
         let (db, key) = encrypted(dir.path());
@@ -1598,7 +1602,7 @@ mod tests {
             Err(LockError::Damaged)
         ));
         assert!(is_plain(&db).unwrap());
-        assert_eq!(files(dir.path()), ["h.db"]);
+        assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
     }
 
     // SQLite notices this one while it copies.
@@ -1619,6 +1623,6 @@ mod tests {
         let refused = switch(&db, None, Some(&key));
         assert!(matches!(refused, Err(LockError::Damaged)), "{refused:?}");
         assert!(is_plain(&db).unwrap());
-        assert_eq!(files(dir.path()), ["h.db"]);
+        assert_eq!(files(dir.path()), ["h.db", "h.db.key"]);
     }
 }
