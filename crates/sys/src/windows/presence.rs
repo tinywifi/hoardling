@@ -2,6 +2,7 @@
 //! gets the same signature, because that is made with RSA PKCS #1 v1.5, and the key of the history
 //! is encrypted with it. If Windows ever signs differently, the key does not come back, and that
 //! shows when `unguard` is asked for the first time.
+use super::owner::executable;
 use crate::presence::{Kind, PresenceError, join, open, random, seal, split};
 use std::ffi::c_void;
 use std::num::NonZeroIsize;
@@ -19,8 +20,11 @@ use windows::Win32::Foundation::{FreeLibrary, HWND};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::WinRT::IBufferByteAccess;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+};
 use windows::core::{
     Error, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Result as WinResult, RuntimeType,
     factory, init_mta, interface_decl, s, w,
@@ -94,7 +98,7 @@ pub(crate) fn guard(
     let mut challenge = [0; 32];
     random(&mut challenge)?;
     let window = window.and_then(window_id);
-    let credential = credential(wait(create(&HSTRING::from(&name), window)?)?)?;
+    let credential = credential(create(&HSTRING::from(&name), window)?)?;
     let sealed = sign(&credential, &challenge, window).and_then(|secret| seal(&secret, key));
     if sealed.is_err() {
         let _ = delete(&name);
@@ -130,10 +134,7 @@ fn delete(name: &str) -> Result<(), PresenceError> {
     Ok(())
 }
 
-fn create(
-    name: &HSTRING,
-    window: Option<WindowId>,
-) -> WinResult<IAsyncOperation<KeyCredentialRetrievalResult>> {
+fn create(name: &HSTRING, window: Option<WindowId>) -> WinResult<KeyCredentialRetrievalResult> {
     let option = KeyCredentialCreationOption::FailIfExists;
     let with_window = factory::<KeyCredentialManager, ICreateWithWindow>().ok();
     if let Some((window, manager)) = window.zip(with_window) {
@@ -144,29 +145,29 @@ fn create(
             let name = std::mem::transmute_copy(name);
             let started = manager.request_create(window, name, option, &mut operation);
             if started.is_ok() {
-                return Ok(IAsyncOperation::from_raw(operation));
+                return IAsyncOperation::from_raw(operation).join();
             }
         }
     }
-    KeyCredentialManager::RequestCreateAsync(name, option)
+    wait_in_front(KeyCredentialManager::RequestCreateAsync(name, option)?)
 }
 
-fn start_to_sign(
+fn request_sign(
     credential: &KeyCredential,
     data: &IBuffer,
     window: Option<WindowId>,
-) -> WinResult<IAsyncOperation<KeyCredentialOperationResult>> {
+) -> WinResult<KeyCredentialOperationResult> {
     if let Some((window, with_window)) = window.zip(credential.cast::<ISignWithWindow>().ok()) {
         let mut operation = null_mut();
         // SAFETY: as in `create`, with a buffer that is only read.
         unsafe {
             let started = with_window.request_sign(window, data.as_raw(), &mut operation);
             if started.is_ok() {
-                return Ok(IAsyncOperation::from_raw(operation));
+                return IAsyncOperation::from_raw(operation).join();
             }
         }
     }
-    credential.RequestSignAsync(data)
+    wait_in_front(credential.RequestSignAsync(data)?)
 }
 
 // The signature is a secret here: whoever has it can open the history.
@@ -178,7 +179,7 @@ fn sign(
     let writer = DataWriter::new()?;
     writer.WriteBytes(challenge)?;
     let data = writer.DetachBuffer()?;
-    let answer = wait(start_to_sign(credential, &data, window)?)?;
+    let answer = request_sign(credential, &data, window)?;
     check(answer.Status()?)?;
     let signature = answer.Result()?;
     // SAFETY: the buffer has the length that it says, and nobody else uses it.
@@ -212,21 +213,41 @@ fn check(status: KeyCredentialStatus) -> Result<(), PresenceError> {
     })
 }
 
-// Without a window of its own the question often opens behind the program that asks. The name of
-// its class is not documented. If it is another one, the question only stays where it is.
-fn wait<T: RuntimeType + 'static>(operation: IAsyncOperation<T>) -> WinResult<T> {
+// Without a window of ours the question often opens behind the program that asks. The name of its
+// class is not documented. If it is another one, the question only stays where it is. The first
+// window found can be that of the question before, so the search goes on after it.
+fn wait_in_front<T: RuntimeType + 'static>(operation: IAsyncOperation<T>) -> WinResult<T> {
     let class = w!("Credential Dialog Xaml Host");
     for _ in 0..100 {
-        // SAFETY: looks for a window and moves it to the front, which does nothing if it is gone.
-        let in_front = unsafe {
-            FindWindowW(class, PCWSTR::null()).is_ok_and(|q| SetForegroundWindow(q).as_bool())
-        };
-        if in_front || operation.Status()? != AsyncStatus::Started {
+        if operation.Status()? != AsyncStatus::Started {
             break;
+        }
+        // SAFETY: looks for a window and moves it to the front, which does nothing if it is gone.
+        unsafe {
+            if let Ok(question) = FindWindowW(class, PCWSTR::null())
+                && question != GetForegroundWindow()
+                && is_of_windows(question)
+            {
+                let _ = SetForegroundWindow(question);
+            }
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     operation.join()
+}
+
+// Every program can give its window that class, and could ask for the PIN in it.
+fn is_of_windows(question: HWND) -> bool {
+    let (mut pid, mut folder) = (0, [0; 260]);
+    // SAFETY: plain queries, and both outlive them.
+    let len = unsafe {
+        GetWindowThreadProcessId(question, Some(&mut pid));
+        GetSystemDirectoryW(Some(&mut folder))
+    };
+    let folder = String::from_utf16_lossy(folder.get(..len as usize).unwrap_or_default());
+    executable(pid).is_some_and(|program| {
+        program.eq_ignore_ascii_case(&format!("{folder}\\CredentialUIBroker.exe"))
+    })
 }
 
 // Older systems do not have the function, and there the question belongs to no window.
