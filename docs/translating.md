@@ -2,8 +2,8 @@
 
 ## What can be translated today
 
-The names and descriptions of the commands and settings, the headings of the settings screen
-and one counted sentence. All other sentences of the program are still English and cannot be
+The names and descriptions of the commands and settings, the headings of the settings screen,
+its choices and notes, and one counted sentence. All other sentences of the program are still English and cannot be
 translated yet. The program does not show any translation until the new text module is
 connected to the window. The translations have not been checked by native speakers.
 
@@ -34,6 +34,11 @@ In the file:
   `hoardling show` and the other commands. The command line entries have no `label` for this
   reason.
 - Where a text names another command, use the name you gave that command.
+- `[say.choice.open-at]` holds the values of the setting `open-at` as the screen lists them, and
+  so on. `[say.choice.every]` holds how often backups are made. `[say.part]` holds the names of
+  the fields of a setting with several of them, and `[say.note]` the short remarks under a
+  setting.
+- Where a note names a setting in quotes, use the name you gave that setting.
 - Write a backslash as `\\` and a double quote as `\"`.
 - `[say.clips]` holds one line for each plural form, such as `one` for one clip and `other`
   for several. If your language has more forms, say so in the issue.
@@ -43,7 +48,8 @@ In the file:
 ### Adding a language
 
 1. Put the file in `crates/app/lang/<code>.toml`.
-2. Add one line for it to `LANGUAGES` in `crates/app/src/lang.rs`.
+2. Add one line for it to `LANGUAGES` in `crates/app/src/lang.rs`, with the name the language
+   has for itself, such as `Français`.
 3. For a language other than English or German, add its plural rule to `plural` in the same
    file, from the
    [Unicode plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html).
@@ -62,7 +68,8 @@ square brackets is already in the file, put the lines under that one, because a 
 stand only once. Replace the English before you save, because the check would count it as
 translated.
 
-A key in `[say]` must not end in `.one` or `.other` unless it is a plural form.
+A key in `[say]` must not end in `.one` or `.other` unless it is a plural form. `say.part.other`
+is the one exception.
 
 ### Before a release
 
