@@ -1339,6 +1339,16 @@ fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
     picture.write_image_data(&bytes).unwrap();
 }
 
+const TITLE: [(&str, &str); 1] = [(
+    "name the minutes.rhai",
+    "// use: demand\nclip.title = \"Minutes of the meeting about the new heating in the library and the school\";\n",
+)];
+const DROP: [(&str, &str); 1] = [("throw away.rhai", "// use: demand\nskip();\n")];
+const CAPTION: [(&str, &str); 1] = [(
+    "caption.rhai",
+    "// use: demand\nclip.text = \"A photo of the harbour\";\n",
+)];
+
 /// PICTURES=<folder> cargo test -p hoardling --test scripts_screen -- --ignored
 #[test]
 #[ignore = "draws pictures for a person to look at"]
@@ -1358,7 +1368,7 @@ fn pictures() {
         bool,
         Set,
     );
-    let states: [State; 11] = [
+    let states: [State; 17] = [
         ("switched", "en", 720, 360, &FILES, true, |f| {
             f.go_to("quote for mail");
             f.press(" ");
@@ -1390,6 +1400,26 @@ fn pictures() {
         ("question-long", "en", 480, 260, &FILES, true, |f| {
             f.set_text(CLIP.repeat(8));
             f.go_to("quote for mail");
+            f.press(Key::Return);
+        }),
+        ("title", "en", 480, 260, &TITLE, true, |f| {
+            f.press(Key::Return);
+        }),
+        ("german-title", "de", 480, 260, &TITLE, true, |f| {
+            f.press(Key::Return);
+        }),
+        ("drop", "en", 720, 360, &DROP, true, |f| {
+            f.press(Key::Return)
+        }),
+        ("german-drop", "de", 480, 260, &DROP, true, |f| {
+            f.press(Key::Return)
+        }),
+        ("picture-text", "en", 720, 360, &CAPTION, true, |f| {
+            f.app.borrow_mut().clips.get_mut(&1).unwrap().text = None;
+            f.press(Key::Return);
+        }),
+        ("german-picture-text", "de", 480, 260, &CAPTION, true, |f| {
+            f.app.borrow_mut().clips.get_mut(&1).unwrap().text = None;
             f.press(Key::Return);
         }),
         ("empty", "en", 720, 360, &[], true, |_| ()),
