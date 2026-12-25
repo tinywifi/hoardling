@@ -421,6 +421,10 @@ impl Store {
         }
         // The key goes last, because the history is only known by it.
         for ending in ["-journal", "-shm", "-wal", "", ".key"] {
+            #[cfg(unix)]
+            if ending.is_empty() {
+                free_space(kept);
+            }
             match std::fs::remove_file(with_ending(kept, ending)) {
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 removed => removed?,
@@ -1605,6 +1609,19 @@ pub(crate) fn is_plain(path: &Path, may_be_in_use: bool) -> std::io::Result<bool
     }
     read?;
     Ok(start.is_empty() || start == PLAIN_START)
+}
+
+// `is_plain` can still hold a history open that is about to be deleted, and it
+// would take up its space until the program ends. A file with a second name is
+// also the copy that somebody has made with it, so that one stays as it is.
+#[cfg(unix)]
+fn free_space(path: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    if std::fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.nlink() == 1)
+        && let Ok(file) = File::options().write(true).open(path)
+    {
+        let _ = file.set_len(0);
+    }
 }
 
 fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {

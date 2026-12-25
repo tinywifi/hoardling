@@ -444,19 +444,37 @@ fn a_person_can_do_without_the_rest() {
 // Its room on the disk would only be free after the program has ended.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_deleted_history_is_not_held_open() {
+fn a_deleted_history_takes_up_no_space() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
+    drop(open(&path));
+    // The next start of the program finds the history there.
     drop(open(&path));
     let kept = Store::set_aside(&path).unwrap();
     rescue_all(&kept, &mut open(&path));
     Store::delete_set_aside(&kept).unwrap();
     let name = kept.to_str().unwrap();
-    let held = fs::read_dir("/proc/self/fd").unwrap().filter(|file| {
-        fs::read_link(file.as_ref().unwrap().path())
-            .is_ok_and(|to| to.to_string_lossy().starts_with(name))
+    let held = fs::read_dir("/proc/self/fd").unwrap().filter_map(|file| {
+        let file = file.unwrap().path();
+        let to = fs::read_link(&file).ok()?;
+        let is_it = to.to_string_lossy().starts_with(name);
+        is_it.then(|| fs::metadata(&file).unwrap().len())
     });
-    assert_eq!(held.count(), 0);
+    assert_eq!(held.sum::<u64>(), 0, "bytes that stay on the disk");
+}
+
+// Some programs make their backups that way.
+#[test]
+fn a_copy_that_shares_its_file_with_a_deleted_history_stays_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    add(&mut open(&path), &text("still there", 1));
+    let kept = Store::set_aside(&path).unwrap();
+    let backup = dir.path().join("backup.db");
+    fs::hard_link(&kept, &backup).unwrap();
+    Store::delete_set_aside(&kept).unwrap();
+    assert!(!kept.exists());
+    assert_eq!(previews(&open(&backup)), ["still there"]);
 }
 
 #[test]
