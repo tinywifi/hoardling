@@ -622,10 +622,10 @@ label = "Einstellungen importieren"
 text = "Übernimmt Einstellungen aus einer Datei und zeigt vorher, was sich ändert. Skripte, die Synchronisierung und alles, was Programme ausführt oder diesen Computer für andere öffnet, werden dabei nicht eingeschaltet."
 [help.sync]
 label = "Mit Ihren anderen Computern synchronisieren"
-text = "Sie können damit Clips an gekoppelte Computer senden, über das lokale Netzwerk und verschlüsselt. Solange die Synchronisierung eingeschaltet ist, wartet dieser Computer auf Verbindungen."
+text = "Sie können damit Clips an gekoppelte Computer senden, über das lokale Netzwerk und verschlüsselt. Solange die Synchronisierung eingeschaltet ist, wartet dieser Computer auf Verbindungen, und andere im Netzwerk können den offenen Port sehen."
 [help.pair]
 label = "Computer koppeln"
-text = "Zeigt die Adresse dieses Computers und einen achtstelligen Code, die auf dem anderen Computer einzugeben sind. Jeder Code erlaubt nur einen Versuch."
+text = "Zeigt Adresse, Port und einen achtstelligen Code dieses Computers oder nimmt die entgegen, die ein anderer zeigt. Jeder Code erlaubt nur einen Versuch."
 [help.unpair]
 label = "Diesen Computer vergessen"
 text = "Sendet nichts mehr an ihn und weist ab, was er sendet."
@@ -643,7 +643,7 @@ label = "Jede Kopie senden"
 text = "Sendet neue Clips an den gewählten Computer, sobald Sie sie kopieren, außer denen aus Apps, die nie gesendet werden. Ist der Computer nicht erreichbar, wird ein Clip nicht nachträglich gesendet."
 [help.never-send-apps]
 label = "Apps, die nie gesendet werden"
-text = "Die Synchronisierung sendet Clips, die aus diesen Apps kopiert wurden, nie an einen anderen Computer."
+text = "Die Synchronisierung sendet Clips, die aus diesen Apps kopiert wurden, nie an einen anderen Computer. Lässt sich die App eines Clips nicht erkennen, etwa bei einem Ordner in der Liste, geht er nicht von selbst, und beim Senden von Hand werden Sie zuerst gewarnt."
 [help.autostart]
 label = "Beim Anmelden starten"
 text = "Startet Hoardling beim Anmelden im Hintergrund. Es geht kein Fenster auf."
