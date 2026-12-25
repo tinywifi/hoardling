@@ -1545,6 +1545,28 @@ fn a_held_key_works_once() {
     }
     fixture.send(WindowEvent::KeyReleased { text });
     assert_eq!(fixture.pasted().len(), 1);
+
+    // Also for longer than a second key has to wait.
+    let hold = |text: SharedString| {
+        fixture.press(text.clone());
+        for _ in 0..3 {
+            wait(600);
+            fixture.send(WindowEvent::KeyPressRepeated { text: text.clone() });
+        }
+    };
+    let control = SharedString::from(Key::Control);
+    fixture.send(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    hold("s".into());
+    fixture.send(WindowEvent::KeyReleased { text: control });
+    assert_eq!(fixture.bench.borrow().saved.len(), 1);
+    fixture.with_control(Key::Return);
+    fixture.press(Key::DownArrow);
+    fixture.with_control(Key::Return);
+    assert_eq!(fixture.screen().get_steps(), 2);
+    hold(Key::Backspace.into());
+    assert_eq!(fixture.screen().get_steps(), 1);
 }
 
 #[test]

@@ -2973,6 +2973,17 @@ fn an_existing_rule_refuses_an_empty_text() {
     fixture.press(Key::Backspace);
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().skip_patterns[2].app, None);
+
+    // Unless there is nothing else in the rule.
+    let mut settings = lived_in();
+    settings.skip_patterns[2].pattern = "".into();
+    fixture.change_elsewhere(settings.clone());
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    fixture.press(Key::Backspace);
+    fixture.press(Key::Return);
+    assert!(fixture.says(&missing));
+    assert_eq!(fixture.settings(), settings);
 }
 
 #[test]
