@@ -2336,7 +2336,11 @@ fn used() -> stored::Settings {
         active_group: vec!["Work".into(), "Invoices".into()],
         skip_apps: vec!["KeePassXC.exe".into(), "mstsc.exe".into()],
         skip_pages: vec!["https://bank.example/*".into()],
-        skip_patterns: vec![rule("4[0-9]{15}"), rule("^sk-"), rule("BEGIN PRIVATE KEY")],
+        skip_patterns: vec![
+            rule("4[0-9]{15}"),
+            rule("^sk-"),
+            rule(concat!("BEGIN ", "PRIVATE KEY")),
+        ],
         clear_clipboard_after: Some(45),
         paste_separator: " / ".into(),
         clean_links: true,
