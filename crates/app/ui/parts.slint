@@ -548,6 +548,8 @@ component Field inherits Rectangle {
     // Says so until the focus moves again. The text itself is gone by then.
     out property <bool> complains;
     in property <bool> wrong: root.refused;
+    // A text that was refused stays when the focus leaves, until it is changed or given up.
+    in property <bool> keeps;
     // The ring of the focus says that something can be written here, so the line below does not.
     in property <bool> ringed: root.has-focus;
     in property <color> behind: Theme.surface;
@@ -583,7 +585,7 @@ component Field inherits Rectangle {
         input.text = text;
         root.changed-by-hand = true;
         let taken = root.offer();
-        if taken || !input.has-focus {
+        if taken || !(input.has-focus || root.keeps) {
             root.put-back();
         }
         return taken;
@@ -623,6 +625,9 @@ component Field inherits Rectangle {
         if !root.refused {
             root.complains = false;
             root.offer();
+        }
+        if root.refused && root.keeps {
+            return;
         }
         root.put-back();
         root.left();
@@ -876,6 +881,9 @@ export component TextLine inherits Part {
     // Enter was pressed and the text is taken, or was not changed.
     callback accepted();
 
+    // The refusal of the text that stands there. Others may share the property.
+    property <string> said;
+
     // The field takes its share of the width, so the layout must not ask for a width.
     min-width: 0;
     preferred-width: 0;
@@ -913,7 +921,7 @@ export component TextLine inherits Part {
         width: root.width;
         padding-bottom: root.beneath;
         help: root.help;
-        note: field.complains ? root.refusal : "";
+        note: field.complains ? root.said : "";
         held: root.held;
 
         field := Field {
@@ -924,7 +932,14 @@ export component TextLine inherits Part {
             hint: root.hint;
             locked: root.locked;
             preselected: root.preselected;
-            offered(text) => { return root.edited(text); }
+            keeps: true;
+            offered(text) => {
+                let taken = root.edited(text);
+                if !taken {
+                    root.said = root.refusal;
+                }
+                return taken;
+            }
             entered => {
                 if !root.locked {
                     root.accepted();

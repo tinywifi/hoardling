@@ -1166,13 +1166,13 @@ fn screen_readers_can_change_every_part() {
         ]
     );
 
-    // What was not taken is said, and the old value stays.
+    // What was not taken is said. A number goes back, and a text stays to be put right.
     number.set_accessible_value("5000");
     assert!(fixture.notes().contains(&"Takes 20 to 1000.".into()));
     assert_eq!(number.accessible_value().unwrap(), "90");
     text.set_accessible_value("bad");
     assert!(fixture.notes().contains(&"That is not a name.".into()));
-    assert_eq!(text.accessible_value().unwrap(), "code.exe");
+    assert_eq!(text.accessible_value().unwrap(), "bad");
     assert_eq!(fixture.calls(), ["text bad"]);
 
     let entry = fixture.part(AccessibleRole::ListItem, "mstsc.exe");
@@ -1725,7 +1725,7 @@ fn text_is_changed_by_keyboard() {
 }
 
 #[test]
-fn text_that_is_refused_goes_back() {
+fn text_that_is_refused_stays_until_it_is_changed() {
     let fixture = Fixture::new();
     let value = || {
         fixture
@@ -1738,7 +1738,6 @@ fn text_that_is_refused_goes_back() {
     fixture.tab_to("Program for editing");
     fixture.type_text("bad");
     fixture.press(Key::Return);
-    // It can still be put right.
     assert_eq!(fixture.calls(), ["text bad"]);
     assert_eq!(value(), "bad");
     assert!(refused());
@@ -1746,19 +1745,41 @@ fn text_that_is_refused_goes_back() {
     assert!(!refused());
     fixture.press(Key::Backspace);
     fixture.press(Key::Backspace);
+
+    // Leaving with Tab or a click is no other than Enter, and what was typed can still be put right.
     fixture.press(Key::Tab);
     assert_eq!(fixture.calls(), ["text bad"]);
-    assert_eq!(value(), "");
+    for _ in 0..3 {
+        assert_eq!(value(), "bad");
+        assert!(refused());
+        fixture.press(Key::Tab);
+    }
+    // It is asked for once, and not with every move of the focus.
+    assert_eq!(fixture.calls(), [""; 0]);
+    // Another sentence is about another text.
+    fixture.sheet.set_refusal("Something else.".into());
+    wait(1);
     assert!(refused());
 
-    // Leaving asks no second time for what Enter was refused.
-    fixture.press(Key::Backtab);
-    assert!(!refused());
-    fixture.type_text("bad");
-    fixture.press(Key::Return);
-    fixture.press(Key::Tab);
-    assert_eq!(fixture.calls(), ["text bad"]);
+    fixture.tab_to("Program for editing");
     assert!(refused());
+    fixture.press(Key::End);
+    fixture.type_text("ly");
+    assert!(!refused());
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), ["text badly"]);
+    assert_eq!(value(), "badly");
+
+    // Esc brings the old text back.
+    fixture.press(Key::Backtab);
+    fixture.type_text("bad");
+    fixture.press(Key::Tab);
+    fixture.press(Key::Backtab);
+    fixture.press(Key::Escape);
+    fixture.press(Key::Escape);
+    assert_eq!(value(), "badly");
+    assert!(!fixture.notes().contains(&"Something else.".into()));
+    assert_eq!(fixture.calls(), ["text bad"]);
 }
 
 #[test]
