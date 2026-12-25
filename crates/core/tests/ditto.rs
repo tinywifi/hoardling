@@ -703,6 +703,24 @@ fn refuses_tables_it_does_not_know() {
     }
 }
 
+// A formula in a table can be made to take hours, so none is worked out.
+#[test]
+fn formulas_in_the_tables_are_not_worked_out() {
+    let s = Sample::new();
+    s.text("x");
+    s.db.execute_batch(
+        "PRAGMA ignore_check_constraints = ON;
+         CREATE TABLE More(a INTEGER CHECK (a > 0)); INSERT INTO More VALUES (0);",
+    )
+    .unwrap();
+    assert_eq!(s.read().0.len(), 1);
+
+    s.db.execute_batch("CREATE TABLE Other(a INTEGER, b INTEGER AS (abs(a)))")
+        .unwrap();
+    let refused = ditto::open(&s.path());
+    assert!(matches!(refused, Err(DittoError::UnknownVersion)));
+}
+
 #[test]
 fn a_database_without_quick_paste_text_still_opens() {
     let s = Sample::new();

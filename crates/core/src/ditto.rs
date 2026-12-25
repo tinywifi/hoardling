@@ -175,6 +175,18 @@ pub fn open(path: &Path) -> Result<DittoDb, DittoError> {
         return Err(DittoError::UnknownVersion);
     }
 
+    // The check would work out the formulas in a table, which can take hours.
+    // Conditions can be left out. Computed columns can't, and Ditto has none.
+    let computed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema s, pragma_table_xinfo(s.name) c
+         WHERE s.type = 'table' AND c.hidden = 2)",
+        [],
+        |r| r.get(0),
+    )?;
+    if computed {
+        return Err(DittoError::UnknownVersion);
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON")?;
     let verdict: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     if verdict != "ok" {
         return Err(DittoError::Damaged(verdict));
