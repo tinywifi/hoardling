@@ -111,15 +111,15 @@ pub fn is_code(line: &str) -> bool {
     let starts = ["#!", "#include", "$ ", "//", "/*", "<!", "<?"];
     if starts.iter().any(|start| text.starts_with(start))
         || has(&[
-            "()", ") {", "){", " { ", "={", "=$", "${", "$(", "</", "/>", "\":",
+            "()", ") {", "){", " { ", "={", "=$", "${", "$(", "</", "/>", "\": \"",
         ])
-        || has(&[
-            "&&", "||", "!=", "+=", ":=", " = [", " = \"", " = '", " from '", " from \"",
-        ])
+        || has(&["&&", "||", "!=", "+=", ":=", " = [", " = \"", " = '"])
         || any(|word| is_call(word) && word.contains(['"', '\'']))
         || any(is_comparison)
         || any(is_tag)
         || any(is_path_of_names)
+        || text.starts_with(['{', '[']) && has(&["\":"])
+        || first == "import" && has(&[" from '", " from \""])
         || joined_by_semicolons
         || is_command(first, rest)
         || is_import(first, rest)
@@ -333,6 +333,7 @@ mod tests {
             "#!/bin/sh set -e",
             "<div class=\"row\"><span>Total</span></div>",
             "{\"name\": \"hoardling\", \"private\": true}",
+            "\"lodash\": \"^4.17.21\",",
             ".row { color: red; margin: 0; }",
             "use std::collections::HashMap;",
             "export PATH=$HOME/bin:$PATH",
@@ -411,6 +412,10 @@ mod tests {
             "git is a tool that keeps old versions",
             "price = 20 €",
             "Hello {name}, your order has been sent",
+            "My favourite line from \"Hamlet\" is in the second act.",
+            "I got an email from 'Support' this morning, is it real?",
+            "See the chapter \"Rent\": it lists every fee.",
+            "Bitte den Abschnitt \"Termine\": dort stehen alle Daten.",
             "==== Notes ====",
             "it was -5 degrees, well -known for the season",
             "9:30-10:15 stand-up; 11:00 dentist; 14:00 call",
