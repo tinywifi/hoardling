@@ -444,7 +444,11 @@ fn set_there(settings: &Settings, id: &str, lang: &Lang) -> String {
         _ => return String::new(),
     };
     if count == 0 {
-        return lang.say("settings.none", &[]);
+        let none = match id {
+            "keys" => "settings.unchanged",
+            _ => "settings.none",
+        };
+        return lang.say(none, &[]);
     }
     let key = match id {
         "active-group" => return entries(settings, id).join(" \u{203a} "),
@@ -1154,9 +1158,10 @@ mod tests {
             _ => panic!("{id} has no screen"),
         };
         let mut settings = Settings::default();
-        for id in ["file-rules", "keys", "active-group", "programs"] {
+        for id in ["file-rules", "active-group", "programs"] {
             assert_eq!(state(&settings, id), "none", "{id}");
         }
+        assert_eq!(state(&settings, "keys"), "unchanged");
         assert_eq!(state(&settings, "peer-send"), "");
         settings.clean_replace = vec![CleanReplace::default()];
         settings.active_group = vec!["Work".to_string(), "Invoices".to_string()];
