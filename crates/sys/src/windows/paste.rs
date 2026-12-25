@@ -28,7 +28,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_UP, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GW_HWNDNEXT, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow,
+    EnumThreadWindows, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow,
     GetForegroundWindow, GetShellWindow, GetTopWindow, GetWindow, GetWindowLongPtrW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
     ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -369,7 +369,7 @@ fn copy_after(send: impl FnOnce() -> Result<(), Error>) -> Result<Copied, Error>
 // Makes sure keys sent now go to the remembered window and nowhere else.
 pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     may_be_typed_into(target, own_pid)?;
-    if !bring_to_front(target.handle()) {
+    if !bring_to_front(target) {
         return Err(Blocked::NotInFront);
     }
     Ok(())
@@ -377,11 +377,23 @@ pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
 
 pub(super) fn in_front(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     may_be_typed_into(target, own_pid)?;
-    // SAFETY: plain query.
-    if unsafe { GetForegroundWindow() } != target.handle() {
+    if !gets_the_keys(target) {
         return Err(Blocked::NotInFront);
     }
     Ok(())
+}
+
+/// Whether the window is in front, or a window of the same program that belongs to it.
+/// Some programs put a dialog that is still open in front of the window it belongs to.
+fn gets_the_keys(target: &Target) -> bool {
+    // SAFETY: plain queries, and a stale window is allowed.
+    let front = unsafe { GetForegroundWindow() };
+    let owner = |&window: &HWND| unsafe { GetWindow(window, GW_OWNER) }.ok();
+    front == target.handle()
+        || Target::capture(front).is_some_and(|front| front.pid == target.pid)
+            && std::iter::successors(Some(front), owner)
+                .take(100)
+                .any(|window| window == target.handle())
 }
 
 fn may_be_typed_into(target: &Target, own_pid: u32) -> Result<(), Blocked> {
@@ -520,20 +532,20 @@ unsafe fn read_integrity_rid(token: HANDLE) -> Option<u32> {
     }
 }
 
-fn bring_to_front(target: HWND) -> bool {
+fn bring_to_front(target: &Target) -> bool {
+    let window = target.handle();
     // SAFETY: handle-only calls on a window we just checked exists.
     unsafe {
-        if IsIconic(target).as_bool() {
-            let _ = ShowWindow(target, SW_RESTORE);
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
         }
-        if !SetForegroundWindow(target).as_bool() {
-            force_foreground(target);
+        if !SetForegroundWindow(window).as_bool() {
+            force_foreground(window);
         }
     }
     let deadline = Instant::now() + FOCUS_WAIT;
     loop {
-        // SAFETY: plain query.
-        if unsafe { GetForegroundWindow() } == target {
+        if gets_the_keys(target) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -909,6 +921,10 @@ mod tests {
     }
 
     fn open_probe(style: WINDOW_EX_STYLE) -> HWND {
+        open_probe_of(None, style)
+    }
+
+    fn open_probe_of(owner: Option<HWND>, style: WINDOW_EX_STYLE) -> HWND {
         let class = w!("HoardlingPasteProbe");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(probe_proc),
@@ -927,7 +943,7 @@ mod tests {
                 100,
                 300,
                 200,
-                None,
+                owner,
                 None,
                 None,
                 None,
@@ -983,6 +999,31 @@ mod tests {
         assert_eq!(sent.unwrap(), Pasted::Sent);
         assert_eq!(behind, Err(Blocked::NotInFront));
         assert_eq!(front, other);
+    }
+
+    #[test]
+    fn a_dialog_in_front_of_its_window_takes_the_keys_for_it() {
+        let hwnd = open_probe_window();
+        let target = Target::capture(hwnd).expect("probe target");
+        let dialog = open_probe_of(Some(hwnd), WS_EX_TOPMOST);
+        let of_dialog = Target::capture(dialog).expect("dialog");
+        reach(&of_dialog, 0).unwrap();
+        let sent = send_after(&target, &[Keystroke::PASTE], || in_front(&target, 0));
+        // SAFETY: plain query.
+        let front = unsafe { GetForegroundWindow() };
+        pump_until(|| !seen().is_empty(), Duration::from_secs(3));
+        assert!(wait_for_modifiers_up(Duration::from_secs(1)));
+        // The other way round it is another window.
+        // SAFETY: we own the window.
+        let is_back = unsafe { SetForegroundWindow(hwnd) }.as_bool();
+        let behind = in_front(&of_dialog, 0);
+        // The dialog goes with it.
+        close(hwnd);
+        assert_eq!(sent.unwrap(), Pasted::Sent);
+        assert_eq!(front, dialog);
+        assert_eq!(seen(), [press(VK_V, true, false, false)]);
+        assert!(is_back);
+        assert_eq!(behind, Err(Blocked::NotInFront));
     }
 
     #[test]
