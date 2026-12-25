@@ -192,6 +192,8 @@ export component Marked inherits StyledText {
     in property <int> from;
     in property <int> to;
 
+    // A long word would be asked for in one piece.
+    min-width: 0;
     text: @markdown("\{root.plain}");
     default-color: Theme.text;
     default-font-size: Theme.body;
@@ -875,6 +877,7 @@ component TestPage inherits VerticalLayout {
         }
 
         Text {
+            min-width: 0;
             text: Rules.result;
             color: Theme.text;
             font-size: Theme.body;

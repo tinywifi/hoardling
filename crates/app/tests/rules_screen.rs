@@ -2487,15 +2487,33 @@ fn everything_stays_inside_the_smallest_window() {
     let mut settings = lived_in();
     settings.skip_patterns.push(pattern(&"longword".repeat(60)));
     settings.skip_apps[0] = format!("C:\\Program Files\\{}", "Long Name ".repeat(30));
+    settings.skip_patterns.push(pattern("(?i)w{9,}"));
     let fixture = Fixture::new(settings);
-    fixture.resize(480.0, 260.0);
+    let is_inside = |width: f32, page: &str| {
+        for element in ElementQuery::from_root(&fixture.frame).find_all() {
+            let end = element.absolute_position().x + element.size().width;
+            assert!(
+                end <= width + 1.0,
+                "{page}: {:?} ends at {end}",
+                element.id()
+            );
+        }
+    };
+    // Words without a space, one that matches and one in a text that is changed.
+    let word = "w".repeat(600);
+    let address = format!("https://a.org/{}?utm_source=news", "x".repeat(600));
+    for (width, height) in [(720.0, 440.0), (480.0, 260.0)] {
+        fixture.resize(width, height);
+        for text in [&word, &address] {
+            fixture.test(typed(text), from("Slack.exe"));
+            is_inside(width, &fixture.rules().get_verdict());
+        }
+        assert!(!fixture.rules().get_result().is_empty());
+    }
     for kind in 0..=TEST {
         fixture.press(Key::Home);
         fixture.times(kind, Key::DownArrow);
-        for element in ElementQuery::from_root(&fixture.frame).find_all() {
-            let end = element.absolute_position().x + element.size().width;
-            assert!(end <= 481.0, "{kind}: {:?} ends at {end}", element.id());
-        }
+        is_inside(480.0, &kind.to_string());
     }
     // Each row that the keys are on is there with all of its height.
     for (kind, lists) in KINDS {
