@@ -190,7 +190,7 @@ impl Warning {
             Warning::AltGr => {
                 "On many keyboards AltGr counts as Ctrl+Alt, so a character may become impossible to type."
             }
-            Warning::Shortcut => "Other programs lose this shortcut while Hoardling runs.",
+            Warning::Shortcut => "Other apps lose this shortcut while Hoardling runs.",
         }
     }
 }

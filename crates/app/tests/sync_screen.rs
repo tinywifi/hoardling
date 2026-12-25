@@ -159,9 +159,9 @@ fn texts(sheet: &Sheet, lang: &Lang) {
     data.set_list_help(words(lang, "list", "list-about"));
     data.set_empty(sync_view::no_machines(lang).into());
     data.set_pair_help(help_of(lang, "pair"));
-    data.set_name_help(words(lang, "name", "name-about"));
-    data.set_send_help(words(lang, "send", "send-about"));
-    data.set_receive_help(words(lang, "receive", "receive-about"));
+    data.set_name_help(words(lang, "name", ""));
+    data.set_send_help(help_of(lang, "peer-send"));
+    data.set_receive_help(help_of(lang, "peer-receive"));
     // The table has the description, which would stand there twice on its lines.
     let kinds = |about: &str| {
         model(
@@ -173,7 +173,7 @@ fn texts(sheet: &Sheet, lang: &Lang) {
     data.set_send_kinds(kinds(""));
     data.set_receive_kinds(kinds(""));
     data.set_every_copy_help(help_of(lang, "sync-every-copy"));
-    data.set_forget_help(words(lang, "forget", "forget-about"));
+    data.set_forget_help(help_of(lang, "unpair"));
     data.set_forget_yes_help(words(lang, "forget-yes", ""));
     data.set_cancel_help(words(lang, "cancel", ""));
     data.set_back_help(words(lang, "back", ""));
@@ -517,7 +517,7 @@ fn a_computer_has_a_switch_for_each_kind_and_forgetting_is_not_easy() {
     ];
     assert_eq!(passed, all);
     fixture.press(Key::Tab);
-    assert_eq!(fixture.focused(), "Forget this computer");
+    assert_eq!(fixture.focused(), "Forget a computer");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), [format!("ask-forget {id}")]);
 
