@@ -142,8 +142,11 @@ fn apply_tag(
     pre: &mut usize,
     clock: &mut Clock,
 ) -> Result<(), NoText> {
-    let name = tag[1..].trim_start_matches('/');
-    let end = name.find(ends_name).unwrap_or(name.len());
+    // Tags and comments can be long, and this has no clock. The longest name that
+    // counts here has ten letters.
+    let name = tag[1..].strip_prefix('/').unwrap_or(&tag[1..]);
+    let end = name.bytes().take(11).position(|b| ends_name(b.into()));
+    let Some(end) = end else { return Ok(()) };
     let name = name[..end].to_ascii_lowercase();
     let opens = !tag.starts_with("</");
     match name.as_str() {
@@ -776,11 +779,35 @@ mod tests {
         let file = format!(r"{{\rtf1 {}", r"\b a".repeat(5000));
         assert_eq!(from_rtf(file.as_bytes(), LIMIT, &mut late), Err(Late));
 
+        // Short enough to be read before the clock is looked at again.
+        assert_eq!(from_html(b"a", LIMIT, &mut late), Err(Late));
+
         let mut clock = clock();
         let text = from_html(page.as_bytes(), 100, &mut clock).unwrap();
         assert_eq!(text, ("a".repeat(100), true));
         // The end of the file is missing, but was not needed.
         let text = from_rtf(file.as_bytes(), 100, &mut clock).unwrap();
         assert_eq!(text, ("a".repeat(100), true));
+    }
+
+    #[test]
+    fn clock_runs_inside_of_long_parts() {
+        let mut late = Clock::until(Instant::now());
+        let many = |part: &str| part.repeat(5000);
+        let tag = format!("<a {}>", many("b "));
+        assert_eq!(tag_len(&tag, &mut late), Err(Late));
+        let comment = format!("<!--a{}-->", many(">"));
+        assert_eq!(tag_len(&comment, &mut late), Err(Late));
+        let style = format!("{}</style>", many("</a>"));
+        assert_eq!(end_of_raw(&style, "style", &mut late), Err(Late));
+
+        // Nothing else may look at every letter of them. That would take seconds.
+        for start in ["<!--", "</"] {
+            let part = &start[start.len() - 1..];
+            let page = format!("{start}{}-->x", part.repeat(32 << 20));
+            let started = Instant::now();
+            assert_eq!(html(&page).as_deref(), Ok("x"));
+            assert!(started.elapsed() < Duration::from_millis(500), "{start}");
+        }
     }
 }
