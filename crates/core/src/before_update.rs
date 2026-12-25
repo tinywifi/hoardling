@@ -279,6 +279,30 @@ mod tests {
         assert!(asides(&path).unwrap().is_empty());
     }
 
+    // An encryption was cut short right after the key file, and later the history was
+    // lost.
+    #[test]
+    fn a_new_history_with_the_key_of_a_lost_one_leaves_the_readable_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(Store::open(&path).unwrap());
+        let readable = free_name(&path, WHY);
+        std::fs::copy(&path, &readable).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let other = other.path().join("clips.db");
+        drop(Store::open(&other).unwrap());
+        lock::encrypt(&other, "a password").unwrap();
+        std::fs::copy(with_ending(&other, ".key"), with_ending(&path, ".key")).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(lock::clean_up(&path).unwrap(), lock::Found::KeyOnly);
+        let key = lock::unlock(&path, "a password").unwrap();
+        let conn = Connection::open(&path).unwrap();
+        key.apply(&conn).unwrap();
+        assert!(Store::setup(conn, None).unwrap().created);
+        assert!(readable.exists());
+    }
+
     #[test]
     fn the_copy_of_an_encrypted_history_is_encrypted_and_opens_with_its_key_file() {
         let dir = tempfile::tempdir().unwrap();

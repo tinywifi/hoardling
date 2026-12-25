@@ -372,7 +372,8 @@ impl Store {
     ///
     /// `recovered_from` is a history that was set aside and may still hold clips
     /// that are not in this one: a damaged one, or any that a
-    /// [`Rescue`](crate::Rescue) has begun to copy. It is the same at every start
+    /// [`Rescue`](crate::Rescue) has begun to copy. If the history itself was gone,
+    /// it is the last copy from before an update. It is the same at every start
     /// until a `Rescue` from it has come to its end, its files are deleted, or
     /// [`Store::forget_recovered`] was called. So go on with the `Rescue` then.
     ///
@@ -389,11 +390,13 @@ impl Store {
         if !is_plain(path, true)? {
             return Err(Error::NotPlain);
         }
-        let last = last_aside(path);
-        keep_leftovers(path, last.as_ref())?;
-        // For when the last start ended before it had made a new history.
-        let damaged = last.filter(|last| last.damaged).map(|last| last.path);
-        let mut opened = match Self::open_file(path, damaged.as_deref()) {
+        let set_aside_last = last_aside(path, |why| !before_update::is_copy(why));
+        keep_leftovers(path, set_aside_last.as_ref())?;
+        // For when the last start ended before it had made a new history, or when
+        // something else has removed the history and only a copy is left of it.
+        let left = last_aside(path, |_| true).filter(|last| !last.on_request);
+        let left = left.map(|last| last.path);
+        let mut opened = match Self::open_file(path, left.as_deref()) {
             Err(Error::Db(e)) if is_damage(&e) => {
                 // It may have been replaced since the first look.
                 if !is_plain(path, true)? {
@@ -1170,7 +1173,8 @@ impl Store {
         Ok(free.max(0) as u32)
     }
 
-    // `aside` is the damaged history that this one takes the place of if it is new.
+    // `aside` is the damaged history that this one takes the place of if it is new, or
+    // the copy that is left of a lost one.
     fn open_file(path: &Path, aside: Option<&Path>) -> Result<Opened, Error> {
         let mut conn = Connection::open(path)?;
         conn.busy_handler(Some(wait_for_lock))?;
@@ -1210,7 +1214,9 @@ impl Store {
         // end, for somebody who copies all the time.
         before_update::delete_leftovers(&conn);
         let has_key: String = conn.query_row("PRAGMA cipher_status", [], |r| r.get(0))?;
-        if has_key == "1" {
+        // A new history says nothing about the damage in the one that was lost, for
+        // which the readable copy can be all that is left.
+        if has_key == "1" && !created {
             // What cannot be deleted is for `plain_copy` to tell.
             let _ = delete_readable_copies(&conn);
         }
@@ -1249,7 +1255,7 @@ pub(crate) fn schema_version(conn: &Connection, migrations: &[&str]) -> Result<u
 
 // Returns whether the history is new, and the copy from before the change if it
 // is not. The change is made as a whole or not at all, so no crash can leave a new
-// history without the note about the damaged one.
+// history without the note about the damaged or lost one.
 fn migrate(
     conn: &Connection,
     migrations: &[&str],
@@ -1751,27 +1757,27 @@ fn is_history(path: &Path) -> std::io::Result<bool> {
 
 struct Aside {
     ms: u128,
-    damaged: bool,
+    on_request: bool,
     path: PathBuf,
 }
 
-// Of the histories that were at `path`, the one that was set aside last, and none
-// that was only copied. One with a time that is still to come is from a clock that
-// was wrong, and it counts only if there is no other.
-fn last_aside(path: &Path) -> Option<Aside> {
+// Of the histories that were at `path`, the one that was set aside or copied last, if
+// `counts` says yes to the reason. One with a time that is still to come is from a
+// clock that was wrong, and it counts only if there is no other.
+fn last_aside(path: &Path, counts: fn(&str) -> bool) -> Option<Aside> {
     let history = path.file_name()?.to_str()?;
     let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
         let path = path.with_file_name(file.ok()?.file_name());
         let (of, why, ms) = aside_name(&path)?;
-        let damaged = why == "damaged";
-        (of == history && !before_update::is_copy(why)).then(|| Aside {
+        let on_request = why == "kept";
+        (of == history && counts(why)).then(|| Aside {
             ms,
-            damaged,
+            on_request,
             path: path.clone(),
         })
     });
     let now = now_ms() as u128;
-    aside.max_by_key(|aside| (aside.ms <= now, aside.ms, aside.damaged))
+    aside.max_by_key(|aside| (aside.ms <= now, aside.ms, !aside.on_request))
 }
 
 // What belongs to a history has to stay when the history itself is missing or

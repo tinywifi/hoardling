@@ -371,19 +371,63 @@ fn a_whole_copy_stays_when_the_history_was_damaged_in_the_update() {
     );
 }
 
-// The clock was set back in between, and the last start ended before it had made a
-// new history.
 #[test]
-fn a_copy_does_not_hide_a_damaged_history() {
+fn the_last_copy_is_told_when_the_history_itself_is_gone() {
+    for empty in [false, true] {
+        let (dir, path) = old_history();
+        let file = |name: String| dir.path().join(name);
+        let copy = file(format!("clips.db.before-update-{}", now() - 8 * DAY));
+        let earlier = file(format!("clips.db.before-update-{}", now() - 9 * DAY));
+        fs::copy(&path, &copy).unwrap();
+        fs::write(&earlier, "a copy").unwrap();
+        // It was set aside before the copies were made, so they are of a later one.
+        fs::write(file(format!("clips.db.damaged-{}", now() - 10 * DAY)), "").unwrap();
+        fs::remove_file(&path).unwrap();
+        if empty {
+            fs::write(&path, "").unwrap();
+        }
+        for created in [true, false] {
+            let opened = Store::open(&path).unwrap();
+            assert_eq!(opened.created, created);
+            assert_eq!(
+                opened.recovered_from.as_ref(),
+                Some(&copy),
+                "empty: {empty}"
+            );
+            opened.store.check(&Arc::default()).unwrap();
+        }
+        assert_eq!(rows(&copy).len(), 3);
+        assert!(!earlier.exists());
+
+        Store::open(&path)
+            .unwrap()
+            .store
+            .forget_recovered()
+            .unwrap();
+        assert_eq!(start_and_check(&path), None);
+        assert!(!copy.exists());
+    }
+}
+
+#[test]
+fn a_copy_is_not_told_when_the_person_has_set_the_history_aside() {
+    let (_dir, path) = old_history();
+    drop(Store::open(&path).unwrap());
+    let kept = Store::set_aside(&path).unwrap();
+    let opened = Store::open(&path).unwrap();
+    assert!(opened.created && opened.recovered_from.is_none());
+    assert!(kept.exists());
+}
+
+// The last start ended before it had made a new history.
+#[test]
+fn a_copy_from_a_clock_that_was_ahead_does_not_hide_a_damaged_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
-    let damaged = dir.path().join("clips.db.damaged-1000");
-    for (name, content) in [
-        ("damaged-1000", "damaged"),
-        ("before-update-0000000002000", "a copy"),
-    ] {
-        fs::write(dir.path().join(format!("clips.db.{name}")), content).unwrap();
-    }
+    let damaged = dir.path().join(format!("clips.db.damaged-{}", now()));
+    let copy = format!("clips.db.before-update-{}", now() + DAY);
+    fs::write(&damaged, "damaged").unwrap();
+    fs::write(dir.path().join(copy), "a copy").unwrap();
     assert_eq!(Store::open(&path).unwrap().recovered_from, Some(damaged));
 }
 
