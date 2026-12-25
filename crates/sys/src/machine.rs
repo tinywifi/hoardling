@@ -135,7 +135,8 @@ mod tests {
     fn computer_has_the_name_that_people_gave_it() {
         let name = computer_name();
         assert_eq!(name, usable(&name));
-        let given = given_name().unwrap();
+        // A Mac may have none.
+        let given = given_name().unwrap_or_default();
         assert_eq!(name, usable(&given));
         #[cfg(windows)]
         {
