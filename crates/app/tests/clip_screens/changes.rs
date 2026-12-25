@@ -107,11 +107,20 @@ struct Line<'a> {
     cut: (bool, bool),
 }
 
+/// The same as `hoardling::direction::is_rtl`, which is on `work/window-look`. Take that one.
+fn is_rtl(text: &str) -> bool {
+    let first = text.chars().find(|c| c.is_alphabetic());
+    first.is_some_and(|c| {
+        matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x10800..=0x10fff | 0x1e800..=0x1efff)
+    })
+}
+
 impl Line<'_> {
     fn shown(&self, number: Option<usize>, pieces: &[(&str, bool)]) -> ChangeLine {
         ChangeLine {
             number: number.map_or(String::new(), |n| n.to_string()).into(),
             text: styled(pieces, self.cut),
+            rtl: is_rtl(self.text),
         }
     }
 }
