@@ -700,6 +700,9 @@ impl Store {
             return Ok(());
         }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if meta(&tx, SCRUB_KEY)? != Some(pending) {
+            return Ok(());
+        }
         if meta(&tx, REWRITTEN_KEY)? == Some(pending) {
             // Nothing was deleted since the last rewrite, and still there are
             // marks of deleted rows. No rewrite will ever drop those.
@@ -1356,6 +1359,22 @@ mod tests {
         }
         store.delete(&[ClipId(400)]).unwrap();
         crash_at_every_commit(&path, store);
+    }
+
+    #[test]
+    fn a_delete_after_the_count_was_read_does_not_cost_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_with_one_segment(&dir.path().join("clips.db"));
+        store.delete(&[ClipId(2)]).unwrap();
+        let pending = meta(&store.conn, SCRUB_KEY).unwrap();
+        while store.index_has_deleted_text().unwrap() {
+            store.compact(200).unwrap();
+        }
+        assert_eq!(meta(&store.conn, REWRITTEN_KEY).unwrap(), pending);
+        // Another connection can do this once a step has read the count.
+        store.delete(&[ClipId(300)]).unwrap();
+        store.compact_step(pending, 200).unwrap();
+        clean_up_without_a_rebuild(&mut store);
     }
 
     #[test]
