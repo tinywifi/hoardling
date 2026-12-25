@@ -701,6 +701,17 @@ fn keys_after_a_click_during_a_search_are_for_the_rows_that_are_there() {
 }
 
 #[test]
+fn a_move_after_a_click_during_a_search_is_not_made_again_in_its_rows() {
+    let app = App::open_with(&["apple", "apple pie", "pear"]);
+    app.type_text("apple");
+    app.select(0);
+    app.press(Key::DownArrow);
+    app.until("the rows", |app| app.lines().len() == 2);
+    app.wait();
+    assert_eq!(app.window().get_selected(), 0);
+}
+
+#[test]
 fn keys_come_from_the_settings() {
     // Slint says Control for Cmd on macOS.
     let chord = if cfg!(target_os = "macos") {
@@ -1162,6 +1173,22 @@ fn changed_settings_count_at_once() {
 }
 
 #[test]
+fn changed_settings_reach_the_history() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.view.change_settings(Settings {
+        paste_moves_up: false,
+        ..Settings::default()
+    });
+    app.select(1);
+    app.press(Key::Return);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    app.wait();
+    app.view.open();
+    app.until("the rows", |app| app.lines().len() == 2);
+    assert_eq!(app.lines(), ["pear", "apple"]);
+}
+
+#[test]
 fn a_mended_rule_ends_its_own_pause() {
     let app = App::with(Store::in_memory().unwrap(), broken_rule());
     app.view.on_event(HOTKEY);
@@ -1285,6 +1312,9 @@ fn the_end_of_the_session_waits_for_the_last_copy() {
         // Nothing that they send is handled here.
         app.view.finish();
         assert_eq!(app.fake.calls().contains(&"read_last"), !is_told);
+        let answer = app.obey(Command::Show);
+        thread::sleep(Duration::from_millis(100));
+        assert!(!answer.is_finished());
         let store = Store::open(&path).unwrap().store;
         assert_eq!(store.recent(10, None).unwrap()[0].preview, "last");
     };
