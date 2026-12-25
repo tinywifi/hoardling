@@ -3,6 +3,7 @@
 //! list rows are read, never the clips themselves.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use hoardling_core::{ClipId, Error, Group, GroupId, Row as Clip, Store};
 
@@ -292,6 +293,8 @@ pub struct Choice {
     pub depth: usize,
     /// Groups inside it, at every depth.
     pub inside: u64,
+    /// Where the typed words stand in the name, in characters and in order.
+    pub marks: Vec<Range<usize>>,
     /// Clips in the group and in the groups inside it, which is what opening it shows.
     pub clips: u64,
     pub open: bool,
@@ -683,6 +686,7 @@ impl Groups {
                 around: path(around),
                 depth: around.len(),
                 inside: self.inside(node),
+                marks: marks(name, &words),
                 clips: node.total,
                 open: chosen.open == Some(node.group.id),
                 collects: chosen.collects == Some(node.group.id),
@@ -705,6 +709,7 @@ impl Groups {
             around: String::new(),
             depth: 0,
             inside: 0,
+            marks: Vec::new(),
             clips: 0,
             open: false,
             collects: false,
@@ -999,6 +1004,41 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
+fn starts_a_word(name: &str, at: usize) -> bool {
+    !name[..at].ends_with(char::is_alphanumeric)
+}
+
+// Each word where it stands best, and those that meet as one.
+fn marks(name: &str, words: &[&str]) -> Vec<Range<usize>> {
+    let mut folded = String::new();
+    // For each byte of `folded` the letter of the name that it came from.
+    let mut from = Vec::new();
+    for (at, letter) in name.chars().enumerate() {
+        folded.push_str(&fold(letter.encode_utf8(&mut [0; 4])));
+        from.resize(folded.len(), at);
+    }
+    let mut found: Vec<Range<usize>> = words
+        .iter()
+        .filter_map(|word| {
+            let mut places = folded.match_indices(word).map(|(at, _)| at);
+            let first = places.clone().next()?;
+            let at = places
+                .find(|at| starts_a_word(&folded, *at))
+                .unwrap_or(first);
+            Some(from[at]..from[at + word.len() - 1] + 1)
+        })
+        .collect();
+    found.sort_by_key(|mark| mark.start);
+    let mut marks: Vec<Range<usize>> = Vec::with_capacity(found.len());
+    for mark in found {
+        match marks.last_mut() {
+            Some(last) if mark.start <= last.end => last.end = last.end.max(mark.end),
+            _ => marks.push(mark),
+        }
+    }
+    marks
+}
+
 // How well the worst placed word fits, 0 being best, unless a word is nowhere.
 fn rank(parts: &[String], whole: &str, words: &[&str]) -> Option<u8> {
     let (name, above) = parts.split_last()?;
@@ -1006,12 +1046,9 @@ fn rank(parts: &[String], whole: &str, words: &[&str]) -> Option<u8> {
         return Some(0);
     }
     words.iter().try_fold(1, |worst: u8, word| {
-        let word_start = name.match_indices(word).any(|(at, _)| {
-            !name[..at]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric)
-        });
+        let word_start = name
+            .match_indices(word)
+            .any(|(at, _)| starts_a_word(name, at));
         let rank = if name.starts_with(word) {
             1
         } else if word_start {
@@ -1228,6 +1265,40 @@ mod tests {
                 (name("Photos"), family.as_str(), 1, 0),
             ]
         );
+    }
+
+    #[test]
+    fn the_typed_letters_are_marked_in_the_name() {
+        let mut f = Fixture::new();
+        for path in ["Homework at work", "Große Straße", "İstanbul", "Work/Notes"] {
+            f.group(path);
+        }
+        let groups = f.groups();
+        let marked = |typed: &str| {
+            let choices = groups.choices(&Pick::Rename, typed, &Chosen::default());
+            let marks = |c: &Choice| {
+                let ends: Vec<_> = c.marks.iter().map(|mark| (mark.start, mark.end)).collect();
+                (labels(std::slice::from_ref(c)).remove(0), ends)
+            };
+            choices.iter().map(marks).collect::<Vec<_>>()
+        };
+        // At the start of a word, if it is there, and nothing in a name that was found by another.
+        assert_eq!(
+            marked("work"),
+            [
+                ("Work".to_string(), vec![(0, 4)]),
+                ("Homework at work".to_string(), vec![(12, 16)]),
+                ("Work › Notes".to_string(), vec![]),
+            ]
+        );
+        assert_eq!(marked("mewo")[0].1, [(2, 6)]);
+        // In order, whatever was typed first, and as one where they meet.
+        assert_eq!(marked("at home")[0].1, [(0, 4), (9, 11)]);
+        assert_eq!(marked("homew ework")[0].1, [(0, 8)]);
+        // A letter counts as one, also if two others are typed for it.
+        assert_eq!(marked("strasse")[0].1, [(6, 12)]);
+        assert_eq!(marked("ist")[0].1, [(0, 3)]);
+        assert!(marked("").iter().all(|(_, marks)| marks.is_empty()));
     }
 
     #[test]
