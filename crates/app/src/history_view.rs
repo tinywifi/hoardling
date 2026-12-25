@@ -346,6 +346,36 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
         "That is too far ahead. Use at most 3650 days.",
         "Das liegt zu weit in der Zukunft. Verwenden Sie höchstens 3650 Tage.",
     ),
+    (
+        "one-clip",
+        "Choose one clip for this.",
+        "Wählen Sie dafür nur einen Clip aus.",
+    ),
+    (
+        "clip-gone",
+        "That clip is not in the history any more.",
+        "Dieser Clip ist nicht mehr im Verlauf.",
+    ),
+    (
+        "paste-moves-up-on",
+        "A pasted clip now moves to the top.",
+        "Ein eingefügter Clip rückt jetzt nach oben.",
+    ),
+    (
+        "paste-moves-up-off",
+        "A pasted clip now stays where it is.",
+        "Ein eingefügter Clip bleibt jetzt an seinem Platz.",
+    ),
+    (
+        "open-on-last",
+        "The window now opens on the clip you used last.",
+        "Das Fenster öffnet sich jetzt beim zuletzt verwendeten Clip.",
+    ),
+    (
+        "open-on-newest",
+        "The window now opens on the newest clip.",
+        "Das Fenster öffnet sich jetzt beim neuesten Clip.",
+    ),
 ];
 
 /// A sentence for a person: what `Lang::say` or `Lang::count` takes.
@@ -438,6 +468,9 @@ pub enum Command {
     ShowKept,
     KeptFirst,
     SetExpiry,
+    ShowInHistory,
+    PasteMovesUp,
+    OpenOn,
 }
 
 /// What the commands need to know besides the chosen clips.
@@ -452,6 +485,9 @@ pub struct State {
     /// The list shows kept and pinned clips only.
     pub kept_only: bool,
     pub kept_first: bool,
+    pub paste_moves_up: bool,
+    /// The setting `open_on` is `last`.
+    pub open_on_last: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -499,6 +535,17 @@ pub enum Change {
         ids: Vec<ClipId>,
         at: Option<i64>,
     },
+    /// Nothing for the store: clear the search and the kept filter, then call `show_in_history`.
+    ShowInHistory(ClipId),
+    /// Nothing for the store: the setting `paste_moves_up`.
+    PasteMovesUp(bool),
+    /// Nothing for the store: the setting `open_on`.
+    OpenOnLast(bool),
+    /// A pasted clip moves to the top.
+    Touch {
+        id: ClipId,
+        at: i64,
+    },
 }
 
 impl Change {
@@ -535,7 +582,15 @@ impl Change {
                 store.set_expires_at(ids, *at)?;
                 count(ids)
             }
-            Change::ShowKept(_) | Change::KeptFirst(_) => None,
+            Change::Touch { id, at } => {
+                store.touch(*id, *at)?;
+                Some(1)
+            }
+            Change::ShowKept(_)
+            | Change::KeptFirst(_)
+            | Change::ShowInHistory(_)
+            | Change::PasteMovesUp(_)
+            | Change::OpenOnLast(_) => None,
         })
     }
 
@@ -555,6 +610,7 @@ impl Change {
             | Change::Keep { ids, .. }
             | Change::Pin { ids, .. }
             | Change::Expire { ids, .. } => ids,
+            Change::Touch { id, .. } => std::slice::from_ref(id),
             _ => &[],
         }
     }
@@ -596,6 +652,13 @@ pub fn start(command: Command, chosen: &[Clip], state: &State) -> Result<Step, S
         Command::PinBottom => pin(Some(Pin::Bottom), "pinned-bottom-already"),
         Command::Unpin => pin(None, "not-pinned"),
         Command::SetExpiry => Ok(Step::Expiry(ids(&|_| true))),
+        Command::ShowInHistory => match chosen {
+            [one] => Ok(Step::Do(Change::ShowInHistory(one.id))),
+            [] => Err(Say::new("no-clip")),
+            _ => Err(Say::new("one-clip")),
+        },
+        Command::PasteMovesUp => Ok(Step::Do(Change::PasteMovesUp(!state.paste_moves_up))),
+        Command::OpenOn => Ok(Step::Do(Change::OpenOnLast(!state.open_on_last))),
         Command::ShowKept => Ok(Step::Do(Change::ShowKept(!state.kept_only))),
         Command::KeptFirst => Ok(Step::Do(Change::KeptFirst(!state.kept_first))),
         Command::Delete => {
@@ -696,6 +759,11 @@ pub fn footer(
         Change::ShowKept(false) => Some(Say::new("kept-only-off")),
         Change::KeptFirst(true) => Some(Say::new("kept-first-on")),
         Change::KeptFirst(false) => Some(Say::new("kept-first-off")),
+        Change::PasteMovesUp(true) => Some(Say::new("paste-moves-up-on")),
+        Change::PasteMovesUp(false) => Some(Say::new("paste-moves-up-off")),
+        Change::OpenOnLast(true) => Some(Say::new("open-on-last")),
+        Change::OpenOnLast(false) => Some(Say::new("open-on-newest")),
+        Change::ShowInHistory(_) | Change::Touch { .. } => None,
     }
 }
 
@@ -833,6 +901,53 @@ pub fn expires(at: i64, now: i64) -> Say {
     span(at.abs_diff(now).div_ceil(1000), keys)
 }
 
+/// How many clips `show_in_history` loads on each side, more than a window shows.
+pub const EACH_SIDE: u32 = 50;
+
+/// A part of the history around one clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// In history order, newest first, pinned clips in their own places.
+    pub rows: Vec<Clip>,
+    /// Where the clip is in `rows`. It stays chosen.
+    pub index: usize,
+}
+
+/// `None` when the clip is gone; then say `clip_gone`.
+pub fn show_in_history(store: &Store, id: ClipId) -> Result<Option<Shown>, Error> {
+    let rows = store.around(id, EACH_SIDE)?;
+    let index = rows.iter().position(|c| c.id == id);
+    Ok(index.map(|index| Shown { rows, index }))
+}
+
+pub fn clip_gone() -> Say {
+    Say::new("clip-gone")
+}
+
+/// The row to show at the top of a window of `visible` rows, so that row `index` of `len` is in
+/// the middle as far as there are rows on both sides.
+pub fn first_row(index: usize, len: usize, visible: usize) -> usize {
+    index
+        .saturating_sub(visible / 2)
+        .min(len.saturating_sub(visible))
+}
+
+/// The clip chosen when the window opens. `last_used` is the row of the clip used last, `None`
+/// when it is gone. A last used clip that is not in `list` has to be loaded with
+/// `show_in_history`.
+pub fn opening(open_on_last: bool, last_used: Option<&Clip>, list: &[Clip]) -> Option<ClipId> {
+    match last_used {
+        Some(last) if open_on_last => Some(last.id),
+        // By age, as pinned clips stand above the newest one.
+        _ => list.iter().max_by_key(|c| c.seq).map(|c| c.id),
+    }
+}
+
+/// The change after a paste. `None` leaves order, highlight and scroll position as they are.
+pub fn pasted(moves_up: bool, id: ClipId, at: i64) -> Option<Change> {
+    moves_up.then_some(Change::Touch { id, at })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,6 +960,8 @@ mod tests {
             waiting: 2,
             kept_only: false,
             kept_first: false,
+            paste_moves_up: true,
+            open_on_last: false,
         }
     }
 
@@ -1245,5 +1362,78 @@ mod tests {
                 "After 30 days"
             ]
         );
+    }
+
+    #[test]
+    fn show_in_history_keeps_the_clip_selected() {
+        let (mut store, ids) = stored(&["a", "b", "c", "d", "e"]);
+        let show = done(Command::ShowInHistory, &list(&[ids[2].0]), &state());
+        assert_eq!(show, Change::ShowInHistory(ids[2]));
+        for (clip, index) in [(ids[2], 2), (ids[4], 0), (ids[0], 4)] {
+            let shown = show_in_history(&store, clip).unwrap().unwrap();
+            assert_eq!(shown.index, index);
+            assert_eq!(shown.rows[shown.index].id, clip);
+            assert_eq!(shown.rows.len(), 5);
+        }
+        store.delete(&ids[2..3]).unwrap();
+        assert_eq!(show_in_history(&store, ids[2]).unwrap(), None);
+        let two = start(Command::ShowInHistory, &list(&[2, 1]), &state());
+        assert_eq!(two.unwrap_err().key, "one-clip");
+    }
+
+    #[test]
+    fn the_shown_clip_is_in_the_middle_where_it_can_be() {
+        assert_eq!(first_row(50, 101, 9), 46);
+        assert_eq!(first_row(0, 101, 9), 0);
+        assert_eq!(first_row(100, 101, 9), 92);
+        assert_eq!(first_row(2, 3, 9), 0);
+    }
+
+    #[test]
+    fn reopens_on_the_last_used_clip() {
+        let mut rows = list(&[3, 2, 1]);
+        // A pinned clip stands first but is not the newest.
+        rows.swap(0, 2);
+        assert_eq!(opening(true, Some(&clip(2)), &rows), Some(ClipId(2)));
+        assert_eq!(opening(true, None, &rows), Some(ClipId(3)));
+        assert_eq!(opening(false, Some(&clip(2)), &rows), Some(ClipId(3)));
+        assert_eq!(opening(true, None, &[]), None);
+    }
+
+    #[test]
+    fn order_stays_when_pasting_does_not_move() {
+        let (mut store, ids) = stored(&["a", "b"]);
+        assert_eq!(pasted(false, ids[0], 9), None);
+        let change = pasted(true, ids[0], 9).unwrap();
+        change.apply(&mut store).unwrap();
+        assert_eq!(store.recent(1, None).unwrap()[0].id, ids[0]);
+        // The highlight keeps its row instead of following the clip up.
+        let (before, now) = (list(&[3, 2, 1]), list(&[2, 3, 1]));
+        let touch = Change::Touch {
+            id: ClipId(2),
+            at: 9,
+        };
+        assert_eq!(
+            after(&touch, &before, &now, Some(ClipId(2))),
+            Some(ClipId(1))
+        );
+    }
+
+    #[test]
+    fn every_sentence_has_both_languages_and_every_command_a_way() {
+        for (key, english, german) in TEXTS {
+            assert!(!english.is_empty() && !german.is_empty(), "{key}");
+            assert_eq!(
+                english.contains("{count}"),
+                german.contains("{count}"),
+                "{key}"
+            );
+            assert_eq!(english.contains("{key}"), german.contains("{key}"), "{key}");
+        }
+        let toggled = |command| done(command, &[], &state());
+        assert_eq!(toggled(Command::PasteMovesUp), Change::PasteMovesUp(false));
+        assert_eq!(toggled(Command::OpenOn), Change::OpenOnLast(true));
+        assert_eq!(toggled(Command::ShowKept), Change::ShowKept(true));
+        assert_eq!(toggled(Command::KeptFirst), Change::KeptFirst(true));
     }
 }
