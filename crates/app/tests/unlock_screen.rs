@@ -58,7 +58,7 @@ slint::slint! {
         }
 
         public function leave() {
-            screen.leave();
+            Unlock.leave();
         }
 
         public function focus-other() {
@@ -78,7 +78,7 @@ slint::slint! {
                 key-pressed(event) => {
                     if event.text == Key.Escape {
                         root.escapes += 1;
-                        if !screen.escape() {
+                        if !Unlock.escape() {
                             root.closed();
                         }
                         return accept;
