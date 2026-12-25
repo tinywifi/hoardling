@@ -319,7 +319,8 @@ impl Wanted {
 pub enum Verdict {
     Yes,
     /// No rule keeps the copy out, but its text is longer than what patterns look
-    /// at. It can be saved, and the app should say that the rest was not checked.
+    /// at, or it holds only formats that nobody can read a text from. It can be saved,
+    /// and the app should say that not all of it was checked.
     Partly,
     No {
         rule: String,
@@ -1290,7 +1291,10 @@ impl Rules {
                 Err(Exceeded) => return Verdict::Stopped { rule: rule() },
             }
         }
-        if texts.iter().any(|text| text.cut) {
+        let mut formats = c.formats.iter().filter(|f| !f.data.is_empty()).peekable();
+        let is_known = |f: &Format| FORMATS.iter().any(|(_, name)| *name == kind_of(&f.name));
+        let only_unknown = formats.peek().is_some() && !formats.any(is_known);
+        if only_unknown || texts.iter().any(|text| text.cut) {
             Verdict::Partly
         } else {
             Verdict::Yes
@@ -2186,6 +2190,29 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_holds_only_unknown_formats_was_not_checked() {
+        let patterns = rules(RuleSpec {
+            skip_patterns: vec![pat("needle", None)],
+            ..Default::default()
+        });
+        let verdict = |r: &Rules, formats: &[(&str, &str)]| {
+            r.allows(&copy(formats), &from("a.exe", r"C:\a.exe"))
+        };
+        let other = ("win:Other", "needle");
+        assert_eq!(verdict(&patterns, &[other]), Verdict::Partly);
+        assert_eq!(verdict(&rules(RuleSpec::default()), &[other]), Verdict::Yes);
+        // A picture has no text, and what comes beside a text is never checked.
+        for known in [
+            ("image/png", "1"),
+            ("text/plain", "x"),
+            ("text/html", "<img>"),
+        ] {
+            assert_eq!(verdict(&patterns, &[known, other]), Verdict::Yes);
+        }
+        assert_eq!(verdict(&patterns, &[("win:Other", "")]), Verdict::Yes);
+    }
+
+    #[test]
     fn accents_match_however_they_are_written() {
         let (one, two) = ("Schl\u{fc}ssel", "Schlu\u{308}ssel");
         for (rule, text) in [(one, two), (two, one)] {
@@ -2887,11 +2914,12 @@ mod tests {
         for harmless in [
             &[("text/html", ""), ("image/png", "x")][..],
             &[("text/plain", "fine"), ("text/rtf", "x")],
-            &[("win:x", "hunter2"), ("mac:public.url#2", "hunter2")],
             &[],
         ] {
             assert_eq!(verdict(harmless), Verdict::Yes, "{harmless:?}");
         }
+        let unseen = [("win:x", "hunter2"), ("mac:public.url#2", "hunter2")];
+        assert_eq!(verdict(&unseen), Verdict::Partly);
     }
 
     #[test]
