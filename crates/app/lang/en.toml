@@ -526,6 +526,11 @@ without-text = "a clip without text"
 no-clip = "No clip is selected."
 meanwhile = "The clip has changed meanwhile, so nothing was done."
 switched-off = "off"
+line-endings = "Only the line endings change."
+
+[say.scripts.too-many-lines]
+one = "The text has too many lines to compare. It changes from {from} lines to {count} line."
+other = "The text has too many lines to compare. It changes from {from} to {count} lines."
 
 [say.scripts.use]
 copy = "on copy"

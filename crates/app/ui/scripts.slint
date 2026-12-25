@@ -67,8 +67,8 @@ export global ScriptList {
     in property <Help> lines-help;
     // What the lines do not show, a sentence each.
     in property <[string]> says;
-    // Nothing shows what would change, so it cannot be answered with a yes.
-    in property <bool> blocked;
+    // The text changes in a way that no line shows.
+    in property <bool> unseen;
     // Names the selected clip, or says that there is none.
     in property <string> selected;
     // The answer "apply" would drop the clip.
@@ -619,8 +619,7 @@ export component ScriptsScreen inherits Rectangle {
                     }
                     Button {
                         help: ScriptList.apply-help;
-                        primary: !ScriptList.drops;
-                        locked: ScriptList.blocked;
+                        primary: !ScriptList.drops && !ScriptList.unseen;
                         chosen => { ScriptList.apply(); }
                     }
                 }

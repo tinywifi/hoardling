@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use changes::ChangeRows;
-use hoardling::edit_view::{Comparison, Row, Rows, Save, comparison};
+use hoardling::edit_view::{Comparison, NoRows, Row, Rows, Save, comparison};
 use hoardling::lang::Lang;
 use hoardling::scripts::{Listed, Report, Said, Scripts, Switches, Use};
 use hoardling_core::compare::Change;
@@ -331,6 +331,7 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
     let mut heading = String::new();
     let mut apply = ("scripts.apply", "scripts.apply-text");
     let mut drops = false;
+    let mut unseen = false;
     // An error stands on the row, so the line under the list does not say it again.
     let mut message = String::new();
     let mut ended = None;
@@ -375,7 +376,22 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
                             says.extend(rows.note());
                             lines = Some(rows);
                         }
-                        Comparison::NoRows(why) => says.push(why.sentence(&app.lang)),
+                        // The texts differ, so no line shows it: the answer must not look safe.
+                        Comparison::NoRows(why) => {
+                            unseen = true;
+                            says.push(match why {
+                                NoRows::SameLines => app.say("scripts.line-endings"),
+                                NoRows::TooManyLines => {
+                                    let from = app.lang.number(old.lines().count() as u64);
+                                    app.lang.count(
+                                        "scripts.too-many-lines",
+                                        new.lines().count() as u64,
+                                        &[("from", &from)],
+                                    )
+                                }
+                                why => why.sentence(&app.lang),
+                            });
+                        }
                     }
                     if app.formatted {
                         says.extend(Save::LosesFormatting.warning(&app.lang));
@@ -409,7 +425,7 @@ fn answer(frame: &Frame, app: &mut App, model: &VecModel<ScriptRow>) {
     if !message.is_empty() {
         list.set_message(message.into());
     }
-    list.set_blocked(!drops && lines.is_none() && changes.is_empty());
+    list.set_unseen(unseen);
     list.set_drops(drops);
     list.set_apply_help(help(app.say(apply.0), app.say(apply.1)));
     list.set_changes(ModelRc::new(VecModel::from(changes)));
@@ -1020,37 +1036,83 @@ fn run_again(fixture: &Fixture, text: Option<&str>, formatted: bool) {
     fixture.press(Key::Return);
 }
 
-fn filled_answer_enabled(fixture: &Fixture) -> bool {
-    let apply = fixture.find("Change the clip").unwrap();
-    apply.accessible_enabled() != Some(false)
-}
-
 #[test]
-fn an_empty_question_is_never_offered_with_a_filled_button() {
+fn a_text_that_comes_or_goes_is_said_and_shown() {
     i_slint_backend_testing::init_no_event_loop();
     // A picture gets a text, and a text is taken away.
     let fixture = asking("// use: demand\nclip.text = \"caption\";\n");
     run_again(&fixture, None, false);
     assert_eq!(says(&fixture), ["The clip gets a text:"]);
     assert!(fixture.list().get_lines().row_count() > 0);
-    assert!(filled_answer_enabled(&fixture));
     let fixture = asking("// use: demand\nclip.text = \"\";\n");
     assert_eq!(says(&fixture), ["The text is removed."]);
     assert!(fixture.list().get_lines().row_count() > 0);
+}
 
-    // Nothing to show: only the end of the last line differs.
-    let fixture = asking("// use: demand\nclip.text = \"a\";\n");
-    run_again(&fixture, Some("a\n"), false);
-    assert_eq!(fixture.list().get_lines().row_count(), 0);
-    assert_eq!(
-        says(&fixture),
-        ["The lines are the same. Only the line endings differ."]
-    );
-    assert!(!filled_answer_enabled(&fixture));
-    fixture.click(&fixture.find("Change the clip").unwrap());
+/// Runs `script` on `text` in both languages and gives the question to `check`.
+fn in_both(script: &'static str, text: &str, check: impl Fn(&Fixture, &str)) {
+    for language in ["en", "de"] {
+        let fixture = Fixture::on_this_platform(language, &[demand("s.rhai", script)], true);
+        fixture.set_text(text);
+        fixture.press(Key::Return);
+        check(&fixture, language);
+    }
+}
+
+/// The button works, and Enter starts on the answer that changes nothing.
+fn answers(fixture: &Fixture, language: &str, before: &str, after: &str) {
+    let apply = ["Change the clip", "Clip ändern"][usize::from(language == "de")];
+    let apply = fixture.find(apply).unwrap();
+    assert_ne!(apply.accessible_enabled(), Some(false));
+    fixture.press(Key::Return);
+    assert!(!fixture.frame.get_previewing());
+    assert_eq!(fixture.clip().text.as_deref(), Some(before));
+    fixture.press(Key::Return);
     fixture.press(Key::Tab);
     fixture.press(Key::Return);
-    assert_eq!(fixture.clip().text.as_deref(), Some("a\n"));
+    assert_eq!(fixture.clip().text.as_deref(), Some(after));
+}
+
+#[test]
+fn a_change_of_the_line_endings_alone_is_said_and_can_be_made() {
+    i_slint_backend_testing::init_no_event_loop();
+    let script = "// use: demand\nclip.text = replace(clip.text, \"\\r\\n\", \"\\n\");\n";
+    in_both(script, "a\r\nb\r\n", |fixture, language| {
+        let said = [
+            "Only the line endings change.",
+            "Nur die Zeilenenden ändern sich.",
+        ];
+        assert_eq!(says(fixture), [said[usize::from(language == "de")]]);
+        assert!(fixture.list().get_unseen());
+        answers(fixture, language, "a\r\nb\r\n", "a\nb\n");
+    });
+}
+
+#[test]
+fn too_many_lines_are_counted_and_can_be_changed() {
+    i_slint_backend_testing::init_no_event_loop();
+    let text = "a\n".repeat(312_000);
+    let script = "// use: demand\nclip.text = \"b\";\n";
+    in_both(script, &text, |fixture, language| {
+        let said = [
+            "The text has too many lines to compare. It changes from 312,000 lines to 1 line.",
+            "Der Text hat zu viele Zeilen für einen Vergleich. Aus 312.000 Zeilen wird 1 Zeile.",
+        ];
+        assert_eq!(says(fixture), [said[usize::from(language == "de")]]);
+        assert!(fixture.list().get_unseen());
+        answers(fixture, language, &text, "b");
+    });
+}
+
+#[test]
+fn a_result_equal_to_the_clip_asks_nothing() {
+    i_slint_backend_testing::init_no_event_loop();
+    let script = "// use: demand\nclip.text = clip.text;\n";
+    in_both(script, CLIP, |fixture, language| {
+        assert!(!fixture.frame.get_previewing());
+        let row = ["no change", "unverändert"];
+        assert_eq!(fixture.marked().result, row[usize::from(language == "de")]);
+    });
 }
 
 #[test]
@@ -1129,6 +1191,11 @@ fn only_the_answer_that_changes_the_clip_is_filled() {
             true,
         ),
         ("// use: demand\nskip();\n", "Delete the clip", false),
+        (
+            "// use: demand\nclip.text += \"\\n\";\n",
+            "Change the clip",
+            false,
+        ),
     ] {
         let fixture = Fixture::on_this_platform("en", &[demand("s.rhai", script)], true);
         screen.set_size(PhysicalSize::new(720, 360));

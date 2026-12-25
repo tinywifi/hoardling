@@ -1151,6 +1151,11 @@ without-text = "ein Clip ohne Text"
 no-clip = "Es ist kein Clip ausgewählt."
 meanwhile = "Der Clip hat sich inzwischen geändert, deshalb ist nichts geschehen."
 switched-off = "aus"
+line-endings = "Nur die Zeilenenden ändern sich."
+
+[say.scripts.too-many-lines]
+one = "Der Text hat zu viele Zeilen für einen Vergleich. Aus {from} Zeilen wird {count} Zeile."
+other = "Der Text hat zu viele Zeilen für einen Vergleich. Aus {from} Zeilen werden {count} Zeilen."
 
 [say.scripts.use]
 copy = "beim Kopieren"
