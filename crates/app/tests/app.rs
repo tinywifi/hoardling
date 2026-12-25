@@ -1732,3 +1732,33 @@ fn quitting_keeps_the_last_copy() {
     let store = Store::open(&path).unwrap().store;
     assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
 }
+
+#[test]
+fn a_row_key_pastes_that_row() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.view.run("paste-row:2");
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
+fn a_row_key_during_a_search_pastes_no_old_row() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.type_text("apple");
+    app.view.run("paste-row:1");
+    app.wait();
+    assert_eq!(app.fake.written(), []);
+    app.view.run("paste-row:1");
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    assert_eq!(app.fake.written()[0], format("text/plain", "apple"));
+}
+
+#[test]
+fn a_row_key_pastes_nothing_after_a_failed_search() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.type_text("/[/");
+    app.until("the error", |app| !app.window().get_notice().is_empty());
+    app.view.run("paste-row:1");
+    app.wait();
+    assert_eq!(app.fake.written(), []);
+}

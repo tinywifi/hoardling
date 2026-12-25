@@ -830,13 +830,15 @@ impl View {
             return false;
         };
         let pastes = matches!(id, "paste" | "paste-plain");
+        // They count from the row on top, and that is still an old one when `waiting` runs.
+        let row = id.starts_with("paste-row:");
         let clicked = self.clicked.get();
         let waits = pastes || MOVES.contains(&id) && !id.starts_with("scroll");
         if waits && !clicked && self.search.get() == Search::UnderWay {
             self.waiting.borrow_mut().push(id.into());
         }
         // What removes or changes clips is for the rows that the person sees, so it never waits.
-        if pastes && !clicked && self.search.get() != Search::Done {
+        if (pastes || row) && !clicked && self.search.get() != Search::Done {
             return true;
         }
         let known = window.invoke_run(id.into());
