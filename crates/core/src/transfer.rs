@@ -580,7 +580,7 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 pub(crate) fn finish_restore(history: &Path) -> io::Result<()> {
     let [ready, key] = [READY, READY_KEY].map(|ending| with_ending(history, ending));
     if ready.try_exists()? && !history.try_exists()? {
-        keep_leftovers(history, last_aside(history).as_ref())?;
+        keep_leftovers(history, last_aside(history)?.as_ref())?;
         // A copy, because this can end before the history itself is in its place.
         if key.try_exists()? {
             copy(&key, &with_ending(history, ".key"))?;

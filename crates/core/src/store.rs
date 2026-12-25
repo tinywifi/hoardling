@@ -8,6 +8,7 @@ use rusqlite::{
     params,
 };
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -408,7 +409,7 @@ impl Store {
         if !is_plain(path, true)? {
             return Err(Error::NotPlain);
         }
-        let last = last_aside(path);
+        let last = last_aside(path)?;
         keep_leftovers(path, last.as_ref())?;
         // For when the last start ended before it had made a new history.
         let damaged = last.filter(|last| last.damaged).map(|last| last.path);
@@ -1723,20 +1724,29 @@ pub(crate) struct Aside {
 // Of the histories that were at `path`, the one that was set aside last. One with
 // a time that is still to come is from a clock that was wrong, and it counts only
 // if there is no other.
-pub(crate) fn last_aside(path: &Path) -> Option<Aside> {
-    let history = path.file_name()?.to_str()?;
-    let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
-        let path = path.with_file_name(file.ok()?.file_name());
-        let (of, why, ms) = aside_name(&path)?;
-        let damaged = why == "damaged";
-        (of == history).then(|| Aside {
-            ms,
-            damaged,
-            path: path.clone(),
-        })
-    });
+pub(crate) fn last_aside(path: &Path) -> std::io::Result<Option<Aside>> {
+    let (Some(folder), Some(history)) = (path.parent(), path.file_name().and_then(OsStr::to_str))
+    else {
+        return Ok(None);
+    };
+    let files = match std::fs::read_dir(folder) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        files => files?,
+    };
+    let mut asides = Vec::new();
+    for file in files {
+        let path = path.with_file_name(file?.file_name());
+        if let Some((of, why, ms)) = aside_name(&path)
+            && of == history
+        {
+            let damaged = why == "damaged";
+            asides.push(Aside { ms, damaged, path });
+        }
+    }
     let now = now_ms() as u128;
-    aside.max_by_key(|aside| (aside.ms <= now, aside.ms, aside.damaged))
+    Ok(asides
+        .into_iter()
+        .max_by_key(|aside| (aside.ms <= now, aside.ms, aside.damaged)))
 }
 
 // What belongs to a history has to stay when the history itself is missing or
@@ -1841,6 +1851,16 @@ mod tests {
             assert_eq!(there.unwrap(), ending);
         }
         assert!(!to.exists() && !with_ending(&to, "-wal").exists());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(last_aside(&file.join("clips.db")).is_err());
+        let missing = last_aside(&dir.path().join("missing/clips.db"));
+        assert!(missing.unwrap().is_none());
     }
 
     #[cfg(windows)]
