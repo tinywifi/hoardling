@@ -439,10 +439,17 @@ impl Store {
     /// Like `add`, which waits up to two seconds while another program writes. This one fails at
     /// once.
     pub fn try_add(&mut self, c: &Capture) -> Result<Added, Error> {
+        self.at_once(|store| store.add(c))
+    }
+
+    fn at_once<T>(
+        &mut self,
+        work: impl FnOnce(&mut Store) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         self.conn.busy_timeout(Duration::ZERO)?;
-        let added = self.add(c);
+        let done = work(self);
         self.conn.busy_handler(Some(wait_for_lock))?;
-        added
+        done
     }
 
     /// Stores a clip that another computer sent, with the name or key of that one
@@ -710,6 +717,11 @@ impl Store {
             self.ignore(self.release_pages(FREE_PAGES_PER_DELETE));
         }
         Ok(removed)
+    }
+
+    /// Like `delete_now`, but fails at once while another program writes, as `try_add` does.
+    pub fn try_delete_now(&mut self, ids: &[ClipId]) -> Result<usize, Error> {
+        self.at_once(|store| store.delete_now(ids))
     }
 
     /// Does one short step of the clean-up that `delete_now`, `purge_deleted`,

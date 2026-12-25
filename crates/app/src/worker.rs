@@ -365,7 +365,7 @@ impl<F: Fn(Reply)> Worker<F> {
         if self.unwanted.is_empty() {
             return;
         }
-        let removed = self.store.delete_now(&self.unwanted);
+        let removed = self.store.try_delete_now(&self.unwanted);
         if removed.as_ref().is_err_and(Error::may_pass) {
             self.try_at = Some(Instant::now() + TRY_AGAIN);
             return;
@@ -380,7 +380,12 @@ impl<F: Fn(Reply)> Worker<F> {
 
     // Nobody can be told any more.
     fn save_the_rest(&mut self) {
-        if let Err(e) = self.store.delete_now(&self.unwanted) {
+        let mut removed = self.store.delete_now(&self.unwanted);
+        // For a password it is worth to wait longer than for a copy.
+        if removed.as_ref().is_err_and(Error::may_pass) {
+            removed = self.store.delete_now(&self.unwanted);
+        }
+        if let Err(e) = removed {
             let left = "a private copy was not removed before the end";
             log::note("history", &format!("{left}: {e}"));
         }

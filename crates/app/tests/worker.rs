@@ -580,3 +580,25 @@ fn a_start_finishes_the_clean_up_of_the_last_run() {
         thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+fn a_list_does_not_wait_while_a_private_clip_cannot_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    let start = Instant::now();
+    worker.send(copy_by(&["Vault"], &[("text/plain", b"secret")], start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    worker.send(marked_by("Vault", start));
+    for _ in 0..10 {
+        let asked = Instant::now();
+        worker.list("");
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        thread::sleep(Duration::from_millis(100));
+    }
+    other.execute_batch("COMMIT").unwrap();
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(worker.list("").is_empty());
+}
