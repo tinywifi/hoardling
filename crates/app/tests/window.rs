@@ -1436,6 +1436,28 @@ fn clicks_with_control_only_mark() {
 }
 
 #[test]
+fn a_screen_reader_pastes_the_row_it_is_on() {
+    let mut rows = clips(5);
+    rows[0].marked = true;
+    rows[1].marked = true;
+    let fixture = Fixture::new(rows);
+    let rows = fixture.window.get_rows();
+    let model = rows.clone();
+    fixture.window.on_moved(move |_, held| {
+        assert!(!held.shift && !held.control);
+        for (at, mut row) in model.iter().enumerate() {
+            row.marked = false;
+            model.set_row_data(at, row);
+        }
+    });
+    fixture.built_rows()[4].invoke_accessible_default_action();
+    assert_eq!(fixture.calls(), [Call::Chosen(4, false)]);
+    assert_eq!(fixture.window.get_selected(), 4);
+    let marked = rows.iter().any(|row| row.marked);
+    assert!(!marked, "the app pastes every marked clip");
+}
+
+#[test]
 fn backspace_corrects_the_search_before_it_removes_a_clip() {
     let mut keys = Keymap::default();
     keys.bind("delete", Some("Backspace")).unwrap();

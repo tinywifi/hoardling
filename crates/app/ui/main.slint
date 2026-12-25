@@ -926,7 +926,11 @@ export component MainWindow inherits Window {
                             accessible-item-index: index;
                             accessible-item-selectable: true;
                             accessible-item-selected: self.selected || clip.marked;
-                            accessible-action-default => { root.chosen(index, false); }
+                            accessible-action-default => {
+                                // Without the marks of other clips, like a double click.
+                                root.pick(index, { shift: false });
+                                root.chosen(index, false);
+                            }
                         }
                     }
                 }
