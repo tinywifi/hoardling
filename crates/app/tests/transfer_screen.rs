@@ -45,7 +45,7 @@ slint::slint! {
                 focus-on-tab-navigation: false;
                 key-pressed(event) => {
                     if event.text == Key.Escape {
-                        if !screen.escape() {
+                        if !Transfer.escape() {
                             root.closed();
                         }
                         return accept;

@@ -129,6 +129,27 @@ export global Transfer {
     callback set-every(index: int);
     callback choose-folder();
     callback set-keep(keep: int);
+
+    // As long as `Calm` holds the other keys. The screen says so.
+    in-out property <bool> just-changed: true;
+
+    // For the frame's Esc. False if the screen has nothing to stop or to step back from.
+    public function escape() -> bool {
+        if self.page == TransferPage.home {
+            return false;
+        } else if self.page == TransferPage.offer && self.just-changed {
+            return true;
+        } else if self.page == TransferPage.confirm && self.restoring {
+            return true;
+        } else if self.page == TransferPage.running {
+            self.cancel();
+        } else if self.page == TransferPage.ask || self.page == TransferPage.offer {
+            self.no();
+        } else {
+            self.back();
+        }
+        return true;
+    }
 }
 
 component Lines inherits VerticalLayout {
@@ -826,40 +847,23 @@ export component TransferScreen inherits Rectangle {
         Transfer.opens += 1;
     }
 
-    // As long as `Calm` holds the other keys.
-    property <bool> just-changed: true;
     pause := Timer {
         interval: 500ms;
-        running: root.just-changed;
-        triggered => { root.just-changed = false; }
-    }
-
-    // For the frame's Esc. False if the screen has nothing to stop or to step back from.
-    public function escape() -> bool {
-        if Transfer.page == TransferPage.home {
-            return false;
-        } else if Transfer.page == TransferPage.offer && root.just-changed {
-            return true;
-        } else if Transfer.page == TransferPage.confirm && Transfer.restoring {
-            return true;
-        } else if Transfer.page == TransferPage.running {
-            Transfer.cancel();
-        } else if Transfer.page == TransferPage.ask || Transfer.page == TransferPage.offer {
-            Transfer.no();
-        } else {
-            Transfer.back();
-        }
-        return true;
+        running: Transfer.just-changed;
+        triggered => { Transfer.just-changed = false; }
     }
 
     property <TransferPage> page: Transfer.page;
 
     background: Theme.surface;
     // A page full of settings shows its descriptions in place.
-    init => { Describe.in-place = Transfer.page == TransferPage.regular; }
+    init => {
+        Describe.in-place = Transfer.page == TransferPage.regular;
+        Transfer.just-changed = true;
+    }
     changed page => {
         calm.restart();
-        root.just-changed = true;
+        Transfer.just-changed = true;
         pause.restart();
         if root.page != TransferPage.confirm {
             Transfer.asked = "";
