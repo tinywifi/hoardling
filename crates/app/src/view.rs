@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 const WINDOW_KEY: u32 = 1;
 const WIN_V: u32 = 2;
 const MOST_ROWS: u32 = 1000;
-/// These go on while their key is held, and do not wait for a search.
+/// These go on while their key is held.
 const MOVES: [&str; 12] = [
     "up",
     "down",
@@ -119,8 +119,8 @@ pub struct View {
     /// The last list that was asked for. Answers with another number are too late.
     ticket: Cell<u64>,
     search: Cell<Search>,
-    /// A command for the clip on top of the search that is under way, not for one that happens to
-    /// be there still.
+    /// A paste of the clip on top of the search that is under way, not of one that happens to be
+    /// there still.
     waiting: RefCell<Option<SharedString>>,
     /// What to say when the window opens.
     notice: RefCell<String>,
@@ -450,8 +450,8 @@ impl View {
         let Some(window) = self.window() else {
             return false;
         };
-        // Escape has to end a slow search, and to close the window after one that failed.
-        if self.search.get() == Search::Done || MOVES.contains(&id) || id == "clear" {
+        // What removes or changes clips is for the rows that the person sees, so it never waits.
+        if self.search.get() == Search::Done || !matches!(id, "paste" | "paste-plain") {
             return window.invoke_run(id.into());
         }
         if self.search.get() == Search::UnderWay {

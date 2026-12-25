@@ -539,13 +539,25 @@ fn images_are_made_for_the_room_they_have() {
 }
 
 #[test]
-fn delete_waits_for_the_search() {
-    let app = App::open_with(&["apple", "pear"]);
+fn delete_during_a_search_is_for_the_clip_on_the_screen() {
+    let app = App::open_with(&["apple", "pear", "apple pie"]);
+    app.select(1);
     app.type_text("apple");
     app.press(Key::Delete);
-    app.until("the deletion", |app| app.lines().is_empty());
+    assert_eq!(app.lines(), ["apple pie", "apple"]);
     app.press(Key::Escape);
-    app.until("the other clip", |app| app.lines() == ["pear"]);
+    app.wait();
+    assert_eq!(app.lines(), ["apple pie", "apple"]);
+}
+
+#[test]
+fn delete_before_the_first_rows_does_nothing() {
+    let app = App::open_with(&["one"]);
+    app.view.on_event(HOTKEY);
+    app.view.on_event(HOTKEY);
+    app.press(Key::Delete);
+    app.wait();
+    assert_eq!(app.lines(), ["one"]);
 }
 
 #[test]
@@ -563,22 +575,23 @@ fn a_failed_search_forgets_the_key() {
 }
 
 #[test]
-fn after_a_failed_search_only_escape_and_the_moves_work() {
+fn after_a_failed_search_nothing_is_pasted() {
     let app = App::open_with(&["one", "two"]);
     app.type_text("/[/");
     app.until("a sentence", |app| !app.window().get_notice().is_empty());
     app.press(Key::DownArrow);
     assert_eq!(app.selected_line(), "one");
     app.press(Key::Return);
-    app.press(Key::Delete);
-    // Another list of the same search must not wake the keys up again.
+    // Another list of the same search must not wake the key up again.
     app.copy("three");
     app.wait();
     assert!(app.view.is_open());
-    assert_eq!(app.lines(), ["two", "one"]);
     assert_eq!(app.fake.written(), []);
+    // This one is for the rows that are still there.
+    app.press(Key::Delete);
+    assert_eq!(app.lines(), ["two"]);
     app.press(Key::Escape);
-    app.until("all rows", |app| app.lines() == ["three", "two", "one"]);
+    app.until("all rows", |app| app.lines() == ["three", "two"]);
     assert_eq!(app.window().get_selected(), 0);
 }
 
