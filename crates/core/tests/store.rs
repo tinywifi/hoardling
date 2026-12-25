@@ -846,6 +846,35 @@ fn compact_with_nothing_to_do_writes_nothing() {
     assert!(before == disk_bytes(&path));
 }
 
+#[test]
+fn a_repeated_copy_does_not_have_the_index_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 600);
+    // Leaves one segment, or `add` might still find something to merge.
+    let oldest = store.recent(1, Some(2)).unwrap()[0].id;
+    store.delete_now(&[oldest]).unwrap();
+    assert!(compact_all(&mut store) > 10);
+
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let index = || -> Vec<(i64, Vec<u8>)> {
+        let mut stmt = side
+            .prepare("SELECT id, block FROM clip_text_data")
+            .unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let before = index();
+    assert!(before.len() > 50);
+    for i in 0..20 {
+        let copied = store.add(&text(&filler(300 + i), 1000)).unwrap();
+        assert!(matches!(copied, Added::Moved(_)));
+    }
+    // Only the log is left to empty.
+    assert!(compact_all(&mut store) <= 2);
+    assert!(before == index(), "the index was written again");
+}
+
 fn percentile(sorted: &[Duration], p: usize) -> Duration {
     sorted[(sorted.len() - 1) * p / 100]
 }
