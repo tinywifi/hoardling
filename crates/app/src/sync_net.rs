@@ -921,7 +921,7 @@ fn in_background<T: Send + 'static, F: FnOnce(T) + Send + 'static>(
 }
 
 /// Private, link-local and loopback addresses.
-fn is_local(ip: IpAddr) -> bool {
+pub(crate) fn is_local(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback(),
@@ -1125,6 +1125,11 @@ impl Listener {
     /// waits for a clip that is being handed over. If this computer lets no connection to itself
     /// through, it takes a second, and the port stays open until the next one from outside. So
     /// this and dropping do not belong on the thread that draws the window.
+    ///
+    /// Right after `start`, the folder for received files may still be made private, which can take
+    /// a while on Windows if it holds much. The port is only free once that is done, even if this
+    /// has returned. A `start` that finds the port taken should therefore be tried again for a few
+    /// seconds.
     pub fn stop(self) {}
 }
 
