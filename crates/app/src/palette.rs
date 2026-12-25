@@ -67,6 +67,8 @@ const ASKS_MORE: &[&str] = &[
 ];
 
 const MOST_RECENT: usize = 5;
+// The rank of a word that is in the description and not in the label.
+const ABOUT: u8 = 2;
 
 pub struct Palette {
     listed: Vec<Listed>,
@@ -76,7 +78,7 @@ pub struct Palette {
 struct Listed {
     row: Row,
     label: Folded,
-    /// The description and the area.
+    /// The description, the area and the id.
     about: String,
 }
 
@@ -104,10 +106,11 @@ impl Palette {
             .map(|entry| {
                 let setting = entry.control != Control::None;
                 let chord = keymap.chord(entry.id);
-                let key = if setting || chord.is_empty() {
-                    String::new()
-                } else {
+                // A key that someone gave to another command runs that one.
+                let key = if !setting && keymap.command(chord) == Some(entry.id) {
                     hotkeys::name(chord, &printed)
+                } else {
+                    String::new()
                 };
                 let row = Row {
                     entry,
@@ -120,8 +123,8 @@ impl Palette {
                 };
                 Listed {
                     label: fold(&row.label),
-                    // The line break keeps a word from matching across the two.
-                    about: fold(&format!("{}\n{}", row.text, row.area)).text,
+                    // The line breaks keep a word from matching across two of them.
+                    about: fold(&format!("{}\n{}\n{}", row.text, row.area, entry.id)).text,
                     row,
                 }
             });
@@ -131,15 +134,19 @@ impl Palette {
     }
 
     /// `typed` is what follows the `>`, `recent` the ids of the commands used last, newest first.
-    /// Settings are listed only when something is typed, after every command that matches.
+    /// Settings are listed only when something is typed. What matches in its label stands before
+    /// what matches only in its description, and in both parts the commands before the settings.
     pub fn list(&self, typed: &str, recent: &[&str]) -> Vec<Hit<'_>> {
         let words: Vec<String> = typed
             .split_whitespace()
             .map(|word| fold(word).text)
-            .filter(|word| !word.is_empty())
             .collect();
         if words.is_empty() {
             return self.all(recent);
+        }
+        // Such as "€". It would match everything, and Enter would run what stands on top.
+        if words.iter().any(String::is_empty) {
+            return Vec::new();
         }
         let mut found: Vec<(u8, Hit)> = self
             .listed
@@ -147,7 +154,7 @@ impl Palette {
             .filter_map(|listed| listed.matched(&words))
             .collect();
         // Stable, so that equal ranks keep the order of help.rs.
-        found.sort_by_key(|(rank, hit)| (hit.row.setting, *rank));
+        found.sort_by_key(|(rank, hit)| (*rank == ABOUT, hit.row.setting, *rank));
         found.into_iter().map(|(_, hit)| hit).collect()
     }
 
@@ -196,7 +203,7 @@ impl Listed {
                 Some((at, _)) => (0, Some(at)),
                 None => match label.find(word.as_str()) {
                     Some(at) => (1, Some(at)),
-                    None if self.about.contains(word.as_str()) => (2, None),
+                    None if self.about.contains(word.as_str()) => (ABOUT, None),
                     None => return None,
                 },
             };
@@ -278,6 +285,10 @@ mod tests {
         hits.iter().map(|h| h.row.entry.id).collect()
     }
 
+    fn ids_of(hits: &[&Hit]) -> Vec<&'static str> {
+        hits.iter().map(|h| h.row.entry.id).collect()
+    }
+
     fn commands(hits: Vec<Hit>) -> Vec<&'static str> {
         let hits: Vec<Hit> = hits.into_iter().filter(|h| !h.row.setting).collect();
         ids(&hits)
@@ -338,30 +349,47 @@ mod tests {
 
     #[test]
     fn matching_settings_stand_after_the_matching_commands_and_have_no_key() {
-        // "pair" only names "sync" in its description, the setting starts a label word.
-        let palette = only(["pair", "paste"]);
-        let hits = palette.list("sync", &[]);
-        let place = |id| ids(&hits).iter().position(|found| *found == id);
-        assert!(place("pair") < place("sync"), "{:?}", ids(&hits));
-        let split = hits.iter().position(|h| h.row.setting).unwrap();
-        assert!(
-            hits[split..]
-                .iter()
-                .all(|h| h.row.setting && !h.row.asks_more)
-        );
-        // Within the settings: a label word before the inside of one and the description.
+        let palette = open();
+        let hits = palette.list("paste", &[]);
+        // First what has the word in its label, then the rest, both with the settings last.
+        let (about, label): (Vec<_>, Vec<_>) = hits.iter().partition(|h| h.marks.is_empty());
+        assert_eq!(ids(&hits)[..label.len()], ids_of(&label));
+        for part in [label, about] {
+            let split = part.iter().position(|h| h.row.setting).unwrap();
+            assert!(split > 0);
+            assert!(
+                part[split..]
+                    .iter()
+                    .all(|h| h.row.setting && !h.row.asks_more)
+            );
+        }
+        // "pair" only names "sync" in its description.
+        assert_eq!(ids(&palette.list("sync", &[]))[0], "sync");
+        // Within the settings: a label word before the inside of one, whatever help.rs says.
         let palette = only([]);
-        let paste = ids(&palette.list("paste", &[]));
-        let place = |id| paste.iter().position(|found| *found == id).unwrap();
-        assert!(
-            place("plain-by-default") < place("paste-delay"),
-            "{paste:?}"
-        );
+        let key = ids(&palette.list("key", &[]));
+        let place = |list: &[&str], id| list.iter().position(|found| *found == id).unwrap();
+        let written: Vec<&str> = help::ALL.iter().map(|e| e.id).collect();
+        assert!(place(&written, "hotkey") < place(&written, "keys"));
+        assert!(place(&key, "keys") < place(&key, "hotkey"), "{key:?}");
         let mut keymap = Keymap::default();
         keymap.bind("sync", Some("Ctrl+J")).unwrap();
         let lang = Lang::new("en", &[]);
         let palette = Palette::new(&lang, &keymap, |_| None, |_| Applies::Yes);
         assert_eq!(palette.list("sync with", &[])[0].row.key, "");
+    }
+
+    #[test]
+    fn a_key_that_runs_another_command_is_not_shown() {
+        let mut keymap = Keymap::default();
+        let taken = keymap.chord("keep").to_string();
+        keymap.bind("delete", Some(&taken)).unwrap();
+        let lang = Lang::new("en", &[]);
+        let palette = Palette::new(&lang, &keymap, |_| None, |_| Applies::Yes);
+        let hits = palette.list("", &[]);
+        let key = |id| &hits.iter().find(|h| h.row.entry.id == id).unwrap().row.key;
+        assert_eq!(key("keep"), "");
+        assert_ne!(key("delete"), "");
     }
 
     #[test]
@@ -427,6 +455,15 @@ mod tests {
         assert_eq!(ids(&palette.list("plain paste", &[]))[0], "paste-plain");
         assert!(palette.list("paste zebra", &[]).is_empty());
         assert!(palette.list("pst", &[]).is_empty());
+        // These fold to nothing, and Enter must not run the command used last.
+        for symbols in ["€", "→", "paste €"] {
+            assert!(palette.list(symbols, &["quit"]).is_empty(), "{symbols}");
+        }
+        assert_eq!(
+            ids(&palette.list("ocr", &[])),
+            ids(&palette.list("OCR", &[]))
+        );
+        assert!(!palette.list("ocr", &[]).is_empty());
     }
 
     #[test]
