@@ -1,11 +1,12 @@
 use hoardling_core::archive::{ArchiveError, Reader};
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Expiry, Format, HotkeyTarget, ImportError, Incoming,
-    Origin, Outcome, Pin, Query, Skipped, Store, Unlock, check_backup,
+    Origin, Outcome, Pin, Query, Rescue, Skipped, Store, Unlock, check_backup,
     lock::{self, LockError},
     restore,
 };
 use rusqlite::Connection;
+use rusqlite::types::Value;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -1026,6 +1027,171 @@ fn two_backups_to_one_name_do_not_spoil_each_other() {
     }
 }
 
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+fn rows(path: &Path, sql: &str) -> Vec<Vec<Value>> {
+    let conn = Connection::open(path).unwrap();
+    let mut query = conn.prepare(sql).unwrap();
+    let columns = query.column_count();
+    query
+        .query_map([], |r| (0..columns).map(|i| r.get(i)).collect())
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+// A backup with these clips, on which `sql` was run.
+fn changed_backup(dir: &Path, clips: i64, sql: &str) -> PathBuf {
+    let to = dir.join("backup.db");
+    let mut store = Store::in_memory().unwrap();
+    let group = store.add_group(None, "a group").unwrap();
+    for i in 0..clips {
+        let id = add(&mut store, &format!("clip {i}"), i);
+        store.set_group(&[id], Some(group)).unwrap();
+    }
+    store.backup(&to).unwrap();
+    Connection::open(&to).unwrap().execute_batch(sql).unwrap();
+    to
+}
+
+#[test]
+fn a_backup_that_cannot_be_listed_is_refused() {
+    for broken in [
+        "UPDATE clips SET preview = CAST(x'ff41' AS TEXT) WHERE id = 7",
+        "UPDATE clip_groups SET name = CAST(x'ff41' AS TEXT)",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = changed_backup(dir.path(), 50, broken);
+        let checked = check_backup(&backup, None);
+        assert!(matches!(checked, Err(Error::Db(_))), "{checked:?}");
+        let path = dir.path().join("clips.db");
+        assert!(restore(&backup, None, &path).is_err() && !path.exists());
+    }
+}
+
+const PAGE: usize = 4096;
+
+// The first page of a table or index in a backup, as a place in the file.
+fn first_page(backup: &Path, name: &str) -> usize {
+    let sql = format!("SELECT rootpage FROM sqlite_schema WHERE name = '{name}'");
+    let Value::Integer(page) = rows(backup, &sql)[0][0] else {
+        panic!("{name} has no page")
+    };
+    (page as usize - 1) * PAGE
+}
+
+#[test]
+fn a_backup_with_an_index_that_misses_clips_is_refused() {
+    let dirs = [30, 60].map(|clips| (tempfile::tempdir().unwrap(), clips));
+    let [half, full] = dirs
+        .each_ref()
+        .map(|(dir, clips)| changed_backup(dir.path(), *clips, ""));
+    let whole = fs::read(&full).unwrap();
+    for index in ["clips_seq", "clips_hash", "clips_group"] {
+        let [from, to] = [&half, &full].map(|file| first_page(file, index));
+        let mut bytes = whole.clone();
+        bytes[to..to + PAGE].copy_from_slice(&fs::read(&half).unwrap()[from..from + PAGE]);
+        assert!(bytes != whole, "{index}");
+        let bad = full.with_file_name("bad.db");
+        fs::write(&bad, bytes).unwrap();
+        let checked = check_backup(&bad, None);
+        assert!(matches!(checked, Err(Error::Db(_))), "{index}: {checked:?}");
+    }
+}
+
+// Slow. SEED and ROUNDS change what it tries.
+#[test]
+#[ignore = "slow, run it in release"]
+fn a_backup_that_passes_the_check_is_usable() {
+    let setting = |name: &str, usual| {
+        let set = std::env::var(name).ok();
+        set.and_then(|n| n.parse().ok()).unwrap_or(usual)
+    };
+    let mut random = Random(setting("SEED", 1));
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir.path().join("clips.db"));
+    let clips: Vec<Incoming> = (0..400)
+        .map(|i| {
+            let words = "word ".repeat(if i % 40 == 0 { 1800 } else { 12 });
+            organised(&format!("clip {i} {words}"), i, &["group"], "title")
+        })
+        .collect();
+    import(&mut store, &clips);
+    let good = dir.path().join("good.db");
+    store.backup(&good).unwrap();
+    let whole = fs::read(&good).unwrap();
+    let pages = (whole.len() / PAGE) as u64;
+    let (mut passed, mut wrong) = (0, Vec::new());
+    for round in 0..setting("ROUNDS", 1500) {
+        let mut bytes = whole.clone();
+        let page = random.below(pages) as usize * PAGE;
+        match random.below(5) {
+            0 => bytes[page..page + PAGE].fill(0),
+            1 => {
+                for _ in 0..1 + random.below(4) {
+                    bytes[page + random.below(PAGE as u64) as usize] = random.below(256) as u8;
+                }
+            }
+            2 => {
+                let from = random.below(pages) as usize * PAGE;
+                bytes.copy_within(from..from + PAGE, page);
+            }
+            3 => bytes[page + random.below(40) as usize] ^= 1 << random.below(8),
+            _ => bytes.truncate(whole.len() - PAGE * (1 + random.below(5) as usize)),
+        }
+        let bad = dir.path().join("bad.db");
+        fs::write(&bad, bytes).unwrap();
+        let Ok(said) = check_backup(&bad, None) else {
+            continue;
+        };
+        passed += 1;
+        let here = tempfile::tempdir_in(dir.path()).unwrap();
+        let path = here.path().join("clips.db");
+        // Returns what is not as it should be.
+        let used = || -> Result<Vec<&str>, Error> {
+            restore(&bad, None, &path)?;
+            let opened = Store::open(&path)?;
+            let mut store = opened.store;
+            let list = store.recent(1000, None)?;
+            let mut formats = true;
+            for row in &list {
+                formats &= store.formats(row.id)?.len() == 1;
+            }
+            store.add(&text("a new one", 5000))?;
+            store.delete_now(&[list[5].id])?;
+            while store.compact(200)? == CleanUp::More {}
+            let found = store.search(&Query::parse("clip 17 ", 0, 0).unwrap(), 10)?;
+            let all = [
+                ("set aside", opened.recovered_from.is_none()),
+                ("number of clips", (said, list.len()) == (400, 400)),
+                ("formats", formats),
+                ("search", !found.is_empty()),
+                ("damage", !store.is_damaged()?),
+            ];
+            let wrong = all.into_iter().filter(|(_, right)| !right);
+            Ok(wrong.map(|(what, _)| what).collect())
+        };
+        match used() {
+            Ok(what) if what.is_empty() => {}
+            other => wrong.push((round, other)),
+        }
+    }
+    println!(
+        "{passed} passed the check, {} of them wrong: {wrong:?}",
+        wrong.len()
+    );
+    assert!(wrong.len() * 100 <= passed);
+}
+
 // The history at `path` gets damaged and is set aside at the next start, which is
 // returned.
 fn damage(path: &Path) -> PathBuf {
@@ -1132,6 +1298,28 @@ fn a_history_can_be_restored_from_itself_and_from_what_was_set_aside() {
     let second = restore(&first, None, &path).unwrap().unwrap();
     assert_eq!(previews(&open(&path)), ["mine"]);
     assert!(first.exists() && second.exists());
+}
+
+#[test]
+fn an_old_backup_with_a_damaged_index_can_still_be_rescued() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, to) = (dir.path().join("clips.db"), dir.path().join("old.db"));
+    let old = Connection::open(&to).unwrap();
+    old.execute_batch(include_str!("fixtures/layout-1.sql"))
+        .unwrap();
+    old.execute_batch("DELETE FROM clip_text_data WHERE id = 10")
+        .unwrap();
+    drop(old);
+    let clips = check_backup(&to, None).unwrap();
+    restore(&to, None, &path).unwrap();
+    let opened = Store::open(&path).unwrap();
+    let mut store = opened.store;
+    assert!(previews(&store).is_empty());
+    let mut rescue = Rescue::open(&opened.recovered_from.unwrap(), &store).unwrap();
+    while rescue.step(&mut store).unwrap() {}
+    assert_eq!(clips, 3);
+    let words = ["ısı ölçer", "budget.xlsx", "first words"];
+    assert_eq!(previews(&store), words);
 }
 
 #[test]

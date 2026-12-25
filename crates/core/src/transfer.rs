@@ -11,7 +11,8 @@ use crate::{
     Capture, ClipId, GroupId, Incoming, Skipped, count_clips, holds_only_ours, organise,
     read_only_address,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, ffi, params};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
@@ -450,6 +451,11 @@ impl Intake<'_> {
 /// Reads a backup through to its end, without changing anything, and returns how
 /// many clips it holds. A log beside it is not read, because anybody can have put
 /// that there. `key` is for a backup that is encrypted.
+///
+/// Damage in the search index does not count, because that can be made again. In a
+/// backup of an older layout it can still make [`Store::open`] set the history aside
+/// after a restore, when the layout is brought up to date. `recovered_from` names it
+/// then, and a [`Rescue`](crate::Rescue) copies its clips.
 pub fn check_backup(backup: &Path, key: Option<&DbKey>) -> Result<u64, Error> {
     let mut conn = Connection::open_with_flags(
         read_only_address(backup),
@@ -461,6 +467,7 @@ pub fn check_backup(backup: &Path, key: Option<&DbKey>) -> Result<u64, Error> {
         key.apply(&conn)?;
     }
     vet(&mut conn)?;
+    read_texts(&conn)?;
     count_clips(&conn)
 }
 
@@ -471,15 +478,45 @@ pub(crate) fn vet(conn: &mut Connection) -> Result<(), Error> {
         return Err(Error::NotOurs);
     }
     let check = |of: &str| -> rusqlite::Result<Vec<String>> {
-        let mut check = conn.prepare(&format!("PRAGMA quick_check{of}"))?;
+        // `quick_check` does not compare the other indexes with the clips, and the list
+        // is read by one of them.
+        let mut check = conn.prepare(&format!("PRAGMA integrity_check{of}"))?;
         check.query_map([], |r| r.get(0))?.collect()
     };
     let found = check("")?;
     if found != ["ok"] {
         let in_index = check("(clip_text)")?;
         if !found.iter().all(|what| in_index.contains(what)) {
-            let damage = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
-            return Err(rusqlite::Error::SqliteFailure(damage, None).into());
+            return Err(damage());
+        }
+    }
+    Ok(())
+}
+
+fn damage() -> Error {
+    let damage = ffi::Error::new(ffi::SQLITE_CORRUPT);
+    rusqlite::Error::SqliteFailure(damage, None).into()
+}
+
+// One broken letter keeps a whole list from being shown, that of the clips or that
+// of the groups.
+fn read_texts(conn: &Connection) -> Result<(), Error> {
+    let lists: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('clips', 'clip_groups')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for list in lists {
+        let mut all = conn.prepare(&format!("SELECT * FROM {list}"))?;
+        let columns = all.column_count();
+        let mut rows = all.query([])?;
+        while let Some(row) = rows.next()? {
+            for column in 0..columns {
+                if let ValueRef::Text(text) = row.get_ref(column)?
+                    && std::str::from_utf8(text).is_err()
+                {
+                    return Err(damage());
+                }
+            }
         }
     }
     Ok(())
