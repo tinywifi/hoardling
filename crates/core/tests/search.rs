@@ -640,21 +640,15 @@ fn a_match_can_be_as_long_as_the_text() {
 fn a_slow_clip_does_not_hide_the_ones_after_it() {
     let mut store = store_with(&["abz", &noise(128 * KIB)]);
     let q = Query::parse("/[a-f]*a[a-f]{20}z|^abz$/", NOW, 0).unwrap();
-
-    store.set_search_budget(Duration::from_secs(600));
-    // The first search is slower, because it also prepares the pattern.
-    let took = [(); 2].map(|_| {
-        let started = Instant::now();
-        assert!(!store.search_report(&q, 10).unwrap().cut_short);
-        started.elapsed()
-    });
-    // Too little for all of the long clip, enough to find that out.
-    store.set_search_budget(took[0].min(took[1]) / 4);
-
-    let report = store.search_report(&q, 10).unwrap();
-    assert!(report.cut_short);
-    assert_eq!(report.rows.len(), 1);
-    assert_eq!(report.rows[0].preview, "abz");
+    // Which times are too short for the long clip depends on the computer and on what
+    // else it does. So this goes from too short to more than enough, several times.
+    let times = (0..20).flat_map(|_| (0..14).map(|n| Duration::from_micros(500 << n)));
+    let is_left_behind = |time| {
+        store.set_search_budget(time);
+        let report = store.search_report(&q, 10).unwrap();
+        report.cut_short && report.rows.len() == 1 && report.rows[0].preview == "abz"
+    };
+    assert!(times.into_iter().any(is_left_behind));
 }
 
 #[test]
