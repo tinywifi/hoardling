@@ -503,19 +503,36 @@ pub enum Save {
     Nothing,
     Text,
     LosesFormatting,
+    /// The history refuses it, and the clip stays as it was.
+    Empty,
+    /// The history refuses it. This is the most bytes that a clip may have.
+    TooLarge(u64),
 }
 
 impl Save {
     pub fn warning(self, lang: &Lang) -> Option<String> {
-        (self == Save::LosesFormatting).then(|| lang.say("edit.loses-formatting", &[]))
+        let (key, most) = match self {
+            Save::Nothing | Save::Text => return None,
+            Save::LosesFormatting => ("edit.loses-formatting", 0),
+            Save::Empty => ("edit.empty", 0),
+            Save::TooLarge(most) => ("edit.too-large", most >> 20),
+        };
+        Some(lang.say(key, &[("most", &lang.number(most))]))
     }
 }
 
-pub fn save(original: &str, edited: &str, formatted: bool) -> Save {
-    match (original == edited, formatted) {
-        (true, _) => Save::Nothing,
-        (false, false) => Save::Text,
-        (false, true) => Save::LosesFormatting,
+/// `most` is the maximum size of a clip in bytes.
+pub fn save(original: &str, edited: &str, formatted: bool, most: u64) -> Save {
+    if original == edited {
+        Save::Nothing
+    } else if edited.is_empty() {
+        Save::Empty
+    } else if edited.len() as u64 > most {
+        Save::TooLarge(most)
+    } else if formatted {
+        Save::LosesFormatting
+    } else {
+        Save::Text
     }
 }
 
@@ -995,9 +1012,10 @@ mod tests {
 
     #[test]
     fn saving_is_offered_for_a_change_and_warns_about_formatting() {
-        assert_eq!(save("a", "a", true), Save::Nothing);
-        assert_eq!(save("a", "b", false), Save::Text);
-        assert_eq!(save("a", "b", true), Save::LosesFormatting);
+        assert_eq!(save("a", "a", true, 1), Save::Nothing);
+        assert_eq!(save("a", "b", false, 1), Save::Text);
+        assert_eq!(save("a", "b", true, 1), Save::LosesFormatting);
+        assert_eq!(Save::Nothing.warning(&en()), None);
         assert_eq!(Save::Text.warning(&en()), None);
         assert_eq!(
             Save::LosesFormatting.warning(&en()).unwrap(),
@@ -1007,5 +1025,31 @@ mod tests {
             Save::LosesFormatting.warning(&de()).unwrap(),
             "Beim Speichern bleibt nur der reine Text, deshalb verliert dieser Clip seine Formatierung."
         );
+    }
+
+    #[test]
+    fn a_text_that_the_history_refuses_is_named_before_it_is_saved() {
+        let most = 2 << 20;
+        let full = "é".repeat(1 << 20);
+        assert_eq!(save("a", &full, false, most), Save::Text);
+        // A clip from before the maximum was lowered.
+        let larger = format!("{full}a");
+        assert_eq!(save(&larger, &larger, true, most), Save::Nothing);
+        for (edited, english, german) in [
+            (
+                "",
+                "An empty text is not saved, so this clip keeps the text it had.",
+                "Ein leerer Text wird nicht gespeichert, deshalb behält dieser Clip seinen bisherigen Text.",
+            ),
+            (
+                &larger,
+                "A clip may have up to 2 MB, so this text is not saved yet. Shorten it, or raise “Maximum clip size”.",
+                "Ein Clip darf höchstens 2 MB groß sein, deshalb ist dieser Text noch nicht gespeichert. Kürzen Sie ihn, oder erhöhen Sie „Maximale Clipgröße“.",
+            ),
+        ] {
+            let save = save("a", edited, true, most);
+            assert_eq!(save.warning(&en()).unwrap(), english);
+            assert_eq!(save.warning(&de()).unwrap(), german);
+        }
     }
 }

@@ -83,6 +83,8 @@ struct Edited {
     draft: Draft,
     original: String,
     formatted: bool,
+    /// The maximum size of a clip in bytes.
+    most: u64,
     found: Find,
     /// Stands for the clipboard of the system. `None` is a picture or nothing at all.
     clipboard: Option<String>,
@@ -97,6 +99,7 @@ impl Edited {
             draft: Draft::new(text),
             original: text.into(),
             formatted: false,
+            most: 64 << 20,
             found: Find::default(),
             clipboard: None,
             refuses: false,
@@ -233,7 +236,7 @@ impl Edited {
     fn tell(&mut self, editor: &Editor) {
         let text = self.draft.saved();
         editor.set_counts(edit_view::counts_line(&text, &self.lang).into());
-        let save = edit_view::save(&self.original, &text, self.formatted);
+        let save = edit_view::save(&self.original, &text, self.formatted, self.most);
         editor.set_note(save.warning(&self.lang).unwrap_or_default().into());
         if editor.get_finding() {
             self.look(editor);
@@ -1148,6 +1151,28 @@ fn the_lost_formatting_is_named_after_the_first_change() {
 }
 
 #[test]
+fn what_cannot_be_saved_is_said_as_long_as_it_is_so() {
+    let fixture = Fixture::new("Agenda");
+    let stage = &fixture.stage;
+    fixture.edited.borrow_mut().most = 20;
+    let empty = "An empty text is not saved, so this clip keeps the text it had.";
+    stage.with(&[Key::Control], "a");
+    stage.press(Key::Delete);
+    wait(400);
+    assert!(stage.says(empty), "{:?}", stage.sentences());
+    stage.write("more than twenty bytes");
+    wait(400);
+    let note = fixture.editor().get_note();
+    assert!(note.contains("not saved yet"), "{note}");
+    assert!(stage.says(&note));
+    for _ in 0..2 {
+        stage.press(Key::Backspace);
+    }
+    wait(400);
+    assert_eq!(fixture.editor().get_note(), "");
+}
+
+#[test]
 fn long_words_stay_in_a_small_window() {
     i_slint_backend_testing::init_no_event_loop();
     let lang = Lang::new("de", &[]);
@@ -1289,7 +1314,7 @@ fn pictures() {
         fixture.stage.press(Key::Return);
     };
     let log = server_log();
-    let states: [State; 16] = [
+    let states: [State; 18] = [
         (
             "prose",
             LETTER,
@@ -1367,6 +1392,24 @@ fn pictures() {
                 fixture.editor().invoke_rested();
             },
         ),
+        ("emptied", "", false, (720, 440), &english, &|fixture, _| {
+            fixture.edited.borrow_mut().original = LETTER.into();
+            fixture.editor().invoke_rested();
+        }),
+        (
+            "too-large",
+            LETTER,
+            false,
+            (720, 440),
+            &english,
+            &|fixture, _| {
+                fixture.edited.borrow_mut().most = 1 << 20;
+                let text = LETTER.repeat(1_400);
+                fixture.edited.borrow_mut().draft.paste(&text);
+                fixture.editor().set_loads(2);
+                fixture.editor().invoke_rested();
+            },
+        ),
         (
             "outside",
             LETTER,
@@ -1436,6 +1479,8 @@ fn pictures() {
         "replaced",
         "too-long",
         "formatting",
+        "emptied",
+        "too-large",
         "outside-refused",
     ];
     let pictures = states.into_iter().flat_map(|state| {

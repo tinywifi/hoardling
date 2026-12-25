@@ -1064,6 +1064,7 @@ keep = "Abbrechen"
 keep-text = "Öffnet nichts und schreibt keine Datei."
 open = "In {program} öffnen"
 open-text = "Schreibt den Text in eine Datei, die jeder mit Zugriff darauf lesen kann, bis Sie das Bearbeiten beenden."
+not-saved = "Der geänderte Text ist noch nicht gespeichert, und Hoardling behält ihn nur bis zum Beenden. Bearbeiten Sie den Clip noch einmal, um ihn zu speichern."
 
 [say.compare]
 lines = "Zeilen beider Clips"
@@ -1099,6 +1100,8 @@ too-many-lines = "Die beiden Texte haben zusammen mehr als {most} Zeilen. Das si
 rough = "Der Vergleich hat zu lange gedauert. Deshalb können gleiche Zeilen als entfernt und hinzugefügt erscheinen."
 no-code = "Es gibt keinen Text, der sich als QR-Code zeigen lässt."
 loses-formatting = "Beim Speichern bleibt nur der reine Text, deshalb verliert dieser Clip seine Formatierung."
+empty = "Ein leerer Text wird nicht gespeichert, deshalb behält dieser Clip seinen bisherigen Text."
+too-large = "Ein Clip darf höchstens {most} MB groß sein, deshalb ist dieser Text noch nicht gespeichert. Kürzen Sie ihn, oder erhöhen Sie „Maximale Clipgröße“."
 
 [say.edit.found]
 one = "{count} gefunden"

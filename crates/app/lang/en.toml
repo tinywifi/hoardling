@@ -439,6 +439,7 @@ keep = "Cancel"
 keep-text = "Opens nothing and writes no file."
 open = "Open in {program}"
 open-text = "Writes the text to a file that anyone with access to it can read, until you finish editing."
+not-saved = "The text you changed is not saved yet, and Hoardling keeps it only until it quits. Edit the clip again to save it."
 
 [say.compare]
 lines = "Lines of both clips"
@@ -474,6 +475,8 @@ too-many-lines = "These two texts have more than {most} lines together, which is
 rough = "The comparison took too long, so some equal lines may show as removed and added."
 no-code = "There is no text to show as a QR code."
 loses-formatting = "Saving keeps only the plain text, so this clip loses its formatting."
+empty = "An empty text is not saved, so this clip keeps the text it had."
+too-large = "A clip may have up to {most} MB, so this text is not saved yet. Shorten it, or raise “Maximum clip size”."
 
 [say.edit.found]
 one = "{count} found"

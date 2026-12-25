@@ -343,7 +343,7 @@ mod tests {
     fn every_sentence_of_the_editor_has_a_text_in_both_languages() {
         let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
         for (prefix, source, least) in [
-            ("edit.", include_str!("edit_view.rs"), 23),
+            ("edit.", include_str!("edit_view.rs"), 25),
             ("external.", include_str!("external.rs"), 11),
         ] {
             let keys: BTreeSet<&str> = source
