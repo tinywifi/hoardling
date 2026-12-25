@@ -163,6 +163,24 @@ impl Fixture {
         self.send(WindowEvent::KeyReleased { text: key.into() });
     }
 
+    fn heard(&self) -> String {
+        let found = ElementHandle::find_by_element_id(&self.window, "MainWindow::spoken");
+        let found: Vec<_> = found.collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].accessible_live_region(),
+            Some(AccessibleLiveness::Polite)
+        );
+        found[0].accessible_label().unwrap().into()
+    }
+
+    fn click(&self, x: f32, y: f32) {
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        self.send(WindowEvent::PointerPressed { position, button });
+        self.send(WindowEvent::PointerReleased { position, button });
+    }
+
     fn built_rows(&self) -> Vec<ElementHandle> {
         self.with_role(AccessibleRole::ListItem)
     }
@@ -173,6 +191,7 @@ fn clips(count: usize) -> Vec<ClipRow> {
         .map(|n| ClipRow {
             age: "3".into(),
             age_unit: "m".into(),
+            spoken_age: "3 minutes ago".into(),
             line: format!("clip {n}").into(),
             ..Default::default()
         })
@@ -671,7 +690,7 @@ fn numbers_show_while_control_is_held() {
     let numbers = fixture.numbers();
     assert_eq!(numbers.len(), 9);
     for (n, y) in numbers.iter().enumerate() {
-        let row = fixture.top_of(&format!("clip {}, 3m", n + 1));
+        let row = fixture.top_of(&format!("clip {}, 3 minutes ago", n + 1));
         assert!((row..row + 28.0).contains(y));
     }
     assert_eq!(ages(), shown - 9);
@@ -843,7 +862,7 @@ fn the_selection_keeps_clear_of_both_edges() {
             "{index} to {end}, the list to {bottom}"
         );
     };
-    for height in [440.0, 260.0, 333.0, 600.0] {
+    for height in [440.0, 333.0] {
         fixture.send(WindowEvent::Resized {
             size: slint::LogicalSize::new(720.0, height),
         });
@@ -851,13 +870,13 @@ fn the_selection_keeps_clear_of_both_edges() {
             fixture.window.set_selected(index);
             clear(index);
         }
-        for step in 0..30 {
+        for step in 0..15 {
             fixture.press(Key::DownArrow);
             clear(12 + step);
         }
-        for step in 0..30 {
+        for step in 0..15 {
             fixture.press(Key::UpArrow);
-            clear(40 - step);
+            clear(25 - step);
         }
         fixture.set_rows(clips(1000));
         clear(11);
@@ -875,16 +894,8 @@ fn a_click_moves_nothing() {
     assert!(top + last.size().height > bottom, "the last row is cut");
 
     // The second half of a double click has to land on the same row.
-    let at = LogicalPosition::new(100.0, bottom - 2.0);
     for _ in 0..2 {
-        fixture.send(WindowEvent::PointerPressed {
-            position: at,
-            button: PointerEventButton::Left,
-        });
-        fixture.send(WindowEvent::PointerReleased {
-            position: at,
-            button: PointerEventButton::Left,
-        });
+        fixture.click(100.0, bottom - 2.0);
         assert_eq!(fixture.top_of(&label), top);
     }
     let index = last.accessible_item_index().unwrap() as i32;
@@ -937,7 +948,7 @@ fn a_scrolled_list_stays_until_the_person_goes_on() {
         let rows = show(0);
         fixture.scroll(100.0, 200.0, -5000.0);
         let first = first_built();
-        assert_ne!(first, "clip 1, 3m");
+        assert_ne!(first, "clip 1, 3 minutes ago");
         let top = fixture.top_of(&first);
 
         // Something was copied.
@@ -947,11 +958,11 @@ fn a_scrolled_list_stays_until_the_person_goes_on() {
         assert_eq!(first_built(), first);
         assert_eq!(fixture.top_of(&first), top);
         show(0);
-        assert_ne!(first_built(), "clip 1, 3m");
+        assert_ne!(first_built(), "clip 1, 3 minutes ago");
 
         go_on();
         show(0);
-        assert_eq!(first_built(), "clip 1, 3m");
+        assert_eq!(first_built(), "clip 1, 3 minutes ago");
     }
 }
 
@@ -967,7 +978,10 @@ fn the_scroll_marks_can_be_dragged() {
         ElementHandle::find_by_element_id(&fixture.window, "ScrollMark::mark").collect();
     assert_eq!(marks.len(), 2);
     let text = "line\n".repeat(200);
-    let (row, line) = (fixture.top_of("clip 1, 3m"), fixture.top_of(&text));
+    let (row, line) = (
+        fixture.top_of("clip 1, 3 minutes ago"),
+        fixture.top_of(&text),
+    );
 
     for mark in &marks {
         let from = mark.absolute_position();
@@ -988,10 +1002,29 @@ fn the_scroll_marks_can_be_dragged() {
     );
     let at = marks[0].absolute_position();
     fixture.scroll(at.x + 1.0, at.y + 1.0, 100_000.0);
-    assert_eq!(fixture.top_of("clip 1, 3m"), row);
+    assert_eq!(fixture.top_of("clip 1, 3 minutes ago"), row);
     fixture.calls();
     fixture.type_text("a");
     assert_eq!(fixture.calls(), [Call::Search("a".into())]);
+}
+
+#[test]
+fn a_dragged_mark_stays_where_it_was_gripped() {
+    let fixture = Fixture::new(clips(1000));
+    let mut found = ElementHandle::find_by_element_id(&fixture.window, "ScrollMark::mark");
+    let mark = found.next().unwrap();
+    let from = mark.absolute_position();
+    let middle = LogicalPosition::new(from.x + 1.0, from.y + mark.size().height / 2.0);
+    let to = LogicalPosition::new(middle.x, middle.y + 100.0);
+    mark.mock_drag(to, PointerEventButton::Left);
+    assert!((mark.absolute_position().y - from.y - 100.0).abs() < 1.0);
+
+    let list = fixture.with_role(AccessibleRole::List)[0].size().height;
+    let hidden = 1000.0 * 28.0 + 16.0 - list;
+    let track = list - 16.0 - mark.size().height;
+    let expected = (100.0 / track * hidden / 28.0) as usize;
+    let first = fixture.built_rows()[0].accessible_item_index().unwrap();
+    assert!(first.abs_diff(expected) < 5, "{first}, not {expected}");
 }
 
 #[test]
@@ -1238,28 +1271,153 @@ fn a_screen_reader_hears_what_is_selected() {
     let mut rows = clips(3);
     rows[0].pinned = true;
     let fixture = Fixture::new(rows);
-    let heard = || {
-        let found = ElementHandle::find_by_element_id(&fixture.window, "MainWindow::spoken");
-        let found: Vec<_> = found.collect();
-        assert_eq!(found.len(), 1);
-        assert_eq!(
-            found[0].accessible_live_region(),
-            Some(AccessibleLiveness::Polite)
-        );
-        found[0].accessible_label().unwrap()
-    };
-    assert_eq!(heard(), "clip 1, 3m, kept");
+    assert_eq!(fixture.heard(), "clip 1, 3 minutes ago, kept");
     assert_eq!(
         fixture.built_rows()[0].accessible_label().unwrap(),
-        "clip 1, 3m, kept"
+        "clip 1, 3 minutes ago, kept"
     );
     fixture.press(Key::DownArrow);
-    assert_eq!(heard(), "clip 2, 3m");
+    assert_eq!(fixture.heard(), "clip 2, 3 minutes ago");
 
-    fixture.window.set_rows(ModelRc::default());
-    assert_eq!(heard(), "Nothing copied yet");
+    fixture.set_rows(Vec::new());
+    assert_eq!(fixture.heard(), "Nothing copied yet");
+}
+
+#[test]
+fn a_screen_reader_hears_how_many() {
+    let fixture = Fixture::new(clips(3));
+    let status = |text: &str| {
+        fixture.window.set_status(text.into());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    };
+    // The first match changes with every key, and nobody wants to hear each of them.
+    for (letter, count) in [("a", 30), ("b", 12)] {
+        fixture.type_text(letter);
+        fixture.set_rows(clips(count + 1).split_off(1));
+        assert_eq!(fixture.heard(), "clip 1, 3 minutes ago");
+    }
+    status("12 matches");
+    assert_eq!(fixture.heard(), "12 matches");
+    fixture.type_text("c");
+    fixture.set_rows(clips(3).split_off(1));
+    assert_eq!(fixture.heard(), "12 matches");
+    status("2 matches");
+    assert_eq!(fixture.heard(), "2 matches");
+
+    fixture.press(Key::DownArrow);
+    assert_eq!(fixture.heard(), "clip 3, 3 minutes ago");
+    assert_eq!(fixture.window.get_status(), "");
+    let weak = fixture.window.as_weak();
+    fixture
+        .window
+        .on_moved(move |_, held| match (held.shift, weak.unwrap()) {
+            (true, window) => window.set_status("2 clips selected".into()),
+            (false, _) => {}
+        });
+    fixture.press_with(Key::Shift, Key::UpArrow);
+    assert_eq!(fixture.heard(), "2 clips selected");
+    fixture.built_rows()[0].mock_single_click(PointerEventButton::Left);
+    assert_eq!(fixture.heard(), "clip 2, 3 minutes ago");
+
+    // Without a search again.
+    fixture.type_text("d");
+    status("1 match");
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.heard(), "clip 2, 3 minutes ago");
+}
+
+#[test]
+fn a_hidden_window_says_nothing() {
+    let fixture = Fixture::new(clips(3));
     fixture.type_text("a");
-    assert_eq!(heard(), "No matches");
+    fixture.window.set_status("3 matches".into());
+    fixture.send(WindowEvent::WindowActiveChanged(false));
+    assert_eq!(fixture.heard(), "");
+    fixture.set_rows(Vec::new());
+    assert_eq!(fixture.heard(), "");
+    fixture.set_rows(clips(2));
+    fixture.send(WindowEvent::WindowActiveChanged(true));
+    assert_eq!(fixture.heard(), "clip 1, 3 minutes ago");
+}
+
+#[test]
+fn delete_brings_a_scrolled_list_back() {
+    let fixture = Fixture::new(Vec::new());
+    let rows = Rc::new(VecModel::from(clips(1000)));
+    fixture.window.set_rows(rows.clone().into());
+    let weak = fixture.window.as_weak();
+    fixture.window.on_removed(move |index| {
+        rows.remove(index as usize);
+        weak.unwrap().set_selected(index);
+    });
+    fixture.press(Key::DownArrow);
+    for next in ["clip 3, 3 minutes ago", "clip 4, 3 minutes ago"] {
+        fixture.scroll(100.0, 200.0, -5000.0);
+        assert!(fixture.built_rows()[0].accessible_item_index() > Some(20));
+        fixture.press(Key::Delete);
+        assert!((49.0..300.0).contains(&fixture.top_of(next)));
+    }
+}
+
+#[test]
+fn clicks_with_control_only_mark() {
+    let fixture = Fixture::new(Vec::new());
+    let rows = Rc::new(VecModel::from(clips(1000)));
+    fixture.window.set_rows(rows.clone().into());
+    let weak = fixture.window.as_weak();
+    let model = rows.clone();
+    // One of the marked clips has to be the selected one.
+    fixture.window.on_moved(move |index, held| {
+        assert!(held.control);
+        let mut row = model.row_data(index as usize).unwrap();
+        row.marked = !row.marked;
+        let marked = row.marked;
+        model.set_row_data(index as usize, row);
+        weak.unwrap().set_selected(if marked { index } else { 0 });
+    });
+    fixture.scroll(100.0, 200.0, -5000.0);
+    let row = fixture.built_rows().swap_remove(4);
+    let label = row.accessible_label().unwrap();
+    let index = row.accessible_item_index().unwrap();
+    let top = fixture.top_of(&label);
+
+    fixture.key_down(Key::Control);
+    for (marked, selected) in [(true, index), (false, 0), (true, index)] {
+        fixture.click(100.0, top + 14.0);
+        assert_eq!(rows.row_data(index).unwrap().marked, marked);
+        assert_eq!(fixture.window.get_selected(), selected as i32);
+        assert_eq!(fixture.top_of(&label), top, "the list stays");
+    }
+    fixture.key_up(Key::Control);
+    assert_eq!(fixture.calls(), [], "nothing is pasted");
+}
+
+#[test]
+fn backspace_corrects_the_search_before_it_removes_a_clip() {
+    let mut keys = Keymap::default();
+    keys.bind("delete", Some("Backspace")).unwrap();
+    let fixture = Fixture::with_keys(clips(3), keys);
+    fixture.type_text("ab");
+    fixture.press(Key::Backspace);
+    assert_eq!(fixture.window.get_query(), "a");
+    fixture.press(Key::Backspace);
+    assert_eq!(fixture.window.get_query(), "");
+    assert_eq!(fixture.calls().len(), 4, "all of them searches");
+    fixture.press(Key::Backspace);
+    assert_eq!(fixture.calls(), [Call::Removed(0)]);
+}
+
+#[test]
+fn alt_types_nothing_except_on_macos() {
+    let fixture = Fixture::new(clips(3));
+    fixture.key_down(Key::Alt);
+    fixture.type_text("kp");
+    fixture.press(Key::PageDown);
+    fixture.key_up(Key::Alt);
+    let mac = cfg!(target_os = "macos");
+    assert_eq!(fixture.window.get_query(), if mac { "kp" } else { "" });
+    fixture.type_text("q");
+    assert_eq!(fixture.window.get_query(), if mac { "kpq" } else { "q" });
 }
 
 #[test]

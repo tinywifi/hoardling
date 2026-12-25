@@ -2,10 +2,10 @@
 
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewKind};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter, update_timers_and_animations};
+use slint::platform::{Platform, WindowAdapter, WindowEvent, update_timers_and_animations};
 use slint::{
-    ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel, SharedPixelBuffer,
-    VecModel,
+    ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
+    SharedPixelBuffer, VecModel,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::rc::Rc;
@@ -64,28 +64,48 @@ fn a_hidden_window_lets_go_of_what_it_showed() {
     let window = MainWindow::new().unwrap();
     screen.0.set_size(PhysicalSize::new(720, 440));
 
-    let mut thumbnail = SharedPixelBuffer::new(32, 20);
-    let mut image = SharedPixelBuffer::new(64, 40);
-    let row = ClipRow {
-        line: "Image".into(),
-        thumbnail: Image::from_rgb8(thumbnail.clone()),
-        ..Default::default()
+    let show = |thumbnail: &SharedPixelBuffer<Rgb8Pixel>, image: &SharedPixelBuffer<Rgb8Pixel>| {
+        let row = ClipRow {
+            thumbnail: Image::from_rgb8(thumbnail.clone()),
+            ..Default::default()
+        };
+        window.set_rows(ModelRc::new(VecModel::from(vec![row; 200])));
+        window.set_preview(PreviewData {
+            kind: PreviewKind::Image,
+            image: Image::from_rgb8(image.clone()),
+            ..Default::default()
+        });
+        window.show().unwrap();
+        screen.draw();
     };
-    window.set_rows(ModelRc::new(VecModel::from(vec![row])));
-    window.set_preview(PreviewData {
-        kind: PreviewKind::Image,
-        image: Image::from_rgb8(image.clone()),
-        ..Default::default()
-    });
-    window.show().unwrap();
+    let pixels = || {
+        (
+            SharedPixelBuffer::new(32, 20),
+            SharedPixelBuffer::new(64, 40),
+        )
+    };
+    // The check has to see that these are held. It makes a copy of them, so others go on from here.
+    let (mut thumbnail, mut image) = pixels();
+    show(&thumbnail, &image);
+    assert!(!is_free(&mut thumbnail) && !is_free(&mut image));
+
+    let (mut thumbnail, mut image) = pixels();
+    show(&thumbnail, &image);
+    // A list that a person has scrolled does not go back to its selection by itself.
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(100.0, 200.0),
+            delta_x: 0.0,
+            delta_y: -1500.0,
+        });
     screen.draw();
-    assert!(!is_free(&mut thumbnail.clone()) && !is_free(&mut image.clone()));
 
     window.hide().unwrap();
     window.set_rows(ModelRc::default());
     window.set_preview(PreviewData::default());
     update_timers_and_animations();
-    assert!(is_free(&mut thumbnail), "the thumbnail is still held");
+    assert!(is_free(&mut thumbnail), "the thumbnails are still held");
     assert!(is_free(&mut image), "the preview is still held");
 
     let show = |text: &str| {

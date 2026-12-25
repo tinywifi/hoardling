@@ -10,6 +10,8 @@ export struct ClipRow {
     // "14" and "m". Separate so that digits line up whatever the unit.
     age: string,
     age-unit: string,
+    // "14 minutes ago", for screen readers.
+    spoken-age: string,
     line: string,
     // The same as in the preview of the clip.
     kind: PreviewKind,
@@ -267,7 +269,12 @@ component Clip inherits Rectangle {
         property <KeyboardModifiers> held;
         pointer-event(event) => { self.held = event.modifiers; }
         clicked => { root.picked(self.held); }
-        double-clicked => { root.chosen(); }
+        double-clicked => {
+            // Two quick clicks with these mark a clip and take it out again.
+            if !self.held.control && !self.held.shift {
+                root.chosen();
+            }
+        }
     }
 }
 
@@ -473,6 +480,10 @@ export component MainWindow inherits Window {
     // "12 / 140" for a search and "140" otherwise, or empty. The app writes it, because a search may
     // stop counting: "200+ / 14,000".
     in property <string> count;
+    // What a screen reader is told instead of the selected clip while it is not empty: "12 matches" half
+    // a second after the last key of a search, and "3 clips selected" when the marks change. Moving on
+    // with an arrow key or the mouse empties it.
+    in-out property <string> status;
     in property <PreviewData> preview;
     // The room for an image in pixels of the screen. Larger ones are best scaled down beforehand.
     out property <physical-length> preview-width: max(0px, preview-pane.measure);
@@ -510,6 +521,11 @@ export component MainWindow inherits Window {
     // How many rows the list has built so far, and the same once they have their place.
     property <int> built;
     property <int> placed;
+    // A person is typing a search. The first match changes with every key, so a screen reader is told
+    // `kept-news` until the app sets the status.
+    property <bool> typing;
+    property <string> kept-news;
+    property <string> news: !root.status.is-empty ? root.status : root.has-selection ? root.label-of(root.rows[root.selected]) : root.nothing;
     // What stands in for the list while it is empty. A notice may say that the search itself is wrong.
     property <string> nothing: root.rows.length > 0 ? "" : root.query.is-empty ? @tr("Nothing copied yet") : root.notice.is-empty ? @tr("No matches") : "";
 
@@ -524,7 +540,16 @@ export component MainWindow inherits Window {
     default-font-size: Theme.body;
     forward-focus: input;
 
-    changed rows => { root.show-selection(); }
+    changed rows => {
+        // Without rows there is no place to stay at, and the list then lets go of all it has built.
+        root.follow = root.follow || root.rows.length == 0;
+        root.show-selection();
+    }
+    changed status => {
+        if !root.status.is-empty {
+            root.typing = false;
+        }
+    }
     changed built => { root.placed = root.built; }
     changed selected => { root.show-selection(); }
     changed preview-width => { root.preview-resized(); }
@@ -602,6 +627,8 @@ export component MainWindow inherits Window {
             if root.has-selection {
                 root.follow = true;
                 root.removed(root.selected);
+                // Often neither the rows nor the number of the selected one have changed.
+                root.show-selection();
             }
             return true;
         }
@@ -611,6 +638,7 @@ export component MainWindow inherits Window {
             } else {
                 root.query = "";
                 root.follow = true;
+                root.drop-status();
                 root.search("");
             }
             return true;
@@ -623,10 +651,11 @@ export component MainWindow inherits Window {
     }
 
     pure function label-of(clip: ClipRow) -> string {
+        let line = clip.kind == PreviewKind.image ? @tr("Image, {}", clip.line) : clip.line;
         if clip.pinned {
-            return @tr("{}, {}{}, kept", clip.line, clip.age, clip.age-unit);
+            return @tr("{}, {}, kept", line, clip.spoken-age);
         }
-        return @tr("{}, {}{}", clip.line, clip.age, clip.age-unit);
+        return @tr("{}, {}", line, clip.spoken-age);
     }
 
     function show-selection() {
@@ -650,6 +679,7 @@ export component MainWindow inherits Window {
         // Nothing may move under the pointer, or a double click would hit two rows.
         root.follow = false;
         root.control-held = false;
+        root.drop-status();
         root.selected = index;
         root.moved(index, modifiers);
     }
@@ -658,10 +688,16 @@ export component MainWindow inherits Window {
         if root.rows.length > 0 {
             root.selected = (root.selected + by).clamp(0, root.rows.length - 1);
             root.follow = true;
+            root.drop-status();
             root.show-selection();
             root.moved(root.selected, { shift: extend });
         }
         return true;
+    }
+
+    function drop-status() {
+        root.typing = false;
+        root.status = "";
     }
 
     // One row stays in view as a landmark.
@@ -695,10 +731,16 @@ export component MainWindow inherits Window {
         if event.text == Key.Delete && alone && (input.has-selection || root.text-follows-cursor()) {
             return reject;
         }
+        // Whoever removes clips with this key still corrects a search with it.
+        if event.text == Key.Backspace && alone && !root.query.is-empty {
+            return reject;
+        }
         root.held-down = event.repeat;
         let done = root.key(event.text, event.modifiers);
         root.held-down = false;
-        return done ? accept : reject;
+        // Only macOS types other characters with this key. AltGr is not reported as Alt.
+        let types-nothing = event.modifiers.alt && !event.modifiers.control && Platform.os != OperatingSystemType.macos;
+        return done || types-nothing ? accept : reject;
     }
 
     VerticalLayout {
@@ -738,6 +780,12 @@ export component MainWindow inherits Window {
                 accessible-label: @tr("Search clips");
                 edited => {
                     root.follow = true;
+                    if self.text.is-empty {
+                        root.drop-status();
+                    } else if !root.typing {
+                        root.kept-news = root.news;
+                        root.typing = true;
+                    }
                     root.search(self.text);
                 }
                 key-pressed(event) => { return root.handle(event); }
@@ -751,6 +799,7 @@ export component MainWindow inherits Window {
                     root.follow = true;
                     if !self.has-focus {
                         root.control-held = false;
+                        root.drop-status();
                         root.dismissed();
                     }
                 }
@@ -920,7 +969,8 @@ export component MainWindow inherits Window {
         width: 1px;
         height: 1px;
         accessible-role: text;
-        accessible-label: root.has-selection ? root.label-of(root.rows[root.selected]) : root.nothing;
+        // A hidden window has no focus. It would report every row that the app clears.
+        accessible-label: !input.has-focus ? "" : root.typing && root.rows.length > 0 ? root.kept-news : root.news;
         accessible-live-region: polite;
     }
 
