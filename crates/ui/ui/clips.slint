@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { Theme, LookName } from "theme.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 import { Label, QuietLabel } from "parts.slint";
 import { TextTools } from "text.slint";
@@ -160,6 +160,10 @@ export global Clips {
     in-out property <int> scrolls;
     in-out property <int> scroll-pages;
     in-out property <int> scroll-lines;
+    in-out property <bool> wants-preview: true;
+    out property <bool> newest-at-bottom: Theme.look == LookName.still;
+    out property <bool> search-bottom: root.newest-at-bottom || Theme.look == LookName.inset;
+    out property <length> search-height: Theme.look == LookName.still ? 60px : Theme.look == LookName.inset ? 40px : 48px;
     in-out property <length> search-left;
     in-out property <length> search-right;
 

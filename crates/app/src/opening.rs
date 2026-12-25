@@ -56,6 +56,9 @@ impl Places {
                 LookName::Sheet => "",
                 LookName::Menu => "menu ",
                 LookName::Workbench => "workbench ",
+                LookName::Glide => "glide ",
+                LookName::Still => "still ",
+                LookName::Inset => "inset ",
             };
             let (corner, name) = (last.corner, &last.monitor);
             format!(
@@ -188,6 +191,9 @@ impl Kept {
         let (look, line) = match line.split_once(' ')? {
             ("menu", rest) => (LookName::Menu, rest),
             ("workbench", rest) => (LookName::Workbench, rest),
+            ("glide", rest) => (LookName::Glide, rest),
+            ("still", rest) => (LookName::Still, rest),
+            ("inset", rest) => (LookName::Inset, rest),
             _ => (LookName::Sheet, line),
         };
         let mut parts = line.splitn(5, ' ');
@@ -209,13 +215,16 @@ fn normal(look: LookName) -> Size<Logical> {
         LookName::Sheet => Size::new(720.0, 440.0),
         LookName::Menu => Size::new(380.0, 460.0),
         LookName::Workbench => Size::new(860.0, 528.0),
+        LookName::Glide => Size::new(680.0, 580.0),
+        LookName::Still => Size::new(492.0, 426.0),
+        LookName::Inset => Size::new(380.0, 368.0),
     }
 }
 
 fn least(look: LookName) -> Size<Logical> {
     match look {
-        LookName::Sheet => Size::new(480.0, 260.0),
-        LookName::Menu => Size::new(380.0, 260.0),
+        LookName::Sheet | LookName::Glide | LookName::Still => Size::new(480.0, 260.0),
+        LookName::Menu | LookName::Inset => Size::new(380.0, 260.0),
         LookName::Workbench => Size::new(640.0, 260.0),
     }
 }

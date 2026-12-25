@@ -656,7 +656,12 @@ fn changing_look_keeps_the_search_and_picks() {
     let window = &fixture.window;
     fixture.type_text("note");
     window.set_selected(17);
-    for look in [LookName::Menu, LookName::Sheet] {
+    for look in [
+        LookName::Menu,
+        LookName::Still,
+        LookName::Inset,
+        LookName::Sheet,
+    ] {
         window.global::<Theme>().set_look(look);
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(10));
         assert!(window.get_searching());
@@ -664,6 +669,13 @@ fn changing_look_keeps_the_search_and_picks() {
         assert_eq!(window.get_selected(), 17);
         assert!(window.get_rows().row_data(17).unwrap().marked);
         assert_eq!(window.get_preview_width() > 0.0, look == LookName::Sheet);
+        let search = ElementHandle::find_by_accessible_label(window, "Search clips")
+            .next()
+            .unwrap();
+        assert_eq!(
+            search.absolute_position().y > 200.,
+            matches!(look, LookName::Still | LookName::Inset)
+        );
         assert_eq!(fixture.with_role(AccessibleRole::List).len(), 1);
         assert!(
             fixture
@@ -672,6 +684,25 @@ fn changing_look_keeps_the_search_and_picks() {
                 .any(|r| r.accessible_item_index() == Some(17))
         );
     }
+}
+
+#[test]
+fn still_moves_towards_older_clips_on_up() {
+    let fixture = Fixture::new(clips(40));
+    fixture.window.global::<Theme>().set_look(LookName::Still);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(5));
+    let run = |command: &str| {
+        fixture.window.invoke_run(command.into());
+        fixture.window.get_selected()
+    };
+    assert_eq!(run("up"), 1);
+    assert!(run("page-up") > 1);
+    assert_eq!(run("page-down"), 1);
+    assert_eq!(run("first"), 39);
+    assert_eq!(run("down"), 38);
+    assert_eq!(run("last"), 0);
+    assert_eq!(run("paste-row:1"), 0);
+    assert_eq!(fixture.calls(), [Call::Chosen(0, false)]);
 }
 
 #[test]

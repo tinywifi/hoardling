@@ -203,9 +203,9 @@ export component MainWindow inherits Window {
     property <string> news: !root.status.is-empty ? root.status : root.has-selection ? Clips.label-of(root.rows[root.selected]) : Clips.nothing;
 
     title: "Hoardling";
-    preferred-width: Theme.look == LookName.menu ? 380px : Theme.look == LookName.workbench ? 860px : 720px;
-    preferred-height: Theme.look == LookName.menu ? 460px : Theme.look == LookName.workbench ? 528px : 440px;
-    min-width: Theme.look == LookName.menu ? 380px : Theme.look == LookName.workbench ? 640px : 480px;
+    preferred-width: Theme.look == LookName.menu ? 380px : Theme.look == LookName.workbench ? 860px : Theme.look == LookName.glide ? 680px : Theme.look == LookName.still ? 492px : Theme.look == LookName.inset ? 380px : 720px;
+    preferred-height: Theme.look == LookName.menu ? 460px : Theme.look == LookName.workbench ? 528px : Theme.look == LookName.glide ? 580px : Theme.look == LookName.still ? 426px : Theme.look == LookName.inset ? 368px : 440px;
+    min-width: Theme.look == LookName.menu || Theme.look == LookName.inset ? 380px : Theme.look == LookName.workbench ? 640px : 480px;
     min-height: 260px;
     no-frame: true;
     resize-border-width: 5px;
@@ -239,6 +239,8 @@ export component MainWindow inherits Window {
     // Like the texts of the preview, in a hidden window.
     changed news => { }
     changed selected => { root.show-selection(); }
+    property <bool> wants-preview: Clips.wants-preview;
+    changed wants-preview => { root.preview-resized(); }
     changed preview-width => { root.preview-resized(); }
     changed preview-height => {
         root.preview-resized();
@@ -383,7 +385,7 @@ export component MainWindow inherits Window {
 
     function move(by: int, extend: bool) -> bool {
         if root.rows.length > 0 {
-            root.selected = (root.selected + by).clamp(0, root.rows.length - 1);
+            root.selected = (root.selected + (Clips.newest-at-bottom ? -by : by)).clamp(0, root.rows.length - 1);
             Clips.follow = true;
             Clips.drop-status();
             root.show-selection();
@@ -452,9 +454,11 @@ export component MainWindow inherits Window {
         // What nothing on a screen has taken. The search field and the button ask for themselves.
         key-pressed(event) => { return !root.focused && root.take(event) ? accept : reject; }
 
-        VerticalLayout {
-            Rectangle {
-                height: 48px;
+        Rectangle {
+            property <bool> below: Frame.shown == Screen.clips && Clips.search-bottom;
+            search-bar := Rectangle {
+                height: Frame.shown == Screen.clips ? Clips.search-height : 48px;
+                y: parent.below ? parent.height - self.height : 0px;
 
                 WindowMoveArea { }
 
@@ -574,107 +578,112 @@ export component MainWindow inherits Window {
                 }
             }
 
-            Rectangle {
-                height: 1px;
-                background: Theme.line;
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-
-                if Theme.look == LookName.sheet: SheetPage {
-                    visible: Frame.shown == Screen.clips;
-                }
-                if Theme.look != LookName.sheet: MenuPage {
-                    visible: Frame.shown == Screen.clips;
+            VerticalLayout {
+                y: parent.below ? 0px : search-bar.height;
+                height: parent.height - search-bar.height;
+                width: parent.width;
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
                 }
 
-                if Frame.shown != Screen.clips: Calm {
-                    page: Frame.turn;
+                Rectangle {
+                    vertical-stretch: 1;
 
-                    if Frame.shown == Screen.commands: CommandsScreen { init => { self.open(); } }
-                    if Frame.shown == Screen.groups: GroupsScreen {
-                        search => { root.focus-search(); }
-                        init => { self.open(); }
+                    if Theme.look == LookName.sheet: SheetPage {
+                        visible: Frame.shown == Screen.clips;
                     }
-                    if Frame.shown == Screen.text: TextScreen {
-                        active: input.has-focus;
-                        finished => { root.focus-search(); }
-                        init => { self.open(); }
+                    if Theme.look != LookName.sheet: MenuPage {
+                        visible: Frame.shown == Screen.clips;
                     }
-                    if Frame.shown == Screen.settings: SettingsScreen {
-                        property <int> asks: Frame.asks;
 
-                        function go() {
-                            if !Frame.at.is-empty {
-                                self.open-at(Frame.section, Frame.at);
+                    if Frame.shown != Screen.clips: Calm {
+                        page: Frame.turn;
+
+                        if Frame.shown == Screen.commands: CommandsScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.groups: GroupsScreen {
+                            search => { root.focus-search(); }
+                            init => { self.open(); }
+                        }
+                        if Frame.shown == Screen.text: TextScreen {
+                            active: input.has-focus;
+                            finished => { root.focus-search(); }
+                            init => { self.open(); }
+                        }
+                        if Frame.shown == Screen.settings: SettingsScreen {
+                            property <int> asks: Frame.asks;
+
+                            function go() {
+                                if !Frame.at.is-empty {
+                                    self.open-at(Frame.section, Frame.at);
+                                }
                             }
-                        }
 
-                        init => {
-                            self.open();
-                            self.go();
-                        }
-                        changed asks => { self.go(); }
-                    }
-                    if Frame.shown == Screen.rules: RulesScreen { init => { self.open(); } }
-                    if Frame.shown == Screen.keys: KeysScreen { init => { self.open(); } }
-                    if Frame.shown == Screen.scripts: ScriptsScreen { init => { self.open(); } }
-                    if Frame.shown == Screen.editor: EditorScreen {
-                        property <int> asks: Frame.asks;
-
-                        function go() {
-                            if Frame.at == "find" {
-                                self.find();
+                            init => {
+                                self.open();
+                                self.go();
                             }
+                            changed asks => { self.go(); }
                         }
+                        if Frame.shown == Screen.rules: RulesScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.keys: KeysScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.scripts: ScriptsScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.editor: EditorScreen {
+                            property <int> asks: Frame.asks;
 
-                        init => {
-                            self.open();
-                            self.go();
+                            function go() {
+                                if Frame.at == "find" {
+                                    self.find();
+                                }
+                            }
+
+                            init => {
+                                self.open();
+                                self.go();
+                            }
+                            changed asks => { self.go(); }
                         }
-                        changed asks => { self.go(); }
+                        if Frame.shown == Screen.compare: CompareScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.qr: QrScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.status: StatusScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.sync: SyncScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.transfer: TransferScreen { init => { self.open(); } }
+                        if Frame.shown == Screen.unlock: UnlockScreen { init => { self.open(); } }
                     }
-                    if Frame.shown == Screen.compare: CompareScreen { init => { self.open(); } }
-                    if Frame.shown == Screen.qr: QrScreen { init => { self.open(); } }
-                    if Frame.shown == Screen.status: StatusScreen { init => { self.open(); } }
-                    if Frame.shown == Screen.sync: SyncScreen { init => { self.open(); } }
-                    if Frame.shown == Screen.transfer: TransferScreen { init => { self.open(); } }
-                    if Frame.shown == Screen.unlock: UnlockScreen { init => { self.open(); } }
                 }
-            }
 
-            Rectangle {
-                height: 1px;
-                background: Theme.line;
-            }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
 
-            Rectangle {
-                min-height: 32px;
-                vertical-stretch: 0;
+                Rectangle {
+                    min-height: 32px;
+                    vertical-stretch: 0;
 
-                WindowMoveArea { }
+                    WindowMoveArea { }
 
-                HorizontalLayout {
-                    padding-left: Theme.edge;
-                    padding-right: 2 * Theme.gap;
+                    HorizontalLayout {
+                        padding-left: Theme.edge;
+                        padding-right: 2 * Theme.gap;
 
-                    if !root.notice.is-empty: Label {
-                        text: root.notice;
-                        font-size: Theme.small;
-                        wrap: word-wrap;
-                        accessible-live-region: polite;
-                    }
+                        if !root.notice.is-empty: Label {
+                            text: root.notice;
+                            font-size: Theme.small;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
 
-                    if root.notice.is-empty: room := Rectangle {
-                        HorizontalLayout {
-                            x: 0;
-                            width: self.preferred-width;
-                            spacing: 2 * Theme.gap;
+                        if root.notice.is-empty: room := Rectangle {
+                            HorizontalLayout {
+                                x: 0;
+                                width: self.preferred-width;
+                                spacing: 2 * Theme.gap;
 
-                            for shown in root.keys: KeyHelp {
-                                hint: shown;
-                                visible: self.x + self.width <= room.width;
+                                for shown in root.keys: KeyHelp {
+                                    hint: shown;
+                                    visible: self.x + self.width <= room.width;
+                                }
                             }
                         }
                     }
