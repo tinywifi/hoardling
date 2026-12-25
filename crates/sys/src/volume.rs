@@ -146,13 +146,14 @@ pub fn lends_rights() -> bool {
 /// The file may be open at the time, also without sharing. On Windows, what is on
 /// another computer is refused like a drive that cannot keep files private.
 ///
-/// While this process lends rights, a link and what is not private already are errors.
-pub fn make_private(path: &Path, links: Links) -> Result<(), NotPrivate> {
-    make_private_as(path, links, lends_rights())
+/// A link is an error, because Windows would close the link and not the place it leads to. While
+/// this process lends rights, what is not private already is one too.
+pub fn make_private(path: &Path) -> Result<(), NotPrivate> {
+    make_private_as(path, lends_rights())
 }
 
-fn make_private_as(path: &Path, links: Links, lends_rights: bool) -> Result<(), NotPrivate> {
-    if (lends_rights || links == Links::Refuse) && path.symlink_metadata()?.is_symlink() {
+fn make_private_as(path: &Path, lends_rights: bool) -> Result<(), NotPrivate> {
+    if path.symlink_metadata()?.is_symlink() {
         return Err(NotPrivate::Link);
     }
     if !takes_our_rules(path)? {
@@ -432,7 +433,7 @@ mod tests {
             std::fs::write(file, "x").unwrap();
         }
         assert_eq!(of(&folder), Access::Open);
-        make_private(&folder, Links::Refuse).unwrap();
+        make_private(&folder).unwrap();
         assert_eq!(of(&folder), Access::Private);
         // Windows lets others open a file by its path, whatever the folder says.
         #[cfg(windows)]
@@ -443,18 +444,16 @@ mod tests {
     }
 
     #[test]
-    fn a_link_is_refused_or_followed_as_asked() {
+    fn a_link_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let (real, at) = (dir.path().join("real"), dir.path().join("link"));
         std::fs::create_dir(&real).unwrap();
         open_up(&real);
         link(&real, &at);
-        let refused = make_private(&at, Links::Refuse).unwrap_err();
+        let refused = make_private(&at).unwrap_err();
         assert!(matches!(refused, NotPrivate::Link), "{refused:?}");
         assert_eq!(of(&real), Access::Open);
         assert_eq!(access(&at, Links::Follow).unwrap(), Access::Open);
-        make_private(&at, Links::Follow).unwrap();
-        assert_eq!(of(&real), Access::Private);
     }
 
     // The folder of somebody else must not change because a link to it is in ours.
@@ -469,7 +468,7 @@ mod tests {
         let file = other.join("file");
         std::fs::write(&file, "x").unwrap();
         link(&other, &folder.join("link"));
-        make_private(&folder, Links::Refuse).unwrap();
+        make_private(&folder).unwrap();
         assert_eq!((of(&other), of(&file)), (Access::Open, Access::Open));
         assert_eq!(of(&folder.join("link")), Access::Private);
     }
@@ -485,7 +484,7 @@ mod tests {
         let file = options.open(&path).unwrap();
         open_up(&path);
         assert_eq!(of(&path), Access::Open);
-        make_private(&path, Links::Refuse).unwrap();
+        make_private(&path).unwrap();
         assert_eq!(of(&path), Access::Private);
         drop(file);
     }
@@ -515,7 +514,7 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         for (before, after) in [(0o755, 0o700), (0o644, 0o600), (0o444, 0o400)] {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(before)).unwrap();
-            make_private(&path, Links::Refuse).unwrap();
+            make_private(&path).unwrap();
             assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, after);
         }
     }
@@ -531,7 +530,7 @@ mod tests {
         std::fs::write(&old, "").unwrap();
         #[cfg(windows)]
         assert_eq!(of(&old), Access::Open);
-        make_private(&old, Links::Refuse).unwrap();
+        make_private(&old).unwrap();
         create_private_file(&new).unwrap();
         create_private_dir(&folder).unwrap();
         for path in [&old, &new, &folder] {
@@ -551,7 +550,7 @@ mod tests {
         // On Unix only root could, and nothing that Hoardling makes needs it there.
         #[cfg(windows)]
         {
-            make_private(&folder, Links::Refuse).unwrap();
+            make_private(&folder).unwrap();
             assert_eq!(of(&folder), Access::Private);
         }
     }
@@ -567,13 +566,11 @@ mod tests {
         std::fs::create_dir(&open).unwrap();
         open_up(&open);
         link(&ours, &at);
-        for links in [Links::Follow, Links::Refuse] {
-            make_private_as(&ours, links, true).unwrap();
-            let refused = make_private_as(&open, links, true).unwrap_err();
-            assert!(refused.to_string().contains("open"), "{refused}");
-            let refused = make_private_as(&at, links, true).unwrap_err();
-            assert!(matches!(refused, NotPrivate::Link), "{refused:?}");
-        }
+        make_private_as(&ours, true).unwrap();
+        let refused = make_private_as(&open, true).unwrap_err();
+        assert!(refused.to_string().contains("open"), "{refused}");
+        let refused = make_private_as(&at, true).unwrap_err();
+        assert!(matches!(refused, NotPrivate::Link), "{refused:?}");
         assert_eq!(of(&open), Access::Open);
 
         // What is new gets the permissions of its place, and is not kept if others can open it.
@@ -607,7 +604,7 @@ mod tests {
                 }
             });
             for _ in 0..5000 {
-                let _ = make_private_as(&key, Links::Refuse, true);
+                let _ = make_private_as(&key, true);
             }
             done.store(true, Relaxed);
         });
@@ -620,7 +617,7 @@ mod tests {
         let missing = dir.path().join("missing");
         for links in [Links::Follow, Links::Refuse] {
             assert!(access(&missing, links).is_err());
-            assert!(make_private(&missing, links).is_err());
         }
+        assert!(make_private(&missing).is_err());
     }
 }
