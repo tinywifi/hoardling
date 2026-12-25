@@ -78,7 +78,8 @@ pub struct Source {
     pub remote: bool,
 }
 
-/// Everywhere but in patterns, `*` and `?` stand for any letters and case does not matter.
+/// Everywhere but in patterns, `*` and `?` stand for any letters, case does not matter
+/// and `ß` counts as `ss`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleSpec {
@@ -110,7 +111,8 @@ pub struct RuleSpec {
 pub struct PatternSpec {
     /// A regular expression. The line break at the end of a copy is not looked
     /// at, so that `$` fits in front of it. Letters that nobody sees, such as soft
-    /// hyphens, count only for patterns that name them.
+    /// hyphens, count only for patterns that name them. `(?i)` does not take `ß` for
+    /// `SS`, `i` for `İ` or `ı` for `I`, so a pattern has to name both.
     pub pattern: String,
     /// The pattern is also tried when nobody can tell which app it was, and on
     /// copies from another device.
@@ -815,13 +817,14 @@ fn find_phrases<'a>(
 
 // Edge has a zero-width space in its window titles, some apps use spaces that do
 // not break, and macOS can give an accent as a letter of its own. The dots of the
-// Turkish `İ` and `ı` get lost between small and capital letters.
+// Turkish `İ` and `ı` get lost between small and capital letters, and so does `ß`.
 fn letters(text: &str) -> Vec<char> {
     let mut letters = Vec::with_capacity(text.len());
     for c in text.to_lowercase().nfc() {
         match c {
             '\u{307}' if letters.last() == Some(&'i') => {}
             'ı' => letters.push('i'),
+            'ß' => letters.extend(['s', 's']),
             '\u{2010}' | '\u{2011}' => letters.push('-'),
             c if c.is_whitespace() => letters.push(' '),
             c if markup::is_invisible(c) => {}
@@ -2375,6 +2378,7 @@ mod tests {
         ));
         assert!(skips("a - b", "\u{2068}a\u{2069} -\u{2060} b"));
         assert!(skips("e-mail", "My E\u{2011}Mail"));
+        assert!(skips("Großbank", "GROSSBANK") && skips("GROSSBANK", "Großbank"));
         for rule in ["iş bankası", "İş Bankası", "İŞ BANKASI"] {
             assert!(skips(rule, "Giriş - İş Bankası"), "{rule}");
         }
