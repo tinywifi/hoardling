@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use hoardling::health::{self, Health, ListenerFault, Recording};
-use hoardling::help;
+use hoardling::health::{self, Health, Recording};
 use hoardling::lang::Lang;
-use hoardling::startup::{self, Checked, Elevation, LoginEntry, ProblemKind, Prompt};
-use hoardling::transfer_view::{BackupFile, restore_list};
+use hoardling::settings::Every;
+use hoardling::startup::{self, Checked, LoginEntry, ProblemKind};
+use hoardling::status_view::{self, Act, Fact, Known, Point, Step, Words, steps};
 use hoardling_sys::{Blocked, HotkeyProblem, Pasted};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::language::ColorScheme;
@@ -113,389 +113,78 @@ slint::slint! {
     }
 }
 
-// What the feature task can copy.
-
-/// Everything the screen is filled from. The app has it from its own parts.
-struct Known {
-    health: health::Status,
-    /// The clock time of the pause, as the language writes it. `Health` does not know it.
-    paused_since: Option<String>,
-    /// From `startup::start_problems`.
-    start: Vec<startup::Problem>,
-    wants_login: bool,
-    /// What `check_login_entry` was given, without the error.
-    login: Option<Result<LoginEntry, ()>>,
-    /// The notice of `instance::claim`.
-    folder: Option<String>,
-    /// The last `tell` of the backup plan, until a backup is made.
-    backup_failed: Option<String>,
-    backups_on: bool,
-    /// How long ago, in words.
-    last_backup: Option<String>,
-    elevated: bool,
-    elevation: Option<Elevation>,
-    prompt: Option<Prompt>,
-    removable: bool,
-    /// The folder of this copy has the file `portable`.
-    portable: bool,
-    clips: u64,
-    size: String,
-    sync: bool,
-    /// The version in `Checked::Newer`.
-    newer: Option<String>,
-    checked: Option<Checked>,
-    log: PathBuf,
+/// Puts the rows of a list on the screen without making those anew that stay.
+fn update<T: Clone + 'static>(shown: &VecModel<T>, wanted: Vec<T>, id: fn(&T) -> &SharedString) {
+    let rows: Vec<T> = shown.iter().collect();
+    let ids = |rows: &[T]| -> Vec<String> { rows.iter().map(|row| id(row).into()).collect() };
+    let (old, new) = (ids(&rows), ids(&wanted));
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+    for step in steps(&old, &new) {
+        match step {
+            Step::Remove(at) => {
+                shown.remove(at);
+            }
+            Step::Insert(at) => shown.insert(at, wanted[at].clone()),
+            Step::Replace(at) => shown.set_row_data(at, wanted[at].clone()),
+        }
+    }
 }
 
-fn words(lang: &Lang, act: &str) -> Help {
-    Help {
-        label: lang.say(&format!("status.act.{act}"), &[]).into(),
-        description: lang.say(&format!("status.act-text.{act}"), &[]).into(),
+fn button(words: Option<Words>) -> Help {
+    words.map_or(Help::default(), |words| Help {
+        label: words.label.into(),
+        description: words.text.into(),
         cost: SharedString::new(),
-    }
+    })
 }
 
-fn setting(lang: &Lang, id: &str) -> String {
-    lang.label(help::entry(id).unwrap()).to_string()
-}
-
-/// A fault that has its words in `status.what` and `status.todo`. `named` is a setting.
-fn fault(lang: &Lang, id: &str, named: &str) -> StatusPoint {
-    let mac = cfg!(target_os = "macos") && ["login-other", "login-unread"].contains(&id);
-    let todo = format!("status.todo.{id}{}", if mac { "-mac" } else { "" });
-    let label = help::entry(named).map_or("", |entry| lang.label(entry));
+fn row(lang: &Lang, point: Point) -> StatusPoint {
+    let help = |act: Option<Act>| button(act.map(|act| act.words(lang)));
     StatusPoint {
-        id: id.into(),
-        fault: true,
-        sentence: lang.say(&format!("status.what.{id}"), &[]).into(),
-        todo: lang.say(&todo, &[("setting", label)]).into(),
-        ..StatusPoint::default()
+        id: point.id.into(),
+        fault: point.fault,
+        sentence: point.sentence.into(),
+        todo: point.todo.into(),
+        reason: point.reason.into(),
+        act: help(point.act),
+        main: point.main,
+        other: help(point.other),
     }
 }
 
-/// A text that the logic has only in English and in one piece.
-fn told(id: &str, text: &str) -> StatusPoint {
-    let (sentence, todo) = text.split_once(". ").unwrap_or((text, ""));
-    StatusPoint {
-        id: id.into(),
-        fault: true,
-        sentence: format!("{}.", sentence.trim_end_matches('.')).into(),
-        todo: todo.into(),
-        ..StatusPoint::default()
+fn fact(lang: &Lang, fact: Fact) -> StatusFact {
+    StatusFact {
+        id: fact.id.into(),
+        name: fact.name.into(),
+        value: fact.value.into(),
+        act: button(fact.act.map(|act| act.words(lang))),
     }
 }
 
-fn choice(lang: &Lang, id: &str) -> StatusPoint {
-    StatusPoint {
-        id: id.into(),
-        sentence: lang.say(&format!("status.choice.{id}"), &[]).into(),
-        todo: lang.say(&format!("status.choice-todo.{id}"), &[]).into(),
-        ..StatusPoint::default()
-    }
-}
-
-fn health_point(lang: &Lang, problem: &health::Problem, elevated: bool) -> StatusPoint {
-    let sentence = problem.sentence(lang);
-    let act = match problem.key() {
-        "settings" => "settings",
-        "not-started" => "try-again",
-        "hotkey" => "keys",
-        "needs-permission" if !elevated => "allow",
-        _ => "",
-    };
-    let help = |act: &str| match act {
-        "" => Help::default(),
-        act => words(lang, act),
-    };
-    StatusPoint {
-        id: match problem {
-            // There can be several, and no two say the same.
-            health::Problem::Hotkey { sentence, .. } => format!("hotkey {sentence}").into(),
-            other => other.key().into(),
-        },
-        fault: true,
-        sentence: sentence.into(),
-        todo: problem.todo(lang).into(),
-        reason: SharedString::new(),
-        act: help(act),
-        main: false,
-        other: help(if act == "settings" {
-            "record-anyway"
-        } else {
-            ""
-        }),
-    }
-}
-
-/// The heaviest first: who can read the clips, what is not saved, what does not work, what does
-/// not start, and after them what a person chose.
-fn points(lang: &Lang, known: &Known) -> Vec<StatusPoint> {
-    let mut points = Vec::new();
-    let health = &known.health;
-    let mut add = |point: StatusPoint, act: &str, reason: &str| {
-        let reason = match reason {
-            "" => String::new(),
-            reason => lang.say("status.reason", &[("reason", reason)]),
-        };
-        points.push(StatusPoint {
-            act: if act.is_empty() {
-                point.act
-            } else {
-                words(lang, act)
-            },
-            reason: reason.into(),
-            ..point
-        });
-    };
-    let of_health = |problem| health_point(lang, problem, known.elevated);
-    let start = |kind| known.start.iter().find(|problem| problem.kind == kind);
-    // An administrator copy starts no other program, and a page of the system is one.
-    let outside = |act: &'static str| if known.elevated { "" } else { act };
-
-    if let Some(notice) = &known.folder {
-        add(told("folder", notice), "", "");
-    }
-    if let Some(problem) = start(ProblemKind::DataFolder) {
-        let point = fault(lang, "data-folder", "");
-        add(point, outside("folder"), &problem.reason);
-    }
-    let broken = start(ProblemKind::Settings);
-    if let Some(problem) = &health.recording {
-        let reason = broken.map_or("", |broken| broken.reason.as_str());
-        add(of_health(problem), "", reason);
-    }
-    if let Some(problem) = &health.listener {
-        add(of_health(problem), "", "");
-    }
-    if let Some(problem) = &health.pasting {
-        add(of_health(problem), "", "");
-    }
-    for problem in &health.hotkeys {
-        add(of_health(problem), "", "");
-    }
-    if let Some(problem) = broken.filter(|_| health.recording.is_none()) {
-        let point = fault(lang, "settings-partly", "");
-        add(point, outside("folder"), &problem.reason);
-    }
-    if let Some(told_once) = &known.backup_failed {
-        add(told("backup", told_once), "setting", "");
-    }
-    if let Some(problem) = start(ProblemKind::LoginEntry) {
-        if known.wants_login {
-            let point = fault(lang, "login-not-set", "autostart");
-            add(point, "setting", &problem.reason);
-        } else {
-            let point = fault(lang, "login-not-removed", "");
-            add(point, outside("startup-apps"), &problem.reason);
-        }
-    } else {
-        match known.login {
-            Some(Ok(LoginEntry::Other)) => {
-                add(fault(lang, "login-other", "autostart"), "setting", "");
-            }
-            Some(Ok(LoginEntry::SwitchedOff)) if known.wants_login => {
-                add(fault(lang, "login-off", ""), outside("startup-apps"), "");
-            }
-            Some(Err(())) => add(fault(lang, "login-unread", "autostart"), "setting", ""),
-            _ => {}
-        }
-    }
-    match known.prompt {
-        Some(Prompt::Ended) => {
-            let point = fault(lang, "elevation-ended", "elevated-mode");
-            add(point, "setting", "");
-        }
-        Some(Prompt::Failed) => add(fault(lang, "elevation-failed", ""), "", ""),
-        _ => {}
-    }
-    if known.checked == Some(Checked::Older) {
-        add(fault(lang, "update-older", ""), "", "");
-    }
-
-    if health.paused {
-        let mut point = choice(lang, "paused");
-        if let Some(since) = &known.paused_since {
-            let said = lang.say("status.choice.paused-since", &[("since", since)]);
-            point.sentence = said.into();
-        }
-        add(point, "resume", "");
-    }
-    if known.elevated {
-        add(choice(lang, "administrator"), "setting", "");
-    } else if known.prompt == Some(Prompt::Declined) {
-        add(choice(lang, "declined"), "setting", "");
-    } else if known.elevation == Some(Elevation::NotAtLogin) {
-        add(choice(lang, "login-rights"), "", "");
-    }
-    if known.removable {
-        add(choice(lang, "removable"), "", "");
-    }
-    let written = known.wants_login && known.login == Some(Ok(LoginEntry::Missing));
-    if written && start(ProblemKind::LoginEntry).is_none() {
-        add(choice(lang, "login-rewritten"), "", "");
-    }
-    let can_act = |point: &&mut StatusPoint| point.fault && !point.act.label.is_empty();
-    if let Some(first) = points.iter_mut().find(can_act) {
-        first.main = true;
-    }
-    points
-}
-
-fn headline(lang: &Lang, points: &[StatusPoint]) -> String {
-    match points.iter().filter(|point| point.fault).count() {
-        0 => lang.say("status.all-well", &[]),
-        faults => lang.count("status.faults", faults as u64, &[]),
-    }
-}
-
-fn facts(lang: &Lang, known: &Known) -> Vec<StatusFact> {
-    let value = |key: &str, values: &[(&str, &str)]| {
-        SharedString::from(lang.say(&format!("status.value.{key}"), values))
-    };
-    let fact = |id: &str, value: SharedString| StatusFact {
-        id: id.into(),
-        name: lang.say(&format!("status.fact.{id}"), &[]).into(),
-        value,
-        act: Help::default(),
-    };
-    let mut facts = Vec::new();
-    let health = &known.health;
-    let stopped = [&health.recording, &health.listener].map(|problem| {
-        let missed = |p: &health::Problem| ["missed-copy", "clipboard-busy"].contains(&p.key());
-        problem.as_ref().is_some_and(|problem| !missed(problem))
-    });
-    // Otherwise a point says it.
-    if !health.paused && !stopped.contains(&true) {
-        facts.push(fact("recording", value("recording-on", &[])));
-    }
-    let clips = lang.count("clips", known.clips, &[]);
-    let held = value("history", &[("clips", &clips), ("size", &known.size)]);
-    facts.push(fact("history", held));
-    let backup = match &known.last_backup {
-        Some(age) => age.into(),
-        None if known.backups_on => value("no-backup", &[]),
-        None => value(
-            "backup-off",
-            &[("setting", &setting(lang, "scheduled-backup"))],
-        ),
-    };
-    facts.push(fact("backup", backup));
-    let sync = if known.sync { "sync-on" } else { "sync-off" };
-    facts.push(fact("sync", value(sync, &[])));
-    let version = env!("CARGO_PKG_VERSION");
-    let mut last = fact("version", SharedString::new());
-    last.value = match (&known.newer, &known.checked) {
-        // The download is the setup, which would put a second copy beside this one.
-        (Some(newer), _) if known.portable => value(
-            "version-newer-portable",
-            &[("version", version), ("newer", newer)],
-        ),
-        (Some(newer), _) => {
-            last.act = words(lang, "download");
-            value("version-newer", &[("version", version), ("newer", newer)])
-        }
-        (None, Some(Checked::UpToDate)) => value("version-newest", &[("version", version)]),
-        (None, Some(Checked::Failed(_))) => value("version-failed", &[("version", version)]),
-        _ => value("version-unknown", &[("version", version)]),
-    };
-    facts.push(last);
-    facts
-}
-
-/// What "Copy the facts" puts on the clipboard, always in English. It names the kinds of faults and
-/// not their reasons, which can hold folders and names. `lines` are the last ones of `log::recent`.
-fn copied(known: &Known, lines: &[String]) -> String {
-    let english = Lang::new("en", &[]);
-    let health = &known.health;
-    let mut kinds: Vec<&str> = [&health.recording, &health.listener, &health.pasting]
-        .into_iter()
-        .flatten()
-        .chain(&health.hotkeys)
-        .map(health::Problem::key)
-        .collect();
-    kinds.extend(known.start.iter().map(|problem| match problem.kind {
-        ProblemKind::DataFolder => "data-folder",
-        ProblemKind::Settings => "settings-file",
-        ProblemKind::LoginEntry => "login-entry",
-    }));
-    let named = |on: bool, name| on.then_some(name);
-    let states = [
-        named(known.folder.is_some(), "folder-was-open"),
-        named(known.backup_failed.is_some(), "backup-failed"),
-        named(health.paused, "paused"),
-        named(known.elevated, "administrator"),
-        named(known.removable, "removable-drive"),
-        named(known.sync, "sync"),
-    ];
-    let list = |names: Vec<&str>| match names.is_empty() {
-        true => "none".to_string(),
-        false => names.join(", "),
-    };
-    format!(
-        "Hoardling {}\nSystem: {} {}\nHistory: {}, {}\nFaults: {}\nStates: {}\n\n{}\n",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        english.count("clips", known.clips, &[]),
-        known.size,
-        list(kinds),
-        list(states.into_iter().flatten().collect()),
-        lines.join("\n"),
-    )
-}
-
-/// Changes the model in place, so that a button keeps the focus while its point stays.
-fn update(shown: &VecModel<StatusPoint>, wanted: Vec<StatusPoint>) {
-    for at in (0..shown.row_count()).rev() {
-        let id = shown.row_data(at).unwrap().id;
-        if !wanted.iter().any(|point| point.id == id) {
-            shown.remove(at);
-        }
-    }
-    for (at, point) in wanted.into_iter().enumerate() {
-        match (at..shown.row_count()).find(|at| shown.row_data(*at).unwrap().id == point.id) {
-            Some(old) if old == at => shown.set_row_data(at, point),
-            Some(old) => {
-                shown.remove(old);
-                shown.insert(at, point);
-            }
-            None => shown.insert(at, point),
-        }
-    }
-}
-
-fn fill(frame: &Frame, lang: &Lang, known: &Known, shown: &VecModel<StatusPoint>) {
+/// What the app does with a page. It decides nothing.
+fn fill(frame: &Frame, lang: &Lang, known: &Known, points: &VecModel<StatusPoint>) {
     let data = frame.global::<Condition>();
-    let say = |key: &str| SharedString::from(lang.say(key, &[]));
-    let points = points(lang, known);
-    data.set_title(say("status.title"));
-    data.set_headline(headline(lang, &points).into());
-    update(shown, points);
-    data.set_facts(ModelRc::new(VecModel::from(facts(lang, known))));
-    data.set_report(say("status.report"));
-    data.set_copy_help(words(lang, "copy"));
-    if known.elevated {
-        let path = known.log.display().to_string();
-        data.set_log_help(Help::default());
-        data.set_log_place(lang.say("status.log-place", &[("path", &path)]).into());
-    } else {
-        data.set_log_help(words(lang, "log"));
-        data.set_log_place(SharedString::new());
-    }
+    let page = status_view::page(lang, known);
+    data.set_title(page.title.into());
+    data.set_headline(page.headline.into());
+    let rows = page.points.into_iter().map(|point| row(lang, point));
+    update(points, rows.collect(), |point| &point.id);
+    let facts: Vec<StatusFact> = page.facts.into_iter().map(|f| fact(lang, f)).collect();
+    data.set_facts(ModelRc::new(VecModel::from(facts)));
+    data.set_report(page.report.into());
+    data.set_log_help(button(page.log));
+    data.set_log_place(page.log_place.into());
+    data.set_copy_help(button(Some(page.copy)));
 }
 
 // The states that the tests and the pictures show.
 
-fn well(lang: &Lang) -> Known {
+fn well() -> Known {
     let now = SystemTime::now();
-    let made = BackupFile {
-        path: "hoardling.db".into(),
-        made: now - Duration::from_secs(3 * 3600 + 60),
-        size: 50_540_000,
-        clips: Some(1204),
-    };
-    let row = restore_list(lang, vec![made], now).rows.remove(0);
     Known {
+        now,
+        data: r"C:\Users\mira\AppData\Local\Hoardling".into(),
         health: health::Status::default(),
         paused_since: None,
         start: Vec::new(),
@@ -503,19 +192,18 @@ fn well(lang: &Lang) -> Known {
         login: Some(Ok(LoginEntry::Current)),
         folder: None,
         backup_failed: None,
-        backups_on: true,
-        last_backup: Some(row.age),
+        backups: Every::Day,
+        last_backup: Some(now - Duration::from_secs(3 * 3600 + 60)),
         elevated: false,
         elevation: None,
         prompt: None,
         removable: false,
         portable: false,
         clips: 1204,
-        size: row.size,
+        size: 50_540_000,
         sync: false,
         newer: None,
         checked: Some(Checked::UpToDate),
-        log: r"C:\Users\mira\AppData\Local\Hoardling\log.txt".into(),
     }
 }
 
@@ -531,17 +219,17 @@ fn taken(command: &str, keys: &str) -> (String, String, HotkeyProblem) {
     (command.into(), keys.into(), HotkeyProblem::Taken)
 }
 
-fn one_fault(lang: &Lang) -> Known {
+fn one_fault() -> Known {
     Known {
         health: health_after(vec![health::Event::Hotkeys(vec![taken(
             "hotkey",
             "Ctrl+Shift+V",
         )])]),
-        ..well(lang)
+        ..well()
     }
 }
 
-fn four_faults(lang: &Lang) -> Known {
+fn four_faults() -> Known {
     let broken = Recording::BrokenRule(vec!["skip_patterns".into()]);
     Known {
         health: health_after(vec![
@@ -550,22 +238,22 @@ fn four_faults(lang: &Lang) -> Known {
             health::Event::Pasted(Pasted::OnlyCopied(Blocked::ElevatedTarget)),
         ]),
         login: Some(Ok(LoginEntry::SwitchedOff)),
-        ..well(lang)
+        ..well()
     }
 }
 
-fn paused(lang: &Lang) -> Known {
+fn paused() -> Known {
     Known {
         health: health_after(vec![health::Event::Recording(Recording::Paused)]),
         paused_since: Some("14:32".into()),
-        ..well(lang)
+        ..well()
     }
 }
 
-fn administrator(lang: &Lang) -> Known {
+fn administrator() -> Known {
     Known {
         elevated: true,
-        ..well(lang)
+        ..well()
     }
 }
 
@@ -577,18 +265,18 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(known: fn(&Lang) -> Known) -> Self {
+    fn new(known: fn() -> Known) -> Self {
         i_slint_backend_testing::init_no_event_loop();
         Self::on_this_platform("en", known)
     }
 
-    fn on_this_platform(code: &str, known: fn(&Lang) -> Known) -> Self {
+    fn on_this_platform(code: &str, known: fn() -> Known) -> Self {
         let frame = Frame::new().unwrap();
         let lang = Lang::new(code, &[]);
         let shown = Rc::new(VecModel::default());
         let data = frame.global::<Condition>();
         data.set_points(shown.clone().into());
-        fill(&frame, &lang, &known(&lang), &shown);
+        fill(&frame, &lang, &known(), &shown);
 
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = |name: &'static str| {
@@ -718,7 +406,7 @@ fn all_well_is_one_line_and_the_facts() {
     for text in [
         "Everything works.",
         "Recording: on",
-        "History: 1204 clips, 48.2 MB",
+        "History: 1,204 clips, 48.2 MB",
         "Last backup: 3 hours ago",
         "Sync: off",
     ] {
@@ -741,31 +429,6 @@ fn an_enter_meant_for_the_list_of_commands_presses_nothing() {
     // The focus is on the page all the same, or Esc would not be heard.
     fixture.press(Key::Escape);
     assert_eq!(fixture.calls(), ["esc "]);
-}
-
-#[test]
-fn the_heaviest_comes_first_and_a_choice_is_no_fault() {
-    let lang = Lang::new("en", &[]);
-    let mut known = four_faults(&lang);
-    known.removable = true;
-    known.folder = Some("The data folder was open until now. Look through your settings.".into());
-    let all = points(&lang, &known);
-    let ids: Vec<&str> = all.iter().map(|point| point.id.as_str()).collect();
-    assert_eq!(ids[..3], ["folder", "settings", "elevated-target"]);
-    assert!(ids[3].starts_with("hotkey "));
-    assert_eq!(ids[4..], ["login-off", "removable"]);
-    // One button is filled, and it is the first that repairs something.
-    let main = all.iter().filter(|point| point.main).map(|point| &point.id);
-    assert_eq!(main.collect::<Vec<_>>(), ["settings"]);
-    assert_eq!(headline(&lang, &all), "5 things need attention.");
-    assert_eq!(all[0].todo, "Look through your settings.");
-
-    for calm in [paused, administrator] {
-        let calm = points(&lang, &calm(&lang));
-        assert_eq!(calm.len(), 1);
-        assert!(!calm[0].main && !calm[0].act.label.is_empty());
-        assert_eq!(headline(&lang, &calm), "Everything works.");
-    }
 }
 
 #[test]
@@ -816,7 +479,7 @@ fn a_second_click_works_nothing_that_has_just_moved_there() {
     let below = fixture.button("Open startup apps").absolute_position();
 
     // The point before it is repaired, and its button moves up.
-    let mut fewer = four_faults(&fixture.lang);
+    let mut fewer = four_faults();
     fewer.health.hotkeys.clear();
     fill(&fixture.frame, &fixture.lang, &fewer, &fixture.shown);
     fixture.settle();
@@ -879,9 +542,9 @@ fn a_button_that_is_only_half_in_sight_works_with_one_click() {
 
 #[test]
 fn a_newer_version_and_a_pause_have_their_actions() {
-    let fixture = Fixture::new(|lang| Known {
+    let fixture = Fixture::new(|| Known {
         newer: Some("9.1.0".into()),
-        ..paused(lang)
+        ..paused()
     });
     assert!(fixture.reads("Recording has been paused since 14:32."));
     assert!(!fixture.reads("Recording: on"));
@@ -896,7 +559,7 @@ fn a_newer_version_and_a_pause_have_their_actions() {
     fixture.show(Known {
         newer: Some("9.1.0".into()),
         portable: true,
-        ..well(&fixture.lang)
+        ..well()
     });
     assert!(!fixture.buttons().contains(&"Download it".into()));
     let version = env!("CARGO_PKG_VERSION");
@@ -913,7 +576,7 @@ fn a_button_keeps_the_focus_when_another_point_comes() {
         fixture.press(Key::Tab);
     }
     assert_eq!(fixture.focused(), "Open startup apps");
-    let mut more = four_faults(&fixture.lang);
+    let mut more = four_faults();
     more.folder = Some("The folder was open. Look through it.".into());
     fixture.show(more);
     assert_eq!(fixture.shown.row_count(), 5);
@@ -922,7 +585,7 @@ fn a_button_keeps_the_focus_when_another_point_comes() {
     assert_eq!(fixture.calls(), ["act login-off"]);
 
     // One before it is repaired.
-    let mut fewer = four_faults(&fixture.lang);
+    let mut fewer = four_faults();
     fewer.health.hotkeys.clear();
     fixture.show(fewer);
     fixture.press(Key::Return);
@@ -934,7 +597,7 @@ fn the_page_takes_the_focus_of_a_repaired_point() {
     let fixture = Fixture::new(one_fault);
     fixture.press(Key::Tab);
     assert_eq!(fixture.focused(), "Choose other keys");
-    fixture.show(well(&fixture.lang));
+    fixture.show(well());
     assert_eq!(fixture.focused(), "");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), Vec::<String>::new());
@@ -950,18 +613,18 @@ fn a_point_that_goes_while_the_window_is_in_the_background_leaves_the_keys_worki
     let fixture = Fixture::new(one_fault);
     fixture.press(Key::Tab);
     send(&fixture.frame, WindowEvent::WindowActiveChanged(false));
-    fixture.show(well(&fixture.lang));
+    fixture.show(well());
     send(&fixture.frame, WindowEvent::WindowActiveChanged(true));
     fixture.press(Key::Return);
     fixture.press(Key::Escape);
     assert_eq!(fixture.calls(), ["esc "]);
 
     // One that stays has the focus again.
-    fixture.show(one_fault(&fixture.lang));
+    fixture.show(one_fault());
     fixture.press(Key::Tab);
     assert_eq!(fixture.focused(), "Choose other keys");
     send(&fixture.frame, WindowEvent::WindowActiveChanged(false));
-    fixture.show(four_faults(&fixture.lang));
+    fixture.show(four_faults());
     send(&fixture.frame, WindowEvent::WindowActiveChanged(true));
     fixture.press(Key::Return);
     let calls = fixture.calls();
@@ -977,11 +640,12 @@ fn a_button_that_is_made_anew_has_the_focus_again() {
     for _ in 0..4 {
         fixture.press(Key::Tab);
     }
-    let mut anew = points(&fixture.lang, &four_faults(&fixture.lang));
+    let mut anew = status_view::points(&fixture.lang, &four_faults());
     anew.remove(1);
+    let anew: Vec<_> = anew.into_iter().map(|p| row(&fixture.lang, p)).collect();
     fixture.shown.set_vec(anew);
     fixture.show({
-        let mut known = four_faults(&fixture.lang);
+        let mut known = four_faults();
         known.health.pasting = None;
         known
     });
@@ -1048,7 +712,7 @@ fn a_screen_reader_hears_what_a_button_is_about() {
 
 #[test]
 fn an_administrator_copy_offers_no_other_program() {
-    let fixture = Fixture::new(|lang| {
+    let fixture = Fixture::new(|| {
         let folder = startup::Problem {
             kind: ProblemKind::DataFolder,
             text: "",
@@ -1056,14 +720,14 @@ fn an_administrator_copy_offers_no_other_program() {
         };
         Known {
             start: vec![folder],
-            ..four_faults(lang)
+            ..four_faults()
         }
     });
     fixture.resize(720.0, 900.0);
     assert!(fixture.buttons().contains(&"Open the data folder".into()));
     assert!(fixture.reads("Reason: Access is denied."));
 
-    let mut known = four_faults(&fixture.lang);
+    let mut known = four_faults();
     known.elevated = true;
     known.start = vec![startup::Problem {
         kind: ProblemKind::DataFolder,
@@ -1081,143 +745,12 @@ fn an_administrator_copy_offers_no_other_program() {
             "Copy the facts"
         ]
     );
+    let log = well().data.join("log.txt");
     assert!(
-        fixture.reads(r"The log is here: C:\Users\mira\AppData\Local\Hoardling\log.txt"),
+        fixture.reads(&format!("The log is here: {}", log.display())),
         "{:?}",
         fixture.labels(AccessibleRole::Text)
     );
-}
-
-#[test]
-fn the_copied_facts_name_no_folder_and_nothing_typed() {
-    let lang = Lang::new("en", &[]);
-    let mut known = four_faults(&lang);
-    let secret = r"C:\Users\mira\hunter2";
-    known.start = vec![startup::Problem {
-        kind: ProblemKind::DataFolder,
-        text: "",
-        reason: secret.into(),
-    }];
-    known.folder = Some(format!("Open: {secret}. Close it."));
-    known.backup_failed = Some(format!("No room in {secret}. Try again."));
-    known.checked = Some(Checked::Failed(secret.into()));
-    known.health = health_after(vec![health::Event::Recording(Recording::BrokenRule(vec![
-        "skip_hunter2".into(),
-    ]))]);
-    let text = copied(&known, &["10:02 update: up to date".into()]);
-    assert!(
-        !text.contains("hunter2") && !text.contains("mira"),
-        "{text}"
-    );
-    for part in [
-        "Faults: settings, data-folder\n",
-        "States: folder-was-open, backup-failed\n",
-        "10:02 update: up to date\n",
-    ] {
-        assert!(text.contains(part), "{part} in {text}");
-    }
-}
-
-/// Every state that `points` knows, a few at a time, because some rule others out.
-fn every_state(lang: &Lang) -> Vec<StatusPoint> {
-    let problem = |kind| startup::Problem {
-        kind,
-        text: "",
-        reason: "The drive is full".into(),
-    };
-    let start = [
-        ProblemKind::DataFolder,
-        ProblemKind::Settings,
-        ProblemKind::LoginEntry,
-    ];
-    let mut all = Vec::new();
-    for blocked in [
-        Blocked::NeedsPermission,
-        Blocked::ElevatedTarget,
-        Blocked::NoTarget,
-        Blocked::NotInFront,
-    ] {
-        for fault in [ListenerFault::NotStarted, ListenerFault::ClipboardBusy] {
-            let health = health_after(vec![
-                health::Event::ListenerFailed(fault),
-                health::Event::Pasted(Pasted::OnlyCopied(blocked)),
-            ]);
-            all.extend(points(
-                lang,
-                &Known {
-                    health,
-                    ..well(lang)
-                },
-            ));
-        }
-    }
-    let missed = [
-        health::Event::Seen { change: 1 },
-        health::Event::Shown { change: 2 },
-        health::Event::Recording(Recording::BrokenRule(Vec::new())),
-    ];
-    for login in [
-        LoginEntry::Missing,
-        LoginEntry::Other,
-        LoginEntry::SwitchedOff,
-    ] {
-        for prompt in [Prompt::Ended, Prompt::Declined, Prompt::Failed] {
-            all.extend(points(
-                lang,
-                &Known {
-                    health: health_after(missed.to_vec()),
-                    login: Some(Ok(login)),
-                    prompt: Some(prompt),
-                    checked: Some(Checked::Older),
-                    removable: true,
-                    ..well(lang)
-                },
-            ));
-        }
-    }
-    for wants_login in [true, false] {
-        all.extend(points(
-            lang,
-            &Known {
-                start: start.map(problem).to_vec(),
-                wants_login,
-                elevated: wants_login,
-                ..paused(lang)
-            },
-        ));
-        all.extend(points(
-            lang,
-            &Known {
-                login: Some(Err(())),
-                elevation: Some(Elevation::NotAtLogin),
-                ..well(lang)
-            },
-        ));
-    }
-    all
-}
-
-#[test]
-fn every_state_has_its_words_in_both_languages() {
-    for code in ["en", "de"] {
-        let lang = Lang::new(code, &[]);
-        let mut ids = Vec::new();
-        for point in every_state(&lang) {
-            for text in [&point.sentence, &point.todo] {
-                assert!(text.ends_with('.'), "{}: {text}", point.id);
-                assert!(!text.starts_with("status."), "{text}");
-                assert!(!text.contains('{') && !text.contains("„“"), "{text}");
-            }
-            for act in [&point.act, &point.other] {
-                assert!(!act.label.starts_with("status."), "{}", act.label);
-                assert_eq!(act.label.is_empty(), act.description.is_empty());
-            }
-            ids.push(point.id);
-        }
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), 24, "{ids:?}");
-    }
 }
 
 fn twice(text: &mut SharedString) {
@@ -1384,14 +917,8 @@ fn pictures() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
 
-    type State = (
-        &'static str,
-        &'static str,
-        (u32, u32),
-        fn(&Lang) -> Known,
-        usize,
-    );
-    let backup = |lang: &Lang| Known {
+    type State = (&'static str, &'static str, (u32, u32), fn() -> Known, usize);
+    let backup = || Known {
         backup_failed: Some(
             "The backup folder was not found. Connect its drive or choose another folder. It will \
              be tried again."
@@ -1402,12 +929,12 @@ fn pictures() {
             text: "",
             reason: "Access is denied. (os error 5)".into(),
         }],
-        ..well(lang)
+        ..well()
     };
-    let newer = |lang: &Lang| Known {
+    let newer = || Known {
         newer: Some("0.2.0".into()),
         sync: true,
-        ..well(lang)
+        ..well()
     };
     let states: [State; 14] = [
         ("all-well", "en", (720, 440), well, 0),

@@ -593,7 +593,7 @@ fn summary(lang: &Lang, added: u64, merged: u64, skipped: &[&str]) -> Vec<String
     lines
 }
 
-fn age(lang: &Lang, made: SystemTime, now: SystemTime) -> String {
+pub(crate) fn age(lang: &Lang, made: SystemTime, now: SystemTime) -> String {
     let Ok(age) = now.duration_since(made) else {
         return lang.say("transfer.age.future", &[]);
     };
@@ -606,7 +606,7 @@ fn age(lang: &Lang, made: SystemTime, now: SystemTime) -> String {
     }
 }
 
-fn size(lang: &Lang, bytes: u64) -> String {
+pub(crate) fn size(lang: &Lang, bytes: u64) -> String {
     let (unit, per) = match bytes {
         0..0x10_0000 => ("KB", 1u64 << 10),
         0x10_0000..0x4000_0000 => ("MB", 1 << 20),
