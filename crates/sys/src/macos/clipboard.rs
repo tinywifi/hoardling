@@ -274,8 +274,9 @@ fn has_private_item(types: &[Vec<String>]) -> bool {
 }
 
 /// For a second look after a read, since an app can add its mark after the text, which does
-/// not raise the number. Items that were asked for earlier do not know of it, nor does
-/// `types` of the clipboard, but items that are asked for anew do.
+/// not raise the number. macOS answers from memory for some milliseconds, but not once data
+/// was read in between: then items that are asked for anew know of the mark (199 of 200
+/// tries on macOS 26, and none of 100 without a read).
 pub(super) fn is_private_by_now(pb: &NSPasteboard) -> bool {
     let items = pb.pasteboardItems().map(|items| items.to_vec());
     let types: Vec<_> = items.iter().flatten().map(|item| item.types()).collect();
