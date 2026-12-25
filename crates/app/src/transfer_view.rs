@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use hoardling_core::archive::ArchiveError;
 use hoardling_core::{Format, Incoming, Skipped};
@@ -335,6 +336,80 @@ pub fn export_done(lang: &Lang, written: u64, left_out: u64) -> String {
     format!("{done} {left}")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupFile {
+    pub path: PathBuf,
+    pub made: SystemTime,
+    pub size: u64,
+    /// `None` when it does not open as a history of ours.
+    pub clips: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupRow {
+    pub file: BackupFile,
+    pub age: String,
+    pub clips: String,
+    pub size: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restore {
+    /// Newest first. Those without a number of clips cannot be restored.
+    pub rows: Vec<BackupRow>,
+    pub proposed: Option<usize>,
+    /// Why that one, or why there is none.
+    pub why: String,
+}
+
+pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Restore {
+    let mut files = files;
+    files.sort_by_key(|f| std::cmp::Reverse(f.made));
+    let newest = files.iter().position(|f| f.clips.is_some());
+    // The same measure as the one `backup_plan` keeps a backup by.
+    let before_loss = newest.and_then(|at| {
+        let held = files[at].clips?;
+        files.iter().position(|f| {
+            f.clips.is_some_and(|more| {
+                more > held.saturating_mul(2) && more >= held.saturating_add(20)
+            })
+        })
+    });
+    let why = match (before_loss, newest) {
+        (Some(_), _) => "transfer.restore.before-loss",
+        (None, Some(_)) => "transfer.restore.newest",
+        (None, None) if files.is_empty() => "transfer.restore.no-backups",
+        (None, None) => "transfer.restore.none-opens",
+    };
+    let rows = files.into_iter().map(|file| BackupRow {
+        age: age(lang, file.made, now),
+        clips: match file.clips {
+            Some(clips) => lang.count("clips", clips, &[]),
+            None => lang.say("transfer.restore.unreadable", &[]),
+        },
+        size: size(lang, file.size),
+        file,
+    });
+    Restore {
+        rows: rows.collect(),
+        proposed: before_loss.or(newest),
+        why: lang.say(why, &[]),
+    }
+}
+
+/// The question before a restore. `present` is the number of clips of the history now.
+pub fn restore_question(lang: &Lang, row: &BackupRow, present: u64) -> Vec<String> {
+    let present = lang.count("clips", present, &[]);
+    vec![
+        lang.say(
+            "transfer.restore.question",
+            &[("age", &row.age), ("clips", &row.clips)],
+        ),
+        lang.say("transfer.restore.present", &[("clips", &present)]),
+        lang.say("transfer.restore.kept", &[]),
+    ]
+}
+
 /// Whether a line of a list of files stays on this computer. What is not plainly local does not.
 fn is_local(line: &str) -> bool {
     let line = line.replace('\\', "/");
@@ -438,8 +513,42 @@ fn summary(lang: &Lang, added: u64, merged: u64, skipped: &[&str]) -> Vec<String
     lines
 }
 
+fn age(lang: &Lang, made: SystemTime, now: SystemTime) -> String {
+    let Ok(age) = now.duration_since(made) else {
+        return lang.say("transfer.age.future", &[]);
+    };
+    let minutes = age.as_secs() / 60;
+    match minutes {
+        0 => lang.say("transfer.age.now", &[]),
+        1..60 => lang.count("transfer.age.minutes", minutes, &[]),
+        60..2880 => lang.count("transfer.age.hours", minutes / 60, &[]),
+        _ => lang.count("transfer.age.days", minutes / 1440, &[]),
+    }
+}
+
+fn size(lang: &Lang, bytes: u64) -> String {
+    let (unit, per) = match bytes {
+        0..0x10_0000 => ("KB", 1u64 << 10),
+        0x10_0000..0x4000_0000 => ("MB", 1 << 20),
+        _ => ("GB", 1 << 30),
+    };
+    let number = if per == 1 << 10 {
+        bytes.div_ceil(per).to_string()
+    } else {
+        format!("{:.1}", bytes as f64 / per as f64)
+    };
+    let number = if lang.code() == "de" {
+        number.replace('.', ",")
+    } else {
+        number
+    };
+    format!("{number} {unit}")
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use hoardling_core::Capture;
 
     use super::*;
@@ -752,6 +861,64 @@ mod tests {
         assert_eq!(export_choices(&en(), 0, 9).len(), 1);
         for form in [Form::Hoard, Form::Text, Form::Csv] {
             assert!(!form.label(&en()).contains("transfer."));
+        }
+    }
+
+    fn backup(hours: u64, clips: Option<u64>, now: SystemTime) -> BackupFile {
+        BackupFile {
+            path: PathBuf::from(format!("{hours}.db")),
+            made: now - Duration::from_secs(hours * 3600),
+            size: 1_572_864,
+            clips,
+        }
+    }
+
+    #[test]
+    fn restore_proposes_the_newest_good_backup() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let list = restore_list(
+            &en(),
+            vec![
+                backup(72, Some(90), now),
+                backup(1, None, now),
+                backup(2, Some(100), now),
+            ],
+            now,
+        );
+        let ages: Vec<&str> = list.rows.iter().map(|r| r.age.as_str()).collect();
+        assert_eq!(ages, ["1 hour ago", "2 hours ago", "3 days ago"]);
+        assert_eq!(list.proposed, Some(1));
+        assert_eq!(list.rows[1].clips, "100 clips");
+        assert_eq!(list.rows[1].size, "1.5 MB");
+        assert!(list.why.contains("newest"), "{}", list.why);
+        let de = restore_list(&Lang::new("de", &[]), vec![backup(1, Some(1), now)], now);
+        assert_eq!(de.rows[0].size, "1,5 MB");
+    }
+
+    #[test]
+    fn restore_proposes_the_backup_from_before_a_loss() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let files = vec![
+            backup(1, Some(3), now),
+            backup(2, Some(500), now),
+            backup(3, Some(900), now),
+        ];
+        let list = restore_list(&en(), files, now);
+        assert_eq!(list.proposed, Some(1));
+        assert!(list.why.contains("far more"), "{}", list.why);
+        let none = restore_list(&en(), vec![backup(1, None, now)], now);
+        assert_eq!(none.proposed, None);
+        assert!(!none.why.is_empty());
+        assert!(!restore_list(&en(), Vec::new(), now).why.is_empty());
+    }
+
+    #[test]
+    fn restore_keeps_the_present_history() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let list = restore_list(&en(), vec![backup(48, Some(7), now)], now);
+        let question = restore_question(&en(), &list.rows[0], 9).join(" ");
+        for part in ["2 days ago", "7 clips", "9 clips", "kept beside"] {
+            assert!(question.contains(part), "{question}");
         }
     }
 }
