@@ -39,5 +39,7 @@ $rc = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\rc.exe" | 
 
 # The C runtime is linked in, so nobody has to install it first.
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
+# DEPENDENTLOADFLAG makes Windows take the libraries the program imports from System32 only, never from beside it.
 cargo rustc --release --locked -p hoardling --bin hoardling --target $target -- `
-    -C "link-arg=$work\hoardling.res"
+    -C "link-arg=$work\hoardling.res" `
+    -C "link-arg=/DEPENDENTLOADFLAG:0x800"
