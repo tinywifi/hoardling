@@ -683,13 +683,42 @@ fn a_question_takes_one_answer_and_stays_after_a_refusal() {
     pause();
     app.press(Key::DownArrow);
     app.press(Key::Return);
-    assert_eq!(app.window().get_notice(), "Not now.");
+    app.until("the reason", |app| app.window().get_notice() == "Not now.");
     assert_eq!(app.view.shown(), Screen::Commands);
     app.press(Key::Return);
     app.press(Key::Return);
     app.arrived(Screen::Clips);
     assert_eq!(*answers.borrow(), ["yes", "yes"]);
     assert_eq!(app.pastes(), 0);
+}
+
+// Both are in the place of the command list, with the same callback.
+#[test]
+fn an_answer_can_ask_the_next_question() {
+    let app = App::open_with(&["one"]);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let given = answers.clone();
+    let rows = |_: &str| vec![answer("yes", "Yes", "")];
+    app.view.choose("Which one?", rows, move |view, _, typed| {
+        given.borrow_mut().push(typed.to_string());
+        let given = given.clone();
+        view.choose("Really?", rows, move |_, _, typed| {
+            given.borrow_mut().push(typed.to_string());
+            Ok(())
+        });
+        Ok(())
+    });
+    app.arrived(Screen::Commands);
+    for typed in ["first", "second"] {
+        app.type_text(typed);
+        pause();
+        app.press(Key::Return);
+        // Too late for the answer.
+        app.type_text("!");
+        app.wait();
+    }
+    assert_eq!(*answers.borrow(), ["first", "second"]);
+    assert_eq!(app.view.shown(), Screen::Clips);
 }
 
 #[test]

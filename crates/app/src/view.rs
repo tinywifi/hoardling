@@ -848,7 +848,7 @@ impl View {
 
     /// Once the window has seen what happened so far. Slint runs its timers before that, so a timer
     /// alone would come too early.
-    fn later(&self, call: impl FnOnce(&Rc<View>) + Send + 'static) {
+    pub(crate) fn later(&self, call: impl FnOnce(&Rc<View>) + Send + 'static) {
         let post = self.post.clone();
         Timer::single_shot(Duration::ZERO, move || post(Box::new(call)));
     }

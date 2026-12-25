@@ -60,7 +60,7 @@ impl Commands {
         screen.invoke_settle(row.map_or(-1, |row| row as i32), 0, typing);
     }
 
-    fn chosen(&self, view: &Rc<View>, id: &str) {
+    fn chosen(self: &Rc<Self>, view: &Rc<View>, id: &str, _: &str) {
         let Some(entry) = help::entry(id) else { return };
         if entry.control != help::Control::None {
             return view.go(Screen::Settings, entry.id);
@@ -81,12 +81,7 @@ impl Page for Commands {
         screen.set_name(view.lang().say("commands.name", &[]).into());
         screen.set_nothing(view.lang().say("commands.nothing", &[]).into());
         screen.set_rows(self.rows.clone().into());
-        let (weak, page) = (Rc::downgrade(view), Rc::downgrade(&self));
-        screen.on_chosen(move |id| {
-            if let (Some(view), Some(page)) = (weak.upgrade(), page.upgrade()) {
-                page.chosen(&view, &id);
-            }
-        });
+        when_chosen(view, &self, &screen, Commands::chosen);
         show_keys_when_moved(view, &screen);
         let mut typed = window.get_query();
         if !typed.starts_with('>') {
@@ -141,6 +136,31 @@ impl Page for Commands {
     }
 }
 
+/// What was chosen can open the next question, which sets the same callback. Slint ends the app if that
+/// happens while the callback runs.
+fn when_chosen<P: Page>(
+    view: &Rc<View>,
+    page: &Rc<P>,
+    screen: &crate::Commands,
+    chosen: fn(&Rc<P>, &Rc<View>, &str, &str),
+) {
+    let (view, page) = (Rc::downgrade(view), Rc::downgrade(page));
+    screen.on_chosen(move |id| {
+        let (Some(view), Some(page)) = (view.upgrade(), page.upgrade()) else {
+            return;
+        };
+        let (Some(serial), Some(window)) = (view.serial(&*page), view.window()) else {
+            return;
+        };
+        let typed = window.get_query();
+        view.later(move |view| {
+            if let Some(page) = view.still_open(serial) {
+                chosen(&page, view, &id, &typed);
+            }
+        });
+    });
+}
+
 fn show_keys_when_moved(view: &Rc<View>, screen: &crate::Commands) {
     let weak = Rc::downgrade(view);
     screen.on_moved(move |_| {
@@ -183,6 +203,13 @@ impl Choice {
             .global::<crate::Commands>()
             .invoke_settle(-1, 0, true);
     }
+
+    fn chosen(self: &Rc<Self>, view: &Rc<View>, id: &str, typed: &str) {
+        match (self.then)(view, id, typed) {
+            Ok(()) => view.done_with(self),
+            Err(why) => view.tell(&why),
+        }
+    }
 }
 
 impl Page for Choice {
@@ -195,17 +222,7 @@ impl Page for Choice {
         screen.set_name(self.hint.as_str().into());
         screen.set_nothing(view.lang().say("screens.nothing-fits", &[]).into());
         screen.set_rows(self.rows.clone().into());
-        let (weak, page) = (Rc::downgrade(view), Rc::downgrade(&self));
-        screen.on_chosen(move |id| {
-            let (Some(view), Some(page)) = (weak.upgrade(), page.upgrade()) else {
-                return;
-            };
-            let typed = page.typed.borrow().clone();
-            match (page.then)(&view, &id, &typed) {
-                Ok(()) => view.done_with(&page),
-                Err(why) => view.tell(&why),
-            }
-        });
+        when_chosen(view, &self, &screen, Choice::chosen);
         show_keys_when_moved(view, &screen);
         window.invoke_write_query("".into());
         self.fill(window);
