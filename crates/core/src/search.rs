@@ -12,6 +12,7 @@ use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, ErrorCode, MAIN_DB};
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -270,8 +271,8 @@ impl Store {
         };
         // SQLite passes over all clips that a filter leaves out before it comes
         // back here, so it has to be stopped from within.
-        self.stop_at
-            .set(scan.started.checked_add(self.search_budget));
+        let end = scan.started.checked_add(self.search_budget);
+        self.stop_at.set(end.map(Stop::At));
         let scanned = self.scan_all(q, &mut scan);
         self.stop_at.set(None);
         if self.past(is_interrupted, scanned)?.is_none() {
@@ -549,20 +550,29 @@ fn phrase(text: &str) -> String {
 
 // When to stop the statement that is running, if at all.
 #[derive(Clone, Default)]
-pub(crate) struct StopAt(Arc<Mutex<Option<Instant>>>);
+pub(crate) struct StopAt(Arc<Mutex<Option<Stop>>>);
+
+pub(crate) enum Stop {
+    At(Instant),
+    // Once another thread sets it.
+    When(Arc<AtomicBool>),
+}
 
 impl StopAt {
     // A connection that is in use takes no new handler, so this one always stays.
     pub(crate) fn watch(&self, conn: &mut Connection) -> rusqlite::Result<()> {
         let at = self.0.clone();
         let passed = move || {
-            let at = at.lock().ok().and_then(|at| *at);
-            at.is_some_and(|at| Instant::now() > at)
+            at.lock().is_ok_and(|at| match &*at {
+                Some(Stop::At(at)) => Instant::now() > *at,
+                Some(Stop::When(set)) => set.load(Ordering::Relaxed),
+                None => false,
+            })
         };
         conn.progress_handler(STEPS_PER_LOOK, Some(passed))
     }
 
-    fn set(&self, at: Option<Instant>) {
+    pub(crate) fn set(&self, at: Option<Stop>) {
         if let Ok(mut current) = self.0.lock() {
             *current = at;
         }

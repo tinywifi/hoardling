@@ -505,7 +505,7 @@ impl Store {
         done
     }
 
-    fn note_damage(&self) -> Result<(), Error> {
+    pub(crate) fn note_damage(&self) -> Result<(), Error> {
         if !self.is_damaged()? {
             set_meta(&self.conn, DAMAGED_KEY, 1)?;
         }

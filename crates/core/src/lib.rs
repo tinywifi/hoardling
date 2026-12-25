@@ -3,6 +3,8 @@ pub mod archive;
 pub mod bounded;
 #[cfg(feature = "store")]
 mod buffers;
+#[cfg(feature = "store")]
+mod check;
 #[cfg(feature = "sqlite")]
 mod cipher;
 pub mod clean;
@@ -38,6 +40,8 @@ mod usage;
 #[cfg(feature = "windows-formats")]
 pub mod windows_formats;
 
+#[cfg(feature = "store")]
+pub use check::Checked;
 pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, png_size};
 #[cfg(feature = "store")]
 pub use expire::Limits;
