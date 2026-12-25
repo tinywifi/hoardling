@@ -764,7 +764,7 @@ fn empty() -> Result<(), Error> {
 ///
 /// Without any formats it empties the clipboard.
 pub fn write(formats: &[Format]) -> Result<(), Error> {
-    put(Arc::new(items_for(formats)?)).map(drop)
+    put(Arc::new(items_for(formats)?), None).map(drop)
 }
 
 /// The formats of the system and their bytes.
@@ -784,14 +784,22 @@ pub(super) fn items_for(formats: &[Format]) -> Result<Items, Error> {
 
 /// Replaces what is on the clipboard, adds our mark, and gives the number that this
 /// left behind. Blocks and fails as `write` does.
-pub(super) fn put(items: Arc<Items>) -> Result<i64, Error> {
+///
+/// `over` is for content that nobody else has: the number of the copy that it may
+/// replace. Nothing newer is touched, and once that copy is gone the content is set
+/// even if it is late by then. The clipboard is ours all that time, so there is no
+/// newer copy to lose.
+pub(super) fn put(items: Arc<Items>, over: Option<u32>) -> Result<i64, Error> {
     let ids = ids()?;
     // Set by whoever comes first: the write that is about to empty the clipboard, or
     // we when we give up on it.
     let turn = Arc::new(OnceLock::new());
     let its_turn = Arc::clone(&turn);
     let attempt = run_with_deadline("clipboard-write", move |cancelled| {
-        let number = put_items(ids, &items, || its_turn.set(()).is_ok(), cancelled)?;
+        // Somebody may have copied while we waited for the clipboard.
+        let may_start = || over.is_none_or(is_same_copy) && its_turn.set(()).is_ok();
+        let is_cancelled = || over.is_none() && cancelled.load(Ordering::SeqCst);
+        let number = put_items(ids, &items, may_start, is_cancelled)?;
         // Closing the clipboard may count as a change too. If somebody has copied
         // since, this is no longer our number.
         let now = sequence();
@@ -821,7 +829,7 @@ fn put_items(
     ids: &Ids,
     items: &Items,
     may_start: impl FnOnce() -> bool,
-    cancelled: &AtomicBool,
+    is_cancelled: impl Fn() -> bool,
 ) -> Result<u32, Error> {
     let _open = OpenedClipboard::acquire()?;
     if !may_start() {
@@ -833,7 +841,7 @@ fn put_items(
         return Ok(sequence());
     }
     let filled = items.iter().try_for_each(|(id, data)| {
-        if cancelled.load(Ordering::SeqCst) {
+        if is_cancelled() {
             return Err(too_late());
         }
         set_data(*id, data)

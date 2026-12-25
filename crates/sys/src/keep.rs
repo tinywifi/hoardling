@@ -19,6 +19,10 @@ pub struct Taken {
     pub content: Content,
     /// The program it came from, spelled as `paste::app_of` spells it. It is also
     /// named when the content is not given, and `None` if the system cannot tell.
+    ///
+    /// It can be a guess: the program in front. On Windows that is so if the window
+    /// that copied has closed by now, and on macOS always, unless the copy names its
+    /// app.
     pub program: Option<String>,
 }
 
@@ -63,6 +67,7 @@ pub(crate) mod numbered {
     const SHOWN_PICTURES: [u32; 3] = [0x82, 0x83, 0x8E];
     const REGISTERED: std::ops::RangeInclusive<u32> = 0xC000..=0xFFFF;
 
+    const FILE_LIST: u32 = 15; // CF_HDROP
     // Files that only the program that copied them can write.
     const VIRTUAL_FILES: [&str; 3] = [
         "FileGroupDescriptorW",
@@ -79,11 +84,14 @@ pub(crate) mod numbered {
             let mut names = names.iter();
             names.any(|known| known.eq_ignore_ascii_case(name))
         };
+        let is_virtual = |name: &str| is_named(&VIRTUAL_FILES, name);
         let is_picture = |id: &u32| PICTURES.contains(id) || SHOWN_PICTURES.contains(id);
         let has = |is: &dyn Fn(&u32) -> bool| formats.iter().any(|(id, _)| is(id));
         if has(&is_picture) && !has(&|id| TEXTS.contains(id) || DIBS.contains(id)) {
             return None;
         }
+        // The file manager offers the files it copies in both ways.
+        let has_files = has(&|id| *id == FILE_LIST);
         // The system adds what it can make at the end.
         let is_made = |id: &u32| {
             let id = *id;
@@ -91,11 +99,11 @@ pub(crate) mod numbered {
         };
         let last_set = formats.iter().rposition(|(id, _)| !is_made(id));
         let steps = formats.iter().enumerate().map(|(at, (id, name))| {
-            if is_picture(id) || is_named(&OLE_NOTES, name) {
+            if is_picture(id) || is_named(&OLE_NOTES, name) || has_files && is_virtual(name) {
                 return Some(Step::LeaveOut);
             }
             let is_memory = is_made(id) || OTHER_MEMORY.contains(id) || REGISTERED.contains(id);
-            if !is_memory || is_named(&VIRTUAL_FILES, name) {
+            if !is_memory || is_virtual(name) {
                 return None;
             }
             let family: &[u32] = if DIBS.contains(id) { &DIBS } else { &TEXTS };
@@ -182,6 +190,14 @@ pub(crate) mod numbered {
                 let name = name.to_uppercase();
                 assert_eq!(plan(&[(0xC300, &name)]), None, "{name}");
             }
+        }
+
+        #[test]
+        fn a_real_file_list_is_enough_beside_virtual_files() {
+            let descriptor = (0xC300, "FileGroupDescriptorW");
+            let contents = (0xC301, "filecontents");
+            let formats = [descriptor, (15, ""), contents, HTML];
+            assert_eq!(plan(&formats), Some(vec![LeaveOut, Keep, LeaveOut, Keep]));
         }
 
         #[test]

@@ -4,6 +4,7 @@ use std::process::Stdio;
 
 use hoardling_core::Source;
 use hoardling_sys::keep::{self, Content};
+use windows::Win32::Graphics::Gdi::CreateBitmap;
 use windows::Win32::System::DataExchange::{GetClipboardFormatNameW, IsClipboardFormatAvailable};
 
 use super::*;
@@ -13,6 +14,7 @@ const CF_HDROP: u32 = 15;
 const CF_OWNERDISPLAY: u32 = 0x80;
 const CF_PRIVATEFIRST: u32 = 0x200;
 const LIMIT: usize = 128 << 20;
+const HISTORY: &str = "CanIncludeInClipboardHistory";
 
 /// Every format with its bytes, in the order of their numbers. Our mark is left out,
 /// and of the pictures that are only a handle there are no bytes.
@@ -45,6 +47,37 @@ fn everything() -> Items {
     }
     out.sort();
     out
+}
+
+/// Without the mark that `put_back` always sets.
+fn but_history(mut items: Items) -> Items {
+    let history = format_id(HISTORY);
+    items.retain(|(id, _)| *id != history);
+    items
+}
+
+fn is_kept_out_of_history() -> bool {
+    let history = format_id(HISTORY);
+    data_of(history).is_some_and(|data| data.starts_with(&[0; 4]))
+}
+
+/// The bytes of this format alone. The others are not asked for.
+fn data_of(id: u32) -> Option<Vec<u8>> {
+    open_clipboard(None);
+    let mut data = None;
+    unsafe {
+        if let Ok(handle) = GetClipboardData(id) {
+            let global = HGLOBAL(handle.0);
+            let ptr = GlobalLock(global);
+            if !ptr.is_null() {
+                let bytes = std::slice::from_raw_parts(ptr as *const u8, GlobalSize(global));
+                data = Some(bytes.to_vec());
+                let _ = GlobalUnlock(global);
+            }
+        }
+        CloseClipboard().unwrap();
+    }
+    data
 }
 
 fn is_there(id: u32) -> bool {
@@ -92,7 +125,7 @@ fn every_format_comes_back_with_the_same_bytes() {
     let copies: [&[(u32, Vec<u8>)]; 4] = [
         &[(CF_UNICODETEXT, utf16z("caf\u{e9} \u{1F600}\r\nsecond"))],
         &[
-            (format_id("Hoardling Test Empty"), Vec::new()),
+            (format_id("Hoardling Test Short"), vec![5]),
             (format_id("HTML Format"), page("<b>hi</b>")),
             (CF_UNICODETEXT, utf16z("hi")),
             (format_id("Rich Text Format"), b"{\\rtf1 hi}\0".to_vec()),
@@ -121,14 +154,147 @@ fn every_format_comes_back_with_the_same_bytes() {
         let number = keep::put_back(&kept).unwrap();
         assert_eq!(number, clipboard::change_number());
         assert!(clipboard::holds_own_copy());
-        assert_eq!(everything(), before);
+        assert_eq!(but_history(everything()), before);
+        assert!(is_kept_out_of_history());
         // It is ours now, and can be kept once more.
         let kept = keep::keep().unwrap().expect("our own copy is not refused");
         something_else();
         assert!(!keep::same(number));
         keep::put_back(&kept).unwrap();
-        assert_eq!(everything(), before);
+        assert_eq!(but_history(everything()), before);
     }
+}
+
+/// As Print Screen leaves it: the system makes the rest of the bitmap.
+#[test]
+fn a_picture_that_is_only_a_bitmap_comes_back() {
+    let _turn = serial();
+    let pixels = [[10u8, 20, 30, 255]; 4];
+    unsafe {
+        let bitmap = CreateBitmap(2, 2, 1, 32, Some(pixels.as_ptr().cast()));
+        assert!(!bitmap.is_invalid());
+        let owner = owner_window();
+        open_clipboard(Some(owner));
+        EmptyClipboard().unwrap();
+        SetClipboardData(CF_BITMAP, Some(HANDLE(bitmap.0))).unwrap();
+        CloseClipboard().unwrap();
+        DestroyWindow(owner).unwrap();
+    }
+    let before = data_of(CF_DIB).expect("the system makes a DIB");
+    let number = |at: usize| u32::from_le_bytes(*before[at..].first_chunk().unwrap());
+    assert_eq!((number(4), number(8)), (2, 2));
+    let kept = keep::keep().unwrap().expect("a picture with a DIB");
+    something_else();
+    keep::put_back(&kept).unwrap();
+    assert_eq!(data_of(CF_DIB), Some(before));
+    assert!(is_there(CF_BITMAP) && is_there(CF_DIBV5));
+}
+
+/// Windows need not take memory without any bytes, or give it out again.
+#[test]
+fn a_format_without_any_bytes_is_kept_if_it_can_be_read() {
+    let _turn = serial();
+    let empty = format_id("Hoardling Test Empty");
+    let (is_set, is_readable) = unsafe {
+        let owner = owner_window();
+        open_clipboard(Some(owner));
+        EmptyClipboard().unwrap();
+        set_data(CF_UNICODETEXT, &utf16z("hi"));
+        let global = GlobalAlloc(GMEM_MOVEABLE, 0).unwrap();
+        let is_set = SetClipboardData(empty, Some(HANDLE(global.0))).is_ok();
+        if !is_set {
+            let _ = GlobalFree(Some(global));
+        }
+        CloseClipboard().unwrap();
+        DestroyWindow(owner).unwrap();
+        open_clipboard(None);
+        let is_readable = GetClipboardData(empty).is_ok();
+        CloseClipboard().unwrap();
+        (is_set, is_readable)
+    };
+    let kept = keep::keep().unwrap();
+    report(&format!(
+        "a format of size 0: set {is_set}, readable {is_readable}, kept {kept:?}"
+    ));
+    assert_eq!(kept.is_some(), is_readable || !is_there(empty));
+    if let Some(kept) = kept {
+        something_else();
+        keep::put_back(&kept).unwrap();
+        assert_eq!(is_there(empty), is_readable);
+        assert!(data_of(CF_UNICODETEXT).is_some_and(|text| text.starts_with(&utf16z("hi"))));
+    }
+}
+
+/// The program that was copied from loses the clipboard when something is put back,
+/// and Windows waits until it has taken note of that.
+#[test]
+fn what_is_put_back_comes_also_if_the_last_owner_is_slow() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("theirs"))]);
+    let before = everything();
+    let kept = keep::keep().unwrap().unwrap();
+    let selection = vec![(CF_UNICODETEXT, utf16z("selection"))];
+    let owner = Owner::slow(selection, Duration::from_secs(4), |_| Duration::ZERO);
+    let started = Instant::now();
+    let put_back = keep::put_back(&kept);
+    report(&format!(
+        "put_back with a busy owner gives {put_back:?} after {:?}",
+        started.elapsed()
+    ));
+    assert!(!matches!(put_back, Err(Error::Busy)), "it had begun");
+    while !clipboard::holds_own_copy() && started.elapsed() < Duration::from_secs(8) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(owner);
+    assert!(clipboard::holds_own_copy());
+    assert_eq!(but_history(everything()), before);
+}
+
+#[test]
+fn a_copy_made_while_we_wait_for_the_clipboard_is_not_replaced() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("theirs"))]);
+    let kept = keep::keep().unwrap().unwrap();
+    something_else();
+    let (held, is_held) = mpsc::channel();
+    let copying = thread::spawn(move || {
+        let owner = owner_window();
+        open_clipboard(Some(owner));
+        held.send(()).unwrap();
+        // Long enough for `put_back` to wait, and short enough for it not to give up.
+        thread::sleep(Duration::from_millis(90));
+        unsafe {
+            EmptyClipboard().unwrap();
+            set_data(CF_UNICODETEXT, &utf16z("newest"));
+            CloseClipboard().unwrap();
+            DestroyWindow(owner).unwrap();
+        }
+    });
+    is_held.recv().unwrap();
+    let put_back = keep::put_back(&kept);
+    copying.join().unwrap();
+    assert!(matches!(put_back, Err(Error::Busy)), "{put_back:?}");
+    assert_eq!(read_capture().text(), Some("newest"));
+}
+
+#[test]
+fn a_file_list_is_kept_without_the_virtual_files_beside_it() {
+    let _turn = serial();
+    let [descriptor, contents] = ["FileGroupDescriptorW", "FileContents"].map(format_id);
+    let list = drop_list("C:\\a b\\c.txt");
+    let items = vec![
+        (descriptor, vec![1; 596]),
+        (contents, vec![1]),
+        (CF_HDROP, list.clone()),
+    ];
+    let owner = Owner::promise(items);
+    let kept = keep::keep().unwrap().expect("the files are there");
+    assert!(!owner.asked().contains(&contents), "it can be of any size");
+    drop(owner);
+    something_else();
+    keep::put_back(&kept).unwrap();
+    assert!(data_of(CF_HDROP).is_some_and(|data| data.starts_with(&list)));
+    assert!(!is_there(descriptor) && !is_there(contents));
 }
 
 #[test]
@@ -165,7 +331,7 @@ fn promised_data_is_asked_for_and_outlives_its_program() {
 
     something_else();
     keep::put_back(&kept).unwrap();
-    assert_eq!(everything(), there);
+    assert_eq!(but_history(everything()), there);
 }
 
 #[test]
@@ -173,11 +339,10 @@ fn what_cannot_be_put_back_is_refused_and_stays() {
     let _turn = serial();
     let text = (CF_UNICODETEXT, utf16z("secret"));
     let mark = |name, data: &[u8]| (format_id(name), data.to_vec());
-    let history = "CanIncludeInClipboardHistory";
     for refused in [
         mark("ExcludeClipboardContentFromMonitorProcessing", &[1]),
         mark("Clipboard Viewer Ignore", &[1]),
-        mark(history, &[0; 4]),
+        mark(HISTORY, &[0; 4]),
         mark("FileGroupDescriptorW", &[1; 596]),
         mark("FileContents", &[1]),
         (CF_PRIVATEFIRST, vec![1; 8]),
@@ -191,15 +356,16 @@ fn what_cannot_be_put_back_is_refused_and_stays() {
         assert!(is_there(CF_UNICODETEXT) && is_there(id), "{id:#x}");
     }
 
-    // The same mark says the opposite with a 1.
-    raw_set(&[text.clone(), mark(history, &[1, 0, 0, 0])]);
-    let before = everything();
+    // The same mark says the opposite with a 1, but only for a new copy.
+    raw_set(&[text.clone(), mark(HISTORY, &[1, 0, 0, 0])]);
+    let before = but_history(everything());
     let kept = keep::keep()
         .unwrap()
         .expect("a copy that is meant to be saved");
     something_else();
     keep::put_back(&kept).unwrap();
-    assert_eq!(everything(), before);
+    assert_eq!(but_history(everything()), before);
+    assert!(is_kept_out_of_history());
 
     // Something that never comes.
     let other = format_id("Hoardling Test");
@@ -227,7 +393,8 @@ fn a_large_copy_is_kept_up_to_the_limit() {
         "keep and put_back of 128 MiB: {:?}",
         started.elapsed()
     ));
-    assert!(everything() == before, "the bytes are others");
+    let after = but_history(everything());
+    assert!(after == before, "the bytes are others");
 
     let more = format_id("Hoardling Test");
     raw_set(&[(one, half(1)), (two, half(2)), (more, vec![1; 3 * PAGE])]);
@@ -239,7 +406,7 @@ fn a_private_write_has_the_marks_and_keeps_them() {
     let _turn = serial();
     let [exclude, history, cloud] = [
         "ExcludeClipboardContentFromMonitorProcessing",
-        "CanIncludeInClipboardHistory",
+        HISTORY,
         "CanUploadToCloudClipboard",
     ]
     .map(format_id);
@@ -350,7 +517,8 @@ fn what_was_taken_says_why_there_is_no_content() {
     assert!(asked.contains(&png));
     assert!(!asked.contains(&file), "it can be a file of any size");
 
-    // All of it, so that nothing raises the number later.
+    // All of it, so that nothing raises the number later. That goes for what a rule
+    // refuses too, but nobody touches what is marked private.
     let (asked, content) = take(
         &[text.clone(), (png, vec![0; 50])],
         chosen(&["text/plain"], &[]),
@@ -363,7 +531,7 @@ fn what_was_taken_says_why_there_is_no_content() {
     assert_eq!(asked, []);
     let (asked, content) = take(std::slice::from_ref(&text), nothing);
     assert!(matches!(content, Content::Private), "{content:?}");
-    assert_eq!(asked, []);
+    assert_eq!(asked, [CF_UNICODETEXT]);
 
     let (_, content) = take(&[(CF_DIB, vec![0; 200])], Wanted::All);
     assert!(matches!(content, Content::TooLarge), "{content:?}");
@@ -421,7 +589,7 @@ fn files_copied_in_the_file_manager() {
     let names: Vec<String> = ids.map(name_of).collect();
     unsafe { CloseClipboard() }.unwrap();
     let kept = keep::keep();
-    let before = matches!(kept, Ok(Some(_))).then(everything);
+    let before = data_of(CF_HDROP);
     shell.kill().unwrap();
     shell.wait().unwrap();
     fs::remove_dir_all(&folder).unwrap();
@@ -431,13 +599,9 @@ fn files_copied_in_the_file_manager() {
          kept {kept:?}, formats {names:?}"
     ));
     assert!(offered, "the shell did not copy the file");
-    if let (Ok(Some(kept)), Some(before)) = (kept, before) {
-        something_else();
-        keep::put_back(&kept).unwrap();
-        let files = |items: &Items| items.iter().find(|item| item.0 == CF_HDROP).cloned();
-        assert!(files(&before).is_some());
-        assert_eq!(files(&everything()), files(&before));
-    } else {
-        assert!(virtual_too, "refused, and not for being virtual files");
-    }
+    let kept = kept.unwrap().expect("there is a list of real files");
+    something_else();
+    keep::put_back(&kept).unwrap();
+    assert!(before.is_some());
+    assert_eq!(data_of(CF_HDROP), before);
 }

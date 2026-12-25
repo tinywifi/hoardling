@@ -18,7 +18,8 @@ use crate::keep::{Content, MAX_BYTES, Step, Taken, numbered};
 use crate::keystroke::{Copied, Keystroke};
 use crate::{Error, Fields};
 
-/// Every format of the clipboard and its bytes, but for our own mark.
+/// Every format of the clipboard and its bytes, without our own mark and with the one
+/// against the clipboard history.
 pub struct Kept(Arc<Items>);
 
 // What somebody copied stays out of logs.
@@ -30,7 +31,8 @@ impl fmt::Debug for Kept {
 
 /// `None` if another program has marked it private, or if not all of it can be put
 /// back: files that only the program that copied them can write, a format that
-/// cannot be read or that is of use only to that program, or more than 128 MiB.
+/// cannot be read or that is of use only to that program, or more than 128 MiB. If
+/// there is a list of real files as well, that is kept without the others.
 ///
 /// `Error::Busy` means that it may work in a moment. What another program has only
 /// promised is asked for, so that its number stays as it is afterwards.
@@ -66,12 +68,14 @@ fn read_all(ids: &Ids, cancelled: &AtomicBool) -> Option<Items> {
     let steps = numbered::plan(&formats)?;
     let mut left = MAX_BYTES;
     let mut items = Items::new();
-    for ((id, _), step) in formats.into_iter().zip(steps) {
+    for ((id, name), step) in formats.into_iter().zip(steps) {
         if cancelled.load(Ordering::SeqCst) {
             return None;
         }
         if step == Step::LeaveOut {
-            deliver(id);
+            if !is_file_content(name) {
+                deliver(id);
+            }
             continue;
         }
         match bytes_of(id, left) {
@@ -83,21 +87,35 @@ fn read_all(ids: &Ids, cancelled: &AtomicBool) -> Option<Items> {
             Err(_) => return None,
         }
     }
+    if !items.is_empty() {
+        // For `put_back`, which says why.
+        items.retain(|(id, _)| *id != ids.history);
+        items.push((ids.history, vec![0; 4]));
+    }
     Some(items)
 }
 
+/// That can be a whole file, which its program has yet to fetch.
+fn is_file_content(name: &str) -> bool {
+    name.eq_ignore_ascii_case("FileContents")
+}
+
 /// Gives the number that this leaves behind. `Error::Busy` means that nothing was
-/// touched, and after any other error the clipboard can be empty.
+/// touched, also because somebody has just copied something else. After any other
+/// error the clipboard can be empty, but if a program was slow to give it up, the
+/// content still comes once it does.
 ///
-/// Our mark is added. Private marks are there again if they were there before, which
-/// is only possible for what we wrote ourselves.
+/// Our mark is added, and the one that keeps it out of the clipboard history of
+/// Windows. For Windows this is a new copy, which would be listed again, also if the
+/// person has deleted it there. Other private marks are there again if they were
+/// there before, which is only possible for what we wrote ourselves.
 pub fn put_back(kept: &Kept) -> Result<i64, Error> {
-    put(Arc::clone(&kept.0))
+    put(Arc::clone(&kept.0), Some(sequence()))
 }
 
 /// Like `put_back`, for a clip. Without any formats it empties the clipboard.
 pub fn write(formats: &[Format]) -> Result<i64, Error> {
-    put(Arc::new(items_for(formats)?))
+    put(Arc::new(items_for(formats)?), None)
 }
 
 /// `write` for a clip that is not to stay anywhere, such as one that is wiped after
@@ -118,15 +136,16 @@ pub fn write_private(formats: &[Format]) -> Result<i64, Error> {
         items.retain(|(id, _)| marks.iter().all(|(mark, _)| mark != id));
         items.extend(marks);
     }
-    put(Arc::new(items))
+    put(Arc::new(items), None)
 }
 
 /// Whether the clipboard still holds the copy it held at that number. Yes for 0,
 /// which is the number while the system does not let us ask.
 ///
 /// Data that a program has only promised raises the number when somebody asks for it.
-/// `keep` and `take` ask for all of it, so afterwards nothing is left to raise it, but
-/// for the content of files that `take` finds promised.
+/// `keep` and `take` ask for all of it, so afterwards nothing is left to raise it. The
+/// exceptions are the content of files that are only promised, and for `take` a copy
+/// that is marked private.
 pub fn same(number: i64) -> bool {
     number == 0 || sequence() == 0 || u32::try_from(number).is_ok_and(is_same_copy)
 }
@@ -137,25 +156,26 @@ pub fn same(number: i64) -> bool {
 pub fn take(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Taken, Error> {
     let number = sequence();
     let program = look_at_copy(false).source(false).program;
-    let is_wanted = Cell::new(false);
+    // Nobody is asked about a copy that is marked private.
+    let is_wanted = Cell::new(None);
     let ask = |source: &Source| {
         let wanted = want(source);
-        is_wanted.set(!matches!(wanted, Wanted::Nothing { .. }));
+        is_wanted.set(Some(!matches!(wanted, Wanted::Nothing { .. })));
         wanted
     };
     let content = match find(&ask, with) {
         Ok(Some(copied)) => Content::Copied(Box::new(copied)),
+        Ok(None) if is_wanted.get() == Some(true) => Content::Nothing,
         // SAFETY: plain query.
-        Ok(None) if is_wanted.get() || unsafe { CountClipboardFormats() } == 0 => Content::Nothing,
+        Ok(None) if unsafe { CountClipboardFormats() } == 0 => Content::Nothing,
         Ok(None) => Content::Private,
         Err(NotSaved::TooLarge(_)) => Content::TooLarge,
         Err(NotSaved::Other(error)) => return Err(error),
     };
-    if !matches!(content, Content::Private) {
+    if is_wanted.get().is_some() {
         let rest = |cancelled: &AtomicBool| {
             let mut formats = list_formats();
-            // That can be a whole file, which its program has yet to fetch.
-            formats.retain(|format| !format.name.eq_ignore_ascii_case("FileContents"));
+            formats.retain(|format| !is_file_content(&format.name));
             formats
                 .iter()
                 .take_while(|_| !cancelled.load(Ordering::SeqCst))
