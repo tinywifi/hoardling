@@ -438,18 +438,20 @@ fn a_click_during_a_search_is_for_the_clip_that_was_clicked() {
 
 #[test]
 fn keys_come_from_the_settings() {
+    // Slint says Control for Cmd on macOS.
+    let chord = if cfg!(target_os = "macos") {
+        "Cmd+D"
+    } else {
+        "Ctrl+D"
+    };
     let mut settings = Settings::default();
-    settings.keys.bind("delete", Some("Ctrl+D")).unwrap();
+    settings.keys.bind("delete", Some(chord)).unwrap();
     let app = App::with(Store::in_memory().unwrap(), settings);
     app.copy("one");
     app.view.open();
     app.until("the rows", |app| app.lines() == ["one"]);
     let hints: Vec<_> = app.window().get_keys().iter().collect();
-    assert!(
-        hints
-            .iter()
-            .any(|h| h.key == "Ctrl+D" && h.action == "remove")
-    );
+    assert!(hints.iter().any(|h| h.key == chord && h.action == "remove"));
 
     app.press(Key::Delete);
     assert_eq!(app.lines(), ["one"]);

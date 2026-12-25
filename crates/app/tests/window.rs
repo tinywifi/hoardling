@@ -233,10 +233,18 @@ fn pages_and_both_ends_are_one_key_away() {
 fn home_and_end_move_in_the_search() {
     let fixture = Fixture::new(clips(3));
     fixture.window.set_selected(1);
+    let go_to = |key: Key, with_cmd: Key| {
+        // Home and End scroll the page on macOS and leave the cursor alone.
+        if cfg!(target_os = "macos") {
+            fixture.press_with(Key::Control, with_cmd);
+        } else {
+            fixture.press(key);
+        }
+    };
     fixture.type_text("bc");
-    fixture.press(Key::Home);
+    go_to(Key::Home, Key::LeftArrow);
     fixture.type_text("a");
-    fixture.press(Key::End);
+    go_to(Key::End, Key::RightArrow);
     fixture.type_text("d");
     assert_eq!(fixture.window.get_query(), "abcd");
     assert_eq!(fixture.window.get_selected(), 1);
