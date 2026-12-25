@@ -263,8 +263,7 @@ pub fn screen(mut clip: Incoming, other_computers: bool) -> Result<Incoming, Ski
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Ditto,
-    /// Before the first clip is read, it has to pass what `BackupPlan::run` says about `check`, in that
-    /// order and with `Look::Whole`.
+    /// `hoardling_core::merge::open` checks its own copy of the file, so nobody has to do that before.
     History,
     Export,
 }
