@@ -1,6 +1,7 @@
 //! The app without a system: the real window, worker and store, on a clipboard in memory.
 
 use hoardling::cli::Command;
+use hoardling::instance::Answer;
 use hoardling::settings::{Loaded, PatternRule, Settings, Theme};
 use hoardling::startup::{LoginEntry, open_history};
 use hoardling::view::{self, Call, View};
@@ -16,7 +17,8 @@ use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tempfile::TempDir;
 
@@ -27,6 +29,7 @@ struct App {
     view: Rc<View>,
     fake: Fake,
     calls: Receiver<Call>,
+    post: Sender<Call>,
     /// Where the settings are saved.
     dir: TempDir,
 }
@@ -48,19 +51,37 @@ impl App {
 
     fn loaded(fake: Fake, store: Store, loaded: Loaded) -> App {
         i_slint_backend_testing::init_no_event_loop();
-        let (send, calls) = mpsc::channel();
-        let post = move |call| {
+        let (post, calls) = mpsc::channel();
+        let send = post.clone();
+        let later = move |call| {
             let _ = send.send(call);
         };
         let dir = tempfile::tempdir().unwrap();
         let platform = Box::new(fake.clone());
-        let view = View::new(dir.path(), store, loaded, platform, post).unwrap();
+        let view = View::new(dir.path(), store, loaded, platform, later).unwrap();
         App {
             view,
             fake,
             calls,
+            post,
             dir,
         }
+    }
+
+    /// As the thread of the command line does it.
+    fn obey(&self, command: Command) -> JoinHandle<Answer> {
+        let post = self.post.clone();
+        thread::spawn(move || {
+            view::obey(command, |call| {
+                let _ = post.send(call);
+            })
+        })
+    }
+
+    fn answer(&self, command: Command) -> Answer {
+        let answer = self.obey(command);
+        self.until("an answer", |_| answer.is_finished());
+        answer.join().unwrap()
     }
 
     /// Handles what the other threads send until `done` holds.
@@ -397,7 +418,7 @@ fn a_late_paste_leaves_the_window_closed() {
     let held = app.fake.hold_reads();
     app.copy("slow");
     app.press(Key::Return);
-    std::thread::sleep(Duration::from_millis(2100));
+    thread::sleep(Duration::from_millis(2100));
     drop(held);
     app.wait();
     assert!(!app.view.is_open());
@@ -921,31 +942,58 @@ fn a_start_at_login_that_fails_is_told() {
 #[test]
 fn commands_reach_the_window() {
     let app = App::new();
-    let send = |command| {
-        let mut sent = None;
-        let answer = view::obey(command, |call| sent = Some(call));
-        if let Some(call) = sent {
-            call(&app.view);
-        }
-        answer
+    let done = |command| {
+        assert_eq!(app.answer(command), Ok(Vec::new()));
+        app.wait();
     };
-    assert_eq!(send(Command::Start { hidden: true }), Ok(Vec::new()));
+    done(Command::Start { hidden: true });
     assert!(!app.view.is_open());
     for (command, open) in [
         (Command::Show, true),
         (Command::Hide, false),
         (Command::Start { hidden: false }, true),
     ] {
-        assert_eq!(send(command), Ok(Vec::new()));
+        done(command);
         assert_eq!(app.view.is_open(), open);
     }
     for command in [Command::Pause, Command::Resume] {
-        assert_eq!(send(command), Ok(Vec::new()));
+        done(command);
     }
-    app.until("both", |app| {
-        app.calls("come_forward") == ["pause", "resume"]
-    });
-    assert!(send(Command::Copy(1)).is_err());
+    assert_eq!(app.calls("come_forward"), ["pause", "resume"]);
+    assert!(app.answer(Command::Copy(1)).is_err());
+}
+
+#[test]
+fn a_pause_holds_once_it_is_answered_and_so_does_its_end() {
+    let app = App::new();
+    app.view.open();
+    let held = app.fake.hold_reads();
+    app.copy("slow");
+    app.until("the read", |app| app.fake.reads() == 1);
+    let waits = |answer: &JoinHandle<Answer>| {
+        thread::sleep(Duration::from_millis(100));
+        !answer.is_finished()
+    };
+    let answer = app.obey(Command::Pause);
+    assert!(waits(&answer));
+    app.until("the pause", |_| answer.is_finished());
+    assert_eq!(answer.join().unwrap(), Ok(Vec::new()));
+    app.fake.copy(capture("secret"), vec![source("Mail")]);
+    drop(held);
+    app.wait();
+    assert_eq!(app.lines(), [""; 0]);
+
+    let answer = app.obey(Command::Resume);
+    assert!(waits(&answer));
+    app.calls.recv().unwrap()(&app.view);
+    // The pause ends a turn later.
+    assert!(app.view.is_paused() && waits(&answer));
+    app.until("its end", |_| answer.is_finished());
+    app.copy("wanted");
+    app.until("the copy", |app| app.lines() == ["wanted"]);
+
+    app.view.change_settings(broken_rule());
+    assert!(app.answer(Command::Resume).is_err());
 }
 
 #[test]

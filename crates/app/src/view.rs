@@ -60,6 +60,9 @@ const QUIT_WAIT: Duration = Duration::from_secs(5);
 /// waits up to twice as long as this.
 const FINISH_WAIT: Duration = Duration::from_secs(2);
 
+/// Less than the client on the other side waits for its answer.
+const OBEY_WAIT: Duration = Duration::from_secs(5);
+
 /// Until then a window that was closed opens again at once. After it the memory counts for more.
 const PUT_AWAY: Duration = Duration::from_secs(60);
 
@@ -84,19 +87,49 @@ pub fn post(call: Call) {
 /// back from `quit`.
 pub fn obey(command: Command, post: impl FnOnce(Call)) -> Answer {
     let quits = command == Command::Quit;
-    post(match command {
+    let call: Call = match command {
         Command::Start { hidden: true } => return Ok(Vec::new()),
         Command::Start { hidden: false } | Command::Show => Box::new(|view| view.open()),
         Command::Hide => Box::new(|view| view.close()),
-        Command::Pause => Box::new(|view| view.pause(true)),
-        Command::Resume => Box::new(|view| view.pause(false)),
+        Command::Pause => {
+            return obey_in_turn(post, |view, tell| {
+                view.pause(true);
+                let _ = tell.send(Ok(Vec::new()));
+            });
+        }
+        Command::Resume => {
+            return obey_in_turn(post, |view, tell| {
+                view.pause(false);
+                // Behind the call that ends the pause.
+                (view.post)(Box::new(move |view| {
+                    let _ = tell.send(if view.is_paused() {
+                        Err("Hoardling still records nothing, and its window says why".into())
+                    } else {
+                        Ok(Vec::new())
+                    });
+                }));
+            });
+        }
         Command::Quit => Box::new(|view| view.quit()),
         _ => return Err("this version of Hoardling cannot do that yet".into()),
-    });
+    };
+    post(call);
     if quits {
         wait_for_the_end();
     }
     Ok(Vec::new())
+}
+
+/// For what somebody relies on as soon as they hear "ok".
+fn obey_in_turn(
+    post: impl FnOnce(Call),
+    work: impl FnOnce(&Rc<View>, Sender<Answer>) + Send + 'static,
+) -> Answer {
+    let (tell, told) = mpsc::channel();
+    post(Box::new(move |view| work(view, tell)));
+    told.recv_timeout(OBEY_WAIT).unwrap_or_else(|_| {
+        Err("Hoardling has not done this yet, because it is busy or about to end".into())
+    })
 }
 
 /// Says why Hoardling cannot run. Closing that window or Esc calls `quit`, and leaving it for another
@@ -1171,6 +1204,13 @@ mod tests {
         fail(view.ticket.get());
         assert!(view.waiting.borrow().is_empty());
         assert!(!waits());
+    }
+
+    #[test]
+    fn a_command_that_nobody_carries_out_is_no_success() {
+        for command in [Command::Pause, Command::Resume] {
+            assert!(obey(command, drop).is_err());
+        }
     }
 
     #[test]
