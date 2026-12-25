@@ -1647,7 +1647,7 @@ fn the_preview_starts_at_the_first_match() {
         fixture.top_of(text)
     };
     let top = show(PreviewKind::Prose, "short", "");
-    for kind in [PreviewKind::Prose, PreviewKind::Code] {
+    for (kind, width) in [(PreviewKind::Prose, 800.0), (PreviewKind::Code, 700.0)] {
         let text = lines("needle");
         assert!(show(kind, &text, "needle") < top);
         let mark = marks(&fixture)[0].2;
@@ -1659,7 +1659,7 @@ fn the_preview_starts_at_the_first_match() {
         fixture.scroll(500.0, 200.0, -100.0);
         let scrolled = fixture.top_of(&text);
         fixture.send(WindowEvent::Resized {
-            size: LogicalSize::new(800.0, 440.0),
+            size: LogicalSize::new(width, 440.0),
         });
         marks(&fixture);
         assert_eq!(fixture.top_of(&text), scrolled);
@@ -1671,6 +1671,34 @@ fn the_preview_starts_at_the_first_match() {
         assert!(mark > top && mark < 400.0, "{mark}");
         show(kind, &text, "needle");
         assert_eq!(show(kind, &lines("other"), ""), top);
+    }
+}
+
+#[test]
+fn code_that_loses_its_matches_starts_at_the_top() {
+    let fixture = Fixture::new(clips(1));
+    let show = |preview: &PreviewData| {
+        fixture.window.set_preview(preview.clone());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    };
+    let needle = "\n".repeat(60) + "needle";
+    let below = preview_with(PreviewKind::Code, &needle, "needle");
+    let files = PreviewData {
+        kind: PreviewKind::Files,
+        ..Default::default()
+    };
+    // Tabs become spaces, so there is nothing to mark.
+    let text = "\ta line\n".repeat(60);
+    let tabs = preview_with(PreviewKind::Code, &text, "\t");
+    show(&tabs);
+    let top = fixture.top_of(&text);
+    for between in [None, Some(&files)] {
+        show(&below);
+        assert!(fixture.top_of(&needle) < top);
+        between.into_iter().for_each(show);
+        show(&tabs);
+        assert_eq!(marks(&fixture), []);
+        assert_eq!(fixture.top_of(&text), top);
     }
 }
 

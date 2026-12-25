@@ -122,6 +122,8 @@ struct Laid {
 // Marks what the search found. It goes behind a text and takes everything from it that moves the letters.
 component Found inherits Rectangle {
     in property <[Span]> spans;
+    // As the app gave them. Code that is broken anew has new spans for the same ones.
+    in property <[Span]> given: root.spans;
     in property <string> text;
     in property <string> font-family;
     in property <length> font-size;
@@ -134,7 +136,7 @@ component Found inherits Rectangle {
     // The part of it that can be seen.
     in property <length> view-top;
     in property <length> view-height: root.height;
-    // The top of the first one, whenever there are others than before.
+    // The top of the first one, whenever there are others than before. Zero if nothing is left of them.
     callback first(y: length);
 
     property <Laid> wanted: {
@@ -145,6 +147,7 @@ component Found inherits Rectangle {
         cut: root.cut,
     };
     property <Laid> measured;
+    property <[Span]> placed;
     // Of the last page.
     property <[Area]> areas;
     property <[Page]> pages;
@@ -177,15 +180,16 @@ component Found inherits Rectangle {
         cursor-position-changed(at) => { self.at = at; }
 
         init => {
-            let new = root.measured.text != laid.text || root.measured.spans != laid.spans;
+            let new = root.placed != root.given;
+            root.placed = root.given;
             let from-right = self.find(0).x > root.width / 2;
             self.left = laid.cut && from-right ? root.font-size : 0px;
             self.right = laid.cut && !from-right ? root.width - root.font-size : root.width;
             root.letters = self.font-metrics.ascent - self.font-metrics.descent;
             root.pages = [];
             root.measured = laid;
-            if new && laid.spans.length > 0 {
-                root.first(self.find(laid.spans[0].start).y);
+            if new {
+                root.first(laid.spans.length > 0 ? self.find(laid.spans[0].start).y : 0px);
             }
         }
 
@@ -265,6 +269,8 @@ component Found inherits Rectangle {
             root.areas = [];
             root.pages = [];
             root.measured = root.wanted;
+            root.placed = root.given;
+            root.first(0px);
             holder.ensure-row-visible(0, ScrollBehavior.instant);
         }
     }
@@ -667,6 +673,7 @@ component Preview inherits Rectangle {
                     width: text.width;
                     height: text.height;
                     spans: code ? broken.matches : root.data.matches;
+                    given: root.data.matches;
                     text: text.text;
                     font-family: text.font-family;
                     font-size: text.font-size;
