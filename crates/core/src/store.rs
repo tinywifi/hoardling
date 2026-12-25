@@ -1151,6 +1151,11 @@ fn migrate(conn: &Connection, migrations: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+// None for a history in memory.
+pub(crate) fn path_of(conn: &Connection) -> Option<&Path> {
+    conn.path().filter(|path| !path.is_empty()).map(Path::new)
+}
+
 pub(crate) fn plain_text(text: &str) -> Format {
     Format {
         name: "text/plain".into(),
@@ -1585,7 +1590,7 @@ fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<()>
     Ok(())
 }
 
-fn with_ending(path: &Path, ending: &str) -> PathBuf {
+pub(crate) fn with_ending(path: &Path, ending: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(ending);
     name.into()

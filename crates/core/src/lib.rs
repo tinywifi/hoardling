@@ -33,6 +33,8 @@ pub mod text_export;
 pub mod transform;
 #[cfg(feature = "store")]
 mod undo;
+#[cfg(feature = "store")]
+mod usage;
 #[cfg(feature = "windows-formats")]
 pub mod windows_formats;
 
@@ -54,3 +56,5 @@ pub use search::{Found, Match, Query, QueryError};
 pub use store::{Added, CleanUp, Details, Error, Opened, Row, Store};
 #[cfg(feature = "store")]
 pub use undo::UNDO_MS;
+#[cfg(feature = "store")]
+pub use usage::{FormatSize, Usage};
