@@ -9,12 +9,12 @@ use ::windows::Media::Ocr::{OcrEngine, OcrLine};
 use ::windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 use ::windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use ::windows::core::Error as WinError;
+use hoardling_core::png_size;
 use std::sync::mpsc;
 use std::time::Duration;
 
 const MAX_PIXELS: u64 = 100_000_000;
 const TIMEOUT: Duration = Duration::from_secs(30);
-const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 // Neighbouring strips share twice this many rows, far more than a line of text
 // needs, so a line cut by one strip is whole in the other.
 const OVERLAP: u32 = 400;
@@ -28,7 +28,8 @@ const OVERLAP: u32 = 400;
 /// be misread or missing. A tall one is read in strips at full size.
 pub fn recognise(png: &[u8]) -> Result<String, OcrError> {
     let (width, height) = png_size(png).ok_or(OcrError::BadImage)?;
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels > MAX_PIXELS {
         return Err(OcrError::BadImage);
     }
 
@@ -50,15 +51,6 @@ pub fn recognise(png: &[u8]) -> Result<String, OcrError> {
             Err(OcrError::Failed("the worker stopped unexpectedly".into()))
         }
     }
-}
-
-fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 24 || bytes[..8] != PNG_SIGNATURE || &bytes[12..16] != b"IHDR" {
-        return None;
-    }
-    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
-    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
-    (width > 0 && height > 0).then_some((width, height))
 }
 
 struct Apartment;
@@ -326,7 +318,7 @@ mod tests {
     }
 
     fn header_only(width: u32, height: u32) -> Vec<u8> {
-        let mut bytes = PNG_SIGNATURE.to_vec();
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
         bytes.extend_from_slice(&13u32.to_be_bytes());
         bytes.extend_from_slice(b"IHDR");
         bytes.extend_from_slice(&width.to_be_bytes());
@@ -451,12 +443,5 @@ mod tests {
         flatten_on_white(&mut pixels);
         assert_eq!(pixels[..8], [255, 255, 255, 255, 10, 20, 30, 255]);
         assert!(pixels[8] > 120 && pixels[8] < 135 && pixels[11] == 255);
-    }
-
-    #[test]
-    fn header_size_is_read() {
-        assert_eq!(png_size(&header_only(30, 12)), Some((30, 12)));
-        assert_eq!(png_size(&header_only(0, 12)), None);
-        assert_eq!(png_size(&header_only(30, 12)[..20]), None);
     }
 }

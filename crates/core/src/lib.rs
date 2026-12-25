@@ -23,7 +23,7 @@ pub mod transform;
 #[cfg(feature = "windows-formats")]
 pub mod windows_formats;
 
-pub use clip::{Capture, ClipId, Format, Kind};
+pub use clip::{Capture, ClipId, Format, Kind, is_png, png_size};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};

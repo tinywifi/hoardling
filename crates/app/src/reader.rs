@@ -3,6 +3,7 @@
 //! macOS keeps its text recognition in memory once it is loaded, so it must
 //! never be loaded into the app itself.
 
+use hoardling_core::png_size;
 use hoardling_sys::ocr::OcrError;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -25,7 +26,6 @@ const CHILD_TIME_LIMIT: Duration = Duration::from_secs(35);
 const POLL: Duration = Duration::from_millis(20);
 const PARENT_POLL: Duration = Duration::from_millis(250);
 
-const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PIXELS: u64 = 100_000_000;
 const MAX_IMAGE_BYTES: usize = 128 << 20;
 const MAX_TEXT_BYTES: usize = 8 << 20;
@@ -317,12 +317,7 @@ fn exit_at_once() -> ! {
 }
 
 fn check_image(png: &[u8]) -> Result<(), OcrError> {
-    let header = png.first_chunk::<24>().ok_or(OcrError::BadImage)?;
-    if !header.starts_with(PNG_SIGNATURE) || &header[12..16] != b"IHDR" {
-        return Err(OcrError::BadImage);
-    }
-    let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
-    let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
+    let (width, height) = png_size(png).ok_or(OcrError::BadImage)?;
     let pixels = u64::from(width) * u64::from(height);
     if pixels == 0 || pixels > MAX_PIXELS || png.len() > MAX_IMAGE_BYTES {
         return Err(OcrError::BadImage);

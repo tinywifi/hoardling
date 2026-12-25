@@ -5,11 +5,7 @@
 use std::fmt::Write as _;
 
 pub const MAX_PIXELS: u64 = 32 << 20;
-const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-
-pub fn is_png(data: &[u8]) -> bool {
-    data.starts_with(&PNG_SIGNATURE)
-}
+pub use crate::is_png;
 
 pub fn trim_nul(data: &[u8]) -> &[u8] {
     let end = data.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);

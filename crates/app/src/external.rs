@@ -11,7 +11,7 @@
 //! - There is no process left to watch, and the file did not change for
 //!   `IDLE_LIMIT`.
 
-use hoardling_core::Kind;
+use hoardling_core::{Kind, is_png};
 use hoardling_sys::volume::{keeps_private, not_private};
 use std::fmt;
 use std::fs;
@@ -391,7 +391,7 @@ fn is_valid(kind: Kind, bytes: &[u8]) -> bool {
 }
 
 fn is_whole_png(bytes: &[u8]) -> bool {
-    let Some(mut rest) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+    let Some(mut rest) = bytes.get(8..).filter(|_| is_png(bytes)) else {
         return false;
     };
     while let Some((len, chunk)) = rest.split_first_chunk() {
