@@ -1063,8 +1063,8 @@ no = "Nein"
 yes = "Ja"
 
 [say.groups.inside]
-one = "{count} Gruppe darin"
-other = "{count} Gruppen darin"
+one = "{count} Untergruppe"
+other = "{count} Untergruppen"
 
 [say.groups.do]
 open = "Öffnen"
@@ -1081,5 +1081,6 @@ open = "öffnen"
 move = "hierhin"
 choose = "auswählen"
 rename = "umbenennen"
+make = "anlegen"
 delete = "löschen"
 back = "zurück"

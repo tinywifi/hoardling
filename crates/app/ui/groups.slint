@@ -131,6 +131,9 @@ export global Groups {
 // A button that says beside it what it does, because a person has to know before pressing it.
 component Answer inherits HorizontalLayout {
     in property <Help> help;
+    // As wide as the widest button, so that what they do starts at one line.
+    in property <length> column;
+    out property <length> button-width: button.preferred-width;
     // The place of the button in the window.
     out property <length> top: button.absolute-position.y;
     out property <bool> focused: button.focused;
@@ -143,6 +146,7 @@ component Answer inherits HorizontalLayout {
     spacing: 2 * Theme.gap;
 
     VerticalLayout {
+        width: root.column;
         alignment: start;
 
         button := Button {
@@ -174,6 +178,7 @@ export component GroupsScreen inherits Rectangle {
 
     changed step => {
         if self.step == GroupStep.pick {
+            Groups.text-y = 0;
             root.search();
         }
     }
@@ -212,10 +217,10 @@ export component GroupsScreen inherits Rectangle {
     pane := PickPane {
         x: line.x + line.width + 20px;
         y: Theme.gap;
-        width: parent.width - self.x - 4px;
+        width: parent.width - self.x;
         height: parent.height - self.y;
         source: Groups.title;
-        subject: Groups.marked-id + (Groups.step == GroupStep.pick ? "" : Groups.step == GroupStep.name ? " name" : " ask");
+        subject: Groups.marked-id;
         content-y <=> Groups.text-y;
         init => {
             Groups.text-view = self.view;
@@ -229,6 +234,7 @@ export component GroupsScreen inherits Rectangle {
 
             VerticalLayout {
                 padding-left: Theme.gap;
+                padding-right: Theme.gap;
                 spacing: 4px;
 
                 Paragraph {
@@ -274,7 +280,10 @@ export component GroupsScreen inherits Rectangle {
             value: Groups.old-name;
             hint: Groups.hint;
             refusal: Groups.refusal;
-            init => { self.focus(); }
+            init => {
+                Groups.text-y = 0;
+                self.focus();
+            }
             edited(text) => {
                 self.taken = Groups.named(text);
                 return self.taken;
@@ -289,8 +298,22 @@ export component GroupsScreen inherits Rectangle {
         }
 
         if Groups.step == GroupStep.ask: VerticalLayout {
+            property <length> column: max(no.button-width, yes.button-width);
+
             padding-left: Theme.gap;
+            padding-right: Theme.gap;
             spacing: Theme.gap;
+
+            // In a small window the answer in focus can be below the end. `focused` does not change for
+            // the first one, and its place is known only after the layout.
+            Timer {
+                interval: 1ms;
+                triggered => {
+                    self.running = false;
+                    Groups.text-y = 0;
+                    pane.show(no.top, no.height);
+                }
+            }
 
             for sentence in Groups.question: Paragraph {
                 text: sentence;
@@ -301,6 +324,7 @@ export component GroupsScreen inherits Rectangle {
 
             no := Answer {
                 help: Groups.no;
+                column: parent.column;
                 init => { self.take-focus(); }
                 chosen => { Groups.answered(false); }
                 changed focused => {
@@ -312,6 +336,7 @@ export component GroupsScreen inherits Rectangle {
 
             yes := Answer {
                 help: Groups.yes;
+                column: parent.column;
                 chosen => { Groups.answered(true); }
                 changed focused => {
                     if self.focused {

@@ -533,17 +533,27 @@ impl State {
         actions
     }
 
-    fn footer(&self, step: GroupStep) -> Vec<KeyHint> {
-        let hints = match (step, self.pick) {
-            (GroupStep::Pick, Pick::Open) => vec![
-                ("Enter", "key.open"),
-                ("F2", "key.rename"),
-                ("Delete", "key.delete"),
-            ],
-            (GroupStep::Pick, Pick::NewParent) => vec![("Enter", "key.choose")],
-            (GroupStep::Pick, _) => vec![("Enter", "key.move")],
-            _ => Vec::new(),
-        };
+    /// Only the keys that do something for the marked row.
+    fn footer(&self, step: GroupStep, id: &str) -> Vec<KeyHint> {
+        let mut hints = Vec::new();
+        match step {
+            GroupStep::Pick if !id.is_empty() => {
+                let enter = match self.pick {
+                    Pick::Open => "key.open",
+                    Pick::NewParent => "key.choose",
+                    _ => "key.move",
+                };
+                hints.push(("Enter", enter));
+                if self.actions(id).len() > 1 {
+                    hints.extend([("F2", "key.rename"), ("Delete", "key.delete")]);
+                }
+            }
+            GroupStep::Name => {
+                let renames = matches!(self.then, Named::Rename(_));
+                hints.push(("Enter", if renames { "key.rename" } else { "key.make" }));
+            }
+            _ => {}
+        }
         let hints = hints.into_iter().chain([("Esc", "key.back")]);
         hints
             .map(|(key, does)| KeyHint {
@@ -594,9 +604,10 @@ fn show(frame: &Frame, state: &RefCell<State>, pick: Pick, start: Option<i64>) {
 }
 
 fn go_to(frame: &Frame, state: &RefCell<State>, step: GroupStep) {
-    let hints = state.borrow().footer(step);
+    let screen = frame.global::<Groups>();
+    let hints = state.borrow().footer(step, &screen.get_marked_id());
     frame.set_keys(model(hints));
-    frame.global::<Groups>().set_step(step);
+    screen.set_step(step);
 }
 
 fn ask_for_name(frame: &Frame, state: &RefCell<State>, then: Named) {
@@ -673,8 +684,10 @@ fn connect(frame: &Frame, state: &Rc<RefCell<State>>) {
             settle(&frame, &now, false, false);
         }
     });
-    let now = state.clone();
+    let (weak, now) = hold();
     screen.on_moved(move |id: SharedString| {
+        let hints = now.borrow().footer(GroupStep::Pick, &id);
+        weak.unwrap().set_keys(model(hints));
         let wanted = now.borrow().actions(&id);
         let actions = now.borrow().actions.clone();
         // Only what is another one, or a line in focus would lose it.
@@ -1264,7 +1277,9 @@ fn the_group_for_new_clips_is_marked_in_words() {
     fixture.press(Key::Home);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["open nowhere"]);
-    // Such a line can only be opened.
+    // Such a line can only be opened, and the footer offers nothing else.
+    let keys = fixture.frame.get_keys();
+    assert_eq!(keys.iter().map(|hint| hint.key).collect::<Vec<_>>(), ["Enter", "Esc"]);
     fixture.press(Key::Delete);
     assert_eq!(fixture.screen().get_step(), GroupStep::Pick);
     assert_eq!(fixture.now().actions.row_count(), 1);
@@ -1330,6 +1345,7 @@ fn no_groups_yet_says_how_to_begin() {
     let nothing = "Groups keep clips together. Type a name to make the first one.";
     let shown = ElementHandle::find_by_accessible_label(&fixture.frame, nothing).count();
     assert_eq!(shown, 2);
+    assert_eq!(fixture.frame.get_keys().row_count(), 1);
     fixture.press(Key::Return);
     fixture.press(Key::Delete);
     assert!(fixture.calls().is_empty());
@@ -1376,6 +1392,20 @@ fn names_of_any_length_leave_room_for_the_rest() {
 }
 
 #[test]
+fn a_small_window_shows_the_answer_in_focus() {
+    let fixture = Fixture::with(long_names);
+    fixture.resize(480.0, 260.0);
+    fixture.go_to(6);
+    fixture.press(Key::Delete);
+    wait(10);
+    let no = area_of(&fixture.button("No"));
+    assert!(no.y > 49.0 && no.y + 28.0 <= 260.0 - 33.0, "{no:?}");
+    // The next step starts at its top again.
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.screen().get_text_y(), 0.0);
+}
+
+#[test]
 fn the_focus_brings_a_control_into_view() {
     let fixture = Fixture::new();
     fixture.resize(480.0, 260.0);
@@ -1387,6 +1417,8 @@ fn the_focus_brings_a_control_into_view() {
     assert_eq!(fixture.described(), "Delete group");
     let last = area_of(&fixture.button("Delete group, Delete"));
     assert!(last.y > 49.0 && last.y + last.height <= end, "{last:?}");
+    // As far from the edge of the window as a marked row, which leaves room for the scroll mark.
+    assert_eq!(last.x + last.width, 480.0 - 8.0);
 
     fixture.go_to(2);
     fixture.press(Key::Return);
@@ -1603,7 +1635,7 @@ fn pictures() {
                 draw(&screen);
                 set(&fixture);
                 draw(&screen);
-                wait(1);
+                wait(10);
                 let file = format!("{name}-{theme}-{scale}00.png");
                 save(&screen, folder.join(file));
             }

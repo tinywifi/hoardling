@@ -318,8 +318,8 @@ export component Paragraph inherits Text {
     overflow: elide;
 }
 
-// The right side, where a clip has its preview. What goes inside starts a little to the left of the
-// text above it, to leave room for the marks of the controls.
+// The right side, where a clip has its preview, up to the edge of the window. What goes inside is a
+// little wider than the text above it on both sides, to leave room for the marks of the controls.
 export component PickPane inherits Rectangle {
     in property <string> source;
     in property <string> detail;
@@ -331,7 +331,7 @@ export component PickPane inherits Rectangle {
     out property <length> content-height: scroll.content-height;
 
     property <length> inset: Theme.gap;
-    property <length> measure: root.width - 12px;
+    property <length> measure: root.width - 2 * root.inset;
 
     changed subject => { root.content-y = 0; }
 
@@ -385,7 +385,7 @@ export component PickPane inherits Rectangle {
             lines := VerticalLayout {
                 x: 0;
                 y: 0;
-                width: root.measure + root.inset;
+                width: root.measure + 2 * root.inset;
                 padding-bottom: 2 * Theme.gap;
                 alignment: start;
 
@@ -402,6 +402,8 @@ export component PickPane inherits Rectangle {
         ScrollMark {
             y: 0;
             height: parent.height - Theme.gap;
+            // Between the marks of the controls and the edge of the window.
+            inset: 3px;
             spare: 2 * Theme.gap;
             view: scroll.height;
             content: scroll.content-height;
@@ -513,7 +515,7 @@ export component CommandsScreen inherits Rectangle {
     pane := PickPane {
         x: line.x + line.width + 20px;
         y: Theme.gap;
-        width: parent.width - self.x - 4px;
+        width: parent.width - self.x;
         height: parent.height - self.y;
         source: root.now.label;
         detail: root.now.note;
@@ -528,6 +530,7 @@ export component CommandsScreen inherits Rectangle {
 
         VerticalLayout {
             padding-left: Theme.gap;
+            padding-right: Theme.gap;
             spacing: Theme.gap;
 
             Paragraph {
