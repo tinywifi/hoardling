@@ -810,9 +810,8 @@ impl View {
             return;
         }
         self.arrive();
-        if self.window.take().is_some() {
-            self.platform.release_memory();
-        }
+        self.window.take();
+        self.platform.release_memory();
     }
 
     /// The only way to another screen, `Screen::Clips` included. Opens the window if it is closed. `at`
@@ -907,7 +906,9 @@ impl View {
         let (Some(going), Some(window)) = (self.going.take(), window) else {
             return;
         };
-        match self.page.take() {
+        let left = self.page.take();
+        let was_page = left.is_some();
+        match left {
             Some(open) => {
                 open.page.leave(self, &window);
                 self.kept.borrow_mut().push(open);
@@ -981,6 +982,9 @@ impl View {
             self.settling
                 .start(TimerMode::SingleShot, settling_time(), || {});
             self.show_keys(&window);
+        } else if was_page {
+            // Its parts keep their words until they are drawn again, and nobody draws a hidden window.
+            self.window.take();
         }
     }
 

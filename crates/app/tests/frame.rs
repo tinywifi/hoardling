@@ -19,7 +19,7 @@ use hoardling::{
 use hoardling::{SettingsSection, help::Control};
 use hoardling_core::Store;
 use hoardling_sys::{Event, Platform};
-use i_slint_backend_testing::mock_elapsed_time;
+use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
@@ -484,6 +484,39 @@ fn hiding_leaves_nothing_behind() {
         app.until("the clips", |app| app.lines() == ["one"]);
         assert_eq!(app.window().get_query(), "", "{screen:?}");
     }
+}
+
+#[test]
+fn a_question_leaves_no_word_behind() {
+    let app = App::open_with(&["one"]);
+    let rows = |_: &str| vec![answer("yes", "Yes", "")];
+    app.view
+        .choose("Delete \u{201c}secret\u{201d}?", rows, |_, _, _| Ok(()));
+    app.arrived(Screen::Commands);
+    let window = app.window();
+    app.view.on_event(HOTKEY);
+    app.until("the page is left", |app| app.view.shown() == Screen::Clips);
+    assert_eq!(window.global::<Commands>().get_name(), "");
+}
+
+#[test]
+fn after_a_search_without_a_match_the_next_opening_names_the_marked_clip() {
+    let app = App::open_with(&["apple", "pear"]);
+    app.activate(true);
+    app.type_text("qqq");
+    app.until("no match", |app| app.lines().is_empty());
+    app.view.on_event(HOTKEY);
+    app.wait();
+    app.copy("plum");
+    app.wait();
+    app.view.on_event(HOTKEY);
+    app.until("the clips", |app| app.lines().len() == 3);
+    app.activate(true);
+    app.wait();
+    let window = app.window();
+    let mut found = ElementHandle::find_by_element_id(&window, "MainWindow::spoken");
+    let spoken = found.next().unwrap().accessible_label().unwrap();
+    assert!(spoken.starts_with("plum, "), "{spoken}");
 }
 
 #[test]

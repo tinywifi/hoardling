@@ -1191,10 +1191,10 @@ export component MainWindow inherits Window {
     }
 
     function move(by: int, extend: bool) -> bool {
+        root.drop-status();
         if root.rows.length > 0 {
             root.selected = (root.selected + by).clamp(0, root.rows.length - 1);
             root.follow = true;
-            root.drop-status();
             root.show-selection();
             root.moved(root.selected, { shift: extend });
         }

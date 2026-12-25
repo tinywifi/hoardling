@@ -233,6 +233,7 @@ impl Page for Choice {
         self.rows.clear();
         let screen = window.global::<crate::Commands>();
         screen.set_rows(ModelRc::default());
+        screen.set_name("".into());
     }
 
     fn keys(&self, view: &View, _: &MainWindow) -> Vec<KeyHint> {
