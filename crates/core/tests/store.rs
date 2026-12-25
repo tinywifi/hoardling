@@ -503,6 +503,33 @@ fn a_crash_while_a_history_is_set_aside_leaves_its_files_together() {
 }
 
 #[test]
+fn a_history_set_aside_by_a_clock_that_was_ahead_gets_no_files_of_another() {
+    let files = files_of_a_history();
+    let now = std::time::SystemTime::now();
+    let ms = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let dir = tempfile::tempdir().unwrap();
+    let ahead = format!("clips.db.kept-{}", ms + 3_600_000);
+    drop(Store::open(&dir.path().join(&ahead)).unwrap());
+    // The crash came when only the history itself had its new name.
+    for (ending, bytes) in &files {
+        let name = if ending.is_empty() {
+            &format!("clips.db.kept-{ms}")
+        } else {
+            "clips.db"
+        };
+        fs::write(dir.path().join(format!("{name}{ending}")), bytes).unwrap();
+    }
+    drop(Store::open(&dir.path().join("clips.db")).unwrap());
+    let after = files_in(dir.path());
+    for ending in ["-wal", ".key"] {
+        assert!(!after.contains_key(&format!("{ahead}{ending}")), "{ending}");
+    }
+}
+
+#[test]
 fn a_history_of_which_only_the_key_is_left_can_be_set_aside() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");

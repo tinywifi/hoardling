@@ -1636,14 +1636,15 @@ fn is_history(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Aside {
     ms: u128,
     damaged: bool,
     path: PathBuf,
 }
 
-// Of the histories that were at `path`, the one that was set aside last.
+// Of the histories that were at `path`, the one that was set aside last. One with
+// a time that is still to come is from a clock that was wrong, and it counts only
+// if there is no other.
 fn last_aside(path: &Path) -> Option<Aside> {
     let history = path.file_name()?.to_str()?;
     let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
@@ -1656,7 +1657,8 @@ fn last_aside(path: &Path) -> Option<Aside> {
             path: path.clone(),
         })
     });
-    aside.max()
+    let now = now_ms() as u128;
+    aside.max_by_key(|aside| (aside.ms <= now, aside.ms, aside.damaged))
 }
 
 // What belongs to a history has to stay when the history itself is missing or
@@ -1685,7 +1687,8 @@ fn keep_leftovers(path: &Path, last: Option<&Aside>) -> std::io::Result<()> {
 }
 
 // Whether a crash can have left this file behind while the history was renamed.
-// One that was written later belongs to a history that something else removed.
+// One that was written later belongs to a history that something else removed,
+// unless the clock was set back in between. It gets a name of its own then.
 fn belongs_to(last: &Aside, path: &Path, ending: &str) -> bool {
     let written = std::fs::metadata(with_ending(path, ending)).and_then(|file| file.modified());
     let before = |at: SystemTime| {
