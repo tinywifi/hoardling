@@ -77,8 +77,10 @@ pub fn read_text_with(
             reader.child.stdout.take(),
             reader.child.stderr.take(),
         );
-        let worker = || thread::Builder::new().name("image reader".into());
-        worker()
+        // shortcut: a process that keeps the child's input open without reading it blocks this
+        // thread, and with it the call. Copy the image for a thread of its own if one turns up.
+        thread::Builder::new()
+            .name("image reader".into())
             .spawn_scoped(scope, move || {
                 // A child that stops reading early says why in its exit code.
                 input.map(|mut input| input.write_all(png))
@@ -88,14 +90,18 @@ pub fn read_text_with(
         let errors = pipe(move || read_end(errors, MAX_ERROR_BYTES))?;
 
         let status = reader.wait(deadline, cancel)?;
+        // Known without the text, which may never come when another process holds the pipe.
+        match status.code() {
+            Some(NO_LANGUAGE) => return Err(OcrError::NoLanguage),
+            Some(BAD_IMAGE) => return Err(OcrError::BadImage),
+            _ => {}
+        }
         let text = received(&text, deadline, cancel)?;
         if text.len() > MAX_TEXT_BYTES {
             return Err(failed("there is too much text"));
         }
         match status.code() {
             Some(0) => String::from_utf8(text).map_err(|_| failed("the text came back damaged")),
-            Some(NO_LANGUAGE) => Err(OcrError::NoLanguage),
-            Some(BAD_IMAGE) => Err(OcrError::BadImage),
             Some(FAILED) => {
                 let errors = received(&errors, deadline, cancel)?;
                 Err(OcrError::Failed(last_line(&errors)))
