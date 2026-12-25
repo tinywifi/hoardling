@@ -29,6 +29,8 @@ pub mod script;
 #[cfg(feature = "store")]
 mod search;
 #[cfg(feature = "store")]
+mod seen;
+#[cfg(feature = "store")]
 mod store;
 pub mod template;
 pub mod text_export;
@@ -38,7 +40,7 @@ mod undo;
 #[cfg(feature = "windows-formats")]
 pub mod windows_formats;
 
-pub use clip::{Capture, ClipId, Format, Kind, Origin, is_png, png_size};
+pub use clip::{Capture, ClipId, Format, Kind, Origin, file_path, is_png, png_size};
 #[cfg(feature = "store")]
 pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};

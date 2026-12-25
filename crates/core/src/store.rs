@@ -1,4 +1,5 @@
-use crate::search::{StopAt, one_i, read_head};
+use crate::search::{StopAt, one_i, read_head, searched_texts};
+use crate::seen::one_space;
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
 use rusqlite::{
@@ -1511,14 +1512,17 @@ pub(crate) fn unindex(conn: &Connection, seq: i64) -> rusqlite::Result<()> {
 }
 
 // What searches find in a clip, read back from the tables, so that the index
-// always holds what is stored. The title comes first and leaves the text its
-// full length.
+// always holds what is stored. No search has the line break between two texts.
 fn searched_text(conn: &Connection, id: i64) -> rusqlite::Result<String> {
     let title: Option<String> = conn
         .prepare_cached("SELECT title FROM clips WHERE id = ?1")?
         .query_row([id], |r| r.get(0))?;
-    let mut text = title.unwrap_or_default();
-    let mut room = INDEXED_TEXT_BYTES;
+    let mut texts = Vec::new();
+    let mut add = |head: &[u8], is_files| {
+        let seen = searched_texts(head, is_files).into_iter();
+        texts.extend(seen.map(|(text, end)| one_space(&one_i(&text[..end]))));
+    };
+    add(title.unwrap_or_default().as_bytes(), false);
     let mut head = Vec::new();
     let mut blob = None;
     for name in INDEXED_FORMATS {
@@ -1531,14 +1535,10 @@ fn searched_text(conn: &Connection, id: i64) -> rusqlite::Result<String> {
         let Some(format) = format else {
             continue;
         };
-        read_head(conn, &mut blob, format, room, &mut head)?;
-        room -= head.len();
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&String::from_utf8_lossy(&head));
+        read_head(conn, &mut blob, format, &mut head)?;
+        add(&head, name == "text/uri-list");
     }
-    Ok(text)
+    Ok(texts.join("\n"))
 }
 
 fn index_text(conn: &Connection, seq: i64, text: &str) -> rusqlite::Result<()> {
@@ -1547,21 +1547,8 @@ fn index_text(conn: &Connection, seq: i64, text: &str) -> rusqlite::Result<()> {
         return Ok(());
     }
     conn.prepare_cached("INSERT INTO clip_text (rowid, text) VALUES (?1, ?2)")?
-        .execute(params![seq, one_i(&shorten_gaps(text))])?;
+        .execute(params![seq, text])?;
     Ok(())
-}
-
-// Cuts runs of whitespace to two characters. A query has at most one in a row,
-// so it finds the same clips, but three spaces would be by far the most common
-// trigram in source code, and `compact` cannot stop inside a trigram.
-fn shorten_gaps(text: &str) -> String {
-    let mut run = 0;
-    text.chars()
-        .filter(|c| {
-            run = if c.is_whitespace() { run + 1 } else { 0 };
-            run <= 2
-        })
-        .collect()
 }
 
 fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {

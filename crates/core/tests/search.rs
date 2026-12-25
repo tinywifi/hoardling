@@ -333,21 +333,202 @@ fn a_common_word_with_a_rare_filter_keeps_to_the_time_budget() {
     assert_eq!(store.recent(3000, None).unwrap().len(), 3000);
 }
 
-#[test]
-fn file_lists_are_searched_by_name() {
-    let mut store = Store::in_memory().unwrap();
-    let files = Capture {
-        formats: vec![Format {
-            name: "text/uri-list".into(),
-            data: b"file:///home/me/budget-2026.xlsx\r\n".to_vec(),
-        }],
-        source_app: None,
-        at: NOW,
-        origin: Origin::default(),
+fn files(uris: &str) -> Capture {
+    let mut files = clip(uris, None, NOW);
+    files.formats[0].name = "text/uri-list".into();
+    files
+}
+
+// By the index, and by reading each clip.
+fn finds(store: &Store, input: &str) -> bool {
+    let q = |input: &str| {
+        let q = Query::parse(input, NOW, 0).unwrap();
+        !store.search(&q, 10).unwrap().is_empty()
     };
-    store.add(&files).unwrap();
-    assert_eq!(find(&store, "budget-2026").len(), 1);
-    assert_eq!(find(&store, "*.xlsx").len(), 1);
+    let by_index = q(input);
+    assert_eq!(q(&format!("{input} is:kept")), by_index, "{input}");
+    by_index
+}
+
+fn kept(clip: &Capture) -> Store {
+    let mut store = Store::in_memory().unwrap();
+    store.set_search_budget(Duration::from_secs(60));
+    let Added::New(id) = store.add(clip).unwrap() else {
+        panic!("not new")
+    };
+    store.set_keep(&[id], true).unwrap();
+    store
+}
+
+#[test]
+fn copied_files_are_found_by_the_path_that_is_shown() {
+    let store = kept(&files(
+        "# made by an app\r\nfile:///C:/Users/Anna/My%20Gr%C3%B6%C3%9Fe.txt\r\n\
+         file://server/share/Plan%20B.pdf\r\nfile:///Users/ben/re%CC%81sume%CC%81.doc\r\n",
+    ));
+    for input in [
+        "my größe",
+        r"C:\Users\Anna\My",
+        r"users\anna",
+        r"C:\Users\*",
+        r"\\server\share\*.pdf",
+        "/Users/ben",
+        "résumé.doc",
+        "/^C:.*txt$/",
+        r"/^\\\\server/",
+        "/doc$/",
+        "c:",
+    ] {
+        assert!(finds(&store, input), "{input}");
+    }
+    // Not what only the address has, and nothing that lies in two files.
+    for input in [
+        "file", "%20", "C:/Users", "made by", "txt*plan", r"/txt\s/", "/^plan/",
+    ] {
+        assert!(!finds(&store, input), "{input}");
+    }
+}
+
+#[test]
+fn a_path_at_the_cut_is_left_out() {
+    let line = |n: usize| format!("file:///a/{}\n", "x".repeat(n));
+    let list = format!(
+        "{}{}file:///a/cut.txt\n",
+        line(1000),
+        line(CUT - 1011 - 10 - 15)
+    );
+    let store = kept(&files(&list));
+    assert!(!finds(&store, "/a/cu") && !finds(&store, "cu"));
+    assert!(finds(&store, "/a/xxx"));
+}
+
+#[test]
+fn a_space_stands_for_any_white_space() {
+    for text in [
+        "blue\ncar",
+        "a blue \t\r\n car",
+        "blue\u{a0}car",
+        "\"blue\ncar\"",
+    ] {
+        let store = kept(&clip(text, None, NOW));
+        for input in [
+            "blue car",
+            "blue\ncar",
+            "e c",
+            "BLUE  c",
+            "b*e car",
+            "blue c?r",
+        ] {
+            assert!(finds(&store, input), "{input:?} in {text:?}");
+        }
+        assert_eq!(finds(&store, "\"blue car\""), text.starts_with('"'));
+        assert!(!finds(&store, "bluecar"));
+        assert_eq!(finds(&store, "/blue car/"), text.is_empty());
+    }
+}
+
+#[test]
+fn it_does_not_matter_how_an_accent_is_stored() {
+    for text in ["un café noir", "un cafe\u{301} noir"] {
+        let mut store = kept(&clip_from(text, text, text));
+        let id = store.recent(1, None).unwrap()[0].id;
+        let group = store.group_at(&[text.to_string()]).unwrap();
+        store.set_group(&[id], group).unwrap();
+        for input in [
+            "café",
+            "cafe\u{301}",
+            "CAFÉ n",
+            "é",
+            "é?n",
+            "caf? noir",
+            "/caf. noir$/",
+            "/cafe\u{301} /",
+            "window:café",
+            "page:cafe\u{301}",
+            "in:\"un cafe\u{301} noir\"",
+            "in:\"un café noir\"",
+        ] {
+            assert!(finds(&store, input), "{input} in {text}");
+        }
+        assert!(!finds(&store, "cafe") && !finds(&store, "fe"));
+    }
+}
+
+#[test]
+fn a_nul_is_not_there_for_a_search() {
+    let store = kept(&clip("ab\0cd\0", None, NOW));
+    for input in ["abcd", "ab\0cd", "\0bc", "bc", "a*cd", "/^abcd$/"] {
+        assert!(finds(&store, input), "{input:?}");
+    }
+}
+
+#[test]
+fn a_backslash_before_a_wildcard() {
+    let store = store_with(&[r"C:\temp\a.txt", r"temp\b", "temp*", "a*b", "a\\b"]);
+    for (input, found) in [
+        // In a path it is a backslash.
+        (r"C:\temp\*", vec![r"C:\temp\a.txt"]),
+        (r"c:\*", vec![r"C:\temp\a.txt"]),
+        (r"\a*", vec![r"C:\temp\a.txt"]),
+        (r"\temp\?.txt", vec![r"C:\temp\a.txt"]),
+        // Elsewhere it makes a letter of the wildcard,
+        (r"temp\*", vec!["temp*"]),
+        (r"a\*b", vec!["a*b"]),
+        // and of a backslash.
+        (r"temp\\*", vec![r"temp\b", r"C:\temp\a.txt"]),
+        (r"a\\?", vec![r"a\b"]),
+        (r"a\\\*", vec![]),
+    ] {
+        assert_eq!(find(&store, input), found, "{input}");
+    }
+}
+
+#[test]
+fn a_pasted_page_is_searched_by_its_beginning() {
+    let page: String = (0..400).map(|i| format!("line {i} of it\n")).collect();
+    let start: String = page.chars().take(600).collect();
+    let mut other = start.clone();
+    other.replace_range(500..501, "#");
+    let store = kept(&clip(&format!("before {page} after"), None, NOW));
+    assert!(finds(&store, &start) && !finds(&store, &other));
+    assert!(finds(&store, &page));
+    assert!(finds(&store, &format!("{page} and more")));
+    assert!(finds(&store, &format!("before*{page}")));
+    // As much as is looked at, of the letters with the largest pattern.
+    let store = kept(&clip(&"ӁİΆ".repeat(500), None, NOW));
+    assert!(finds(&store, &"ӂıά".repeat(500)));
+}
+
+#[test]
+fn a_long_text_is_found_wherever_its_beginning_is() {
+    let start = "the first forty letters are the same: ";
+    let mut store = Store::in_memory().unwrap();
+    for i in 0..700 {
+        store
+            .add(&clip(&format!("{start}{:04}", i % 350), Some("a"), NOW + i))
+            .unwrap();
+    }
+    let q = |input: &str| Query::parse(input, NOW, 0).unwrap();
+    store.set_search_budget(Duration::from_secs(60));
+    assert_eq!(
+        find(&store, &format!("{start}0007")),
+        [format!("{start}0007")]
+    );
+    assert!(find(&store, &format!("{start}0351")).is_empty());
+    let found = store.search_report(&q(&format!("{start}00")), 30).unwrap();
+    let list: Vec<Row> = store.recent(1000, None).unwrap();
+    let fits = |r: &&Row| r.preview.contains(": 00");
+    let expected: Vec<Row> = list.iter().filter(fits).take(30).cloned().collect();
+    assert_eq!(found.rows, expected);
+    assert!(!found.cut_short);
+
+    store.set_search_budget(Duration::ZERO);
+    assert!(
+        store
+            .search_report(&q(&format!("{start}0351")), 30)
+            .unwrap()
+            .cut_short
+    );
 }
 
 #[test]

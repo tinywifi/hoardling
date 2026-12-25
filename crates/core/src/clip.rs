@@ -183,7 +183,7 @@ fn cut_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-fn uri_lines(list: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn uri_lines(list: &str) -> impl Iterator<Item = &str> {
     list.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -222,6 +222,27 @@ fn file_name(uri: &str) -> String {
         .next()
         .unwrap_or(path);
     percent_decode(name)
+}
+
+/// The path that a line of a `text/uri-list` stands for, as the system shows it. A
+/// search sees the same, so this is the text to give to a [`Marker`](crate::Marker).
+/// What is no file stays as it is.
+pub fn file_path(uri: &str) -> String {
+    let scheme = uri.get(..7).filter(|s| s.eq_ignore_ascii_case("file://"));
+    let Some(rest) = scheme.map(|s| &uri[s.len()..]) else {
+        return uri.to_string();
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let path = percent_decode(path);
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        return format!("\\\\{}{}", percent_decode(host), path.replace('/', "\\"));
+    }
+    match path.as_bytes() {
+        [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => {
+            path[1..].replace('/', "\\")
+        }
+        _ => path,
+    }
 }
 
 pub(crate) fn percent_decode(s: &str) -> String {
@@ -289,6 +310,25 @@ mod tests {
         b.extend(w.to_be_bytes());
         b.extend(h.to_be_bytes());
         b
+    }
+
+    #[test]
+    fn a_file_has_the_path_that_the_system_shows() {
+        for (uri, path) in [
+            (
+                "file:///C:/Users/Anna/My%20Gr%C3%B6%C3%9Fe.txt",
+                r"C:\Users\Anna\My Größe.txt",
+            ),
+            ("FILE://localhost/c:/a", r"c:\a"),
+            ("file://server/share/a%20b.txt", r"\\server\share\a b.txt"),
+            ("file:///Users/anna/a%5Cb%2525/", r"/Users/anna/a\b%25/"),
+            ("file:///a:b/c", "/a:b/c"),
+            ("file://", ""),
+            ("https://example.com/a%20b", "https://example.com/a%20b"),
+            (r"C:\100%25", r"C:\100%25"),
+        ] {
+            assert_eq!(file_path(uri), path, "{uri}");
+        }
     }
 
     #[test]
