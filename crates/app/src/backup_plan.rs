@@ -7,7 +7,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hoardling_core::lock::{hold_lock, is_encrypted};
+use hoardling_core::lock::{self, hold_lock, is_encrypted};
 use hoardling_sys::volume::{self, Access, Links};
 use tempfile::TempPath;
 
@@ -48,7 +48,7 @@ pub enum Trouble {
     OwnFolder,
     /// The drive with the data folder is full.
     NoRoom,
-    /// The history is encrypted, and its key file cannot be read.
+    /// The history is encrypted, and its key file is missing or damaged.
     NoKey,
 }
 
@@ -291,7 +291,7 @@ impl BackupPlan {
     ) -> Result<(Step, Duration), Trouble> {
         // Locked until the end of this function, or until the process dies.
         let Some((id_file, tag, mut list)) =
-            lock_and_read(&self.data_dir, &self.machine).map_err(|_| Trouble::OwnFolder)?
+            lock_and_read(&self.data_dir, &self.machine).map_err(|e| own_trouble(&e))?
         else {
             return Ok((Step::Busy, FIRST_PAUSE));
         };
@@ -354,8 +354,10 @@ impl BackupPlan {
             .and_then(|()| File::open(&copy.0))
             .map_err(|e| own_trouble(&e))?;
         let key = if is_encrypted(&copy.0).map_err(|e| own_trouble(&e))? {
-            let key = key_file(&self.data_dir.join(HISTORY));
-            Some(File::open(key).map_err(|_| Trouble::NoKey)?)
+            let history = self.data_dir.join(HISTORY);
+            // A key file that is damaged opens nothing either.
+            lock::login_blob(&history).map_err(|_| Trouble::NoKey)?;
+            Some(File::open(key_file(&history)).map_err(|_| Trouble::NoKey)?)
         } else {
             None
         };
@@ -368,7 +370,7 @@ impl BackupPlan {
             // Before it has its name, because a backup that is not on the list stays for ever.
             list.push(new.clone());
             disk.write_list(&id_file, &list)
-                .map_err(|_| Trouble::OwnFolder)?;
+                .map_err(|e| own_trouble(&e))?;
             for made in key.iter().chain([&file]) {
                 if !made.is_ours().map_err(|e| trouble(&e))? {
                     return Err(Trouble::Replaced);
@@ -778,7 +780,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::io::ErrorKind;
 
-    use hoardling_core::{Capture, Format, Origin, Store, lock};
+    use hoardling_core::{Capture, Format, Origin, Store};
 
     use super::*;
     use crate::data_folder::tests::{give_away, of};
@@ -1650,6 +1652,21 @@ mod tests {
         assert!(matches!(ran.step, Step::Made { .. }), "{ran:?}");
     }
 
+    #[test]
+    fn a_full_drive_is_called_full_also_when_only_the_list_has_no_room() {
+        struct Full;
+        impl Disk for Full {
+            fn write_list(&self, _: &File, _: &[Backup]) -> io::Result<()> {
+                Err(ErrorKind::StorageFull.into())
+            }
+        }
+        let mut s = Setup::new(1);
+        let ran = s.plan.run_on(&Full, &s.settings, at(0), write, check);
+        let tell = Some(Trouble::NoRoom);
+        assert_eq!(ran.step, Step::Failed { tell });
+        assert!(s.names().is_empty());
+    }
+
     // For a large history on a network drive that would be gigabytes every day.
     #[test]
     fn only_a_new_backup_is_read_whole() {
@@ -1848,15 +1865,24 @@ mod tests {
     }
 
     #[test]
-    fn an_encrypted_history_without_its_key_file_gets_no_backup() {
+    fn an_encrypted_history_without_a_good_key_file_gets_no_backup() {
         let mut s = Setup::new(1);
-        let (history, _) = encrypted(&s);
-        fs::remove_file(key_file(&history)).unwrap();
+        let (history, key) = encrypted(&s);
+        let good = fs::read(key_file(&history)).unwrap();
         let write = |path: &Path| fs::copy(&history, path).map(|_| ());
-        let ran = s.plan.run(&s.settings, at(0), write, |_, _| Some(1));
-        let tell = Some(Trouble::NoKey);
-        assert_eq!(ran.step, Step::Failed { tell });
-        assert!(s.names().is_empty() && s.listed().is_empty());
+        let check = |path: &Path, _| lock::unlock_with_login(path, key.bytes()).ok().map(|_| 1);
+        for damaged in [None, Some(&b""[..]), Some(&[0; 300]), Some(&good[1..])] {
+            fs::remove_file(key_file(&history)).unwrap();
+            if let Some(damaged) = damaged {
+                fs::write(key_file(&history), damaged).unwrap();
+            }
+            s.plan.failure = None;
+            let ran = s.plan.run(&s.settings, at(0), write, check);
+            let tell = Some(Trouble::NoKey);
+            assert_eq!(ran.step, Step::Failed { tell }, "{damaged:?}");
+            assert!(s.names().is_empty() && s.listed().is_empty());
+            fs::write(key_file(&history), &good).unwrap();
+        }
     }
 
     // They move the large file and leave the small one, which means nothing to them.
