@@ -55,6 +55,7 @@ keep = "Backups to keep"
 
 [say.note]
 not-measured = "not measured yet"
+spared = "Kept, pinned and grouped clips and clips with a hotkey stay."
 always-on = "This is always on."
 windows-only = "Windows only."
 admin-command-line = "Hoardling is running as administrator, so it takes only show, hide and quit from the command line."
