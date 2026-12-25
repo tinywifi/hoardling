@@ -2493,6 +2493,22 @@ fn a_held_key_or_tab_does_not_end_the_pause() {
     assert_eq!(fixture.screen().get_step(), GroupStep::Name);
 }
 
+#[test]
+fn the_pause_is_as_long_as_a_double_click_may_take() {
+    let fixture = Fixture::new();
+    fixture.screen().set_pause(900);
+    wait(900);
+    fixture.go_to(8);
+    fixture.press_at_once(Key::Delete);
+    let at = fixture.point_on(&fixture.button("Delete the clips too"));
+    wait(600);
+    fixture.click_at(at);
+    assert!(fixture.calls().is_empty());
+    wait(300);
+    fixture.click_at(at);
+    assert_eq!(fixture.calls(), ["deleted 8, clips true"]);
+}
+
 /// The step has not changed yet when the second one comes.
 #[test]
 fn a_second_click_or_enter_asks_a_slow_store_nothing() {
