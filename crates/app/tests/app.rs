@@ -59,6 +59,14 @@ impl App {
         }
     }
 
+    /// Lets the pause come to its end.
+    fn resume(&self) {
+        self.view.pause(false);
+        self.until("the end of the pause", |app| {
+            app.fake.calls().ends_with(&["resume"])
+        });
+    }
+
     /// Handles what they send for long enough that a copy would have shown up in the list.
     fn wait(&self) {
         let end = Instant::now() + Duration::from_millis(300);
@@ -760,7 +768,7 @@ fn unreadable_settings_pause_recording() {
     assert_eq!(app.lines(), [""; 0]);
 
     app.view.on_event(Event::TrayPause);
-    assert_eq!(app.calls("come_forward"), ["resume"]);
+    app.until("the end", |app| app.calls("come_forward") == ["resume"]);
     app.copy("two");
     app.until("the next copy", |app| app.lines() == ["two"]);
 }
@@ -850,7 +858,9 @@ fn commands_reach_the_window() {
     for command in [Command::Pause, Command::Resume] {
         assert_eq!(send(command), Ok(Vec::new()));
     }
-    assert_eq!(app.calls("come_forward"), ["pause", "resume"]);
+    app.until("both", |app| {
+        app.calls("come_forward") == ["pause", "resume"]
+    });
     assert!(send(Command::Copy(1)).is_err());
 }
 
@@ -862,7 +872,9 @@ fn nothing_is_recorded_while_paused() {
     app.wait();
     assert_eq!(app.lines(), ["one"]);
     app.view.on_event(Event::TrayPause);
-    assert_eq!(app.calls("come_forward"), ["pause", "resume"]);
+    app.until("both", |app| {
+        app.calls("come_forward") == ["pause", "resume"]
+    });
     app.copy("two");
     app.until("the next copy", |app| app.lines() == ["two", "one"]);
 }
@@ -902,10 +914,34 @@ fn the_first_copy_after_a_pause_is_recorded() {
     // This one waits behind the slow one, and the pause makes it worthless.
     app.copy("three");
     app.view.pause(true);
-    app.view.pause(false);
+    app.resume();
     app.copy("four");
     drop(held);
     app.until("the copy", |app| app.lines() == ["four", "one"]);
+}
+
+#[test]
+fn a_change_from_before_the_end_of_a_pause_is_not_read_after_it() {
+    let app = App::open_with(&["one"]);
+    app.view.pause(true);
+    app.view.pause(false);
+    // It was noticed before the calls for the pause had their turn.
+    app.copy("secret");
+    app.wait();
+    assert_eq!(app.calls("come_forward"), ["pause", "resume"]);
+    assert_eq!(app.lines(), ["one"]);
+}
+
+#[test]
+fn a_pause_that_is_wanted_again_at_once_goes_on() {
+    let app = App::open_with(&["one"]);
+    for _ in 0..3 {
+        app.view.on_event(Event::TrayPause);
+    }
+    app.copy("secret");
+    app.wait();
+    assert_eq!(app.calls("come_forward"), ["pause"]);
+    assert_eq!(app.lines(), ["one"]);
 }
 
 #[test]
@@ -914,7 +950,8 @@ fn a_pause_that_cannot_end_goes_on() {
     app.fake.refuse("resume");
     app.view.pause(true);
     app.view.pause(false);
-    assert_eq!(app.calls("come_forward"), ["pause", "resume", "pause"]);
+    let calls = ["pause", "resume", "pause"];
+    app.until("the try", |app| app.calls("come_forward") == calls);
     let notice = app.window().get_notice();
     assert!(notice.contains("still not recorded"), "{notice}");
     app.copy("secret");

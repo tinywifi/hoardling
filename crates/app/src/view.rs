@@ -107,6 +107,7 @@ pub fn give_up(why: &str) {
 /// it waits: long work goes to one of the other two threads and comes back through a `Call`.
 pub struct View {
     platform: Box<dyn Platform>,
+    post: Box<dyn Fn(Call)>,
     loaded: RefCell<Loaded>,
     jobs: Sender<Job>,
     clipboard: Requests,
@@ -127,6 +128,8 @@ pub struct View {
     /// What to say when the window opens.
     notice: RefCell<String>,
     paused: Cell<bool>,
+    /// The end of the pause is on its way.
+    resuming: Cell<bool>,
     permission: Cell<Permission>,
 }
 
@@ -157,7 +160,7 @@ impl View {
         platform: Box<dyn Platform>,
         post: impl Fn(Call) + Clone + Send + 'static,
     ) -> io::Result<Rc<View>> {
-        let answer = post.clone();
+        let (answer, later) = (post.clone(), post.clone());
         let jobs = worker::spawn(store, &loaded.settings, move |reply| {
             answer(Box::new(move |view| view.on_reply(reply)));
         })?;
@@ -166,6 +169,7 @@ impl View {
         })?;
         let view = Rc::new(View {
             platform,
+            post: Box::new(later),
             loaded: RefCell::new(loaded),
             jobs,
             clipboard,
@@ -179,6 +183,7 @@ impl View {
             waiting: RefCell::default(),
             notice: RefCell::default(),
             paused: Cell::default(),
+            resuming: Cell::default(),
             permission: Cell::new(Permission::NotNeeded),
         });
         view.start();
@@ -250,7 +255,7 @@ impl View {
             Event::Hotkey(WINDOW_KEY | WIN_V) if self.is_open() => self.close(),
             Event::Hotkey(WINDOW_KEY | WIN_V) | Event::TrayOpen => self.open(),
             Event::Hotkey(_) => {}
-            Event::TrayPause => self.pause(!self.paused.get()),
+            Event::TrayPause => self.pause(!self.paused.get() || self.resuming.get()),
             Event::TrayQuit => self.quit(),
         }
     }
@@ -352,23 +357,33 @@ impl View {
     }
 
     pub fn pause(&self, on: bool) {
-        if on == self.paused.get() {
+        self.resuming.set(!on);
+        if !on {
+            // Changes from before or during the pause may still be on their way here. None can
+            // come behind this, since the listener is gone.
+            return (self.post)(Box::new(|view| view.end_pause()));
+        }
+        if self.paused.replace(true) {
             return;
         }
-        if on {
-            self.clipboard.pause();
+        self.clipboard.pause();
+        // It always works: there is only something to stop.
+        let _ = self.platform.set_paused(true);
+    }
+
+    fn end_pause(&self) {
+        if !self.resuming.take() || !self.paused.get() {
+            return;
         }
-        if let Err(e) = self.platform.set_paused(on) {
+        if let Err(e) = self.platform.set_paused(false) {
             self.tell(&sentence(&format!("Copies are still not recorded: {e}")));
             // The menu may have changed its mark by itself.
             let _ = self.platform.set_paused(true);
             return;
         }
-        if !on {
-            // The person has decided to go on with the settings as they are.
-            self.loaded.borrow_mut().pause_recording = false;
-        }
-        self.paused.set(on);
+        // The person has decided to go on with the settings as they are.
+        self.loaded.borrow_mut().pause_recording = false;
+        self.paused.set(false);
     }
 
     /// Copies that are already on their way are still saved.
