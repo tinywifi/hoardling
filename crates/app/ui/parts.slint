@@ -6,11 +6,6 @@ import { Describe, Described, Help } from "describe.slint";
 //
 // `held` says why a setting has no effect or cannot be changed, and `locked` stops every change of it.
 
-// theme.slint is to have a colour for this. It then goes in here.
-global Refused {
-    out property <color> behind: Theme.surface.to-hsv().value < 0.5 ? #6b2a30 : #f4c3c3;
-}
-
 export component Label inherits Text {
     color: Theme.text;
     font-size: Theme.body;
@@ -458,7 +453,7 @@ component Field inherits Rectangle {
 
     property <int> moves: Describe.moves;
 
-    property <color> paper: root.wrong ? Refused.behind : root.behind;
+    property <color> paper: root.wrong ? Theme.refused : root.behind;
 
     height: 20px;
     forward-focus: input;
