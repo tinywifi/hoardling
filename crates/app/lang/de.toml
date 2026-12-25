@@ -643,7 +643,7 @@ label = "Jede Kopie senden"
 text = "Sendet neue Clips an den gewählten Computer, sobald Sie sie kopieren, außer denen aus Apps, die nie gesendet werden. Ist der Computer nicht erreichbar, wird ein Clip nicht nachträglich gesendet."
 [help.never-send-apps]
 label = "Apps, die nie gesendet werden"
-text = "Die Synchronisierung sendet Clips, die aus diesen Apps kopiert wurden, nie an einen anderen Computer. Lässt sich die App eines Clips nicht erkennen, etwa bei einem Ordner in der Liste, geht er nicht von selbst, und beim Senden von Hand werden Sie zuerst gewarnt."
+text = "Die Synchronisierung sendet Clips, die aus diesen Apps kopiert wurden, nie an einen anderen Computer; geben Sie unter Windows den Dateinamen an, etwa KeePass.exe, und auf einem Mac die Kennung, etwa com.example.notes. Kann Hoardling die App eines Clips nicht erkennen, etwa weil in der Liste ein Ordner steht, geht der Clip nicht von selbst, und beim Senden von Hand werden Sie zuerst gewarnt."
 [help.autostart]
 label = "Beim Anmelden starten"
 text = "Startet Hoardling beim Anmelden im Hintergrund. Es geht kein Fenster auf."
