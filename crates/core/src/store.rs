@@ -166,6 +166,8 @@ pub enum Error {
     EmptyText,
     /// The file does not start like a plain SQLite file. Nothing was changed.
     NotPlain,
+    /// No history that was set aside has a name like that. Nothing was deleted.
+    NotSetAside,
 }
 
 impl fmt::Display for Error {
@@ -188,6 +190,7 @@ impl fmt::Display for Error {
             Error::NotPlain => f.write_str(
                 "the history is encrypted or was changed by something else, and was left alone",
             ),
+            Error::NotSetAside => write!(f, "that is not a history that was set aside"),
         }
     }
 }
@@ -375,6 +378,27 @@ impl Store {
     /// [`Rescue`](crate::Rescue) then copies its clips into the new one.
     pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
         set_aside(path, "kept")
+    }
+
+    /// Deletes the files of a history that was set aside, for a person who has no
+    /// more use for it: they hold every clip, also those that were deleted there.
+    /// `kept` is what [`Store::set_aside`] returned, or `recovered_from`. Any
+    /// other name is refused with [`Error::NotSetAside`]. No
+    /// [`Rescue`](crate::Rescue) may be open on it.
+    ///
+    /// After an error some of the files can be gone. The history itself goes last,
+    /// so while it is there, this can be called again.
+    pub fn delete_set_aside(kept: &Path) -> Result<(), Error> {
+        if aside_name(kept).is_none() {
+            return Err(Error::NotSetAside);
+        }
+        for ending in ENDINGS.iter().rev() {
+            match std::fs::remove_file(with_ending(kept, ending)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                removed => removed?,
+            }
+        }
+        Ok(())
     }
 
     pub fn in_memory() -> Result<Store, Error> {
@@ -1443,6 +1467,17 @@ fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
     Ok(kept)
 }
 
+// Takes the name that `set_aside` has given a history apart: that of the history,
+// why it was set aside, and when.
+fn aside_name(kept: &Path) -> Option<(&str, &str, u128)> {
+    let (rest, ms) = kept.file_name()?.to_str()?.rsplit_once('-')?;
+    let (history, why) = rest.rsplit_once('.')?;
+    let known = !history.is_empty()
+        && matches!(why, "damaged" | "kept")
+        && ms.bytes().all(|b| b.is_ascii_digit());
+    Some((history, why, ms.parse().ok().filter(|_| known)?))
+}
+
 // The history that was set aside as damaged when the last start ended before it
 // had made a new one, so that nobody was told.
 fn damaged_before(path: &Path) -> Option<PathBuf> {
@@ -1451,14 +1486,9 @@ fn damaged_before(path: &Path) -> Option<PathBuf> {
     }
     let history = path.file_name()?.to_str()?;
     let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
-        let name = file.ok()?.file_name().into_string().ok()?;
-        let (why, ms) = name
-            .strip_prefix(history)?
-            .strip_prefix('.')?
-            .split_once('-')?;
-        let known = matches!(why, "damaged" | "kept");
-        let ms: u128 = ms.parse().ok().filter(|_| known)?;
-        Some((ms, why == "damaged", path.with_file_name(&name)))
+        let file = path.with_file_name(file.ok()?.file_name());
+        let (of, why, ms) = aside_name(&file)?;
+        (of == history).then(|| (ms, why == "damaged", file.clone()))
     });
     let (_, damaged, newest) = aside.max()?;
     damaged.then_some(newest)

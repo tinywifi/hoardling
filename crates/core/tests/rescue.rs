@@ -536,3 +536,71 @@ fn the_original_of_a_changed_clip_comes_back() {
     assert_eq!(store.formats(id).unwrap()[0].data, b"as copied");
     assert_eq!(previews(&store), ["as copied"]);
 }
+
+#[test]
+fn only_the_files_of_a_history_set_aside_are_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let path = file("clips.db");
+    drop(open(&path));
+    fs::write(file("clips.db.key"), "key").unwrap();
+    let kept = Store::set_aside(&path).unwrap();
+    let kept = kept.file_name().unwrap().to_str().unwrap().to_owned();
+    let damaged = "clips.db.damaged-12".to_string();
+    for aside in [&kept, &damaged] {
+        for ending in ["", "-wal", "-shm", "-journal", ".key"] {
+            fs::write(file(&format!("{aside}{ending}")), "x").unwrap();
+        }
+    }
+    let neighbours = [
+        "clips.db",
+        "clips.db-wal",
+        "clips.db.key",
+        "clips.db.damaged-1",
+        "clips.db.damaged-1-wal",
+        "clips.db.damaged-123",
+        "clips.db.damaged-12.txt",
+        "clips.db.damaged-12-wal.old",
+        "clips.db.damaged-+12",
+        "clips.db.damaged-",
+        "clips.db.left-12",
+        "clips.db.left-12-wal",
+        "clips.db.lost-12",
+        ".kept-12",
+        "kept-12",
+        "notes.txt",
+    ];
+    for name in neighbours {
+        fs::write(file(name), "x").unwrap();
+    }
+    let names = || {
+        let mut names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+
+    for aside in [kept, damaged] {
+        Store::delete_set_aside(&file(&aside)).unwrap();
+        // Nothing is left of it, which is what was asked for.
+        Store::delete_set_aside(&file(&aside)).unwrap();
+    }
+    let mut left: Vec<String> = neighbours.map(String::from).into();
+    left.sort();
+    assert_eq!(names(), left);
+
+    for name in neighbours {
+        let accepted = ["clips.db.damaged-1", "clips.db.damaged-123"].contains(&name);
+        if !accepted {
+            let refused = Store::delete_set_aside(&file(name));
+            assert!(matches!(refused, Err(Error::NotSetAside)), "{name}");
+        }
+    }
+    for path in [dir.path().join(".."), PathBuf::from("/"), PathBuf::new()] {
+        let refused = Store::delete_set_aside(&path);
+        assert!(matches!(refused, Err(Error::NotSetAside)), "{path:?}");
+    }
+    assert_eq!(names(), left);
+}
