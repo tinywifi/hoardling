@@ -1033,3 +1033,105 @@ note-no-title = "Der Fenstertitel ist nicht bekannt, daher wurden die Fensterreg
 note-addresses-not-allowed = "Regeln für Webseiten bewirken nichts, bis Sie Hoardling erlauben, Adressen zu lesen."
 note-no-address = "Die Webadresse ist nicht bekannt, daher wurden die Regeln für Webseiten nicht geprüft."
 note-app-only = "Der Pfad der App und die App im Vordergrund sind nicht bekannt, daher ließen sich Regeln dafür nicht so prüfen wie beim Kopieren. Eine Kopie von einem anderen Gerät, die keine App nennt, wird von den ausgeschlossenen Apps nicht erfasst."
+
+[say.unlock]
+locked = "Der Verlauf ist gesperrt. Geben Sie sein Passwort ein, um ihn zu öffnen."
+gone = "Die Verlaufsdatei fehlt, oder ihr Anfang ist beschädigt. Wenn Sie eine Sicherung haben, holen Sie sie zuerst zurück. Sonst beginnt mit dem Passwort ein neuer, leerer Verlauf, der wie der alte verschlüsselt ist."
+not-recording = "Solange der Verlauf nicht offen ist, wird nichts aufgezeichnet, was Sie kopieren."
+password = "Passwort"
+unlock = "Entsperren"
+forgot = "Passwort vergessen"
+checking = "Das Passwort wird geprüft."
+wrong = "Das Passwort ist falsch. Prüfen Sie Feststelltaste und Tastatursprache."
+empty = "Geben Sie ein Passwort ein."
+differ = "Die beiden Passwörter sind nicht gleich. Geben Sie dieses noch einmal ein."
+show = "Anzeigen"
+show-about = "Zeigt, was Sie eingegeben haben, solange Sie hier gedrückt halten. Nach einem Klick bleibt es sichtbar, bis Sie weitertippen oder noch einmal klicken."
+back = "Zurück"
+done = "Fertig"
+login-refused = "Ihre Anmeldung konnte den Verlauf diesmal nicht öffnen, deshalb ist das Passwort nötig."
+plain-copy = "Eine lesbare Kopie des Verlaufs ließ sich nicht löschen: {file}. Schließen Sie das Programm, das sie geöffnet hat. Hoardling versucht es beim nächsten Start noch einmal."
+
+[say.unlock.shut]
+key-missing = "Die Schlüsseldatei {file} fehlt, und ohne sie öffnet kein Passwort den Verlauf. Suchen Sie sie in einer Sicherung oder neben dem Verlauf, wo sie einen längeren Namen haben kann, etwa {file}.old und eine Zahl. Legen Sie sie als {file} zurück und versuchen Sie es erneut."
+key-damaged = "Die Schlüsseldatei {file} lässt sich nicht lesen. Sie ist beschädigt oder stammt von einer neueren Version von Hoardling. Aktualisieren Sie Hoardling oder ersetzen Sie die Datei durch die aus einer Sicherung, und versuchen Sie es erneut."
+key-does-not-fit = "Das Passwort stimmt, aber {file} ist der Schlüssel eines anderen Verlaufs, oder der Anfang dieses Verlaufs ist beschädigt. Holen Sie die passende Schlüsseldatei aus einer Sicherung zurück und versuchen Sie es erneut."
+newer = "Dieser Verlauf stammt von einer neueren Version von Hoardling, und diese hier kann ihn nicht lesen. Aktualisieren Sie Hoardling, dann lässt er sich wieder öffnen."
+in-use = "Ein anderes Programm verwendet den Verlauf, vielleicht ein zweites Hoardling. Schließen Sie es und versuchen Sie es erneut."
+unreadable = "Der Verlauf lässt sich nicht lesen. Prüfen Sie, ob sein Laufwerk angeschlossen ist und ob Sie seinen Ordner öffnen dürfen, und versuchen Sie es erneut."
+unchanged = "Es wurde nichts geändert. Solange der Verlauf nicht offen ist, wird nichts aufgezeichnet, was Sie kopieren."
+again = "Erneut versuchen"
+folder = "Ordner öffnen"
+aside = "Neuer Verlauf…"
+
+[say.unlock.aside]
+question = "Einen neuen, leeren Verlauf beginnen? Der jetzige wird nicht gelöscht. Er bleibt unter einem anderen Namen im selben Ordner."
+needs-password = "Er lässt sich nur mit seinem Passwort und seiner Schlüsseldatei öffnen. Bewahren Sie beides auf, falls es Ihnen wieder einfällt oder auftaucht."
+readable = "Er bleibt, wie er ist. Wer den Ordner öffnen kann, kann ihn also lesen."
+plain = "Der neue Verlauf ist nicht verschlüsselt. Sie können die Verschlüsselung danach für ihn einschalten."
+same-key = "Der neue Verlauf ist mit Ihrem jetzigen Passwort verschlüsselt."
+yes = "Neuen Verlauf beginnen"
+
+[say.unlock.home]
+is-on = "Der Verlauf ist verschlüsselt."
+login = "Verlauf mit der Anmeldung entsperren"
+login-about = "Öffnet den verschlüsselten Verlauf, ohne nach seinem Passwort zu fragen; wer sich als Sie anmelden kann, kann ihn also öffnen. Bewahren Sie das Passwort auf: Nach einem Zurücksetzen Ihrer Anmeldung oder auf einem anderen Computer öffnet nur dieses den Verlauf und seine Sicherungen."
+login-failed = "Das System hat den Schlüssel nicht angenommen, deshalb wurde nichts geändert. Versuchen Sie es erneut."
+off = "Verschlüsselung ausschalten"
+off-about = "Macht die Verlaufsdatei wieder für alle lesbar, die ihren Ordner öffnen können."
+
+[say.unlock.on]
+about = "Ohne Ihr Passwort kann niemand die Verlaufsdatei lesen, etwa auf einem verlorenen Computer. Hoardling fragt beim Start nach dem Passwort und zeichnet bis dahin nichts auf."
+not-protected = "Nicht geschützt sind Exporte, frühere Sicherungen und beiseitegelegte Verläufe. Andere Programme unter Ihrer Anmeldung können den Verlauf lesen, solange er offen ist."
+hint = "Länge zählt mehr als Sonderzeichen und Ziffern. Vier oder fünf Wörter, die nichts miteinander zu tun haben, sind leicht zu merken und schwer zu erraten."
+repeat = "Dasselbe Passwort noch einmal"
+forget = "Wenn Sie das Passwort vergessen oder die .key-Datei neben dem Verlauf verlieren, sind die Clips endgültig verloren. Niemand kann sie zurückholen."
+start = "Verlauf verschlüsseln"
+
+[say.unlock.on.backups]
+one = "{count} frühere Sicherung lässt sich ohne Passwort lesen. Das bleibt so, bis Sie sie löschen."
+other = "{count} frühere Sicherungen lassen sich ohne Passwort lesen. Das bleibt so, bis Sie sie löschen."
+
+[say.unlock.running]
+encrypting = "Der Verlauf wird verschlüsselt."
+decrypting = "Die Verschlüsselung des Verlaufs wird entfernt."
+later = "Was Sie inzwischen kopieren, wird gespeichert, sobald das fertig ist. Beenden Sie Hoardling bis dahin nicht."
+stop = "Abbrechen"
+stopping = "Wird abgebrochen. Der Verlauf bleibt, wie er war."
+
+[say.unlock.message]
+encrypted = "Der Verlauf ist verschlüsselt. Hoardling fragt bei jedem Start nach dem Passwort."
+encrypted-login = "Der Verlauf ist verschlüsselt, und Ihre Anmeldung öffnet ihn. Bewahren Sie das Passwort auf: Kann Ihre Anmeldung den Verlauf eines Tages nicht öffnen, kann es nur das Passwort."
+changed = "Das Passwort wurde geändert. Frühere Sicherungen lassen sich weiterhin nur mit dem alten öffnen."
+decrypted = "Der Verlauf ist nicht mehr verschlüsselt. Wer seinen Ordner öffnen kann, kann ihn lesen."
+decrypted-backups = "Frühere Sicherungen bleiben verschlüsselt und brauchen weiterhin ihr Passwort."
+encrypting-stopped = "Abgebrochen. Der Verlauf ist wie vorher und nicht verschlüsselt."
+decrypting-stopped = "Abgebrochen. Der Verlauf ist wie vorher und weiterhin mit demselben Passwort verschlüsselt."
+backups-deleted = "Die lesbaren Sicherungen wurden gelöscht. Legen Sie bald mit „Jetzt sichern“ eine neue an."
+
+[say.unlock.message.backups]
+one = "{count} frühere Sicherung in {folder} lässt sich noch ohne Passwort lesen. Wenn Sie sie löschen, gibt es bis zur nächsten Sicherung keine andere Kopie des Verlaufs."
+other = "{count} frühere Sicherungen in {folder} lassen sich noch ohne Passwort lesen. Wenn Sie sie löschen, gibt es bis zur nächsten Sicherung keine andere Kopie des Verlaufs."
+
+[say.unlock.message.delete]
+one = "{count} Sicherung löschen"
+other = "{count} Sicherungen löschen"
+
+[say.unlock.fail]
+damaged = "Ein Teil dieses Verlaufs ist beschädigt, deshalb lässt sich seine Verschlüsselung nicht ändern. Sie können diesen Verlauf beiseitelegen und einen neuen beginnen."
+full = "Auf dem Datenträger ist kein Platz für eine zweite Kopie des Verlaufs, die kurz gebraucht wird. Schaffen Sie Platz und versuchen Sie es erneut."
+in-use = "Ein anderes Programm verwendet den Verlauf, vielleicht ein zweites Hoardling. Schließen Sie es und versuchen Sie es erneut."
+copy = "Die neue Datei wurde keine vollständige Kopie und deshalb verworfen. Versuchen Sie es erneut."
+unexpected = "Das hat nicht geklappt. Versuchen Sie es erneut und prüfen Sie, ob Hoardling in den Ordner des Verlaufs schreiben darf."
+unchanged = "Es wurde nichts geändert. Der Verlauf ist wie vorher."
+password-unsure = "Das Passwort konnte nicht gespeichert werden. Versuchen Sie beim nächsten Start das neue, und das alte, falls das neue den Verlauf nicht öffnet."
+
+[say.unlock.change]
+old = "Jetziges Passwort"
+new = "Neues Passwort"
+login-is-enough = "Ihre Anmeldung hat den Verlauf geöffnet, deshalb können Sie ohne das jetzige Passwort ein neues festlegen."
+start = "Passwort ändern"
+
+[say.unlock.off]
+about = "Wer den Ordner des Verlaufs öffnen kann, kann dann alle Clips lesen. Hoardling fragt nicht mehr nach einem Passwort."
+start = "Verschlüsselung ausschalten"
