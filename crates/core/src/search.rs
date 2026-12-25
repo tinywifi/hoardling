@@ -1,5 +1,7 @@
 use crate::Kind;
-use crate::store::{Error, INDEXED_TEXT_BYTES, ROW_COLUMNS, Row, Store, row_from};
+use crate::store::{
+    Error, INDEXED_TEXT_BYTES, ROW_COLUMNS, Row, Store, is_damage, may_be_the_index, row_from,
+};
 use regex::{Regex, RegexBuilder};
 use regex_automata::{Input, meta, util::syntax};
 use rusqlite::MAIN_DB;
@@ -7,7 +9,6 @@ use rusqlite::params_from_iter;
 use rusqlite::types::Value;
 use std::borrow::Cow;
 use std::fmt;
-use std::io::Read;
 use std::time::{Duration, Instant};
 
 const DAY_MS: i64 = 86_400_000;
@@ -36,8 +37,9 @@ pub enum Match {
 #[derive(Debug, Clone)]
 pub struct Found {
     pub rows: Vec<Row>,
-    /// A match may be missing: the time budget ran out, or a clip that did not
-    /// match has text past the 256 KiB that is searched.
+    /// A match may be missing: the time budget ran out, a clip could not be
+    /// read, or one that did not match has text past the 256 KiB that is
+    /// searched.
     pub cut_short: bool,
 }
 
@@ -129,49 +131,63 @@ impl Store {
         if limit == 0 {
             return Ok(indexed(Vec::new()));
         }
-        let sql = Sql::new(q);
         match &q.matching {
-            Match::All => Ok(indexed(self.run_indexed(sql, limit)?)),
+            Match::All => Ok(indexed(self.run_indexed(Sql::new(q), limit)?)),
             Match::Plain(text) => {
                 if text.chars().count() >= 3 && self.index_is_whole()? {
                     match self.search_index(q, text, limit) {
-                        Err(e) => self.note_index_damage(e)?,
-                        found => return found,
+                        Err(e) if may_be_the_index(&e) => self.check_index(text),
+                        found => return Ok(found?),
                     }
                 }
                 let re = scan_regex(&regex::escape(text), false)?;
-                self.scan(sql, limit, &re)
+                self.scan(q, limit, &re)
             }
             Match::Wildcard(pattern) => {
                 let re = scan_regex(&wildcard_pattern(pattern), true)?;
-                self.scan(sql, limit, &re)
+                self.scan(q, limit, &re)
             }
             Match::Regex(re) => {
                 let re = scan_regex(re.as_str(), false)?;
-                self.scan(sql, limit, &re)
+                self.scan(q, limit, &re)
             }
         }
     }
 
     #[doc(hidden)]
     pub fn explain_scan(&self, q: &Query) -> Result<Vec<String>, Error> {
-        let text = format!("EXPLAIN QUERY PLAN {}", scan_sql(&Sql::new(q)));
-        let mut stmt = self.conn.prepare(&text)?;
-        let rows = stmt.query_map(params_from_iter(Sql::new(q).values), |r| r.get(3))?;
+        let (sql, values) = scan_sql(q, i64::MIN, i64::MAX);
+        let mut stmt = self.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let rows = stmt.query_map(params_from_iter(values), |r| r.get(3))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn run_indexed(&self, sql: Sql, limit: u32) -> Result<Vec<Row>, Error> {
+    fn run_indexed(&self, sql: Sql, limit: u32) -> rusqlite::Result<Vec<Row>> {
         let text = format!(
             "SELECT {ROW_COLUMNS} FROM clips c {} ORDER BY c.seq DESC LIMIT {limit}",
             sql.where_clause()
         );
         let mut stmt = self.conn.prepare_cached(&text)?;
         let rows = stmt.query_map(params_from_iter(sql.values), row_from)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        rows.collect()
     }
 
-    fn search_index(&self, q: &Query, text: &str, limit: u32) -> Result<Found, Error> {
+    // After a search by the index has failed on something damaged: finds out
+    // whether that was the index, by asking for nothing but what is in it. The
+    // caller scans the clips instead, so no error here may stop the search. The
+    // file can be locked or read-only, or the disk full.
+    fn check_index(&self, text: &str) {
+        let alone = self.conn.query_row(
+            "SELECT count(*) FROM clip_text WHERE clip_text MATCH ?1",
+            [phrase(text)],
+            |_| Ok(()),
+        );
+        if let Err(e) = alone {
+            let _ = self.note_index_damage(e);
+        }
+    }
+
+    fn search_index(&self, q: &Query, text: &str, limit: u32) -> rusqlite::Result<Found> {
         let mut sql = Sql::new(q);
         sql.trigram(text);
         let rows = self.run_indexed(sql, limit)?;
@@ -180,7 +196,7 @@ impl Store {
     }
 
     // Whether the search passed over a clip with more text than the index holds.
-    fn long_text_missed(&self, mut sql: Sql, limit: u32, rows: &[Row]) -> Result<bool, Error> {
+    fn long_text_missed(&self, mut sql: Sql, limit: u32, rows: &[Row]) -> rusqlite::Result<bool> {
         sql.conds.push(
             "length(f.data) > 262144 AND f.name IN ('text/plain', 'text/uri-list')".to_string(),
         );
@@ -205,31 +221,79 @@ impl Store {
         Ok(false)
     }
 
-    fn scan(&self, sql: Sql, limit: u32, re: &meta::Regex) -> Result<Found, Error> {
-        let started = Instant::now();
-        let mut stmt = self.conn.prepare_cached(&scan_sql(&sql))?;
-        let mut rows = stmt.query(params_from_iter(sql.values))?;
-        let mut found = Found {
-            rows: Vec::new(),
-            cut_short: false,
+    fn scan(&self, q: &Query, limit: u32, re: &meta::Regex) -> Result<Found, Error> {
+        let mut scan = Scan {
+            re,
+            started: Instant::now(),
+            limit: limit as usize,
+            below: i64::MAX,
+            found: Found {
+                rows: Vec::new(),
+                cut_short: false,
+            },
         };
+        let mut done = self.scan_between(q, i64::MIN, i64::MAX, &mut scan);
+        // A statement ends at a row that cannot be read, so from there on each
+        // clip gets one of its own. The next `seq` comes from an index.
+        // shortcut: that is slower, so fewer clips fit into the budget. Worth
+        // more work if people keep using damaged histories.
+        while matches!(&done, Err(e) if is_damage(e)) {
+            scan.found.cut_short = true;
+            let next = self
+                .conn
+                .prepare_cached("SELECT MAX(seq) FROM clips WHERE seq < ?1")?
+                .query_row([scan.below], |r| r.get::<_, Option<i64>>(0));
+            match next {
+                Ok(Some(seq))
+                    if scan.found.rows.len() < scan.limit
+                        && scan.started.elapsed() <= self.search_budget =>
+                {
+                    scan.below = seq;
+                    let one = self.scan_between(q, seq, seq, &mut scan);
+                    if one.as_ref().is_err_and(|e| !is_damage(e)) {
+                        done = one;
+                    }
+                }
+                Err(e) if !is_damage(&e) => done = Err(e),
+                _ => done = Ok(()),
+            }
+        }
+        done?;
+        Ok(scan.found)
+    }
+
+    // Looks at the clips from `newest` down to `oldest`.
+    fn scan_between(
+        &self,
+        q: &Query,
+        oldest: i64,
+        newest: i64,
+        scan: &mut Scan<'_>,
+    ) -> rusqlite::Result<()> {
+        let (sql, values) = scan_sql(q, oldest, newest);
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(values))?;
         let mut head = Vec::new();
-        while found.rows.len() < limit as usize {
+        while scan.found.rows.len() < scan.limit {
             let Some(r) = rows.next()? else { break };
-            if started.elapsed() > self.search_budget {
-                found.cut_short = true;
+            if scan.started.elapsed() > self.search_budget {
+                scan.found.cut_short = true;
                 break;
             }
+            scan.below = r.get(1)?;
             let mut hit = false;
             let mut unsure = false;
             for column in [7, 8] {
                 let Some(format_id) = r.get::<_, Option<i64>>(column)? else {
                     continue;
                 };
-                self.read_head(format_id, &mut head)?;
+                if self.read_head(format_id, &mut head).is_err() {
+                    unsure = true;
+                    continue;
+                }
                 let (text, end) = searched_part(&head);
-                let time_left = self.search_budget.saturating_sub(started.elapsed());
-                match matches_in(re, &text, end, time_left) {
+                let time_left = self.search_budget.saturating_sub(scan.started.elapsed());
+                match matches_in(scan.re, &text, end, time_left) {
                     Some(true) => {
                         hit = true;
                         break;
@@ -238,36 +302,48 @@ impl Store {
                     None => unsure = true,
                 }
             }
-            if hit {
-                found.rows.push(row_from(r)?);
-            } else {
-                found.cut_short |= unsure;
+            match hit.then(|| row_from(r)) {
+                Some(Ok(row)) => scan.found.rows.push(row),
+                Some(Err(_)) => scan.found.cut_short = true,
+                None => scan.found.cut_short |= unsure,
             }
         }
-        Ok(found)
+        Ok(())
     }
 
     // Incremental blob reads touch only the pages of the first bytes, however
     // large the clip is.
-    pub(crate) fn read_head(&self, format_id: i64, buf: &mut Vec<u8>) -> Result<(), Error> {
-        let mut blob = self
+    pub(crate) fn read_head(&self, format_id: i64, buf: &mut Vec<u8>) -> rusqlite::Result<()> {
+        let blob = self
             .conn
             .blob_open(MAIN_DB, "formats", "data", format_id, true)?;
         let n = blob.size().max(0) as usize;
         buf.resize(n.min(SCAN_TEXT_BYTES + CONTEXT_BYTES), 0);
-        blob.read_exact(buf)?;
-        Ok(())
+        blob.read_at_exact(buf, 0)
     }
 }
 
-fn scan_sql(sql: &Sql) -> String {
-    format!(
+struct Scan<'a> {
+    re: &'a meta::Regex,
+    started: Instant,
+    limit: usize,
+    // The `seq` of the last clip that was looked at.
+    below: i64,
+    found: Found,
+}
+
+fn scan_sql(q: &Query, oldest: i64, newest: i64) -> (String, Vec<Value>) {
+    let mut sql = Sql::new(q);
+    let (from, to) = (sql.bind(oldest.into()), sql.bind(newest.into()));
+    sql.conds.push(format!("c.seq BETWEEN ?{from} AND ?{to}"));
+    let text = format!(
         "SELECT {ROW_COLUMNS}, p.id, u.id FROM clips c
          LEFT JOIN formats p ON p.clip_id = c.id AND p.name = 'text/plain'
          LEFT JOIN formats u ON u.clip_id = c.id AND u.name = 'text/uri-list'
          {} ORDER BY c.seq DESC",
         sql.where_clause()
-    )
+    );
+    (text, sql.values)
 }
 
 // The text of a clip and where the searched part of it ends.
@@ -351,8 +427,7 @@ impl Sql {
     }
 
     fn trigram(&mut self, text: &str) {
-        let phrase = format!("\"{}\"", text.replace('"', "\"\""));
-        let n = self.bind(phrase.into());
+        let n = self.bind(phrase(text).into());
         self.conds.push(format!(
             "c.id IN (SELECT rowid FROM clip_text WHERE clip_text MATCH ?{n})"
         ));
@@ -365,6 +440,10 @@ impl Sql {
             format!("WHERE {}", self.conds.join(" AND "))
         }
     }
+}
+
+fn phrase(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
 }
 
 fn like_escape(s: &str) -> String {

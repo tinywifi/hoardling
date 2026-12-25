@@ -1,6 +1,6 @@
 use crate::ClipId;
-use crate::store::{Error, STEP_TIME, Store, delete_in};
-use rusqlite::{Transaction, TransactionBehavior, params};
+use crate::store::{Error, STEP_TIME, Store, delete_in, is_damage};
+use rusqlite::{Connection, params};
 use std::time::Instant;
 
 const DAY_MS: i64 = 86_400_000;
@@ -34,20 +34,18 @@ impl Store {
     /// until it is done. After an error stop, as with `compact`.
     pub fn expire(&mut self, rule: &Expiry, now: i64) -> Result<bool, Error> {
         let left = self.background_step(|store| {
-            store
-                .expire_step(rule, now)
-                .or_else(|e| store.note_index_damage(e).map(|()| true))
+            // This can take a while in a long history, so it runs before the lock.
+            let doomed = store.doomed(rule, now)?;
+            store.remove(&doomed)
         })?;
         Ok(left.unwrap_or(true))
     }
 
-    fn expire_step(&self, rule: &Expiry, now: i64) -> Result<bool, Error> {
+    fn doomed(&self, rule: &Expiry, now: i64) -> rusqlite::Result<Vec<Doomed>> {
         let cutoff = rule.max_age_days.map_or(i64::MIN, |days| {
             now.saturating_sub(i64::from(days).saturating_mul(DAY_MS))
         });
-        // This can take a while in a long history, so it runs before the lock.
-        let doomed: Vec<(i64, i64)> = self
-            .conn
+        self.conn
             .prepare_cached(
                 "SELECT id, seq FROM clips
                  WHERE keep = 0 AND (used_at < ?1 OR (?2 IS NOT NULL AND seq <=
@@ -57,30 +55,56 @@ impl Store {
             .query_map(params![cutoff, rule.max_clips, CLIPS_PER_STEP], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
-            .collect::<Result<_, _>>()?;
+            .collect()
+    }
+
+    // Returns whether there may be more to remove.
+    fn remove(&self, doomed: &[Doomed]) -> Result<bool, Error> {
         if doomed.is_empty() {
             return Ok(false);
         }
-
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let started = Instant::now();
-        let mut left = doomed.len() == CLIPS_PER_STEP as usize;
-        for (id, seq) in doomed {
-            if started.elapsed() >= STEP_TIME {
-                left = true;
-                break;
+        let in_time = self.write(|tx| {
+            let started = Instant::now();
+            for clip in doomed {
+                if started.elapsed() >= STEP_TIME {
+                    return Ok(false);
+                }
+                remove_unchanged(tx, *clip)?;
             }
-            // It may have been used or kept since it was picked.
-            let unchanged: bool = tx
-                .prepare_cached(
-                    "SELECT EXISTS (SELECT 1 FROM clips WHERE id = ?1 AND seq = ?2 AND keep = 0)",
-                )?
-                .query_row([id, seq], |r| r.get(0))?;
-            if unchanged {
-                delete_in(&tx, &[ClipId(id)])?;
+            Ok(true)
+        });
+        let full = doomed.len() == CLIPS_PER_STEP as usize;
+        match in_time {
+            Err(Error::Db(e)) if is_damage(&e) => {}
+            in_time => return Ok(!in_time? || full),
+        }
+        // One of them lies on a damaged page and cannot be removed. The others
+        // can, each on its own. The first step that removes none is the last.
+        // shortcut: 100 such clips at the old end stop all expiry. A file with
+        // that much damage is better set aside.
+        let mut stuck = 0;
+        for clip in doomed {
+            match self.write(|tx| remove_unchanged(tx, *clip)) {
+                Err(Error::Db(e)) if is_damage(&e) => stuck += 1,
+                done => done?,
             }
         }
-        tx.commit()?;
-        Ok(left)
+        Ok(full && stuck < doomed.len())
     }
+}
+
+// The id of a clip and the `seq` it had when it was picked.
+type Doomed = (i64, i64);
+
+fn remove_unchanged(conn: &Connection, (id, seq): Doomed) -> rusqlite::Result<()> {
+    // It may have been used or kept since it was picked.
+    let unchanged: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM clips WHERE id = ?1 AND seq = ?2 AND keep = 0)",
+        )?
+        .query_row([id, seq], |r| r.get(0))?;
+    if unchanged {
+        delete_in(conn, &[ClipId(id)])?;
+    }
+    Ok(())
 }

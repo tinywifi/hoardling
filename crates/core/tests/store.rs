@@ -1,6 +1,7 @@
 use hoardling_core::{Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Kind, Query, Store};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -937,6 +938,132 @@ fn whatever_meets_a_damaged_index_first_has_it_rebuilt() {
         assert!(clips >= 18, "{name}");
         assert_index_is_whole(&path, "filler", clips);
     }
+}
+
+// Overwrites a page of a table or an index with zeros: its first leaf, the one
+// in the middle or its last for 0, 50 and 100. No store may be open.
+fn damage_page(path: &Path, table: &str, percent: usize) {
+    let side = rusqlite::Connection::open(path).unwrap();
+    let pages: Vec<i64> = side
+        .prepare("SELECT pageno FROM dbstat WHERE name = ?1 AND pagetype = 'leaf' ORDER BY path")
+        .unwrap()
+        .query_map([table], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    drop(side);
+    let page = pages[(pages.len() - 1) * percent / 100];
+    let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start((page as u64 - 1) * 4096))
+        .unwrap();
+    file.write_all(&[0; 4096]).unwrap();
+}
+
+fn index_state(path: &Path) -> Option<i64> {
+    let side = rusqlite::Connection::open(path).unwrap();
+    let mut stmt = side
+        .prepare("SELECT value FROM meta WHERE key = 'reindex'")
+        .unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    rows.next().unwrap().map(|r| r.get(0).unwrap())
+}
+
+#[test]
+fn damage_to_the_clips_is_not_blamed_on_the_index() {
+    for table in ["formats", "clips", "formats_clip", "clips_seq"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(filled_store(&path, 700));
+        damage_page(&path, table, 0);
+
+        let mut opened = Store::open(&path).unwrap();
+        assert!(opened.recovered_from.is_none());
+        let store = &mut opened.store;
+        assert!(store.delete(&[ClipId(1)]).is_err(), "{table}");
+        assert_eq!(index_state(&path), None, "{table}: the index was blamed");
+        assert_eq!(hits(store, &filler(699)), 1, "{table}");
+        // This one has to read the damaged page.
+        assert!(hits(store, &filler(0)) <= 1, "{table}");
+        assert_eq!(index_state(&path), None, "{table}: the index was blamed");
+
+        new_id(store.add(&text("filler new", 1000)).unwrap());
+        let gone = store.recent(1, None).unwrap()[0].id;
+        assert_eq!(store.delete(&[gone]).unwrap(), 1);
+        compact_all(store);
+        assert_eq!(index_state(&path), None, "{table}: the index was blamed");
+    }
+}
+
+#[test]
+fn a_rebuild_leaves_out_clips_that_cannot_be_read() {
+    for table in ["formats", "clips", "formats_clip"] {
+        for at in [0, 50] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("clips.db");
+            drop(filled_store(&path, 300));
+            damage_page(&path, table, at);
+            break_index(&path, BROKEN_INDEX[0]);
+
+            let mut store = Store::open(&path).unwrap().store;
+            hits(&store, "filler");
+            assert!(index_state(&path).is_some(), "{table} {at}: not noticed");
+            compact_all(&mut store);
+            assert_eq!(index_state(&path), None, "{table} {at}: not rebuilt");
+            // One page holds the text of 7 clips, the rows of 30 or the names of 200.
+            let side = rusqlite::Connection::open(&path).unwrap();
+            let indexed: i64 = side
+                .query_row("SELECT count(*) FROM clip_text_docsize", [], |r| r.get(0))
+                .unwrap();
+            assert!((60..300).contains(&indexed), "{table} {at}: {indexed}");
+        }
+    }
+}
+
+#[test]
+fn a_scan_goes_past_clips_that_cannot_be_read() {
+    for table in ["formats", "clips", "formats_clip", "clips_seq"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(filled_store(&path, 600));
+        damage_page(&path, table, 50);
+
+        let mut store = Store::open(&path).unwrap().store;
+        store.set_search_budget(Duration::from_secs(60));
+        for query in ["/^filler/", "kind:text /^filler/", "fi"] {
+            let q = Query::parse(query, 0, 0).unwrap();
+            let found = store.search_report(&q, 1000).unwrap();
+            assert!(found.cut_short, "{table} {query}");
+            assert!(found.rows.len() < 600);
+            assert_eq!(found.rows[0].id, ClipId(600), "{table} {query}");
+            // The order itself is lost where its index is damaged.
+            if table != "clips_seq" {
+                assert_eq!(found.rows.last().unwrap().id, ClipId(1), "{table} {query}");
+                assert!(found.rows.len() > 300, "{table}: {}", found.rows.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn expiry_goes_past_clips_that_cannot_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    drop(filled_store(&path, 400));
+    damage_page(&path, "formats", 0);
+    let mut store = Store::open(&path).unwrap().store;
+    let rule = Expiry {
+        max_clips: Some(50),
+        max_age_days: None,
+    };
+    let mut steps = 0;
+    while store.expire(&rule, 0).unwrap() {
+        steps += 1;
+        assert!(steps < 500, "expiry never ends");
+    }
+    // The text of a handful of clips is on that page.
+    let left = store.recent(1000, None).unwrap().len();
+    assert!((51..70).contains(&left), "{left} clips left");
+    assert_eq!(index_state(&path), None, "the index was blamed");
 }
 
 #[test]
