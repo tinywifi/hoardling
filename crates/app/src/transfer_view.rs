@@ -418,7 +418,9 @@ pub struct BackupFile {
     pub path: PathBuf,
     pub made: SystemTime,
     pub size: u64,
-    /// `None` when it does not open as a history of ours.
+    /// `None` when it does not open as a history of ours. If it is `encrypted`, that says only that
+    /// the key of the present history does not fit: on a new computer, and with a backup from before
+    /// the history got another key, the person has to give the password first.
     pub clips: Option<u64>,
     /// What `backup_plan::is_foreign` says. Such a file is not listed, whatever its name says.
     pub foreign: bool,
@@ -456,7 +458,8 @@ pub struct BackupRow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restore {
-    /// Newest first. Those without a number of clips cannot be restored.
+    /// Newest first. One without a number of clips cannot be restored, but an `encrypted` one needs
+    /// only its password first: `lock::unlock` gives the key, and `check` with that key the number.
     pub rows: Vec<BackupRow>,
     pub proposed: Option<usize>,
     /// Why that one, or why there is none, and that files of others were left out.
@@ -489,6 +492,9 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
         (None, Some(_)) if newest != opens => "transfer.restore.newest-with-clips",
         (None, Some(_)) => "transfer.restore.newest",
         (None, None) if files.is_empty() => "transfer.restore.no-backups",
+        (None, None) if files.iter().any(|f| f.encrypted) => {
+            "transfer.restore.none-without-password"
+        }
         (None, None) => "transfer.restore.none-opens",
     };
     let mut why = lang.say(why, &[]);
@@ -499,6 +505,7 @@ pub fn restore_list(lang: &Lang, files: Vec<BackupFile>, now: SystemTime) -> Res
         age: age(lang, file.made, now),
         clips: match file.clips {
             Some(clips) => lang.count("clips", clips, &[]),
+            None if file.encrypted => lang.say("transfer.restore.needs-password", &[]),
             None => lang.say("transfer.restore.unreadable", &[]),
         },
         size: size(lang, file.size),
@@ -1214,6 +1221,26 @@ mod tests {
         assert_eq!(none.proposed, None);
         assert!(!none.why.is_empty());
         assert!(!restore_list(&en(), Vec::new(), now).why.is_empty());
+    }
+
+    // On a new computer no key of a backup is known, though each one opens with its password.
+    #[test]
+    fn an_encrypted_backup_asks_for_its_password() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let locked = BackupFile {
+            encrypted: true,
+            ..backup(1, None, now)
+        };
+        for (code, word) in [("en", "password"), ("de", "Passwort")] {
+            let lang = Lang::new(code, &[]);
+            let list = restore_list(&lang, vec![locked.clone(), backup(2, None, now)], now);
+            assert_eq!(list.proposed, None);
+            assert!(list.why.contains(word), "{}", list.why);
+            assert!(list.rows[0].clips.contains(word), "{:?}", list.rows[0]);
+            assert!(!list.rows[1].clips.contains(word), "{:?}", list.rows[1]);
+            let damaged = restore_list(&lang, vec![backup(2, None, now)], now);
+            assert!(!damaged.why.contains(word), "{}", damaged.why);
+        }
     }
 
     #[test]
