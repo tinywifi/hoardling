@@ -721,12 +721,15 @@ impl View {
 
     /// Lets go of everything the window showed. If it opens again soon, nobody can tell it from a new
     /// one.
-    pub fn close(&self) {
+    pub fn close(self: &Rc<Self>) {
         let Some(window) = self.window() else {
             return;
         };
         self.size.set(Some(window.window().size()));
         let _ = window.hide();
+        if let Some(page) = self.page() {
+            page.hide(self, &window);
+        }
         // Also makes the list follow the selection again, if the person has scrolled it.
         window.invoke_run("first".into());
         window.set_rows(ModelRc::default());
@@ -1117,7 +1120,7 @@ impl View {
     }
 
     /// Copies that are already on their way are still saved.
-    pub fn quit(&self) {
+    pub fn quit(self: &Rc<Self>) {
         self.gate.ending.store(true, Ordering::SeqCst);
         self.close();
         if self.going.borrow().is_some() {
@@ -1597,7 +1600,7 @@ impl View {
         self.show_keys(&window);
     }
 
-    fn on_chosen(&self, index: i32, plain: bool) {
+    fn on_chosen(self: &Rc<Self>, index: i32, plain: bool) {
         self.paste(&self.row_at(index), plain);
     }
 
@@ -1617,7 +1620,7 @@ impl View {
         }
     }
 
-    pub(crate) fn paste(&self, here: &Here, plain: bool) {
+    pub(crate) fn paste(self: &Rc<Self>, here: &Here, plain: bool) {
         let Some(row) = here.clips.first() else {
             return;
         };

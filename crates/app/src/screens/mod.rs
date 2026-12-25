@@ -48,6 +48,9 @@ pub trait Page: Any {
     /// is what it opens at, or empty.
     fn show(self: Rc<Self>, view: &Rc<View>, window: &MainWindow, at: &str);
 
+    /// The window is hidden, and the fields still hold what was typed. Wipe here what must not wait.
+    fn hide(&self, _: &Rc<View>, _: &MainWindow) {}
+
     /// Saves what was written, wipes passwords, ends the recorder and empties the models. Fields have
     /// handed over what was typed by now. The window can be hidden.
     fn leave(&self, view: &Rc<View>, window: &MainWindow);
