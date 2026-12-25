@@ -564,10 +564,30 @@ fn a_long_text_is_found_wherever_its_beginning_is() {
     store.set_search_budget(Duration::ZERO);
     assert!(
         store
-            .search_report(&q(&format!("{start}0351")), 30)
+            .search_report(&q(&format!("{start}0")), 30)
             .unwrap()
             .cut_short
     );
+}
+
+// Links to one site and files in one folder begin with the same letters, and the
+// one that a person pastes into the search is the one that they look for.
+#[test]
+fn a_link_is_found_among_very_many_that_begin_like_it() {
+    let start = "https://github.com/some-company/some-product/issues/";
+    let mut store = Store::in_memory().unwrap();
+    for i in 0..12_000 {
+        store
+            .add(&clip(&format!("{start}{}", 100_000 + i), None, NOW + i))
+            .unwrap();
+    }
+    for i in [3, 6_000, 11_990] {
+        let link = format!("{start}{}", 100_000 + i);
+        let q = Query::parse(&link, NOW, 0).unwrap();
+        let found = store.search_report(&q, 100).unwrap();
+        let rows: Vec<&str> = found.rows.iter().map(|r| r.preview.as_str()).collect();
+        assert_eq!((rows, found.cut_short), (vec![link.as_str()], false));
+    }
 }
 
 #[test]

@@ -33,7 +33,7 @@ const MOST_LETTERS: usize = 1000;
 // More than the regex of so many letters takes in any alphabet.
 const LETTERS_SIZE_LIMIT: usize = 8 * 1024 * 1024;
 // FTS5 goes through a list of its own for every letter of a phrase. For a longer
-// text it is asked for the beginning, and the clips are read for the rest.
+// text it is asked for the beginning and the end, and the clips are read for the rest.
 const PHRASE_LETTERS: usize = 32;
 const REGEX_CACHE_LIMIT: usize = 2 * 1024 * 1024;
 // SQLite runs this many of its own steps between two looks at the clock, which
@@ -745,9 +745,17 @@ impl Sql {
     }
 }
 
+// What the index is asked for. Many links or paths can have one beginning, so of a
+// long text the end counts as well.
 fn phrase(text: &str) -> String {
-    let start: String = text.chars().take(PHRASE_LETTERS).collect();
-    format!("\"{}\"", one_i(&start).replace('"', "\"\""))
+    let quoted = |part: String| format!("\"{}\"", one_i(&part).replace('"', "\"\""));
+    let start = quoted(text.chars().take(PHRASE_LETTERS).collect());
+    let rest = text.chars().count().saturating_sub(PHRASE_LETTERS);
+    if rest == 0 {
+        return start;
+    }
+    let end = quoted(text.chars().skip(rest).collect());
+    format!("{start} AND {end}")
 }
 
 // When to stop the statement that is running, if at all.
