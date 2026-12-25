@@ -12,8 +12,6 @@ use crate::lang::Lang;
 use crate::settings::Loaded;
 
 const PLAIN: &str = "text/plain";
-const NOT_USED: &str = " The rule is not used.";
-const TOO_MUCH: &str = "rules.too-much-memory";
 
 /// A rule of the settings that cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,18 +23,6 @@ pub struct RuleProblem {
     pub sentence: String,
     /// Recording has to pause until it is corrected or removed.
     pub pauses: bool,
-    /// The key in `lang/en.toml` of a sentence that is translated.
-    pub key: Option<&'static str>,
-}
-
-impl RuleProblem {
-    /// The sentence in the language of `lang`, where there is a translation.
-    pub fn text(&self, lang: &Lang) -> String {
-        match self.key {
-            Some(key) => lang.say(key, &[]),
-            None => self.sentence.clone(),
-        }
-    }
 }
 
 pub struct Compiled {
@@ -95,17 +81,17 @@ pub struct Step {
 
 pub struct RuleTest {
     pub outcome: Outcome,
-    pub verdict: &'static str,
+    pub verdict: String,
     /// The plain text that was tested.
     pub text: Option<String>,
     /// In the order in which the rules run.
     pub steps: Vec<Step>,
     /// What could not be tried.
-    pub notes: Vec<&'static str>,
+    pub notes: Vec<String>,
 }
 
-/// Called at start and after every change of the settings.
-pub fn compile(loaded: &Loaded) -> Compiled {
+/// Called at start and after every change of the settings, the language among them.
+pub fn compile(loaded: &Loaded, lang: &Lang) -> Compiled {
     let settings = &loaded.settings;
     // Every row is kept, also empty ones, so that positions are those of the settings.
     let spec = RuleSpec {
@@ -141,7 +127,7 @@ pub fn compile(loaded: &Loaded) -> Compiled {
             .collect(),
     };
     let (rules, found) = Rules::compile(&spec);
-    let mut problems: Vec<RuleProblem> = found.iter().map(problem).collect();
+    let mut problems: Vec<RuleProblem> = found.iter().map(|p| problem(p, lang)).collect();
 
     let first_of_clean = problems.len();
     let mut clean_rules = Vec::new();
@@ -169,11 +155,8 @@ pub fn compile(loaded: &Loaded) -> Compiled {
         let has_app = row.app.as_ref().is_some_and(|a| !a.trim().is_empty());
         // The cleaner passes over a row without a pattern without a word.
         if row.pattern.is_empty() && (has_app || !row.replace.is_empty()) {
-            problems.push(clean_problem(
-                "clean-replace",
-                Some(at),
-                &Reason::Unfinished,
-            ));
+            let reason = Reason::Unfinished;
+            problems.push(clean_problem("clean-replace", Some(at), &reason, lang));
         }
         clean_rules.push(Rule {
             action: Action::Replace {
@@ -187,7 +170,7 @@ pub fn compile(loaded: &Loaded) -> Compiled {
     let (cleaner, unusable) = Cleaner::compile(&clean_rules);
     problems.extend(unusable.iter().map(|(index, reason)| {
         let (list, at) = clean_places[*index];
-        clean_problem(list, at, reason)
+        clean_problem(list, at, reason, lang)
     }));
     problems[first_of_clean..].sort_by_key(|p| p.at);
 
@@ -214,75 +197,68 @@ fn list_id(list: RuleList) -> &'static str {
     }
 }
 
-fn problem(p: &Problem) -> RuleProblem {
+fn problem(p: &Problem, lang: &Lang) -> RuleProblem {
     let whole_list = p.list == RuleList::OnlyApps && p.at.is_none();
     // The settings treat formats as privacy, since HTML can hold what has to stay out.
     let formats = p.list == RuleList::AppFormats;
     let mut text = if whole_list {
-        "No entry of this list can be used, so nothing is saved. Correct one or empty the list."
-            .into()
+        lang.say("rules.whole-list", &[])
     } else {
-        sentence(&p.reason)
+        sentence(&p.reason, lang)
     };
-    if formats {
-        text.push_str(" Recording is paused until you correct or remove this rule.");
-    } else if p.list == RuleList::FileRules && p.reason != Reason::TooMuchMemory {
-        text.push_str(NOT_USED);
+    let more = if formats {
+        Some("rules.formats-pause")
+    } else {
+        // The sentence for memory already says it.
+        (p.list == RuleList::FileRules && p.reason != Reason::TooMuchMemory)
+            .then_some("rules.not-used")
+    };
+    if let Some(key) = more {
+        text = format!("{text} {}", lang.say(key, &[]));
     }
     RuleProblem {
         list: list_id(p.list),
         at: p.at,
         sentence: text,
         pauses: p.is_privacy() || formats,
-        key: (p.reason == Reason::TooMuchMemory).then_some(TOO_MUCH),
     }
 }
 
-fn clean_problem(list: &'static str, at: Option<usize>, reason: &Reason) -> RuleProblem {
+fn clean_problem(
+    list: &'static str,
+    at: Option<usize>,
+    reason: &Reason,
+    lang: &Lang,
+) -> RuleProblem {
+    let mut text = sentence(reason, lang);
+    if *reason != Reason::TooMuchMemory {
+        text = format!("{text} {}", lang.say("rules.not-used", &[]));
+    }
     RuleProblem {
         list,
         at,
-        sentence: sentence(reason) + NOT_USED,
+        sentence: text,
         pauses: false,
-        key: None,
     }
 }
 
-fn sentence(reason: &Reason) -> String {
-    let text = match reason {
-        // The regex library's words for it come without the pattern.
-        Reason::BadPattern(why) => {
-            return format!("This pattern cannot be read ({why}). Correct it.");
-        }
-        Reason::NamesNoApp => "This names no app. Type the name of a program.",
-        Reason::FitsNothing => "No text can fit this pattern, so it never matches. Change it.",
-        Reason::FitsEverything => {
-            "Every text fits this pattern, so nothing would be saved. Make it narrower."
-        }
-        Reason::NotAFullPath => "Give the whole path, or only the name of the program.",
-        Reason::ShortPath => {
-            "Short names such as PROGRA~1 never match. Give the long name. If it has a tilde, \
-             write ? for the ~."
-        }
-        Reason::HasArguments => "This never matches. Name only the program, with nothing after it.",
-        // As in lang/en.toml.
-        Reason::TooMuchMemory => {
-            "All patterns together need too much memory. Remove some, or lower counts such as \
-             {1000}. This one and all after it are not used."
-        }
-        Reason::NoPathsOnMac => {
-            "macOS tells no paths, so this never matches. Give the name or identifier of the app."
-        }
-        Reason::NotAWebAddress => {
-            "Only http and https addresses without a user name are known, so this never matches. \
-             Change or remove it."
-        }
-        Reason::UnknownFormat => {
-            "There is no format with this name. Use text, html, rtf, image or files."
-        }
-        Reason::Unfinished => "A part of this rule is missing. Fill it in or remove the rule.",
+fn sentence(reason: &Reason, lang: &Lang) -> String {
+    let key = match reason {
+        // The regex library's words for it are English and come without the pattern.
+        Reason::BadPattern(why) => return lang.say("rules.bad-pattern", &[("why", why)]),
+        Reason::NamesNoApp => "rules.names-no-app",
+        Reason::FitsNothing => "rules.fits-nothing",
+        Reason::FitsEverything => "rules.fits-everything",
+        Reason::NotAFullPath => "rules.not-a-full-path",
+        Reason::ShortPath => "rules.short-path",
+        Reason::HasArguments => "rules.has-arguments",
+        Reason::TooMuchMemory => "rules.too-much-memory",
+        Reason::NoPathsOnMac => "rules.no-paths-on-mac",
+        Reason::NotAWebAddress => "rules.not-a-web-address",
+        Reason::UnknownFormat => "rules.unknown-format",
+        Reason::Unfinished => "rules.unfinished",
     };
-    text.into()
+    lang.say(key, &[])
 }
 
 /// Drops the formats that the recording would not have read.
@@ -382,7 +358,7 @@ impl Compiled {
         let outcome = Outcome::LeftOut {
             rule: String::new(),
         };
-        let steps = self.rule_steps(&nothing, source, &outcome);
+        let steps = self.rule_steps(&nothing, source, &outcome, &Lang::new("en", &[]));
         let first = steps.first().map(|step| step.list);
         matches!(first, Some("skip-apps" | "only-apps"))
     }
@@ -512,7 +488,7 @@ impl Compiled {
 
     /// Each pattern gets the whole time limit again for its step, so call this off
     /// the window's thread.
-    pub fn test(&self, capture: Capture, source: &Source) -> RuleTest {
+    pub fn test(&self, capture: Capture, source: &Source, lang: &Lang) -> RuleTest {
         let text = plain(&capture).map(|data| String::from_utf8_lossy(data).into_owned());
         let (outcome, changed) = self.run(capture.clone(), source);
         let wanted = self.rules.before_reading(source);
@@ -522,8 +498,8 @@ impl Compiled {
             _ => read(capture, &wanted),
         };
         let read = capture;
-        let mut steps = self.rule_steps(&read, source, &outcome);
-        let mut notes = self.notes(source);
+        let mut steps = self.rule_steps(&read, source, &outcome, lang);
+        let mut notes = self.notes(source, lang);
         if let Outcome::Save {
             capture,
             clean_stopped,
@@ -532,38 +508,34 @@ impl Compiled {
         {
             let invalid = plain(capture).is_some() && capture.text().is_none();
             if invalid && !self.clean_rules.is_empty() {
-                notes.push("The text is not valid UTF-8, so it is not cleaned up.");
+                notes.push(lang.say("rules.note-not-utf8", &[]));
             }
             if self.has_patterns() && has_unjudged(&read, capture) {
-                notes.push(
-                    "HTML and RTF that come with plain text are saved without being checked \
-                     by your text patterns.",
-                );
+                notes.push(lang.say("rules.note-unjudged", &[]));
             }
             steps.extend(changed.iter().map(|&rule| {
                 let (list, at) = self.clean_places[rule];
-                let sentence = if *clean_stopped == Some((list, at)) {
-                    "This clean-up rule takes too long or makes the text too long, \
-                     so the text is not cleaned. Make it simpler."
+                let key = if *clean_stopped == Some((list, at)) {
+                    "rules.clean-stopped"
                 } else {
-                    "This clean-up rule changes the text."
+                    "rules.clean-changes"
                 };
                 Step {
                     list,
                     at,
-                    sentence: sentence.into(),
+                    sentence: lang.say(key, &[]),
                     matched: None,
                 }
             }));
         }
-        let paused = matches!(outcome, Outcome::Paused);
+        let unread = self.unread && matches!(outcome, Outcome::Paused);
+        let key = if unread {
+            "rules.unread-settings"
+        } else {
+            verdict(&outcome)
+        };
         RuleTest {
-            verdict: if paused && self.unread {
-                "Recording is paused, because the settings could not be read whole. \
-                 Correct the settings file, or choose to go on."
-            } else {
-                verdict(&outcome)
-            },
+            verdict: lang.say(key, &[]),
             notes,
             outcome,
             text,
@@ -574,7 +546,13 @@ impl Compiled {
     // Each row is compiled alone, so that a match is known by its place.
     // shortcut: every row reads the text again and no list has a size limit. When
     // tests get slow, let the core's `Matched` tell the list and the row.
-    fn rule_steps(&self, capture: &Capture, source: &Source, outcome: &Outcome) -> Vec<Step> {
+    fn rule_steps(
+        &self,
+        capture: &Capture,
+        source: &Source,
+        outcome: &Outcome,
+        lang: &Lang,
+    ) -> Vec<Step> {
         let goes_on = matches!(outcome, Outcome::Save { .. } | Outcome::Empty);
         let saved_in = match outcome {
             Outcome::Save { group, .. } => Some(group),
@@ -634,25 +612,18 @@ impl Compiled {
                     && saved_in.and_then(Option::as_ref) == Some(&group);
                 filed |= found.effect == RuleEffect::File && files;
                 let mut sentence = match found.effect {
-                    RuleEffect::LeaveOut => left_out_because(&found.part).to_string(),
-                    RuleEffect::ChooseFormats => {
-                        "This rule chooses which formats are kept.".to_string()
-                    }
+                    RuleEffect::LeaveOut => lang.say(left_out_because(&found.part), &[]),
+                    RuleEffect::ChooseFormats => lang.say("rules.chooses-formats", &[]),
                     RuleEffect::File if files => {
-                        let group = group.join(" / ");
-                        format!("This rule puts the copy into the group {group}.")
+                        lang.say("rules.files-into", &[("group", &group.join(" / "))])
                     }
                     RuleEffect::File if found.part == RulePart::Unreadable => {
-                        "The text cannot be read, so this rule files nothing.".to_string()
+                        lang.say("rules.files-unread", &[])
                     }
-                    RuleEffect::File => {
-                        "Checking took too long, so this rule files nothing. Simplify the patterns \
-                         or copy less."
-                            .to_string()
-                    }
+                    RuleEffect::File => lang.say("rules.files-slow", &[]),
                 };
                 if found.guessed {
-                    sentence.push_str(" The app or title was guessed.");
+                    sentence = format!("{sentence} {}", lang.say("rules.guessed", &[]));
                 }
                 let matched = match found.part {
                     RulePart::Text(range) => markable(range, &text),
@@ -677,7 +648,7 @@ impl Compiled {
                 let step = Step {
                     list,
                     at: row,
-                    sentence: left_out_because(&RulePart::Stopped).into(),
+                    sentence: lang.say(left_out_because(&RulePart::Stopped), &[]),
                     matched: None,
                 };
                 steps.insert(after.unwrap_or(steps.len()), step);
@@ -692,73 +663,25 @@ impl Compiled {
         patterns.any(|rule| !rule.pattern.trim().is_empty())
     }
 
-    fn notes(&self, source: &Source) -> Vec<&'static str> {
-        let mut notes = Vec::new();
+    fn notes(&self, source: &Source, lang: &Lang) -> Vec<String> {
+        let mut keys = Vec::new();
         let off = self.rules.not_working(source);
         if off.contains(&RuleList::SkipWindows) {
-            notes.push("Window rules do nothing until you allow Hoardling to read window titles.");
+            keys.push("rules.note-titles-not-allowed");
         } else if self.rules.needs_title() && source.window_title == Seen::Missing {
-            notes.push("The window title is not known, so window rules were not tried.");
+            keys.push("rules.note-no-title");
         }
         if off.contains(&RuleList::SkipPages) {
-            notes.push("Web page rules do nothing until you allow Hoardling to read addresses.");
+            keys.push("rules.note-addresses-not-allowed");
         } else if self.rules.needs_address() && source.page_address == Seen::Missing {
-            notes.push("The web address is not known, so web page rules were not tried.");
+            keys.push("rules.note-no-address");
         }
         // A stored clip does not tell whether it came from another device.
         let app_only = !source.remote && source.path.is_none() && source.front == App::default();
         if app_only && self.rules.needs_front() {
-            notes.push(
-                "The path of the app and the app in front are not known, so rules for them \
-                 could not be tried as they ran. A copy from another device that names no app passes the apps to leave out.",
-            );
+            keys.push("rules.note-app-only");
         }
-        notes
-    }
-}
-
-fn left_out_because(part: &RulePart) -> &'static str {
-    match part {
-        RulePart::Program | RulePart::Path => "The app is in this list, so the copy is left out.",
-        RulePart::Front => "The app in front is in this list, so the copy is left out.",
-        RulePart::OtherApp => "The app is not known to be in this list, so the copy is left out.",
-        RulePart::Title => "The window title matches, so the copy is left out.",
-        RulePart::Address => "The web address matches, so the copy is left out.",
-        RulePart::Text(Some(_)) => "The text matches, so the copy is left out.",
-        RulePart::Text(None) => {
-            "The text matches, so the copy is left out. The place cannot be shown."
-        }
-        RulePart::Unreadable => {
-            "This could not be found out about the copy, so the rule counts and leaves it out."
-        }
-        RulePart::Stopped => {
-            "Checking took too long, so the copy is left out. Simplify the patterns or copy less."
-        }
-    }
-}
-
-fn verdict(outcome: &Outcome) -> &'static str {
-    match outcome {
-        Outcome::Paused => {
-            "Recording is paused, because a rule cannot be used. Correct or remove that rule."
-        }
-        Outcome::LeftOut { .. } => "This copy would not be saved, because a rule leaves it out.",
-        Outcome::Stopped { .. } => {
-            "This copy would not be saved, because checking took too long. Simplify patterns or copy less."
-        }
-        Outcome::Unreadable { .. } => {
-            "This copy would not be saved, because its text cannot be checked. Copy it as plain text."
-        }
-        Outcome::TooLong => {
-            "This text would not be saved, because it is too long to check. Copy less at once."
-        }
-        Outcome::Empty => {
-            "This copy would not be saved, because no format is left. Change the formats kept."
-        }
-        Outcome::Save { partly: true, .. } => {
-            "This copy would be saved. Only its first 256 KiB were checked, so look at the rest."
-        }
-        Outcome::Save { .. } => "This copy would be saved.",
+        keys.into_iter().map(|key| lang.say(key, &[])).collect()
     }
 }
 
@@ -767,10 +690,43 @@ fn markable(range: Option<Range<usize>>, text: &str) -> Option<Range<usize>> {
     range.filter(|r| text.get(r.clone()).is_some())
 }
 
+// The key of the sentence.
+fn left_out_because(part: &RulePart) -> &'static str {
+    match part {
+        RulePart::Program | RulePart::Path => "rules.left-app",
+        RulePart::Front => "rules.left-front",
+        RulePart::OtherApp => "rules.left-other-app",
+        RulePart::Title => "rules.left-title",
+        RulePart::Address => "rules.left-address",
+        RulePart::Text(Some(_)) => "rules.left-text",
+        RulePart::Text(None) => "rules.left-text-unshown",
+        RulePart::Unreadable => "rules.left-unreadable",
+        RulePart::Stopped => "rules.left-slow",
+    }
+}
+
+// The key of the sentence.
+fn verdict(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Paused => "rules.paused",
+        Outcome::LeftOut { .. } => "rules.not-saved-rule",
+        Outcome::Stopped { .. } => "rules.not-saved-slow",
+        Outcome::Unreadable { .. } => "rules.not-saved-unreadable",
+        Outcome::TooLong => "rules.not-saved-long",
+        Outcome::Empty => "rules.not-saved-empty",
+        Outcome::Save { partly: true, .. } => "rules.saved-partly",
+        Outcome::Save { .. } => "rules.saved",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::{self, Settings};
+
+    fn en() -> Lang {
+        Lang::new("en", &[])
+    }
 
     fn loaded(settings: Settings) -> Loaded {
         let dir = tempfile::tempdir().unwrap();
@@ -806,11 +762,14 @@ mod tests {
 
     #[test]
     fn rule_test_marks_the_match() {
-        let compiled = compile(&loaded(Settings {
-            skip_patterns: vec![pattern("x{3}"), pattern(r"pin \d+")],
-            ..Default::default()
-        }));
-        let found = compiled.test(typed("Grüße, pin 4711"), &from("notes.exe"));
+        let compiled = compile(
+            &loaded(Settings {
+                skip_patterns: vec![pattern("x{3}"), pattern(r"pin \d+")],
+                ..Default::default()
+            }),
+            &en(),
+        );
+        let found = compiled.test(typed("Grüße, pin 4711"), &from("notes.exe"), &en());
         assert!(matches!(found.outcome, Outcome::LeftOut { .. }));
         let [step] = &found.steps[..] else {
             panic!("{:?}", found.steps)
@@ -822,27 +781,30 @@ mod tests {
 
     #[test]
     fn rule_that_can_never_match_is_pointed_out() {
-        let compiled = compile(&loaded(Settings {
-            skip_apps: vec!["keepass".into(), "secretapp.exe --hidden".into()],
-            skip_pages: vec!["ftp://secretsite".into()],
-            skip_patterns: vec![pattern("secretword(")],
-            app_formats: vec![settings::AppFormats {
-                app: "word".into(),
-                keep: vec!["secretformat".into()],
-                skip: vec![],
-            }],
-            clean_replace: vec![
-                settings::CleanReplace {
-                    pattern: "secretname(".into(),
-                    ..Default::default()
-                },
-                settings::CleanReplace {
-                    replace: "secretother".into(),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                skip_apps: vec!["keepass".into(), "secretapp.exe --hidden".into()],
+                skip_pages: vec!["ftp://secretsite".into()],
+                skip_patterns: vec![pattern("secretword(")],
+                app_formats: vec![settings::AppFormats {
+                    app: "word".into(),
+                    keep: vec!["secretformat".into()],
+                    skip: vec![],
+                }],
+                clean_replace: vec![
+                    settings::CleanReplace {
+                        pattern: "secretname(".into(),
+                        ..Default::default()
+                    },
+                    settings::CleanReplace {
+                        replace: "secretother".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            &en(),
+        );
         let places: Vec<_> = compiled
             .problems
             .iter()
@@ -871,7 +833,7 @@ mod tests {
 
     #[test]
     fn every_clean_rule_starts_off() {
-        let compiled = compile(&loaded(Settings::default()));
+        let compiled = compile(&loaded(Settings::default()), &en());
         assert!(compiled.clean_rules.is_empty() && compiled.problems.is_empty());
         let messy = "https://a.example/?utm_source=x  \n\n";
         match compiled.judge(typed(messy), &from("notes.exe")) {
@@ -882,33 +844,36 @@ mod tests {
 
     #[test]
     fn rule_test_and_recording_cannot_disagree() {
-        let compiled = compile(&loaded(Settings {
-            skip_patterns: vec![pattern("hunter2")],
-            app_formats: vec![settings::AppFormats {
-                app: "word".into(),
-                keep: vec![],
-                skip: vec!["rtf".into()],
-            }],
-            file_rules: vec![
-                settings::FileRule {
-                    app: Some("excel".into()),
-                    pattern: None,
-                    group: vec!["Sheets".into()],
-                },
-                settings::FileRule {
+        let compiled = compile(
+            &loaded(Settings {
+                skip_patterns: vec![pattern("hunter2")],
+                app_formats: vec![settings::AppFormats {
+                    app: "word".into(),
+                    keep: vec![],
+                    skip: vec!["rtf".into()],
+                }],
+                file_rules: vec![
+                    settings::FileRule {
+                        app: Some("excel".into()),
+                        pattern: None,
+                        group: vec!["Sheets".into()],
+                    },
+                    settings::FileRule {
+                        app: None,
+                        pattern: Some("invoice".into()),
+                        group: vec!["Work".into(), "Bills".into()],
+                    },
+                ],
+                clean_line_ends: true,
+                clean_replace: vec![settings::CleanReplace {
+                    pattern: "invoice".into(),
+                    replace: "bill".into(),
                     app: None,
-                    pattern: Some("invoice".into()),
-                    group: vec!["Work".into(), "Bills".into()],
-                },
-            ],
-            clean_line_ends: true,
-            clean_replace: vec![settings::CleanReplace {
-                pattern: "invoice".into(),
-                replace: "bill".into(),
-                app: None,
-            }],
-            ..Default::default()
-        }));
+                }],
+                ..Default::default()
+            }),
+            &en(),
+        );
         let mut copy = typed("invoice 7  \n");
         copy.formats.push(Format {
             name: "text/rtf".into(),
@@ -923,7 +888,7 @@ mod tests {
         as_recorded.formats.retain(|f| read.contains(&&f.name[..]));
         let recorded = compiled.judge(as_recorded, &word);
 
-        let found = compiled.test(copy, &word);
+        let found = compiled.test(copy, &word, &en());
         assert!(found.outcome == recorded);
         let Outcome::Save {
             capture,
@@ -951,19 +916,22 @@ mod tests {
 
     #[test]
     fn rule_test_does_not_see_what_the_recording_does_not_read() {
-        let compiled = compile(&loaded(Settings {
-            app_formats: vec![settings::AppFormats {
-                app: "word".into(),
-                keep: vec![],
-                skip: vec!["rtf".into()],
-            }],
-            file_rules: vec![settings::FileRule {
-                app: None,
-                pattern: Some("secret".into()),
-                group: vec!["Work".into()],
-            }],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                app_formats: vec![settings::AppFormats {
+                    app: "word".into(),
+                    keep: vec![],
+                    skip: vec!["rtf".into()],
+                }],
+                file_rules: vec![settings::FileRule {
+                    app: None,
+                    pattern: Some("secret".into()),
+                    group: vec!["Work".into()],
+                }],
+                ..Default::default()
+            }),
+            &en(),
+        );
         let word = from("word.exe");
         let copy = with_format(typed("  "), "text/rtf", r"{\rtf1 secret}");
         let wanted = compiled.rules.before_reading(&word);
@@ -971,14 +939,14 @@ mod tests {
         as_recorded
             .formats
             .retain(|f| wanted.reads(&[PLAIN, "text/rtf"]).contains(&&f.name[..]));
-        let found = compiled.test(copy, &word);
+        let found = compiled.test(copy, &word, &en());
         assert!(found.outcome == compiled.judge(as_recorded, &word));
         assert!(matches!(found.outcome, Outcome::Save { group: None, .. }));
         assert!(found.steps.iter().all(|s| s.list != "file-rules"));
     }
 
     fn saved(compiled: &Compiled, copy: Capture, source: &Source) -> (Option<String>, RuleTest) {
-        let found = compiled.test(copy, source);
+        let found = compiled.test(copy, source, &en());
         match &found.outcome {
             Outcome::Save { cleaned, .. } => (cleaned.clone(), found),
             _ => panic!("not saved"),
@@ -994,51 +962,57 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("settings.toml"), damaged).unwrap();
             let mut loaded = Settings::load(dir.path());
-            let compiled = compile(&loaded);
+            let compiled = compile(&loaded, &en());
             assert!(compiled.judge(typed("x"), &from("a")) == Outcome::Paused);
-            let found = compiled.test(typed("x"), &from("a"));
+            let found = compiled.test(typed("x"), &from("a"), &en());
             assert!(found.verdict.contains("settings"), "{}", found.verdict);
             assert!(!found.verdict.contains("rule"), "{}", found.verdict);
 
             loaded.pause_recording = false;
-            let gone_on = compile(&loaded).judge(typed("x"), &from("a"));
+            let gone_on = compile(&loaded, &en()).judge(typed("x"), &from("a"));
             assert!(gone_on != Outcome::Paused);
         }
     }
 
     #[test]
     fn a_wrong_format_name_pauses_the_recording() {
-        let compiled = compile(&loaded(Settings {
-            app_formats: vec![settings::AppFormats {
-                app: "word".into(),
-                keep: vec![],
-                skip: vec!["htm".into()],
-            }],
-            file_rules: vec![settings::FileRule {
-                app: Some("word".into()),
-                pattern: None,
-                group: vec![],
-            }],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                app_formats: vec![settings::AppFormats {
+                    app: "word".into(),
+                    keep: vec![],
+                    skip: vec!["htm".into()],
+                }],
+                file_rules: vec![settings::FileRule {
+                    app: Some("word".into()),
+                    pattern: None,
+                    group: vec![],
+                }],
+                ..Default::default()
+            }),
+            &en(),
+        );
         let [formats, file] = &compiled.problems[..] else {
             panic!("{:?}", compiled.problems)
         };
         assert!(formats.pauses && !file.pauses);
         assert!(formats.sentence.contains("paused"), "{}", formats.sentence);
         assert!(file.sentence.contains("not used"), "{}", file.sentence);
-        let found = compiled.test(typed("x"), &from("a"));
+        let found = compiled.test(typed("x"), &from("a"), &en());
         assert!(found.outcome == Outcome::Paused);
         assert!(found.verdict.contains("rule"), "{}", found.verdict);
     }
 
     #[test]
     fn only_apps_leaves_others_out_and_says_what_is_unknown() {
-        let compiled = compile(&loaded(Settings {
-            only_apps: vec![r"C:\Tools\a.exe".into()],
-            ..Default::default()
-        }));
-        let found = compiled.test(typed("x"), &from("a.exe"));
+        let compiled = compile(
+            &loaded(Settings {
+                only_apps: vec![r"C:\Tools\a.exe".into()],
+                ..Default::default()
+            }),
+            &en(),
+        );
+        let found = compiled.test(typed("x"), &from("a.exe"), &en());
         assert!(matches!(found.outcome, Outcome::LeftOut { .. }));
         let [step] = &found.steps[..] else {
             panic!("{:?}", found.steps)
@@ -1059,11 +1033,14 @@ mod tests {
 
     #[test]
     fn stopped_pattern_is_named() {
-        let compiled = compile(&loaded(Settings {
-            skip_patterns: vec![pattern("zzz"), pattern("(a|aa|aaa|aaaa){1,1000}b")],
-            ..Default::default()
-        }));
-        let found = compiled.test(typed(&"a".repeat(100_000)), &from("a"));
+        let compiled = compile(
+            &loaded(Settings {
+                skip_patterns: vec![pattern("zzz"), pattern("(a|aa|aaa|aaaa){1,1000}b")],
+                ..Default::default()
+            }),
+            &en(),
+        );
+        let found = compiled.test(typed(&"a".repeat(100_000)), &from("a"), &en());
         assert!(matches!(found.outcome, Outcome::Stopped { .. }));
         assert_eq!(found.steps.len(), 1);
         assert_eq!(found.steps[0].at, Some(1));
@@ -1072,17 +1049,20 @@ mod tests {
     // What the recording did counts, not what a row does when it has all the time.
     #[test]
     fn steps_follow_the_outcome() {
-        let compiled = compile(&loaded(Settings {
-            skip_patterns: vec![pattern("zzz")],
-            file_rules: vec![settings::FileRule {
-                app: None,
-                pattern: Some("x".into()),
-                group: vec!["Work".into()],
-            }],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                skip_patterns: vec![pattern("zzz")],
+                file_rules: vec![settings::FileRule {
+                    app: None,
+                    pattern: Some("x".into()),
+                    group: vec!["Work".into()],
+                }],
+                ..Default::default()
+            }),
+            &en(),
+        );
         let stopped = Outcome::Stopped { rule: "zzz".into() };
-        let steps = compiled.rule_steps(&typed("x"), &from("a"), &stopped);
+        let steps = compiled.rule_steps(&typed("x"), &from("a"), &stopped, &en());
         assert_eq!(steps.len(), 1);
         assert_eq!((steps[0].list, steps[0].at), ("skip-patterns", Some(0)));
 
@@ -1093,7 +1073,7 @@ mod tests {
             cleaned: None,
             clean_stopped: None,
         };
-        let steps = compiled.rule_steps(&typed("x"), &from("a"), &not_filed);
+        let steps = compiled.rule_steps(&typed("x"), &from("a"), &not_filed, &en());
         assert!(
             steps[0].sentence.contains("files nothing"),
             "{}",
@@ -1108,13 +1088,16 @@ mod tests {
 
     #[test]
     fn clean_up_is_dropped_where_the_store_would_not_keep_it() {
-        let compiled = compile(&loaded(Settings {
-            clean_replace: vec![settings::CleanReplace {
-                pattern: "x".into(),
+        let compiled = compile(
+            &loaded(Settings {
+                clean_replace: vec![settings::CleanReplace {
+                    pattern: "x".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        }));
+            }),
+            &en(),
+        );
         let mut files = typed("x y");
         files.formats.push(Format {
             name: "text/uri-list".into(),
@@ -1134,14 +1117,17 @@ mod tests {
 
     #[test]
     fn a_copy_from_another_device_is_cleaned_as_from_no_app() {
-        let compiled = compile(&loaded(Settings {
-            clean_replace: vec![settings::CleanReplace {
-                pattern: "x".into(),
-                replace: "y".into(),
-                app: Some("Chess".into()),
-            }],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                clean_replace: vec![settings::CleanReplace {
+                    pattern: "x".into(),
+                    replace: "y".into(),
+                    app: Some("Chess".into()),
+                }],
+                ..Default::default()
+            }),
+            &en(),
+        );
         for (remote, expected) in [(false, Some("y".to_string())), (true, None)] {
             let source = Source {
                 remote,
@@ -1170,30 +1156,36 @@ mod tests {
 
     #[test]
     fn formatted_text_that_no_pattern_saw_is_noted() {
-        let compiled = compile(&loaded(Settings {
-            skip_patterns: vec![pattern("hunter2")],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                skip_patterns: vec![pattern("hunter2")],
+                ..Default::default()
+            }),
+            &en(),
+        );
         for (plain, noted) in [("harmless", true), ("  ", false)] {
             let copy = with_format(typed(plain), "text/html", "<p>harmless</p>");
-            let found = compiled.test(copy, &from("a"));
+            let found = compiled.test(copy, &from("a"), &en());
             let note = found
                 .notes
                 .iter()
                 .any(|n| n.contains("without being checked"));
             assert_eq!(note, noted, "{plain:?}");
         }
-        let found = compiled.test(typed("harmless"), &from("a"));
+        let found = compiled.test(typed("harmless"), &from("a"), &en());
         assert!(found.notes.is_empty(), "{:?}", found.notes);
     }
 
     #[test]
     fn a_clip_without_a_known_app_says_what_was_not_tried() {
-        let compiled = compile(&loaded(Settings {
-            skip_apps: vec!["keepass".into()],
-            ..Default::default()
-        }));
-        let found = compiled.test(typed("x"), &Source::default());
+        let compiled = compile(
+            &loaded(Settings {
+                skip_apps: vec!["keepass".into()],
+                ..Default::default()
+            }),
+            &en(),
+        );
+        let found = compiled.test(typed("x"), &Source::default(), &en());
         assert!(
             found
                 .notes
@@ -1205,23 +1197,26 @@ mod tests {
             remote: true,
             ..Default::default()
         };
-        assert!(compiled.test(typed("x"), &remote).notes.is_empty());
+        assert!(compiled.test(typed("x"), &remote, &en()).notes.is_empty());
     }
 
     #[test]
     fn a_text_that_cannot_be_read_is_not_called_slow() {
-        let compiled = compile(&loaded(Settings {
-            file_rules: vec![settings::FileRule {
-                app: None,
-                pattern: Some("x".into()),
-                group: vec!["Work".into()],
-            }],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                file_rules: vec![settings::FileRule {
+                    app: None,
+                    pattern: Some("x".into()),
+                    group: vec!["Work".into()],
+                }],
+                ..Default::default()
+            }),
+            &en(),
+        );
         let mut copy = typed("");
         copy.formats = vec![];
         let copy = with_format(copy, "text/rtf", r"{\rtf1\ansi\ansicpg932 \'82\'a0}");
-        let found = compiled.test(copy, &from("a"));
+        let found = compiled.test(copy, &from("a"), &en());
         let [step] = &found.steps[..] else {
             panic!("{:?}", found.steps)
         };
@@ -1239,19 +1234,25 @@ mod tests {
             replace: replace.into(),
             app: None,
         };
-        let compiled = compile(&loaded(Settings {
-            clean_replace: vec![replace("x", "y"), replace("y", "x")],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                clean_replace: vec![replace("x", "y"), replace("y", "x")],
+                ..Default::default()
+            }),
+            &en(),
+        );
         let (cleaned, found) = saved(&compiled, typed("x"), &from("a"));
         assert_eq!(cleaned, None);
         assert!(found.steps.is_empty(), "{:?}", found.steps);
 
         let long = "z".repeat(4000);
-        let compiled = compile(&loaded(Settings {
-            clean_replace: vec![replace("a", "b"), replace("x", &long)],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                clean_replace: vec![replace("a", "b"), replace("x", &long)],
+                ..Default::default()
+            }),
+            &en(),
+        );
         let copy = typed(&format!("a{}", "x".repeat(2000)));
         let (cleaned, found) = saved(&compiled, copy, &from("a"));
         assert_eq!(cleaned, None);
@@ -1262,9 +1263,9 @@ mod tests {
     #[test]
     fn paused_is_known_before_anything_is_read() {
         let mut loaded = loaded(Settings::default());
-        assert!(!compile(&loaded).paused());
+        assert!(!compile(&loaded, &en()).paused());
         loaded.pause_recording = true;
-        assert!(compile(&loaded).paused());
+        assert!(compile(&loaded, &en()).paused());
     }
 
     #[test]
@@ -1273,33 +1274,42 @@ mod tests {
             window_title: Seen::Text("bank".into()),
             ..Default::default()
         };
-        let windows = compile(&loaded(Settings {
-            skip_windows: vec!["bank".into()],
-            ..Default::default()
-        }));
+        let windows = compile(
+            &loaded(Settings {
+                skip_windows: vec!["bank".into()],
+                ..Default::default()
+            }),
+            &en(),
+        );
         assert!(!windows.refused_by_app_list(&titled));
-        let apps = compile(&loaded(Settings {
-            skip_apps: vec!["keepass".into()],
-            skip_windows: vec!["bank".into()],
-            ..Default::default()
-        }));
+        let apps = compile(
+            &loaded(Settings {
+                skip_apps: vec!["keepass".into()],
+                skip_windows: vec!["bank".into()],
+                ..Default::default()
+            }),
+            &en(),
+        );
         assert!(apps.refused_by_app_list(&titled));
     }
 
     #[test]
     fn a_dropped_text_that_patterns_saw_is_noted() {
-        let compiled = compile(&loaded(Settings {
-            skip_patterns: vec![pattern("hunter2")],
-            app_formats: vec![settings::AppFormats {
-                app: "word".into(),
-                keep: vec![],
-                skip: vec!["text".into()],
-            }],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                skip_patterns: vec![pattern("hunter2")],
+                app_formats: vec![settings::AppFormats {
+                    app: "word".into(),
+                    keep: vec![],
+                    skip: vec!["text".into()],
+                }],
+                ..Default::default()
+            }),
+            &en(),
+        );
         for (plain, noted) in [("harmless", true), ("\u{fffc}", false)] {
             let copy = with_format(typed(plain), "text/html", "<p>x</p>");
-            let found = compiled.test(copy, &from("word"));
+            let found = compiled.test(copy, &from("word"), &en());
             let note = found
                 .notes
                 .iter()
@@ -1349,7 +1359,7 @@ mod tests {
 
     #[test]
     fn patterns_that_need_too_much_memory_are_left_out_and_said_in_both_languages() {
-        let compiled = compile(&loaded(Settings {
+        let loaded = loaded(Settings {
             skip_patterns: vec![pattern(&"x".repeat(16_000)); 200],
             file_rules: vec![settings::FileRule {
                 app: None,
@@ -1357,30 +1367,27 @@ mod tests {
                 group: vec!["Work".into()],
             }],
             ..Default::default()
-        }));
+        });
+        let compiled = compile(&loaded, &en());
+        let german = compile(&loaded, &Lang::new("de", &[]));
         let [first, .., file] = &compiled.problems[..] else {
             panic!("{:?}", compiled.problems.len())
         };
         assert!(first.list == "skip-patterns" && first.pauses);
         assert!(file.list == "file-rules" && !file.pauses);
-        let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
         for problem in [first, file] {
-            assert_eq!(problem.text(&en), problem.sentence);
             assert!(problem.sentence.contains("{1000}"), "{}", problem.sentence);
             assert!(
                 problem.sentence.ends_with("are not used."),
                 "{}",
                 problem.sentence
             );
-            assert!(
-                problem.text(&de).contains("Entfernen Sie"),
-                "{}",
-                problem.text(&de)
-            );
-            assert!(problem.text(&de).contains("{1000}"));
         }
+        let german_first = &german.problems[0].sentence;
+        assert!(german_first.contains("Entfernen Sie"), "{german_first}");
+        assert!(german_first.contains("{1000}"));
         // A row that is not used does nothing in the test, though it would on its own.
-        let found = compiled.test(typed("last"), &from("a"));
+        let found = compiled.test(typed("last"), &from("a"), &en());
         assert!(
             found.steps.iter().all(|s| s.list != "file-rules"),
             "{:?}",
@@ -1390,20 +1397,23 @@ mod tests {
 
     #[test]
     fn a_text_of_no_copy_is_judged_by_patterns_alone() {
-        let compiled = compile(&loaded(Settings {
-            skip_apps: vec!["word".into()],
-            only_apps: vec!["excel".into()],
-            skip_patterns: vec![
-                pattern("zzz"),
-                pattern("hunter2"),
-                settings::PatternRule {
-                    pattern: "banking".into(),
-                    app: Some("bank".into()),
-                },
-            ],
-            clean_line_ends: true,
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                skip_apps: vec!["word".into()],
+                only_apps: vec!["excel".into()],
+                skip_patterns: vec![
+                    pattern("zzz"),
+                    pattern("hunter2"),
+                    settings::PatternRule {
+                        pattern: "banking".into(),
+                        app: Some("bank".into()),
+                    },
+                ],
+                clean_line_ends: true,
+                ..Default::default()
+            }),
+            &en(),
+        );
         let unknown = App::default();
         let word = App {
             program: Some("word".into()),
@@ -1433,15 +1443,59 @@ mod tests {
     #[test]
     fn a_text_of_no_copy_is_held_back_in_doubt() {
         let slow = "(a|aa|aaa|aaaa){1,1000}b";
-        let compiled = compile(&loaded(Settings {
-            skip_patterns: vec![pattern(slow)],
-            ..Default::default()
-        }));
+        let compiled = compile(
+            &loaded(Settings {
+                skip_patterns: vec![pattern(slow)],
+                ..Default::default()
+            }),
+            &en(),
+        );
         let found = compiled.judge_text(&"a".repeat(100_000), &App::default());
         assert!(found == Outcome::Stopped { rule: slow.into() });
 
         let mut unread = loaded(Settings::default());
         unread.pause_recording = true;
-        assert!(compile(&unread).judge_text("x", &App::default()) == Outcome::Paused);
+        assert!(compile(&unread, &en()).judge_text("x", &App::default()) == Outcome::Paused);
+    }
+
+    #[test]
+    fn every_sentence_has_a_text_in_both_languages() {
+        // Every key stands in this file as one literal.
+        let source = include_str!("rules_view.rs");
+        let keys: std::collections::BTreeSet<&str> = source
+            .split('"')
+            .filter(|part| {
+                part.strip_prefix("rules.").is_some_and(|name| {
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                })
+            })
+            .collect();
+        assert!(keys.len() > 40, "{keys:?}");
+        let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
+        for key in keys {
+            assert_ne!(en.say(key, &[]), key, "no English");
+            assert_ne!(de.say(key, &[]), en.say(key, &[]), "{key}: no German");
+        }
+    }
+
+    #[test]
+    fn the_rule_test_speaks_the_language_it_is_given() {
+        let loaded = loaded(Settings {
+            skip_patterns: vec![pattern("x")],
+            skip_windows: vec!["bank".into()],
+            app_formats: vec![settings::AppFormats {
+                app: "word".into(),
+                keep: vec!["htm".into()],
+                skip: vec![],
+            }],
+            ..Default::default()
+        });
+        let de = Lang::new("de", &[]);
+        let german = compile(&loaded, &de);
+        assert!(german.problems[0].sentence.contains("Aufzeichnung"));
+        let found = german.test(typed("x"), &from("a"), &de);
+        assert_eq!(found.verdict, de.say("rules.paused", &[]));
+        assert_eq!(found.steps[0].sentence, de.say("rules.left-text", &[]));
+        assert_eq!(found.notes[0], de.say("rules.note-no-title", &[]));
     }
 }
