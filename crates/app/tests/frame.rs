@@ -257,7 +257,8 @@ fn a_greater_sign_opens_the_command_list_and_without_it_the_clips_come_back() {
 
 #[test]
 fn a_command_from_a_key_the_list_a_click_and_a_hotkey_does_the_same() {
-    let ways: [(&str, fn(&App)); 4] = [
+    type Way = (&'static str, fn(&App));
+    let ways: [Way; 4] = [
         ("key", |app| app.press(Key::Delete)),
         ("list", |app| {
             app.type_text(">delete");
@@ -688,8 +689,10 @@ fn no_key_of_the_window_runs_while_one_is_recorded() {
 
 #[test]
 fn a_hotkey_is_recorded_as_a_press_and_a_release() {
-    let mut settings = Settings::default();
-    settings.hotkey = "Ctrl+Shift+Num5".into();
+    let settings = Settings {
+        hotkey: "Ctrl+Shift+Num5".into(),
+        ..Settings::default()
+    };
     let app = App::with(Store::in_memory().unwrap(), settings);
     app.view.open();
     let page = probe(&app);
