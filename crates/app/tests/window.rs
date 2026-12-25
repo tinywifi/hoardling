@@ -636,19 +636,100 @@ fn only_visible_rows_are_built() {
 }
 
 #[test]
-fn selection_stays_in_view() {
+fn the_selection_keeps_clear_of_both_edges() {
     let fixture = Fixture::new(clips(1000));
-    fixture.window.set_selected(700);
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    let clear = |index: i32| {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        assert_eq!(fixture.window.get_selected(), index);
+        let list = &fixture.with_role(AccessibleRole::List)[0];
+        let (top, bottom) = (
+            list.absolute_position().y,
+            list.absolute_position().y + list.size().height,
+        );
+        let rows = fixture.built_rows();
+        let row = rows
+            .iter()
+            .find(|row| row.accessible_item_selected() == Some(true));
+        let row = row.unwrap_or_else(|| panic!("{index} is not built"));
+        let at = row.absolute_position().y;
+        assert!(at >= top + 8.0, "{index} at {at}, the list at {top}");
+        let end = at + row.size().height;
+        assert!(
+            end <= bottom - 8.0,
+            "{index} to {end}, the list to {bottom}"
+        );
+    };
+    for height in [440.0, 260.0, 333.0, 600.0] {
+        fixture.send(WindowEvent::Resized {
+            size: slint::LogicalSize::new(720.0, height),
+        });
+        for index in [700, 0, 999, 12, 11] {
+            fixture.window.set_selected(index);
+            clear(index);
+        }
+        for step in 0..30 {
+            fixture.press(Key::DownArrow);
+            clear(12 + step);
+        }
+        for step in 0..30 {
+            fixture.press(Key::UpArrow);
+            clear(40 - step);
+        }
+        fixture.set_rows(clips(1000));
+        clear(11);
+    }
+}
 
-    let height = fixture.window.window().size().height as f32;
-    let row = fixture
-        .built_rows()
-        .into_iter()
-        .find(|row| row.accessible_item_selected() == Some(true))
-        .expect("the selected row is built");
-    let top = row.absolute_position().y;
-    assert!(top > 0.0 && top + row.size().height < height, "at {top}");
+#[test]
+fn a_click_moves_nothing() {
+    let fixture = Fixture::new(clips(1000));
+    let last = fixture.built_rows().pop().unwrap();
+    let label = last.accessible_label().unwrap();
+    let top = fixture.top_of(&label);
+    let list = &fixture.with_role(AccessibleRole::List)[0];
+    let bottom = list.absolute_position().y + list.size().height;
+    assert!(top + last.size().height > bottom, "the last row is cut");
+
+    // The second half of a double click has to land on the same row.
+    let at = LogicalPosition::new(100.0, bottom - 2.0);
+    for _ in 0..2 {
+        fixture.send(WindowEvent::PointerPressed {
+            position: at,
+            button: PointerEventButton::Left,
+        });
+        fixture.send(WindowEvent::PointerReleased {
+            position: at,
+            button: PointerEventButton::Left,
+        });
+        assert_eq!(fixture.top_of(&label), top);
+    }
+    let index = last.accessible_item_index().unwrap() as i32;
+    assert_eq!(fixture.calls(), [Call::Chosen(index, false)]);
+}
+
+#[test]
+fn more_below_fades_out() {
+    let fixture = Fixture::new(clips(1000));
+    let fades = || ElementHandle::find_by_element_id(&fixture.window, "Fade::shade").count();
+    let show = |lines: usize| {
+        fixture.window.set_preview(PreviewData {
+            kind: PreviewKind::Prose,
+            text: "line\n".repeat(lines).into(),
+            ..Default::default()
+        });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    };
+    show(3);
+    assert_eq!(fades(), 1, "the list goes on");
+    show(200);
+    assert_eq!(fades(), 2, "so does the text");
+    fixture.scroll(500.0, 200.0, -100_000.0);
+    assert_eq!(fades(), 1, "the text is at its end");
+    fixture.window.set_selected(999);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert_eq!(fades(), 0, "and the list as well");
+    fixture.set_rows(clips(5));
+    assert_eq!(fades(), 0);
 }
 
 #[test]

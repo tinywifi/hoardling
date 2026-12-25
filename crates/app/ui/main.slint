@@ -56,10 +56,25 @@ component QuietLabel inherits Label {
     font-size: Theme.small;
 }
 
+// Lets a list or a text run out where it goes on below, instead of cutting a line in half.
+component Fade inherits Rectangle {
+    in property <length> content;
+    in property <length> offset;
+
+    // Slint estimates the height of a list, so its end is not exact.
+    if root.content + root.offset > root.height + 1px: shade := Rectangle {
+        y: parent.height - self.height;
+        height: Theme.row;
+        background: @linear-gradient(180deg, Theme.surface.with-alpha(0), Theme.surface 90%);
+    }
+}
+
 component ScrollMark inherits Rectangle {
     in property <length> view;
     in property <length> content;
     in-out property <length> offset;
+    // From the right edge.
+    in property <length> inset;
     callback dragged();
     property <length> hidden: root.content - root.view;
 
@@ -68,7 +83,7 @@ component ScrollMark inherits Rectangle {
 
         // Wider than the mark, which would be hard to catch.
         x: parent.width - self.width;
-        width: Theme.gap + 3px;
+        width: Theme.rail;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
                 self.grip = self.mouse-y - mark.y;
@@ -81,7 +96,7 @@ component ScrollMark inherits Rectangle {
         }
 
         mark := Rectangle {
-            x: parent.width - self.width;
+            x: parent.width - self.width - root.inset;
             y: -root.offset / root.hidden * (parent.height - self.height);
             width: 3px;
             height: max(Theme.row, root.height * (root.view / root.content));
@@ -115,7 +130,7 @@ component Clip inherits Rectangle {
 
     Rectangle {
         x: Theme.gap;
-        width: parent.width - 2 * Theme.gap;
+        width: parent.width - Theme.gap - Theme.rail;
         height: parent.height - 2px;
         border-radius: Theme.radius;
         background: root.selected ? Theme.accent : root.data.marked ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
@@ -140,7 +155,7 @@ component Clip inherits Rectangle {
 
     HorizontalLayout {
         x: Theme.edge;
-        width: parent.width - Theme.edge - 2 * Theme.gap;
+        width: parent.width - Theme.edge - Theme.gap - Theme.rail;
         spacing: Theme.gap;
 
         if root.data.thumbnail.width > 0: VerticalLayout {
@@ -218,7 +233,7 @@ component Preview inherits Rectangle {
             scroll := Flickable {
                 mouse-drag-pan-enabled: false;
                 content-y <=> root.content-y;
-                content-height: text.preferred-height + Theme.gap;
+                content-height: text.preferred-height + 2 * Theme.gap;
                 init => { root.content-height = self.content-height; }
                 changed content-height => { root.content-height = self.content-height; }
 
@@ -234,6 +249,11 @@ component Preview inherits Rectangle {
                     line-height-factor: code ? 1.3 : 1.2;
                     wrap: word-wrap;
                 }
+            }
+
+            Fade {
+                content: scroll.content-height;
+                offset: root.content-y;
             }
 
             ScrollMark {
@@ -289,7 +309,7 @@ component Preview inherits Rectangle {
                     property <bool> new-folder: index == 0 || root.data.files[index - 1].folder != file.folder;
                     width: root.measure;
                     padding-top: index > 0 && self.new-folder ? Theme.gap : 0;
-                    padding-bottom: index == root.data.files.length - 1 ? Theme.gap : 0;
+                    padding-bottom: index == root.data.files.length - 1 ? 2 * Theme.gap : 0;
 
                     if new-folder && !file.folder.is-empty: QuietLabel {
                         height: 20px;
@@ -301,6 +321,11 @@ component Preview inherits Rectangle {
                         text: file.name;
                     }
                 }
+            }
+
+            Fade {
+                content: files.content-height;
+                offset: root.content-y;
             }
 
             ScrollMark {
@@ -356,7 +381,7 @@ export component MainWindow inherits Window {
 
     property <bool> has-selection: root.selected >= 0 && root.selected < root.rows.length;
     property <bool> held-down;
-    // False once a person scrolled the list, so that a new clip does not pull it away.
+    // False once a person used the mouse in the list, so that nothing pulls it away.
     property <bool> follow: true;
     // What stands in for the list while it is empty. A notice may say that the search itself is wrong.
     property <string> nothing: root.rows.length > 0 ? "" : root.query.is-empty ? @tr("Nothing copied yet") : root.notice.is-empty ? @tr("No matches") : "";
@@ -458,7 +483,9 @@ export component MainWindow inherits Window {
 
     function show-selection() {
         if root.follow {
-            clips.ensure-row-visible(root.selected, ScrollBehavior.instant);
+            // The rows beside it stay in view too, so that the selection keeps clear of both edges.
+            clips.ensure-row-visible(max(root.selected - 1, 0), ScrollBehavior.instant);
+            clips.ensure-row-visible(min(root.selected + 1, root.rows.length - 1), ScrollBehavior.instant);
         }
     }
 
@@ -545,12 +572,13 @@ export component MainWindow inherits Window {
             background: Theme.line;
         }
 
-        HorizontalLayout {
+        Rectangle {
             vertical-stretch: 1;
 
-            Rectangle {
-                preferred-width: 0;
-                horizontal-stretch: 2;
+            list-pane := Rectangle {
+                x: 0;
+                // A whole number of pixels keeps the line beside it and the images sharp.
+                width: round(0.4 * parent.width / 1phx) * 1phx;
 
                 clips := ListView {
                     accessible-role: list;
@@ -576,7 +604,7 @@ export component MainWindow inherits Window {
                             height: 2 * Theme.gap;
                             Rectangle {
                                 x: Theme.edge;
-                                width: parent.width - Theme.edge - 2 * Theme.gap;
+                                width: parent.width - Theme.edge - Theme.gap - Theme.rail;
                                 height: 1px;
                                 background: Theme.line;
                             }
@@ -586,8 +614,9 @@ export component MainWindow inherits Window {
                             data: clip;
                             selected: index == root.selected;
                             picked(modifiers) => {
+                                // Nothing may move under the pointer, or a double click would hit two rows.
+                                root.follow = false;
                                 root.selected = index;
-                                root.follow = true;
                                 root.moved(index, modifiers);
                             }
                             chosen => { root.chosen(index, false); }
@@ -610,8 +639,14 @@ export component MainWindow inherits Window {
                     color: Theme.quiet;
                 }
 
+                Fade {
+                    content: clips.content-height;
+                    offset: clips.content-y;
+                }
+
                 ScrollMark {
                     height: parent.height - 2 * Theme.gap;
+                    inset: 6px;
                     view: clips.height;
                     content: clips.content-height;
                     offset <=> clips.content-y;
@@ -619,11 +654,17 @@ export component MainWindow inherits Window {
                 }
             }
 
+            line := Rectangle {
+                x: list-pane.width;
+                width: 1px;
+                background: Theme.line;
+            }
+
             Rectangle {
-                preferred-width: 0;
-                horizontal-stretch: 3;
+                x: line.x + line.width;
+                width: parent.width - self.x;
                 preview-pane := Preview {
-                    x: 3 * Theme.gap;
+                    x: 20px;
                     y: Theme.gap;
                     width: parent.width - self.x - 4px;
                     height: parent.height - self.y;
