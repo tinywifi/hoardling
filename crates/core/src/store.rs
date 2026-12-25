@@ -31,10 +31,8 @@ const INDEX_FILLED: i64 = 0;
 const REWRITTEN_KEY: &str = "rewritten";
 // Set when the index was filled again without clips that could not be read.
 const GAPS_KEY: &str = "gaps";
-// There once a free page could not be given back, because SQLite would have to
-// move a damaged page for it. From then on free pages stay in the file, and
-// this is the value of SCRUB_KEY for which they were last overwritten.
-const STUCK_KEY: &str = "stuck";
+// Set for good when damage keeps `compact` from doing all of its work.
+const DAMAGED_KEY: &str = "damaged";
 const FREE_PAGES_PER_DELETE: u32 = 256;
 // How long a step that goes clip by clip holds the write lock before it stops.
 pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
@@ -184,6 +182,9 @@ pub enum CleanUp {
     More,
     /// Another connection held a lock, so nothing was done. Try again later.
     Locked,
+    /// All is done that can be done, but this file will never be in order again.
+    /// See [`Store::is_damaged`].
+    Damaged,
 }
 
 pub struct Opened {
@@ -396,16 +397,20 @@ impl Store {
     }
 
     /// Does one short step of the clean-up that `delete` and `expire` leave for
-    /// idle time. Call it again until it is [`CleanUp::Done`].
+    /// idle time. Call it again until it is [`CleanUp::Done`] or
+    /// [`CleanUp::Damaged`].
     ///
     /// Right after `delete` the clip is gone from every query. Three copies can
     /// remain on disk until this is done: on free pages of the file, in the
     /// write-ahead log, and as trigrams in the search index. What is pending is
     /// noted in the file, so the clean-up carries on when this is next called,
-    /// also after a restart. A search index that was found damaged is made again
-    /// here as well, but not a second time in the same clean-up: then every
-    /// search reads the clips themselves from there on, and `cut_short` tells
-    /// when it could not read them all.
+    /// also after a restart.
+    ///
+    /// A search index that was found damaged is made again here as well. If that
+    /// fails, or has to be done twice in one clean-up, every search reads the
+    /// clips themselves from there on, and `cut_short` tells when it could not
+    /// read them all. The old index then stays in the file, with the whole text
+    /// of clips that were deleted before or are deleted later.
     ///
     /// When to call it, each time until it is done:
     /// - After every start, once the window can be used, even if nothing is
@@ -425,9 +430,8 @@ impl Store {
     /// pages it gets no further than the index.
     pub fn compact(&mut self, pages: u32) -> Result<CleanUp, Error> {
         let pending = meta(&self.conn, SCRUB_KEY)?;
-        if pending.is_none() && (self.free_pages()? == 0 || meta(&self.conn, STUCK_KEY)?.is_some())
-        {
-            return Ok(CleanUp::Done);
+        if pending.is_none() && (self.free_pages()? == 0 || self.is_damaged()?) {
+            return self.all_done();
         }
         let pages = pages.min(FREE_PAGES_PER_DELETE);
         let step = self.background_step(|store| store.compact_step(pending, pages))?;
@@ -458,6 +462,14 @@ impl Store {
         Ok(self.conn.pragma_update(None, "wal_autocheckpoint", pages)?)
     }
 
+    fn all_done(&self) -> Result<CleanUp, Error> {
+        Ok(if self.is_damaged()? {
+            CleanUp::Damaged
+        } else {
+            CleanUp::Done
+        })
+    }
+
     fn compact_step(&mut self, pending: Option<i64>, pages: u32) -> Result<CleanUp, Error> {
         if let Some(pending) = pending {
             match self.index_step(pending) {
@@ -469,21 +481,16 @@ impl Store {
                 }
             }
         }
-        let stuck = meta(&self.conn, STUCK_KEY)?;
-        if stuck.is_none() && self.free_pages()? > 0 {
-            self.release_pages(pages)?;
-            return Ok(if pending.is_none() && self.free_pages()? == 0 {
-                CleanUp::Done
+        if self.free_pages()? > 0 && self.release_pages(pages)? {
+            return if pending.is_none() && self.free_pages()? == 0 {
+                self.all_done()
             } else {
-                CleanUp::More
-            });
+                Ok(CleanUp::More)
+            };
         }
         let Some(deletes) = pending else {
-            return Ok(CleanUp::Done);
+            return self.all_done();
         };
-        if stuck.is_some() && self.blank_free_pages(pages, stuck == pending)? {
-            return Ok(CleanUp::More);
-        }
         if !self.empty_log()? {
             return Ok(CleanUp::Locked);
         }
@@ -496,10 +503,18 @@ impl Store {
             "DELETE FROM meta WHERE key IN (?1, ?2) OR (key = ?3 AND value = ?4)",
             params![SCRUB_KEY, REWRITTEN_KEY, REINDEX_KEY, INDEX_FILLED],
         )?;
-        // SCRUB_KEY starts from one again.
-        tx.execute("UPDATE meta SET value = 0 WHERE key = ?1", [STUCK_KEY])?;
         tx.commit()?;
-        Ok(CleanUp::Done)
+        self.all_done()
+    }
+
+    /// Whether damage in the file keeps deleted text in it, or leaves it without
+    /// an index for its searches. That stays so, and [`Store::compact`] cannot
+    /// mend it. Offer the person [`Store::set_aside`] and a new history then.
+    ///
+    /// This only reads a note that the clean-up has made, so ask at every start.
+    /// Damage that nothing has come upon yet is not known.
+    pub fn is_damaged(&self) -> Result<bool, Error> {
+        Ok(meta(&self.conn, DAMAGED_KEY)?.is_some())
     }
 
     pub(crate) fn index_has_gaps(&self) -> rusqlite::Result<bool> {
@@ -573,48 +588,29 @@ impl Store {
                 }
             }
         }
-        self.blank_index_rows()?;
-
-        type Way = fn(&Connection) -> rusqlite::Result<()>;
-        let ways: [Way; 2] = [reset_index, replace_index];
-        for way in ways.iter().take(if state == INDEX_DAMAGED { 2 } else { 0 }) {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-            // The highest id ever used, read without the table of the clips.
-            let last = "SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = 'clips'";
-            let done = way(&tx)
-                .and_then(|()| tx.query_row(last, [], |r| r.get(0)))
-                .and_then(|from| set_meta(&tx, REINDEX_KEY, from))
-                .and_then(|()| tx.execute("DELETE FROM meta WHERE key = ?1", [GAPS_KEY]))
-                .and_then(|_| tx.commit());
-            match done {
+        if state == INDEX_DAMAGED {
+            match self.reset_index() {
                 Err(e) if may_be_the_index(&e) => {}
                 done => return done,
             }
         }
-        set_meta(&self.conn, REINDEX_KEY, INDEX_GIVEN_UP)
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        set_meta(&tx, REINDEX_KEY, INDEX_GIVEN_UP)?;
+        set_meta(&tx, DAMAGED_KEY, 1)?;
+        tx.commit()
     }
 
-    // Overwrites the rows that could not be removed where they are. They lie
-    // beside a damaged page, less than one step's worth on either side of it.
-    // shortcut: rows between two damaged pages stay as they are, and so does
-    // what is on a damaged page. Those are trigrams, never a whole text.
-    fn blank_index_rows(&self) -> rusqlite::Result<()> {
-        for order in ["ASC", "DESC"] {
-            for nth in 0..=EMPTIED_PER_STEP {
-                let sql = format!(
-                    "UPDATE clip_text_data SET block = zeroblob(length(block)) WHERE id =
-                     (SELECT id FROM clip_text_data WHERE id > 10
-                      ORDER BY id {order} LIMIT 1 OFFSET ?1)"
-                );
-                match self.conn.execute(&sql, [nth]) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(e) if is_damage(&e) => break,
-                    Err(e) => return Err(e),
-                }
-            }
-        }
-        Ok(())
+    fn reset_index(&self) -> rusqlite::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO clip_text (clip_text) VALUES ('delete-all')",
+            [],
+        )?;
+        // The highest id ever used, read without the table of the clips.
+        let last = "SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = 'clips'";
+        set_meta(&tx, REINDEX_KEY, tx.query_row(last, [], |r| r.get(0))?)?;
+        tx.execute("DELETE FROM meta WHERE key = ?1", [GAPS_KEY])?;
+        tx.commit()
     }
 
     // Fills an emptied index from the stored text, newest clips first, a little
@@ -775,19 +771,21 @@ impl Store {
         Ok(busy == 0)
     }
 
-    fn release_pages(&self, pages: u32) -> Result<(), Error> {
-        if pages == 0 || meta(&self.conn, STUCK_KEY)?.is_some() {
-            return Ok(());
+    // Returns false if SQLite would have to move a damaged page for it.
+    fn release_pages(&self, pages: u32) -> Result<bool, Error> {
+        if pages == 0 {
+            return Ok(true);
         }
         // Damage undoes the whole statement, so go up to it in smaller ones.
         let mut pages = pages;
         while pages > 0 {
             match self.vacuum(pages) {
                 Err(e) if is_damage(&e) => pages /= 2,
-                done => return Ok(done?),
+                done => return Ok(done.map(|()| true)?),
             }
         }
-        Ok(set_meta(&self.conn, STUCK_KEY, 0)?)
+        set_meta(&self.conn, DAMAGED_KEY, 1)?;
+        Ok(false)
     }
 
     // Must not be called with zero, which would free everything at once.
@@ -799,42 +797,6 @@ impl Store {
         let mut rows = stmt.query([])?;
         while rows.next()?.is_some() {}
         Ok(())
-    }
-
-    // Overwrites the free pages where they are, by using them all for rows of
-    // zeros and removing those again. Returns whether there was anything to do.
-    fn blank_free_pages(&self, pages: u32, all_used: bool) -> Result<bool, Error> {
-        if pages == 0 {
-            return Ok(true);
-        }
-        if all_used {
-            // Pages are zeroed as they become free only when this is on, and
-            // the last page of a row still has old text behind the zeros.
-            self.conn.pragma_update(None, "secure_delete", true)?;
-            let removed = self.conn.execute(
-                "DELETE FROM meta WHERE key =
-                 (SELECT key FROM meta WHERE key BETWEEN 'blank' AND 'blank~' LIMIT 1)",
-                [],
-            );
-            self.conn.pragma_update(None, "secure_delete", "FAST")?;
-            return Ok(removed? > 0);
-        }
-        let pages = self.free_pages()?.min(pages);
-        if pages > 0 {
-            // A page of a long value holds 4092 bytes of it.
-            self.conn.execute(
-                "INSERT INTO meta (key, value)
-                 VALUES ('blank' || hex(randomblob(8)), zeroblob(?1 * 4092))",
-                [pages],
-            )?;
-        } else {
-            self.conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value)
-                 SELECT ?1, value FROM meta WHERE key = ?2",
-                [STUCK_KEY, SCRUB_KEY],
-            )?;
-        }
-        Ok(true)
     }
 
     fn free_pages(&self) -> Result<u32, Error> {
@@ -999,46 +961,6 @@ fn set_fewest_to_merge(conn: &Connection, segments: i32) -> rusqlite::Result<()>
         [segments],
     )?;
     Ok(())
-}
-
-// Enough when the pages of the index can all be read.
-fn reset_index(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO clip_text (clip_text) VALUES ('delete-all')",
-        [],
-    )?;
-    Ok(())
-}
-
-// A table with a damaged page can be neither emptied nor dropped, only renamed.
-// So the tables of the index get other names and stay in the file, and new ones
-// take their place. FTS5 sets up a new index in its first two rows and in its
-// settings, which are copied from a fresh one.
-fn replace_index(conn: &Connection) -> rusqlite::Result<()> {
-    let earlier: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'bad%_clip_text_data'",
-        [],
-        |r| r.get(0),
-    )?;
-    for part in ["data", "idx", "docsize", "config"] {
-        let layout: String = conn.query_row(
-            "SELECT sql FROM sqlite_schema WHERE name = 'clip_text_' || ?1",
-            [part],
-            |r| r.get(0),
-        )?;
-        conn.execute_batch(&format!(
-            "ALTER TABLE clip_text_{part} RENAME TO bad{earlier}_clip_text_{part}; {layout};"
-        ))?;
-    }
-    conn.execute_batch(
-        "CREATE VIRTUAL TABLE temp.fresh USING fts5(
-             text, content='', contentless_delete=1, tokenize='trigram'
-         );
-         INSERT INTO temp.fresh (fresh, rank) VALUES ('automerge', 0);
-         INSERT INTO clip_text_data SELECT * FROM temp.fresh_data;
-         INSERT INTO clip_text_config SELECT * FROM temp.fresh_config;
-         DROP TABLE temp.fresh;",
-    )
 }
 
 fn index_works(conn: &Connection) -> rusqlite::Result<bool> {
