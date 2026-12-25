@@ -291,6 +291,7 @@ slint::slint! {
         in property <length> wide;
         in property <length> high;
         in property <length> head: root.high;
+        in property <bool> names-itself;
         in property <Help> help;
 
         Descriptions {
@@ -300,6 +301,7 @@ slint::slint! {
                 width: root.wide;
                 height: root.high;
                 head: root.head;
+                names-itself: root.names-itself;
                 help: root.help;
                 focused: scope.has-focus;
 
@@ -1024,11 +1026,7 @@ fn description_never_covers_the_pointer() {
     let window = Anywhere::placed();
     let texts = helps();
     let long = "A sentence that says what it does and what it costs, in twice as many words. ";
-    let long = help(
-        "A label that is twice as long",
-        &long.repeat(4),
-        &COST.repeat(2),
-    );
+    let long = help("A label that is twice as long", &long.repeat(2), COST);
 
     let mut shown = 0;
     for (width, height) in [(480.0, 260.0), (720.0, 440.0)] {
@@ -1113,29 +1111,29 @@ fn a_control_as_high_as_the_window_is_described_all_the_same() {
 }
 
 #[test]
-fn a_long_description_gets_a_wider_box() {
+fn a_long_description_gets_a_wide_box_and_not_a_high_one() {
     let window = Anywhere::placed();
-    window.resize(480.0, 440.0);
-    let words = "Ein Satz auf Deutsch, der sagt, was die Einstellung macht. ";
-    window
-        .0
-        .set_help(help("Einstellung", &words.repeat(5), COST));
     let control = Area {
         x: 8.0,
         y: 206.0,
         width: 464.0,
         height: 28.0,
     };
-    window.put(control, control.height);
-    let long = window
-        .describe_from(LogicalPosition::new(60.0, 215.0))
-        .unwrap();
-    assert!(long.width > 400.0, "{long:?}");
-    window.0.set_help(helps()[1].clone());
-    let short = window
-        .describe_from(LogicalPosition::new(60.0, 215.0))
-        .unwrap();
-    assert!(short.width < 240.0, "{short:?}");
+    let words = "Ein Satz auf Deutsch, der sagt, was die Einstellung macht. ";
+    let size = |width: f32, times: usize| {
+        window.resize(width, 440.0);
+        window.0.set_help(help("", &words.repeat(times), COST));
+        window.put(control, control.height);
+        let found = window.describe_from(LogicalPosition::new(60.0, 215.0));
+        found.unwrap()
+    };
+    // As wide as the window, but no wider than a person can read well.
+    assert_eq!(size(480.0, 5).width, 464.0);
+    assert_eq!(size(720.0, 5).width, 640.0);
+    assert!(size(720.0, 5).height < size(480.0, 5).height);
+    window.0.set_help(help("", "Short.", ""));
+    let short = window.describe_from(LogicalPosition::new(60.0, 215.0));
+    assert!(short.unwrap().width < 120.0);
 }
 
 #[test]
@@ -2668,6 +2666,7 @@ fn no_grey_line_stands_inside_the_ring() {
     assert_eq!(lines(add.0, add.1), 0);
     fixture.send(WindowEvent::WindowActiveChanged(true));
     fixture.press(Key::Tab);
+    fixture.press(Key::Escape);
     assert_eq!(lines(add.0, add.1), 1);
 }
 
@@ -2853,6 +2852,81 @@ fn a_button_shows_its_whole_label_where_no_box_does() {
     let heights: Vec<_> = buttons.map(|button| button.size().height).collect();
     assert_eq!(heights.len(), 1);
     assert!(heights[0] > 30.0, "{heights:?}");
+}
+
+#[test]
+fn the_box_stands_close_to_its_control() {
+    let fixture = Fixture::new();
+    let is_close = |found: Area| {
+        let control = fixture.sheet.global::<Describe>().get_subject();
+        let above = control.y - 4.0 - found.y - found.height;
+        let below = found.y - control.y - control.head - 4.0;
+        above.abs() < 0.1 || below.abs() < 0.1
+    };
+    for width in [480.0, 720.0] {
+        fixture.send(WindowEvent::Resized {
+            size: LogicalSize::new(width, 440.0),
+        });
+        for label in stops() {
+            fixture.press(Key::Tab);
+            let found = box_in(&fixture.sheet).unwrap();
+            assert!(is_close(found), "{found:?} for {label}");
+            // The text begins where the label does, unless it needs the room.
+            let control = fixture.sheet.global::<Describe>().get_subject();
+            let last = width - 8.0 - found.width;
+            assert_eq!(found.x, control.x.min(last), "{label}");
+        }
+    }
+
+    // On an entry it is the heading of the list that it belongs to.
+    for (label, down) in [
+        ("KeePassXC.exe", 4.0),
+        ("mstsc.exe", 14.0),
+        ("Add an app", 24.0),
+    ] {
+        let entry = area_of(&fixture.find(label));
+        fixture.move_to(entry.x + 200.0, entry.y + down);
+        wait(500);
+        assert_eq!(fixture.described(), "Apps to leave out");
+        let found = box_in(&fixture.sheet).unwrap();
+        let heading = area_of(&fixture.part(AccessibleRole::List, "Apps to leave out"));
+        assert!(is_close(found), "{found:?} for {label}");
+        assert!(found.y + found.height <= heading.y);
+    }
+}
+
+#[test]
+fn nearly_every_description_fits_in_two_lines() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let window = Placed(Anywhere::new().unwrap());
+    window.0.set_names_itself(true);
+    window.0.show().unwrap();
+    send(&window.0, WindowEvent::WindowActiveChanged(true));
+    let control = Area {
+        x: 8.0,
+        y: 206.0,
+        width: 464.0,
+        height: 28.0,
+    };
+    for (width, most) in [(720, 20), (480, 5)] {
+        screen.set_size(PhysicalSize::new(width, 440));
+        window.put(control, control.height);
+        let height = |text: &str| {
+            window.0.set_help(help("", text, ""));
+            wait(1);
+            let found = window.describe_from(LogicalPosition::new(60.0, 220.0));
+            found.unwrap().height
+        };
+        let one = height("Short.");
+        let two = height("One.\nTwo.");
+        assert!(one < two);
+        // All of the next row and none of the letters in the one after it.
+        assert!(two + 4.0 <= 28.0 + 12.0, "{two}");
+        let all = hoardling::help::ALL;
+        let higher = all.iter().filter(|entry| height(entry.text) > two).count();
+        assert!(higher * most <= all.len(), "{higher} at {width}");
+    }
 }
 
 struct Screen(Rc<MinimalSoftwareWindow>);
@@ -3131,10 +3205,10 @@ fn pictures() {
             in_place(fixture, |word| word.into());
             fixture.tab_to("Age");
         }),
-        ("in-place-long", 1040, &|fixture| {
+        ("in-place-long", 930, &|fixture| {
             in_place(fixture, |word| word.repeat(2));
         }),
-        ("in-place-narrow", 840, &|fixture| {
+        ("in-place-narrow", 900, &|fixture| {
             in_place(fixture, |word| word.into());
         }),
     ];
