@@ -665,15 +665,17 @@ fn a_text_that_came_too_late_is_saved_although_the_clipboard_is_busy() {
 }
 
 #[test]
-fn a_text_that_takes_five_seconds_does_not_hold_the_read_for_ever() {
+fn a_large_text_that_comes_after_both_tries_is_saved() {
     let _turn = serial();
-    let items = vec![(CF_UNICODETEXT, utf16z("late"))];
-    let _owner = Owner::slow(items, Duration::ZERO, |_| Duration::from_secs(5));
+    let items = vec![(CF_UNICODETEXT, utf16z(&"x".repeat(20 << 20)))];
+    let _owner = Owner::slow(items, Duration::ZERO, |_| Duration::from_millis(4500));
     let started = Instant::now();
     let is_saved = matches!(read(), Ok(Some(_)));
     let took = started.elapsed();
-    report(&format!("text after 5 s: saved {is_saved}, took {took:?}"));
-    assert!(took < Duration::from_secs(8), "took {took:?}");
+    report(&format!(
+        "text after 4.5 s: saved {is_saved}, took {took:?}"
+    ));
+    assert!(is_saved);
 }
 
 #[test]

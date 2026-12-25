@@ -45,6 +45,8 @@ const MAX_ADDRESS_BYTES: usize = 64 << 10;
 // Covers the open retries plus a slow owner rendering or releasing its data.
 const DEADLINE: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// How long a large text can take from the owner to us once it has been delivered.
+const ARRIVAL_WAIT: Duration = Duration::from_millis(300);
 /// When to stop asking for more of a copy whose main part is there. Nobody else can
 /// use the clipboard until we are done.
 const ENOUGH_AFTER: Duration = Duration::from_secs(1);
@@ -277,11 +279,15 @@ fn with_copy<T: Send + 'static>(
         }
         result = attempt();
     }
-    // The data of the first try can have arrived after we gave it up.
-    if has_failed(&result)
-        && let Some(enough) = enough()
-    {
-        return Ok(Some(enough));
+    // The data of the first try can have arrived after we gave it up. The owner
+    // answers again as soon as it has delivered, and then it is still on its way.
+    if has_failed(&result) {
+        wait(ARRIVAL_WAIT, || {
+            is_same_copy(sequence) && enough().is_none()
+        });
+        if let Some(enough) = enough() {
+            return Ok(Some(enough));
+        }
     }
     result.unwrap_or_else(|Stuck| {
         Err(Error::Os(
