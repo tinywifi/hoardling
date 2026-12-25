@@ -286,7 +286,10 @@ fn of_health(lang: &Lang, problem: &Problem, known: &Known) -> Point {
         Problem::NotSaved(NotSaved::Full | NotSaved::Locked | NotSaved::NotWritable) => {
             show(known, HISTORY)
         }
-        Problem::Listener(ListenerFault::NotStarted) => Some(Act::StartListener),
+        // To go on is the same try then, and also ends what the recording waits for.
+        Problem::Listener(ListenerFault::NotStarted) => {
+            (!known.health.waits()).then_some(Act::StartListener)
+        }
         Problem::SettingsNotSaved(SettingsFault::Other(_)) => Some(Act::SaveSettings),
         Problem::RulesNotAllowed(_) | Problem::Pasting(Blocked::NeedsPermission) => {
             (!known.elevated).then_some(Act::AskPermission)
@@ -910,6 +913,8 @@ mod tests {
         known.health.recording = Some(Problem::NotRead(Vec::new()));
         known.health.paused = true;
         order.remove(2);
+        // Nobody may listen as long as nothing is recorded.
+        order[7] = row("not-started", None, None);
         order.remove(12);
         order.insert(6, row("settings-unread", settings(), None));
         order.insert(20, row("paused", Some(Resume), None));

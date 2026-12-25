@@ -166,8 +166,9 @@ pub struct Status {
 }
 
 impl Status {
-    /// Nothing is recorded now, whoever wanted that, and nobody listens.
-    fn waits(&self) -> bool {
+    /// Nothing is recorded now, whoever wanted that, and nobody listens. Until this is over, the
+    /// listener must not be started for itself.
+    pub fn waits(&self) -> bool {
         self.paused
             || matches!(
                 self.recording,
