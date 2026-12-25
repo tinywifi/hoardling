@@ -945,7 +945,7 @@ impl Desk {
         }
         if rule != kept.rule {
             kept.rule = rule;
-            self.change();
+            self.commit();
         }
         Ok(())
     }
@@ -1060,7 +1060,7 @@ impl Desk {
         }
         self.new = None;
         if matches!(self.rule(id), Some(Rule::Clean(_))) {
-            self.change();
+            self.commit();
         }
     }
 
@@ -2683,7 +2683,7 @@ fn a_removed_rule_can_be_put_back() {
     assert_eq!(fixture.settings(), lived_in());
     assert_eq!(fixture.spot(), RuleSpot::Rule);
 
-    // Another kind in between does not matter, but the next change does.
+    // Neither another kind in between nor another text matters, but the next change does.
     fixture.press(Key::Delete);
     let undo = "Removed \u{201c}mstsc.exe\u{201d}. Undo";
     fixture.enter("text");
@@ -2693,19 +2693,22 @@ fn a_removed_rule_can_be_put_back() {
     fixture.write("Signal.exe");
     assert!(is_there(undo));
     fixture.press(Key::Return);
+    assert!(is_there(undo));
+    fixture.press(Key::Delete);
+    let undo = "Removed \u{201c}Signal.exe\u{201d}. Undo";
+    assert!(is_there(undo));
+    fixture.enter("clean");
+    fixture.press(" ");
+    fixture.enter("apps");
     assert!(!is_there(undo));
 
     fixture.press(Key::Delete);
-    assert!(is_there("Removed \u{201c}Signal.exe\u{201d}. Undo"));
+    let undo = "Removed \u{201c}1Password.exe\u{201d}. Undo";
+    assert!(is_there(undo));
     fixture.frame.invoke_leave();
     fixture.frame.invoke_open();
     turns();
-    assert!(
-        !fixture
-            .labels(AccessibleRole::Button)
-            .iter()
-            .any(|b| b.ends_with("Undo"))
-    );
+    assert!(!is_there(undo));
 
     // What an open rule holds comes back with it.
     fixture.enter("formats");
@@ -2715,6 +2718,30 @@ fn a_removed_rule_can_be_put_back() {
     assert_eq!(fixture.settings().app_formats.len(), 1);
     fixture.click(&fixture.pointer_word("Undo"));
     assert_eq!(fixture.settings().app_formats, lived_in().app_formats);
+}
+
+#[test]
+fn undo_works_while_another_rule_holds_a_change() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    fixture.press(Key::Delete);
+    fixture.press(Key::Return);
+    fixture.write("x");
+    fixture.click(&fixture.pointer_word("Undo"));
+    let expected = ["KeePassXC.exe", "x", "mstsc.exe"];
+    assert_eq!(fixture.settings().skip_apps, expected);
+
+    // A new one for clean-up counts at the latest when it closes, which is the same moment.
+    fixture.enter("clean");
+    fixture.times(CLEAN_SWITCHES.len(), Key::Tab);
+    fixture.press(Key::Delete);
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Return);
+    fixture.write("teh");
+    fixture.click(&fixture.pointer_word("Undo"));
+    let rules = fixture.settings().clean_replace;
+    let patterns: Vec<_> = rules.iter().map(|rule| rule.pattern.as_str()).collect();
+    assert_eq!(patterns, [ready("quotes").pattern, "teh"]);
 }
 
 #[test]
