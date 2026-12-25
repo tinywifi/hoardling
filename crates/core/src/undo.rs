@@ -49,6 +49,11 @@ impl Store {
         self.count("deleted_at IS NOT NULL")
     }
 
+    /// All clips, also those that the person keeps. A deleted one is no clip any more.
+    pub fn clips(&self) -> Result<u64, Error> {
+        self.count("deleted_at IS NULL")
+    }
+
     fn count(&self, which: &str) -> Result<u64, Error> {
         let clips: i64 = self
             .conn
