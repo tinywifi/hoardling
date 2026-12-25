@@ -19,7 +19,6 @@ pub struct Commands {
     palette: RefCell<Option<Palette>>,
     typed: RefCell<String>,
     rows: Rc<VecModel<PickRow>>,
-    /// Nothing is marked yet when the list opens.
     filled: Cell<bool>,
 }
 
@@ -46,6 +45,8 @@ impl Commands {
     fn fill(&self, view: &View, window: &MainWindow, typing: bool) {
         let screen = window.global::<crate::Commands>();
         let marked = screen.get_marked_id();
+        // Nothing is marked yet when the list opens.
+        let first = !self.filled.replace(true);
         let row = {
             let palette = self.palette.borrow();
             let Some(palette) = &*palette else { return };
@@ -54,10 +55,12 @@ impl Commands {
             let rows = pick_rows(&found, &typed, &recent, &view.lang());
             let row = rows.iter().position(|row| row.id == marked);
             self.rows.set_vec(rows);
-            row.filter(|_| self.filled.replace(true))
+            row.filter(|_| !first)
         };
+        // Enter must not run another command than the one that was marked, so if that one is gone, none is.
+        let best = if first || typing { 0 } else { -1 };
         // Not borrowed any more when the screen says where the mark went.
-        screen.invoke_settle(row.map_or(-1, |row| row as i32), 0, typing);
+        screen.invoke_settle(row.map_or(-1, |row| row as i32), best, typing);
     }
 
     fn chosen(self: &Rc<Self>, view: &Rc<View>, id: &str, _: &str) {

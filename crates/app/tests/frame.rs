@@ -379,6 +379,21 @@ fn the_command_list_keeps_its_clip_when_its_key_is_pressed_again() {
 }
 
 #[test]
+fn the_mark_in_the_command_list_stays_when_something_changes() {
+    let app = App::open_with(&["one"]);
+    app.type_text(">");
+    app.arrived(Screen::Commands);
+    app.press(Key::DownArrow);
+    app.press(Key::DownArrow);
+    let marked = |app: &App| app.window().global::<Commands>().get_marked_id();
+    let before = marked(&app);
+    assert_ne!(before, app.offered()[0]);
+    app.copy("two");
+    app.wait();
+    assert_eq!(marked(&app), before);
+}
+
+#[test]
 fn a_clip_command_does_nothing_on_a_screen() {
     let app = App::open_with(&["one", "two"]);
     for screen in SCREENS {
