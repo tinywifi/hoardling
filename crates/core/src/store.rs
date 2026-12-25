@@ -1,3 +1,4 @@
+use crate::before_update;
 use crate::expire::Picked;
 use crate::search::{StopAt, one_i, read_head};
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
@@ -145,7 +146,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
 
 const PLAIN_START: &[u8] = b"SQLite format 3\0";
 // The files of one history, in the order in which they are renamed.
-const ENDINGS: [&str; 5] = ["", "-wal", "-shm", ".key", "-journal"];
+pub(crate) const ENDINGS: [&str; 5] = ["", "-wal", "-shm", ".key", "-journal"];
 
 #[derive(Debug)]
 pub enum Error {
@@ -171,6 +172,10 @@ pub enum Error {
     NotPlain,
     /// No history that was set aside has a name like that. Nothing was deleted.
     NotSetAside,
+    /// An update has to change the layout of the file, and the copy that is made
+    /// before that failed, for example on a full disk. Nothing was changed, so an
+    /// older Hoardling still opens the history, and this one tries again.
+    NotCopied(std::io::Error),
 }
 
 impl fmt::Display for Error {
@@ -194,6 +199,10 @@ impl fmt::Display for Error {
                 "the history is encrypted or was changed by something else, and was left alone",
             ),
             Error::NotSetAside => write!(f, "that is not a history that was set aside"),
+            Error::NotCopied(e) => write!(
+                f,
+                "the history was not updated, because the copy that is made before that failed: {e}"
+            ),
         }
     }
 }
@@ -202,7 +211,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Db(e) => Some(e),
-            Error::Io(e) => Some(e),
+            Error::Io(e) | Error::NotCopied(e) => Some(e),
             Error::Query(e) => Some(e),
             _ => None,
         }
@@ -283,6 +292,13 @@ pub enum CleanUp {
 pub struct Opened {
     pub store: Store,
     pub recovered_from: Option<PathBuf>,
+    /// There was no history, or only a damaged one, so this one is new and empty.
+    pub created: bool,
+    /// The copy from before an update that has just changed the layout of the
+    /// history. [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
+    /// It goes by itself with the next such update, and at the first start after 30
+    /// days.
+    pub saved_before_update: Option<PathBuf>,
 }
 
 pub struct Store {
@@ -357,9 +373,9 @@ impl Store {
         let unsaid = damaged_before(path);
         keep_leftovers(path)?;
         match Self::open_file(path) {
-            Ok(store) => Ok(Opened {
-                store,
+            Ok(opened) => Ok(Opened {
                 recovered_from: unsaid,
+                ..opened
             }),
             Err(Error::Db(e)) if is_damage(&e) => {
                 // It may have been replaced since the first look.
@@ -368,8 +384,8 @@ impl Store {
                 }
                 let kept = set_aside(path, "damaged")?;
                 Ok(Opened {
-                    store: Self::open_file(path)?,
                     recovered_from: Some(kept),
+                    ..Self::open_file(path)?
                 })
             }
             Err(e) => Err(e),
@@ -406,7 +422,7 @@ impl Store {
     }
 
     pub fn in_memory() -> Result<Store, Error> {
-        Self::setup(Connection::open_in_memory()?)
+        Ok(Self::setup(Connection::open_in_memory()?)?.store)
     }
 
     pub fn set_max_clip_bytes(&mut self, n: u64) {
@@ -1078,13 +1094,13 @@ impl Store {
         Ok(free.max(0) as u32)
     }
 
-    fn open_file(path: &Path) -> Result<Store, Error> {
+    fn open_file(path: &Path) -> Result<Opened, Error> {
         let mut conn = Connection::open(path)?;
         conn.busy_handler(Some(wait_for_lock))?;
         Self::setup(conn)
     }
 
-    fn setup(mut conn: Connection) -> Result<Store, Error> {
+    pub(crate) fn setup(mut conn: Connection) -> Result<Opened, Error> {
         // First, because it is all that can be read of a layout with something
         // in it that this SQLite does not know. The rest would call it damage.
         schema_version(&conn, MIGRATIONS)?;
@@ -1109,14 +1125,23 @@ impl Store {
         crate::search::add_functions(&conn)?;
         let stop_at = StopAt::default();
         stop_at.watch(&mut conn)?;
-        migrate(&conn, MIGRATIONS)?;
-        Ok(Store {
+        let (created, saved_before_update) = migrate(&conn, MIGRATIONS)?;
+        if let Some(path) = path_of(&conn) {
+            before_update::delete_old(path, saved_before_update.as_deref());
+        }
+        let store = Store {
             conn,
             max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
             search_budget: crate::search::DEFAULT_SEARCH_BUDGET,
             stop_at,
             undo_ended: i64::MIN,
             picked: None,
+        };
+        Ok(Opened {
+            store,
+            recovered_from: None,
+            created,
+            saved_before_update,
         })
     }
 }
@@ -1137,18 +1162,39 @@ pub(crate) fn schema_version(conn: &Connection, migrations: &[&str]) -> Result<u
     Ok(found as usize)
 }
 
-fn migrate(conn: &Connection, migrations: &[&str]) -> Result<(), Error> {
-    while schema_version(conn, migrations)? < migrations.len() {
-        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-        // Another process may have done it while this one waited for the lock.
-        let found = schema_version(&tx, migrations)?;
-        if let Some(sql) = migrations.get(found) {
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", found as i64 + 1)?;
-        }
-        tx.commit()?;
+// Returns whether the history is new, and the copy from before the change if it
+// is not. The change is made as a whole or not at all.
+fn migrate(conn: &Connection, migrations: &[&str]) -> Result<(bool, Option<PathBuf>), Error> {
+    if schema_version(conn, migrations)? == migrations.len() {
+        return Ok((false, None));
     }
-    Ok(())
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Another process may have done it while this one waited for the lock.
+    let found = schema_version(&tx, migrations)?;
+    if found == migrations.len() {
+        return Ok((false, None));
+    }
+    let copy = match path_of(conn) {
+        Some(path) if found > 0 => Some(before_update::copy(path).map_err(Error::NotCopied)?),
+        _ => None,
+    };
+    let change = || {
+        for sql in &migrations[found..] {
+            tx.execute_batch(sql)?;
+        }
+        tx.pragma_update(None, "user_version", migrations.len() as i64)?;
+        tx.commit()
+    };
+    if let Err(e) = change() {
+        // The history is as it was, and each start would leave one more copy.
+        if let Some(copy) = copy
+            && schema_version(conn, migrations).is_ok_and(|now| now == found)
+        {
+            let _ = Store::delete_set_aside(&copy);
+        }
+        return Err(e.into());
+    }
+    Ok((found == 0, copy))
 }
 
 // None for a history in memory.
@@ -1516,11 +1562,11 @@ fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
 
 // Takes the name that `set_aside` has given a history apart: that of the history,
 // why it was set aside, and when.
-fn aside_name(kept: &Path) -> Option<(&str, &str, u128)> {
+pub(crate) fn aside_name(kept: &Path) -> Option<(&str, &str, u128)> {
     let (rest, ms) = kept.file_name()?.to_str()?.rsplit_once('-')?;
     let (history, why) = rest.rsplit_once('.')?;
     let known = !history.is_empty()
-        && matches!(why, "damaged" | "kept")
+        && matches!(why, "damaged" | "kept" | before_update::WHY)
         && ms.bytes().all(|b| b.is_ascii_digit());
     Some((history, why, ms.parse().ok().filter(|_| known)?))
 }
@@ -1558,7 +1604,7 @@ fn keep_leftovers(path: &Path) -> std::io::Result<()> {
     move_history(path, &free_name(path, "left"), left)
 }
 
-fn free_name(path: &Path, why: &str) -> PathBuf {
+pub(crate) fn free_name(path: &Path, why: &str) -> PathBuf {
     let mut ms = now_ms();
     loop {
         let name = with_ending(path, &format!(".{why}-{ms}"));
@@ -1572,7 +1618,7 @@ fn free_name(path: &Path, why: &str) -> PathBuf {
 // The files beside the history go with it. The new database would throw away or
 // replay a log that belongs to the old one, and without its key file an encrypted
 // history is lost.
-fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<()> {
+pub(crate) fn move_history(from: &Path, to: &Path, endings: &[&str]) -> std::io::Result<()> {
     let mut moved = Vec::new();
     for ending in endings {
         let (old, new) = (with_ending(from, ending), with_ending(to, ending));

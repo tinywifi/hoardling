@@ -742,7 +742,7 @@ fn settle(path: &Path) -> io::Result<()> {
 }
 
 // Windows cannot flush a folder. Flushing the file has to do there.
-fn settle_folder(file: &Path) {
+pub(crate) fn settle_folder(file: &Path) {
     #[cfg(unix)]
     if let Some(folder) = file.parent().and_then(|f| File::open(f).ok()) {
         let _ = folder.sync_all();
@@ -760,7 +760,7 @@ fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 // Never through a link that somebody has put there.
-fn create(path: &Path) -> io::Result<File> {
+pub(crate) fn create(path: &Path) -> io::Result<File> {
     private(OpenOptions::new().write(true).create_new(true)).open(path)
 }
 

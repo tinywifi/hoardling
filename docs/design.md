@@ -112,8 +112,10 @@ on is kept as `<history>.key.old-<time>`, because it may belong to a history tha
 was moved away.
 
 The database is checked once after each start, when idle, and copied before its
-layout changes. Settings show where it is, how large it is, and a button that
-compacts it.
+layout changes. If the copy fails, for example on a full disk, the layout stays as
+it is. The copy, `<history>.before-update-<time>`, is deleted with the next such
+change, or at the first start after 30 days. Settings show where the database is,
+how large it is, and a button that compacts it.
 
 ## Features
 

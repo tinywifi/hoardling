@@ -1,5 +1,7 @@
 mod address;
 pub mod archive;
+#[cfg(feature = "store")]
+mod before_update;
 pub mod bounded;
 #[cfg(feature = "store")]
 mod buffers;

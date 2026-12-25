@@ -1,0 +1,233 @@
+use hoardling_core::{Error, Query, Rescue, Store};
+use rusqlite::Connection;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const DAY: u128 = 86_400_000;
+
+fn now() -> u128 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_millis()
+}
+
+fn old_history() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;")
+        .unwrap();
+    conn.execute_batch(include_str!("fixtures/layout-1.sql"))
+        .unwrap();
+    (dir, path)
+}
+
+fn version(path: &Path) -> i64 {
+    let conn = Connection::open(path).unwrap();
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn rows(path: &Path) -> Vec<(i64, i64, String, i64, i64, bool)> {
+    let conn = Connection::open(path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id, seq, preview, used_at, size, keep FROM clips ORDER BY seq DESC")
+        .unwrap();
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    });
+    rows.unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+// The files beside the history and what is in them.
+fn beside(path: &Path) -> BTreeMap<String, Vec<u8>> {
+    let files = fs::read_dir(path.parent().unwrap()).unwrap();
+    files
+        .map(|f| f.unwrap())
+        .filter(|f| f.path() != path && f.file_type().unwrap().is_file())
+        .map(|f| (f.file_name().into_string().unwrap(), f.path()))
+        .filter(|(name, _)| !name.ends_with("-wal") && !name.ends_with("-shm"))
+        .map(|(name, file)| (name, fs::read(file).unwrap()))
+        .collect()
+}
+
+#[test]
+fn migration_keeps_a_copy() {
+    let (dir, path) = old_history();
+    let before = fs::read(&path).unwrap();
+    let opened = Store::open(&path).unwrap();
+    let copy = opened.saved_before_update.unwrap();
+    assert!(!opened.created && opened.recovered_from.is_none());
+    let folder = copy.parent().unwrap().canonicalize().unwrap();
+    assert_eq!(folder, dir.path().canonicalize().unwrap());
+    let name = copy.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("clips.db.before-update-"), "{name}");
+    assert_eq!(beside(&path), [(name.to_string(), before)].into());
+    drop(opened.store);
+    assert!(version(&path) > 1);
+
+    // It is made only once, and stays.
+    let opened = Store::open(&path).unwrap();
+    assert!(opened.saved_before_update.is_none());
+    assert_eq!(version(&copy), 1);
+
+    // Its clips can be fetched from it, and it can be deleted.
+    let mut empty = Store::in_memory().unwrap();
+    let mut rescue = Rescue::open(&copy, &empty).unwrap();
+    while rescue.step(&mut empty).unwrap() {}
+    drop(rescue);
+    assert_eq!(empty.recent(10, None).unwrap().len(), 3);
+    Store::delete_set_aside(&copy).unwrap();
+    assert!(beside(&path).is_empty());
+}
+
+#[test]
+fn the_copy_has_what_was_only_in_the_log() {
+    let (_dir, path) = old_history();
+    let side = Connection::open(&path).unwrap();
+    side.execute_batch(
+        "PRAGMA wal_autocheckpoint = 0; UPDATE clips SET preview = 'in the log' WHERE id = 1",
+    )
+    .unwrap();
+    let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
+    assert_eq!(version(&copy), 1);
+    assert!(rows(&copy).iter().any(|row| row.2 == "in the log"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_copy_leaves_the_locks_of_the_store_alone() {
+    use std::os::unix::fs::MetadataExt;
+    let (_dir, path) = old_history();
+    let opened = Store::open(&path).unwrap();
+    assert!(opened.saved_before_update.is_some());
+    let inode = format!(":{} ", fs::metadata(&path).unwrap().ino());
+    // Under load a line can be missing from one reading of it.
+    let locked = || (0..20).any(|_| fs::read_to_string("/proc/locks").unwrap().contains(&inode));
+    assert!(locked());
+}
+
+#[test]
+fn failed_copy_stops_the_migration() {
+    let (dir, path) = old_history();
+    let before = rows(&path);
+    // The copy needs this name until it is complete.
+    let in_the_way = dir.path().join("clips.db.before-update-new");
+    fs::create_dir(&in_the_way).unwrap();
+    let Err(e) = Store::open(&path) else {
+        panic!("opened without a copy")
+    };
+    assert!(matches!(e, Error::NotCopied(_)), "{e}");
+    assert!(e.to_string().contains("not updated"), "{e}");
+    assert_eq!((version(&path), rows(&path)), (1, before));
+    assert!(beside(&path).is_empty());
+
+    fs::remove_dir(&in_the_way).unwrap();
+    assert!(Store::open(&path).unwrap().saved_before_update.is_some());
+}
+
+#[test]
+fn a_change_that_fails_leaves_the_history_and_no_copy() {
+    let (_dir, path) = old_history();
+    let side = Connection::open(&path).unwrap();
+    side.execute_batch("CREATE TABLE buffers (id)").unwrap();
+    drop(side);
+    let before = rows(&path);
+    for _ in 0..3 {
+        assert!(matches!(Store::open(&path), Err(Error::Db(_))));
+    }
+    assert_eq!((version(&path), rows(&path)), (1, before));
+    assert!(beside(&path).is_empty());
+}
+
+#[test]
+fn an_unfinished_copy_is_replaced() {
+    let (dir, path) = old_history();
+    for ending in ["", "-wal", ".key"] {
+        let left = dir
+            .path()
+            .join(format!("clips.db.before-update-new{ending}"));
+        fs::write(left, "half of it").unwrap();
+    }
+    let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
+    assert_eq!(version(&copy), 1);
+    assert_eq!(beside(&path).len(), 1);
+}
+
+#[test]
+fn same_rows_before_and_after_a_migration() {
+    let (_dir, path) = old_history();
+    let before = rows(&path);
+    assert_eq!(before.len(), 3);
+    let store = Store::open(&path).unwrap().store;
+    let after: Vec<_> = store
+        .recent(100, None)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.id.0, r.seq, r.preview, r.used_at, r.size as i64, r.keep))
+        .collect();
+    assert_eq!(after, before);
+    // The search shows the same ones at once.
+    let every = Query::parse("", 0, 0).unwrap();
+    let found = store.search(&every, 100).unwrap();
+    assert_eq!(found, store.recent(100, None).unwrap());
+    let words = Query::parse("first words", 0, 0).unwrap();
+    assert_eq!(store.search(&words, 100).unwrap().len(), 1);
+}
+
+#[test]
+fn missing_file_is_reported_as_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    assert!(Store::open(&path).unwrap().created);
+    assert!(!Store::open(&path).unwrap().created);
+    // One that is empty is no history either.
+    let empty = dir.path().join("empty.db");
+    fs::write(&empty, "").unwrap();
+    let opened = Store::open(&empty).unwrap();
+    assert!(opened.created && opened.saved_before_update.is_none());
+
+    let mut damaged = fs::read(&path).unwrap();
+    damaged[100..4096].fill(0xff);
+    fs::write(&path, damaged).unwrap();
+    let opened = Store::open(&path).unwrap();
+    assert!(opened.created && opened.recovered_from.is_some());
+}
+
+#[test]
+fn a_copy_goes_after_30_days_or_with_the_next_one() {
+    let (dir, path) = old_history();
+    let place = |of: &str, made: u128| {
+        let name = format!("{of}.before-update-{made}");
+        fs::write(dir.path().join(&name), "a copy").unwrap();
+        fs::write(dir.path().join(format!("{name}.key")), "its key").unwrap();
+        name
+    };
+    let recent = |days| place("clips.db", now() - days * DAY);
+    let of_another = place("other.db", 5);
+    let left = |copies: &[&String]| {
+        let mut names = vec![of_another.clone(), format!("{of_another}.key")];
+        for copy in copies {
+            names.extend([(*copy).clone(), format!("{copy}.key")]);
+        }
+        names.sort();
+        assert_eq!(beside(&path).into_keys().collect::<Vec<_>>(), names);
+    };
+    let first = recent(29);
+    let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
+    assert!(!dir.path().join(first).exists());
+    Store::delete_set_aside(&copy).unwrap();
+    left(&[]);
+
+    let (young, _old, _from_a_wrong_clock) = (recent(29), recent(31), place("clips.db", now() * 2));
+    drop(Store::open(&path).unwrap());
+    left(&[&young]);
+}
