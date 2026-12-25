@@ -777,14 +777,20 @@ pub fn after(
 ) -> Option<ClipId> {
     let changed: HashSet<ClipId> = change.ids().iter().copied().collect();
     let shown: HashSet<ClipId> = now.iter().map(|c| c.id).collect();
+    let listed: HashSet<ClipId> = before.iter().map(|c| c.id).collect();
     let at = |list: &[Clip], id| list.iter().position(|c| c.id == id);
     let Some(cursor) = cursor else {
         return now.first().map(|c| c.id);
     };
-    // A clip the change did not name keeps the highlight wherever it is now.
-    if shown.contains(&cursor)
-        && (!changed.contains(&cursor) || at(before, cursor) == at(now, cursor))
-    {
+    // A clip has moved when another one comes next below it. New copies above do not count.
+    let below = |list: &[Clip]| {
+        list.iter()
+            .skip_while(|c| c.id != cursor)
+            .skip(1)
+            .map(|c| c.id)
+            .find(|id| !changed.contains(id) && shown.contains(id) && listed.contains(id))
+    };
+    if shown.contains(&cursor) && (!changed.contains(&cursor) || below(before) == below(now)) {
         return Some(cursor);
     }
     let was = at(before, cursor).unwrap_or(0);
@@ -1285,6 +1291,12 @@ mod tests {
         };
         assert_eq!(
             after(&keep, &before, &before, Some(ClipId(4))),
+            Some(ClipId(4))
+        );
+        // A copy made meanwhile shifts the clip down without moving it.
+        let now = list(&[9, 5, 4, 3]);
+        assert_eq!(
+            after(&keep, &before, &now, Some(ClipId(4))),
             Some(ClipId(4))
         );
     }
