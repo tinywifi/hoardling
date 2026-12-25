@@ -556,6 +556,9 @@ slint::slint! {
     }
 }
 
+/// Where the keys in a text field are others.
+const IS_MAC: bool = cfg!(target_os = "macos");
+
 const COST: &str = "About 2 MB of memory while it is on.";
 
 fn help(label: &str, description: &str, cost: &str) -> Help {
@@ -769,8 +772,26 @@ impl Fixture {
         self.send(WindowEvent::KeyReleased { text: held.into() });
     }
 
+    /// Slint says Control for Cmd on a Mac.
     fn select_all(&self) {
         self.with(Key::Control, "a");
+    }
+
+    /// In a text field. Home and End do nothing there on a Mac.
+    fn go_to_start(&self) {
+        if IS_MAC {
+            self.with(Key::Control, Key::LeftArrow);
+        } else {
+            self.press(Key::Home);
+        }
+    }
+
+    fn go_to_end(&self) {
+        if IS_MAC {
+            self.with(Key::Control, Key::RightArrow);
+        } else {
+            self.press(Key::End);
+        }
     }
 
     fn age(&self) -> SharedString {
@@ -1808,7 +1829,7 @@ fn text_is_changed_by_keyboard() {
     let fixture = Fixture::new();
     let value = || fixture.find("Program for editing").accessible_value();
     fixture.tab_to("Program for editing");
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text(" -n");
     assert_eq!(fixture.calls(), [""; 0]);
     fixture.press(Key::Return);
@@ -1859,7 +1880,7 @@ fn text_that_is_refused_stays_until_it_is_changed() {
 
     fixture.tab_to("Program for editing");
     assert!(refused());
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("ly");
     assert!(!refused());
     fixture.press(Key::Tab);
@@ -2320,7 +2341,7 @@ fn a_refused_entry_stays_until_it_is_changed() {
         assert_eq!(fixture.notes(), ["That is not a name."], "{label}");
         fixture.sheet.set_number(50);
         // It can be put right, or given up.
-        fixture.press(Key::End);
+        fixture.go_to_end();
         fixture.type_text("ly");
         assert_eq!(field(), "badly");
         assert_eq!(fixture.notes(), [""; 0]);
@@ -2340,7 +2361,7 @@ fn a_refused_entry_stays_until_it_is_changed() {
     fixture.press(Key::Tab);
     let list = area_of(&fixture.part(AccessibleRole::List, "Apps to leave out"));
     fixture.click(list.x + 20.0, list.y + 14.0);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("2");
     fixture.press(Key::Return);
     assert_eq!(
@@ -2469,6 +2490,42 @@ fn tab_selects_the_old_text_on_every_system() {
     fixture.type_text("x");
     let line = fixture.find("Program for editing");
     assert_eq!(line.accessible_value().unwrap(), "x");
+}
+
+#[test]
+fn a_text_is_corrected_with_the_keys_of_the_system() {
+    let fixture = Fixture::new();
+    let value = || {
+        let line = fixture.find("Program for editing");
+        line.accessible_value().unwrap()
+    };
+    fixture.sheet.set_text("one two three".into());
+    wait(1);
+    fixture.sheet.invoke_focus_text();
+    // By words, which a Mac does with Option.
+    let word = if IS_MAC { Key::Alt } else { Key::Control };
+    fixture.with(word, Key::LeftArrow);
+    fixture.type_text("x");
+    assert_eq!(value(), "one two xthree");
+    fixture.with(word, Key::Backspace);
+    fixture.with(word, Key::Backspace);
+    assert_eq!(value(), "one three");
+    fixture.go_to_start();
+    fixture.with(word, Key::Delete);
+    fixture.type_text("a");
+    assert_eq!(value(), "a three");
+    fixture.go_to_end();
+    fixture.type_text("b");
+    assert_eq!(value(), "a threeb");
+    if IS_MAC {
+        fixture.with(Key::Control, Key::Backspace);
+        assert_eq!(value(), "");
+    }
+    fixture.type_text("c");
+    fixture.select_all();
+    fixture.type_text("new.exe");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["text new.exe", "accepted"]);
 }
 
 #[test]
@@ -2667,7 +2724,7 @@ fn list_is_changed_by_keyboard() {
     fixture.sheet.global::<Keys>().set_is_mac(true);
     fixture.go_to_entry(Some(1));
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     for _ in 0..4 {
         fixture.press(Key::Backspace);
     }
@@ -2777,7 +2834,7 @@ fn a_list_that_changes_underneath_keeps_its_other_entries() {
     let fixture = Fixture::new();
     fixture.go_to_entry(Some(1));
     fixture.press(Key::Return);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("2");
     fixture.entries.insert(0, "first.exe".into());
     wait(1);
@@ -2799,7 +2856,7 @@ fn a_list_that_changes_underneath_keeps_its_other_entries() {
         .set_entries(ModelRc::new(VecModel::from(entries)));
     wait(1);
     assert!(fixture.is_writing());
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("3");
     fixture.press(Key::Return);
     assert_eq!(
@@ -2817,7 +2874,7 @@ fn handing_over_an_entry_may_move_the_others() {
         fixture.click(at.x + 20.0, at.y + 10.0);
     };
     click("KeePassXC.exe");
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("2");
     *fixture.intruder.borrow_mut() = Some("first.exe".into());
     // Where it was clicked, another entry stands now.
@@ -2831,7 +2888,7 @@ fn handing_over_an_entry_may_move_the_others() {
     assert_eq!(fixture.entries(), all);
 
     click("KeePassXC.exe2");
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("3");
     *fixture.intruder.borrow_mut() = Some("second.exe".into());
     fixture.point_at(&fixture.find("mstsc.exe"));
@@ -2862,7 +2919,7 @@ fn list_works_with_the_pointer() {
     // Going on to another entry takes what was typed as a new one, not as a change to that entry.
     click("mstsc.exe");
     assert_eq!(fixture.calls(), ["add new"]);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     fixture.type_text("2");
     click("Add an app");
     assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc.exe2"]);
@@ -2942,13 +2999,13 @@ fn long_texts_are_not_cut_without_a_mark() {
     let marks = || ElementHandle::find_by_element_type_name(&fixture.sheet, "Cut").count();
     assert_eq!(marks(), 0);
     fixture.tab_to(&texts[3].label);
-    fixture.press(Key::Home);
+    fixture.go_to_start();
     assert_eq!(marks(), 1);
     for _ in 0..60 {
         fixture.press(Key::RightArrow);
     }
     assert_eq!(marks(), 2);
-    fixture.press(Key::End);
+    fixture.go_to_end();
     assert_eq!(marks(), 1);
 }
 
@@ -3187,7 +3244,7 @@ fn a_double_click_on_remove_removes_one_entry() {
 fn backspace_removes_an_entry_only_on_a_mac() {
     let fixture = Fixture::new();
     let keys = fixture.sheet.global::<Keys>();
-    assert_eq!(keys.get_is_mac(), cfg!(target_os = "macos"));
+    assert_eq!(keys.get_is_mac(), IS_MAC);
     for (is_mac, calls) in [(false, vec![]), (true, vec!["remove 0 KeePassXC.exe"])] {
         keys.set_is_mac(is_mac);
         fixture.go_to_entry(Some(0));
@@ -3209,7 +3266,7 @@ fn backspace_after_enter_was_meant_for_the_text() {
         fixture.sheet.global::<Keys>().set_is_mac(is_mac);
         fixture.go_to_entry(Some(1));
         fixture.press(Key::Return);
-        fixture.press(Key::End);
+        fixture.go_to_end();
         fixture.type_text("x");
         fixture.press(Key::Return);
         assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc.exex"]);
@@ -3377,7 +3434,7 @@ fn a_held_key_does_one_thing_in_a_list() {
             assert_eq!(field.accessible_value().unwrap(), text);
 
             // From then on it writes as ever.
-            fixture.press(Key::End);
+            fixture.go_to_end();
             fixture.hold(space.clone());
             let blanks = field.accessible_value().unwrap();
             assert_eq!(blanks, format!("{text}    "));
@@ -3598,7 +3655,7 @@ fn the_mark_for_more_text_is_not_cut_itself() {
     screen.set_size(PhysicalSize::new(960, 880));
     fixture.sheet.set_text("W".repeat(80).into());
     fixture.tab_to("Program for editing");
-    fixture.press(Key::End);
+    fixture.go_to_end();
     for _ in 0..40 {
         fixture.press(Key::LeftArrow);
     }
@@ -4235,7 +4292,7 @@ fn an_open_entry_can_scroll_out_of_sight() {
         let fixture = Fixture::long(50);
         fixture.go_to_entry(Some(3));
         fixture.press(Key::Return);
-        fixture.press(Key::End);
+        fixture.go_to_end();
         fixture.type_text("x");
         let rows = fixture.rows();
         for _ in 0..10 {
@@ -4956,7 +5013,7 @@ fn pictures() {
         ("text", 700, &|fixture| {
             german(fixture);
             fixture.tab_to("Programm zum Bearbeiten au\u{df}erhalb von Hoardling");
-            fixture.press(Key::End);
+            fixture.go_to_end();
             for _ in 0..30 {
                 fixture.press(Key::LeftArrow);
             }
@@ -4969,7 +5026,7 @@ fn pictures() {
         ("list-open", 440, &|fixture| {
             fixture.go_to_entry(Some(0));
             fixture.press(Key::Return);
-            fixture.press(Key::End);
+            fixture.go_to_end();
         }),
         ("list-3", 440, &|fixture| {
             programs(fixture, 1);
