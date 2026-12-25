@@ -355,6 +355,25 @@ fn a_late_paste_does_not_go_into_the_next_window() {
 }
 
 #[test]
+fn opening_the_window_again_ends_a_paste_that_still_waits() {
+    let app = App::open_with(&["one", "two"]);
+    let held = app.fake.hold_reads();
+    app.copy("slow");
+    app.press(Key::Return);
+    app.until("the slow copy", |app| app.fake.reads() == 3);
+    // The same app is still in front, since nothing happened there.
+    app.view.on_event(HOTKEY);
+    app.until("the rows", |app| app.lines().len() == 2);
+    app.select(1);
+    app.press(Key::Return);
+    drop(held);
+    app.until("the paste", |app| app.fake.calls().ends_with(&["paste"]));
+    app.wait();
+    let pastes = app.fake.calls().iter().filter(|c| **c == "paste").count();
+    assert_eq!(pastes, 1);
+}
+
+#[test]
 fn without_an_app_in_front_a_paste_only_copies() {
     let app = App::open_with(&["one"]);
     app.view.on_event(HOTKEY);

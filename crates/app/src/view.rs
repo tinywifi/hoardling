@@ -1,5 +1,5 @@
 use crate::cli::Command;
-use crate::clipboard::{self, Aim, Done, Requests};
+use crate::clipboard::{self, Done, Requests};
 use crate::direction::is_rtl;
 use crate::footer;
 use crate::instance::{Answer, wait_for_the_end};
@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
@@ -270,6 +270,7 @@ impl View {
 
     fn show(self: &Rc<Self>) {
         if !self.is_open() {
+            self.clipboard.opened();
             // The search runs while the window is being built.
             self.search.set(Search::UnderWay);
             self.list("");
@@ -600,10 +601,7 @@ impl View {
         let Some(id) = self.id_at(index as usize) else {
             return;
         };
-        let aim = Aim {
-            target: self.platform.target(),
-            at: Instant::now(),
-        };
+        let aim = self.clipboard.aim(self.platform.target());
         self.close();
         self.send(Job::Paste { id, plain, aim });
     }

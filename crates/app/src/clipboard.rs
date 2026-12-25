@@ -23,6 +23,8 @@ const LATEST: Duration = Duration::from_secs(2);
 pub struct Aim {
     pub target: Option<Target>,
     pub at: Instant,
+    /// How often the window had been opened by then.
+    pub opening: u64,
 }
 
 enum Request {
@@ -45,20 +47,21 @@ pub enum Done {
 /// copy does not hold up a search.
 pub struct Requests {
     queue: Sender<Request>,
-    reads: Arc<Reads>,
+    shared: Arc<Shared>,
 }
 
 #[derive(Default)]
-struct Reads {
-    waits: AtomicBool,
+struct Shared {
+    read_waits: AtomicBool,
     pauses: AtomicU64,
+    openings: AtomicU64,
 }
 
 impl Requests {
     /// One read is enough for several changes, since it sees what is there by then.
     pub fn read(&self) {
-        if !self.reads.waits.swap(true, Ordering::SeqCst) {
-            let pauses = self.reads.pauses.load(Ordering::SeqCst);
+        if !self.shared.read_waits.swap(true, Ordering::SeqCst) {
+            let pauses = self.shared.pauses.load(Ordering::SeqCst);
             let _ = self.queue.send(Request::Read(pauses));
         }
     }
@@ -66,9 +69,24 @@ impl Requests {
     /// Comes when the recording stops. What has not been read to its end by now is dropped, since
     /// the clipboard can already hold something that was copied during the pause.
     pub fn pause(&self) {
-        self.reads.pauses.fetch_add(1, Ordering::SeqCst);
+        self.shared.pauses.fetch_add(1, Ordering::SeqCst);
         // The one that waits is worthless, so the next copy asks again.
-        self.reads.waits.store(false, Ordering::SeqCst);
+        self.shared.read_waits.store(false, Ordering::SeqCst);
+    }
+
+    /// Comes when the window opens. A paste that is still on its way would take the keyboard from
+    /// it, so it is only told of.
+    pub fn opened(&self) {
+        self.shared.openings.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// For a clip that is chosen now.
+    pub fn aim(&self, target: Option<Target>) -> Aim {
+        Aim {
+            target,
+            at: Instant::now(),
+            opening: self.shared.openings.load(Ordering::SeqCst),
+        }
     }
 
     pub fn paste(&self, formats: Vec<Format>, aim: Aim) {
@@ -90,19 +108,19 @@ pub fn spawn(
     let (send, queue) = mpsc::channel();
     let requests = Requests {
         queue: send,
-        reads: Arc::default(),
+        shared: Arc::default(),
     };
-    let reads = requests.reads.clone();
+    let shared = requests.shared.clone();
     thread::Builder::new()
         .name("clipboard".into())
-        .spawn(move || run(&*clipboard, &queue, &reads, &jobs, done))?;
+        .spawn(move || run(&*clipboard, &queue, &shared, &jobs, done))?;
     Ok(requests)
 }
 
 fn run(
     clipboard: &dyn Clipboard,
     queue: &Receiver<Request>,
-    reads: &Reads,
+    shared: &Shared,
     jobs: &Sender<Job>,
     done: impl Fn(Done),
 ) {
@@ -110,8 +128,8 @@ fn run(
         match request {
             Request::Read(pauses) => {
                 thread::sleep(SETTLE);
-                reads.waits.store(false, Ordering::SeqCst);
-                let paused_since = || reads.pauses.load(Ordering::SeqCst) != pauses;
+                shared.read_waits.store(false, Ordering::SeqCst);
+                let paused_since = || shared.pauses.load(Ordering::SeqCst) != pauses;
                 if paused_since() {
                     continue;
                 }
@@ -128,7 +146,7 @@ fn run(
                 }
             }
             Request::Paste(formats, aim) => {
-                done(paste(clipboard, &formats, &aim).unwrap_or_else(Done::NotPasted));
+                done(paste(clipboard, &formats, &aim, shared).unwrap_or_else(Done::NotPasted));
             }
             Request::Stop => break,
         }
@@ -136,9 +154,17 @@ fn run(
     let _ = jobs.send(Job::Stop);
 }
 
-fn paste(clipboard: &dyn Clipboard, formats: &[Format], aim: &Aim) -> Result<Done, Error> {
+fn paste(
+    clipboard: &dyn Clipboard,
+    formats: &[Format],
+    aim: &Aim,
+    shared: &Shared,
+) -> Result<Done, Error> {
     write(clipboard, formats)?;
-    if aim.at.elapsed() > LATEST || clipboard.target() != aim.target {
+    if aim.at.elapsed() > LATEST
+        || clipboard.target() != aim.target
+        || shared.openings.load(Ordering::SeqCst) != aim.opening
+    {
         return Ok(Done::TooLate);
     }
     let pasted = match &aim.target {
@@ -177,8 +203,9 @@ mod tests {
             let aim = Aim {
                 target: Platform::target(&fake),
                 at: Instant::now() - Duration::from_secs(secs),
+                opening: 0,
             };
-            paste(&fake, &clip, &aim).unwrap()
+            paste(&fake, &clip, &aim, &Shared::default()).unwrap()
         };
         assert!(matches!(paste_after(1), Done::Pasted(Pasted::Sent)));
         assert!(matches!(paste_after(3), Done::TooLate));

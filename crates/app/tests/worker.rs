@@ -62,6 +62,7 @@ fn paste(id: ClipId, plain: bool) -> Job {
     let aim = Aim {
         target: None,
         at: Instant::now(),
+        opening: 0,
     };
     Job::Paste { id, plain, aim }
 }
