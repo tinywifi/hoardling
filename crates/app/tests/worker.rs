@@ -654,3 +654,29 @@ fn a_deleted_clip_that_comes_back_with_a_private_copy_goes_again() {
     let left: u32 = other.query_row(left, [], |row| row.get(0)).unwrap();
     assert_eq!(left, 0);
 }
+
+#[test]
+fn a_private_clip_that_cannot_be_removed_is_told_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    let start = Instant::now();
+    worker.send(copy_by(&["Vault"], &[("text/plain", b"secret")], start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    // Stands in for an error that does not pass, like a full disk.
+    let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON clips
+        BEGIN SELECT RAISE(ABORT, 'the disk is full'); END";
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch(refuse).unwrap();
+    worker.send(marked_by("Vault", start));
+    let Reply::Problem(why) = worker.next() else {
+        panic!("nothing was said");
+    };
+    let said =
+        "A copy that was marked as private could not be removed, so it is still in the history: ";
+    assert!(
+        why.starts_with(said) && why.contains("the disk is full"),
+        "{why}"
+    );
+    assert_eq!(worker.lines(""), ["secret"]);
+}

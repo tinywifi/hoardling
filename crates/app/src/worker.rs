@@ -386,7 +386,9 @@ impl<F: Fn(Reply)> Worker<F> {
         self.tidy.clips_removed(Instant::now());
         (self.reply)(match removed {
             Ok(_) => Reply::Changed,
-            Err(e) => Reply::Problem(e.to_string()),
+            Err(e) => Reply::Problem(format!(
+                "A copy that was marked as private could not be removed, so it is still in the history: {e}"
+            )),
         });
     }
 
