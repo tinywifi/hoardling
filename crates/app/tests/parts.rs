@@ -92,6 +92,8 @@ slint::slint! {
                     VerticalLayout {
                         alignment: start;
                         padding: Theme.gap;
+                        // Room for the scroll mark, as on every page.
+                        padding-right: 12px;
 
                         Switch {
                             help: root.helps[0];
@@ -240,7 +242,7 @@ slint::slint! {
                 }
 
                 ScrollMark {
-                    inset: 2px;
+                    inset: 4px;
                     spare: Theme.gap;
                     view: page.height;
                     content: page.content-height;
@@ -563,15 +565,31 @@ impl Fixture {
             .any(|label| label == "Apps to leave out" || label == "Add an app")
     }
 
-    /// The line of the list that the keys work on.
-    fn current(&self) -> usize {
+    /// The entry that the keys work on. There is none while they are on the line that adds.
+    fn current(&self) -> Option<usize> {
         let entries = ElementQuery::from_root(&self.sheet)
             .match_accessible_role(AccessibleRole::ListItem)
             .find_all();
-        entries
+        let list = self.part(AccessibleRole::List, "Apps to leave out");
+        let lines = list.accessible_item_count().unwrap();
+        let current = entries
             .iter()
-            .position(|entry| entry.accessible_item_selected() == Some(true))
-            .unwrap_or(entries.len())
+            .find(|entry| entry.accessible_item_selected() == Some(true))?;
+        // A list that can be added to has one line more, and it comes first.
+        let before = lines - self.sheet.get_entries().row_count();
+        Some(current.accessible_item_index().unwrap() - before)
+    }
+
+    /// Goes to the list with Tab, and to one of its lines with the arrow keys.
+    fn go_to_entry(&self, wanted: Option<usize>) {
+        self.tab_to("Apps to leave out");
+        for _ in 0..self.sheet.get_entries().row_count() {
+            self.press(Key::UpArrow);
+        }
+        for _ in 0..wanted.map_or(0, |index| index + 1) {
+            self.press(Key::DownArrow);
+        }
+        assert_eq!(self.current(), wanted);
     }
 
     fn described(&self) -> SharedString {
@@ -1632,8 +1650,7 @@ fn every_text_line_is_as_wide_as_the_others() {
 fn list_is_changed_by_keyboard() {
     let fixture = Fixture::new();
     fixture.sheet.global::<Keys>().set_is_mac(true);
-    fixture.tab_to("Apps to leave out");
-    fixture.press(Key::DownArrow);
+    fixture.go_to_entry(Some(1));
     fixture.press(Key::Return);
     fixture.press(Key::End);
     for _ in 0..4 {
@@ -1643,7 +1660,8 @@ fn list_is_changed_by_keyboard() {
     assert_eq!(fixture.calls(), ["change 1 mstsc.exe to mstsc"]);
 
     // Several can be added in a row.
-    fixture.press(Key::DownArrow);
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::UpArrow);
     fixture.press(Key::Return);
     fixture.type_text("a b");
     fixture.press(Key::Return);
@@ -1655,9 +1673,11 @@ fn list_is_changed_by_keyboard() {
 
     // The line that adds cannot be removed. The key that a Mac calls delete is Backspace.
     fixture.press(Key::Delete);
-    fixture.press(Key::UpArrow);
+    for _ in 0..4 {
+        fixture.press(Key::DownArrow);
+    }
     fixture.press(Key::Delete);
-    fixture.press(Key::UpArrow);
+    assert_eq!(fixture.current(), Some(2));
     fixture.press(Key::UpArrow);
     fixture.press(Key::Backspace);
     assert_eq!(fixture.calls(), ["remove 3 c", "remove 1 mstsc"]);
@@ -1681,10 +1701,7 @@ fn shift_and_tab_leave_an_entry_like_tab() {
         (Key::Backtab, "Program for editing"),
         (Key::Tab, "Compact the history file"),
     ] {
-        fixture.tab_to("Apps to leave out");
-        while fixture.entries().len() > fixture.current() {
-            fixture.press(Key::DownArrow);
-        }
+        fixture.go_to_entry(None);
         fixture.press(Key::Return);
         fixture.type_text("k");
         fixture.press(key);
@@ -1719,7 +1736,7 @@ fn esc_hands_nothing_over() {
 fn list_keeps_an_entry_that_is_refused() {
     let fixture = Fixture::new();
     let refused = || fixture.notes().contains(&"That is not a name.".into());
-    fixture.tab_to("Apps to leave out");
+    fixture.go_to_entry(Some(0));
     fixture.press(Key::Return);
     fixture.select_all();
     fixture.type_text("bad");
@@ -1745,8 +1762,7 @@ fn list_keeps_an_entry_that_is_refused() {
 #[test]
 fn a_list_that_changes_underneath_keeps_its_other_entries() {
     let fixture = Fixture::new();
-    fixture.tab_to("Apps to leave out");
-    fixture.press(Key::DownArrow);
+    fixture.go_to_entry(Some(1));
     fixture.press(Key::Return);
     fixture.press(Key::End);
     fixture.type_text("2");
@@ -2006,12 +2022,16 @@ fn only_a_text_that_was_refused_has_the_colour_for_it() {
 
 /// Writes this into the last line of the list and leaves it there.
 fn write_an_entry(fixture: &Fixture, text: &str) {
-    fixture.tab_to("Apps to leave out");
-    while fixture.current() < fixture.entries().len() {
-        fixture.press(Key::DownArrow);
-    }
+    fixture.go_to_entry(None);
     fixture.press(Key::Return);
     fixture.type_text(text);
+}
+
+/// This many more entries, from program-0.exe on.
+fn programs(fixture: &Fixture, more: usize) {
+    for index in 0..more {
+        fixture.entries.push(format!("program-{index}.exe").into());
+    }
 }
 
 #[test]
@@ -2143,7 +2163,7 @@ fn backspace_removes_an_entry_only_on_a_mac() {
     assert_eq!(keys.get_is_mac(), cfg!(target_os = "macos"));
     for (is_mac, calls) in [(false, vec![]), (true, vec!["remove 0 KeePassXC.exe"])] {
         keys.set_is_mac(is_mac);
-        fixture.tab_to("Apps to leave out");
+        fixture.go_to_entry(Some(0));
         fixture.press(Key::Backspace);
         assert_eq!(fixture.calls(), calls);
     }
@@ -2160,8 +2180,7 @@ fn backspace_after_enter_was_meant_for_the_text() {
     let written = |is_mac| {
         let fixture = Fixture::on_this_platform();
         fixture.sheet.global::<Keys>().set_is_mac(is_mac);
-        fixture.tab_to("Apps to leave out");
-        fixture.press(Key::DownArrow);
+        fixture.go_to_entry(Some(1));
         fixture.press(Key::Return);
         fixture.press(Key::End);
         fixture.type_text("x");
@@ -2239,6 +2258,7 @@ fn an_entry_can_be_removed_while_it_is_open() {
 
     // There is nothing to remove yet in the line that adds.
     wait(500);
+    fixture.press(Key::UpArrow);
     fixture.press(Key::Return);
     assert!(fixture.is_writing());
     assert_eq!(removes(), 0);
@@ -2276,7 +2296,7 @@ fn a_screen_reader_goes_through_every_line_of_a_list() {
     let fixture = Fixture::new();
     let list = fixture.part(AccessibleRole::List, "Apps to leave out");
     fixture.tab_to("Apps to leave out");
-    for line in ["KeePassXC.exe", "mstsc.exe", "Add an app"] {
+    for line in ["Add an app", "KeePassXC.exe", "mstsc.exe"] {
         assert_eq!(fixture.line_read_out().unwrap(), line);
         fixture.press(Key::DownArrow);
     }
@@ -2297,15 +2317,12 @@ fn the_keys_stay_on_a_line_of_a_list_that_changes() {
     for name in ["a.exe", "b.exe", "c.exe"] {
         fixture.entries.push(name.into());
     }
-    fixture.tab_to("Apps to leave out");
-    for _ in 0..4 {
-        fixture.press(Key::DownArrow);
-    }
-    assert_eq!(fixture.current(), 4);
+    fixture.go_to_entry(Some(4));
     fixture.sheet.set_entries(names(&["one", "two"]));
     wait(1);
+    assert_eq!(fixture.current(), Some(1));
     fixture.press(Key::UpArrow);
-    assert_eq!(fixture.current(), 1);
+    assert_eq!(fixture.current(), Some(0));
 
     // An entry that comes from elsewhere does not push the keys off the line that adds.
     fixture.sheet.set_entries(fixture.entries.clone().into());
@@ -2313,7 +2330,7 @@ fn the_keys_stay_on_a_line_of_a_list_that_changes() {
     fixture.entries.push("d.exe".into());
     wait(1);
     fixture.press(Key::Escape);
-    assert_eq!(fixture.current(), 6);
+    assert_eq!(fixture.current(), None);
 }
 
 #[test]
@@ -2322,16 +2339,13 @@ fn a_held_key_does_one_thing_in_a_list() {
     let space = SharedString::from(" ");
     for key in [space.clone(), Key::Return.into()] {
         for (line, field, text) in [
-            (0, "Apps to leave out", "KeePassXC.exe"),
-            (2, "Add an app", ""),
+            (Some(0), "Apps to leave out", "KeePassXC.exe"),
+            (None, "Add an app", ""),
         ] {
             let fixture = Fixture::on_this_platform();
-            fixture.tab_to("Apps to leave out");
-            for _ in 0..line {
-                fixture.press(Key::DownArrow);
-            }
+            fixture.go_to_entry(line);
             fixture.hold(key.clone());
-            assert!(fixture.is_writing(), "{key:?} on line {line}");
+            assert!(fixture.is_writing(), "{key:?} on {line:?}");
             let field = fixture.part(AccessibleRole::TextInput, field);
             assert_eq!(field.accessible_value().unwrap(), text);
 
@@ -2344,7 +2358,7 @@ fn a_held_key_does_one_thing_in_a_list() {
             fixture.hold(Key::Return);
             assert_eq!(fixture.calls().len(), 1);
             // Several can be added in a row, so the line that adds stays open.
-            assert_eq!(fixture.is_writing(), line == 2);
+            assert_eq!(fixture.is_writing(), line.is_none());
         }
     }
 
@@ -2379,22 +2393,18 @@ fn the_box_of_a_high_list_spares_its_heading_and_goes_with_the_keys() {
         (Key::Space, true),
     ] {
         let fixture = Fixture::on_this_platform();
-        for index in 0..14 {
-            fixture.entries.push(format!("program-{index}.exe").into());
-        }
-        // Scrolled so far that the list begins where the window does, and goes on below it.
+        programs(&fixture, 14);
+        // Scrolled so far that the list begins where the window does.
+        fixture.resize(480.0, 300.0);
+        fixture.tab_to("Apps to leave out");
         fixture.sheet.set_scrolled(-118.0);
         wait(1);
-        fixture.tab_to("Apps to leave out");
         let list = fixture.part(AccessibleRole::List, "Apps to leave out");
-        let (at, size) = (list.absolute_position(), list.size());
-        assert!(size.height > 440.0);
         let heading = Area {
-            x: at.x,
-            y: at.y,
-            width: size.width,
             height: 28.0,
+            ..area_of(&list)
         };
+        assert!(heading.y < 12.0);
         let found = box_in(&fixture.sheet).unwrap();
         assert!(!found.meets(heading), "{found:?} on {heading:?}");
         fixture.press(key);
@@ -2414,6 +2424,7 @@ fn a_part_that_is_locked_hands_no_draft_over() {
             _ => AccessibleRole::TextInput,
         };
         if label == "Apps to leave out" {
+            fixture.press(Key::DownArrow);
             fixture.press(Key::Return);
         }
         fixture.type_text("7");
@@ -2453,12 +2464,9 @@ fn a_part_that_is_locked_hands_no_draft_over() {
 #[test]
 fn a_click_beside_the_text_of_an_open_line_does_nothing() {
     i_slint_backend_testing::init_no_event_loop();
-    for (line, label) in [(0, "Apps to leave out"), (2, "Add an app")] {
+    for (line, label) in [(Some(0), "Apps to leave out"), (None, "Add an app")] {
         let fixture = Fixture::on_this_platform();
-        fixture.tab_to("Apps to leave out");
-        for _ in 0..line {
-            fixture.press(Key::DownArrow);
-        }
+        fixture.go_to_entry(line);
         fixture.press(Key::Return);
         fixture.type_text("ke");
         let field = fixture.part(AccessibleRole::TextInput, label);
@@ -2677,6 +2685,9 @@ fn no_grey_line_stands_inside_the_ring() {
     ] {
         assert_eq!(lines(role, label), 1, "{label}");
         fixture.tab_to(stop);
+        if role == AccessibleRole::ListItem {
+            fixture.press(Key::DownArrow);
+        }
         fixture.press(Key::Escape);
         assert_eq!(lines(role, label), 0, "{label}");
     }
@@ -2810,7 +2821,7 @@ fn settings_with_a_description_stand_apart() {
         let part = fixture.part(role, label);
         let inner = |name: &str| part.query_descendants().match_inherits(name).find_all();
         let last = match label {
-            "Apps to leave out" => fixture.part(AccessibleRole::Button, "Add an app"),
+            "Apps to leave out" => fixture.part(AccessibleRole::ListItem, "mstsc.exe"),
             "Age by kind" => fixture.part(AccessibleRole::Spinbox, "Images, days"),
             "Compact the history file" => inner("Sentence").pop().unwrap(),
             // The ring of the focus goes around what is read together, and not around the room.
@@ -3014,6 +3025,362 @@ fn nearly_every_description_fits_in_two_lines() {
     }
 }
 
+impl Fixture {
+    fn long(entries: usize) -> Self {
+        let fixture = Fixture::on_this_platform();
+        programs(&fixture, entries - 2);
+        wait(1);
+        fixture
+    }
+
+    /// Where the entries are seen, without the line that adds.
+    fn rows(&self) -> Area {
+        let mut rows = ElementHandle::find_by_element_id(&self.sheet, "EntryList::rows");
+        area_of(&rows.next().unwrap())
+    }
+
+    /// How many entries are out of sight above the others.
+    fn rows_above(&self) -> f32 {
+        let entries = ElementQuery::from_root(&self.sheet)
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all();
+        let first = &entries[0];
+        // The line that adds has the index 0.
+        let index = first.accessible_item_index().unwrap() - 1;
+        index as f32 + (self.rows().y - first.absolute_position().y) / 28.0
+    }
+
+    /// One notch of the wheel.
+    fn turn(&self, x: f32, y: f32, by: f32) {
+        self.send(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(x, y),
+            delta_x: 0.0,
+            delta_y: by,
+        });
+    }
+
+    fn is_in_sight(&self, label: &str) -> bool {
+        let rows = self.rows();
+        let entry = area_of(&self.part(AccessibleRole::ListItem, label));
+        entry.y > rows.y - 0.5 && entry.y + entry.height < rows.y + rows.height + 0.5
+    }
+}
+
+#[test]
+fn a_long_list_is_five_and_a_half_rows_high() {
+    i_slint_backend_testing::init_no_event_loop();
+    for (entries, high) in [(2, 2.0), (6, 6.0), (7, 5.5), (200, 5.5)] {
+        let fixture = Fixture::long(entries);
+        fixture.resize(480.0, 900.0);
+        let rows = fixture.rows();
+        assert_eq!(rows.height, high * 28.0, "{entries}");
+        let goes_on = usize::from(entries > 6);
+        let shown = |id: &str| ElementHandle::find_by_element_id(&fixture.sheet, id).count();
+        assert_eq!(shown("Fade::shade"), goes_on, "{entries}");
+        assert_eq!(shown("ScrollMark::mark"), goes_on, "{entries}");
+        // The line that adds stands directly above the entries, and below the heading.
+        let add = area_of(&fixture.part(AccessibleRole::Button, "Add an app"));
+        let list = area_of(&fixture.part(AccessibleRole::List, "Apps to leave out"));
+        assert_eq!((add.y, add.y + add.height), (list.y + 28.0, rows.y));
+        assert_eq!(list.height, 56.0 + rows.height);
+    }
+}
+
+/// Notes which rows are asked for.
+struct Counted(usize, RefCell<std::collections::BTreeSet<usize>>);
+
+impl Model for Counted {
+    type Data = SharedString;
+
+    fn row_count(&self) -> usize {
+        self.0
+    }
+
+    fn row_data(&self, row: usize) -> Option<SharedString> {
+        self.1.borrow_mut().insert(row);
+        (row < self.0).then(|| format!("program-{row}.exe").into())
+    }
+
+    fn model_tracker(&self) -> &dyn slint::ModelTracker {
+        &()
+    }
+}
+
+#[test]
+fn a_long_list_builds_only_what_is_seen() {
+    let fixture = Fixture::new();
+    let entries = Rc::new(Counted(10_000, RefCell::default()));
+    fixture.sheet.set_entries(entries.clone().into());
+    wait(1);
+    fixture.tab_to("Apps to leave out");
+    let asked = entries.1.borrow().len();
+    assert!((6..12).contains(&asked), "{asked}");
+}
+
+#[test]
+fn the_arrow_keys_go_through_a_long_list() {
+    let fixture = Fixture::new();
+    programs(&fixture, 198);
+    fixture.tab_to("Apps to leave out");
+    let page = fixture.sheet.get_scrolled();
+    let entries = fixture.entries();
+    let rows = fixture.rows();
+    let is_right = |index: usize| {
+        let mut found = ElementQuery::from_root(&fixture.sheet)
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all();
+        found.retain(|entry| entry.accessible_item_selected() == Some(true));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].accessible_label().unwrap(), entries[index]);
+        let entry = area_of(&found[0]);
+        // The fade would lie on the last row, so half of the next one is there too.
+        let next = if index == 199 { 0.0 } else { 14.0 };
+        assert!(entry.y >= rows.y, "{index}");
+        assert!(entry.y + 28.0 + next <= rows.y + rows.height, "{index}");
+    };
+    for index in 0..200 {
+        fixture.press(Key::DownArrow);
+        is_right(index);
+    }
+    // There is nothing after it.
+    fixture.press(Key::DownArrow);
+    is_right(199);
+    assert_eq!(fixture.rows_above(), 194.5);
+    assert_eq!(fixture.line_read_out().unwrap(), "program-197.exe");
+
+    for index in (0..199).rev() {
+        fixture.press(Key::UpArrow);
+        is_right(index);
+    }
+    fixture.press(Key::UpArrow);
+    assert_eq!(fixture.line_read_out().unwrap(), "Add an app");
+    assert_eq!(fixture.rows_above(), 0.0);
+    fixture.hold(Key::DownArrow);
+    is_right(3);
+    // Nothing else moved or changed.
+    assert_eq!(fixture.sheet.get_scrolled(), page);
+    assert_eq!(fixture.calls(), [""; 0]);
+}
+
+#[test]
+fn a_new_entry_comes_into_sight() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::long(50);
+    let add = area_of(&fixture.part(AccessibleRole::Button, "Add an app"));
+    let rows = fixture.rows();
+    for _ in 0..5 {
+        fixture.turn(200.0, rows.y + 40.0, -60.0);
+    }
+    assert!(fixture.rows_above() > 10.0);
+    // The line that adds stays where it is.
+    let after = area_of(&fixture.part(AccessibleRole::Button, "Add an app"));
+    assert_eq!(after.y, add.y);
+    fixture.click(add.x + 20.0, add.y + 10.0);
+    let before = fixture.rows_above();
+    fixture.type_text("bad");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.rows_above(), before);
+    // The reason stands directly below what was typed.
+    let reason = area_of(&fixture.part(AccessibleRole::Text, "That is not a name."));
+    assert!(reason.y < add.y + 32.0 && reason.y + reason.height <= fixture.rows().y);
+
+    fixture.select_all();
+    for (name, count) in [("new.exe", 51.0), ("newer.exe", 52.0)] {
+        fixture.type_text(name);
+        fixture.press(Key::Return);
+        assert!(fixture.is_in_sight(name), "{name}");
+        assert_eq!(fixture.rows_above(), count - 5.5);
+        assert!(fixture.is_writing());
+    }
+    assert_eq!(fixture.calls(), ["add bad", "add new.exe", "add newer.exe"]);
+
+    // The seventh entry makes the list one that scrolls.
+    let fixture = Fixture::long(6);
+    write_an_entry(&fixture, "new.exe");
+    fixture.press(Key::Return);
+    assert!(fixture.is_in_sight("new.exe"));
+    assert_eq!(fixture.rows_above(), 1.5);
+}
+
+#[test]
+fn an_open_entry_can_scroll_out_of_sight() {
+    i_slint_backend_testing::init_no_event_loop();
+    let open = || {
+        let fixture = Fixture::long(50);
+        fixture.go_to_entry(Some(3));
+        fixture.press(Key::Return);
+        fixture.press(Key::End);
+        fixture.type_text("x");
+        let rows = fixture.rows();
+        for _ in 0..10 {
+            fixture.turn(200.0, rows.y + 40.0, -60.0);
+        }
+        assert!(fixture.rows_above() > 20.0);
+        // It is cut off with the row that it belongs to.
+        assert!(!fixture.is_writing());
+        assert_eq!(fixture.calls(), [""; 0]);
+        fixture
+    };
+
+    // The next letter brings it back, with all that was typed.
+    let fixture = open();
+    fixture.type_text("y");
+    let field = fixture.part(AccessibleRole::TextInput, "Apps to leave out");
+    assert_eq!(field.accessible_value().unwrap(), "program-1.exexy");
+    let (field, entry) = (area_of(&field), fixture.rows());
+    assert!(field.y > entry.y && field.y + field.height < entry.y + entry.height);
+    fixture.press(Key::Return);
+    let call = "change 3 program-1.exe to program-1.exexy";
+    assert_eq!(fixture.calls(), [call]);
+
+    let fixture = open();
+    fixture.press(Key::Escape);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.calls(), [""; 0]);
+
+    // A click on another one hands it over and opens the one that was clicked.
+    let fixture = open();
+    let entry = area_of(&fixture.find("program-20.exe"));
+    fixture.click(entry.x + 20.0, entry.y + 10.0);
+    assert_eq!(
+        fixture.calls(),
+        ["change 3 program-1.exe to program-1.exex"]
+    );
+    let field = fixture.part(AccessibleRole::TextInput, "Apps to leave out");
+    assert_eq!(field.accessible_value().unwrap(), "program-20.exe");
+    assert_eq!(area_of(&field).y, entry.y + 4.0);
+}
+
+#[test]
+fn the_wheel_goes_on_to_the_page() {
+    let fixture = Fixture::new();
+    programs(&fixture, 28);
+    fixture.resize(480.0, 300.0);
+    let page = || fixture.sheet.get_scrolled();
+    let (x, y) = (200.0, fixture.rows().y + 14.0);
+    // First the list, all the way to its end.
+    let mut notches = 0;
+    while fixture.rows_above() < 24.5 {
+        fixture.turn(x, y, -60.0);
+        notches += 1;
+        assert_eq!(page(), 0.0);
+        assert!(notches < 20);
+    }
+    // Then the page, without a rest.
+    for down in [60.0, 120.0] {
+        fixture.turn(x, y, -60.0);
+        assert_eq!(page(), -down);
+        assert_eq!(fixture.rows_above(), 24.5);
+    }
+
+    // After a rest the list has it again, and at its other end the page.
+    wait(1000);
+    for _ in 0..notches {
+        fixture.turn(x, y, 60.0);
+    }
+    assert_eq!((fixture.rows_above(), page()), (0.0, -120.0));
+    fixture.turn(x, y, 60.0);
+    assert_eq!((fixture.rows_above(), page()), (0.0, -60.0));
+}
+
+#[test]
+fn a_page_that_scrolls_keeps_the_wheel() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::long(30);
+    fixture.resize(480.0, 300.0);
+    let page = || fixture.sheet.get_scrolled();
+    // Above the list, which comes under the pointer.
+    let (x, y) = (200.0, 100.0);
+    for down in [60.0, 120.0, 180.0] {
+        fixture.turn(x, y, -60.0);
+        assert_eq!(page(), -down);
+    }
+    let rows = fixture.rows();
+    assert!(rows.y < y && rows.y + rows.height > y);
+    // Not even at the end of the page.
+    for _ in 0..3 {
+        fixture.turn(x, y, -60.0);
+    }
+    assert_eq!(fixture.rows_above(), 0.0);
+    wait(1000);
+    fixture.turn(x, y, -60.0);
+    assert!(fixture.rows_above() > 1.0);
+
+    // A list that is all there never takes it.
+    let fixture = Fixture::long(6);
+    fixture.resize(480.0, 300.0);
+    fixture.turn(200.0, fixture.rows().y + 40.0, -60.0);
+    assert_eq!(fixture.sheet.get_scrolled(), -60.0);
+}
+
+#[test]
+fn a_key_removes_no_entry_that_is_out_of_sight() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::long(50);
+    fixture.go_to_entry(Some(3));
+    for _ in 0..10 {
+        fixture.turn(200.0, fixture.rows().y + 40.0, -60.0);
+    }
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.calls(), [""; 0]);
+    assert!(fixture.is_in_sight("program-1.exe"));
+    fixture.press(Key::Delete);
+    assert_eq!(fixture.calls(), ["remove 3 program-1.exe"]);
+
+    // The next one is current then, and stays in sight, at the end of the list too.
+    let fixture = Fixture::long(9);
+    fixture.go_to_entry(Some(8));
+    for (removed, next) in [(8, 7), (7, 6), (6, 5), (5, 4)] {
+        fixture.press(Key::Delete);
+        assert_eq!(fixture.calls().len(), 1);
+        assert_eq!(fixture.current(), Some(next));
+        let label = fixture.entries()[next].clone();
+        assert!(fixture.is_in_sight(&label), "after {removed}");
+    }
+    assert_eq!(fixture.rows_above(), 0.0);
+}
+
+#[test]
+fn a_double_click_on_the_half_row_opens_one_entry() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::long(50);
+    let rows = fixture.rows();
+    let y = rows.y + 5.0 * 28.0 + 7.0;
+    fixture.click(rows.x + 40.0, y);
+    assert!(fixture.is_in_sight("program-3.exe"));
+    wait(100);
+    fixture.click(rows.x + 40.0, y);
+    assert_eq!(fixture.calls(), [""; 0]);
+    let field = fixture.part(AccessibleRole::TextInput, "Apps to leave out");
+    assert_eq!(field.accessible_value().unwrap(), "program-3.exe");
+}
+
+#[test]
+fn a_list_that_shrinks_leaves_no_empty_place() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::long(50);
+    fixture.resize(480.0, 900.0);
+    let rows = fixture.rows();
+    // With the mark at the right edge, all the way down.
+    let mut marks = ElementHandle::find_by_element_id(&fixture.sheet, "ScrollMark::mark");
+    let mark = area_of(&marks.next().unwrap());
+    let button = PointerEventButton::Left;
+    let position = LogicalPosition::new(mark.x + 1.0, mark.y + 5.0);
+    fixture.send(WindowEvent::PointerMoved { position });
+    fixture.send(WindowEvent::PointerPressed { position, button });
+    let position = LogicalPosition::new(mark.x + 1.0, rows.y + rows.height);
+    fixture.send(WindowEvent::PointerMoved { position });
+    fixture.send(WindowEvent::PointerReleased { position, button });
+    assert_eq!(fixture.rows_above(), 44.5);
+    for (left, above) in [(8, 2.5), (7, 1.5), (6, 0.0), (1, 0.0)] {
+        while fixture.entries.row_count() > left {
+            fixture.entries.remove(0);
+        }
+        wait(1);
+        assert_eq!(fixture.rows_above(), above, "{left}");
+    }
+}
+
 struct Screen(Rc<MinimalSoftwareWindow>);
 
 impl Platform for Screen {
@@ -3201,7 +3568,7 @@ fn pictures() {
     };
 
     type Set<'a> = &'a dyn Fn(&Fixture);
-    let states: [(&str, u32, Set); 22] = [
+    let states: [(&str, u32, Set); 23] = [
         ("rest", 440, &|_| ()),
         ("hover", 440, &|fixture| {
             fixture.move_to(90.0, 18.0);
@@ -3242,28 +3609,26 @@ fn pictures() {
             }
             fixture.press(Key::Escape);
         }),
-        ("list", 440, &|fixture| {
-            fixture.tab_to("Apps to leave out");
-            fixture.press(Key::DownArrow);
-        }),
         ("list-writing", 440, &|fixture| {
-            fixture.tab_to("Apps to leave out");
-            fixture.press(Key::DownArrow);
-            fixture.press(Key::DownArrow);
-            fixture.press(Key::Return);
-            fixture.type_text("bad");
+            write_an_entry(fixture, "bad");
             fixture.press(Key::Return);
         }),
         ("list-open", 440, &|fixture| {
-            fixture.tab_to("Apps to leave out");
+            fixture.go_to_entry(Some(0));
             fixture.press(Key::Return);
             fixture.press(Key::End);
         }),
-        ("list-high", 440, &|fixture| {
-            for index in 0..10 {
-                fixture.entries.push(format!("program-{index}.exe").into());
-            }
+        ("list-3", 440, &|fixture| {
+            programs(fixture, 1);
+            fixture.go_to_entry(Some(1));
+        }),
+        ("list-7", 440, &|fixture| {
+            programs(fixture, 5);
             fixture.tab_to("Apps to leave out");
+        }),
+        ("list-200", 440, &|fixture| {
+            programs(fixture, 198);
+            fixture.go_to_entry(Some(90));
         }),
         ("button", 440, &|fixture| {
             fixture.tab_to("Compact the history file")
