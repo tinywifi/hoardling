@@ -667,12 +667,14 @@ fn backup_while_writing_opens() {
             }
         });
         let _end = SetAtTheEnd(&done);
+        // Windows allows no question mark in a name.
+        let odd = if cfg!(windows) { "#%20" } else { "#?%20" };
         for n in 0..5 {
-            let to = dir.path().join(format!("backup {n} #?%20.db"));
+            let to = dir.path().join(format!("backup {n} {odd}.db"));
             store.backup(&to).unwrap();
             let clips = check_backup(&to, None).unwrap();
             assert!(clips >= 500);
-            assert!(!files(dir.path()).contains(&format!("backup {n} #?%20.db-wal")));
+            assert!(!files(dir.path()).contains(&format!("backup {n} {odd}.db-wal")));
             let copy = open(&to);
             assert_eq!(copy.recent(100_000, None).unwrap().len() as u64, clips);
             assert_eq!(find(&copy, "before 77"), ["before 77"]);
