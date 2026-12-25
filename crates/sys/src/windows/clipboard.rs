@@ -436,8 +436,9 @@ fn take(
         if !has_address && !is_wanted {
             continue;
         }
-        let is_late = started.elapsed() > ENOUGH_AFTER && lock(arrived).is_enough();
-        if is_late || cancelled.load(Ordering::SeqCst) {
+        // Without the address every page rule would refuse the copy.
+        let is_late = !has_address && started.elapsed() > ENOUGH_AFTER;
+        if is_late && lock(arrived).is_enough() || cancelled.load(Ordering::SeqCst) {
             break;
         }
         let found = first_usable(&ways, left, ids);

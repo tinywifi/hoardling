@@ -680,6 +680,29 @@ fn after_a_second_nothing_more_is_asked_of_a_copy_with_a_text() {
 }
 
 #[test]
+fn a_slow_text_does_not_hide_that_there_is_no_address() {
+    let _turn = serial();
+    let [html, rtf] = ["HTML Format", "Rich Text Format"].map(format_id);
+    let cells = b"Version:0.9\r\n<!--StartFragment-->cells<!--EndFragment-->\0";
+    let items = vec![
+        (CF_UNICODETEXT, utf16z("cells")),
+        (html, cells.to_vec()),
+        (rtf, b"{\\rtf1 cells}".to_vec()),
+    ];
+    let takes = |id| Duration::from_millis(if id == CF_UNICODETEXT { 1200 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    let with = Fields {
+        address: true,
+        ..Fields::default()
+    };
+    let copied = clipboard::read(&|_| Wanted::All, with).unwrap().unwrap();
+    assert_eq!(copied.source.page_address, Seen::Missing);
+    assert_eq!(names(&copied.capture), ["text/plain", "text/html"]);
+    assert_eq!(copied.missing, ["text/rtf"]);
+    assert_eq!(owner.asked(), [CF_UNICODETEXT, html]);
+}
+
+#[test]
 fn a_program_that_does_not_answer_is_named_as_the_reason() {
     let _turn = serial();
     let items = vec![(CF_UNICODETEXT, utf16z("never"))];
