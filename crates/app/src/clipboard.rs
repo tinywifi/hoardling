@@ -10,7 +10,8 @@ use std::{io, thread};
 const TRIES: u32 = 5;
 const PAUSE: Duration = Duration::from_millis(10);
 // Many programs put one copy on the clipboard twice, and the copy fails for them if somebody reads
-// it in between. On Windows 28 of 40 copies failed without a wait, 23 with 20 ms and none with 50.
+// it in between. Of 40 copies made one right after the other on Windows, 28 failed without a wait,
+// 23 with 20 ms and none with 50.
 const SETTLE: Duration = Duration::from_millis(50);
 // A call that took this long has waited for the other program itself.
 const LONG: Duration = Duration::from_secs(1);
