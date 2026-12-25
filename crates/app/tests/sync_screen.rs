@@ -558,9 +558,7 @@ fn offer(fixture: &Fixture) {
     };
     let data = fixture.sheet.global::<Syncing>();
     data.set_addresses_label(fixture.home.lang.say("sync.screen.addresses", &[]).into());
-    data.set_addresses(model(
-        offer.addresses.into_iter().map(Into::into).collect(),
-    ));
+    data.set_addresses(model(offer.addresses.into_iter().map(Into::into).collect()));
     data.set_port_shown(offer.port.into());
     data.set_code_shown(offer.code.into());
     data.set_offer_hint(hint.into());
@@ -605,10 +603,7 @@ fn typing_keeps_a_wrong_address_and_pairs_only_when_all_is_there() {
     fixture.press(Key::Tab);
     fixture.type_text("48271930");
     fixture.press(Key::Tab);
-    assert_eq!(
-        fixture.calls(),
-        ["typed Port 49731", "typed Code 48271930"]
-    );
+    assert_eq!(fixture.calls(), ["typed Port 49731", "typed Code 48271930"]);
     let pair = fixture.part(AccessibleRole::Button, "Pair");
     assert_eq!(pair.accessible_enabled(), Some(false));
     data.set_join_locked(false);
@@ -677,8 +672,12 @@ fn send_to_names_what_stays_and_esc_cancels_a_send() {
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), [format!("anyway {}", fixture.id(0))]);
 
-    let sending =
-        sync_view::sending(&fixture.home.lang, &fixture.home.peers, &fixture.home.ids[0]).unwrap();
+    let sending = sync_view::sending(
+        &fixture.home.lang,
+        &fixture.home.peers,
+        &fixture.home.ids[0],
+    )
+    .unwrap();
     data.set_sending(sending.into());
     fixture.show(SyncPage::Sending);
     fixture.press(Key::Escape);
@@ -866,7 +865,10 @@ fn pictures() {
                 fixture.show(page);
                 settle(&screen);
                 let percent = scale * 100;
-                save(&screen, folder.join(format!("{state}-{theme}-{percent}.png")));
+                save(
+                    &screen,
+                    folder.join(format!("{state}-{theme}-{percent}.png")),
+                );
                 fixture.sheet.hide().unwrap();
             }
         }

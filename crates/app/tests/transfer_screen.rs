@@ -190,7 +190,8 @@ impl Fixture {
         let sheet = Sheet::new().unwrap();
         texts(&sheet, &lang);
         let data = sheet.global::<Transfer>();
-        let (lines, proposed, why) = backups(&lang, files(SystemTime::now()), SystemTime::now(), false);
+        let (lines, proposed, why) =
+            backups(&lang, files(SystemTime::now()), SystemTime::now(), false);
         let lines = Rc::new(VecModel::from(lines));
         data.set_backups(lines.clone().into());
         data.set_proposed(proposed);
@@ -218,7 +219,9 @@ impl Fixture {
         log!(on_write, || "write");
         log!(on_other_file, || "other-file");
         log!(on_ask_restore, |id| format!("ask {id}"));
-        log!(on_restore, |id, password| format!("restore {id} [{password}]"));
+        log!(on_restore, |id, password| format!(
+            "restore {id} [{password}]"
+        ));
         log!(on_set_every, |index| format!("every {index}"));
         log!(on_choose_folder, || "folder");
         log!(on_set_keep, |keep| format!("keep {keep}"));
@@ -443,7 +446,10 @@ fn a_backup_is_chosen_by_its_path_and_a_broken_one_cannot_be() {
     let rows = fixture.all(AccessibleRole::ListItem);
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[2].accessible_enabled(), Some(false));
-    assert_eq!(rows[2].accessible_description().unwrap(), "cannot be opened");
+    assert_eq!(
+        rows[2].accessible_description().unwrap(),
+        "cannot be opened"
+    );
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), [format!("ask {}", fixture.id(0))]);
     fixture.press(Key::DownArrow);
@@ -558,7 +564,10 @@ fn no_backups_says_what_to_do() {
         fixture.lines.remove(0);
     }
     let restore = transfer_view::restore_list(&fixture.lang, Vec::new(), SystemTime::now());
-    fixture.sheet.global::<Transfer>().set_why(restore.why.into());
+    fixture
+        .sheet
+        .global::<Transfer>()
+        .set_why(restore.why.into());
     fixture.show(TransferPage::Restore);
     assert!(fixture.reads("No backups were found."));
     assert_eq!(fixture.focused(), "Choose another file\u{2026}");
@@ -647,7 +656,9 @@ fn pictures() {
                         data.set_back_help(words(lang, "done", ""));
                     }
                     "failed" => {
-                        data.set_lines(strings(Import::Failed(Failure::DittoEncrypted).lines(lang)));
+                        data.set_lines(strings(
+                            Import::Failed(Failure::DittoEncrypted).lines(lang),
+                        ));
                         data.set_back_help(words(lang, "done", ""));
                     }
                     "export" => export(&fixture, Form::Hoard),
@@ -661,8 +672,11 @@ fn pictures() {
                         }
                     }
                     "confirm" | "confirm-password" => {
-                        let restore =
-                            transfer_view::restore_list(lang, files(SystemTime::now()), SystemTime::now());
+                        let restore = transfer_view::restore_list(
+                            lang,
+                            files(SystemTime::now()),
+                            SystemTime::now(),
+                        );
                         data.set_lines(strings(transfer_view::restore_question(
                             lang,
                             &restore.rows[1],
@@ -675,7 +689,10 @@ fn pictures() {
                 }
                 fixture.show(page);
                 let percent = scale * 100;
-                save(&screen, folder.join(format!("{state}-{theme}-{percent}.png")));
+                save(
+                    &screen,
+                    folder.join(format!("{state}-{theme}-{percent}.png")),
+                );
                 fixture.sheet.hide().unwrap();
             }
         }
