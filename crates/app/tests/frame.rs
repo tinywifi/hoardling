@@ -401,6 +401,14 @@ fn a_clip_command_does_nothing_on_a_screen() {
 }
 
 #[test]
+fn no_clip_is_marked_while_a_screen_is_shown() {
+    let app = App::open_with(&["one"]);
+    assert_eq!(app.view.marked().clips.len(), 1);
+    app.go(Screen::Rules);
+    assert!(app.view.marked().clips.is_empty());
+}
+
+#[test]
 fn a_command_that_is_not_built_is_not_offered() {
     let app = App::open_with(&["one"]);
     app.press('>');

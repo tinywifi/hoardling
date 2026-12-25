@@ -1446,9 +1446,10 @@ impl View {
         true
     }
 
-    /// The clips that a command for the list works on.
+    /// The clips that a command for the list works on. None while a screen is in front of them.
     pub fn marked(&self) -> Here {
-        let row = self.window().and_then(|window| {
+        let list = self.window().filter(|_| self.shown() == Screen::Clips);
+        let row = list.and_then(|window| {
             let rows = self.rows.borrow();
             rows.get(selected(&window)).cloned()
         });
