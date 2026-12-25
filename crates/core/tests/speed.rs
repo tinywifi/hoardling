@@ -1,4 +1,12 @@
-use hoardling_core::{Capture, CleanUp, ClipId, Format, Origin, Pin, Query, Store};
+use hoardling_core::archive::{ArchiveError, Reader};
+use hoardling_core::{
+    Capture, CleanUp, ClipId, Clips, Format, Incoming, Origin, Pin, Query, Store, check_backup,
+    restore,
+};
+use std::fs::{self, File};
+use std::io::BufReader;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -198,4 +206,180 @@ fn list_and_search_speed() {
         store.compact(1000).unwrap() != CleanUp::Done
     });
     assert_eq!(store.recent(1000, None).unwrap().len(), 60);
+}
+
+fn random_clip(random: &mut impl FnMut() -> u64, i: i64) -> Capture {
+    let n = match i % 100 {
+        0 => 8 * 1024,
+        r => 40 + 3 * r as usize,
+    };
+    let mut text = format!("{i} ");
+    while text.len() < n {
+        text.push_str(&format!("w{:x} ", random() % 5000 * 2654435761 % 99991));
+    }
+    clip(text, format!("app{}.exe", random() % 20), NOW + i * 1000)
+}
+
+// The most memory that this process ever had, where the system tells it.
+fn peak() -> String {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find(|line| line.starts_with("VmHWM"));
+    line.unwrap_or("unknown").replace("VmHWM:", "peak memory")
+}
+
+// While an import runs, nobody else can write, and it can only be cancelled when
+// it asks.
+fn import<E: std::fmt::Debug>(
+    name: &str,
+    store: &mut Store,
+    read: impl FnMut(&mut Clips<'_>) -> Result<(), E>,
+) {
+    let mut asked = Instant::now();
+    let mut pauses = Vec::new();
+    let started = Instant::now();
+    let outcome = store.import(read, |_| {
+        pauses.push(asked.elapsed());
+        asked = Instant::now();
+        true
+    });
+    let (took, last) = (started.elapsed(), asked.elapsed());
+    let (outcome, longest) = (outcome.unwrap(), pauses.iter().max());
+    println!(
+        "{name:<22} {took:?}, {} new, {} merged, longest between two questions {longest:?}, \
+         after the last one {last:?}, {}",
+        outcome.added,
+        outcome.merged,
+        peak()
+    );
+}
+
+#[test]
+#[ignore]
+fn transfer_speed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let open = |name: &str| Store::open(&path(name)).unwrap().store;
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let once = |name: &str, t: Instant| println!("{name:<22} {:?}", t.elapsed());
+    let mut store = open("speed.db");
+    let many = CLIPS * 6 / 5;
+    // Every sixth date is left for the clips that come later.
+    let mut fill = |store: &mut Store, name: &str, sixth: bool| {
+        import(name, store, |each| {
+            (0..many).filter(|i| (i % 6 == 0) == sixth).all(|i| {
+                each(Ok(Incoming {
+                    capture: random_clip(&mut random, i),
+                    group: vec![format!("group {}", i % 7)],
+                    keep: i % 5 == 0,
+                    title: None,
+                }))
+            });
+            Ok::<(), ()>(())
+        });
+    };
+    fill(&mut store, "import 100,000", false);
+    let mut other = open("other.db");
+    fill(&mut other, "import 20,000", true);
+
+    let ids: Vec<ClipId> = other
+        .recent(20_000, None)
+        .unwrap()
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    let t = Instant::now();
+    let written = other
+        .export(&ids, File::create(path("export")).unwrap())
+        .unwrap();
+    println!(
+        "{written} clips, {} bytes",
+        fs::metadata(path("export")).unwrap().len()
+    );
+    once("export 20,000", t);
+    let read = |each: &mut Clips<'_>| {
+        for entry in Reader::new(BufReader::new(File::open(path("export")).unwrap()))? {
+            if !each(Ok(entry?.into())) {
+                break;
+            }
+        }
+        Ok::<(), ArchiveError>(())
+    };
+    import("the export, into none", &mut open("empty.db"), read);
+    import("the export, between", &mut store, read);
+    let mut n = many;
+    let add = |store: &mut Store, n: i64| {
+        let t = Instant::now();
+        store
+            .add(&clip(format!("copied {n}"), "x".into(), NOW + n * 1000))
+            .unwrap();
+        t.elapsed()
+    };
+    let mut adds: Vec<Duration> = (0..200)
+        .map(|_| {
+            n += 1;
+            add(&mut store, n)
+        })
+        .collect();
+    println!("the first add after it {:?}", adds[0]);
+    adds.sort();
+    println!(
+        "200 adds after it      middle {:?}, slowest {:?}",
+        adds[100], adds[199]
+    );
+    import("the export, again", &mut store, read);
+    let steps = Instant::now();
+    in_steps("compact after it", || {
+        store.compact(1000).unwrap() != CleanUp::Done
+    });
+    once("all of them", steps);
+
+    // Somebody copies something every few milliseconds during a backup.
+    let mut writer = open("speed.db");
+    let done = AtomicBool::new(false);
+    let mut adds = thread::scope(|s| {
+        let adds = s.spawn(|| {
+            let mut adds = Vec::new();
+            while !done.load(Ordering::Relaxed) {
+                n += 1;
+                adds.push(add(&mut writer, n));
+                thread::sleep(Duration::from_millis(5));
+            }
+            adds
+        });
+        let t = Instant::now();
+        store.backup(&path("backup.db")).unwrap();
+        once("backup", t);
+        done.store(true, Ordering::Relaxed);
+        adds.join().unwrap()
+    });
+    adds.sort();
+    println!(
+        "{} adds during it     middle {:?}, slowest {:?}, {} MB",
+        adds.len(),
+        adds[adds.len() / 2],
+        adds[adds.len() - 1],
+        fs::metadata(path("backup.db")).unwrap().len() >> 20
+    );
+    let t = Instant::now();
+    let clips = check_backup(&path("backup.db"), None).unwrap();
+    once(&format!("check {clips} clips"), t);
+    #[cfg(feature = "ditto")]
+    {
+        let mut new = open("merged.db");
+        let t = Instant::now();
+        let db = hoardling_core::merge::open(&path("backup.db"), None, &new).unwrap();
+        once("open another history", t);
+        import("another history", &mut new, |each| db.clips(each));
+    }
+    drop((store, writer));
+    let t = Instant::now();
+    restore(&path("backup.db"), None, &path("speed.db")).unwrap();
+    once("restore", t);
+    println!("{}", peak());
 }
