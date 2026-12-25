@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use hoardling::cues::{hints, is_code, row_keys, set_age, several_files, spans, wrap_code};
+use hoardling::cues::{file_row, hints, is_code, row_keys, set_age, spans, wrap_code};
 use hoardling::direction::is_rtl;
 use hoardling::keymap::Keymap;
 use hoardling::{ClipRow, MainWindow, PreviewData, PreviewFile, PreviewKind, Span, Theme};
@@ -254,7 +254,7 @@ fn sample_clips(count: usize) -> Vec<Clip> {
         files(
             "File Explorer",
             &[
-                ("lease-2027-signed.pdf", "D:\\Flat\\Contracts"),
+                ("lease-2027-signed-by-everyone.pdf", "D:\\Flat\\Contracts"),
                 ("inventory.xlsx", "D:\\Flat\\Contracts"),
                 ("meter readings.txt", "D:\\Flat\\Contracts"),
                 ("hallway.jpg", "D:\\Flat\\Photos before moving in"),
@@ -455,8 +455,9 @@ fn files(source: &str, files: &[(&str, &str)]) -> Clip {
         [] => String::new(),
     };
     let detail = format!("{} files", files.len());
-    let mut clip = clip(PreviewKind::Files, source, &line, detail);
-    clip.row.several = several_files(&line);
+    let (name, more) = file_row(&line);
+    let mut clip = clip(PreviewKind::Files, source, name, detail);
+    clip.row.more = more.into();
     let files = files.iter().map(|(name, folder)| PreviewFile {
         name: (*name).into(),
         folder: (*folder).into(),

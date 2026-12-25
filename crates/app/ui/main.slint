@@ -28,8 +28,8 @@ export struct ClipRow {
     kind: PreviewKind,
     // Of a clip that is one.
     colour: color,
-    // A clip of files that holds more than one.
-    several: bool,
+    // Of a clip of files, how many there are besides the one in `line`: "4", "20+", or empty.
+    more: string,
     pinned: bool,
     // The first of the kept clips, or the first one after them. The app sets it, so that no row has
     // to ask for the one before it.
@@ -396,6 +396,7 @@ component Clip inherits Rectangle {
     callback chosen();
 
     property <bool> code: root.data.kind == PreviewKind.code;
+    property <bool> several: !root.data.more.is-empty;
     property <color> ink: root.selected ? Theme.on-accent : Theme.text;
     property <color> age-ink: root.selected ? Theme.on-accent : root.data.marked ? Theme.text : Theme.quiet;
 
@@ -514,13 +515,13 @@ component Clip inherits Rectangle {
             alignment: center;
             sheets := Mark {
                 Sheet {
-                    x: root.data.several ? 1px : 2px;
-                    y: root.data.several ? 2px : 1px;
+                    x: root.several ? 1px : 2px;
+                    y: root.several ? 2px : 1px;
                     ink: root.age-ink;
                 }
 
                 // Only what the first one leaves to see.
-                if root.data.several: behind := Rectangle {
+                if root.several: behind := Rectangle {
                     Rectangle {
                         x: 4px;
                         y: 0;
@@ -547,6 +548,16 @@ component Clip inherits Rectangle {
             font-family: root.code ? Theme.code-font : "";
             font-size: root.code ? Theme.code : Theme.body;
             horizontal-stretch: 1;
+            // The number stands right behind the name.
+            max-width: root.several ? self.preferred-width : 100000px;
+        }
+
+        if root.several: more := QuietLabel {
+            accessible-role: none;
+            text: "+" + root.data.more;
+            color: root.age-ink;
+            font-weight: root.age-weight;
+            width: self.preferred-width;
         }
     }
 
@@ -1046,7 +1057,7 @@ export component MainWindow inherits Window {
     }
 
     pure function label-of(clip: ClipRow) -> string {
-        let line = clip.kind == PreviewKind.image ? @tr("Image, {}", clip.line) : clip.line;
+        let line = clip.kind == PreviewKind.image ? @tr("Image, {}", clip.line) : clip.more.is-empty ? clip.line : @tr("{} and {} more", clip.line, clip.more);
         if clip.pinned {
             return @tr("{}, {}, kept", line, clip.spoken-age);
         }

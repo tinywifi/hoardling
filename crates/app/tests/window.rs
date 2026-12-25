@@ -1630,9 +1630,55 @@ fn only_colours_and_files_have_a_mark() {
     fixture.set_rows(vec![of_kind(Colour)]);
     assert_eq!(marks(), (1, 0, 0));
     let mut several = of_kind(Files);
-    several.several = true;
+    several.more = "4".into();
     fixture.set_rows(vec![of_kind(Files), several]);
     assert_eq!(marks(), (0, 2, 1));
+}
+
+#[test]
+fn the_number_of_files_is_never_cut() {
+    let files = |name: &str, more: &str| ClipRow {
+        line: name.into(),
+        more: more.into(),
+        spoken_age: "3 minutes ago".into(),
+        ..of_kind(PreviewKind::Files)
+    };
+    let long = "the-lease-that-everyone-who-lives-in-this-flat-has-signed.pdf";
+    let fixture = Fixture::new(vec![
+        files("lease.pdf", "20+"),
+        files(long, "20+"),
+        files("lease.pdf", ""),
+    ]);
+    let places = |id: &str| -> Vec<(f32, f32)> {
+        let found = ElementHandle::find_by_element_id(&fixture.window, id);
+        let place = |element: ElementHandle| {
+            let x = element.absolute_position().x;
+            (x, x + element.size().width)
+        };
+        found.map(place).collect()
+    };
+    for width in [480.0, 720.0] {
+        fixture.send(WindowEvent::Resized {
+            size: LogicalSize::new(width, 440.0),
+        });
+        let (names, counts) = (places("Clip::line"), places("Clip::more"));
+        let [short, cut] = counts[..] else {
+            panic!("{counts:?}")
+        };
+        // Right behind a short name, and at the end of the row behind a long one.
+        assert!(short.0 > names[0].1 && short.0 < names[0].1 + 12.0);
+        assert!(
+            cut.0 > names[1].1 && near(cut.1, names[2].1),
+            "{cut:?} {names:?}"
+        );
+        // The layout rounds to whole pixels.
+        assert!(near(cut.1 - cut.0, short.1 - short.0), "{counts:?}");
+    }
+
+    let rows = fixture.built_rows();
+    let heard = |row: usize| rows[row].accessible_label().unwrap();
+    assert_eq!(heard(0), "lease.pdf and 20+ more, 3 minutes ago");
+    assert_eq!(heard(2), "lease.pdf, 3 minutes ago");
 }
 
 #[test]

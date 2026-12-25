@@ -308,12 +308,13 @@ fn is_snake_case(word: &str) -> bool {
     })
 }
 
-/// Whether the row of a clip of files names more than one, as in "lease.pdf and 4 more".
-pub fn several_files(line: &str) -> bool {
-    let count = line
-        .strip_suffix(" more")
-        .and_then(|l| l.rsplit_once(" and "));
-    count.is_some_and(|(_, n)| n.trim_end_matches('+').parse::<usize>().is_ok())
+/// The `line` and the `more` of a row, from what the history says about a clip of files: "lease.pdf and
+/// 4 more", or the name alone.
+pub fn file_row(line: &str) -> (&str, &str) {
+    line.strip_suffix(" more")
+        .and_then(|l| l.rsplit_once(" and "))
+        .filter(|(_, n)| n.trim_end_matches('+').parse::<usize>().is_ok())
+        .unwrap_or((line, ""))
 }
 
 #[cfg(test)]
@@ -500,15 +501,15 @@ mod tests {
     }
 
     #[test]
-    fn file_rows_tell_one_from_several() {
-        for (line, several) in [
-            ("lease.pdf and 4 more", true),
-            ("a and b.txt and 20+ more", true),
-            ("lease.pdf", false),
-            ("once and more", false),
-            ("", false),
+    fn file_rows_give_their_first_name_and_a_number() {
+        for (line, name, more) in [
+            ("lease.pdf and 4 more", "lease.pdf", "4"),
+            ("a and b.txt and 20+ more", "a and b.txt", "20+"),
+            ("lease.pdf", "lease.pdf", ""),
+            ("once and more", "once and more", ""),
+            ("", "", ""),
         ] {
-            assert_eq!(several_files(line), several, "{line}");
+            assert_eq!(file_row(line), (name, more), "{line}");
         }
     }
 }
