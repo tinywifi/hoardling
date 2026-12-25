@@ -263,6 +263,37 @@ fn previews_are_made_from_the_stored_clip() {
 }
 
 #[test]
+fn a_paste_does_not_wait_for_a_preview() {
+    let mut png = Vec::new();
+    let (width, height) = (5000, 5000);
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&vec![9; 100_000_000]).unwrap();
+    writer.finish().unwrap();
+
+    let worker = Worker::new(&Settings::default());
+    worker.store(&[("image/png", &png)]);
+    let id = worker.list("")[0].id;
+    worker.send(Job::Preview { id, room: ROOM });
+    worker.send(paste(id, false));
+    assert!(matches!(worker.next(), Reply::Ready(..)));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(matches!(worker.next(), Reply::Preview(of, _) if of == id));
+
+    // One that is no longer wanted does not come back.
+    worker.store(&[("text/plain", b"one")]);
+    let text = worker.list("")[0].id;
+    worker.send(Job::Preview { id, room: ROOM });
+    thread::sleep(Duration::from_millis(50));
+    worker.send(Job::Preview {
+        id: text,
+        room: ROOM,
+    });
+    assert!(matches!(worker.next(), Reply::Preview(of, _) if of == text));
+}
+
+#[test]
 fn everything_copied_before_the_end_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");

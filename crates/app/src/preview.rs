@@ -9,6 +9,8 @@ use std::io::Cursor;
 const LONGEST_TEXT: usize = 16 * 1024;
 const MOST_FILES: usize = 1000;
 const MOST_PIXELS: u64 = 100_000_000;
+// Between two questions whether to stop, which take a few milliseconds of work on a wide image.
+const ROWS_AT_ONCE: usize = 100;
 
 /// What the window shows of a clip. The worker makes it, so that a large image never holds up the
 /// window.
@@ -37,19 +39,24 @@ pub struct File {
 }
 
 impl Preview {
-    /// Images are scaled down to fit into `room`, in pixels.
-    pub fn of(formats: Vec<Format>, room: (u32, u32)) -> Preview {
+    /// Images are scaled down to fit into `room`, in pixels. That can take a second, so `stop` is
+    /// asked again and again, and ends it with `None`.
+    pub fn of(
+        formats: Vec<Format>,
+        room: (u32, u32),
+        stop: impl FnMut() -> bool,
+    ) -> Option<Preview> {
         let clip = Capture {
             formats,
             source_app: None,
             at: 0,
         };
-        match clip.kind() {
+        Some(match clip.kind() {
             Kind::Text => text(&data(&clip, "text/plain")),
             Kind::Files => files(&data(&clip, "text/uri-list")),
-            Kind::Image => image(&clip, room),
+            Kind::Image => return image(&clip, room, stop),
             Kind::Other => Preview::default(),
-        }
+        })
     }
 }
 
@@ -120,20 +127,31 @@ fn file(uri: &str) -> File {
     }
 }
 
-fn image(clip: &Capture, room: (u32, u32)) -> Preview {
+fn image(clip: &Capture, room: (u32, u32), mut stop: impl FnMut() -> bool) -> Option<Preview> {
     let found = clip.formats.iter().find(|f| f.name == "image/png");
-    match found.and_then(|png| shrink(&png.data, room)) {
-        Some((pixels, width, height)) => Preview {
+    let mut stopped = false;
+    let shrunk = found.and_then(|png| {
+        shrink(&png.data, room, || {
+            stopped = stop();
+            stopped
+        })
+    });
+    match shrunk {
+        Some((pixels, width, height)) => Some(Preview {
             size: format!("{width} × {height}"),
             content: Content::Image(pixels),
-        },
-        None => Preview::default(),
+        }),
+        None => (!stopped).then(Preview::default),
     }
 }
 
 // Goes row by row, so that a large screenshot is never in memory as a whole. Each pixel is the
 // average of the area it stands for.
-fn shrink(png: &[u8], room: (u32, u32)) -> Option<(SharedPixelBuffer<Rgba8Pixel>, u32, u32)> {
+fn shrink(
+    png: &[u8],
+    room: (u32, u32),
+    mut stop: impl FnMut() -> bool,
+) -> Option<(SharedPixelBuffer<Rgba8Pixel>, u32, u32)> {
     let mut decoder = png::Decoder::new(Cursor::new(png));
     decoder.set_transformations(Transformations::normalize_to_color8() | Transformations::ALPHA);
     let mut reader = decoder.read_info().ok()?;
@@ -175,6 +193,7 @@ fn shrink(png: &[u8], room: (u32, u32)) -> Option<(SharedPixelBuffer<Rgba8Pixel>
 
     if reader.info().interlaced {
         // Its rows come in seven passes, so this kind has to be decoded in one go.
+        // shortcut: it cannot be stopped. Read it pass by pass if such images turn out to be common.
         let mut whole = vec![0; reader.output_buffer_size()?];
         let length = reader.next_frame(&mut whole).ok()?.line_size;
         for (y, row) in whole.chunks_exact(length).enumerate() {
@@ -182,6 +201,9 @@ fn shrink(png: &[u8], room: (u32, u32)) -> Option<(SharedPixelBuffer<Rgba8Pixel>
         }
     } else {
         for y in 0..height as usize {
+            if y % ROWS_AT_ONCE == 0 && stop() {
+                return None;
+            }
             add(y, reader.next_row().ok()??.data());
         }
     }
@@ -204,7 +226,7 @@ mod tests {
             name: name.into(),
             data: data.to_vec(),
         };
-        Preview::of(vec![format], (1000, 500))
+        Preview::of(vec![format], (1000, 500), || false).unwrap()
     }
 
     fn png(width: u32, height: u32, colour: png::ColorType, pixels: &[u8]) -> Vec<u8> {
@@ -334,10 +356,26 @@ mod tests {
     }
 
     #[test]
+    fn a_large_image_can_be_stopped() {
+        let data = png(1, 1000, png::ColorType::Grayscale, &[7; 1000]);
+        let format = Format {
+            name: "image/png".into(),
+            data,
+        };
+        let mut asked = 0;
+        let preview = Preview::of(vec![format], (1000, 500), || {
+            asked += 1;
+            asked == 3
+        });
+        assert!(preview.is_none());
+        assert_eq!(asked, 3);
+    }
+
+    #[test]
     fn unknown_formats_show_nothing() {
         assert!(matches!(clip("win:Odd", b"abc").content, Content::Nothing));
         assert!(matches!(
-            Preview::of(Vec::new(), (1, 1)).content,
+            Preview::of(Vec::new(), (1, 1), || true).unwrap().content,
             Content::Nothing
         ));
     }

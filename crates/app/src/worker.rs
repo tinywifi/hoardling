@@ -147,6 +147,17 @@ impl<F: Fn(Reply)> Worker<F> {
                 Job::Expire => self.tidy.apply_limits(now),
                 _ => self.tidy.disturbed(now),
             }
+            if let Job::Preview { id, room } = job {
+                let waits = || {
+                    waiting.extend(queue.try_iter());
+                    !waiting.is_empty()
+                };
+                let made = self.preview(id, room, waits);
+                if !made && !waiting.iter().any(is_preview) {
+                    waiting.push_back(Job::Preview { id, room });
+                }
+                continue;
+            }
             if let Err(e) = self.work(job) {
                 (self.reply)(Reply::Problem(e.to_string()));
             }
@@ -180,11 +191,6 @@ impl<F: Fn(Reply)> Worker<F> {
                 });
                 Ok(())
             }
-            Job::Preview { id, room } => {
-                let preview = Preview::of(self.store.formats(id)?, room);
-                (self.reply)(Reply::Preview(id, preview));
-                Ok(())
-            }
             Job::Paste { id, plain, aim } => self.paste(id, plain, aim),
             Job::Delete(ids) => {
                 let deleted = self.store.delete(&ids);
@@ -193,8 +199,24 @@ impl<F: Fn(Reply)> Worker<F> {
                 deleted.map(drop)
             }
             // `run` has dealt with these.
-            Job::Expire | Job::Stop => Ok(()),
+            Job::Preview { .. } | Job::Expire | Job::Stop => Ok(()),
         }
+    }
+
+    /// `false` when it was left for something that `waits`. It has to be made after that.
+    fn preview(&self, id: ClipId, room: (u32, u32), waits: impl FnMut() -> bool) -> bool {
+        let preview = match self.store.formats(id) {
+            Ok(formats) => Preview::of(formats, room, waits),
+            Err(e) => {
+                (self.reply)(Reply::Problem(e.to_string()));
+                return true;
+            }
+        };
+        let made = preview.is_some();
+        if let Some(preview) = preview {
+            (self.reply)(Reply::Preview(id, preview));
+        }
+        made
     }
 
     fn capture(&mut self, clip: Capture) {
@@ -301,9 +323,12 @@ fn next(queue: &Receiver<Job>, due: Option<Instant>) -> Result<Job, RecvTimeoutE
     }
 }
 
+fn is_preview(job: &Job) -> bool {
+    matches!(job, Job::Preview { .. })
+}
+
 fn is_outdated(job: &Job, later: &VecDeque<Job>) -> bool {
     let is_list = |job: &Job| matches!(job, Job::List { .. });
-    let is_preview = |job: &Job| matches!(job, Job::Preview { .. });
     is_list(job) && later.iter().any(is_list) || is_preview(job) && later.iter().any(is_preview)
 }
 
