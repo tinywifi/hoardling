@@ -1158,6 +1158,7 @@ export component RulesScreen inherits Rectangle {
         calm := Calm {
             x: line.x + line.width;
             width: parent.width - self.x;
+            keys-go-on: true;
 
             flick := Flickable {
                 // The labels are as far in as the text of a preview.

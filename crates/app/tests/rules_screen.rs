@@ -2759,6 +2759,45 @@ fn a_second_delete_spares_the_next_rule() {
 }
 
 #[test]
+fn a_quick_writer_loses_no_enter() {
+    let fixture = Fixture::new(Settings::default());
+    for pause in [150, 200, 240] {
+        fixture.change_elsewhere(Settings::default());
+        fixture.enter("apps");
+        fixture.press(Key::Return);
+        let quick = |key: SharedString| {
+            wait(pause);
+            fixture.hit(key);
+        };
+        let write = |name: &str| name.chars().for_each(|letter| quick(letter.into()));
+        write("Signal.exe");
+        quick(Key::Return.into());
+        quick(Key::Home.into());
+        quick(Key::Return.into());
+        write("Discord.exe");
+        quick(Key::Return.into());
+        let expected = ["Signal.exe", "Discord.exe"];
+        assert_eq!(fixture.settings().skip_apps, expected, "{pause} ms");
+    }
+}
+
+#[test]
+fn enter_after_a_correction_is_not_lost() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    fixture.press(Key::Return);
+    fixture.press(Key::Backspace);
+    fixture.press(Key::Return);
+    assert!(fixture.says(&fixture.rules().get_refusal()));
+    // The sentence goes, and what stands below it moves up.
+    fixture.hit("x");
+    assert!(!fixture.says(&fixture.rules().get_refusal()));
+    fixture.hit(Key::Return);
+    assert_eq!(fixture.settings().skip_apps[0], "x");
+    assert_eq!(fixture.all(AccessibleRole::TextInput).len(), 0);
+}
+
+#[test]
 fn the_key_that_deletes_letters_spares_the_rule() {
     let fixture = Fixture::new(lived_in());
     fixture.frame.global::<Keys>().set_is_mac(true);
