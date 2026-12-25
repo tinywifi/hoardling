@@ -22,7 +22,7 @@ fn row(id: i64, kind: Kind, preview: &str, age_in_seconds: i64) -> Row {
 
 // Stands in for the running app, behind the real channel.
 fn app(dir: &Path, control_on: bool) -> Client {
-    let (Claim::First(server), _) = claim(dir).unwrap() else {
+    let (Claim::First(server), ..) = claim(dir).unwrap() else {
         panic!("somebody else was first");
     };
     server

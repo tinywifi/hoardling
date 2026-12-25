@@ -5,7 +5,7 @@ use crate::settings;
 use hoardling_sys::volume::{self, Access, Links, NotPrivate};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -25,35 +25,21 @@ const OPEN: &str =
 /// Makes the folder if needed and closes it to other accounts, unless it is private already. An
 /// error means that nothing in it may be used. A text is for the person, once for each start.
 ///
-/// The folder may be a link. Do not call this for a folder that `history_place` refused.
-pub(crate) fn prepare(dir: &Path) -> io::Result<Option<String>> {
-    prepare_as(dir, lends_rights(), close)
-}
-
-fn lends_rights() -> bool {
-    #[cfg(windows)]
-    return hoardling_sys::windows::elevate::lends_rights();
-    #[cfg(unix)]
-    false
+/// The folder may be a link. Use only the path that comes back, since the link can lead elsewhere
+/// later. Do not call this for a folder that `history_place` refused.
+pub(crate) fn prepare(dir: &Path) -> io::Result<(PathBuf, Option<String>)> {
+    let lends_rights = volume::lends_rights();
+    let dir = make(dir, lends_rights)?;
+    let notice = prepare_as(&dir, lends_rights, close)?;
+    Ok((dir, notice))
 }
 
 fn close(dir: &Path) -> Result<(), NotPrivate> {
     volume::make_private(dir, Links::Follow)
 }
 
-/// While other programs of the person have fewer rights than this one, they could put a link
-/// into the folder and have it open a protected place to them. So nothing is changed then, and an
-/// open folder is refused, because what others wrote there would run as administrator.
-fn prepare_as(
-    dir: &Path,
-    lends_rights: bool,
-    close: impl Fn(&Path) -> Result<(), NotPrivate>,
-) -> io::Result<Option<String>> {
-    if std::path::absolute(dir)?.parent().is_none() {
-        return Err(io::Error::other(
-            "It is a whole drive, and Hoardling would close all of it to other accounts. Choose a folder on it for the data.",
-        ));
-    }
+/// Makes the folder if needed, and says where it is.
+fn make(dir: &Path, lends_rights: bool) -> io::Result<PathBuf> {
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -66,6 +52,45 @@ fn prepare_as(
     match made {
         Err(error) if !dir.is_dir() => return Err(error),
         _ => {}
+    }
+    match resolve(dir) {
+        // Some Windows drives cannot resolve their paths. The full one can still have a link in
+        // it, which is a danger only if this process has more rights than others.
+        Err(_) if !lends_rights => std::path::absolute(dir),
+        place => place,
+    }
+}
+
+/// The path without links. On Windows that starts with `\\?\`, which many programs do not
+/// understand. It goes away again if the rest means the same.
+pub(crate) fn resolve(dir: &Path) -> io::Result<PathBuf> {
+    let place = dir.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(rest) = place.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        let short = match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.into(),
+        };
+        // It does not for a name with a dot at the end, or for a drive without a letter.
+        if std::path::absolute(&short)?.as_os_str() == short.as_str() {
+            return Ok(short.into());
+        }
+    }
+    Ok(place)
+}
+
+/// While other programs of the person have fewer rights than this one, they could put a link
+/// into the folder and have it open a protected place to them. So nothing is changed then, and an
+/// open folder is refused, because what others wrote there would run as administrator.
+fn prepare_as(
+    dir: &Path,
+    lends_rights: bool,
+    close: impl Fn(&Path) -> Result<(), NotPrivate>,
+) -> io::Result<Option<String>> {
+    if is_whole_drive(dir)? {
+        return Err(io::Error::other(
+            "It is a whole drive, and Hoardling would close all of it to other accounts. Choose a folder on it for the data.",
+        ));
     }
     match volume::keeps_private(dir) {
         Ok(true) => {}
@@ -130,6 +155,17 @@ fn prepare_as(
         _ => {}
     }
     Ok((!empty).then(|| CLOSED.into()))
+}
+
+/// Asks about a path without links.
+fn is_whole_drive(dir: &Path) -> io::Result<bool> {
+    // A Mac shows its drives as folders in `/Volumes`.
+    #[cfg(unix)]
+    if let Some(parent) = dir.parent() {
+        use std::os::unix::fs::MetadataExt;
+        return Ok(dir.metadata()?.dev() != parent.metadata()?.dev());
+    }
+    Ok(dir.parent().is_none())
 }
 
 /// Windows lets others open a file by its full path, whatever the folder says, and a file that was
@@ -277,14 +313,21 @@ pub(crate) mod tests {
         }
     }
 
+    fn remove_link(at: &Path) {
+        #[cfg(unix)]
+        fs::remove_file(at).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(at).unwrap();
+    }
+
     /// A start with ordinary rights, whatever this process has.
     fn prepare(dir: &Path) -> io::Result<Option<String>> {
-        prepare_as(dir, false, close)
+        prepare_as(&make(dir, false)?, false, close)
     }
 
     /// The same as administrator, while other programs of the person have fewer rights.
     fn prepare_elevated(dir: &Path) -> io::Result<Option<String>> {
-        prepare_as(dir, true, close)
+        prepare_as(&make(dir, true)?, true, close)
     }
 
     pub(crate) fn of(path: &Path) -> Access {
@@ -534,15 +577,29 @@ pub(crate) mod tests {
         }
     }
 
+    // The first ones are real drives of this computer, so do not hand them to `prepare`.
     #[test]
-    fn a_whole_drive_is_refused() {
-        let root = std::env::temp_dir();
-        let root = root.ancestors().last().unwrap();
-        // This is the real drive, so nothing here may close it, whatever goes wrong.
-        let close = |_: &Path| -> Result<(), NotPrivate> { panic!("it would be closed") };
-        for lends_rights in [false, true] {
-            let refused = prepare_as(root, lends_rights, close).unwrap_err();
-            assert!(refused.to_string().contains("whole drive"), "{refused}");
+    fn a_whole_drive_is_told_apart_under_any_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = resolve(dir.path()).unwrap();
+        let root = place.ancestors().last().unwrap();
+        assert!(is_whole_drive(root).unwrap());
+        assert!(!is_whole_drive(&place).unwrap());
+
+        // Nothing can be deleted in this one.
+        #[cfg(target_os = "linux")]
+        let root = Path::new("/proc");
+        let at = dir.path().join("link");
+        link(root, &at);
+        let place = resolve(&at);
+        remove_link(&at);
+        assert!(is_whole_drive(&place.unwrap()).unwrap());
+
+        #[cfg(target_os = "macos")]
+        for owners in ["on", "off"] {
+            let drive = crate::peers::tests::Image::new("APFS", owners);
+            let refused = prepare(&drive.path()).unwrap_err().to_string();
+            assert!(refused.contains("whole drive"), "{refused}");
         }
     }
 
@@ -565,6 +622,51 @@ pub(crate) mod tests {
         link(&data, &at);
         assert_eq!(prepare(&at).unwrap().as_deref(), Some(CLOSED));
         assert_eq!(of(&data), Access::Private);
+        for lends_rights in [false, true] {
+            let place = make(&at, lends_rights).unwrap();
+            assert_eq!(place, resolve(&data).unwrap());
+        }
+    }
+
+    // A program with fewer rights could make an elevated Hoardling write to a protected place.
+    #[test]
+    fn a_link_that_changes_after_the_start_is_not_followed() {
+        use crate::{peers::Peers, settings::Settings};
+        let dir = tempfile::tempdir().unwrap();
+        let (data, other) = (dir.path().join("data"), dir.path().join("other"));
+        let at = dir.path().join("link");
+        prepare(&data).unwrap();
+        fs::create_dir(&other).unwrap();
+        link(&data, &at);
+        let (_claim, place, _) = crate::instance::claim(&at).unwrap();
+        remove_link(&at);
+        link(&other, &at);
+
+        let mut loaded = Settings::load(&place);
+        loaded.settings.max_clips = Some(5);
+        loaded.save(&place).unwrap();
+        Peers::load(&place, &[]).unwrap().save(&place).unwrap();
+        assert!(names(&other).is_empty());
+        let names = names(&data);
+        for name in ["settings.toml", "sync.key", "peers.toml"] {
+            assert!(names.iter().any(|found| found == name), "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_path_is_one_that_other_programs_understand() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, at) = (dir.path().join("data"), dir.path().join("link"));
+        fs::create_dir(&data).unwrap();
+        link(&data, &at);
+        let place = resolve(&at).unwrap();
+        assert!(!place.to_str().unwrap().starts_with(r"\\"), "{place:?}");
+        assert_eq!(place.canonicalize().unwrap(), data.canonicalize().unwrap());
+        // Without the start of the long form this would be the folder `dot`.
+        let odd = data.canonicalize().unwrap().join("dot.");
+        fs::create_dir(&odd).unwrap();
+        assert_eq!(resolve(&odd).unwrap(), odd);
     }
 
     // The person may keep the scripts elsewhere, also in a folder that others use.
@@ -641,15 +743,15 @@ pub(crate) mod tests {
 
     #[test]
     fn a_claim_closes_the_folder_and_says_so() {
-        if lends_rights() {
+        if volume::lends_rights() {
             not_tested("it needs a start without administrator rights");
             return;
         }
         let (_dir, data) = open_folder();
-        let (_first, notice) = crate::instance::claim(&data).unwrap();
+        let (_first, _, notice) = crate::instance::claim(&data).unwrap();
         assert_eq!(notice.as_deref(), Some(CLOSED));
         assert_eq!(of(&data), Access::Private);
-        let (_second, notice) = crate::instance::claim(&data).unwrap();
+        let (_second, _, notice) = crate::instance::claim(&data).unwrap();
         assert_eq!(notice, None);
     }
 

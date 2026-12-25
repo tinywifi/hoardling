@@ -1,7 +1,8 @@
 use crate::cli::{Command, MAX_TEXT};
+use crate::data_folder;
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,13 +51,13 @@ pub(crate) fn elevated() -> bool {
 /// is read from there or written to it. An error means that nothing in it may be used. The
 /// text is for the person, also if another Hoardling is running or the start fails later:
 /// it may be told only this once. Do not call it for a folder that `history_place` refused.
-pub fn claim(dir: &Path) -> io::Result<(Claim, Option<String>)> {
-    let notice = crate::data_folder::prepare(dir)?;
-    // The same folder can be written in many ways. Some Windows drives cannot
-    // resolve their paths, and those have to do with the full one.
-    let dir = dir.canonicalize().or_else(|_| std::path::absolute(dir))?;
+///
+/// The path is that of the folder without links. Use only this one from then on. Another
+/// program could let a link lead elsewhere, and an elevated Hoardling would write there.
+pub fn claim(dir: &Path) -> io::Result<(Claim, PathBuf, Option<String>)> {
+    let (dir, notice) = data_folder::prepare(dir)?;
     match os::claim(&dir) {
-        Ok(claim) => Ok((claim, notice)),
+        Ok(claim) => Ok((claim, dir, notice)),
         Err(e) => Err(match notice {
             Some(notice) => io::Error::new(e.kind(), format!("{e}. {notice}")),
             None => e,
