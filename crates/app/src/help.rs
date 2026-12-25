@@ -183,7 +183,7 @@ pub const ALL: &[Entry] = &[
     setting(Area::Pasting, "paste-moves-up", "Move a pasted clip to the top", "When this is off, pasting leaves the order of the list alone.", Control::Switch),
     setting(Area::Pasting, "paste-delay", "Wait before pasting", "Extra time before pasting or typing, for an app that is slow to come back to the front, and once more before the Enter or the paste that follows. Raise it if pastes go missing.", Control::Number { min: 0, max: 5000, zero_means_none: false }),
     setting(Area::Pasting, "app-keystrokes", "Copy and paste keys per app", "Uses other keys in the apps you list, for example Shift+Insert in a terminal. A few terminals get the right keys without being listed.", Control::List),
-    command(Area::Pasting, "buffer-copy", "Copy to buffer 1, 2 or 3", "Puts what you selected into one of three spare clipboards and leaves the system clipboard as it was. It stays there, also after a restart or clearing the history, until you use that buffer again."),
+    command(Area::Pasting, "buffer-copy", "Copy to buffer 1, 2 or 3", "Puts what you selected into one of three spare clipboards, where it stays until you use that buffer again, also after a restart or clearing the history. The system clipboard keeps what it had, but on a Mac your other devices can no longer paste it."),
     command(Area::Pasting, "buffer-paste", "Paste from buffer 1, 2 or 3", "Pastes what that buffer holds. Afterwards the system clipboard holds it too."),
     command(Area::TextTools, "text-upper", "UPPER CASE", "Makes every letter a capital."),
     command(Area::TextTools, "text-lower", "lower case", "Makes every letter small."),

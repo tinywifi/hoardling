@@ -283,7 +283,7 @@ label = "Tasten zum Kopieren und Einfügen je App"
 text = "Verwendet in den aufgeführten Apps andere Tasten, zum Beispiel Umschalt+Einfg in einem Terminal. Einige Terminals bekommen die richtigen Tasten, auch ohne aufgeführt zu sein."
 [help.buffer-copy]
 label = "In Puffer 1, 2 oder 3 kopieren"
-text = "Legt die Auswahl in einen von drei Puffern und lässt die Zwischenablage des Systems, wie sie war. Sie bleibt dort, auch nach einem Neustart oder dem Leeren des Verlaufs, bis Sie diesen Puffer erneut benutzen."
+text = "Legt die Auswahl in einen von drei Puffern, wo sie auch nach einem Neustart oder dem Leeren des Verlaufs bleibt, bis Sie diesen Puffer erneut benutzen. Die Zwischenablage des Systems behält ihren Inhalt, auf einem Mac können Ihre anderen Geräte ihn aber nicht mehr einfügen."
 [help.buffer-paste]
 label = "Aus Puffer 1, 2 oder 3 einfügen"
 text = "Fügt ein, was in diesem Puffer liegt. Danach liegt es auch in der Zwischenablage des Systems."
