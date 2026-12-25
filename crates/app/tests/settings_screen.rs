@@ -2192,9 +2192,14 @@ impl Platform for Screen {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
     }
+
+    /// Without this, a pause would last as long as the real clock says.
+    fn duration_since_start(&self) -> Duration {
+        WAITED.get()
+    }
 }
 
-fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
+fn draw(screen: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
     slint::platform::update_timers_and_animations();
     screen.request_redraw();
     let size = screen.size();
@@ -2202,6 +2207,64 @@ fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
     screen.draw_if_needed(|renderer| {
         renderer.render(&mut pixels, size.width as usize);
     });
+    pixels
+}
+
+fn screen() -> Rc<MinimalSoftwareWindow> {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    screen
+}
+
+#[test]
+fn the_colours_on_the_left_say_where_the_keys_and_the_hits_are() {
+    let screen = screen();
+    let fixture = Fixture::on_this_platform(stored::Settings::default(), "en");
+    fixture
+        .frame
+        .global::<Theme>()
+        .set_wanted(ColorScheme::Light);
+    screen.set_size(PhysicalSize::new(720, 440));
+    settle();
+    let theme = fixture.frame.global::<Theme>();
+    let ink = |color: slint::Color| (color.red(), color.green(), color.blue());
+    let (accent, marked) = (ink(theme.get_accent()), ink(theme.get_marked()));
+    // What is painted in the marked part of a row on the left.
+    let painted = |index: usize| {
+        let row = area(&fixture.by_id("Sections::marked")[index]);
+        let pixels = draw(&screen);
+        let line = |y: usize| {
+            let from = y * 720 + row.x as usize;
+            &pixels[from..from + row.width as usize]
+        };
+        let lines = (row.y as usize..(row.y + row.height) as usize).flat_map(line);
+        lines.map(|p| (p.r, p.g, p.b)).collect::<Vec<_>>()
+    };
+    let count = |index: usize, ink| painted(index).iter().filter(|p| **p == ink).count();
+    assert!(count(0, accent) > 1000 && count(0, marked) == 0);
+    fixture.press(Key::Tab);
+    assert!(count(0, accent) == 0 && count(0, marked) > 1000);
+
+    fixture.search("sync");
+    let quiet = ink(theme.get_quiet());
+    let light = |ink: (u8, u8, u8)| u32::from(ink.0) + u32::from(ink.1) + u32::from(ink.2);
+    let darkest = |index: usize| painted(index).into_iter().map(light).min().unwrap();
+    let found = fixture.keeper.borrow().left.clone();
+    for (index, section) in found.iter().enumerate() {
+        let is_quiet = darkest(index) >= light(quiet) - 20;
+        assert_eq!(is_quiet, !section.found, "{}", section.label);
+    }
+    // In a search there is a ring instead, and only while the keys are there.
+    assert_eq!(count(0, accent), 0);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.kind(), SettingKind::Sections);
+    let ring = count(0, accent);
+    assert!(ring > 200 && ring < 1000, "{ring}");
+}
+
+fn save(screen: &MinimalSoftwareWindow, path: std::path::PathBuf) {
+    let size = screen.size();
+    let pixels = draw(screen);
     let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
     let file = std::fs::File::create(path).unwrap();
     let mut picture = png::Encoder::new(file, size.width, size.height);
@@ -2243,7 +2306,7 @@ fn used() -> stored::Settings {
     };
     settings.kind_limits.image = Some(90);
     settings.scheduled_backup.every = stored::Every::Week;
-    settings.scheduled_backup.folder = "D:\\Backup\\Hoardling".into();
+    settings.scheduled_backup.folder = "/Users/mira/Backup".into();
     settings.outside_editor.text = Some("C:\\Program Files\\Notepad++\\notepad++.exe".into());
     settings
 }
@@ -2254,11 +2317,40 @@ fn used() -> stored::Settings {
 fn pictures() {
     let folder = std::path::PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is set"));
     let only = std::env::var("ONLY").unwrap_or_default();
-    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let screen = screen();
+
+    let ask = |f: &Fixture| {
+        f.keeper.borrow_mut().clips = |_| Some(4995);
+        f.tab_to("max-clips", "");
+        f.enter("5");
+        settle();
+        f.press(Key::Tab);
+    };
+    let pause = |f: &Fixture| {
+        f.set(|settings| settings.skip_apps.push("tools/a.exe".into()));
+        f.go_to("privacy");
+    };
+    let search_left = |f: &Fixture, typed: &str| {
+        f.go_to("pasting");
+        f.search(typed);
+        f.press(Key::Tab);
+    };
 
     type Set<'a> = &'a dyn Fn(&Fixture);
-    let states: [(&str, &str, (u32, u32), Set); 19] = [
+    let states: [(&str, &str, (u32, u32), Set); 28] = [
+        ("question", "en", (720, 440), &ask),
+        ("question-german", "de", (720, 440), &ask),
+        ("question-small", "de", (480, 260), &ask),
+        ("paused", "en", (720, 440), &pause),
+        ("paused-german", "de", (720, 440), &pause),
+        ("paused-small", "de", (480, 260), &pause),
+        ("search-left", "en", (720, 440), &|f| search_left(f, "sync")),
+        ("search-left-german", "de", (720, 440), &|f| {
+            search_left(f, "sync")
+        }),
+        ("history-end-german", "de", (720, 440), &|f| {
+            f.scroll(-9000.0)
+        }),
         ("history", "en", (720, 440), &|_| ()),
         ("history-end", "en", (720, 440), &|f| f.scroll(-9000.0)),
         ("history-whole", "en", (720, 1100), &|_| ()),
@@ -2315,10 +2407,16 @@ fn pictures() {
                 };
                 fixture.frame.set_hint(hint.into());
                 fixture.frame.global::<Theme>().set_wanted(scheme);
-                wait(1);
+                // The new size counts as a change of the page, which holds back the first Enter.
+                settle();
                 set(&fixture);
                 let move_on = if german { "weiter" } else { "next setting" };
-                let back = if german { "zur\u{fc}ck" } else { "back" };
+                let back = match (fixture.is_open(), german) {
+                    (true, true) => "nicht \u{e4}ndern",
+                    (true, false) => "do not change",
+                    (false, true) => "zur\u{fc}ck",
+                    (false, false) => "back",
+                };
                 let keys: &[(&str, &str)] = match fixture.kind() {
                     SettingKind::Switch => &[("Space", "turn on or off")],
                     SettingKind::Number => {
@@ -2326,6 +2424,8 @@ fn pictures() {
                     }
                     SettingKind::Choice => &[("\u{2190}\u{2192}", "choose")],
                     SettingKind::List => &[("Enter", "change"), ("Delete", "remove")],
+                    SettingKind::Answer if german => &[("Enter", "w\u{e4}hlen")],
+                    SettingKind::Answer => &[("Enter", "choose")],
                     SettingKind::Sections if german => &[("\u{2191}\u{2193}", "Bereich")],
                     SettingKind::Sections => &[("\u{2191}\u{2193}", "section")],
                     _ => &[],
