@@ -1,6 +1,8 @@
 import { Palette } from "std-widgets.slint";
 
+export enum LookName { sheet, menu, workbench }
 export global Theme {
+    in property <LookName> look: LookName.sheet;
     // Unknown follows the system. Setting it on Palette instead would cut that off for good.
     in property <ColorScheme> wanted: ColorScheme.unknown;
     property <bool> dark: (root.wanted == ColorScheme.unknown ? Palette.color-scheme : root.wanted) == ColorScheme.dark;

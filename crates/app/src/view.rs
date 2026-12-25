@@ -20,8 +20,8 @@ use crate::settings_view::{State, section_of, sections};
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
 use crate::worker::{self, Job, Reply, now_ms};
 use crate::{
-    ClipRow, Describe, Frame, KeyHint, MainWindow, PickRow, PreviewData, PreviewFile, PreviewKind,
-    Screen, Theme,
+    ClipRow, Clips, Describe, Frame, KeyHint, MainWindow, PickRow, PreviewData, PreviewFile,
+    PreviewKind, Screen, Theme,
 };
 use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
@@ -1477,7 +1477,11 @@ impl View {
             return;
         };
         let now = now_ms();
-        let shown: Vec<ClipRow> = rows.iter_mut().map(|row| clip_row(row, now)).collect();
+        let lang = self.lang();
+        let shown: Vec<ClipRow> = rows
+            .iter_mut()
+            .map(|row| clip_row(row, now, &lang))
+            .collect();
 
         let old = selected(&window);
         let searched = self.search.replace(Search::Done) != Search::Done;
@@ -1697,7 +1701,11 @@ fn dress(window: &MainWindow, settings: &Settings) {
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
-    let pause = settling_time().as_millis();
+    let interval = double_click_time();
+    window
+        .global::<Clips>()
+        .set_interval(interval.as_millis().try_into().unwrap_or(i64::MAX));
+    let pause = SETTLING.max(interval).as_millis();
     let describe = window.global::<Describe>();
     describe.set_pause(pause.try_into().unwrap_or(i64::MAX));
     window.set_settings(cues::key_hint("settings", "", &settings.keys));
@@ -1752,10 +1760,21 @@ fn only_copied(why: Blocked) -> &'static str {
 }
 
 // Moves the text out of the row, so that it is there only once.
-fn clip_row(row: &mut Row, now: i64) -> ClipRow {
+fn source_name(row: &Row) -> slint::SharedString {
+    row.source_app
+        .as_deref()
+        .map(app_name)
+        .unwrap_or_default()
+        .into()
+}
+
+fn clip_row(row: &mut Row, now: i64, lang: &Lang) -> ClipRow {
     let (age, unit) = age(now - row.used_at);
     let line = mem::take(&mut row.preview);
     ClipRow {
+        id: row.id.0.to_string().into(),
+        source: source_name(row),
+        size: crate::transfer_view::size(lang, row.size).into(),
         age: age.into(),
         age_unit: unit.into(),
         line: if line.is_empty() {
@@ -1783,12 +1802,7 @@ fn age(ms: i64) -> (String, &'static str) {
 fn preview_data(row: &Row, preview: Preview, fixed_width: bool) -> PreviewData {
     let when = when(row.used_at, now_ms(), utc_offset_minutes);
     let mut data = PreviewData {
-        source: row
-            .source_app
-            .as_deref()
-            .map(app_name)
-            .unwrap_or_default()
-            .into(),
+        source: source_name(row),
         detail: if preview.size.is_empty() {
             when.into()
         } else {
