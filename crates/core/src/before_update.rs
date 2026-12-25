@@ -13,46 +13,65 @@ use std::path::{Path, PathBuf};
 // It also holds the clips that are deleted after the update, so it cannot stay
 // for ever.
 const KEPT_MS: u128 = 7 * 86_400_000;
-pub(crate) const WHY: &str = "before-update";
-// It has this name until the layout is changed. After a crash before that, the next
-// try makes a new one in its place and needs no room for both.
+const WHY: &str = "before-update";
+// The name of a complete copy until the layout is changed. After a crash it counts like
+// any other, because the history can have been damaged in the update. The next try
+// makes a new one in its place and needs no room for both.
+const WHY_WAITING: &str = "before-unfinished-update";
+// The name of one that is not complete.
 const UNFINISHED: &str = ".before-update-new";
 // SQLite stores nothing here. Without a write-ahead log these bytes carry its lock,
 // and on Windows nobody else can then read them.
 const LOCKED: Range<u64> = 1 << 30..(1 << 30) + 512;
 
-/// Copies the history as it is, byte for byte, so an encrypted one stays that and
-/// opens with the key file beside the copy. The caller holds the write lock, and
-/// under that the file and its log belong together. Returns how many files it has.
-pub(crate) fn copy(history: &Path) -> io::Result<usize> {
-    let unfinished = with_ending(history, UNFINISHED);
-    let _ = remove(&unfinished);
-    let copied = copy_files(history, &unfinished);
-    if copied.is_err() {
-        let _ = remove(&unfinished);
-    }
-    copied
+/// A complete copy, and how many files it has.
+pub(crate) struct Copied {
+    pub(crate) path: PathBuf,
+    files: usize,
 }
 
-/// Gives the copy its name, right before the change counts. An error if it does not
-/// have all its files any more: a virus scanner may have taken one away.
-pub(crate) fn keep(history: &Path, files: usize) -> io::Result<PathBuf> {
-    let copy = free_name(history, WHY);
-    // The history comes last, so a copy that has it has everything.
-    let unfinished = with_ending(history, UNFINISHED);
-    if move_history(&unfinished, &copy, &[".key", "-wal", ""])? < files {
-        let _ = remove(&copy);
-        return Err(io::ErrorKind::NotFound.into());
+/// Copies the history as it is, byte for byte, so an encrypted one stays that and
+/// opens with the key file beside the copy. The caller holds the write lock, and
+/// under that the file and its log belong together.
+pub(crate) fn copy(conn: &Connection, history: &Path) -> io::Result<Copied> {
+    let mut copy = Copied {
+        path: with_ending(history, UNFINISHED),
+        files: 0,
+    };
+    let _ = remove(&copy.path);
+    for earlier in deletable(conn).unwrap_or_default() {
+        if aside_name(&earlier.path).is_some_and(|(_, why, _)| why == WHY_WAITING) {
+            let _ = remove(&earlier.path);
+        }
     }
-    settle_folder(&copy);
+    let copied = copy_files(history, &copy.path).and_then(|files| {
+        copy.files = files;
+        copy.rename(free_name(history, WHY_WAITING))
+    });
+    if let Err(e) = copied {
+        let _ = remove(&copy.path);
+        return Err(e);
+    }
     Ok(copy)
 }
 
-/// For when the layout did not change after all, or each start would leave a copy.
-pub(crate) fn take_back(history: &Path, copy: Option<&Path>) {
-    let unfinished = with_ending(history, UNFINISHED);
-    for copy in copy.into_iter().chain([&*unfinished]) {
-        let _ = remove(copy);
+impl Copied {
+    /// Gives the copy its last name, right before the change counts.
+    pub(crate) fn keep(&mut self, history: &Path) -> io::Result<()> {
+        self.rename(free_name(history, WHY))
+    }
+
+    // An error if it does not have all its files any more: a virus scanner may have
+    // taken one away.
+    fn rename(&mut self, to: PathBuf) -> io::Result<()> {
+        // The history comes last, so a copy that has it has everything.
+        let moved = move_history(&self.path, &to, &[".key", "-wal", ""])?;
+        self.path = to;
+        settle_folder(&self.path);
+        if moved < self.files {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(())
     }
 }
 
@@ -99,6 +118,11 @@ pub(crate) fn remove(copy: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a file that was put aside for this reason is a copy.
+pub(crate) fn is_copy(why: &str) -> bool {
+    [WHY, WHY_WAITING].contains(&why)
+}
+
 /// A history that was set aside, or copied before an update.
 pub(crate) struct Aside {
     pub(crate) path: PathBuf,
@@ -125,7 +149,7 @@ pub(crate) fn asides(history: &Path) -> io::Result<Vec<Aside>> {
             (true, None)
         } else {
             let (_, why, ms) = aside_name(&path).filter(|(of, ..)| Some(*of) == name)?;
-            (why == WHY, path.exists().then_some(ms))
+            (is_copy(why), path.exists().then_some(ms))
         };
         Some(Aside {
             path,

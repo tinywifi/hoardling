@@ -169,6 +169,9 @@ fn an_unfinished_copy_is_replaced() {
             .join(format!("clips.db.before-update-new{ending}"));
         fs::write(left, "half of it").unwrap();
     }
+    // It is complete, but from an update that has not ended.
+    let earlier = format!("clips.db.before-unfinished-update-{}", now());
+    fs::write(dir.path().join(earlier), "all of it").unwrap();
     let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
     assert_eq!(version(&copy), 1);
     assert_eq!(beside(&path).len(), 1);
@@ -337,6 +340,26 @@ fn a_copy_stays_while_a_history_that_was_set_aside_later_lies_beside_it() {
     fs::write(dir.path().join("clips.db.before-update-0000000002000"), "").unwrap();
     drop(Store::open(&path).unwrap());
     assert_eq!(names(&path), ["clips.db.damaged-1000"]);
+}
+
+#[test]
+fn a_whole_copy_stays_when_the_history_was_damaged_in_the_update() {
+    let (dir, path) = old_history();
+    // It has this name while the layout is being changed, see
+    // `the_copy_gets_its_name_when_the_layout_is_changed`.
+    let copy = format!("clips.db.before-unfinished-update-{}", now());
+    let copy = dir.path().join(copy);
+    fs::copy(&path, &copy).unwrap();
+    damage(&path);
+    let damaged = Store::open(&path).unwrap().recovered_from.unwrap();
+    drop(Store::open(&path).unwrap());
+    assert_eq!(rows(&copy).len(), 3);
+    // It can be used and deleted like the others.
+    Store::delete_set_aside(&copy).unwrap();
+    assert_eq!(
+        names(&path),
+        [damaged.file_name().unwrap().to_str().unwrap()]
+    );
 }
 
 // The clock was set back in between, and the last start ended before it had made a

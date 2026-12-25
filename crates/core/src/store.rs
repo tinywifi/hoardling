@@ -1261,13 +1261,14 @@ fn migrate(
         return Ok((false, None));
     }
     let history = path_of(conn).filter(|_| found > 0);
-    let mut files = 0;
+    let mut copy = None;
     if found > 0 {
         let no_text = std::io::Error::from(ErrorKind::InvalidFilename);
-        let copied = history.ok_or(no_text).and_then(before_update::copy);
-        files = copied.map_err(Error::NotCopied)?;
+        let copied = history
+            .ok_or(no_text)
+            .and_then(|history| before_update::copy(conn, history));
+        copy = Some(copied.map_err(Error::NotCopied)?);
     }
-    let mut copy = None;
     let change = || {
         for sql in &migrations[found..] {
             tx.execute_batch(sql)?;
@@ -1276,19 +1277,21 @@ fn migrate(
         if found == 0 && aside.is_some() {
             set_recovered(&tx, aside)?;
         }
-        let kept = history.map(|history| before_update::keep(history, files));
-        copy = kept.transpose().map_err(Error::NotCopied)?;
+        if let (Some(copy), Some(history)) = (&mut copy, history) {
+            copy.keep(history).map_err(Error::NotCopied)?;
+        }
         Ok(tx.commit()?)
     };
     if let Err(e) = change() {
-        if let Some(history) = history
+        // Or each start would leave a copy.
+        if let Some(copy) = copy
             && schema_version(conn, migrations).is_ok_and(|now| now == found)
         {
-            before_update::take_back(history, copy.as_deref());
+            let _ = before_update::remove(&copy.path);
         }
         return Err(e);
     }
-    Ok((found == 0, copy))
+    Ok((found == 0, copy.map(|copy| copy.path)))
 }
 
 // None for a history in memory, and for one whose path is no valid Unicode.
@@ -1726,8 +1729,7 @@ pub(crate) fn aside_name(kept: &Path) -> Option<(&str, &str, u128)> {
     let known = match why {
         "damaged" | "kept" => true,
         // A person can have named a file of their own `before-update-20261226`.
-        before_update::WHY => ms.len() == TIME_DIGITS,
-        _ => false,
+        why => before_update::is_copy(why) && ms.len() == TIME_DIGITS,
     };
     let known = known && !history.is_empty() && ms.bytes().all(|b| b.is_ascii_digit());
     Some((history, why, ms.parse().ok().filter(|_| known)?))
@@ -1758,7 +1760,7 @@ fn last_aside(path: &Path) -> Option<Aside> {
         let path = path.with_file_name(file.ok()?.file_name());
         let (of, why, ms) = aside_name(&path)?;
         let damaged = why == "damaged";
-        (of == history && why != before_update::WHY).then(|| Aside {
+        (of == history && !before_update::is_copy(why)).then(|| Aside {
             ms,
             damaged,
             path: path.clone(),
@@ -1850,6 +1852,8 @@ mod tests {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::thread;
 
+    const EARLIER: &str = ".before-unfinished-update-0000000000005";
+
     #[test]
     fn the_copy_gets_its_name_when_the_layout_is_changed() {
         let dir = tempfile::tempdir().unwrap();
@@ -1864,18 +1868,35 @@ mod tests {
         })
         .unwrap();
         let changes = [
-            "CREATE TABLE seen (files)",
+            "CREATE TABLE meta (key, value); CREATE TABLE seen (files)",
             "INSERT INTO seen SELECT look()",
         ];
         migrate(&conn, &changes[..1], None).unwrap();
+        // From a try that a crash has ended. There may be no room for both.
+        std::fs::write(with_ending(&path, EARLIER), "").unwrap();
         let (_, copy) = migrate(&conn, &changes, None).unwrap();
         assert!(copy.unwrap().exists());
         let seen: String = conn
             .query_row("SELECT files FROM seen", [], |r| r.get(0))
             .unwrap();
         // The other is the journal, which this history has in place of a log.
-        assert_eq!(seen.matches("before-update").count(), 1, "{seen}");
-        assert!(seen.contains("before-update-new"), "{seen}");
+        assert_eq!(seen.matches("before-").count(), 1, "{seen}");
+        assert!(seen.contains("before-unfinished-update-"), "{seen}");
+        assert!(!seen.contains(EARLIER), "{seen}");
+    }
+
+    #[test]
+    fn an_update_leaves_the_copy_of_a_history_that_was_damaged_in_an_earlier_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let conn = Connection::open(&path).unwrap();
+        let changes = ["CREATE TABLE meta (key, value)", "CREATE TABLE more (x)"];
+        migrate(&conn, &changes[..1], None).unwrap();
+        let only_good_one = with_ending(&path, EARLIER);
+        std::fs::write(&only_good_one, "").unwrap();
+        std::fs::write(with_ending(&path, ".damaged-6"), "").unwrap();
+        migrate(&conn, &changes, None).unwrap();
+        assert!(only_good_one.exists());
     }
 
     // As a virus scanner does.
@@ -1887,9 +1908,10 @@ mod tests {
             let conn = Connection::open(&path).unwrap();
             conn.pragma_update(None, "journal_mode", "WAL").unwrap();
             std::fs::write(with_ending(&path, ".key"), "").unwrap();
-            let file = with_ending(&path, &format!(".before-update-new{taken}"));
+            let history = path.clone();
             conn.create_scalar_function("take_away", 0, FunctionFlags::empty(), move |_| {
-                std::fs::remove_file(&file).unwrap();
+                let copy = before_update::asides(&history).unwrap().remove(0);
+                std::fs::remove_file(with_ending(&copy.path, taken)).unwrap();
                 Ok(0)
             })
             .unwrap();
