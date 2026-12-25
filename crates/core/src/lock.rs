@@ -4,10 +4,10 @@
 //! Turning encryption on or off writes a second file and swaps it in. The store has to be closed
 //! for that, and `clean_up` has to run before every opening, because it finishes or undoes a
 //! change that was interrupted.
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rusqlite::{Connection, OpenFlags, ffi};
+use rusqlite::{Connection, ErrorCode, OpenFlags, ffi};
 use std::ffi::CStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -39,6 +39,10 @@ pub enum LockError {
     WrongPassword,
     /// The key from the login belongs to another history, or to an earlier encryption of this one.
     WrongKey,
+    /// The key belongs to the key file, but not to the history, for example after one of them came
+    /// back from a backup. Damage at the beginning of the history looks the same, so only the user
+    /// can decide what happens to the file.
+    KeyDoesNotFit,
     KeyFileMissing,
     KeyFileDamaged,
     /// The new file is not a full copy of the history. The history was left as it is.
@@ -55,6 +59,10 @@ impl fmt::Display for LockError {
             LockError::Io(e) => write!(f, "file error: {e}"),
             LockError::WrongPassword => write!(f, "the password is wrong"),
             LockError::WrongKey => write!(f, "the login has no key that fits this history"),
+            LockError::KeyDoesNotFit => write!(
+                f,
+                "the key does not fit the history, or the beginning of the history is damaged"
+            ),
             LockError::KeyFileMissing => write!(f, "the key file of the history is missing"),
             LockError::KeyFileDamaged => write!(f, "the key file of the history is damaged"),
             LockError::CopyFailed => write!(f, "the history could not be copied completely"),
@@ -85,8 +93,9 @@ impl From<io::Error> for LockError {
     }
 }
 
-/// The key of a database. It is wiped when dropped, and cannot be printed.
-pub struct DbKey([u8; 32]);
+/// The key of a database. It cannot be printed. It stays in one place in memory, which is wiped
+/// at the end. What `check` hashes is not wiped.
+pub struct DbKey(Box<[u8; 32]>);
 
 impl Drop for DbKey {
     fn drop(&mut self) {
@@ -96,13 +105,13 @@ impl Drop for DbKey {
 
 impl DbKey {
     fn random() -> io::Result<DbKey> {
-        let mut key = DbKey([0; 32]);
-        random(&mut key.0)?;
+        let mut key = DbKey(Box::new([0; 32]));
+        random(&mut *key.0)?;
         Ok(key)
     }
 
     fn from_bytes(bytes: &[u8]) -> Option<DbKey> {
-        let mut key = DbKey([0; 32]);
+        let mut key = DbKey(Box::new([0; 32]));
         if bytes.len() != key.0.len() {
             return None;
         }
@@ -115,10 +124,16 @@ impl DbKey {
         &self.0
     }
 
-    /// Has to be the first thing that happens on the connection. A key that does not fit shows
-    /// as `NotADatabase` at the first read.
+    /// Has to be the first thing that happens on the connection. Also reads the first page,
+    /// because a key that does not fit would otherwise look like damage later on.
     pub fn apply(&self, conn: &Connection) -> Result<(), LockError> {
-        self.apply_to(conn, c"main")
+        self.apply_to(conn, c"main")?;
+        match conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(())) {
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => {
+                Err(LockError::KeyDoesNotFit)
+            }
+            read => Ok(read?),
+        }
     }
 
     // Not `PRAGMA key`, because its text would be part of an error message.
@@ -126,7 +141,12 @@ impl DbKey {
         // Written this way, SQLCipher takes the 64 digits as the key and not as a password.
         let mut literal = Zeroizing::new([0u8; 67]);
         literal[..2].copy_from_slice(b"x'");
-        for (two, byte) in literal[2..66].as_chunks_mut().0.iter_mut().zip(&self.0) {
+        for (two, byte) in literal[2..66]
+            .as_chunks_mut()
+            .0
+            .iter_mut()
+            .zip(self.0.iter())
+        {
             *two = [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]];
         }
         literal[66] = b'\'';
@@ -149,7 +169,7 @@ impl DbKey {
     // Tells whether a key belongs to a key file, without telling anything about the key.
     fn check(&self) -> String {
         let mut mark = blake3::Hasher::new_derive_key("Hoardling 2025 history key check");
-        mark.update(&self.0);
+        mark.update(&self.0[..]);
         hex(mark.finalize().as_bytes())
     }
 }
@@ -237,6 +257,9 @@ pub fn set_login_blob(db: &Path, blob: Option<&[u8]>) -> Result<(), LockError> {
 
 /// Rewrites the key file only. The key itself stays, so whoever has an old copy of the key file
 /// and the old password can still open the history.
+///
+/// After an error, the new password can already be the valid one, because the file is flushed once
+/// more after it took its place. `unlock` tells which one it is.
 pub fn change_password(db: &Path, key: &DbKey, password: &str) -> Result<(), LockError> {
     let _alone = alone(db)?;
     let mut file = KeyFile::read(db)?;
@@ -557,7 +580,7 @@ impl KeyFile {
     }
 }
 
-// The settings, the salt, the nonce, the encrypted key and its tag. The tag covers the settings
+// The settings, the salt, the nonce, the encrypted key, its tag and a checksum. The tag covers the settings
 // too, and tells a wrong password from a damaged database, which SQLCipher cannot.
 fn wrap(key: &DbKey, password: &str) -> Result<String, LockError> {
     let (mut salt, mut nonce) = ([0; 16], [0; 24]);
@@ -565,24 +588,34 @@ fn wrap(key: &DbKey, password: &str) -> Result<String, LockError> {
     random(&mut nonce)?;
     let settings = format!("{MEMORY} {PASSES} {LANES} {}", hex(&salt));
     let stretched = stretch(password, &salt, [MEMORY, PASSES, LANES])?;
-    let mut wrapped = key.0;
-    let tag = XChaCha20Poly1305::new((&*stretched).into())
+    let mut wrapped = key.0.clone();
+    let tag = XChaCha20Poly1305::new((&*stretched.0).into())
         .encrypt_inout_detached(
             &XNonce::from(nonce),
             settings.as_bytes(),
             wrapped.as_mut_slice().into(),
         )
         .map_err(|_| io::Error::other("the key could not be wrapped"))?;
-    Ok(format!(
+    let line = format!(
         "{settings} {} {} {}",
         hex(&nonce),
-        hex(&wrapped),
+        hex(&wrapped[..]),
         hex(&tag)
-    ))
+    );
+    Ok(format!("{line} {}", checksum(&line)))
+}
+
+// Anybody can compute it. It is only there to tell a damaged file from a wrong password.
+fn checksum(line: &str) -> String {
+    hex(&blake3::hash(line.as_bytes()).as_bytes()[..8])
 }
 
 fn unwrap(line: &str, password: &str) -> Result<DbKey, LockError> {
     let parsed = || {
+        let (line, sum) = line.rsplit_once(' ')?;
+        if sum != checksum(line) {
+            return None;
+        }
         let [memory, passes, lanes, salt, nonce, wrapped, tag] =
             line.split(' ').collect::<Vec<_>>()[..]
         else {
@@ -598,7 +631,7 @@ fn unwrap(line: &str, password: &str) -> Result<DbKey, LockError> {
             within(lanes, LANES, LANES_MAX)?,
         ];
         let settings = format!("{memory} {passes} {lanes} {salt}");
-        let key = DbKey(bytes(wrapped)?);
+        let key = DbKey(Box::new(bytes(wrapped)?));
         Some((
             settings,
             cost,
@@ -609,7 +642,7 @@ fn unwrap(line: &str, password: &str) -> Result<DbKey, LockError> {
         ))
     };
     let (settings, cost, salt, nonce, mut key, tag) = parsed().ok_or(LockError::KeyFileDamaged)?;
-    XChaCha20Poly1305::new((&*stretch(password, &salt, cost)?).into())
+    XChaCha20Poly1305::new((&*stretch(password, &salt, cost)?.0).into())
         .decrypt_inout_detached(
             &XNonce::from(nonce),
             settings.as_bytes(),
@@ -624,24 +657,27 @@ fn bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
     unhex(text)?.try_into().ok()
 }
 
+// The result is the key around the key of the history.
 fn stretch(
     password: &str,
     salt: &[u8],
     [memory, passes, lanes]: [u32; 3],
-) -> Result<Zeroizing<[u8; 32]>, LockError> {
+) -> Result<DbKey, LockError> {
     // An accented letter can be typed as one character or as two, depending on the system. The
-    // text can grow threefold, and must not leave copies behind while it does.
+    // text can grow threefold, and must not leave copies behind while it does. The few characters
+    // that `nfc` holds at a time are not wiped.
     let mut composed = Zeroizing::new(String::with_capacity(password.len() * 3));
     composed.extend(password.nfc());
-    let mut out = Zeroizing::new([0; 32]);
-    Params::new(memory, passes, lanes, Some(out.len()))
-        .and_then(|params| {
-            Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(
-                composed.as_bytes(),
-                salt,
-                &mut *out,
-            )
-        })
+    let mut out = DbKey(Box::new([0; 32]));
+    let params = Params::new(memory, passes, lanes, Some(out.0.len())).map_err(io::Error::other)?;
+    // Its last blocks are enough to compute the result, and `hash_password_into` leaves them.
+    let mut blocks = Zeroizing::new(Vec::new());
+    blocks
+        .try_reserve_exact(params.block_count())
+        .map_err(io::Error::other)?;
+    blocks.resize(params.block_count(), Block::default());
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into_with_memory(composed.as_bytes(), salt, &mut *out.0, &mut *blocks)
         .map_err(io::Error::other)?;
     Ok(out)
 }
@@ -772,7 +808,6 @@ fn step(_at: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::ErrorCode;
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;

@@ -176,6 +176,18 @@ fn weakened_key_file_is_refused() {
     let good = fs::read_to_string(&path).unwrap();
     let ours = "password 65536 3 1 ";
     assert!(good.contains(ours));
+    // With a checksum that fits, as somebody would write it who wants to do harm.
+    let change = |settings: &str| {
+        let line = good.lines().find_map(|l| l.strip_prefix(ours)).unwrap();
+        let rest = line.rsplit_once(' ').unwrap().0;
+        let changed = format!("{settings}{rest}");
+        let sum = blake3::hash(changed.strip_prefix("password ").unwrap().as_bytes()).to_hex();
+        good.replace(
+            &format!("{ours}{line}"),
+            &format!("{changed} {}", &sum[..16]),
+        )
+    };
+    assert_eq!(change(ours), good);
     for (settings, damaged) in [
         ("password 1024 3 1 ", true),
         ("password 65536 1 1 ", true),
@@ -189,13 +201,64 @@ fn weakened_key_file_is_refused() {
         // Within the limits, but not what the key was wrapped with.
         ("password 65536 4 1 ", false),
     ] {
-        fs::write(&path, good.replace(ours, settings)).unwrap();
+        fs::write(&path, change(settings)).unwrap();
         match unlock(&db, PASSWORD) {
             Err(LockError::KeyFileDamaged) if damaged => {}
             Err(LockError::WrongPassword) if !damaged => {}
             other => panic!("{settings}: {:?}", other.err()),
         }
     }
+}
+
+// Whoever hears that the password is wrong tries others for ever, and never looks for a copy of
+// the key file.
+#[test]
+fn a_damaged_key_file_is_not_a_wrong_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    let path = dir.path().join("h.db.key");
+    let good = fs::read_to_string(&path).unwrap();
+    let line = good.lines().find(|l| l.starts_with("password ")).unwrap();
+    let words: Vec<&str> = line.split(' ').collect();
+    assert_eq!(words.len(), 9);
+    // The passes, the salt, the nonce, the key, its tag and the checksum.
+    for at in [2, 4, 5, 6, 7, 8] {
+        let mut words = words.clone();
+        let digit = if words[at].starts_with('4') { "5" } else { "4" };
+        let word = format!("{digit}{}", &words[at][1..]);
+        words[at] = &word;
+        fs::write(&path, good.replace(line, &words.join(" "))).unwrap();
+        let refused = unlock(&db, PASSWORD);
+        assert!(matches!(refused, Err(LockError::KeyFileDamaged)), "{at}");
+    }
+}
+
+// The same salt for everybody would let one table of passwords open every history.
+#[test]
+fn the_same_password_is_stored_differently_each_time() {
+    let words = [(); 2].map(|()| {
+        let dir = tempfile::tempdir().unwrap();
+        encrypted(dir.path());
+        let file = fs::read_to_string(dir.path().join("h.db.key")).unwrap();
+        let line = file.lines().find(|l| l.starts_with("password ")).unwrap();
+        line.split(' ').map(Into::into).collect::<Vec<String>>()
+    });
+    for (at, name) in [(4, "salt"), (5, "nonce"), (6, "key"), (7, "tag")] {
+        assert_ne!(words[0][at], words[1][at], "{name}");
+    }
+}
+
+// The store sets damaged files aside, and this one is fine.
+#[test]
+fn a_key_that_does_not_fit_is_not_damage() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_, key) = encrypted(dir.path());
+    let refused = |db: &Path| key.apply(&Connection::open(db).unwrap());
+    let db = plain(other.path());
+    assert!(matches!(refused(&db), Err(LockError::KeyDoesNotFit)));
+    let its_key = encrypt(&db, PASSWORD).unwrap();
+    assert!(matches!(refused(&db), Err(LockError::KeyDoesNotFit)));
+    assert_whole(&db, Some(&its_key));
 }
 
 #[test]
@@ -514,13 +577,8 @@ fn errors_hold_no_key_and_no_password() {
     let hex: String = key.bytes().iter().map(|b| format!("{b:02x}")).collect();
     // The history is gone, so every way in fails.
     fs::write(&db, [1; 8192]).unwrap();
-    let conn = open(&db, Some(&key));
-    let read = conn
-        .query_row("SELECT * FROM clips", [], |_| Ok(()))
-        .unwrap_err();
-    drop(conn);
     let errors = [
-        LockError::from(read),
+        key.apply(&Connection::open(&db).unwrap()).unwrap_err(),
         decrypt(&db, &key).unwrap_err(),
         encrypt(&db, PASSWORD).err().unwrap(),
     ];

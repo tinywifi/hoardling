@@ -14,6 +14,7 @@ pub(crate) fn guard(key: &[u8], name: &str) -> io::Result<Vec<u8>> {
     Ok(name.into())
 }
 
+// The keychain makes a copy of its own on the way, which is not wiped.
 pub(crate) fn unguard(blob: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
     get_generic_password(SERVICE, account(blob)?)
         .map(Zeroizing::new)
