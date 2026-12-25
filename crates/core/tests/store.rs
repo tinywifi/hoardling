@@ -431,7 +431,7 @@ fn a_history_emptied_by_something_else_leaves_its_log_and_key() {
 fn encrypt_first_page(log: &mut [u8]) {
     let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
     let sum = |mut s: [u32; 2], bytes: &[u8]| {
-        for pair in bytes.chunks_exact(8) {
+        for pair in bytes.as_chunks::<8>().0 {
             s[0] = s[0].wrapping_add(word(&pair[..4])).wrapping_add(s[1]);
             s[1] = s[1].wrapping_add(word(&pair[4..])).wrapping_add(s[0]);
         }
@@ -440,7 +440,7 @@ fn encrypt_first_page(log: &mut [u8]) {
     let (header, frames) = log.split_at_mut(32);
     assert_eq!(header[..4], [0x37, 0x7f, 0x06, 0x82]);
     let mut s = sum([0, 0], &header[..24]);
-    for frame in frames.chunks_exact_mut(24 + 4096) {
+    for frame in frames.as_chunks_mut::<{ 24 + 4096 }>().0 {
         if frame[..4] == [0, 0, 0, 1] {
             frame[24..40].fill(0xe5);
         }
