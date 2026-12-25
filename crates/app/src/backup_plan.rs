@@ -185,7 +185,8 @@ impl BackupPlan {
         self.foreign.as_deref().map(Path::new)
     }
 
-    /// Makes a backup if one is due and then removes the ones that are too many.
+    /// Makes a backup if one is due and then removes the ones that are too many. With a large history
+    /// or a slow drive that takes minutes, so never call it on the thread that draws the window.
     ///
     /// Call it once at every start, also when backups are off, and once more before encryption is
     /// switched on. If Hoardling was ended during a backup, `backup-copy` in the data folder still holds
@@ -220,9 +221,10 @@ impl BackupPlan {
     /// Both close the file before they return. Windows removes no file that is open, and nobody is told
     /// when `backup-copy` stays.
     ///
-    /// Once encryption is switched off, also if it is switched on again, `check` says `None` to every
-    /// encrypted backup from before. Those are neither counted nor removed, because nobody can tell
-    /// what they hold. So up to `keep` of them stay for ever each time.
+    /// Once the history gets another key, `check` says `None` to every encrypted backup with the earlier
+    /// one. That is so after encryption is switched off, also if it is switched on again, and after a
+    /// backup with another key is restored. Those are neither counted nor removed, because nobody can
+    /// tell what they hold. So up to `keep` of them stay for ever each time.
     ///
     /// Only what a list in the data folder names is counted, checked and removed. Whoever can write
     /// to the backup folder can make files with the same names, and a hard link to a file of the

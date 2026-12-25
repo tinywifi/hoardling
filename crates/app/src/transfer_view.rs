@@ -263,6 +263,8 @@ pub fn screen(mut clip: Incoming, other_computers: bool) -> Result<Incoming, Ski
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Ditto,
+    /// Before the first clip is read, it has to pass what `BackupPlan::run` says about `check`, in that
+    /// order and with `Look::Whole`.
     History,
     Export,
 }
@@ -429,6 +431,10 @@ pub struct BackupFile {
 }
 
 impl BackupFile {
+    /// For each file in the folder that is named `hoardling-backup-<tag>-<number>-<seconds>.db`. The tag
+    /// may be that of another computer, whose backup a person can want on purpose. `made` is the last of
+    /// these numbers, in seconds since 1970, because the date of a file changes when it is copied.
+    ///
     /// Asks the drive. `check` is the one that `BackupPlan::run` takes, with `Look::Quick`, since a
     /// backup is read whole when it is restored. It is not called for a file of somebody else.
     pub fn look(
