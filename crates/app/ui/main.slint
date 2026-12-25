@@ -1129,6 +1129,7 @@ export component MainWindow inherits Window {
                 root.dismissed();
             } else {
                 root.query = "";
+                input.focus();
                 root.follow = true;
                 root.drop-status();
                 root.search("");

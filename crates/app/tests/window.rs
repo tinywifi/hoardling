@@ -596,7 +596,16 @@ fn tab_goes_to_the_gear_and_back() {
         assert_eq!(ring(), 1);
     }
 
+    // Emptying the search from the button goes back to it.
+    fixture.window.set_query("ab".into());
+    fixture.press(Key::Escape);
+    assert_eq!(ring(), 0);
+    fixture.type_text("c");
+    let searched = ["", "c"].map(|query| Call::Search(query.into()));
+    assert_eq!(fixture.calls(), searched);
+
     // The window that comes back is ready for a search.
+    fixture.press(Key::Tab);
     assert_eq!(fixture.calls(), []);
     fixture.send(WindowEvent::WindowActiveChanged(false));
     assert_eq!(fixture.calls(), [Call::Dismissed]);
