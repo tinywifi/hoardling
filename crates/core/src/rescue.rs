@@ -516,9 +516,11 @@ fn assign(column: &str, value: usize, known: bool) -> String {
 // Where `Rescue::copy` was with the history of this name, if with that one at all.
 fn reached(conn: &Connection, name: &str) -> rusqlite::Result<Option<(i64, i64, u64, u64)>> {
     let noted: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key = ?1", [REACHED_KEY], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [REACHED_KEY],
+            |r| r.get(0),
+        )
         .optional()?;
     let parse = |noted: String| {
         let mut parts = noted.splitn(5, ' ');
