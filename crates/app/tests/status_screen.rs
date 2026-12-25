@@ -224,6 +224,7 @@ fn well() -> Known {
         portable: false,
         history: Some((1204, 50_540_000)),
         sync: false,
+        never_send_is_cut: false,
         sync_faults: Vec::new(),
         looks_for_updates: true,
         newer: None,

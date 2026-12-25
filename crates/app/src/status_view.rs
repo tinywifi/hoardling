@@ -59,6 +59,8 @@ pub struct Known {
     /// The number of clips and the bytes of the file. `None` until they were counted.
     pub history: Option<(u64, u64)>,
     pub sync: bool,
+    /// `Loaded::never_send` is `None`.
+    pub never_send_is_cut: bool,
     /// What `Reach::faults` says now.
     pub sync_faults: Vec<sync_view::Fault>,
     pub looks_for_updates: bool,
@@ -486,8 +488,8 @@ fn headline(lang: &Lang, known: &Known, points: &[Point]) -> String {
     let faults = points.iter().filter(|point| point.fault).count() as u64;
     match (faults, known.health.paused) {
         (0, true) => lang.say("status.paused", &[]),
-        (0, false) if !is_starting(known) => lang.say("status.all-well", &[]),
-        (0, false) => lang.say("status.starting", &[]),
+        (0, false) if is_starting(known) => lang.say("status.starting", &[]),
+        (0, false) => lang.say("status.all-well", &[]),
         (_, true) => lang.count("status.faults-paused", faults, &[]),
         (_, false) => lang.count("status.faults", faults, &[]),
     }
@@ -548,9 +550,11 @@ pub fn facts(lang: &Lang, known: &Known) -> Vec<Fact> {
     let sync = match (known.sync, known.elevated) {
         (false, _) => "sync-off",
         (true, true) => "sync-administrator",
+        (true, false) if known.never_send_is_cut => "sync-cut",
         (true, false) => "sync-on",
     };
-    facts.push(fact("sync", value(sync, &[])));
+    let never_send = [("setting", setting(lang, "never-send-apps"))];
+    facts.push(fact("sync", value(sync, &never_send)));
 
     let newer = known.newer.as_deref().unwrap_or_default();
     let compared = match &known.checked {
@@ -729,6 +733,7 @@ mod tests {
             portable: false,
             history: Some((1204, 50_540_000)),
             sync: false,
+            never_send_is_cut: false,
             sync_faults: Vec::new(),
             looks_for_updates: true,
             newer: None,
@@ -901,6 +906,8 @@ mod tests {
         known.health.recording = Some(Problem::Unread(Vec::new()));
         order.remove(4);
         order.insert(6, row("settings", settings(), Some(RecordAnyway(vec![]))));
+        // Nobody may listen as long as nothing is recorded.
+        order[7] = row("not-started", None, None);
         assert_eq!(rows(&known), order);
         known.health.recording = Some(Problem::BrokenRules(vec!["skip-patterns", "file-rules"]));
         order[6] = row("rules", Some(Setting("skip-patterns")), None);
@@ -913,8 +920,6 @@ mod tests {
         known.health.recording = Some(Problem::NotRead(Vec::new()));
         known.health.paused = true;
         order.remove(2);
-        // Nobody may listen as long as nothing is recorded.
-        order[7] = row("not-started", None, None);
         order.remove(12);
         order.insert(6, row("settings-unread", settings(), None));
         order.insert(20, row("paused", Some(Resume), None));
@@ -1332,6 +1337,25 @@ mod tests {
         };
         let point = points(&english(), &administrator).remove(0);
         assert!(point.todo.contains("does not sync"));
+    }
+
+    #[test]
+    fn it_does_not_say_that_all_is_sent_while_the_apps_to_leave_out_are_not_known() {
+        let cut = "on, but nothing is sent automatically, because “Never send from these apps” \
+                   could not be read whole";
+        for (sync, elevated, said) in [
+            (false, false, "off"),
+            (true, true, "off while Hoardling runs as administrator"),
+            (true, false, cut),
+        ] {
+            let known = Known {
+                sync,
+                elevated,
+                never_send_is_cut: true,
+                ..well()
+            };
+            assert_eq!(value("sync", &known), said);
+        }
     }
 
     #[test]
