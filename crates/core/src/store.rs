@@ -1180,25 +1180,27 @@ fn migrate(conn: &Connection, migrations: &[&str]) -> Result<(bool, Option<PathB
     if found == migrations.len() {
         return Ok((false, None));
     }
-    let copy = match path_of(conn) {
-        Some(path) if found > 0 => Some(before_update::copy(path).map_err(Error::NotCopied)?),
-        _ => None,
-    };
+    let history = path_of(conn).filter(|_| found > 0);
+    if let Some(history) = history {
+        before_update::copy(history).map_err(Error::NotCopied)?;
+    }
+    let mut copy = None;
     let change = || {
         for sql in &migrations[found..] {
             tx.execute_batch(sql)?;
         }
         tx.pragma_update(None, "user_version", migrations.len() as i64)?;
-        tx.commit()
+        let kept = history.map(before_update::keep).transpose();
+        copy = kept.map_err(Error::NotCopied)?;
+        Ok(tx.commit()?)
     };
     if let Err(e) = change() {
-        // The history is as it was, and each start would leave one more copy.
-        if let Some(copy) = copy
+        if let Some(history) = history
             && schema_version(conn, migrations).is_ok_and(|now| now == found)
         {
-            let _ = Store::delete_set_aside(&copy);
+            before_update::take_back(history, copy.as_deref());
         }
-        return Err(e.into());
+        return Err(e);
     }
     Ok((found == 0, copy))
 }
@@ -1651,8 +1653,37 @@ pub(crate) fn with_ending(path: &Path, ending: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::functions::FunctionFlags;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::thread;
+
+    #[test]
+    fn the_copy_gets_its_name_when_the_layout_is_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let conn = Connection::open(&path).unwrap();
+        let folder = dir.path().to_owned();
+        conn.create_scalar_function("look", 0, FunctionFlags::empty(), move |_| {
+            let names = std::fs::read_dir(&folder).unwrap();
+            let mut names: Vec<_> = names.map(|f| f.unwrap().file_name()).collect();
+            names.sort();
+            Ok(format!("{names:?}"))
+        })
+        .unwrap();
+        let changes = [
+            "CREATE TABLE seen (files)",
+            "INSERT INTO seen SELECT look()",
+        ];
+        migrate(&conn, &changes[..1]).unwrap();
+        let (_, copy) = migrate(&conn, &changes).unwrap();
+        assert!(copy.unwrap().exists());
+        let seen: String = conn
+            .query_row("SELECT files FROM seen", [], |r| r.get(0))
+            .unwrap();
+        // The other is the journal, which this history has in place of a log.
+        assert_eq!(seen.matches("before-update").count(), 1, "{seen}");
+        assert!(seen.contains("before-update-new"), "{seen}");
+    }
 
     #[test]
     fn a_history_that_cannot_be_moved_whole_stays_where_it_is() {

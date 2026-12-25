@@ -10,26 +10,39 @@ use std::path::{Path, PathBuf};
 // for ever.
 const KEPT_MS: u128 = 7 * 86_400_000;
 pub(crate) const WHY: &str = "before-update";
-// Until it is complete it has a name that nobody takes for a copy.
+// It has this name until the layout is changed. After a crash before that, the next
+// try makes a new one in its place and needs no room for both.
 const UNFINISHED: &str = ".before-update-new";
 
 /// Copies the history as it is, byte for byte, so an encrypted one stays that and
 /// opens with the key file beside the copy. The caller holds the write lock, and
 /// under that the file and its log belong together.
-pub(crate) fn copy(history: &Path) -> io::Result<PathBuf> {
+pub(crate) fn copy(history: &Path) -> io::Result<()> {
     let unfinished = with_ending(history, UNFINISHED);
     let _ = remove(&unfinished);
-    let copied = copy_files(history, &unfinished).and_then(|()| {
-        let copy = free_name(history, WHY);
-        // The history comes last, so a copy that has it has everything.
-        move_history(&unfinished, &copy, &[".key", "-wal", ""])?;
-        settle_folder(&copy);
-        Ok(copy)
-    });
+    let copied = copy_files(history, &unfinished);
     if copied.is_err() {
         let _ = remove(&unfinished);
     }
     copied
+}
+
+/// Gives the copy its name, right before the change counts.
+pub(crate) fn keep(history: &Path) -> io::Result<PathBuf> {
+    let copy = free_name(history, WHY);
+    // The history comes last, so a copy that has it has everything.
+    let unfinished = with_ending(history, UNFINISHED);
+    move_history(&unfinished, &copy, &[".key", "-wal", ""])?;
+    settle_folder(&copy);
+    Ok(copy)
+}
+
+/// For when the layout did not change after all, or each start would leave a copy.
+pub(crate) fn take_back(history: &Path, copy: Option<&Path>) {
+    let unfinished = with_ending(history, UNFINISHED);
+    for copy in copy.into_iter().chain([&*unfinished]) {
+        let _ = remove(copy);
+    }
 }
 
 fn copy_files(history: &Path, copy: &Path) -> io::Result<()> {
