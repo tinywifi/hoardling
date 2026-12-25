@@ -1,5 +1,17 @@
 pub mod autostart;
 pub mod clipboard;
+pub mod contrast;
+pub mod elevate;
+pub mod front;
+pub(crate) mod http;
+pub mod language;
+pub mod notice;
 pub mod ocr;
+pub mod origin;
+mod owner;
 pub mod paste;
+pub mod place;
+pub mod type_text;
+pub(crate) mod volume;
+pub mod wake;
 pub mod win_v;

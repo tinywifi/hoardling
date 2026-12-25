@@ -1,8 +1,10 @@
-use crate::{Error, Event};
-use global_hotkey::hotkey::{HotKey, Modifiers};
+use crate::{Error, Event, HotkeyProblem};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -10,7 +12,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-const ICON_SIZE: u32 = 32;
+// By their width in pixels.
+#[cfg(windows)]
+const DRAWINGS: [(u32, &[u8]); 4] = [
+    (
+        16,
+        include_bytes!("../../../packaging/icon/hoardling-16.png"),
+    ),
+    (
+        20,
+        include_bytes!("../../../packaging/icon/hoardling-20.png"),
+    ),
+    (
+        24,
+        include_bytes!("../../../packaging/icon/hoardling-24.png"),
+    ),
+    (
+        32,
+        include_bytes!("../../../packaging/icon/hoardling-32.png"),
+    ),
+];
+#[cfg(target_os = "macos")]
+const DRAWING: &[u8] = include_bytes!("../../../packaging/icon/hoardlingTemplate@2x.png");
+// Windows has room for 128 units, and the last one has to be zero.
+const LONGEST_TOOLTIP: usize = 127;
+const ERROR_HOTKEY_NOT_REGISTERED: i32 = 1419;
 
 // Both crates take a global `Send + Sync` handler, but the OS calls it from the
 // message loop of the thread that created the manager. The callback is `Rc`,
@@ -24,10 +50,18 @@ static CLAIMED: AtomicBool = AtomicBool::new(false);
 
 struct Router {
     on_event: Rc<dyn Fn(Event)>,
-    hotkeys: Rc<RefCell<HashMap<u32, HotKey>>>,
+    hotkeys: Rc<RefCell<BTreeMap<u32, Key>>>,
     open: MenuId,
     pause: MenuId,
     quit: MenuId,
+}
+
+struct Key {
+    hotkey: HotKey,
+    /// As the user wrote it.
+    text: String,
+    /// False once `register_again` could not get it back.
+    held: bool,
 }
 
 struct Claim;
@@ -49,7 +83,7 @@ impl Drop for Claim {
 
 pub struct Shell {
     manager: GlobalHotKeyManager,
-    hotkeys: Rc<RefCell<HashMap<u32, HotKey>>>,
+    hotkeys: Rc<RefCell<BTreeMap<u32, Key>>>,
     tray: TrayIcon,
     pause_item: CheckMenuItem,
     _claim: Claim,
@@ -70,7 +104,7 @@ impl Shell {
         MenuEvent::set_event_handler(Some(Arc::new(on_menu)));
         TrayIconEvent::set_event_handler(Some(on_tray));
         let manager = GlobalHotKeyManager::new().map_err(|e| Error::Os(e.to_string()))?;
-        let hotkeys = Rc::new(RefCell::new(HashMap::new()));
+        let hotkeys = Rc::new(RefCell::new(BTreeMap::new()));
 
         let open = MenuItem::new("Open", true, None);
         let pause_item = CheckMenuItem::new("Pause recording", true, false, None);
@@ -97,52 +131,134 @@ impl Shell {
         })
     }
 
-    pub fn set_paused(&self, on: bool) {
+    /// After an error the icon still shows the old state. That happens while
+    /// there is no taskbar, for one.
+    pub fn set_paused(&self, on: bool) -> Result<(), Error> {
         self.pause_item.set_checked(on);
-        if let Ok(icon) = make_icon(on) {
-            let _ = set_tray_icon(&self.tray, icon);
-        }
+        self.draw_icon(on)
     }
 
+    fn draw_icon(&self, paused: bool) -> Result<(), Error> {
+        set_tray_icon(&self.tray, make_icon(paused)?).map_err(os_error)
+    }
+
+    /// The hotkeys go on working without the icon. It stays hidden when the
+    /// taskbar is made anew.
+    pub fn set_tray_visible(&self, on: bool) -> Result<(), Error> {
+        self.tray.set_visible(on).map_err(os_error)
+    }
+
+    /// The caller never passes anything out of a clip.
+    pub fn set_tooltip(&self, text: &str) -> Result<(), Error> {
+        let text = fit_tooltip(text);
+        self.tray.set_tooltip(Some(text)).map_err(os_error)
+    }
+
+    /// Replaces the hotkey with that id, if there is one. When the new keys are
+    /// refused, the old ones go on working. `Error::Os` can also mean that the
+    /// new keys work but the system did not let go of the old ones.
     pub fn set_hotkey(&self, id: u32, keys: &str) -> Result<(), Error> {
         let hotkey = parse_hotkey(keys)?;
-        {
-            let hotkeys = self.hotkeys.borrow();
-            if hotkeys
-                .get(&id)
-                .is_some_and(|held| held.id() == hotkey.id())
-            {
-                return Ok(());
-            }
-            if hotkeys.values().any(|held| held.id() == hotkey.id()) {
-                return Err(Error::Hotkey(keys.to_string()));
-            }
+        let owner = self
+            .hotkeys
+            .borrow()
+            .iter()
+            .find(|(_, key)| key.hotkey.id() == hotkey.id())
+            .map(|(owner, _)| *owner);
+        match owner {
+            Some(owner) if owner == id => return self.renew(id, hotkey, keys),
+            Some(_) => return Err(Error::Hotkey(keys.to_string(), HotkeyProblem::Taken)),
+            None => {}
         }
-        self.manager
-            .register(hotkey)
-            .map_err(|_| Error::Hotkey(keys.to_string()))?;
-        let old = self.hotkeys.borrow_mut().insert(id, hotkey);
-        if let Some(old) = old {
-            let _ = self.manager.unregister(old);
-        }
-        Ok(())
+        self.register(hotkey, keys)?;
+        let key = Key {
+            hotkey,
+            text: keys.to_string(),
+            held: true,
+        };
+        let old = self.hotkeys.borrow_mut().insert(id, key);
+        old.map_or(Ok(()), |old| self.release(old))
     }
 
-    pub fn clear_hotkey(&self, id: u32) {
+    pub fn clear_hotkey(&self, id: u32) -> Result<(), Error> {
         let old = self.hotkeys.borrow_mut().remove(&id);
-        if let Some(old) = old {
-            let _ = self.manager.unregister(old);
+        old.map_or(Ok(()), |old| self.release(old))
+    }
+
+    /// For the moments after which the system may have dropped our hotkeys,
+    /// which [`crate::wake`] tells about. Returns the ones it did not give back.
+    /// They keep their id and are tried again the next time. On Windows the tray
+    /// icon is drawn again too, since a new taskbar can have another scaling. If
+    /// that fails, it stays as it was.
+    pub fn register_again(&self) -> Vec<(u32, Error)> {
+        let keys: Vec<(u32, HotKey, String)> = self
+            .hotkeys
+            .borrow()
+            .iter()
+            .map(|(id, key)| (*id, key.hotkey, key.text.clone()))
+            .collect();
+        if cfg!(windows) {
+            let _ = self.draw_icon(self.pause_item.is_checked());
         }
+        let mut refused = Vec::new();
+        for (id, hotkey, text) in keys {
+            if let Err(error) = self.renew(id, hotkey, &text) {
+                refused.push((id, error));
+            }
+        }
+        refused
+    }
+
+    // The system may have dropped a hotkey without a word, so this asks anew.
+    fn renew(&self, id: u32, hotkey: HotKey, keys: &str) -> Result<(), Error> {
+        // Fails when the system has dropped it.
+        let _ = self.manager.unregister(hotkey);
+        let result = self.register(hotkey, keys);
+        let key = Key {
+            hotkey,
+            text: keys.to_string(),
+            held: result.is_ok(),
+        };
+        self.hotkeys.borrow_mut().insert(id, key);
+        result
+    }
+
+    fn register(&self, hotkey: HotKey, keys: &str) -> Result<(), Error> {
+        let refused = |problem| Error::Hotkey(keys.to_string(), problem);
+        // macOS takes these without a word and then never delivers them.
+        if cfg!(target_os = "macos") && is_reserved(&hotkey) {
+            return Err(refused(HotkeyProblem::Reserved));
+        }
+        self.manager.register(hotkey).map_err(|error| match error {
+            global_hotkey::Error::AlreadyRegistered(_) if is_reserved(&hotkey) => {
+                refused(HotkeyProblem::Reserved)
+            }
+            global_hotkey::Error::AlreadyRegistered(_) => refused(HotkeyProblem::Taken),
+            global_hotkey::Error::FailedToRegister(_) => refused(HotkeyProblem::NotAKey),
+            other => Error::Os(format!("cannot register the hotkey: {other}")),
+        })
+    }
+
+    fn release(&self, key: Key) -> Result<(), Error> {
+        if !key.held {
+            return Ok(());
+        }
+        self.manager.unregister(key.hotkey).or_else(|_| {
+            // Nothing is left to release if the system had dropped it already.
+            let error = std::io::Error::last_os_error();
+            if cfg!(windows) && error.raw_os_error() == Some(ERROR_HOTKEY_NOT_REGISTERED) {
+                return Ok(());
+            }
+            Err(Error::Os(format!("the old hotkey is still held: {error}")))
+        })
     }
 }
 
 impl Drop for Shell {
     fn drop(&mut self) {
-        let held: Vec<HotKey> = self.hotkeys.borrow_mut().drain().map(|(_, k)| k).collect();
-        for hotkey in held {
-            let _ = self.manager.unregister(hotkey);
-        }
-        ROUTER.with(|router| router.borrow_mut().take());
+        // The manager gives the hotkeys back when it goes, after this. The
+        // callback goes here, once nothing is borrowed any more.
+        drop(ROUTER.take());
     }
 }
 
@@ -152,7 +268,9 @@ fn on_hotkey(event: GlobalHotKeyEvent) {
     }
     dispatch(|router| {
         let hotkeys = router.hotkeys.borrow();
-        let (id, _) = hotkeys.iter().find(|(_, key)| key.id() == event.id())?;
+        let (id, _) = hotkeys
+            .iter()
+            .find(|(_, key)| key.hotkey.id() == event.id())?;
         Some(Event::Hotkey(*id))
     });
 }
@@ -208,42 +326,60 @@ fn set_tray_icon(tray: &TrayIcon, icon: Icon) -> tray_icon::Result<()> {
 }
 
 fn make_icon(paused: bool) -> Result<Icon, Error> {
-    Icon::from_rgba(icon_pixels(paused), ICON_SIZE, ICON_SIZE).map_err(os_error)
+    #[cfg(windows)]
+    let drawing = drawing_for(taskbar_dpi());
+    #[cfg(target_os = "macos")]
+    let drawing = DRAWING;
+    let (pixels, size) = icon_pixels(drawing, paused)?;
+    // Only macOS looks at the scale: two pixels of the drawing to a point.
+    Icon::from_rgba_with_scale(pixels, size, size, 2.0).map_err(os_error)
 }
 
-// A heap with a ground line under it, drawn on a 32 pixel grid so that it
-// still reads when the system halves it for a 16 pixel tray.
-fn in_mark(x: f32, y: f32) -> bool {
-    let heap = y <= 22.0 && (x - 16.0).powi(2) + (y - 22.0).powi(2) <= 11.0 * 11.0;
-    let ground = (4.0..28.0).contains(&x) && (25.0..29.0).contains(&y);
-    heap || ground
+/// The drawing that Windows does not have to resize, or else the next larger one.
+/// shortcut: none is larger than 32 pixels, add 40 and 48 if it looks soft above 200 %.
+#[cfg(windows)]
+fn drawing_for(dpi: u32) -> &'static [u8] {
+    let wanted = 16 * dpi / 96;
+    let fitting = DRAWINGS.iter().find(|(size, _)| *size >= wanted);
+    fitting.unwrap_or(&DRAWINGS[DRAWINGS.len() - 1]).1
 }
 
-fn icon_pixels(paused: bool) -> Vec<u8> {
-    // macOS recolours a template using only the alpha, Windows shows the colour.
-    let (r, g, b) = if cfg!(target_os = "macos") {
-        (0, 0, 0)
-    } else {
-        (0x22, 0xb8, 0xa6)
-    };
-    let strength = if paused { 0.4 } else { 1.0 };
-    const STEPS: u32 = 4;
-    let mut out = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
-    for py in 0..ICON_SIZE {
-        for px in 0..ICON_SIZE {
-            let mut inside = 0;
-            for sy in 0..STEPS {
-                for sx in 0..STEPS {
-                    let x = px as f32 + (sx as f32 + 0.5) / STEPS as f32;
-                    let y = py as f32 + (sy as f32 + 0.5) / STEPS as f32;
-                    inside += u32::from(in_mark(x, y));
-                }
-            }
-            let coverage = inside as f32 / (STEPS * STEPS) as f32;
-            out.extend_from_slice(&[r, g, b, (coverage * strength * 255.0).round() as u8]);
+/// Zero while there is no taskbar. That gives the smallest drawing, until the
+/// icon is drawn again.
+#[cfg(windows)]
+fn taskbar_dpi() -> u32 {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    // SAFETY: the class name is a constant, and a window that is gone gives zero.
+    unsafe {
+        FindWindowW(windows::core::w!("Shell_TrayWnd"), None)
+            .map_or(0, |taskbar| GetDpiForWindow(taskbar))
+    }
+}
+
+/// The drawing as rows of RGBA, and its width, which is its height too.
+fn icon_pixels(drawing: &[u8], paused: bool) -> Result<(Vec<u8>, u32), Error> {
+    let mut reader = png::Decoder::new(Cursor::new(drawing))
+        .read_info()
+        .map_err(os_error)?;
+    let size = reader.info().width;
+    let mut pixels = vec![0; (size * size * 4) as usize];
+    reader.next_frame(&mut pixels).map_err(os_error)?;
+    if paused {
+        for alpha in pixels.iter_mut().skip(3).step_by(4) {
+            *alpha = *alpha / 5 * 2;
         }
     }
-    out
+    Ok((pixels, size))
+}
+
+fn fit_tooltip(text: &str) -> &str {
+    let mut units = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > LONGEST_TOOLTIP
+    });
+    end.map_or(text, |(end, _)| &text[..end])
 }
 
 // The callback may call back into the shell, so no borrow is held while it runs.
@@ -254,12 +390,19 @@ fn dispatch(pick: impl FnOnce(&Router) -> Option<Event>) {
         Some((router.on_event.clone(), pick(router)?))
     });
     if let Some((on_event, event)) = found {
-        on_event(event);
+        contained(|| on_event(event));
     }
 }
 
+/// Runs a callback on behalf of the system. A panic stops here, because the
+/// system's code below us cannot be unwound. A release build has already
+/// ended by then.
+pub(crate) fn contained(callback: impl FnOnce()) {
+    let _ = catch_unwind(AssertUnwindSafe(callback));
+}
+
 fn parse_hotkey(keys: &str) -> Result<HotKey, Error> {
-    let bad = || Error::Hotkey(keys.to_string());
+    let bad = || Error::Hotkey(keys.to_string(), HotkeyProblem::NotAKey);
     let text = keys
         .split('+')
         .map(|part| {
@@ -273,16 +416,59 @@ fn parse_hotkey(keys: &str) -> Result<HotKey, Error> {
         .join("+");
     let hotkey = HotKey::from_str(&text).map_err(|_| bad())?;
     let system = Modifiers::CONTROL | Modifiers::ALT | Modifiers::META;
-    if !hotkey.mods.intersects(system) {
+    let allowed = hotkey.mods.intersects(system) || is_function_key(hotkey.key);
+    if !allowed || needs_event_tap(hotkey.key) {
         return Err(bad());
     }
     Ok(hotkey)
 }
 
+fn is_function_key(key: Code) -> bool {
+    let name = key.to_string();
+    name.strip_prefix('F')
+        .is_some_and(|number| number.parse().is_ok_and(|n: u8| (1..=24).contains(&n)))
+}
+
+// On macOS the hotkey crate would listen to every key press for these.
+fn needs_event_tap(key: Code) -> bool {
+    cfg!(target_os = "macos")
+        && matches!(
+            key,
+            Code::MediaPlayPause
+                | Code::MediaTrackNext
+                | Code::MediaTrackPrevious
+                | Code::MediaFastForward
+                | Code::MediaRewind
+        )
+}
+
+/// Whether it is Windows itself that refused these keys. It holds them the way
+/// any program would and does not say who does, so this goes by what a fresh
+/// Windows holds: the ones below, and most of those with the Windows key. F12
+/// is there because Microsoft documents that it belongs to debuggers.
+#[cfg(windows)]
+fn is_reserved(hotkey: &HotKey) -> bool {
+    let (ctrl, alt, shift) = (Modifiers::CONTROL, Modifiers::ALT, Modifiers::SHIFT);
+    let held = [
+        (alt, Code::Tab),
+        (alt | shift, Code::Tab),
+        (ctrl | alt, Code::Tab),
+        (ctrl, Code::Escape),
+        (ctrl | shift, Code::Escape),
+        (ctrl | alt, Code::Delete),
+        (alt, Code::F4),
+        (Modifiers::empty(), Code::F12),
+    ];
+    hotkey.mods.contains(Modifiers::META)
+        || held.iter().any(|(mods, key)| hotkey.matches(mods, key))
+}
+
+#[cfg(target_os = "macos")]
+use crate::macos::system_keys::is_reserved;
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use global_hotkey::hotkey::Code;
 
     #[test]
     fn hotkey_text_parses() {
@@ -296,24 +482,66 @@ mod tests {
         assert_ne!(system, want.id());
     }
 
-    fn alpha_total(paused: bool) -> u32 {
-        icon_pixels(paused)
-            .iter()
-            .skip(3)
-            .step_by(4)
-            .map(|alpha| u32::from(*alpha))
-            .sum()
+    #[test]
+    fn a_function_key_needs_no_modifier() {
+        let f9 = HotKey::new(None, Code::F9);
+        assert_eq!(parse_hotkey("f9").unwrap().id(), f9.id());
+        assert!(parse_hotkey("Shift+F24").is_ok());
+        for text in ["F", "F0", "F25", "Space", "Shift+Enter"] {
+            assert!(parse_hotkey(text).is_err(), "{text}");
+        }
+    }
+
+    fn alpha_total(pixels: &[u8]) -> u32 {
+        let alphas = pixels.iter().skip(3).step_by(4);
+        alphas.map(|alpha| u32::from(*alpha)).sum()
     }
 
     #[test]
     fn icon_has_a_mark_and_dims_when_paused() {
-        let pixels = icon_pixels(false);
-        assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
-        let alpha_at = |x: usize, y: usize| pixels[(y * ICON_SIZE as usize + x) * 4 + 3];
-        assert_eq!(alpha_at(16, 18), 255);
-        assert_eq!(alpha_at(0, 0), 0);
-        assert!(alpha_total(true) < alpha_total(false) / 2);
-        assert!(alpha_total(true) > 0);
+        #[cfg(windows)]
+        let drawings = DRAWINGS;
+        #[cfg(target_os = "macos")]
+        let drawings = [(36, DRAWING)];
+        for (width, drawing) in drawings {
+            let (pixels, size) = icon_pixels(drawing, false).unwrap();
+            assert_eq!(size, width);
+            // The lower middle is inside the bundle, the corner is not.
+            let alpha_at = |x: u32, y: u32| pixels[((y * size + x) * 4 + 3) as usize];
+            assert_eq!(alpha_at(size / 2, size * 7 / 8), 255, "{size}");
+            assert_eq!(alpha_at(0, 0), 0, "{size}");
+
+            let (paused, _) = icon_pixels(drawing, true).unwrap();
+            assert!(alpha_total(&paused) < alpha_total(&pixels) / 2, "{size}");
+            assert!(alpha_total(&paused) > 0, "{size}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_drawing_fits_the_scaling() {
+        for (percent, size) in [
+            (100, 16),
+            (125, 20),
+            (150, 24),
+            (175, 32),
+            (200, 32),
+            (300, 32),
+        ] {
+            let (_, width) = icon_pixels(drawing_for(96 * percent / 100), false).unwrap();
+            assert_eq!(width, size, "{percent} %");
+        }
+    }
+
+    #[test]
+    fn a_long_tooltip_is_cut_between_characters() {
+        assert_eq!(fit_tooltip("Hoardling"), "Hoardling");
+        let full = "a".repeat(LONGEST_TOOLTIP);
+        assert_eq!(fit_tooltip(&full), full);
+        assert_eq!(fit_tooltip(&format!("{full}b")), full);
+        // Each of these takes two units, so the last unit stays free.
+        let wide = "\u{1f5c2}".repeat(100);
+        assert_eq!(fit_tooltip(&wide).chars().count(), LONGEST_TOOLTIP / 2);
     }
 
     #[test]
@@ -328,24 +556,29 @@ mod tests {
             "Alt+Banana",
         ] {
             match parse_hotkey(text) {
-                Err(Error::Hotkey(shown)) => assert_eq!(shown, text),
+                Err(Error::Hotkey(shown, problem)) => {
+                    assert_eq!(shown, text);
+                    assert_eq!(problem, HotkeyProblem::NotAKey);
+                }
                 other => panic!("{text:?} gave {other:?}"),
             }
         }
     }
 
     #[cfg(windows)]
-    mod live {
+    pub(crate) mod live {
         use super::*;
         use std::sync::Mutex;
         use std::time::{Duration, Instant};
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        use windows_sys::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
         // The handlers and the OS hotkeys are process wide, so one shell at a time.
+        // The wake tests are in it because a new taskbar is announced to all windows.
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-        fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+        pub(crate) fn exclusive() -> std::sync::MutexGuard<'static, ()> {
             ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
         }
 
@@ -353,7 +586,7 @@ mod tests {
             Rc::new(|_| {})
         }
 
-        fn pump_until(limit: Duration, done: impl Fn() -> bool) {
+        pub(crate) fn pump_until(limit: Duration, done: impl Fn() -> bool) {
             let end = Instant::now() + limit;
             while !done() && Instant::now() < end {
                 unsafe {
@@ -396,7 +629,7 @@ mod tests {
             other.unregister(f9).unwrap();
 
             assert!(shell.set_hotkey(2, "Ctrl+Alt+Shift+F10").is_err());
-            shell.clear_hotkey(1);
+            shell.clear_hotkey(1).unwrap();
             shell.set_hotkey(2, "Ctrl+Alt+Shift+F10").unwrap();
         }
 
@@ -432,10 +665,77 @@ mod tests {
             let _lock = exclusive();
             let shell = Shell::new(silent()).unwrap();
             assert!(!shell.pause_item.is_checked());
-            shell.set_paused(true);
+            shell.set_paused(true).unwrap();
             assert!(shell.pause_item.is_checked());
-            shell.set_paused(false);
+            shell.set_paused(false).unwrap();
             assert!(!shell.pause_item.is_checked());
+        }
+
+        pub(crate) fn new_taskbar(shell: &Shell) {
+            unsafe {
+                let message = RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"));
+                SendMessageW(shell.tray.window_handle(), message, 0, 0);
+            }
+        }
+
+        // A taskbar that crashed takes the icon with it.
+        pub(crate) fn lose_icon(shell: &Shell) {
+            let lost = (0..1000).any(|id| unsafe {
+                let mut icon: NOTIFYICONDATAW = std::mem::zeroed();
+                icon.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                icon.hWnd = shell.tray.window_handle();
+                icon.uID = id;
+                Shell_NotifyIconW(NIM_DELETE, &icon) != 0
+            });
+            assert!(lost, "the taskbar had no icon of ours");
+        }
+
+        // The taskbar answers for the icon as it was until it has caught up.
+        pub(crate) fn wait_for_icon(shell: &Shell, shown: bool) {
+            let as_wanted = || shell.tray.rect().is_some() == shown;
+            pump_until(Duration::from_secs(3), as_wanted);
+            assert!(as_wanted(), "wanted the icon shown: {shown}");
+        }
+
+        #[test]
+        fn the_taskbar_tells_its_scaling() {
+            assert!(taskbar_dpi() >= 96);
+        }
+
+        #[test]
+        fn a_new_taskbar_gets_the_icon_again() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            wait_for_icon(&shell, true);
+            lose_icon(&shell);
+            wait_for_icon(&shell, false);
+            new_taskbar(&shell);
+            wait_for_icon(&shell, true);
+        }
+
+        #[test]
+        fn hidden_tray_stays_hidden() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(6, "Ctrl+Alt+Shift+F12").unwrap();
+            wait_for_icon(&shell, true);
+            shell.set_tray_visible(false).unwrap();
+            wait_for_icon(&shell, false);
+            shell.set_paused(true).unwrap();
+            shell.set_tooltip("Hoardling, paused").unwrap();
+            pump_until(Duration::from_millis(500), || false);
+            assert!(shell.tray.rect().is_none());
+            lose_icon(&shell);
+            new_taskbar(&shell);
+            pump_until(Duration::from_millis(500), || false);
+            assert!(shell.tray.rect().is_none());
+
+            press(VK_F12, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(6)]);
+
+            shell.set_tray_visible(true).unwrap();
+            wait_for_icon(&shell, true);
         }
 
         #[test]
@@ -445,17 +745,41 @@ mod tests {
             assert!(matches!(Shell::new(silent()), Err(Error::Os(_))));
         }
 
+        fn problem(result: Result<(), Error>) -> HotkeyProblem {
+            match result {
+                Err(Error::Hotkey(_, problem)) => problem,
+                other => panic!("{other:?}"),
+            }
+        }
+
         #[test]
-        fn a_key_owned_elsewhere_is_an_error() {
+        fn taken_hotkey_has_its_reason() {
             let _lock = exclusive();
             let shell = Shell::new(silent()).unwrap();
             let other = GlobalHotKeyManager::new().unwrap();
-            other
-                .register(parse_hotkey("Ctrl+Alt+Shift+F11").unwrap())
-                .unwrap();
-            match shell.set_hotkey(1, "Ctrl+Alt+Shift+F11") {
-                Err(Error::Hotkey(keys)) => assert_eq!(keys, "Ctrl+Alt+Shift+F11"),
+            let f11 = parse_hotkey("Ctrl+Alt+Shift+F11").unwrap();
+            other.register(f11).unwrap();
+            match shell.set_hotkey(1, "ctrl+Alt+Shift+F11") {
+                Err(Error::Hotkey(keys, HotkeyProblem::Taken)) => {
+                    assert_eq!(keys, "ctrl+Alt+Shift+F11");
+                }
                 other => panic!("{other:?}"),
+            }
+            other.unregister(f11).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F11").unwrap();
+            assert_eq!(
+                problem(shell.set_hotkey(2, "Ctrl+Alt+Shift+F11")),
+                HotkeyProblem::Taken
+            );
+        }
+
+        #[test]
+        fn reserved_hotkey_has_its_reason() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            for keys in ["Ctrl+Alt+Delete", "Ctrl+Shift+Escape", "Alt+Tab", "Win+L"] {
+                let problem = problem(shell.set_hotkey(1, keys));
+                assert_eq!(problem, HotkeyProblem::Reserved, "{keys}");
             }
         }
 
@@ -498,6 +822,139 @@ mod tests {
             shell.set_hotkey(7, "Ctrl+Alt+Shift+F12").unwrap();
             press(VK_F12, &seen);
             assert_eq!(*seen.borrow(), vec![Event::Hotkey(7)]);
+        }
+
+        // What sleep or an update may do: the key is gone and we were not asked.
+        fn lose(keys: &str) {
+            let id = parse_hotkey(keys).unwrap().id() as i32;
+            unsafe {
+                let class = windows_sys::w!("global_hotkey_app");
+                let window = FindWindowW(class, std::ptr::null());
+                assert_ne!(UnregisterHotKey(window, id), 0, "{keys} was not held");
+            }
+        }
+
+        #[test]
+        fn hotkeys_are_registered_again() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F8").unwrap();
+            shell.set_hotkey(2, "Ctrl+Alt+Shift+F9").unwrap();
+            lose("Ctrl+Alt+Shift+F9");
+            assert!(shell.register_again().is_empty());
+            press(VK_F9, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(2)]);
+            seen.borrow_mut().clear();
+            press(VK_F8, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(1)]);
+        }
+
+        #[test]
+        fn setting_the_same_keys_brings_a_lost_hotkey_back() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            lose("Ctrl+Alt+Shift+F9");
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            press(VK_F9, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(1)]);
+        }
+
+        #[test]
+        fn one_failed_hotkey_does_not_stop_the_others() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            for (id, keys) in [
+                (1, "Ctrl+Alt+Shift+F8"),
+                (2, "Ctrl+Alt+Shift+F9"),
+                (3, "Ctrl+Alt+Shift+F10"),
+            ] {
+                shell.set_hotkey(id, keys).unwrap();
+                lose(keys);
+            }
+            let f9 = parse_hotkey("Ctrl+Alt+Shift+F9").unwrap();
+            let other = GlobalHotKeyManager::new().unwrap();
+            other.register(f9).unwrap();
+            match shell.register_again().as_slice() {
+                [(2, Error::Hotkey(keys, HotkeyProblem::Taken))] => {
+                    assert_eq!(keys, "Ctrl+Alt+Shift+F9");
+                }
+                refused => panic!("{refused:?}"),
+            }
+            for (key, id) in [(VK_F8, 1), (VK_F10, 3)] {
+                seen.borrow_mut().clear();
+                press(key, &seen);
+                assert_eq!(*seen.borrow(), vec![Event::Hotkey(id)]);
+            }
+
+            other.unregister(f9).unwrap();
+            assert!(shell.register_again().is_empty());
+            seen.borrow_mut().clear();
+            press(VK_F9, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(2)]);
+        }
+
+        #[test]
+        fn a_refused_hotkey_can_be_bound_anew() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(callback).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            lose("Ctrl+Alt+Shift+F9");
+            let f9 = parse_hotkey("Ctrl+Alt+Shift+F9").unwrap();
+            let other = GlobalHotKeyManager::new().unwrap();
+            other.register(f9).unwrap();
+            assert_eq!(shell.register_again().len(), 1);
+
+            let again = shell.set_hotkey(1, "Ctrl+Alt+Shift+F9");
+            assert_eq!(problem(again), HotkeyProblem::Taken);
+            other.unregister(f9).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F10").unwrap();
+            press(VK_F10, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(1)]);
+            other.register(f9).unwrap();
+        }
+
+        #[test]
+        fn a_lost_hotkey_can_be_replaced_and_cleared() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            lose("Ctrl+Alt+Shift+F9");
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F10").unwrap();
+            lose("Ctrl+Alt+Shift+F10");
+            shell.clear_hotkey(1).unwrap();
+            shell.clear_hotkey(1).unwrap();
+        }
+
+        #[test]
+        fn a_dropped_shell_gives_its_hotkeys_back() {
+            let _lock = exclusive();
+            let shell = Shell::new(silent()).unwrap();
+            shell.set_hotkey(1, "Ctrl+Alt+Shift+F9").unwrap();
+            drop(shell);
+            let other = GlobalHotKeyManager::new().unwrap();
+            let f9 = parse_hotkey("Ctrl+Alt+Shift+F9").unwrap();
+            other.register(f9).unwrap();
+        }
+
+        #[test]
+        fn a_panicking_callback_does_not_end_the_program() {
+            let _lock = exclusive();
+            let (callback, seen) = recording();
+            let shell = Shell::new(Rc::new(move |event| {
+                callback(event);
+                panic!("on purpose");
+            }))
+            .unwrap();
+            shell.set_hotkey(4, "Ctrl+Alt+Shift+F12").unwrap();
+            press(VK_F12, &seen);
+            assert_eq!(*seen.borrow(), vec![Event::Hotkey(4)]);
         }
 
         #[test]

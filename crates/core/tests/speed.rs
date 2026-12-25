@@ -33,6 +33,27 @@ fn report(name: &str, runs: u32, mut f: impl FnMut() -> usize) {
     );
 }
 
+// Runs a clean-up to its end; it says whether there is more to do.
+fn in_steps(name: &str, mut step: impl FnMut() -> bool) {
+    let mut steps = Vec::new();
+    loop {
+        let t = Instant::now();
+        let more = step();
+        steps.push(t.elapsed());
+        if !more {
+            break;
+        }
+    }
+    steps.sort();
+    println!(
+        "{name:<22} {:?} in {} steps, middle {:?}, slowest {:?}",
+        steps.iter().sum::<Duration>(),
+        steps.len(),
+        steps[steps.len() / 2],
+        &steps[steps.len().saturating_sub(5)..]
+    );
+}
+
 #[test]
 #[ignore]
 fn list_and_search_speed() {
@@ -95,6 +116,8 @@ fn list_and_search_speed() {
         let q = Query::parse(input, NOW, 0).unwrap();
         report(name, runs, || store.search(&q, 100).unwrap().len());
     }
+    let once = |name: &str, t: Instant| println!("{name:<22} {:?}", t.elapsed());
+    let path = dir.path().join("speed.db");
     let mut n = CLIPS;
     report("add a clip", 500, || {
         n += 1;
@@ -110,6 +133,13 @@ fn list_and_search_speed() {
             .unwrap();
         1
     });
+    // A copy that is moved must not have the whole index written again.
+    in_steps("compact after a copy", || store.compact(1000).unwrap());
+    drop(store);
+    let t = Instant::now();
+    let mut store = Store::open(&path).unwrap().store;
+    once("open after a copy", t);
+    store.set_search_budget(Duration::from_secs(60));
 
     let rows = store.recent(100_000, None).unwrap();
     let some: Vec<ClipId> = rows.iter().step_by(1000).map(|r| r.id).collect();
@@ -128,7 +158,6 @@ fn list_and_search_speed() {
     report("groups", 200, || store.groups().unwrap().len());
     report("pinned", 200, || store.pinned().unwrap().len());
     report("around", 500, || store.around(some[20], 50).unwrap().len());
-    let once = |name: &str, t: Instant| println!("{name:<22} {:?}", t.elapsed());
     let t = Instant::now();
     store.clear_history().unwrap();
     once("clear all", t);
@@ -146,28 +175,12 @@ fn list_and_search_speed() {
     store.undo_delete().unwrap();
     once("undo all", t);
     store.clear_history().unwrap();
-    let path = dir.path().join("speed.db");
     drop(store);
     let t = Instant::now();
     let mut store = Store::open(&path).unwrap().store;
     once("open, all deleted", t);
     store.end_undo().unwrap();
-    let mut steps = Vec::new();
-    loop {
-        let t = Instant::now();
-        let more = store.purge_deleted(0).unwrap();
-        steps.push(t.elapsed());
-        if !more {
-            break;
-        }
-    }
-    steps.sort();
-    println!(
-        "purge all in {} steps: {:?}, middle {:?}, slowest {:?}",
-        steps.len(),
-        steps.iter().sum::<Duration>(),
-        steps[steps.len() / 2],
-        steps[steps.len() - 1]
-    );
+    in_steps("purge all", || store.purge_deleted(0).unwrap());
+    in_steps("compact after it", || store.compact(1000).unwrap());
     assert_eq!(store.recent(1000, None).unwrap().len(), 60);
 }

@@ -199,9 +199,23 @@ fn purging_a_group_leaves_its_waiting_clips_protected() {
         max_clips: Some(0),
         max_age_days: None,
     };
-    assert_eq!(bench.store.expire(&rule, now()).unwrap(), 0);
+    while bench.store.expire(&rule, now()).unwrap() {}
     assert_eq!(bench.list(), ["b", "a"]);
     assert_eq!(bench.store.groups().unwrap()[0].parent, None);
+}
+
+#[test]
+fn a_limit_neither_counts_nor_removes_a_clip_that_waits_for_an_undo() {
+    let (mut bench, [a, _, _, _, e]) = Bench::with(["a", "b", "c", "d", "e"]);
+    bench.store.delete(&[a, e]).unwrap();
+    let rule = Expiry {
+        max_clips: Some(2),
+        max_age_days: None,
+    };
+    while bench.store.expire(&rule, now()).unwrap() {}
+    assert_eq!(bench.list(), ["d", "c"]);
+    assert_eq!(bench.store.undo_delete().unwrap(), Some(2));
+    assert_eq!(bench.list(), ["e", "d", "c", "a"]);
 }
 
 #[test]
@@ -323,22 +337,6 @@ fn a_clip_copied_again_during_a_purge_stays() {
     );
     bench.purge();
     assert_eq!(bench.list(), ["clip 2 149", "stays"]);
-}
-
-// FTS5 merges a part of the index at every commit, which made short steps
-// slower than one long one. It has to be on again once the purge is done.
-#[test]
-fn a_purge_holds_back_the_merging_of_the_index() {
-    let (mut bench, _) = bench_with_much_to_purge();
-    let merging = "SELECT COALESCE((SELECT v FROM clip_text_config WHERE k = 'automerge'), 4)";
-    assert_eq!(bench.number(merging), 4);
-    let mut calls = 0;
-    while bench.store.purge_deleted(now()).unwrap() {
-        assert_eq!(bench.number(merging), 0);
-        calls += 1;
-    }
-    assert!(calls >= 5, "{calls}");
-    assert_eq!(bench.number(merging), 4);
 }
 
 // Deletes, undos and purges in any order while the clock jumps about.

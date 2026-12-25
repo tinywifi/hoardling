@@ -72,6 +72,22 @@ mod tests {
             .collect()
     }
 
+    // A diff is only a diff if both texts can be read back from it.
+    fn assert_rebuilds(out: &[Line], old: &str, new: &str) {
+        let without = |other: Change| {
+            let kept = out.iter().filter(|line| line.change != other);
+            kept.map(|line| line.text.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(without(Change::Added), old.lines().collect::<Vec<_>>());
+        assert_eq!(without(Change::Removed), new.lines().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_mixed_edit_gives_both_texts_back() {
+        let (old, new) = ("a\nb\nc\nd\ne", "b\nx\nc\ne\na");
+        assert_rebuilds(&compare(old, new), old, new);
+    }
+
     #[test]
     fn equal_texts_have_no_changes() {
         let out = compare("a\nb\nc", "a\nb\nc");
@@ -104,6 +120,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         assert_eq!(lines(&out, Change::Removed).len(), 20_000);
         assert_eq!(lines(&out, Change::Added).len(), 20_000);
+        assert_rebuilds(&out, &old, &new);
     }
 
     #[test]
