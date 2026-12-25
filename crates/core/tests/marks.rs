@@ -462,3 +462,119 @@ fn noise(len: usize) -> String {
     };
     (0..len).map(|_| letter()).collect()
 }
+
+// 10 MB of made-up words without v, c or digits, and `word` spread over them. A
+// single one goes to the very end.
+fn long_text(word: &str, count: usize) -> String {
+    const LEN: usize = 10 * KIB * KIB;
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let letters: Vec<char> = "aeinorstlu".chars().collect();
+    let mut text = String::with_capacity(LEN + 32);
+    let mut placed = 0;
+    while text.len() < LEN {
+        text.push_str(&random.text(&letters, 9));
+        text.push(if random.below(12) == 0 { '\n' } else { ' ' });
+        if count > 1 && placed < count && text.len() / (LEN / count) > placed {
+            text.push_str(word);
+            text.push(' ');
+            placed += 1;
+        }
+    }
+    if count > 0 {
+        text.extend(vec![word; count - placed]);
+    }
+    text
+}
+
+#[test]
+#[ignore]
+fn marks_speed() {
+    let median = |run: &mut dyn FnMut() -> (usize, bool)| {
+        let mut last = (0, false);
+        let mut times: Vec<Duration> = (0..21)
+            .map(|_| {
+                let started = Instant::now();
+                last = run();
+                started.elapsed()
+            })
+            .collect();
+        times.sort();
+        let (found, cut_short) = last;
+        let (middle, longest) = (times[10], times[20]);
+        format!("{middle:>10.1?}, longest {longest:>10.1?}, {found} marks, cut short: {cut_short}")
+    };
+
+    let rows: Vec<String> = long_text("invoice 1043", 100_000)
+        .split_inclusive('\n')
+        .collect::<Vec<_>>()
+        .chunks(5)
+        .map(|lines| lines.concat().replace('\n', " "))
+        .filter(|row| row.len() >= 200)
+        .map(|row| row[..200].to_string())
+        .take(50)
+        .collect();
+    assert_eq!(rows.len(), 50);
+    println!("50 rows of 200 letters, with building the marker");
+    for input in ["invoice", "e", "zzz", "inv*43", r"/\w+ \d{4}\b/"] {
+        let time = median(&mut || {
+            let marker = marker(input);
+            let until = Instant::now() + Duration::from_millis(100);
+            let marks = rows.iter().map(|row| marker.marks(row, 100, until));
+            marks.fold((0, false), |(n, cut), m| {
+                (n + m.ranges.len(), cut | m.cut_short)
+            })
+        });
+        println!("{input:>24} {time}");
+    }
+
+    for (word, count) in [
+        ("invoice 1043", 0),
+        ("invoice 1043", 1),
+        ("invoice 1043", 100_000),
+        ("счёт 1043", 100_000),
+    ] {
+        let text = long_text(word, count);
+        println!("{} bytes with {word:?} {count} times", text.len());
+        let plain = word.split(' ').next().unwrap();
+        for input in [
+            plain,
+            "in",
+            "i*43",
+            r"/\w+ \d{4}/",
+            r"/\b\w+ \d{4}\b/",
+            "/[a-z]+\\d/",
+        ] {
+            for most in [1, 1000, usize::MAX] {
+                let marker = marker(input);
+                let time = median(&mut || {
+                    let until = Instant::now() + Duration::from_secs(60);
+                    let marks = marker.marks(&text, most, until);
+                    (marks.ranges.len(), marks.cut_short)
+                });
+                let most = if most == usize::MAX {
+                    "all".to_string()
+                } else {
+                    most.to_string()
+                };
+                println!("{input:>24} {most:>5} {time}");
+            }
+        }
+    }
+
+    let text = noise(10 * KIB * KIB);
+    println!("{} bytes of noise with 50 ms", text.len());
+    for input in [
+        "/[a-f]*a[a-f]{20}z/",
+        "/[a-f]*a[a-f]{200}z/",
+        r"/(\w+\s*)+$b/",
+        "/x*/",
+    ] {
+        let marker = marker(input);
+        let time = median(&mut || {
+            let until = Instant::now() + Duration::from_millis(50);
+            let marks = marker.marks(&text, 1000, until);
+            (marks.ranges.len(), marks.cut_short)
+        });
+        println!("{input:>24} {time}");
+    }
+}
