@@ -282,9 +282,11 @@ fn everything_copied_before_the_end_is_kept() {
 const SECRET: &str = "correct horse battery staple";
 
 fn holds_secret(dir: &Path) -> bool {
-    let files = fs::read_dir(dir).unwrap();
-    let mut contents = files.map(|file| fs::read(file.unwrap().path()).unwrap());
-    contents.any(|data| data.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()))
+    // The third file holds only page numbers, and Windows refuses to read it while it is locked.
+    let contents = ["clips.db", "clips.db-wal"].map(|name| fs::read(dir.join(name)).unwrap());
+    contents
+        .iter()
+        .any(|data| data.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()))
 }
 
 fn wait_until_gone(dir: &Path) {
