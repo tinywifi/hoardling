@@ -13,11 +13,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub(crate) const INDEXED_TEXT_BYTES: usize = 256 * 1024;
 const DEFAULT_MAX_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const WAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
+// Set while there is something to clean up, to the number of clips that were
+// deleted since the last clean-up was done.
 const SCRUB_KEY: &str = "scrub";
-// Where a search index that was found damaged is on its way back. It is out of
-// use while it is being emptied. Filled again, it is used, and this is the
-// lowest clip id that is back in it, or INDEX_FILLED once all are.
+// Where a search index that is made again is on its way back. It is out of use
+// while it is being emptied. While it is being filled it is used, and this is
+// the lowest clip id that is back in it, or INDEX_FILLED once all are.
 const REINDEX_KEY: &str = "reindex";
+// Found damaged, or hardly any of the clips in it are left.
 const INDEX_DAMAGED: i64 = i64::MAX;
 // Damaged again before the clean-up was done. One rebuild has to do, or the
 // clean-up might never end, so it is emptied and then out of use for good.
@@ -43,6 +46,10 @@ const LOCK_POLLS: i32 = 1000;
 // only stops between two trigrams.
 const MERGE_PAGES: i32 = 8;
 const EMPTIED_PER_STEP: u32 = 64;
+// FTS5 counts only the pages that a merge writes and not those it reads, so
+// with hardly any clips left in it one merge could go through the whole index.
+// With more clips deleted than this for each one left, it is made again.
+const DELETED_PER_CLIP: i64 = 16;
 // Text that is read for one step of filling the index again.
 const REFILL_BYTES: usize = 64 * 1024;
 const MERGE_PAGES_PER_ADD: i32 = 32;
@@ -479,14 +486,40 @@ impl Store {
     // Returns whether there was anything to do. Errors come from the index and
     // never from the tables of the clips.
     fn index_step(&self, pending: i64) -> rusqlite::Result<bool> {
-        match meta(&self.conn, REINDEX_KEY)?.unwrap_or(INDEX_FILLED) {
+        let state = meta(&self.conn, REINDEX_KEY)?;
+        match state.unwrap_or(INDEX_FILLED) {
             INDEX_GIVEN_UP => return Ok(false),
             state @ (INDEX_DAMAGED | INDEX_DAMAGED_AGAIN) => self.empty_index(state)?,
             INDEX_FILLED if !self.index_has_deleted_text()? => return Ok(false),
+            // Only once in a clean-up, or it might never end.
+            INDEX_FILLED if state.is_none() && self.hardly_any_clip_is_left(pending)? => {
+                set_meta(&self.conn, REINDEX_KEY, INDEX_DAMAGED)?;
+            }
             INDEX_FILLED => self.merge_index(pending)?,
             from => self.refill_index(from)?,
         }
         Ok(true)
+    }
+
+    // shortcut: this counts clips, whatever their size. After deleting many very
+    // long texts among as many short ones a step can take longer. To be exact it
+    // would have to add up the lengths of the texts that are left.
+    fn hardly_any_clip_is_left(&self, deleted: i64) -> rusqlite::Result<bool> {
+        // Neither counts further than it has to.
+        let at_least = |table: &str, rows: i64| {
+            let sql = format!("SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT ?1)");
+            let count = self
+                .conn
+                .prepare_cached(&sql)?
+                .query_row([rows], |r| r.get::<_, i64>(0))?;
+            Ok(count >= rows)
+        };
+        let few = match at_least("clips", deleted / DELETED_PER_CLIP) {
+            Err(e) if is_damage(&e) => false,
+            enough => !enough?,
+        };
+        // Taking a small index apart is no faster than merging it.
+        Ok(few && at_least("clip_text_idx", EMPTIED_PER_STEP.into())?)
     }
 
     // Empties a damaged index a little in each step, and then resets it. The
@@ -888,7 +921,7 @@ pub(crate) fn delete_in(conn: &Connection, ids: &[ClipId]) -> rusqlite::Result<u
         }
     }
     if removed > 0 {
-        count_delete(conn)?;
+        count_deleted(conn, removed)?;
     }
     Ok(removed)
 }
@@ -948,7 +981,7 @@ fn index_works(conn: &Connection) -> rusqlite::Result<bool> {
 }
 
 fn mark_index_damaged(conn: &Connection) -> rusqlite::Result<()> {
-    count_delete(conn)?;
+    count_deleted(conn, 1)?;
     let again = meta(conn, REINDEX_KEY)?.is_some();
     let state = if again {
         INDEX_DAMAGED_AGAIN
@@ -969,11 +1002,11 @@ pub(crate) fn may_be_the_index(e: &rusqlite::Error) -> bool {
 }
 
 // Tells `compact` that there is something to clean up.
-fn count_delete(conn: &Connection) -> rusqlite::Result<()> {
+fn count_deleted(conn: &Connection, clips: usize) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO meta (key, value) VALUES (?1, 1)
-         ON CONFLICT (key) DO UPDATE SET value = value + 1",
-        [SCRUB_KEY],
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = value + excluded.value",
+        params![SCRUB_KEY, clips as i64],
     )?;
     Ok(())
 }
@@ -1000,7 +1033,7 @@ fn index_text(conn: &Connection, id: i64, formats: &[Format]) -> rusqlite::Resul
         .prepare_cached("DELETE FROM clip_text WHERE rowid = ?1")?
         .execute([id])?;
     if replaced > 0 {
-        count_delete(conn)?;
+        count_deleted(conn, 1)?;
     }
     let mut text = String::new();
     for name in ["text/plain", "text/uri-list"] {

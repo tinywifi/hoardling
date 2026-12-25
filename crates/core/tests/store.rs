@@ -770,6 +770,42 @@ fn an_add_during_the_clean_up_does_not_do_its_work() {
 }
 
 #[test]
+fn clearing_a_history_takes_its_index_apart_in_small_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = filled_store(&path, 1500);
+    let all: Vec<ClipId> = store.recent(1500, None).unwrap()[1..]
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    store.delete(&all).unwrap();
+
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let rows = || -> i64 {
+        side.query_row("SELECT count(*) FROM clip_text_data", [], |r| r.get(0))
+            .unwrap()
+    };
+    let mut before = rows();
+    let mut fewer = |what: &str| {
+        let gone = before - rows();
+        assert!(gone < 100, "{what} went through {gone} rows");
+        before -= gone;
+    };
+    // An `add` must not do it all at once either.
+    store.add(&text("filler new", 2000)).unwrap();
+    fewer("an add");
+    let mut steps = 0;
+    while store.compact(200).unwrap() != CleanUp::Done {
+        fewer("a step");
+        steps += 1;
+        assert!(steps < 1000, "the clean-up never ends");
+        assert_eq!(hits(&store, "filler"), 2);
+    }
+    assert_index_is_whole(&path, "filler", 2);
+    assert!(!contains(&disk_bytes(&path), b"filler 7 "));
+}
+
+#[test]
 fn no_add_merges_much_of_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clips.db");
