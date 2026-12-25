@@ -521,7 +521,8 @@ component Paper inherits Described {
         root.part.text = input.text;
         root.stale = true;
         pause.restart();
-        // More than the field had was changed, or somebody pasted a long text into the part.
+        // More than the field had was changed, or somebody pasted a long text into the part. A tool that
+        // sets the text of the field changes all of the selection as well, and Ctrl+Z brings it back.
         if root.far || root.part.end - root.part.start > root.given + 32768 {
             root.run(EditorAct.show);
         }
