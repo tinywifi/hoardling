@@ -1402,7 +1402,12 @@ fn matches_are_marked_in_the_rows() {
     assert!(near(three.1, whole.1), "{three:?} in {whole:?}");
 
     // Hebrew starts at its right end, and a name in it still runs to the right.
-    let whole = of("שלום Leipzig מחר", "שלום Leipzig מחר");
+    fixture.set_rows(vec![row_with("שלום Leipzig מחר", "שלום Leipzig מחר")]);
+    let all = marks(&fixture);
+    let whole = (
+        all.iter().map(|mark| mark.0).fold(f32::MAX, f32::min),
+        all.iter().map(|mark| mark.1).fold(0.0, f32::max),
+    );
     let (first, name, last) = (
         of("שלום Leipzig מחר", "שלום"),
         of("שלום Leipzig מחר", "Leipzig"),
@@ -1439,6 +1444,44 @@ fn matches_are_marked_in_the_rows() {
     assert_eq!(marks(&fixture), [one]);
     fixture.set_rows(clips(3));
     assert_eq!(marks(&fixture), []);
+}
+
+#[test]
+fn a_match_in_both_directions_marks_its_own_letters() {
+    let fixture = Fixture::new(Vec::new());
+    let line = "שלום Leipzig מחר 14:20 בבוקר";
+    let of = |part: &str| {
+        fixture.set_rows(vec![row_with(line, part)]);
+        marks(&fixture)
+    };
+    // How many pixels from `from` to `to` have a mark. Two may lie on each other.
+    let marked = |found: &[(f32, f32, f32)], from: f32, to: f32| {
+        let pixels = (from.round() as i32..to.round() as i32).map(|x| x as f32 + 0.5);
+        let has_one = |x: &f32| found.iter().any(|mark| mark.0 < *x && *x < mark.1);
+        pixels.filter(has_one).count() as f32
+    };
+    let words = ["שלום", "Leipzig", "מחר", "14", "20", "בבוקר"].map(|word| (word, of(word)[0]));
+    for part in [
+        "שלום Leipzig",
+        "Leipzig מחר",
+        "מחר 14",
+        "20 בבוקר",
+        "Leipzig מחר 14:20",
+        line,
+    ] {
+        let found = of(part);
+        for (word, (from, to, _)) in words {
+            let expected = if part.contains(word) { to - from } else { 0.0 };
+            let width = marked(&found, from, to);
+            assert!(
+                (width - expected).abs() < 2.5,
+                "{word} in {part}: {found:?}"
+            );
+        }
+    }
+    // Two letters and the space between them, not half of the line.
+    let width = marked(&of("ם L"), 0.0, 720.0);
+    assert!((12.0..30.0).contains(&width), "{width}");
 }
 
 #[test]

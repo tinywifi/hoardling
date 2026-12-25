@@ -1,3 +1,4 @@
+use crate::direction::is_rtl;
 use crate::help;
 use crate::keymap::{Keymap, readable};
 use crate::{ClipRow, KeyHint, MainWindow, PreviewKind, Span, WrappedCode, wrap};
@@ -119,7 +120,8 @@ const MOST_MATCHES: usize = 1000;
 /// What the window takes as `matches`: the parts of `text` that the search found, in bytes and in
 /// their order. A part that `text` does not have is left out, for a text that was cut.
 pub fn spans(text: &str, found: &[Range<usize>]) -> ModelRc<Span> {
-    let known = found.iter().filter_map(|part| {
+    let parts = found.iter().flat_map(|part| in_one_direction(text, part));
+    let known = parts.filter_map(|part| {
         let (last, _) = text.get(part.clone())?.char_indices().next_back()?;
         Some(Span {
             start: part.start as i32,
@@ -128,6 +130,29 @@ pub fn spans(text: &str, found: &[Range<usize>]) -> ModelRc<Span> {
         })
     });
     ModelRc::new(known.take(MOST_MATCHES).collect::<VecModel<_>>())
+}
+
+// Between its first and its last letter, a match with letters in both directions has others too.
+fn in_one_direction(text: &str, part: &Range<usize>) -> Vec<Range<usize>> {
+    let found = text.get(part.clone()).unwrap_or_default();
+    let kind = |c: char| match is_rtl(c.encode_utf8(&mut [0; 4])) {
+        true => 2,
+        false => u8::from(c.is_alphanumeric()),
+    };
+    if ![1, 2].iter().all(|k| found.chars().any(|c| kind(c) == *k)) {
+        return vec![part.clone()];
+    }
+    let mut last = None;
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (at, c) in found.char_indices() {
+        let end = part.start + at + c.len_utf8();
+        match runs.last_mut() {
+            Some(run) if last == Some(kind(c)) => run.end = end,
+            _ => runs.push(part.start + at..end),
+        }
+        last = Some(kind(c));
+    }
+    runs
 }
 
 /// The answer to `wrap-code` of the window.
@@ -372,6 +397,32 @@ mod tests {
         assert_eq!(of("\u{e9}a", &[2..9, 1..3, 2..3]), [(2, 2, 3)]);
         let many: Vec<_> = (0..1500).map(|at| at..at + 1).collect();
         assert_eq!(of(&"a".repeat(1500), &many).len(), 1000);
+    }
+
+    #[test]
+    fn a_match_in_both_directions_comes_in_parts() {
+        let of = |text: &str| -> Vec<String> {
+            let spans = spans(text, &[0..text.len(), 0..0]);
+            let part = |s: Span| text[s.start as usize..s.end as usize].to_string();
+            spans.iter().map(part).collect()
+        };
+        let text = "\u{5e9}\u{5dc} Leipzig, \u{5de} 14:20";
+        let parts = [
+            "\u{5e9}\u{5dc}",
+            " ",
+            "Leipzig",
+            ", ",
+            "\u{5de}",
+            " ",
+            "14",
+            ":",
+            "20",
+        ];
+        assert_eq!(of(text), parts);
+        // One is enough where all letters go the same way, whatever stands between them.
+        for text in ["one, two 14:20", "\u{5e9}\u{5dc}, \u{5de}!", "14:20", " - "] {
+            assert_eq!(of(text), [text]);
+        }
     }
 
     #[test]
