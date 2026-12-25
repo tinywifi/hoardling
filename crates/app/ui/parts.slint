@@ -55,8 +55,8 @@ export component Calm inherits FocusScope {
         if !event.repeat {
             root.began = root.fresh ? -1 : Describe.turns;
         }
-        // A blank in a text confirms nothing.
-        let confirms = Keys.press(event) && !(event.text == " " && TextInputInterface.text-input-focused);
+        // A blank in a text confirms nothing. A text field takes Enter whatever is held with it.
+        let confirms = event.text == Key.Return || (Keys.press(event) && !TextInputInterface.text-input-focused);
         return confirms && root.began != Describe.turns ? accept : reject;
     }
     changed page => { root.restart(); }

@@ -2178,6 +2178,29 @@ fn an_emptied_entry_says_how_to_remove_it() {
 }
 
 #[test]
+fn enter_with_another_key_confirms_nothing_on_a_new_page_either() {
+    i_slint_backend_testing::init_no_event_loop();
+    // A text field takes Enter whatever is held with it.
+    for held in [Key::Control, Key::Shift, Key::Alt, Key::Meta] {
+        let pages = Pages::second();
+        press(&pages.0, Key::Tab);
+        press(&pages.0, "a");
+        pages.0.invoke_restart();
+        let enter = || {
+            let text: SharedString = held.into();
+            send(&pages.0, WindowEvent::KeyPressed { text: text.clone() });
+            press(&pages.0, Key::Return);
+            send(&pages.0, WindowEvent::KeyReleased { text });
+        };
+        enter();
+        assert_eq!(pages.calls(), [""; 0], "{:?}", char::from(held));
+        wait(500);
+        enter();
+        assert_eq!(pages.calls(), ["accepted"], "{:?}", char::from(held));
+    }
+}
+
+#[test]
 fn a_page_that_stays_costs_nothing() {
     i_slint_backend_testing::init_no_event_loop();
     let pages = Pages::second();
