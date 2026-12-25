@@ -5,6 +5,8 @@ export global Frame {
     in property <Screen> shown;
     // What the screen opens at: the id of a setting, or "find" in the editor.
     in property <string> at;
+    // Where that setting stands. Empty on every other screen.
+    in property <string> section;
     // Goes up when the open screen is asked for once more, with another `at`.
     in property <int> asks;
     // Changes with every change of the screen: its name and a number that goes up.

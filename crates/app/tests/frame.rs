@@ -595,6 +595,26 @@ fn without_a_history_escape_closes_the_window() {
 }
 
 #[test]
+fn a_setting_opens_in_its_section() {
+    let app = App::open_with(&["one"]);
+    let place = || {
+        let window = app.window();
+        let frame = window.global::<Frame>();
+        (frame.get_section().to_string(), frame.get_at().to_string())
+    };
+    app.view.go(Screen::Settings, "theme");
+    app.arrived(Screen::Settings);
+    let theme = place();
+    assert!(!theme.0.is_empty() && theme.1 == "theme");
+    // The screen is open already.
+    app.view.go(Screen::Settings, "command-line");
+    let other = place();
+    assert!(!other.0.is_empty() && other.0 != theme.0 && other.1 == "command-line");
+    app.go(Screen::Rules);
+    assert_eq!(place(), (String::new(), String::new()));
+}
+
+#[test]
 fn a_detour_goes_back_to_where_it_came_from() {
     let app = App::open_with(&["one"]);
     app.go(Screen::Settings);

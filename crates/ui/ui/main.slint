@@ -12,7 +12,7 @@ import { KeysScreen } from "keys.slint";
 import { QrScreen } from "qr.slint";
 import { RulesScreen } from "rules.slint";
 import { ScriptsScreen } from "scripts.slint";
-import { Settings, SettingsScreen } from "settings.slint";
+import { SettingsScreen } from "settings.slint";
 import { StatusScreen } from "status.slint";
 import { SyncScreen } from "sync.slint";
 import { TextScreen, TextTools } from "text.slint";
@@ -1544,7 +1544,7 @@ export component MainWindow inherits Window {
 
                         function go() {
                             if !Frame.at.is-empty {
-                                self.open-at(Settings.section-of(Frame.at), Frame.at);
+                                self.open-at(Frame.section, Frame.at);
                             }
                         }
 

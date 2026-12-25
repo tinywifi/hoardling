@@ -16,6 +16,7 @@ use crate::recording::Recording;
 use crate::screens::commands::Choice;
 use crate::screens::{self, Head, News, Page};
 use crate::settings::{self, Loaded, Settings};
+use crate::settings_view::{State, section_of, sections};
 use crate::startup::{LoginEntry, WIN_V_GIVEN_BACK, check_login_entry, win_v_failed};
 use crate::worker::{self, Job, Reply, now_ms};
 use crate::{
@@ -830,7 +831,7 @@ impl View {
                 window.invoke_focus_search();
             }
             let frame = window.global::<Frame>();
-            frame.set_at(going.at.into());
+            self.set_place(&frame, to, &going.at);
             return frame.set_asks(frame.get_asks() + 1);
         }
         window.set_notice("".into());
@@ -885,7 +886,7 @@ impl View {
 
         self.turns.set(self.turns.get() + 1);
         let frame = window.global::<Frame>();
-        frame.set_at(going.at.as_str().into());
+        self.set_place(&frame, going.to, &going.at);
         let mut open = self.take_kept(going.to).filter(|_| going.page.is_none());
         if open.is_none() {
             let page = going.page.or_else(|| screens::page(going.to));
@@ -928,6 +929,15 @@ impl View {
                 .start(TimerMode::SingleShot, settling_time(), || {});
             self.show_keys(&window);
         }
+    }
+
+    fn set_place(&self, frame: &Frame, screen: Screen, at: &str) {
+        let section = (screen == Screen::Settings && !at.is_empty()).then(|| {
+            let sections = sections(&self.settings(), State::default(), &self.lang());
+            section_of(&sections, at)
+        });
+        frame.set_section(section.flatten().unwrap_or_default().into());
+        frame.set_at(at.into());
     }
 
     fn take_kept(&self, screen: Screen) -> Option<Open> {
