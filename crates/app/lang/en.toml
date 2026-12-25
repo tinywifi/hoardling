@@ -420,6 +420,8 @@ locked = "The history is locked. Type its password to open it."
 gone = "The history is gone: its file is missing, or its beginning is damaged. A damaged file was kept in the same folder under another name."
 gone-backup = "If you have a backup, copy it to {file} and press “Try again”. If that backup can be read without a password, the history is not encrypted after that."
 gone-new = "Without a backup, the password of the lost history starts a new, empty one that is encrypted in the same way."
+all-gone = "The history is gone, and its key file too. If you moved them, put both back, so that the history is {file} again, and press “Try again”."
+all-gone-new = "If you have a backup, choose it. Without one you can start a new, empty history. It is not encrypted, and you can turn encryption on for it afterwards."
 not-recording = "Nothing you copy is recorded until the history is open."
 password = "Password"
 unlock = "Unlock"
@@ -447,11 +449,12 @@ full = "The drive is full. Make room and try again."
 plain-copy = "A readable copy of the history is still there: {file}. Do not delete it before the history opens again without trouble."
 again = "Try again"
 folder = "Open the folder"
+backup = "Choose a backup…"
 aside = "Start a new history…"
 
 [say.unlock.readable]
 about = "This history is not encrypted. Anyone who can open its folder can read it."
-choose = "The key file beside it shows that encryption was turned on here. Nothing you copy is recorded until you choose."
+choose = "Encryption was turned on here before. Nothing you copy is recorded until you choose."
 encrypt = "Encrypt it…"
 go-on = "Go on without encryption"
 
@@ -472,8 +475,9 @@ login-about = "Opens the encrypted history without asking for its password, so a
 login-failed = "That did not work. Try again."
 off = "Turn encryption off"
 off-about = "Makes the history file readable again for anyone who can open its folder."
-key-lost = "The key file {file} is missing or cannot be read. The history is still open, but once Hoardling quits, nobody can open it again and the clips are gone for good."
-key-lost-way-out = "Do not quit now. Turn encryption off, which needs no password here, or put the key file back from a backup. Without encryption, anyone who can open the folder can read the clips. You can turn it on again right after that and get a new key file."
+key-lost = "The key file {file} is missing, cannot be read or belongs to another history. The history is still open, but once Hoardling quits, nobody can open it again and the clips are gone for good."
+key-lost-way-out = "Do not quit now. Turn encryption off, which needs no password here, or put the right key file back from a backup and try again. Without encryption, anyone who can open the folder can read the clips. You can turn it on again right after that and get a new key file."
+password-damaged = "The password in the key file {file} is damaged and opens nothing any more. Set it again with “Change the password” before you quit Hoardling."
 
 [say.unlock.presence]
 use = "Use {name}"
@@ -541,6 +545,7 @@ copy = "The new file did not become a complete copy, so it was thrown away. Try 
 link = "The history is only a link to a file in another place, so it was not encrypted. Quit Hoardling, put the file itself where the link is, and try again."
 unexpected = "It did not work. Try again, and check that Hoardling may write to the folder of the history and that its drive has room."
 unchanged = "Nothing was changed. The history is as it was."
+only-key = "The history is closed now and its key file is lost, so only Hoardling still has the key. Do not quit it, or nobody can open the history again."
 password-unsure = "The password could not be saved. Try the new one at the next start, and the old one if that does not open the history."
 
 [say.unlock.change]
@@ -548,6 +553,7 @@ old = "Present password"
 new = "New password"
 login-is-enough = "Your login opened the history, so you can set a new password without the present one."
 presence-is-enough = "{name} opened the history and asks for you once more. The present password is not needed."
+password-damaged = "The password in the key file {file} is damaged, so the present one is not asked for."
 old-copies = "Anyone who has the old password and an earlier copy of Hoardling's files can still open the history. To lock those out too, turn encryption off and on again."
 start = "Change the password"
 

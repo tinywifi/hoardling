@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use hoardling::lang::Lang;
 use hoardling::unlock_view::{
-    self, Facts, Failed, Old, OpenedBy, Page, Reader, Refused, Shut, State, View, Words,
+    self, Facts, Failed, Left, Old, OpenedBy, Page, Questions, Reader, Refused, Shut, State, View,
+    Words,
 };
 use i_slint_backend_testing::{
     AccessibleLiveness, AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time,
@@ -223,8 +224,18 @@ fn middle(element: &ElementHandle) -> LogicalPosition {
     LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
 }
 
+/// The beginning of its label. The room beside a label does nothing.
+fn beginning(element: &ElementHandle) -> LogicalPosition {
+    let at = element.absolute_position();
+    LogicalPosition::new(at.x + 20.0, at.y + 12.0)
+}
+
 fn click(window: &impl ComponentHandle, element: &ElementHandle) {
-    let (position, button) = (middle(element), PointerEventButton::Left);
+    click_at(window, middle(element));
+}
+
+fn click_at(window: &impl ComponentHandle, position: LogicalPosition) {
+    let button = PointerEventButton::Left;
     send(window, WindowEvent::PointerMoved { position });
     send(window, WindowEvent::PointerPressed { position, button });
     send(window, WindowEvent::PointerReleased { position, button });
@@ -325,7 +336,7 @@ impl Speech {
 
     fn say(&self, key: &str) -> String {
         let file = match key {
-            "gone-backup" => HISTORY,
+            "gone-backup" | "all-gone" => HISTORY,
             "plain-copy" | "shut.plain-copy" => COPY,
             _ => KEY_FILE,
         };
@@ -352,6 +363,7 @@ fn show(sheet: &Sheet, speech: &Speech, view: &View) {
     data.set_more_help(help(&view.more));
     data.set_again_help(help(&view.again));
     data.set_folder_help(help(&view.folder));
+    data.set_backup_help(help(&view.backup));
     data.set_aside_help(help(&view.aside));
     data.set_aside_yes_help(help(&view.aside_yes));
     data.set_password_help(help(&view.password));
@@ -402,6 +414,7 @@ fn case(name: &str) -> (State, Facts<'static>) {
         backup_folder: Path::new(BACKUPS),
         damaged: 0,
         opened_by: OpenedBy::Password,
+        password_damaged: name.ends_with("-password-damaged"),
         login_on: false,
         reader: None,
         reader_on: false,
@@ -440,6 +453,7 @@ fn case(name: &str) -> (State, Facts<'static>) {
             State::Locked
         }
         "gone" => State::Gone,
+        "all-gone" => State::AllGone,
         "key-missing" => State::Shut(Shut::KeyMissing),
         "key-missing-copy" => {
             facts.plain_copy = copy;
@@ -456,7 +470,7 @@ fn case(name: &str) -> (State, Facts<'static>) {
         "aside" => State::Aside(Old::Unknown),
         "aside-readable" => State::Aside(Old::Readable),
         "aside-same-key" => State::Aside(Old::SameKey),
-        "home" => State::Home,
+        "home" | "home-password-damaged" => State::Home,
         "home-copy" => {
             facts.plain_copy = copy;
             facts.backups = 5;
@@ -483,13 +497,14 @@ fn case(name: &str) -> (State, Facts<'static>) {
             facts.damaged = 1;
             State::On
         }
-        "change" | "change-wrong" => State::Change,
+        "change" | "change-wrong" | "change-password-damaged" => State::Change,
         "change-login" => {
             facts.opened_by = OpenedBy::Login;
             State::Change
         }
         "change-touch-id" | "change-touch-id-asks" => {
             facts.reader = touch_id;
+            facts.reader_on = true;
             facts.opened_by = OpenedBy::Reader;
             State::Change
         }
@@ -499,13 +514,14 @@ fn case(name: &str) -> (State, Facts<'static>) {
             facts.refused = Some(Refused::Reader);
             State::Change
         }
-        "off" => State::Off,
+        "off" | "off-password-damaged" => State::Off,
         "off-login" => {
             facts.opened_by = OpenedBy::Login;
             State::Off
         }
         "off-touch-id" => {
             facts.reader = touch_id;
+            facts.reader_on = true;
             facts.opened_by = OpenedBy::Reader;
             State::Off
         }
@@ -516,11 +532,13 @@ fn case(name: &str) -> (State, Facts<'static>) {
             State::Encrypted
         }
         "decrypted" => State::Decrypted { has_backups: true },
-        "failed-full" => State::Failed(Failed::NoRoom),
-        "failed-damaged" => State::Failed(Failed::Damaged(Old::Readable)),
+        "failed-full" => State::Failed(Failed::NoRoom, Left::Open),
+        "failed-damaged" => State::Failed(Failed::Damaged(Old::Readable), Left::Open),
+        "failed-closed" => State::Failed(Failed::InUse, Left::Closed),
+        "failed-only-key" => State::Failed(Failed::InUse, Left::OnlyKey),
         "failed-copy" => {
             facts.plain_copy = copy;
-            State::Failed(Failed::Copy)
+            State::Failed(Failed::Copy, Left::Open)
         }
         "failed-aside" => State::AsideFailed { open: false },
         "failed-backups" => State::BackupsKept(2),
@@ -536,7 +554,6 @@ fn fill(sheet: &Sheet, speech: &Speech, name: &str) {
         speech,
         &unlock_view::view(&speech.lang, state, &facts),
     );
-    sheet.global::<Unlock>().set_asking(false);
     sheet.invoke_open();
 }
 
@@ -600,6 +617,7 @@ impl Fixture {
         log!(on_use_presence, || "use-presence");
         log!(on_again, || "again");
         log!(on_open_folder, || "open-folder");
+        log!(on_choose_backup, || "choose-backup");
         log!(on_ask_aside, || "ask-aside");
         log!(on_go_on, || "go-on");
         log!(on_start_new, || "start-new");
@@ -1195,10 +1213,12 @@ fn nothing_else_begins_while_something_runs() {
     let mut free = Vec::new();
     for (state, keys) in [
         ("damaged", ["shut.aside", "shut.again"].as_slice()),
+        ("touch-id", &["presence.use", "forgot", "unlock"]),
         ("gone", &["shut.again", "forgot", "aside.yes"]),
+        ("all-gone", &["shut.backup", "aside.yes", "shut.again"]),
         ("aside", &["back", "aside.yes"]),
         ("readable", &["readable.go-on", "readable.encrypt"]),
-        ("key-lost", &["shut.folder", "off.start"]),
+        ("key-lost", &["shut.folder", "shut.again", "off.start"]),
         ("failed-damaged", &["back", "shut.aside"]),
         ("home-touch-id", &["change.start", "home.off"]),
     ] {
@@ -1413,12 +1433,7 @@ fn a_readable_copy_is_named_wherever_it_can_be_left() {
     let fixture = Fixture::new();
     let words = fixture.say("plain-copy");
     assert!(words.contains(COPY));
-    for state in [
-        "login-refused",
-        "home-copy",
-        "encrypted-copy",
-        "failed-copy",
-    ] {
+    for state in ["home-copy", "encrypted-copy", "failed-copy"] {
         fixture.show(state);
         // At home the backups follow in the same notice.
         let announced = fixture.announced();
@@ -1427,9 +1442,11 @@ fn a_readable_copy_is_named_wherever_it_can_be_left() {
             "{state}"
         );
     }
-    // Without its key file, the encrypted history may never open again.
-    fixture.show("key-missing-copy");
-    assert!(fixture.reads(&fixture.say("shut.plain-copy")));
+    // The encrypted history may never open again.
+    for state in ["login-refused", "key-missing-copy"] {
+        fixture.show(state);
+        assert!(fixture.reads(&fixture.say("shut.plain-copy")), "{state}");
+    }
 }
 
 #[test]
@@ -1453,6 +1470,35 @@ fn a_lost_history_can_come_back_before_a_new_one_begins() {
     click(&fixture.sheet, &fixture.button("shut.folder"));
     click(&fixture.sheet, &fixture.button("shut.again"));
     assert_eq!(fixture.calls(), ["open-folder", "again"]);
+}
+
+/// Then there is nothing that a question could be about, and no password that something could check.
+#[test]
+fn a_history_that_is_gone_with_its_key_file_is_not_replaced_unasked() {
+    let fixture = Fixture::new();
+    fixture.show("all-gone");
+    for key in ["all-gone", "all-gone-new", "not-recording"] {
+        assert!(fixture.reads(&fixture.say(key)), "{key}");
+    }
+    assert!(fixture.say("all-gone").contains(HISTORY));
+    assert!(all(&fixture.sheet, AccessibleRole::TextInput).is_empty());
+    assert_eq!(
+        labels(&fixture.sheet, AccessibleRole::Button),
+        [
+            "Choose a backup\u{2026}",
+            "Start a new history",
+            "Try again"
+        ]
+    );
+    assert_eq!(fixture.focused(), "Try again");
+    press(&fixture.sheet, Key::Return);
+    click(&fixture.sheet, &fixture.button("shut.backup"));
+    click(&fixture.sheet, &fixture.button("aside.yes"));
+    press(&fixture.sheet, Key::Escape);
+    assert_eq!(
+        fixture.calls(),
+        ["again", "choose-backup", "start-new", "closed"]
+    );
 }
 
 #[test]
@@ -1486,8 +1532,53 @@ fn a_lost_key_file_leaves_one_way_out_that_needs_no_password() {
     press(&fixture.sheet, Key::Return);
     press(&fixture.sheet, Key::Escape);
     assert_eq!(fixture.calls(), ["open-folder", "closed"]);
+    // The right key file can be back.
+    press(&fixture.sheet, Key::Tab);
+    assert_eq!(fixture.focused(), "Try again");
+    press(&fixture.sheet, Key::Return);
     press(&fixture.sheet, Key::Tab);
     press(&fixture.sheet, Key::Return);
+    assert_eq!(fixture.calls(), ["again", "decrypt nothing"]);
+}
+
+/// The history did not open again, and only the program still has the key.
+#[test]
+fn the_last_key_is_tried_again() {
+    let fixture = Fixture::new();
+    fixture.show("failed-only-key");
+    for key in ["fail.in-use", "fail.only-key", "not-recording"] {
+        assert!(fixture.reads(&fixture.say(key)), "{key}");
+    }
+    let buttons = labels(&fixture.sheet, AccessibleRole::Button);
+    assert_eq!(buttons, ["Try again"]);
+    press(&fixture.sheet, Key::Return);
+    assert_eq!(fixture.calls(), ["back"]);
+}
+
+/// Nothing can check the present one then.
+#[test]
+fn a_damaged_password_is_not_asked_for() {
+    let fixture = Fixture::new();
+    let sheet = &fixture.sheet;
+    fixture.show("home-password-damaged");
+    assert!(fixture.reads(&fixture.say("home.password-damaged")));
+
+    fixture.show("change-password-damaged");
+    assert!(fixture.reads(&fixture.say("change.password-damaged")));
+    assert_eq!(
+        labels(sheet, AccessibleRole::TextInput),
+        ["New password", "The same password again"]
+    );
+    fixture.type_twice();
+    assert_eq!(fixture.calls(), ["change nothing to the password"]);
+
+    fixture.show("off-password-damaged");
+    assert!(fixture.reads(&fixture.say("change.password-damaged")));
+    assert!(all(sheet, AccessibleRole::TextInput).is_empty());
+    // Nobody is asked for anything, so Enter does not do it by accident.
+    assert_eq!(fixture.focused(), "Back");
+    press(sheet, Key::Tab);
+    press(sheet, Key::Return);
     assert_eq!(fixture.calls(), ["decrypt nothing"]);
 }
 
@@ -1617,14 +1708,10 @@ fn who_came_in_with_the_reader_is_asked_by_it_and_can_still_use_the_password() {
     }
     assert_eq!(fixture.calls(), ["change the other one to the password"]);
 
-    fixture.show("change-touch-id-asks");
-    fixture.calls();
-    press(sheet, Key::Escape);
-    assert_eq!(fixture.calls(), ["back"]);
-
     fixture.show("off-touch-id");
     assert!(all(sheet, AccessibleRole::TextInput).is_empty());
-    assert_eq!(fixture.focused(), "Turn encryption off");
+    assert_eq!(fixture.focused(), "Back");
+    press(sheet, Key::Tab);
     press(sheet, Key::Return);
     assert_eq!(fixture.calls(), ["decrypt nothing"]);
     fixture.data().set_asking(true);
@@ -1633,6 +1720,33 @@ fn who_came_in_with_the_reader_is_asked_by_it_and_can_still_use_the_password() {
     assert_eq!(fixture.calls(), NOTHING);
     fixture.end_asking("off");
     assert_eq!(fixture.focused(), "Password");
+}
+
+/// The answer of the system can come hours later or never.
+#[test]
+fn stepping_back_from_a_question_leaves_home_free() {
+    let fixture = Fixture::new();
+    let sheet = &fixture.sheet;
+    fixture.show("change-touch-id-asks");
+    fixture.calls();
+    let mut questions = Questions::default();
+    let given_up = questions.ask();
+    assert!(fixture.data().get_asking() == questions.is_open());
+    press(sheet, Key::Escape);
+    assert_eq!(fixture.calls(), ["back"]);
+    // What the app does then.
+    questions.end();
+    fixture.show("home-touch-id");
+    fixture.data().set_asking(questions.is_open());
+    wait(5);
+
+    assert!(!questions.answer(given_up));
+    assert!(fixture.reads(&fixture.say("home.is-on")));
+    for switch in all(sheet, AccessibleRole::Switch) {
+        assert_eq!(switch.accessible_enabled(), Some(true));
+    }
+    click_at(sheet, beginning(&fixture.button("change.start")));
+    assert_eq!(fixture.calls(), ["open Change"]);
 }
 
 /// Slint turns the input method on when a field gets the focus and again when a click reaches it.
@@ -1653,12 +1767,10 @@ fn a_click_brings_the_focus_but_does_not_reach_the_text() {
     let field = part(sheet, AccessibleRole::TextInput, "Password");
     let (at, width) = (field.absolute_position(), field.size().width);
     let click_on_the_dots = || {
-        let position = LogicalPosition::new(at.x + width - 60.0, at.y + 14.0);
-        let button = PointerEventButton::Left;
-        send(sheet, WindowEvent::PointerMoved { position });
-        send(sheet, WindowEvent::PointerPressed { position, button });
-        send(sheet, WindowEvent::PointerReleased { position, button });
-        wait(5);
+        click_at(
+            sheet,
+            LogicalPosition::new(at.x + width - 60.0, at.y + 14.0),
+        );
     };
     // Twice would mark a word, and once would move the cursor.
     click_on_the_dots();
@@ -1698,6 +1810,7 @@ fn a_screen_reader_says_what_a_page_is_about() {
             notice.is_empty() || announced.contains(&notice.into()),
             "{state}"
         );
+        fixture.data().set_asking(false);
     }
     fixture.show("on");
     assert!(fixture.announced().contains(&fixture.say("on.forget")));
@@ -1885,6 +1998,7 @@ const STATES: &[&str] = &[
     "hello",
     "hello-gone",
     "gone",
+    "all-gone",
     "key-missing",
     "key-missing-copy",
     "key-damaged",
@@ -1905,17 +2019,20 @@ const STATES: &[&str] = &[
     "home-touch-id-failed",
     "home-hello",
     "home-hello-no-tpm",
+    "home-password-damaged",
     "key-lost",
     "on",
     "on-differ",
     "change",
     "change-wrong",
+    "change-password-damaged",
     "change-login",
     "change-touch-id",
     "change-touch-id-asks",
     "change-touch-id-failed",
     "off",
     "off-login",
+    "off-password-damaged",
     "off-touch-id",
     "running",
     "encrypted",
@@ -1923,6 +2040,8 @@ const STATES: &[&str] = &[
     "decrypted",
     "failed-full",
     "failed-damaged",
+    "failed-closed",
+    "failed-only-key",
     "failed-copy",
     "failed-aside",
     "failed-backups",
@@ -1934,12 +2053,12 @@ fn keys(state: &str) -> Vec<KeyHint> {
     let keys: &[(&str, &str)] = match state {
         State::Locked => &[("Enter", "unlock"), ("Esc", "close")],
         State::Gone => &[("Enter", "start"), ("Esc", "close")],
-        State::Shut(_) => &[("Enter", "try again"), ("Esc", "close")],
+        State::Shut(_) | State::AllGone => &[("Enter", "try again"), ("Esc", "close")],
         State::Home => &[("Space", "turn on or off"), ("Esc", "back")],
         State::Readable | State::KeyLost => &[("Esc", "close")],
         State::On => &[("Enter", "encrypt"), ("Tab", "next field"), ("Esc", "back")],
         State::Change => &[("Enter", "change"), ("Tab", "next field"), ("Esc", "back")],
-        State::Off if facts.opened_by != OpenedBy::Reader => {
+        State::Off if facts.opened_by != OpenedBy::Reader && !facts.password_damaged => {
             &[("Enter", "turn off"), ("Esc", "back")]
         }
         State::Encrypting => &[],
@@ -2098,12 +2217,14 @@ fn long_words_stay_inside_the_smallest_window_and_every_control_can_be_reached()
         "login-refused",
         "touch-id-gone",
         "gone",
+        "all-gone",
         "key-missing-copy",
         "readable",
         "aside",
         "home-copy",
         "home-touch-id-failed",
         "home-hello-no-tpm",
+        "home-password-damaged",
         "key-lost",
         "on-differ",
         "change-wrong",
@@ -2111,6 +2232,7 @@ fn long_words_stay_inside_the_smallest_window_and_every_control_can_be_reached()
         "off-login",
         "encrypted-copy",
         "failed-damaged",
+        "failed-only-key",
         "failed-backups",
     ];
     for (state, times) in fullest
@@ -2230,6 +2352,7 @@ fn pictures() {
         "touch-id",
         "touch-id-gone",
         "gone",
+        "all-gone",
         "key-missing",
         "key-missing-copy",
         "key-does-not-fit",
@@ -2240,6 +2363,7 @@ fn pictures() {
         "home-copy",
         "home-touch-id",
         "home-hello-no-tpm",
+        "home-password-damaged",
         "key-lost",
         "on",
         "on-differ",
@@ -2250,6 +2374,7 @@ fn pictures() {
         "off-login",
         "encrypted-copy",
         "failed-damaged",
+        "failed-only-key",
         "failed-backups",
     ];
     for state in warnings {

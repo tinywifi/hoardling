@@ -394,13 +394,16 @@ export global Unlock {
 
     // Touch ID or Windows Hello in place of the password. No label: not here, or not turned on.
     in property <Help> use-presence-help;
-    // The system asks for the person. Fill the page first and set this back to false afterwards.
+    // The system asks for the person. Fill the page first and set this back to false afterwards, also
+    // when nobody waits for the answer any more.
     in property <bool> asking;
     in property <string> waiting-words;
 
     // No password helps, or the history is gone. No label: this one cannot be done here.
     in property <Help> again-help;
     in property <Help> folder-help;
+    // With this one there is nothing to keep, so a new history begins without the question.
+    in property <Help> backup-help;
     in property <Help> aside-help;
     // The question before a new history is started.
     in property <Help> aside-yes-help;
@@ -435,6 +438,7 @@ export global Unlock {
     callback use-presence();
     callback again();
     callback open-folder();
+    callback choose-backup();
     // To record into a history that is not encrypted, although it was.
     callback go-on();
     // To the question, and yes to it.
@@ -793,6 +797,18 @@ component Shut inherits Page {
             chosen => { Unlock.open-folder(); }
         }
 
+        if !Unlock.backup-help.label.is-empty: Button {
+            help: Unlock.backup-help;
+            locked: Unlock.checking;
+            chosen => { Unlock.choose-backup(); }
+        }
+
+        if !Unlock.backup-help.label.is-empty: Button {
+            help: Unlock.aside-yes-help;
+            locked: Unlock.checking;
+            chosen => { Unlock.start-new(); }
+        }
+
         if !Unlock.aside-help.label.is-empty: Button {
             help: Unlock.aside-help;
             locked: Unlock.checking;
@@ -832,6 +848,12 @@ component Choice inherits Page {
             help: Unlock.back-help;
             locked: Unlock.checking;
             chosen => { root.chosen-first(); }
+        }
+
+        if !Unlock.again-help.label.is-empty: Button {
+            help: Unlock.again-help;
+            locked: Unlock.checking;
+            chosen => { Unlock.again(); }
         }
 
         Gap { }
@@ -1004,7 +1026,8 @@ component Off inherits Page {
         if Unlock.old-needed {
             present.focus();
         } else {
-            yes.focus();
+            // Enter does not make the history readable by accident.
+            back.focus();
         }
     }
     changed asking => {
@@ -1024,7 +1047,7 @@ component Off inherits Page {
     }
 
     Buttons {
-        Button {
+        back := Button {
             help: Unlock.back-help;
             locked: Unlock.checking;
             chosen => { Unlock.back(); }
@@ -1032,7 +1055,7 @@ component Off inherits Page {
 
         Gap { }
 
-        yes := Button {
+        Button {
             help: Unlock.off-yes-help;
             primary: true;
             locked: Unlock.checking || root.asking;
