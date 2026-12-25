@@ -21,6 +21,7 @@ use slint::{
 slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Describe, Described, Descriptions, Help } from "../ui/describe.slint";
+    import { Fade, ScrollMark } from "../ui/list.slint";
     import { Button, Choice, EntryList, Keys, Link, Number, Switch, Table, TextLine } from "../ui/parts.slint";
 
     export { Describe, Help, Keys, Theme }
@@ -38,7 +39,7 @@ slint::slint! {
         in property <string> remove: "Remove";
         in property <bool> boxed: true;
         in property <bool> takes-escape: true;
-        in property <length> edge: Theme.gap;
+        in-out property <length> scrolled <=> page.content-y;
         in property <string> held;
         in property <bool> locked;
         in property <int> maximum: 1000;
@@ -85,146 +86,165 @@ slint::slint! {
                     return reject;
                 }
 
-                VerticalLayout {
-                    alignment: start;
-                    padding: root.edge;
+                page := Flickable {
+                    mouse-drag-pan-enabled: false;
 
-                    Switch {
-                        help: root.helps[0];
-                        held: root.held;
-                        locked: root.locked;
-                        on: root.on;
-                        edited(on) => {
-                            root.on = on;
-                            root.edited("switch");
-                        }
-                    }
+                    VerticalLayout {
+                        alignment: start;
+                        padding: Theme.gap;
 
-                    number-line := Number {
-                        help: root.helps[1];
-                        held: root.held;
-                        locked: root.locked;
-                        value: root.number;
-                        minimum: 20;
-                        maximum: root.maximum;
-                        no-limit: root.no-limit;
-                        unit: root.unit;
-                        limits: root.limits;
-                        edited(value) => {
-                            root.number = value;
-                            root.edited("number " + value);
-                        }
-                    }
-
-                    Choice {
-                        help: root.helps[2];
-                        held: root.held;
-                        locked: root.locked;
-                        options: root.options;
-                        chosen: root.chosen;
-                        edited(index) => {
-                            root.chosen = index;
-                            root.edited("choice " + index);
-                        }
-                    }
-
-                    TextLine {
-                        help: root.helps[3];
-                        held: root.held;
-                        locked: root.locked;
-                        value: root.text;
-                        hint: "none";
-                        refusal: root.refusal;
-                        edited(text) => {
-                            if !root.take(text) {
-                                return false;
-                            }
-                            root.text = text;
-                            return true;
-                        }
-                        accepted => { root.edited("accepted"); }
-                    }
-
-                    EntryList {
-                        help: root.helps[4];
-                        held: root.held;
-                        locked: root.locked;
-                        entries: root.entries;
-                        add: root.add;
-                        remove: root.remove;
-                        refusal: root.refusal;
-                        added(text) => { return root.add-entry(text); }
-                        edited(index, was, text) => { return root.change-entry(index, was, text); }
-                        removed(index, was) => { root.remove-entry(index, was); }
-                    }
-
-                    Rectangle { height: Theme.gap; }
-
-                    HorizontalLayout {
-                        padding-left: Theme.gap;
-
-                        Button {
-                            help: root.helps[5];
+                        Switch {
+                            help: root.helps[0];
                             held: root.held;
                             locked: root.locked;
-                            chosen => { root.edited("button"); }
+                            on: root.on;
+                            edited(on) => {
+                                root.on = on;
+                                root.edited("switch");
+                            }
                         }
-                    }
 
-                    Rectangle { height: Theme.gap; }
-
-                    Link {
-                        help: root.helps[6];
-                        held: root.held;
-                        locked: root.locked;
-                        state: root.state;
-                        opened => { root.edited("link"); }
-                    }
-
-                    Table {
-                        help: root.helps[7];
-                        held: root.held;
-
-                        Number {
-                            help: root.helps[8];
-                            value: root.images;
-                            minimum: 1;
-                            maximum: 1000;
-                            no-limit: "no limit";
+                        number-line := Number {
+                            help: root.helps[1];
+                            held: root.held;
+                            locked: root.locked;
+                            value: root.number;
+                            minimum: 20;
+                            maximum: root.maximum;
+                            no-limit: root.no-limit;
                             unit: root.unit;
                             limits: root.limits;
+                            edited(value) => {
+                                root.number = value;
+                                root.edited("number " + value);
+                            }
+                        }
+
+                        Choice {
+                            help: root.helps[2];
                             held: root.held;
                             locked: root.locked;
-                            edited(value) => {
-                                root.images = value;
-                                root.edited("images " + value);
+                            options: root.options;
+                            chosen: root.chosen;
+                            edited(index) => {
+                                root.chosen = index;
+                                root.edited("choice " + index);
+                            }
+                        }
+
+                        TextLine {
+                            help: root.helps[3];
+                            held: root.held;
+                            locked: root.locked;
+                            value: root.text;
+                            hint: "none";
+                            refusal: root.refusal;
+                            edited(text) => {
+                                if !root.take(text) {
+                                    return false;
+                                }
+                                root.text = text;
+                                return true;
+                            }
+                            accepted => { root.edited("accepted"); }
+                        }
+
+                        EntryList {
+                            help: root.helps[4];
+                            held: root.held;
+                            locked: root.locked;
+                            entries: root.entries;
+                            add: root.add;
+                            remove: root.remove;
+                            refusal: root.refusal;
+                            added(text) => { return root.add-entry(text); }
+                            edited(index, was, text) => { return root.change-entry(index, was, text); }
+                            removed(index, was) => { root.remove-entry(index, was); }
+                        }
+
+                        Rectangle { height: Theme.gap; }
+
+                        HorizontalLayout {
+                            padding-left: Theme.gap;
+
+                            Button {
+                                help: root.helps[5];
+                                held: root.held;
+                                locked: root.locked;
+                                chosen => { root.edited("button"); }
+                            }
+                        }
+
+                        Rectangle { height: Theme.gap; }
+
+                        Link {
+                            help: root.helps[6];
+                            held: root.held;
+                            locked: root.locked;
+                            state: root.state;
+                            opened => { root.edited("link"); }
+                        }
+
+                        Table {
+                            help: root.helps[7];
+                            held: root.held;
+
+                            Number {
+                                help: root.helps[8];
+                                value: root.images;
+                                minimum: 1;
+                                maximum: 1000;
+                                no-limit: "no limit";
+                                unit: root.unit;
+                                limits: root.limits;
+                                held: root.held;
+                                locked: root.locked;
+                                edited(value) => {
+                                    root.images = value;
+                                    root.edited("images " + value);
+                                }
+                            }
+                        }
+
+                        Choice {
+                            help: root.helps[9];
+                            held: root.held;
+                            locked: root.locked;
+                            options: root.separators;
+                            chosen: root.separator;
+                            edited(index) => {
+                                root.separator = index;
+                                root.edited("separator " + index);
+                            }
+                        }
+
+                        if root.separator == 3: TextLine {
+                            help: root.helps[10];
+                            held: root.held;
+                            locked: root.locked;
+                            value: root.own;
+                            edited(text) => {
+                                root.own = text;
+                                root.edited("own " + text);
+                                return true;
                             }
                         }
                     }
+                }
 
-                    Choice {
-                        help: root.helps[9];
-                        held: root.held;
-                        locked: root.locked;
-                        options: root.separators;
-                        chosen: root.separator;
-                        edited(index) => {
-                            root.separator = index;
-                            root.edited("separator " + index);
-                        }
-                    }
+                // The end of the clip list looks the same.
+                Fade {
+                    spare: Theme.gap;
+                    content: page.content-height;
+                    offset: page.content-y;
+                }
 
-                    if root.separator == 3: TextLine {
-                        help: root.helps[10];
-                        held: root.held;
-                        locked: root.locked;
-                        value: root.own;
-                        edited(text) => {
-                            root.own = text;
-                            root.edited("own " + text);
-                            return true;
-                        }
-                    }
+                ScrollMark {
+                    inset: 2px;
+                    spare: Theme.gap;
+                    view: page.height;
+                    content: page.content-height;
+                    offset <=> page.content-y;
                 }
             }
         }
@@ -509,6 +529,12 @@ impl Fixture {
             self.send(WindowEvent::KeyPressRepeated { text: text.clone() });
         }
         self.send(WindowEvent::KeyReleased { text });
+    }
+
+    /// Also so that everything on the page is in sight. What is not cannot be found.
+    fn resize(&self, width: f32, height: f32) {
+        let size = LogicalSize::new(width, height);
+        self.send(WindowEvent::Resized { size });
     }
 
     fn with(&self, held: Key, key: impl Into<SharedString>) {
@@ -912,6 +938,7 @@ fn the_box_repeats_no_label_in_plain_sight() {
 #[test]
 fn description_reaches_screen_readers() {
     let fixture = Fixture::new();
+    fixture.resize(480.0, 1000.0);
     let texts = helps().map(|text| Help {
         cost: format!("{} costs nothing.", text.label).into(),
         ..text
@@ -1141,9 +1168,7 @@ fn the_description_makes_way_for_the_pointer() {
     let fixture = Fixture::new();
     // Under this box there is nothing else that has a description.
     fixture.tab_to("Between pasted clips");
-    fixture.send(WindowEvent::Resized {
-        size: LogicalSize::new(480.0, 600.0),
-    });
+    fixture.resize(480.0, 600.0);
     wait(1);
     let found = box_in(&fixture.sheet).unwrap();
     fixture.move_to(found.x + 5.0, found.y + 5.0);
@@ -1241,8 +1266,7 @@ fn a_locked_part_can_be_seen_but_not_changed() {
     fixture.sheet.set_separator(3);
     fixture.sheet.set_locked(true);
     fixture.sheet.set_held("This is always on.".into());
-    let size = LogicalSize::new(480.0, 700.0);
-    fixture.send(WindowEvent::Resized { size });
+    fixture.resize(480.0, 700.0);
     let parts = [
         (AccessibleRole::Switch, "Read text in images"),
         (AccessibleRole::Spinbox, "Age, days"),
@@ -1863,8 +1887,7 @@ fn the_lines_of_a_table_are_set_in() {
 #[test]
 fn long_texts_are_not_cut_without_a_mark() {
     let fixture = Fixture::new();
-    let size = LogicalSize::new(480.0, 1600.0);
-    fixture.send(WindowEvent::Resized { size });
+    fixture.resize(480.0, 1600.0);
     fixture.sheet.set_separator(3);
     wait(1);
     let long = |text: &str| SharedString::from(format!("{text} and as much of it again").repeat(3));
@@ -2360,7 +2383,7 @@ fn the_box_of_a_high_list_spares_its_heading_and_goes_with_the_keys() {
             fixture.entries.push(format!("program-{index}.exe").into());
         }
         // Scrolled so far that the list begins where the window does, and goes on below it.
-        fixture.sheet.set_edge(-110.0);
+        fixture.sheet.set_scrolled(-118.0);
         wait(1);
         fixture.tab_to("Apps to leave out");
         let list = fixture.part(AccessibleRole::List, "Apps to leave out");
@@ -2719,9 +2742,7 @@ fn a_screen_can_have_the_descriptions_in_place_of_a_box() {
     assert_eq!(fixture.descriptions().len(), 0);
     let before = fixture.find("Compact the history file").size().height;
     fixture.describe_in_place(helps());
-    fixture.send(WindowEvent::Resized {
-        size: LogicalSize::new(480.0, 900.0),
-    });
+    fixture.resize(480.0, 900.0);
 
     // Each stands directly beneath its label, and the control stays beside the label.
     let found = fixture.descriptions();
@@ -2761,8 +2782,25 @@ fn a_screen_can_have_the_descriptions_in_place_of_a_box() {
 }
 
 #[test]
+fn a_page_shows_whether_it_goes_on() {
+    let fixture = Fixture::new();
+    let shown = |id: &str| ElementHandle::find_by_element_id(&fixture.sheet, id).count();
+    for (height, goes_on) in [(440.0, false), (300.0, true)] {
+        fixture.resize(480.0, height);
+        assert_eq!(shown("Fade::shade"), usize::from(goes_on), "{height}");
+        assert_eq!(shown("ScrollMark::mark"), usize::from(goes_on), "{height}");
+    }
+    // At its end there is nothing left to fade out.
+    fixture.sheet.set_scrolled(-90.0);
+    wait(1);
+    assert_eq!(shown("Fade::shade"), 0);
+    assert_eq!(shown("ScrollMark::mark"), 1);
+}
+
+#[test]
 fn settings_with_a_description_stand_apart() {
     let fixture = Fixture::new();
+    fixture.resize(480.0, 1000.0);
     let bottom = |element: &ElementHandle| {
         let area = area_of(element);
         area.y + area.height
@@ -2830,6 +2868,7 @@ fn what_is_not_one_of_the_parts_keeps_its_box() {
 #[test]
 fn a_description_in_place_is_read_only_once() {
     let fixture = Fixture::new();
+    fixture.resize(480.0, 1000.0);
     let mut texts = helps();
     texts[1].cost = "One more sentence.".into();
     fixture.describe_in_place(texts.clone());
@@ -2866,9 +2905,7 @@ fn descriptions_in_place_find_room() {
     let fixture = Fixture::new();
     let mut heights = Vec::new();
     for (width, times) in [(480.0, 1), (480.0, 2), (320.0, 2)] {
-        fixture.send(WindowEvent::Resized {
-            size: LogicalSize::new(width, 2000.0),
-        });
+        fixture.resize(width, 2000.0);
         fixture.describe_in_place(helps().map(|text| Help {
             label: text.label,
             description: [&*text.description; 2][..times].join(" ").into(),
@@ -2914,9 +2951,7 @@ fn the_box_stands_close_to_its_control() {
         above.abs() < 0.1 || below.abs() < 0.1
     };
     for width in [480.0, 720.0] {
-        fixture.send(WindowEvent::Resized {
-            size: LogicalSize::new(width, 440.0),
-        });
+        fixture.resize(width, 440.0);
         for label in stops() {
             fixture.press(Key::Tab);
             let found = box_in(&fixture.sheet).unwrap();
