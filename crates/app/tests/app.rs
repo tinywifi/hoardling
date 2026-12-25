@@ -53,6 +53,29 @@ fn copy_shows_up_in_the_list() {
 }
 
 #[test]
+fn a_look_with_no_preview_releases_it_until_it_is_needed() {
+    let app = App::new();
+    app.view.on_event(HOTKEY);
+    app.copy("one");
+    app.until("its preview", |app| {
+        app.window().get_preview().text == "one"
+    });
+    let window = app.window();
+    let theme = window.global::<hoardling::Theme>();
+    theme.set_look(hoardling::LookName::Menu);
+    app.until("no preview", |app| {
+        app.window().get_preview().text.is_empty()
+    });
+    app.copy("two");
+    app.until("second copy", |app| app.lines() == ["two", "one"]);
+    assert!(window.get_preview().text.is_empty());
+    theme.set_look(hoardling::LookName::Sheet);
+    app.until("preview again", |app| {
+        !app.window().get_preview().text.is_empty()
+    });
+}
+
+#[test]
 fn hotkey_opens_and_closes() {
     let app = App::new();
     app.copy("one");

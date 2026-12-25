@@ -1550,7 +1550,9 @@ impl View {
 
     fn preview(&self) {
         let Some(window) = self.window() else { return };
-        let wanted = {
+        let wanted = if !window.global::<Clips>().get_wants_preview() {
+            None
+        } else {
             let rows = self.rows.borrow();
             rows.get(selected(&window)).map(|row| (row.id, row.used_at))
         };
@@ -1574,6 +1576,10 @@ impl View {
     // An image is only as large as it was shown. Text finds its own way into the new size.
     fn on_resized(&self) {
         let Some(window) = self.window() else { return };
+        if !window.global::<Clips>().get_wants_preview() || self.previewed.get().is_none() {
+            self.preview();
+            return;
+        }
         let rows = self.rows.borrow();
         let row = rows.iter().find(|row| self.is_previewed(row.id));
         if let Some(row) = row.filter(|row| row.kind == Kind::Image) {
