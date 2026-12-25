@@ -632,7 +632,7 @@ component Control inherits VerticalLayout {
         changed open => { root.open = self.open; }
         changed height => {
             // Enter goes on with the next new entry, so a longer list is no reason to pause.
-            if self.count == self.last-count {
+            if self.count <= self.last-count {
                 Settings.shifts += 1;
             }
             self.last-count = self.count;
@@ -716,6 +716,10 @@ component Row inherits VerticalLayout {
             Settings.arrived = { y: root.absolute-position.y, height: root.height };
         }
     }
+
+    // The sentence moves everything beneath it.
+    property <string> said: root.setting.line.problem;
+    changed said => { Settings.shifts += 1; }
 
     // The field for a text of their own goes when the text is one of the choices.
     changed parts => {

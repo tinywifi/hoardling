@@ -1100,6 +1100,8 @@ fn every_kind_of_control_is_worked_by_keyboard_and_keeps_the_focus() {
     assert_eq!(fixture.settings().scheduled_backup.every.name(), "week");
     fixture.press(Key::Tab);
     fixture.type_text("D:\\Backup");
+    // Without a folder there was a sentence, which moved the rows.
+    settle();
     fixture.press(Key::Return);
     assert_eq!(fixture.settings().scheduled_backup.folder, "D:\\Backup");
     stays("scheduled-backup", "folder");
@@ -2300,6 +2302,59 @@ fn a_double_click_starts_a_command_once() {
     assert_eq!(fixture.calls(), ["run export-settings"]);
 }
 
+#[test]
+fn rows_that_move_up_wait_before_they_are_clicked() {
+    i_slint_backend_testing::init_no_event_loop();
+    let settings = stored::Settings {
+        skip_pages: vec!["https://bank.example/*".into()],
+        ..stored::Settings::default()
+    };
+    for down in [4.0, 10.0, 14.0, 20.0, 26.0] {
+        let fixture = Fixture::on_this_platform(settings.clone(), "en");
+        fixture.go_to("privacy");
+        fixture.tab_to("skip-pages", "");
+        fixture.press(Key::DownArrow);
+        settle();
+        // A double click. The list has one line less after the first.
+        let remove = area(&fixture.part(AccessibleRole::Button, "Remove"));
+        let (x, y) = (remove.x + remove.width - 12.0, remove.y + down);
+        fixture.click(x, y);
+        fixture.click(x, y);
+        assert_eq!(fixture.calls(), [""; 0], "{down}");
+        assert!(fixture.settings().skip_pages.is_empty() || down > remove.height);
+    }
+}
+
+#[test]
+fn rows_that_a_sentence_moves_wait_before_they_are_clicked() {
+    let fixture = Fixture::new();
+    fixture.resize(720.0, 1400.0);
+    settle();
+    let link = || area(&fixture.part(AccessibleRole::Button, "Group for new clips, none"));
+    fixture.tab_to("scheduled-backup", "every");
+    let before = link().y;
+    fixture.press(Key::RightArrow);
+    let after = link();
+    assert!(after.y > before + 10.0);
+    let (x, y) = (after.x + after.width - 14.0, after.y + 10.0);
+    fixture.click(x, y);
+    assert_eq!(fixture.calls(), [""; 0]);
+    settle();
+    fixture.click(x, y);
+    assert_eq!(fixture.calls(), ["open groups for active-group"]);
+
+    // The same for the notice above all rows.
+    fixture.tab_to("file-rules", "");
+    settle();
+    fixture.keeper.borrow_mut().loaded.pause_recording = true;
+    fixture.keeper.borrow().show(&fixture.frame);
+    wait(1);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [""; 0]);
+    settle();
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["open rules for file-rules"]);
+}
 #[test]
 fn a_search_keeps_its_rows_and_the_focus() {
     let fixture = Fixture::new();
