@@ -15,8 +15,10 @@ png = { workspace = true }
 tray-icon = { workspace = true }
 zeroize = { workspace = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 block2 = { workspace = true }
 dispatch2 = { workspace = true }
@@ -47,6 +49,7 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

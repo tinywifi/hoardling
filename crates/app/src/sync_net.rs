@@ -3,6 +3,7 @@ use crate::peers::{
 };
 use hoardling_core::{Capture, Format, Kind};
 use hoardling_sync::{Announced, MAX_FORMATS, Peer, SyncError, accept_pairing, offer_pairing};
+use hoardling_sys::volume::NotPrivate;
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -131,6 +132,10 @@ pub enum Refusal {
     DriveFull,
     /// The drive cannot store that a file came from another computer.
     NoMark,
+    /// The folder is a link to another place.
+    Link,
+    /// Its drive cannot keep other accounts out of the files.
+    NotPrivate,
     NotSaved,
 }
 
@@ -160,6 +165,12 @@ impl fmt::Display for Refusal {
             }
             Refusal::NoMark => {
                 "this drive cannot mark files as coming from another computer, so none are accepted. Move Hoardling to a drive with NTFS on Windows or APFS on macOS"
+            }
+            Refusal::Link => {
+                "the folder for received files is a link to another place, so none are accepted. Remove the link, and Hoardling makes the folder itself"
+            }
+            Refusal::NotPrivate => {
+                "the drive with the folder for received files cannot keep them from other accounts, so none are accepted. Move Hoardling to a drive with NTFS on Windows or APFS on macOS"
             }
             Refusal::NotSaved => {
                 "the files could not be saved in the folder for received files. Check that this folder can be opened"
@@ -521,7 +532,11 @@ fn save_files(
     }
     let folder = &inbox.folder;
     let not_saved = |e| Refusal::of(&e, Refusal::NotSaved);
-    private_folder(folder, &inbox.private).map_err(not_saved)?;
+    private_folder(folder, &inbox.private).map_err(|why| match why {
+        NotPrivate::Link => Refusal::Link,
+        NotPrivate::Drive => Refusal::NotPrivate,
+        NotPrivate::Os(e) => not_saved(e),
+    })?;
     let held = held_by(folder, stopped).map_err(not_saved)?;
     let more: u64 = files.iter().map(|(_, data)| space(data.len() as u64)).sum();
     if held.saturating_add(more) > MAX_FOLDER {
@@ -2451,11 +2466,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "needs a drive with exFAT, and its path in HOARDLING_EXFAT"]
-    fn drive_without_streams_takes_no_files() {
+    fn drive_without_access_lists_takes_no_files() {
         let drive = std::env::var("HOARDLING_EXFAT").unwrap();
         let dir = tempfile::tempdir_in(drive).unwrap();
         let saved = save_files(&inbox(dir.path()), &[format("file:a", b"1")], &|| false);
-        assert_eq!(saved, Err(Refusal::NoMark));
+        assert_eq!(saved, Err(Refusal::NotPrivate));
         assert!(names_in(dir.path()).is_empty());
     }
 
@@ -2493,6 +2508,37 @@ mod tests {
         got.recv_timeout(LONG).unwrap();
         assert!(private());
         assert_eq!(names_in(&folder), ["old"]);
+    }
+
+    // The person may have linked it to a folder that others use too.
+    #[test]
+    fn a_link_in_place_of_the_folder_takes_no_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (other, link) = (dir.path().join("other"), dir.path().join("received"));
+        fs::create_dir(&other).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&other, &link).unwrap();
+        #[cfg(unix)]
+        let rights = || {
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&other).unwrap().permissions())
+        };
+        #[cfg(windows)]
+        let rights = || crate::peers::tests::icacls(&other, &[]);
+        let before = rights();
+        let saved = save_files(&inbox(&link), &[format("file:a", b"1")], &|| false);
+        assert_eq!(saved, Err(Refusal::Link));
+        assert!(names_in(&other).is_empty());
+        assert_eq!(rights(), before);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_on_a_drive_that_ignores_owners_takes_no_files() {
+        let drive = crate::peers::tests::Image::new("ExFAT", "off");
+        let saved = save_files(&inbox(&drive.path()), &[format("file:a", b"1")], &|| false);
+        assert_eq!(saved, Err(Refusal::NotPrivate));
     }
 
     #[test]

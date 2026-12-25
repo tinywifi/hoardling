@@ -1,9 +1,9 @@
+use crate::settings::replace_private;
 use hoardling_core::{App, AppList, Capture, Kind};
 use hoardling_sync::{Identity, Peer};
-use hoardling_sys::volume::{keeps_private, not_private};
+use hoardling_sys::volume::{Links, NotPrivate, create_private_dir, keeps_private, make_private};
 use std::{
-    fmt, fs,
-    io::{self, Write},
+    fmt, fs, io,
     net::SocketAddr,
     path::Path,
     sync::{
@@ -345,7 +345,7 @@ impl Peers {
     pub fn load(dir: &Path, never_send: Option<&[String]>) -> io::Result<Peers> {
         fs::create_dir_all(dir)?;
         if !keeps_private(dir)? {
-            let err = not_private();
+            let err = io::Error::from(NotPrivate::Drive);
             if !dir.join(KEY_FILE).exists() {
                 return Err(err);
             }
@@ -373,7 +373,7 @@ impl Peers {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         let _saving = lock(&self.0.saving);
         let text = self.known().to_toml();
-        replace_private(dir, FILE, text.as_bytes())
+        replace_private(&dir.join(FILE), text.as_bytes())
     }
 
     pub fn list(&self) -> Vec<Machine> {
@@ -553,145 +553,38 @@ fn load_key(dir: &Path, may_be_new: bool) -> io::Result<Identity> {
                 let why = "it is missing. Put it back, or delete peers.toml and pair again";
                 return Err(damaged(KEY_FILE, why));
             }
-            let me = Identity::generate();
-            replace_private(dir, KEY_FILE, &*Zeroizing::new(me.to_bytes()))?;
-            return Ok(me);
+            let new = Zeroizing::new(Identity::generate().to_bytes());
+            replace_private(&path, &*new)?;
+            Zeroizing::new(new.to_vec())
         }
         bytes => Zeroizing::new(bytes?),
     };
     // It may have been copied here from a folder with other permissions.
-    make_private(&path)?;
+    make_private(&path, Links::Follow)?;
     let key =
         <&[u8; 32]>::try_from(&bytes[..]).map_err(|_| damaged(KEY_FILE, "a key has 32 bytes"))?;
     Ok(Identity::from_bytes(key))
 }
 
-fn replace_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{name}.tmp"));
-    let _ = fs::remove_file(&tmp);
-    let result = write_private(&tmp, bytes).and_then(|()| fs::rename(&tmp, dir.join(name)));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    // Keeps everyone else from opening the file until it is private.
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
-    let mut file = options.open(path)?;
-    make_private(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
 /// Makes a folder that only the user can open. One that is there already may have been moved
 /// here, so it is made private again, but only until `done`, because Windows then goes through
-/// every file in it.
-pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> io::Result<()> {
-    #[cfg(unix)]
-    let made =
-        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path);
-    #[cfg(windows)]
-    let made = fs::create_dir(path);
-    match made {
+/// every file in it. A link is refused, and so is a drive that cannot keep files private.
+pub(crate) fn private_folder(path: &Path, done: &AtomicBool) -> Result<(), NotPrivate> {
+    let made = match create_private_dir(path) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             if done.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            make_private(path)?;
+            false
         }
-        made => {
-            made?;
-            make_private(path).inspect_err(|_| {
-                let _ = fs::remove_dir(path);
-            })?;
+        made => made.map(|()| true)?,
+    };
+    make_private(path, Links::Refuse).inspect_err(|_| {
+        if made {
+            let _ = fs::remove_dir(path);
         }
-    }
+    })?;
     done.store(true, Ordering::Relaxed);
-    Ok(())
-}
-
-#[cfg(unix)]
-fn make_private(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = if path.is_dir() { 0o700 } else { 0o600 };
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    // Some drives take a new mode without an error and keep the old one.
-    if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
-        return Err(not_private());
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn wide(path: &Path) -> Vec<u16> {
-    let text = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str());
-    text.chain(std::iter::once(0)).collect()
-}
-
-/// Leaves the user as the only one on the access list, without what the folder would add. A
-/// portable copy often sits in a folder that everybody can read. What is made in a private
-/// folder gets the same list.
-#[cfg(windows)]
-fn make_private(path: &Path) -> io::Result<()> {
-    use windows::{
-        Win32::{
-            Foundation::{HLOCAL, LocalFree},
-            Security::{
-                ACL,
-                Authorization::{
-                    EXPLICIT_ACCESS_W, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
-                    SetNamedSecurityInfoW, TRUSTEE_IS_NAME, TRUSTEE_IS_USER, TRUSTEE_W,
-                },
-                DACL_SECURITY_INFORMATION, NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION,
-                SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-            },
-            Storage::FileSystem::FILE_ALL_ACCESS,
-        },
-        core::{PCWSTR, PWSTR, w},
-    };
-
-    let only_us = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: FILE_ALL_ACCESS.0,
-        grfAccessMode: SET_ACCESS,
-        grfInheritance: if path.is_dir() {
-            SUB_CONTAINERS_AND_OBJECTS_INHERIT
-        } else {
-            NO_INHERITANCE
-        },
-        Trustee: TRUSTEE_W {
-            TrusteeForm: TRUSTEE_IS_NAME,
-            TrusteeType: TRUSTEE_IS_USER,
-            // Windows puts in whoever runs this process.
-            ptstrName: PWSTR(w!("CURRENT_USER").as_ptr().cast_mut()),
-            ..TRUSTEE_W::default()
-        },
-    };
-    let path = wide(path);
-    let mut list: *mut ACL = std::ptr::null_mut();
-    // SAFETY: the path ends with a zero, both calls only read what they are given, and the
-    // list that the first one makes is freed once, after its last use.
-    unsafe {
-        SetEntriesInAclW(Some(&[only_us]), None, &mut list).ok()?;
-        let set = SetNamedSecurityInfoW(
-            PCWSTR(path.as_ptr()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            Some(list),
-            None,
-        );
-        LocalFree(Some(HLOCAL(list.cast())));
-        set.ok()?;
-    }
     Ok(())
 }
 

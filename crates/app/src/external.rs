@@ -12,7 +12,7 @@
 //!   `IDLE_LIMIT`.
 
 use hoardling_core::{Kind, is_png};
-use hoardling_sys::volume::{keeps_private, not_private};
+use hoardling_sys::volume::{Links, make_private};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -411,13 +411,7 @@ fn is_whole_png(bytes: &[u8]) -> bool {
 fn private_folder(dir: &Path) -> io::Result<PathBuf> {
     let folder = std::path::absolute(dir)?.join(FOLDER);
     fs::create_dir_all(&folder)?;
-    if !fs::symlink_metadata(&folder)?.is_dir() {
-        return Err(io::Error::other("the folder for editing is a link"));
-    }
-    if !keeps_private(&folder)? {
-        return Err(not_private());
-    }
-    system::make_private(&folder)?;
+    make_private(&folder, Links::Refuse)?;
     Ok(folder)
 }
 
@@ -521,9 +515,7 @@ fn has_changes(path: &Path, in_session: bool, known: &[Digest], max_bytes: u64) 
 
 #[cfg(unix)]
 mod system {
-    use std::fs;
     use std::io;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::{Child, Command};
     use std::sync::Mutex;
@@ -577,14 +569,6 @@ mod system {
         }
     }
 
-    pub fn make_private(folder: &Path) -> io::Result<()> {
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
-        if fs::metadata(folder)?.permissions().mode() & 0o077 != 0 {
-            return Err(hoardling_sys::volume::not_private());
-        }
-        Ok(())
-    }
-
     pub fn start(file: &Path, program: Option<&Path>) -> io::Result<Option<Process>> {
         reap();
         let (mut command, opener) = editor(program);
@@ -622,25 +606,14 @@ mod system {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::process::{Child, Command};
-    use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree, WAIT_TIMEOUT};
-    use windows::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1,
-    };
-    use windows::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GetTokenInformation, OWNER_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetFileSecurityW, TOKEN_QUERY,
-        TOKEN_USER, TokenUser,
-    };
-    use windows::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcessToken, WaitForSingleObject,
-    };
+    use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::WaitForSingleObject;
     use windows::Win32::UI::Shell::{
         SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
         ShellExecuteExW,
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{PCWSTR, PWSTR};
+    use windows::core::PCWSTR;
 
     pub struct Process(OwnedHandle);
 
@@ -664,54 +637,6 @@ mod system {
             use windows::Win32::System::Threading::GetProcessId;
             // SAFETY: we own the handle.
             unsafe { GetProcessId(HANDLE(self.0.as_raw_handle())) }
-        }
-    }
-
-    pub fn make_private(folder: &Path) -> io::Result<()> {
-        let path = wide(folder.as_os_str());
-        let path = PCWSTR(path.as_ptr());
-        let user = user_sid()?;
-        let rules = wide(OsStr::new(&format!("O:{user}D:P(A;OICI;FA;;;{user})")));
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: the strings outlive the calls, and the descriptor is freed once.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(rules.as_ptr()),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                None,
-            )?;
-            // The owner may always change the rules, and those then allow the rest.
-            let done = [
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                OWNER_SECURITY_INFORMATION,
-            ]
-            .into_iter()
-            .try_for_each(|part| SetFileSecurityW(path, part, descriptor).ok());
-            LocalFree(Some(HLOCAL(descriptor.0)));
-            Ok(done?)
-        }
-    }
-
-    fn user_sid() -> io::Result<String> {
-        let mut token = HANDLE::default();
-        let mut size = 0;
-        // SAFETY: the buffer has the size and alignment that the system asks for, and
-        // the token and the text are each freed once.
-        unsafe {
-            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
-            let _token = OwnedHandle::from_raw_handle(token.0);
-            // This call only asks for the size, so it always fails.
-            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
-            let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
-            let start = buffer.as_mut_ptr();
-            GetTokenInformation(token, TokenUser, Some(start.cast()), size, &mut size)?;
-            let user = &*start.cast::<TOKEN_USER>();
-            let mut text = PWSTR::null();
-            ConvertSidToStringSidW(user.User.Sid, &mut text)?;
-            let sid = text.to_string();
-            LocalFree(Some(HLOCAL(text.0.cast())));
-            sid.map_err(io::Error::other)
         }
     }
 

@@ -1,3 +1,5 @@
+use super::elevate::{our_account, user_id};
+use crate::volume::{Access, Links, NotPrivate};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -6,13 +8,26 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, Prefix};
 use windows::Wdk::Storage::FileSystem::{FileFsDeviceInformation, NtQueryVolumeInformationFile};
 use windows::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT, SetNamedSecurityInfoW,
+};
+use windows::Win32::Security::{
+    ACCESS_ALLOWED_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorDacl,
+    GetSecurityDescriptorOwner, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    TOKEN_USER, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+};
 use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, GetDriveTypeW, GetVolumeInformationByHandleW, GetVolumePathNameW,
+    CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetDriveTypeW,
+    GetVolumeInformationByHandleW, GetVolumePathNameW, READ_CONTROL,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
-use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
-use windows::core::PCWSTR;
+use windows::Win32::System::SystemServices::{
+    ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, FILE_PERSISTENT_ACLS,
+};
+use windows::core::{BOOL, HSTRING, PCWSTR};
 
 pub(crate) fn on_network(path: &Path) -> io::Result<bool> {
     // The name says enough, and a server that is off can take long to not answer.
@@ -89,6 +104,140 @@ fn removable(kind: u32) -> io::Result<bool> {
             "Windows cannot tell what kind of drive it is",
         )),
     }
+}
+
+/// Rules for who can open something. Windows allocated them.
+struct Rules(PSECURITY_DESCRIPTOR);
+
+impl Rules {
+    /// The user may do everything and nobody else anything. What is made in a folder later gets
+    /// the same. They name the owner, or an elevated process would give it to all administrators.
+    fn only_us(folder: bool) -> io::Result<Rules> {
+        let user = user_id()?;
+        let passed_on = if folder { "OICI" } else { "" };
+        let text = HSTRING::from(format!("O:{user}D:P(A;{passed_on};FA;;;{user})"));
+        let mut rules = Rules(PSECURITY_DESCRIPTOR::default());
+        // SAFETY: the text and `rules` outlive the call.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &text,
+                SDDL_REVISION_1,
+                &mut rules.0,
+                None,
+            )?;
+        }
+        Ok(rules)
+    }
+}
+
+impl Drop for Rules {
+    fn drop(&mut self) {
+        // SAFETY: Windows allocated them for us, or they are null, and they are freed once.
+        unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+    }
+}
+
+pub(crate) fn close(path: &Path) -> Result<(), NotPrivate> {
+    let rules = Rules::only_us(path.is_dir())?;
+    let path = HSTRING::from(path);
+    let mut owner = PSID::default();
+    let mut list = std::ptr::null_mut();
+    let (mut present, mut unused) = (BOOL::default(), BOOL::default());
+    // SAFETY: the owner and the list are part of `rules`, which outlives their last use, and
+    // `only_us` has put both in.
+    let closed = unsafe {
+        GetSecurityDescriptorOwner(rules.0, &mut owner, &mut unused)
+            .and_then(|()| GetSecurityDescriptorDacl(rules.0, &mut present, &mut list, &mut unused))
+            .and_then(|()| {
+                // Unlike `SetFileSecurityW`, it hands the list down to what is in a folder.
+                let what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+                SetNamedSecurityInfoW(&path, SE_FILE_OBJECT, what, None, None, Some(list), None)
+                    .ok()
+            })
+            .and_then(|()| {
+                // Second, because it may be the new list that allows this. The old owner could
+                // change the list again.
+                let what = OWNER_SECURITY_INFORMATION;
+                SetNamedSecurityInfoW(&path, SE_FILE_OBJECT, what, Some(owner), None, None, None)
+                    .ok()
+            })
+    };
+    closed.map_err(|e| NotPrivate::Os(e.into()))
+}
+
+pub(crate) fn create_closed_dir(path: &Path) -> io::Result<()> {
+    let rules = Rules::only_us(true)?;
+    let security = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: rules.0.0,
+        bInheritHandle: false.into(),
+    };
+    // SAFETY: the path and the rules outlive the call.
+    unsafe { CreateDirectoryW(&HSTRING::from(path), Some(&security))? };
+    Ok(())
+}
+
+pub(crate) fn who_can_open(path: &Path, links: Links) -> io::Result<Access> {
+    let mut how = FILE_FLAG_BACKUP_SEMANTICS;
+    if links == Links::Refuse {
+        how |= FILE_FLAG_OPEN_REPARSE_POINT;
+    }
+    let mut options = OpenOptions::new();
+    let opened = options
+        .access_mode(READ_CONTROL.0)
+        .custom_flags(how.0)
+        .open(path);
+    let file = match opened {
+        // An owner may always look at the rules.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(Access::Foreign),
+        file => file?,
+    };
+    let us = our_account()?;
+    let mut rules = Rules(PSECURITY_DESCRIPTOR::default());
+    let mut owner = PSID::default();
+    let mut list = std::ptr::null_mut();
+    // SAFETY: the handle is open. The owner and the list are part of `rules`, and our own id is
+    // part of `us`, which begins with a `TOKEN_USER`. All of them outlive their use. `GetAce`
+    // gives entries of the list only, and both kinds that are looked at begin like
+    // `ACCESS_ALLOWED_ACE`, with the id at the end.
+    unsafe {
+        GetSecurityInfo(
+            HANDLE(file.as_raw_handle()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            Some(&mut list),
+            None,
+            Some(&mut rules.0),
+        )
+        .ok()?;
+        let us = (*us.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let is_other = |id: PSID| {
+            EqualSid(id, us).is_err()
+                && !IsWellKnownSid(id, WinLocalSystemSid).as_bool()
+                && !IsWellKnownSid(id, WinBuiltinAdministratorsSid).as_bool()
+        };
+        if is_other(owner) {
+            return Ok(Access::Foreign);
+        }
+        // Without a list everyone may do everything.
+        if list.is_null() {
+            return Ok(Access::Open);
+        }
+        for n in 0..u32::from((*list).AceCount) {
+            let mut entry = std::ptr::null_mut();
+            GetAce(list, n, &mut entry)?;
+            let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+            let id = PSID((&raw mut (*entry).SidStart).cast());
+            match u32::from((*entry).Header.AceType) {
+                ACCESS_DENIED_ACE_TYPE => {}
+                ACCESS_ALLOWED_ACE_TYPE if !is_other(id) => {}
+                _ => return Ok(Access::Open),
+            }
+        }
+    }
+    Ok(Access::Private)
 }
 
 pub(crate) fn names_a_share(path: &Path) -> bool {

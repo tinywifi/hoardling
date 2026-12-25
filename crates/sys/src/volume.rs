@@ -1,10 +1,12 @@
-use std::io;
 use std::path::Path;
+use std::{fmt, io};
 
 #[cfg(target_os = "macos")]
 use crate::macos::volume::{keeps_owners, on_network, on_removable};
 #[cfg(windows)]
-use crate::windows::volume::{keeps_owners, on_network, on_removable};
+use crate::windows::volume::{
+    close, create_closed_dir, keeps_owners, on_network, on_removable, who_can_open,
+};
 
 // Development builds have no drives to tell apart.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -61,16 +63,136 @@ pub fn keeps_private(folder: &Path) -> io::Result<bool> {
     keeps_owners(folder)
 }
 
-/// What to tell when `keeps_private` says no.
-pub fn not_private() -> io::Error {
-    let why = if cfg!(target_os = "macos") {
-        "the drive with the data folder cannot keep files private. Move the data folder to the internal drive. If this drive has the format APFS, it is enough to turn off \"Ignore ownership on this volume\" in the Finder's info window for it"
-    } else if cfg!(windows) {
-        "the drive with the data folder cannot keep files private. Move the data folder to a drive with NTFS"
-    } else {
-        "the drive with the data folder cannot keep files private. Move the data folder to another drive"
+/// What to do when a path is itself a link. Links on the way there are always followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Links {
+    /// The place it leads to is meant. The person may keep the data folder elsewhere.
+    Follow,
+    /// The link itself is meant. A folder that Hoardling makes is never one, so what
+    /// such a link leads to belongs to something else.
+    Refuse,
+}
+
+#[derive(Debug)]
+pub enum NotPrivate {
+    Link,
+    /// Everyone who can open the drive can open everything on it.
+    Drive,
+    Os(io::Error),
+}
+
+impl fmt::Display for NotPrivate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NotPrivate::Link => {
+                "it is a link to another place, whose permissions Hoardling does not change. Remove the link, and Hoardling makes a folder there itself"
+            }
+            NotPrivate::Drive if cfg!(target_os = "macos") => {
+                "the drive with the data folder cannot keep files private. Turn off \"Ignore ownership on this volume\" in the Finder's info window for that drive, or move the data folder to the internal drive"
+            }
+            NotPrivate::Drive if cfg!(windows) => {
+                "the drive with the data folder cannot keep files private. Move the data folder to a drive with NTFS"
+            }
+            NotPrivate::Drive => {
+                "the drive with the data folder cannot keep files private. Move the data folder to another drive"
+            }
+            NotPrivate::Os(e) => return e.fmt(f),
+        })
+    }
+}
+
+impl std::error::Error for NotPrivate {}
+
+impl From<io::Error> for NotPrivate {
+    fn from(e: io::Error) -> NotPrivate {
+        NotPrivate::Os(e)
+    }
+}
+
+impl From<NotPrivate> for io::Error {
+    fn from(why: NotPrivate) -> io::Error {
+        let kind = match why {
+            NotPrivate::Link => io::ErrorKind::InvalidInput,
+            NotPrivate::Drive => io::ErrorKind::Unsupported,
+            NotPrivate::Os(e) => return e,
+        };
+        io::Error::new(kind, why.to_string())
+    }
+}
+
+/// Leaves the user as the only one who can open a file or a folder. On Windows the
+/// user becomes its owner too, and what is in a folder gets the same rules, as far
+/// as it had none of its own. That takes time in a folder with many files. On Unix
+/// nobody gets past the folder, so what is in it stays as it is.
+///
+/// The file may be open at the time, also without sharing.
+pub fn make_private(path: &Path, links: Links) -> Result<(), NotPrivate> {
+    if links == Links::Refuse && path.symlink_metadata()?.is_symlink() {
+        return Err(NotPrivate::Link);
+    }
+    if !keeps_owners(path)? {
+        return Err(NotPrivate::Drive);
+    }
+    close(path)
+}
+
+/// Makes a folder that nobody else can open, not even for a moment. The one it is
+/// in has to exist. A drive that cannot keep files private is not an error here.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    create_closed_dir(path)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Only the user can open it. The system and its administrators do not count,
+    /// since they can open everything.
+    Private,
+    Open,
+    /// It belongs to another account, which can let itself in at any time.
+    Foreign,
+}
+
+/// Who can open a file or a folder. The answer is about that one alone and not about
+/// what is in it. It says nothing on a drive that cannot keep files private.
+pub fn access(path: &Path, links: Links) -> io::Result<Access> {
+    who_can_open(path, links)
+}
+
+#[cfg(unix)]
+fn close(path: &Path) -> Result<(), NotPrivate> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if path.is_dir() { 0o700 } else { 0o600 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    // Some drives take a new mode without an error and keep the old one.
+    if path.metadata()?.permissions().mode() & 0o077 != 0 {
+        return Err(NotPrivate::Drive);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_closed_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(unix)]
+fn who_can_open(path: &Path, links: Links) -> io::Result<Access> {
+    use std::os::unix::fs::MetadataExt;
+    let about = match links {
+        Links::Follow => path.metadata()?,
+        Links::Refuse => path.symlink_metadata()?,
     };
-    io::Error::new(io::ErrorKind::Unsupported, why)
+    // SAFETY: always succeeds and touches no memory.
+    let us = unsafe { libc::geteuid() };
+    Ok(if about.uid() != us && about.uid() != 0 {
+        Access::Foreign
+    // The mode of a link means nothing.
+    } else if about.mode() & 0o077 != 0 && !about.is_symlink() {
+        Access::Open
+    } else {
+        Access::Private
+    })
 }
 
 fn is_lost_share(answer: &io::Result<bool>) -> bool {
@@ -132,5 +254,170 @@ mod tests {
         assert!(is_remote(&link).is_err());
         assert!(is_remote(&link.join("history.db")).is_err());
         assert!(is_removable(&link).is_err());
+    }
+
+    /// Lets everyone in, also into what is made in a folder later.
+    fn open_up(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if path.is_dir() { 0o777 } else { 0o666 };
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let everyone = if path.is_dir() {
+                "*S-1-1-0:(OI)(CI)F"
+            } else {
+                "*S-1-1-0:F"
+            };
+            icacls(path, &["/grant", everyone]);
+        }
+    }
+
+    #[cfg(windows)]
+    fn icacls(path: &Path, args: &[&str]) {
+        let mut command = std::process::Command::new("icacls");
+        let out = command.arg(path).args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    /// Hands a file to another account, or says that this process may not do that.
+    fn give_away(path: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::lchown(path, Some(12345), None).is_ok();
+        #[cfg(windows)]
+        {
+            // The guests, a group that no test runs as.
+            icacls(path, &["/setowner", "*S-1-5-32-546", "/L"]);
+            true
+        }
+    }
+
+    fn link(target: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+        // Unlike the other kind, anybody can make this one.
+        #[cfg(windows)]
+        {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "mklink", "/J"]).arg(at).arg(target);
+            assert!(command.output().unwrap().status.success());
+        }
+    }
+
+    fn of(path: &Path) -> Access {
+        access(path, Links::Refuse).unwrap()
+    }
+
+    #[test]
+    fn new_folder_in_an_open_one_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        open_up(dir.path());
+        let folder = dir.path().join("new");
+        create_private_dir(&folder).unwrap();
+        assert_eq!(
+            (of(dir.path()), of(&folder)),
+            (Access::Open, Access::Private)
+        );
+        let again = create_private_dir(&folder).unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn folder_is_closed_with_what_is_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        let inner = folder.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        open_up(&folder);
+        let files = [folder.join("a"), inner.join("b")];
+        for file in &files {
+            std::fs::write(file, "x").unwrap();
+        }
+        assert_eq!(of(&folder), Access::Open);
+        make_private(&folder, Links::Refuse).unwrap();
+        assert_eq!(of(&folder), Access::Private);
+        // Windows lets others open a file by its path, whatever the folder says.
+        #[cfg(windows)]
+        for path in files.iter().chain([&inner]) {
+            assert_eq!(of(path), Access::Private, "{path:?}");
+        }
+        assert_eq!(std::fs::read(&files[1]).unwrap(), b"x");
+    }
+
+    #[test]
+    fn a_link_is_refused_or_followed_as_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, at) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        open_up(&real);
+        link(&real, &at);
+        let refused = make_private(&at, Links::Refuse).unwrap_err();
+        assert!(matches!(refused, NotPrivate::Link), "{refused:?}");
+        assert_eq!(of(&real), Access::Open);
+        assert_eq!(access(&at, Links::Follow).unwrap(), Access::Open);
+        make_private(&at, Links::Follow).unwrap();
+        assert_eq!(of(&real), Access::Private);
+    }
+
+    // The folder of somebody else must not change because a link to it is in ours.
+    #[test]
+    fn a_link_in_the_folder_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (other, folder) = (dir.path().join("other"), dir.path().join("folder"));
+        for path in [&other, &folder] {
+            std::fs::create_dir(path).unwrap();
+            open_up(path);
+        }
+        let file = other.join("file");
+        std::fs::write(&file, "x").unwrap();
+        link(&other, &folder.join("link"));
+        make_private(&folder, Links::Refuse).unwrap();
+        assert_eq!((of(&other), of(&file)), (Access::Open, Access::Open));
+        assert_eq!(of(&folder.join("link")), Access::Private);
+    }
+
+    #[test]
+    fn a_file_is_made_private_while_it_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key");
+        let mut options = std::fs::File::options();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        let file = options.open(&path).unwrap();
+        open_up(&path);
+        assert_eq!(of(&path), Access::Open);
+        make_private(&path, Links::Refuse).unwrap();
+        assert_eq!(of(&path), Access::Private);
+        drop(file);
+    }
+
+    #[test]
+    fn what_belongs_to_another_account_is_told_apart_and_can_be_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        create_private_dir(&folder).unwrap();
+        if !give_away(&folder) {
+            return;
+        }
+        assert_eq!(of(&folder), Access::Foreign);
+        // On Unix only root could, and nothing that Hoardling makes needs it there.
+        #[cfg(windows)]
+        {
+            make_private(&folder, Links::Refuse).unwrap();
+            assert_eq!(of(&folder), Access::Private);
+        }
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        for links in [Links::Follow, Links::Refuse] {
+            assert!(access(&missing, links).is_err());
+            assert!(make_private(&missing, links).is_err());
+        }
     }
 }

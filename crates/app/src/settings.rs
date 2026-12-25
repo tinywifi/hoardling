@@ -480,18 +480,25 @@ impl Loaded {
     /// made by hand in the meantime. Defaults are not written, so that a better one in a later
     /// version reaches everybody. A damaged file is not replaced while recording is paused.
     pub fn save(&mut self, dir: &Path) -> io::Result<()> {
+        self.save_as(dir, crate::instance::elevated())
+    }
+
+    fn save_as(&mut self, dir: &Path, elevated: bool) -> io::Result<()> {
         if self.settings == self.saved {
             return Ok(());
         }
         let path = dir.join(FILE);
         let in_file = match fs::read(&path) {
             Ok(bytes) => match parse(&bytes) {
-                Some(doc) => Some(doc),
                 None if self.pause_recording => {
                     return Err(io::Error::other(format!(
                         "{FILE} is damaged, and is not replaced while recording is paused"
                     )));
                 }
+                // The link may lead to a file that only administrators can read, and any program
+                // of the person could have planted it. Only the link is replaced.
+                _ if elevated && fs::read_link(&path).is_ok() => None,
+                Some(doc) => Some(doc),
                 None => {
                     back_up(&path, &bytes)?;
                     None
@@ -508,7 +515,7 @@ impl Loaded {
         let mut doc = in_file.unwrap_or_default();
         write_changes(doc.as_table_mut(), &before, &table_of(&self.settings));
         fs::create_dir_all(dir)?;
-        let target = linked_to(path, crate::instance::elevated());
+        let target = linked_to(path, elevated);
         replace_private(&target, doc.to_string().as_bytes())?;
         self.saved = self.settings.clone();
         Ok(())
@@ -949,11 +956,7 @@ fn back_up(path: &Path, bytes: &[u8]) -> io::Result<()> {
             format!("bad{n}")
         };
         let target = path.with_extension(format!("toml.{suffix}"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-        {
+        match new_private_file(&target) {
             Ok(mut file) => {
                 file.write_all(bytes)?;
                 return file.sync_all();
@@ -967,8 +970,8 @@ fn back_up(path: &Path, bytes: &[u8]) -> io::Result<()> {
     ))
 }
 
-/// Puts a new file in the place of `path`, which only its owner can read on Unix. On a failure the
-/// old one stays as it was. A link at `path` is replaced, not followed.
+/// Puts a new file in the place of `path`, which only the user can open. On a failure the old one
+/// stays as it was. A link at `path` is replaced, not followed.
 pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (tmp, mut file) = new_beside(path)?;
     let written = file.write_all(bytes).and_then(|()| match file.sync_all() {
@@ -992,23 +995,38 @@ pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn new_beside(path: &Path) -> io::Result<(PathBuf, fs::File)> {
-    let mut options = fs::File::options();
-    // `create_new` does not follow a link that someone put there.
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     // Another copy of the app may be saving at the same time, and a crash may have left a file.
     let mut n = 0;
     loop {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(format!(".{}.{n}.tmp", std::process::id()));
         let tmp = path.with_file_name(name);
-        match options.open(&tmp) {
+        match new_private_file(&tmp) {
             Ok(file) => return Ok((tmp, file)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists && n < 100 => n += 1,
             Err(err) => return Err(err),
         }
     }
+}
+
+/// Makes a file that only the user can open and that is not there yet. Some drives and servers
+/// cannot do that, and an ordinary file has to do there.
+pub(crate) fn new_private_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::File::options();
+    // `create_new` does not follow a link that someone put there.
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    // Keeps everyone else from opening the file until it is private.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    {
+        use hoardling_sys::volume::{Links, make_private};
+        let _ = make_private(path, Links::Refuse);
+    }
+    Ok(file)
 }
 
 // People link the settings file into a synced folder. The file the link leads to is replaced then,
@@ -1145,6 +1163,42 @@ mod tests {
         std::os::unix::fs::symlink("protected", &link).unwrap();
         assert_eq!(linked_to(link.clone(), true), link);
         assert_eq!(linked_to(link, false), dir.path().join("protected"));
+    }
+
+    // Whoever can read the folder could otherwise have a protected file copied into it.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_copied_out_of_a_linked_file_as_administrator() {
+        for text in ["secret = 1\n", "secret [damaged"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (data, protected) = (dir.path().join("data"), dir.path().join("protected"));
+            fs::create_dir(&data).unwrap();
+            fs::write(&protected, text).unwrap();
+            let mut loaded = Settings::load(&data);
+            std::os::unix::fs::symlink(&protected, data.join(FILE)).unwrap();
+            loaded.settings.max_clips = Some(5);
+            loaded.save_as(&data, true).unwrap();
+            assert!(!read(&data).contains("secret"));
+            assert!(read(&data).contains("max_clips = 5"));
+            assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+            assert_eq!(fs::read_to_string(&protected).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn every_new_settings_file_is_only_for_the_user() {
+        use hoardling_sys::volume::{Access, Links, access};
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        crate::peers::tests::icacls(dir.path(), &["/grant", "*S-1-1-0:(OI)(CI)F"]);
+        let mut loaded = Settings::load(dir.path());
+        write(dir.path(), "not [toml");
+        loaded.settings.max_clips = Some(5);
+        loaded.save(dir.path()).unwrap();
+        for name in [FILE, "settings.toml.bad"] {
+            let got = access(&dir.path().join(name), Links::Refuse).unwrap();
+            assert_eq!(got, Access::Private, "{name}");
+        }
     }
 
     #[test]
