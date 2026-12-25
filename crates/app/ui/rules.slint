@@ -301,12 +301,13 @@ component RuleRows inherits Described {
     in property <length> view-height;
     callback reveal(y: length, height: length);
 
-    property <int> current;
-    // The rules, the line that adds one, and those that are ready-made.
+    // The first rule, or the line that adds one if there is none.
+    property <int> current: min(root.list.rules.length, 1);
+    // The line that adds a rule, the rules, and those that are ready-made.
     property <int> count: root.list.rules.length + 1 + root.list.ready.length;
     // The part of the open rule that is to take the focus.
     property <int> turn: -1;
-    property <RuleSpot> spot: !scope.has-focus ? RuleSpot.elsewhere : root.current < root.list.rules.length ? RuleSpot.rule : root.current == root.list.rules.length ? RuleSpot.add : RuleSpot.ready;
+    property <RuleSpot> spot: !scope.has-focus ? RuleSpot.elsewhere : root.current == 0 ? RuleSpot.add : root.current <= root.list.rules.length ? RuleSpot.rule : RuleSpot.ready;
     property <int> asked-to-close: State.close;
 
     property <Then> then;
@@ -346,26 +347,28 @@ component RuleRows inherits Described {
 
     function act() {
         let open = State.rule;
-        if root.then == Then.remove {
-            if open == root.rule {
-                State.rule = 0;
-            }
-            Rules.removed(root.rule);
-            return;
-        }
+        let was-on-rule = root.current <= root.list.rules.length;
         if open != 0 {
             State.rule = 0;
-            Rules.closed(open);
+            if root.then != Then.remove || open != root.rule {
+                Rules.closed(open);
+            }
+        }
+        if root.then == Then.remove {
+            Rules.removed(root.rule);
+        }
+        if was-on-rule {
+            root.current = min(root.current, root.list.rules.length);
         }
         if root.then == Then.open {
             root.begin(root.rule);
         } else if root.then == Then.add {
             let new = Rules.added(root.list.id);
-            root.current = max(root.list.rules.length - 1, 0);
+            root.current = root.list.rules.length;
             root.begin(new);
         } else if root.then == Then.take {
             Rules.took(root.list.id, root.ready);
-            root.current = max(root.list.rules.length - 1, 0);
+            root.current = root.list.rules.length;
         }
     }
 
@@ -386,16 +389,15 @@ component RuleRows inherits Described {
 
     function choose(index: int) {
         root.current = index;
-        let ready = index - root.list.rules.length - 1;
-        if ready >= 0 {
-            root.ready = root.list.ready[ready].id;
-            root.plan(Then.take, 0);
-        } else if ready == -1 {
+        if index == 0 {
             root.plan(Then.add, 0);
-        } else if State.rule == root.list.rules[index].id {
+        } else if index > root.list.rules.length {
+            root.ready = root.list.ready[index - root.list.rules.length - 1].id;
+            root.plan(Then.take, 0);
+        } else if State.rule == root.list.rules[index - 1].id {
             root.plan(Then.close, 0);
         } else {
-            root.plan(Then.open, root.list.rules[index].id);
+            root.plan(Then.open, root.list.rules[index - 1].id);
         }
     }
 
@@ -432,8 +434,8 @@ component RuleRows inherits Described {
             } else if event.text == Key.End && Keys.alone(event) {
                 root.current = root.count - 1;
             } else if Keys.remove(event) {
-                if !event.repeat && root.current < root.list.rules.length {
-                    root.plan(Then.remove, root.list.rules[root.current].id);
+                if !event.repeat && root.spot == RuleSpot.rule {
+                    root.plan(Then.remove, root.list.rules[root.current - 1].id);
                 }
             } else {
                 return reject;
@@ -444,22 +446,46 @@ component RuleRows inherits Described {
     }
 
     lines := VerticalLayout {
+        add := Rectangle {
+            property <bool> focused: scope.has-focus && root.current == 0;
+
+            height: Theme.row;
+            changed focused => {
+                if self.focused {
+                    root.reveal(lines.y + self.y, self.height);
+                }
+            }
+
+            accessible-role: button;
+            accessible-label: root.list.add;
+            accessible-item-index: 0;
+            accessible-action-default => { root.choose(0); }
+
+            Face {
+                name: root.list.add;
+                offered: true;
+                focused: add.focused;
+                clicked => { root.choose(0); }
+            }
+        }
+
         for rule[index] in root.list.rules: row := VerticalLayout {
+            property <int> place: index + 1;
             property <bool> open: State.rule == rule.id;
-            property <bool> focused: scope.has-focus && index == root.current;
+            property <bool> focused: scope.has-focus && root.current == self.place;
             // A rule with a single field is written where it stands.
             property <bool> replaced: self.open && Rules.fields.length == 1 && Rules.parts.length == 0;
 
             init => {
                 if State.sought == rule.id {
                     State.sought = 0;
-                    root.current = index;
+                    root.current = self.place;
                     root.plan(Then.open, rule.id);
                 }
             }
             changed open => {
                 if self.open {
-                    root.current = index;
+                    root.current = self.place;
                 }
             }
             changed focused => {
@@ -474,13 +500,13 @@ component RuleRows inherits Described {
                 accessible-role: list-item;
                 accessible-label: rule.detail.is-empty ? rule.name : rule.name + ", " + rule.detail;
                 accessible-description: rule.problem;
-                accessible-item-index: index;
+                accessible-item-index: row.place;
                 accessible-item-selectable: true;
-                accessible-item-selected: index == root.current;
+                accessible-item-selected: root.current == row.place;
                 accessible-expandable: true;
                 accessible-expanded: row.open;
-                accessible-action-default => { root.choose(index); }
-                accessible-action-expand => { root.choose(index); }
+                accessible-action-default => { root.choose(row.place); }
+                accessible-action-expand => { root.choose(row.place); }
 
                 if root.is-seen(row.y, Theme.row): Face {
                     name: rule.name.is-empty ? Rules.unnamed : rule.name;
@@ -490,7 +516,7 @@ component RuleRows inherits Described {
                     open: row.open;
                     wrong: !rule.problem.is-empty;
                     offered: rule.name.is-empty;
-                    clicked => { root.choose(index); }
+                    clicked => { root.choose(row.place); }
                 }
             }
 
@@ -556,29 +582,6 @@ component RuleRows inherits Described {
                     wrap: word-wrap;
                     accessible-live-region: polite;
                 }
-            }
-        }
-
-        add := Rectangle {
-            property <bool> focused: scope.has-focus && root.current == root.list.rules.length;
-
-            height: Theme.row;
-            changed focused => {
-                if self.focused {
-                    root.reveal(lines.y + self.y, self.height);
-                }
-            }
-
-            accessible-role: button;
-            accessible-label: root.list.add;
-            accessible-item-index: root.list.rules.length;
-            accessible-action-default => { root.choose(root.list.rules.length); }
-
-            Face {
-                name: root.list.add;
-                offered: true;
-                focused: add.focused;
-                clicked => { root.choose(root.list.rules.length); }
             }
         }
 

@@ -292,6 +292,9 @@ struct Tested {
     source: Source,
 }
 
+/// The id of a list with its rules and those that are ready-made.
+type Shown = (&'static str, Rc<VecModel<RuleRow>>, Rc<VecModel<ReadyRule>>);
+
 struct Desk {
     lang: Lang,
     loaded: Loaded,
@@ -304,7 +307,7 @@ struct Desk {
     kinds: Rc<VecModel<RuleKind>>,
     switches: Rc<VecModel<RuleSwitch>>,
     /// Of the kind that is shown.
-    lists: Vec<(&'static str, Rc<VecModel<RuleRow>>, Rc<VecModel<ReadyRule>>)>,
+    lists: Vec<Shown>,
     fields: Rc<VecModel<RuleField>>,
     parts: Rc<VecModel<RuleSwitch>>,
     open: i32,
@@ -1740,7 +1743,7 @@ fn only_the_rules_in_view_are_drawn() {
     let end = last.absolute_position().y + last.size().height;
     assert!(end < 440.0 - 32.0, "{end}");
     fixture.times(10, Key::UpArrow);
-    let rule = fixture.part(AccessibleRole::ListItem, "customer 396\\b");
+    let rule = fixture.part(AccessibleRole::ListItem, "customer 395\\b");
     let top = rule.absolute_position().y;
     assert!((49.0..380.0).contains(&top), "{top}");
     assert!(fixture.drawn() < 40);
@@ -1940,8 +1943,9 @@ fn a_screen_reader_gets_lists_with_their_rows() {
         sample.accessible_description().unwrap(),
         "DE02 1203 0000 0000 2020 51"
     );
+    // The line that adds a rule is the first.
     let rule = fixture.part(AccessibleRole::ListItem, "Card numbers");
-    assert_eq!(rule.accessible_item_index(), Some(0));
+    assert_eq!(rule.accessible_item_index(), Some(1));
     assert_eq!(rule.accessible_expandable(), Some(true));
     assert_eq!(rule.accessible_expanded(), Some(false));
     rule.invoke_accessible_default_action();
@@ -2053,7 +2057,9 @@ fn a_long_name_ends_with_a_mark() {
     fixture.enter("text");
     let picture = draw(&screen);
     let faces = ElementHandle::find_by_element_type_name(&fixture.frame, "Face");
+    // The first is the line that adds a rule.
     let ends: Vec<bool> = faces
+        .skip(1)
         .take(3)
         .map(|face| {
             let (at, size) = (face.absolute_position(), face.size());
@@ -2192,7 +2198,7 @@ fn pictures() {
             lived_in(),
             Box::new(|f| {
                 f.enter("apps");
-                f.times(3, Key::DownArrow);
+                f.press(Key::UpArrow);
                 f.press(Key::Return);
                 f.write("Signal");
             }),
