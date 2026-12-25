@@ -3,7 +3,9 @@ import { Describe, Described, Help } from "describe.slint";
 import { Button, Calm, Choice, Chord, Dot, EntryList, Keys, Label, Link, Notice, Number, QuietLabel, Switch, Table, TextLine, Word } from "parts.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
-// The app puts Describe.in-place on while this screen is shown.
+// The app puts Describe.in-place on while this screen is shown. It makes the screen anew each time, calls
+// `open` and perhaps `open-at` in its `init`, and gives the focus to something else one turn before it takes
+// the screen away. What was typed is then handed over if it can be taken as it is.
 
 // The last two are no settings: one of the two answers beneath a limit, and the bar above the rows.
 export enum SettingKind { nothing, sections, switch, number, choice, text, list, table, link, key, button, answer, notice }
@@ -131,9 +133,6 @@ export global Settings {
     callback run(command: string);
     // The notice leads somewhere, and somebody goes there.
     callback noticed();
-    // Everything typed is handed over, and no question got a yes. An entry that was refused stays open in
-    // its list until the rows are set anew, so this is the time to do that.
-    callback left();
 
     // The rest is between the components below.
     // The line that the keys work on in the list in focus.
@@ -968,22 +967,6 @@ export component SettingsScreen inherits Rectangle {
     public function open-at(section: string, setting: string) {
         Settings.wanted = "";
         sections.pick(section, setting);
-    }
-
-    // Before the window hides and before another screen comes. What was typed is handed over if it can
-    // be taken as it is, and dropped if not. `Settings.left` says when that is done.
-    public function leave() {
-        sections.focus();
-        leaving.running = true;
-    }
-
-    leaving := Timer {
-        interval: 1ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            Settings.left();
-        }
     }
 
     // The control in focus, which also has the last word of the pointer on keys.

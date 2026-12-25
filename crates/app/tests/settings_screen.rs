@@ -30,7 +30,7 @@ use slint::{
 slint::slint! {
     import { Theme } from "../../ui/ui/theme.slint";
     import { Describe, Described, Descriptions } from "../../ui/ui/describe.slint";
-    import { QuietLabel } from "../../ui/ui/parts.slint";
+    import { Calm, QuietLabel } from "../../ui/ui/parts.slint";
     import { Settings, SettingsScreen } from "../../ui/ui/settings.slint";
 
     export { Describe, Settings, Theme }
@@ -45,12 +45,21 @@ slint::slint! {
         in property <[FooterKey]> keys;
         // Whole pixels of the screen.
         property <length> stroke: floor(1.1px / 1phx) * 1phx;
+        in property <bool> shown: true;
+        // Where the screen opens, or empty, and a number that goes up when it is there already.
+        in-out property <string> section;
+        in-out property <string> at;
+        in-out property <int> asks;
         callback searched(typed: string);
         callback escaped();
 
-        public function open() { screen.open(); }
-        public function open-at(section: string, setting: string) { screen.open-at(section, setting); }
-        public function leave() { screen.leave(); }
+        public function focus-search() { input.focus(); }
+        public function open() { root.open-at("", ""); }
+        public function open-at(section: string, setting: string) {
+            root.section = section;
+            root.at = setting;
+            root.asks += 1;
+        }
 
         preferred-width: 720px;
         preferred-height: 440px;
@@ -132,7 +141,26 @@ slint::slint! {
                         background: Theme.line;
                     }
 
-                    screen := SettingsScreen { vertical-stretch: 1; }
+                    Rectangle {
+                        vertical-stretch: 1;
+
+                        // Nothing outside can call the functions of the screen.
+                        if root.shown: Calm {
+                            SettingsScreen {
+                                property <int> asks: root.asks;
+
+                                init => { self.come(); }
+                                changed asks => { self.come(); }
+
+                                function come() {
+                                    self.open();
+                                    if !root.at.is-empty {
+                                        self.open-at(root.section, root.at);
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     Rectangle {
                         height: 1px;
@@ -406,7 +434,7 @@ struct Keeper {
 impl Keeper {
     fn state(&self) -> State<'_> {
         State {
-            // `Copier::elevated` in the app.
+            // `startup::acts_elevated` in the app.
             elevated: false,
             macos: self.macos,
             history: Some((Path::new(HISTORY), "14.2 MB")),
@@ -648,13 +676,6 @@ impl Fixture {
                 _ => (),
             }
         });
-        on!(on_left, |keeper, frame| {
-            keeper.questions.clear();
-            // Builds every control anew, and with them goes what was refused.
-            keeper.shown.set_vec(Vec::new());
-            keeper.show(&frame);
-            keeper.calls.push("left".to_string());
-        });
         let (weak, shared) = (frame.as_weak(), keeper.clone());
         // A search that finds nearly everything takes a fifth of a second.
         let pause = Timer::default();
@@ -771,6 +792,25 @@ impl Fixture {
         found
     }
 
+    /// What the frame does when the window hides. It is the same when another screen comes.
+    fn leave(&self) {
+        self.frame.invoke_focus_search();
+        self.frame.hide().unwrap();
+        wait(1);
+        self.frame.set_shown(false);
+        self.keeper.borrow_mut().questions.clear();
+        self.show();
+    }
+
+    /// Opens the window with this screen, at a setting if there is one.
+    fn come_back(&self, id: &str) {
+        let section = section_of(&self.keeper.borrow().all(), id);
+        self.frame.set_section(section.unwrap_or_default().into());
+        self.frame.set_at(id.into());
+        self.frame.set_shown(true);
+        self.frame.show().unwrap();
+        settle();
+    }
     /// Goes to a control of the section with Tab.
     fn tab_to(&self, id: &str, part: &str) {
         for _ in 0..40 {
@@ -1829,14 +1869,9 @@ fn leaving_keeps_the_old_limit() {
             fixture.press(Key::Return);
             fixture.part(AccessibleRole::Text, LOST);
         }
-        fixture.frame.invoke_leave();
-        fixture.frame.hide().unwrap();
-        settle();
-        assert_eq!(fixture.calls(), ["left"]);
+        fixture.leave();
         assert_eq!(fixture.settings().max_clips, Some(5000));
-        fixture.frame.show().unwrap();
-        fixture.frame.invoke_open();
-        settle();
+        fixture.come_back("");
         is_old();
         // And it does not come back with the next key.
         fixture.press(Key::Tab);
@@ -1871,14 +1906,11 @@ fn leaving_hands_over_what_is_finished() {
         }
         fixture.type_text(text);
         assert!(fixture.is_open());
-        fixture.frame.invoke_leave();
-        fixture.frame.hide().unwrap();
-        settle();
+        fixture.leave();
+        assert_eq!(fixture.kind(), SettingKind::Nothing);
         let after = fixture.settings();
         // Nothing of it is left to be handed over later.
-        fixture.frame.show().unwrap();
-        fixture.frame.invoke_open();
-        settle();
+        fixture.come_back("");
         assert!(!fixture.is_open());
         for _ in 0..12 {
             fixture.press(Key::Tab);
@@ -1897,6 +1929,20 @@ fn leaving_hands_over_what_is_finished() {
     let usual = stored::Settings::default();
     assert!(typed("privacy", "skip-apps", true, "tools/a.exe") == usual);
     assert!(typed("look", "row-height", false, "99") == usual);
+}
+
+#[test]
+fn the_screen_opens_at_a_setting_while_it_is_made() {
+    let fixture = Fixture::new();
+    for id in ["theme", "clear-on-quit", "import-settings", "theme"] {
+        fixture.leave();
+        fixture.come_back(id);
+        assert_eq!(fixture.focus().0, id);
+        assert!(fixture.page().holds(fixture.spot()), "{id}");
+    }
+    fixture.leave();
+    fixture.come_back("");
+    assert_eq!(fixture.kind(), SettingKind::Sections);
 }
 
 #[test]
