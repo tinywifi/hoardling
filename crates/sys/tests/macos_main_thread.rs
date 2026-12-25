@@ -46,6 +46,7 @@ mod macos {
     const COPY_SLOWLY: &str = "HOARDLING_TEST_COPY_SLOWLY";
     const SHOW_TYPES: &str = "HOARDLING_TEST_SHOW_TYPES";
     const TEXT: &str = "public.utf8-plain-text";
+    const MARK: &str = "org.nspasteboard.ConcealedType";
     const OTHER_TYPES: [&str; 3] = ["public.html", "public.png", "org.chromium.source-url"];
 
     type Test = fn(&NSApplication);
@@ -320,7 +321,7 @@ mod macos {
         thread::sleep(Duration::from_millis(250));
         set("late", TEXT);
         io::stdin().read_line(&mut String::new()).unwrap();
-        set("", "org.nspasteboard.ConcealedType");
+        set("", MARK);
         println!("marked");
         std::process::exit(0);
     }
@@ -350,7 +351,8 @@ mod macos {
         stdin.write_all(b"\n").unwrap();
         let said = next_line(&mut stdout);
         let number_after = clipboard::change_number();
-        println!("number {number_after} once it was marked: {}", types_seen());
+        let ours = types_seen();
+        println!("number {number_after} once it was marked: {ours}");
         let own = std::env::current_exe().unwrap();
         let other = Command::new(own).env(SHOW_TYPES, "1").output().unwrap();
         let other = String::from_utf8_lossy(&other.stdout);
@@ -361,6 +363,10 @@ mod macos {
         assert_eq!(late.capture.text(), Some("late"));
         assert_eq!(late.number, number);
         assert_eq!(said, "marked");
+        // If the second one fails, macOS has begun to tell us of a late mark, and the
+        // read should look at the names again before it gives out a copy.
+        assert!(other.contains(MARK), "a new process sees {other}");
+        assert!(!ours.contains(MARK), "we see {ours}");
     }
 
     /// In both ways that the system has, since either could be an old answer.
