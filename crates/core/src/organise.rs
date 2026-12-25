@@ -107,15 +107,12 @@ impl Store {
 
     pub fn rename_group(&mut self, id: GroupId, name: &str) -> Result<(), Error> {
         let name = group_name(name)?;
-        let changed = self
-            .conn
-            .prepare_cached(
-                "UPDATE clip_groups SET name = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-            )?
+        let tx = self.begin()?;
+        need_group(&tx, id)?;
+        tx.prepare_cached("UPDATE clip_groups SET name = ?2 WHERE id = ?1")?
             .execute(params![id.0, name])?;
-        if changed == 0 {
-            return Err(Error::Missing);
-        }
+        ask_for_scrub(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -166,6 +163,7 @@ impl Store {
                 tx.prepare_cached(&format!("{BRANCH} {change} IN (SELECT id FROM branch)"))?
                     .execute([id.0])?;
             }
+            ask_for_scrub(&tx)?;
         }
         tx.commit()?;
         Ok(())

@@ -1403,6 +1403,104 @@ fn nothing_removed_is_left_in_the_file_after_many_changes() {
     );
 }
 
+fn is_in_the_file(path: &Path, secrets: &[&str]) -> Vec<String> {
+    let left = secrets.iter().filter(|part| file_holds(path, part));
+    left.map(|part| part.to_string()).collect()
+}
+
+#[test]
+fn what_a_new_copy_replaces_is_not_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let mut copied = from_page(
+        "the word is kzvwqyjx",
+        "Vault zqvjwxky",
+        "https://x.example/wqzjvkyx",
+    );
+    copied.formats.push(format("text/html", "<b>yxqkwzjv</b>"));
+    copied.source_app = Some("vxkqzwjy".into());
+    store.add_cleaned(&copied, "the word").unwrap();
+    let files = |plain: &str| Capture {
+        formats: vec![
+            format("text/uri-list", "file:///home/me/a.txt\r\n"),
+            format("text/plain", plain),
+        ],
+        ..text("")
+    };
+    store.add(&files("jwqkxzvy")).unwrap();
+    let secrets = [
+        "kzvwqyjx", "zqvjwxky", "wqzjvkyx", "yxqkwzjv", "vxkqzwjy", "jwqkxzvy", "qkx",
+    ];
+    assert_eq!(is_in_the_file(&path, &secrets), secrets);
+
+    // Nothing is deleted here, which would ask for the clean-up as well.
+    let again = store.add(&text("the word")).unwrap();
+    assert!(matches!(again, Added::Moved(_)));
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &secrets), ["jwqkxzvy", "qkx"]);
+    let again = store.add(&files("other")).unwrap();
+    assert!(matches!(again, Added::Moved(_)));
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &secrets), [""; 0]);
+    assert_eq!(find(&store, "other"), ["a.txt"]);
+}
+
+#[test]
+fn the_same_file_list_again_asks_for_no_clean_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let files = |formats: &[(&str, &str)]| Capture {
+        formats: formats.iter().map(|(n, d)| format(n, d)).collect(),
+        ..text("")
+    };
+    let list = ("text/uri-list", "file:///home/me/a.txt\r\n");
+    let side = rusqlite::Connection::open(&path).unwrap();
+    let asked = || -> bool {
+        side.query_row("SELECT EXISTS (SELECT 1 FROM meta)", [], |r| r.get(0))
+            .unwrap()
+    };
+    store.add(&files(&[list, ("text/plain", "one")])).unwrap();
+    store.add(&files(&[list, ("text/plain", "one")])).unwrap();
+    assert!(!asked());
+    assert_eq!(find(&store, "one"), ["a.txt"]);
+    for formats in [
+        &[list, ("text/plain", "two")][..],
+        &[list],
+        &[list, ("text/plain", "three")],
+    ] {
+        store.add(&files(formats)).unwrap();
+        assert!(asked(), "{formats:?}");
+        clean_up(&mut store);
+        assert!(!asked());
+    }
+    assert_eq!(find(&store, "three"), ["a.txt"]);
+    assert!(find(&store, "two").is_empty());
+}
+
+#[test]
+fn old_group_names_are_not_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let mut store = Store::open(&path).unwrap().store;
+    let renamed = store.add_group(None, "kzvwqyjx").unwrap();
+    store.rename_group(renamed, "fine").unwrap();
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &["kzvwqyjx"]), [""; 0]);
+
+    let removed = store.add_group(None, "zqvjwxky").unwrap();
+    store.remove_group(removed, false).unwrap();
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &["zqvjwxky"]), [""; 0]);
+
+    let purged = store.add_group(None, "wqzjvkyx").unwrap();
+    store.remove_group(purged, true).unwrap();
+    purge(&mut store);
+    clean_up(&mut store);
+    assert_eq!(is_in_the_file(&path, &["wqzjvkyx"]), [""; 0]);
+}
+
 #[test]
 fn a_hotkey_of_a_deleted_group_is_free() {
     let (mut store, [a]) = store_with(["a"]);

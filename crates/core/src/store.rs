@@ -316,7 +316,7 @@ impl Store {
             .optional()?;
         let seq = next_seq(&tx)?;
         let size = size as i64;
-        let (id, moved) = match existing {
+        let (id, moved, indexed) = match existing {
             Some(id) => {
                 tx.prepare_cached(
                     "UPDATE clips SET seq = ?2, used_at = ?3, preview = ?4, source_app = ?5, size = ?6,
@@ -335,9 +335,18 @@ impl Store {
                     c.origin.window_title,
                     c.origin.page_address
                 ])?;
+                // A moved clip keeps its text unless it is a file list: those hash
+                // only the uri list, so the text beside it can differ.
+                let files = kind == Kind::Files as u8;
+                let same_text = !files || has_plain_text(&tx, id, c)?;
                 tx.prepare_cached("DELETE FROM formats WHERE clip_id = ?1")?
                     .execute([id])?;
-                (id, true)
+                // A file list is indexed again if its text has changed, and then
+                // `compact` rewrites the whole index. Without that, spare it.
+                if !files || !same_text {
+                    ask_for_scrub(&tx)?;
+                }
+                (id, true, same_text)
             }
             None => {
                 tx.prepare_cached(
@@ -356,14 +365,12 @@ impl Store {
                     c.origin.window_title,
                     c.origin.page_address
                 ])?;
-                (tx.last_insert_rowid(), false)
+                (tx.last_insert_rowid(), false, false)
             }
         };
         add_formats(&tx, id, &c.formats, false)?;
         add_formats(&tx, id, original, true)?;
-        // A moved clip keeps its text unless it is a file list: those hash only
-        // the uri list, so the plain text beside it can differ between copies.
-        if !moved || kind == Kind::Files as u8 {
+        if !indexed {
             index_text(&tx, id)?;
         }
         tx.commit()?;
@@ -603,6 +610,15 @@ pub(crate) fn plain_text(text: &str) -> Format {
 
 pub(crate) fn total_size(formats: &[Format]) -> u64 {
     formats.iter().map(|f| f.data.len() as u64).sum()
+}
+
+fn has_plain_text(conn: &Connection, id: i64, c: &Capture) -> rusqlite::Result<bool> {
+    let text = c.formats.iter().find(|f| f.name == "text/plain");
+    conn.prepare_cached(
+        "SELECT (SELECT data FROM formats
+                 WHERE clip_id = ?1 AND original = 0 AND name = 'text/plain') IS ?2",
+    )?
+    .query_row(params![id, text.map(|f| &f.data)], |r| r.get(0))
 }
 
 pub(crate) fn add_formats(
