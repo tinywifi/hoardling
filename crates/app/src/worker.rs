@@ -5,9 +5,9 @@ use crate::recording::{Judged, Recording};
 use crate::settings::Settings;
 use crate::tidy::{self, Chore, Tidy};
 use hoardling_core::{
-    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Found, Query, Row, Store,
+    Added, Capture, CleanUp, ClipId, Error, Expiry, Format, Found, Query, Row, Source, Store,
 };
-use hoardling_sys::Copied;
+use hoardling_sys::{Copied, may_be_same_program};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -24,9 +24,15 @@ const TRY_AGAIN: Duration = Duration::from_millis(250);
 /// What may be kept meanwhile, which is as much as the largest copy that Windows hands over.
 const MOST_UNSAVED: usize = 128 << 20;
 
+/// How long after its copy a program can still mark it as private.
+const MARK_WAIT: Duration = Duration::from_millis(500);
+
 pub enum Job {
-    /// With the rules that it was read with.
-    Capture(Box<Copied>, Arc<Recording>),
+    /// With the rules that it was read with, and when that was.
+    Capture(Box<Copied>, Arc<Recording>, Instant),
+    /// A program has marked what is on the clipboard now as private. With that program, and when we
+    /// saw it. New clips from right before that can be the same copy, so they are removed.
+    MarkedPrivate(Box<Source>, Instant),
     /// Only the newest list that is waiting is made. The answer carries its ticket.
     List {
         input: String,
@@ -122,6 +128,8 @@ fn spawn_with(
         ),
         told_of_damage: false,
         unsaved: VecDeque::new(),
+        fresh: Vec::new(),
+        unwanted: Vec::new(),
         try_at: None,
         keep_trying: pace.keep_trying,
         settings: settings.clone(),
@@ -140,13 +148,34 @@ struct Worker<F> {
     told_of_damage: bool,
     /// The copies that are not in the history yet.
     unsaved: VecDeque<Unsaved>,
+    /// The new clips that can still be marked as private.
+    fresh: Vec<(ClipId, Made)>,
+    /// Those that were, until they are removed.
+    unwanted: Vec<ClipId>,
     try_at: Option<Instant>,
     keep_trying: Duration,
     settings: Settings,
 }
 
+/// The programs that can have made a copy, and when we read it.
+struct Made {
+    by: Vec<Source>,
+    at: Instant,
+}
+
+impl Made {
+    fn is_right_before(&self, marked: &Source, at: Instant) -> bool {
+        at.saturating_duration_since(self.at) <= MARK_WAIT
+            && self
+                .by
+                .iter()
+                .any(|source| may_be_same_program(source, marked))
+    }
+}
+
 struct Unsaved {
     clip: Capture,
+    made: Made,
     /// What to say once it is saved.
     remarks: Vec<String>,
     try_until: Instant,
@@ -205,11 +234,21 @@ impl<F: Fn(Reply)> Worker<F> {
 
     fn work(&mut self, job: Job) -> Result<(), Error> {
         match job {
-            Job::Capture(copied, recording) => {
+            Job::Capture(copied, recording, at) => {
+                let by = copied.sources().cloned().collect();
                 match recording.judge(*copied) {
-                    Judged::Save(clip, remarks) => self.capture(clip, remarks),
+                    Judged::Save(clip, remarks) => self.capture(clip, remarks, Made { by, at }),
                     Judged::LeftOut(why) => self.say(why),
                 }
+                Ok(())
+            }
+            Job::MarkedPrivate(source, at) => {
+                self.unsaved
+                    .retain(|one| !one.made.is_right_before(&source, at));
+                let is_it = |(_, made): &mut (_, Made)| made.is_right_before(&source, at);
+                let marked = self.fresh.extract_if(.., is_it).map(|(id, _)| id);
+                self.unwanted.extend(marked);
+                self.save();
                 Ok(())
             }
             Job::List {
@@ -272,7 +311,7 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
-    fn capture(&mut self, clip: Capture, remarks: Vec<String>) {
+    fn capture(&mut self, clip: Capture, remarks: Vec<String>, made: Made) {
         let size = |clip: &Capture| clip.formats.iter().map(|f| f.data.len()).sum::<usize>();
         let unsaved: usize = self.unsaved.iter().map(|one| size(&one.clip)).sum();
         if unsaved > 0 && unsaved + size(&clip) > MOST_UNSAVED {
@@ -281,6 +320,7 @@ impl<F: Fn(Reply)> Worker<F> {
         }
         self.unsaved.push_back(Unsaved {
             clip,
+            made,
             remarks,
             try_until: Instant::now() + self.keep_trying,
         });
@@ -290,6 +330,7 @@ impl<F: Fn(Reply)> Worker<F> {
     // Goes in order, so that the last copy ends up on top.
     fn save(&mut self) {
         self.try_at = None;
+        self.remove_unwanted();
         while let Some(next) = self.unsaved.pop_front() {
             let added = self.store.try_add(&next.clip);
             if added.as_ref().is_err_and(Error::may_pass) && Instant::now() < next.try_until {
@@ -297,6 +338,12 @@ impl<F: Fn(Reply)> Worker<F> {
                 return self.unsaved.push_front(next);
             }
             self.tidy.clip_added(Instant::now());
+            if let Ok(Added::New(id)) = added {
+                let now = next.made.at;
+                self.fresh
+                    .retain(|(_, made)| now.saturating_duration_since(made.at) <= MARK_WAIT);
+                self.fresh.push((id, next.made));
+            }
             (self.reply)(match added {
                 Ok(Added::New(_) | Added::Moved(_)) => {
                     self.say(next.remarks);
@@ -311,8 +358,30 @@ impl<F: Fn(Reply)> Worker<F> {
         }
     }
 
+    // They can be passwords, so it goes on for as long as another program locks the history.
+    fn remove_unwanted(&mut self) {
+        if self.unwanted.is_empty() {
+            return;
+        }
+        let removed = self.store.delete_now(&self.unwanted);
+        if removed.as_ref().is_err_and(Error::may_pass) {
+            self.try_at = Some(Instant::now() + TRY_AGAIN);
+            return;
+        }
+        self.unwanted.clear();
+        self.tidy.clips_removed(Instant::now());
+        (self.reply)(match removed {
+            Ok(_) => Reply::Changed,
+            Err(e) => Reply::Problem(e.to_string()),
+        });
+    }
+
     // Nobody can be told any more.
     fn save_the_rest(&mut self) {
+        if let Err(e) = self.store.delete_now(&self.unwanted) {
+            let left = "a private copy was not removed before the end";
+            log::note("history", &format!("{left}: {e}"));
+        }
         for next in &self.unsaved {
             if let Err(e) = self.store.add(&next.clip) {
                 let left = "the last copies were not saved before the end";
@@ -448,7 +517,7 @@ mod tests {
             too_large: Vec::new(),
             missing: Vec::new(),
         };
-        Job::Capture(Box::new(copied), Arc::new(recording))
+        Job::Capture(Box::new(copied), Arc::new(recording), Instant::now())
     }
 
     fn after(idle: Duration) -> Pace {
@@ -498,14 +567,14 @@ mod tests {
             let _ = send.send(reply);
         };
         let jobs = spawn(store, &Settings::default(), reply).unwrap();
-        let Job::Capture(mut copied, recording) = copy("one") else {
+        let Job::Capture(mut copied, recording, at) = copy("one") else {
             panic!("no copy");
         };
         copied.too_large = vec![TooLarge {
             format: "text/html".into(),
             bytes: None,
         }];
-        jobs.send(Job::Capture(copied, recording)).unwrap();
+        jobs.send(Job::Capture(copied, recording, at)).unwrap();
         thread::sleep(2 * TRY_AGAIN);
         other.execute_batch("COMMIT").unwrap();
         let next = || replies.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -687,7 +756,7 @@ mod tests {
         let reply = move |reply| {
             let _ = send.send(reply);
         };
-        let Job::Capture(copied, _) = copy("secret") else {
+        let Job::Capture(copied, ..) = copy("secret") else {
             panic!("no copy");
         };
         store.add(&copied.capture).unwrap();

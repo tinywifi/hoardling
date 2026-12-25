@@ -86,17 +86,30 @@ fn capture(formats: &[(&str, &[u8])]) -> Capture {
 }
 
 fn copy(formats: &[(&str, &[u8])]) -> Job {
+    copy_by(&[""], formats, Instant::now())
+}
+
+/// Without a name for a program that is not known.
+fn by(program: &str) -> Source {
+    Source {
+        program: (!program.is_empty()).then(|| program.into()),
+        ..Source::default()
+    }
+}
+
+/// With all the programs that can have made it, and when it was read.
+fn copy_by(programs: &[&str], formats: &[(&str, &[u8])], at: Instant) -> Job {
     let loaded = Settings::load(Path::new("no such folder"));
     let recording = Recording::new(&loaded, Arc::new(Lang::new("en", &[])));
     let copied = Copied {
         capture: capture(formats),
-        source: Source::default(),
-        others: Vec::new(),
+        source: by(programs[0]),
+        others: programs[1..].iter().map(|program| by(program)).collect(),
         number: 0,
         too_large: Vec::new(),
         missing: Vec::new(),
     };
-    Job::Capture(Box::new(copied), Arc::new(recording))
+    Job::Capture(Box::new(copied), Arc::new(recording), at)
 }
 
 fn now() -> i64 {
@@ -370,6 +383,119 @@ fn the_end_waits_a_moment_for_a_locked_history() {
     assert_eq!(store.recent(9, None).unwrap()[0].preview, "last");
 }
 
+fn marked_by(program: &str, at: Instant) -> Job {
+    let source = Source {
+        private: true,
+        ..by(program)
+    };
+    Job::MarkedPrivate(Box::new(source), at)
+}
+
+#[test]
+fn a_new_clip_goes_if_its_program_marks_it_as_private_in_time() {
+    let ms = Duration::from_millis;
+    for (programs, marks, after, goes) in [
+        (&["Vault"][..], "Vault", ms(0), true),
+        (&["Vault"], "Vault", ms(500), true),
+        (&["Vault"], "Vault", ms(501), false),
+        (&["Vault"], "Mail", ms(1), false),
+        // One of them cannot be named.
+        (&["Vault"], "", ms(1), true),
+        (&[""], "Vault", ms(1), true),
+        (&[""], "Vault", ms(501), false),
+        // macOS cannot tell which of them it was.
+        (&["Mail", "Vault"], "Vault", ms(1), true),
+    ] {
+        let worker = Worker::new(&Settings::default());
+        let start = Instant::now();
+        worker.send(copy_by(programs, &[("text/plain", b"secret")], start));
+        assert!(matches!(worker.next(), Reply::Changed));
+        worker.send(marked_by(marks, start + after));
+        if goes {
+            assert!(matches!(worker.next(), Reply::Changed));
+        }
+        // Without an answer to a mark that changes nothing.
+        let left = worker.lines("").len();
+        assert_eq!(left == 0, goes, "{programs:?} {marks:?} {after:?}");
+    }
+}
+
+#[test]
+fn a_mark_takes_nothing_that_was_there_before() {
+    let worker = Worker::new(&Settings::default());
+    let copy = |text: &str, at| {
+        worker.send(copy_by(&["Vault"], &[("text/plain", text.as_bytes())], at));
+        assert!(matches!(worker.next(), Reply::Changed));
+    };
+    let start = Instant::now();
+    let second = Duration::from_secs(1);
+    copy("old", start);
+    copy("other", start + second);
+    copy("old", start + 2 * second);
+    worker.send(marked_by("Vault", start + 2 * second));
+    assert_eq!(worker.lines(""), ["old", "other"]);
+
+    // One of them came twice, but it was not there before either. All that came right before the
+    // mark goes, since a program can take several steps.
+    for text in ["new", "newer", "new"] {
+        copy(text, start + 3 * second);
+    }
+    worker.send(marked_by("Vault", start + 3 * second));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.lines(""), ["old", "other"]);
+    // Its text is new again.
+    copy("new", start + 4 * second);
+    assert_eq!(worker.lines(""), ["new", "old", "other"]);
+}
+
+#[test]
+fn a_private_copy_does_not_wait_for_a_locked_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    for (program, text) in [("Vault", "secret"), ("Mail", "one")] {
+        let formats = [("text/plain", text.as_bytes())];
+        worker.send(copy_by(&[program], &formats, start));
+    }
+    worker.send(marked_by("Vault", start));
+    assert!(worker.list("").is_empty());
+    other.execute_batch("COMMIT").unwrap();
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert_eq!(worker.lines(""), ["one"]);
+}
+
+#[test]
+fn a_private_clip_goes_once_the_history_is_no_longer_locked() {
+    for ends in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+        let start = Instant::now();
+        worker.send(copy_by(&["Vault"], &[("text/plain", b"secret")], start));
+        assert!(matches!(worker.next(), Reply::Changed));
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        worker.send(marked_by("Vault", start));
+        if ends {
+            worker.send(Job::Stop);
+        }
+        // The store itself waits for two seconds.
+        thread::sleep(Duration::from_millis(2500));
+        other.execute_batch("COMMIT").unwrap();
+        if ends {
+            assert!(matches!(worker.next(), Reply::Stopped));
+        } else {
+            assert!(matches!(worker.next(), Reply::Changed));
+        }
+        let left = "SELECT count(*) FROM clips";
+        let left: u32 = other.query_row(left, [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+}
+
 const SECRET: &str = "correct horse battery staple";
 
 fn holds_secret(dir: &Path) -> bool {
@@ -407,6 +533,23 @@ fn text_that_was_deleted_leaves_the_file_with_the_next_start() {
     assert!(holds_secret(dir.path()));
     let _worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
     wait_until_gone(dir.path());
+}
+
+#[test]
+fn text_that_turns_out_to_be_private_leaves_the_file_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    let worker = Worker::with(Store::open(&path).unwrap().store, &Settings::default());
+    worker.store(&[("text/plain", b"one")]);
+    let start = Instant::now() + Duration::from_secs(1);
+    let formats = [("text/plain", SECRET.as_bytes())];
+    worker.send(copy_by(&["Vault"], &formats, start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    assert!(holds_secret(dir.path()));
+    worker.send(marked_by("Vault", start));
+    assert!(matches!(worker.next(), Reply::Changed));
+    wait_until_gone(dir.path());
+    assert_eq!(worker.lines(""), ["one"]);
 }
 
 #[test]

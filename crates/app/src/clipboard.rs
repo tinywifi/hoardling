@@ -225,6 +225,12 @@ impl<F: Fn(Done)> Turn<F> {
         // A read goes on to a newer copy if there is one, so this can be about another copy than at
         // first, and one that was made during a pause.
         let want = |source: &Source| {
+            if source.private {
+                let marked = Job::MarkedPrivate(Box::new(source.clone()), Instant::now());
+                let _ = self.jobs.send(marked);
+                let rule = String::new();
+                return Wanted::Nothing { rule };
+            }
             let is_paused = paused_since() || recording.is_paused();
             let wanted = if is_paused {
                 let rule = String::new();
@@ -255,7 +261,8 @@ impl<F: Fn(Done)> Turn<F> {
                 if number != 0 && mem::replace(&mut *handled, number) == number {
                     return;
                 }
-                let _ = self.jobs.send(Job::Capture(Box::new(copied), recording));
+                let copy = Job::Capture(Box::new(copied), recording, Instant::now());
+                let _ = self.jobs.send(copy);
             }
             Ok(None) => {
                 self.looked_at = number;
@@ -421,7 +428,7 @@ mod tests {
 
         fn saved(&self) -> Option<String> {
             match self.jobs.recv_timeout(Duration::from_millis(300)) {
-                Ok(Job::Capture(copied, _)) => copied.capture.text().map(str::to_string),
+                Ok(Job::Capture(copied, ..)) => copied.capture.text().map(str::to_string),
                 _ => None,
             }
         }
@@ -530,6 +537,29 @@ mod tests {
             panic!("something else was said");
         };
         assert_eq!(why, "A copy was left out by the rule \"Vault\".");
+    }
+
+    #[test]
+    fn of_a_private_copy_only_its_program_is_passed_on() {
+        let desk = desk();
+        let vault = Source {
+            program: Some("Vault".into()),
+            ..Source::default()
+        };
+        let is_passed_on = || {
+            let job = desk.jobs.recv_timeout(Duration::from_secs(20));
+            matches!(job, Ok(Job::MarkedPrivate(source, _)) if source.program == vault.program)
+        };
+        desk.fake.mark_private(vec![vault.clone()]);
+        desk.requests.read();
+        assert!(is_passed_on());
+        // Its event has not come yet.
+        desk.fake.mark_private(vec![vault.clone()]);
+        assert!(matches!(desk.paste_from(0), Done::Pasted(Pasted::Sent, _)));
+        assert!(is_passed_on());
+        // The rule about this program has nothing to say to it.
+        assert!(desk.done.try_recv().is_err());
+        assert!(desk.jobs.try_recv().is_err());
     }
 
     #[test]
