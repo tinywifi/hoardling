@@ -1029,6 +1029,9 @@ impl Desk {
         if was_new {
             self.new = None;
         }
+        if self.open == id {
+            self.open = 0;
+        }
         let Some(rules) = self.rules.get_mut(list) else {
             return;
         };
@@ -3059,6 +3062,29 @@ fn rules_that_change_elsewhere_keep_their_ids() {
     rules.invoke_undone();
     rules.invoke_undone();
     assert_eq!(fixture.settings().skip_apps, ["mstsc.exe", "Bitwarden.exe"]);
+}
+
+#[test]
+fn a_change_elsewhere_spares_the_rule_that_is_being_added() {
+    let fixture = Fixture::new(lived_in());
+    fixture.enter("apps");
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Return);
+    fixture.write("Disc");
+    let mut settings = fixture.settings();
+    settings.skip_apps.push("Signal.exe".into());
+    assert!(!fixture.change_elsewhere(settings.clone()));
+    fixture.write("ord.exe");
+    fixture.press(Key::Return);
+    settings.skip_apps.push("Discord.exe".into());
+    assert_eq!(fixture.settings(), settings);
+
+    // One that was removed while it was open is open no more, so nothing has to open again.
+    fixture.press(Key::Return);
+    fixture.press(Key::Tab);
+    assert_eq!(fixture.spot(), RuleSpot::Remove);
+    fixture.press(Key::Return);
+    assert!(!fixture.change_elsewhere(fixture.settings()));
 }
 
 #[test]
