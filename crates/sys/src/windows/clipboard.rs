@@ -19,7 +19,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+    GMEM_MOVEABLE, GlobalAlloc, GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_MESSAGE,
@@ -31,7 +31,7 @@ use windows::core::{PCWSTR, w};
 use super::origin::{Look, look};
 use super::owner::{OpenedClipboard, is_same_copy, sequence};
 use super::wake::Callback;
-use crate::clipboard::{NoData, Taken, assemble, wait};
+use crate::clipboard::{NoData, NotSaved, Taken, assemble, wait};
 use crate::origin::{address_in_html, page_address};
 use crate::{Copied, Error, Fields, TooLarge};
 
@@ -54,10 +54,14 @@ const ENOUGH_AFTER: Duration = Duration::from_secs(1);
 const ANSWER_WAIT: Duration = Duration::from_millis(50);
 const LONGEST_ANSWER_WAIT: Duration = Duration::from_millis(400);
 /// How often a copy that is replaced by a newer one while we get to it is let go.
-const NEWER_COPIES: u32 = 5;
+pub(super) const NEWER_COPIES: u32 = 5;
+/// A well-behaved clipboard has a few dozen formats at most.
+pub(super) const MAX_FORMATS: usize = 1024;
 
 // Process-specific or OLE-only formats that mean nothing once stored. An embedded
-// object can be the whole document, for a few words out of it.
+// object can be the whole document, for a few words out of it. They are not written
+// from a clip either: it can come from an imported file or another computer, and
+// "Preferred DropEffect" makes a paste move the files instead of copying them.
 const SKIPPED_NAMES: &[&str] = &[
     "DataObject",
     "Ole Private Data",
@@ -84,25 +88,28 @@ const SKIPPED_NAMES: &[&str] = &[
 // The same picture once more, for programs that know no PNG.
 const PICTURE_NAMES: &[&str] = &["JFIF", "GIF", "System.Drawing.Bitmap"];
 
-struct Ids {
+pub(super) struct Ids {
     html: u32,
     rtf: u32,
     png: u32,
     png_mime: u32,
     /// Where Chromium puts the address of the page as it is, with any password in it.
     page_address: u32,
-    own: u32,
-    exclude: u32,
+    pub(super) own: u32,
+    pub(super) exclude: u32,
     viewer_ignore: u32,
-    history: u32,
+    pub(super) history: u32,
+    pub(super) cloud: u32,
+    /// `SKIPPED_NAMES` and the marks. A clip neither gets nor brings these.
+    never: Vec<u32>,
 }
 
-fn ids() -> Result<&'static Ids, Error> {
+pub(super) fn ids() -> Result<&'static Ids, Error> {
     static IDS: OnceLock<Ids> = OnceLock::new();
     if let Some(ids) = IDS.get() {
         return Ok(ids);
     }
-    let ids = Ids {
+    let mut ids = Ids {
         html: register("HTML Format"),
         rtf: register("Rich Text Format"),
         png: register("PNG"),
@@ -112,20 +119,19 @@ fn ids() -> Result<&'static Ids, Error> {
         exclude: register("ExcludeClipboardContentFromMonitorProcessing"),
         viewer_ignore: register("Clipboard Viewer Ignore"),
         history: register("CanIncludeInClipboardHistory"),
+        cloud: register("CanUploadToCloudClipboard"),
+        never: SKIPPED_NAMES.iter().map(|name| register(name)).collect(),
     };
-    // Without the marker ids we could not honour private copies, so give up.
-    let all = [
-        ids.html,
-        ids.rtf,
-        ids.png,
-        ids.png_mime,
+    ids.never.extend([
         ids.page_address,
         ids.own,
         ids.exclude,
         ids.viewer_ignore,
         ids.history,
-    ];
-    if all.contains(&0) {
+    ]);
+    // Without the marker ids we could not honour private copies, so give up.
+    let others = [ids.html, ids.rtf, ids.png, ids.png_mime, ids.cloud];
+    if others.contains(&0) || ids.never.contains(&0) {
         return Err(Error::Os("cannot register clipboard formats".into()));
     }
     Ok(IDS.get_or_init(|| ids))
@@ -137,6 +143,7 @@ fn wide(text: &str) -> Vec<u16> {
 
 fn register(name: &str) -> u32 {
     let name = wide(name);
+    // SAFETY: the name ends with a zero and outlives the call.
     unsafe { RegisterClipboardFormatW(PCWSTR(name.as_ptr())) }
 }
 
@@ -165,7 +172,7 @@ pub(super) fn remember_source() {
 /// Without a look at the copy that is there now, its event is still on the way, or
 /// another program had data delivered and that raised the number. Looking now is
 /// as early as it gets in both cases.
-fn look_at_copy(title: bool) -> Look {
+pub(super) fn look_at_copy(title: bool) -> Look {
     let last = lock(&LAST).clone();
     let same = last.filter(|look| is_same_copy(look.sequence));
     same.unwrap_or_else(|| look(title))
@@ -178,6 +185,14 @@ fn look_at_copy(title: bool) -> Look {
 /// `want` is asked before any data is, and only about copies that are not marked
 /// private. It does not know the address of a page yet, and it can be asked again.
 pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Copied>, Error> {
+    find(want, with).map_err(Error::from)
+}
+
+/// `read`, for a caller that has to know whether the size was the reason.
+pub(super) fn find(
+    want: &dyn Fn(&Source) -> Wanted,
+    with: Fields,
+) -> Result<Option<Copied>, NotSaved> {
     TITLES.store(with.title, Ordering::Relaxed);
     let ids = ids()?;
     for _ in 0..NEWER_COPIES {
@@ -236,7 +251,7 @@ pub fn read(want: &dyn Fn(&Source) -> Wanted, with: Fields) -> Result<Option<Cop
 
 /// `None` if there is another copy by now. The names of the formats can be asked
 /// for without opening the clipboard, so that only one marker has to be read.
-fn is_private(ids: &'static Ids, sequence: u32) -> Result<Option<bool>, Error> {
+pub(super) fn is_private(ids: &'static Ids, sequence: u32) -> Result<Option<bool>, Error> {
     // SAFETY: plain query.
     let has = |id: &u32| unsafe { IsClipboardFormatAvailable(*id) }.is_ok();
     if [ids.own, ids.exclude, ids.viewer_ignore].iter().any(has) {
@@ -255,7 +270,7 @@ fn is_private(ids: &'static Ids, sequence: u32) -> Result<Option<bool>, Error> {
 
 /// Runs `work` with the clipboard open. `None` if there is another copy by now.
 /// `enough` is asked when the time is up, and can still give a result then.
-fn with_copy<T: Send + 'static>(
+pub(super) fn with_copy<T: Send + 'static>(
     sequence: u32,
     work: impl Fn(&AtomicBool) -> T + Clone + Send + 'static,
     enough: impl Fn() -> Option<T>,
@@ -341,6 +356,7 @@ fn flatten<T>(attempt: Result<Result<T, Error>, Stuck>) -> Result<T, Error> {
 }
 
 fn owner_is_hung() -> bool {
+    // SAFETY: plain queries, and a stale window is allowed.
     unsafe {
         GetClipboardOwner()
             .ok()
@@ -394,9 +410,10 @@ fn run_with_deadline<T: Send + 'static>(
     }
 }
 
-struct Available {
-    id: u32,
-    name: String,
+pub(super) struct Available {
+    pub(super) id: u32,
+    /// Empty for the formats of the system, which have none.
+    pub(super) name: String,
 }
 
 /// One format under our name, and the system's formats that can deliver it, the
@@ -531,13 +548,14 @@ fn older_bitmap(ids: &'static Ids, sequence: u32, limit: usize) -> Option<Format
     convert_one(raw, ids)
 }
 
-fn list_formats() -> Vec<Available> {
+/// Needs the clipboard to be open.
+pub(super) fn list_formats() -> Vec<Available> {
     let mut out = Vec::new();
     let mut id = 0;
     loop {
+        // SAFETY: plain query. It ends the list if the clipboard is not open.
         id = unsafe { EnumClipboardFormats(id) };
-        // A well-behaved clipboard has a few dozen formats at most.
-        if id == 0 || out.len() >= 1024 {
+        if id == 0 || out.len() >= MAX_FORMATS {
             return out;
         }
         let name = if REGISTERED.contains(&id) {
@@ -551,6 +569,7 @@ fn list_formats() -> Vec<Available> {
 
 fn format_name(id: u32) -> String {
     let mut buf = [0u16; 256];
+    // SAFETY: the slice is valid for the call.
     let len = unsafe { GetClipboardFormatNameW(id, &mut buf) };
     String::from_utf16_lossy(&buf[..len.max(0) as usize])
 }
@@ -575,18 +594,10 @@ fn offers(available: &[Available], ids: &Ids) -> Vec<Offer> {
         .filter(|offer| !offer.ids.is_empty())
         .collect();
     let mut has_picture = offers.iter().any(|offer| offer.name == "image/png");
-    let markers = [
-        ids.own,
-        ids.exclude,
-        ids.viewer_ignore,
-        ids.history,
-        ids.page_address,
-    ];
     for f in available.iter().filter(|f| REGISTERED.contains(&f.id)) {
         let is_known = known.iter().any(|(_, ways)| ways.contains(&f.id));
         let name = f.name.as_str();
-        let is_useless = name.is_empty() || SKIPPED_NAMES.contains(&name);
-        if is_known || is_useless || markers.contains(&f.id) {
+        if is_known || name.is_empty() || ids.never.contains(&f.id) {
             continue;
         }
         if is_picture(name) {
@@ -609,9 +620,22 @@ fn is_picture(name: &str) -> bool {
 }
 
 fn copy_format(id: u32, limit: usize) -> Result<Vec<u8>, NoData> {
+    let data = bytes_of(id, limit)?;
+    (!data.is_empty()).then_some(data).ok_or(NoData::Missing)
+}
+
+/// Needs the clipboard to be open, and a format that the system keeps in memory. A
+/// mark can be there without any bytes.
+pub(super) fn bytes_of(id: u32, limit: usize) -> Result<Vec<u8>, NoData> {
     if limit == 0 {
         return Err(NoData::TooLarge(None));
     }
+    /// What `GlobalFlags` says of a handle that is no memory.
+    const INVALID_HANDLE: u32 = 0x8000;
+    // SAFETY: the memory belongs to the clipboard, which stays open on this thread
+    // until the bytes are copied, so nobody can free it. It is only read while it is
+    // locked, and only as much as the system says it has. A handle that is no memory
+    // has the size 0 and is not locked.
     unsafe {
         let handle = GetClipboardData(id).map_err(|_| NoData::Missing)?;
         let global = HGLOBAL(handle.0);
@@ -619,8 +643,12 @@ fn copy_format(id: u32, limit: usize) -> Result<Vec<u8>, NoData> {
         if size > limit {
             return Err(NoData::TooLarge(Some(size)));
         }
+        if size == 0 {
+            let is_memory = GlobalFlags(global) != INVALID_HANDLE;
+            return is_memory.then(Vec::new).ok_or(NoData::Missing);
+        }
         let ptr = GlobalLock(global);
-        if size == 0 || ptr.is_null() {
+        if ptr.is_null() {
             return Err(NoData::Missing);
         }
         let mut data = Vec::new();
@@ -631,6 +659,13 @@ fn copy_format(id: u32, limit: usize) -> Result<Vec<u8>, NoData> {
         let _ = GlobalUnlock(global);
         copied.then_some(data).ok_or(NoData::Missing)
     }
+}
+
+/// Has a program that only promised this format hand it over, so that nobody else
+/// makes it do so later. Needs the clipboard to be open.
+pub(super) fn deliver(id: u32) {
+    // SAFETY: the handle stays the clipboard's, and nothing is done with it.
+    let _ = unsafe { GetClipboardData(id) };
 }
 
 fn convert_one(raw: RawFormat, ids: &Ids) -> Option<Format> {
@@ -653,6 +688,7 @@ fn convert_one(raw: RawFormat, ids: &Ids) -> Option<Format> {
 }
 
 fn ansi_to_string(bytes: &[u8]) -> String {
+    // SAFETY: the slices are valid for the calls and bring their lengths.
     unsafe {
         let len = MultiByteToWideChar(CP_ACP, Default::default(), bytes, None);
         if len <= 0 {
@@ -717,55 +753,95 @@ fn empty() -> Result<(), Error> {
 }
 
 /// Meant for the worker thread: blocks for up to a few seconds while another
-/// program holds the clipboard or is slow to give it up, then returns
-/// `Error::Busy`. A write that timed out never sets data afterwards, though
-/// the clipboard may already have been emptied by then.
+/// program holds the clipboard or is slow to give it up. `Error::Busy` means that
+/// nothing was touched. After any other error the clipboard can be empty, and a write
+/// that timed out never sets data afterwards.
 ///
 /// Without any formats it empties the clipboard.
 pub fn write(formats: &[Format]) -> Result<(), Error> {
+    put(Arc::new(items_for(formats)?)).map(drop)
+}
+
+/// The formats of the system and their bytes.
+pub(super) type Items = Vec<(u32, Vec<u8>)>;
+
+pub(super) fn items_for(formats: &[Format]) -> Result<Items, Error> {
     let ids = ids()?;
-    let mut items: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut items = Items::new();
     for format in formats {
         prepare(format, ids, &mut items);
     }
     if items.is_empty() && !formats.is_empty() {
         return Err(Error::Os("nothing to put on the clipboard".into()));
     }
-    let attempt = run_with_deadline("clipboard-write", move |cancelled| {
-        OWN.store(0, Ordering::SeqCst);
-        put_items(ids, &items, cancelled)?;
-        // Closing the clipboard may count as a change too. If somebody has copied
-        // since, our mark is gone.
-        let number = sequence();
-        // SAFETY: plain query.
-        if unsafe { IsClipboardFormatAvailable(ids.own) }.is_ok() {
-            OWN.store(number, Ordering::SeqCst);
-        }
-        Ok(())
-    });
-    flatten(attempt)
+    Ok(items)
 }
 
-fn put_items(ids: &Ids, items: &[(u32, Vec<u8>)], cancelled: &AtomicBool) -> Result<(), Error> {
-    let stopped = || cancelled.load(Ordering::SeqCst);
+/// Replaces what is on the clipboard, adds our mark, and gives the number that this
+/// left behind. Blocks and fails as `write` does.
+pub(super) fn put(items: Arc<Items>) -> Result<i64, Error> {
+    let ids = ids()?;
+    // Set by whoever comes first: the write that is about to empty the clipboard, or
+    // we when we give up on it.
+    let turn = Arc::new(OnceLock::new());
+    let its_turn = Arc::clone(&turn);
+    let attempt = run_with_deadline("clipboard-write", move |cancelled| {
+        let number = put_items(ids, &items, || its_turn.set(()).is_ok(), cancelled)?;
+        // Closing the clipboard may count as a change too. If somebody has copied
+        // since, this is no longer our number.
+        let now = sequence();
+        // SAFETY: plain queries.
+        let is_ours = unsafe {
+            match items.is_empty() {
+                true => CountClipboardFormats() == 0,
+                false => IsClipboardFormatAvailable(ids.own).is_ok(),
+            }
+        };
+        if is_ours && !items.is_empty() {
+            OWN.store(now, Ordering::SeqCst);
+        }
+        Ok(if is_ours { now } else { number }.into())
+    });
+    attempt.unwrap_or_else(|Stuck| match turn.set(()) {
+        Ok(()) => Err(Error::Busy),
+        Err(()) => Err(too_late()),
+    })
+}
+
+fn too_late() -> Error {
+    Error::Os("the clipboard was emptied, but could not be filled in time".into())
+}
+
+fn put_items(
+    ids: &Ids,
+    items: &Items,
+    may_start: impl FnOnce() -> bool,
+    cancelled: &AtomicBool,
+) -> Result<u32, Error> {
     let _open = OpenedClipboard::acquire()?;
-    if stopped() {
+    if !may_start() {
         return Err(Error::Busy);
     }
+    OWN.store(0, Ordering::SeqCst);
     empty()?;
     if items.is_empty() {
-        return Ok(());
+        return Ok(sequence());
     }
-    for (id, data) in items {
-        if stopped() {
-            return Err(Error::Busy);
+    let filled = items.iter().try_for_each(|(id, data)| {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(too_late());
         }
-        set_data(*id, data)?;
+        set_data(*id, data)
+    });
+    let filled = filled.and_then(|()| set_data(ids.own, &[1]));
+    if filled.is_err() {
+        // Half of it, and without its marks, would pass for an ordinary copy.
+        let _ = empty();
     }
-    set_data(ids.own, &[1])
+    filled.map(|()| sequence())
 }
 
-fn prepare(format: &Format, ids: &Ids, items: &mut Vec<(u32, Vec<u8>)>) {
+fn prepare(format: &Format, ids: &Ids, items: &mut Items) {
     match format.name.as_str() {
         "text/plain" => {
             let text = String::from_utf8_lossy(&format.data);
@@ -794,9 +870,12 @@ fn prepare(format: &Format, ids: &Ids, items: &mut Vec<(u32, Vec<u8>)>) {
             }
         }
         name => {
-            if let Some(native) = name.strip_prefix("win:").filter(|n| !n.is_empty()) {
+            // The system may take "#15" for the number of one of its own formats.
+            let is_name = |name: &&str| !name.is_empty() && !name.starts_with('#');
+            if let Some(native) = name.strip_prefix("win:").filter(is_name) {
+                // The number counts, since the system does not mind the case of a name.
                 let id = register(native);
-                if id != 0 {
+                if REGISTERED.contains(&id) && !ids.never.contains(&id) {
                     items.push((id, format.data.clone()));
                 }
             }
@@ -805,8 +884,13 @@ fn prepare(format: &Format, ids: &Ids, items: &mut Vec<(u32, Vec<u8>)>) {
 }
 
 pub(super) fn set_data(id: u32, data: &[u8]) -> Result<(), Error> {
+    // The system has no memory without any bytes.
+    let data: &[u8] = if data.is_empty() { &[0] } else { data };
+    // SAFETY: the memory is ours until the clipboard takes it, has at least the
+    // length of `data`, and is unlocked before that. Without the clipboard open the
+    // system refuses it, and we free it.
     unsafe {
-        let global = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1))
+        let global = GlobalAlloc(GMEM_MOVEABLE, data.len())
             .map_err(|e| os_error("cannot allocate clipboard memory", e))?;
         let ptr = GlobalLock(global);
         if ptr.is_null() {

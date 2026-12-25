@@ -139,12 +139,32 @@ pub(crate) struct Taken {
     pub(crate) number: i64,
 }
 
+/// Why a copy that is wanted is not saved.
+#[derive(Debug)]
+pub(crate) enum NotSaved {
+    TooLarge(Error),
+    Other(Error),
+}
+
+impl From<Error> for NotSaved {
+    fn from(error: Error) -> NotSaved {
+        NotSaved::Other(error)
+    }
+}
+
+impl From<NotSaved> for Error {
+    fn from(not_saved: NotSaved) -> Error {
+        let (NotSaved::TooLarge(error) | NotSaved::Other(error)) = not_saved;
+        error
+    }
+}
+
 pub(crate) fn assemble(
     taken: Taken,
     with: Fields,
     source: Source,
     others: Vec<Source>,
-) -> Result<Option<Copied>, Error> {
+) -> Result<Option<Copied>, NotSaved> {
     let Taken {
         formats,
         reads,
@@ -153,15 +173,15 @@ pub(crate) fn assemble(
         number,
     } = taken;
     let not_saved = |what: &str, large: Option<&TooLarge>| {
-        let why = match large {
+        let error = |why| Error::Os(format!("{what} {why}, so it was not saved"));
+        Err(match large {
             // A picture with too many pixels can be below the limit of the caller.
             Some(TooLarge { bytes, .. }) => {
                 let limit = bytes.map_or(with.max_bytes, |bytes| bytes.min(with.max_bytes));
-                format!("is larger than {} MB", limit >> 20)
+                NotSaved::TooLarge(error(format!("is larger than {} MB", limit >> 20)))
             }
-            None => "could not be read".to_string(),
-        };
-        Err(Error::Os(format!("{what} {why}, so it was not saved")))
+            None => NotSaved::Other(error("could not be read".to_string())),
+        })
     };
     if let Some(text) = missing_text(&formats, &reads, with.judged) {
         let large = too_large.iter().find(|large| large.format == text);
@@ -279,7 +299,7 @@ mod tests {
         }
     }
 
-    fn copied(formats: &[(&str, &str)]) -> Result<Option<Copied>, Error> {
+    fn copied(formats: &[(&str, &str)]) -> Result<Option<Copied>, NotSaved> {
         let formats = formats.iter();
         let formats = formats
             .map(|(name, text)| format(name, text.as_bytes()))
@@ -381,7 +401,7 @@ mod tests {
             };
             assemble(taken, with, Source::default(), Vec::new())
         };
-        let message = |taken| match read(taken) {
+        let message = |taken| match read(taken).map_err(Error::from) {
             Err(Error::Os(message)) => message,
             _ => panic!("it is gone without a word"),
         };

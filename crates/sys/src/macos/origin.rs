@@ -70,16 +70,20 @@ pub(super) fn forget_earlier_fronts() {
 /// Call this on the main thread as soon as the clipboard changes, before focus
 /// moves on. It never waits for another app.
 pub(super) fn remember_source() {
-    let look = autoreleasepool(|_| Look {
-        count: NSPasteboard::generalPasteboard().changeCount(),
+    let look = autoreleasepool(|_| look(NSPasteboard::generalPasteboard().changeCount()));
+    forget_earlier_fronts();
+    *locked(&LAST) = Some(look);
+}
+
+fn look(count: isize) -> Look {
+    Look {
+        count,
         at: Instant::now(),
         front: NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .map(|app| describe(&app)),
         earlier: locked(&FRONTS).clone(),
-    });
-    forget_earlier_fronts();
-    *locked(&LAST) = Some(look);
+    }
 }
 
 pub(super) fn forget_source() {
@@ -113,6 +117,13 @@ pub(super) fn sources(count: isize, declared: Option<String>, title: bool) -> Op
         earlier: locked(&FRONTS).clone(),
     });
     Some(look.sources(declared, title))
+}
+
+/// `sources` for a copy that was made a moment ago. If the listener has not seen it
+/// yet, the app that is in front by now stands in.
+pub(super) fn sources_now(count: isize, declared: Option<String>, title: bool) -> Vec<Source> {
+    let last = locked(&LAST).clone().filter(|look| look.count == count);
+    last.unwrap_or_else(|| look(count)).sources(declared, title)
 }
 
 impl Look {

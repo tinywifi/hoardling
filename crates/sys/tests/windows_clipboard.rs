@@ -16,7 +16,7 @@ use hoardling_sys::{Copied, Error, Fields, TooLarge};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -454,6 +454,53 @@ fn other_formats_round_trip() {
             format.name
         );
     }
+}
+
+/// A clip can come from an imported file or from another computer.
+#[test]
+fn formats_that_are_never_read_are_not_written_either() {
+    let _turn = serial();
+    let format = |name: &str, data: &[u8]| Format {
+        name: name.into(),
+        data: data.to_vec(),
+    };
+    let unwanted = [
+        "win:Preferred DropEffect",
+        "win:preferred dropeffect",
+        "win:FileGroupDescriptorW",
+        "win:FileContents",
+        "win:Embed Source",
+        "win:DataObject",
+        "win:Hoardling Own",
+        "win:ExcludeClipboardContentFromMonitorProcessing",
+        "win:CLIPBOARD VIEWER IGNORE",
+        "win:CanIncludeInClipboardHistory",
+        "win:Chromium internal source URL",
+        // The number of a file list, which nobody has checked here.
+        "win:#15",
+        "win:#Hoardling Test",
+    ];
+    let mut clip = vec![text_format("hi")];
+    clip.extend(unwanted.map(|name| format(name, &[2, 0, 0, 0])));
+    clip.push(format("win:Hoardling Test", b"other"));
+    clipboard::write(&clip).unwrap();
+
+    let raw = raw_formats();
+    let mut ids: Vec<u32> = raw.iter().map(|(id, _)| *id).collect();
+    ids.sort();
+    let [other, own] = ["Hoardling Test", "Hoardling Own"].map(format_id);
+    let mut expected = [CF_UNICODETEXT, other, own];
+    expected.sort();
+    assert_eq!(ids, expected);
+    // The mark is ours and not the one of the clip.
+    let mark = raw.iter().find(|(id, _)| *id == own);
+    assert_eq!(mark.and_then(|(_, data)| data.first()), Some(&1));
+
+    raw_set(&[(CF_UNICODETEXT, utf16z("theirs"))]);
+    for name in unwanted {
+        assert!(clipboard::write(&[format(name, &[1])]).is_err(), "{name}");
+    }
+    assert_eq!(read_capture().text(), Some("theirs"));
 }
 
 #[test]
@@ -1279,13 +1326,17 @@ fn write_gives_up_on_an_owner_that_does_not_answer() {
     let started = Instant::now();
     let result = clipboard::write(&[text_format("late")]);
     let elapsed = started.elapsed();
+    let is_untouched = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok();
     release_tx.send(()).unwrap();
     owner.join().unwrap();
 
-    assert!(
-        matches!(result, Ok(()) | Err(Error::Busy)),
-        "got {result:?}"
-    );
+    match &result {
+        Ok(()) => {}
+        Err(Error::Busy) => assert!(is_untouched, "that is what this error says"),
+        Err(Error::Os(message)) => assert!(message.contains("emptied"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    report(&format!("a write that the owner holds up gives {result:?}"));
     assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
     if result.is_err() {
         // The abandoned write must not put anything on the clipboard later.
