@@ -292,7 +292,6 @@ pub fn as_chosen(clip: Vec<Format>, plain: bool, settings: &Settings) -> Combine
 }
 
 /// What is pasted in place of the chosen clips.
-#[derive(Debug)]
 pub struct Combined {
     /// Empty when nothing could be used.
     pub formats: Vec<Format>,
@@ -303,7 +302,7 @@ pub struct Combined {
 #[derive(Debug, PartialEq, Eq)]
 pub enum JoinError<E> {
     Read(E),
-    /// Text and HTML together would be larger than `template::MAX_FILLED`.
+    /// The text would be larger than `template::MAX_FILLED`.
     TooLarge,
 }
 
@@ -322,8 +321,8 @@ impl<E: fmt::Display> fmt::Display for JoinError<E> {
 
 impl<E: std::error::Error> std::error::Error for JoinError<E> {}
 
-/// Clips without text are left out. HTML is kept if all the others have it, and if each of them can
-/// stand beside the rest.
+/// Clips without text are left out. HTML is kept if all the others have it, if each of them can
+/// stand beside the rest, and if text and HTML together are not larger than `template::MAX_FILLED`.
 pub fn join<E>(
     clips: impl IntoIterator<Item = Result<Vec<Format>, E>>,
     separator: &str,
@@ -351,9 +350,10 @@ pub fn join<E>(
             text += &separator;
         }
         text += part;
-        if text.len() + html.as_ref().map_or(0, String::len) > MAX_FILLED {
+        if text.len() > MAX_FILLED {
             return Err(JoinError::TooLarge);
         }
+        html = html.filter(|html| text.len() + html.len() <= MAX_FILLED);
     }
     let html = html.filter(|_| !text.is_empty());
     let mut formats = only_text(text);
@@ -373,10 +373,13 @@ fn markup(separator: &str) -> String {
 
 /// Whether a piece of HTML leaves its neighbours alone: it closes what it opens, in order, and has
 /// only elements whose effect ends there. A whole page, a comment or anything unknown is refused,
-/// since the text of a clip is always right.
+/// since the text of a clip is always right. So is an empty piece, or its clip would be missing.
 fn is_complete(html: &str) -> bool {
     // Chrome puts this before every copy on macOS.
     let html = html.strip_prefix("<meta charset='utf-8'>").unwrap_or(html);
+    if html.trim().is_empty() {
+        return false;
+    }
     let html = html.to_ascii_lowercase();
     let mut open: Vec<&str> = Vec::new();
     for tag in html.split('<').skip(1) {
@@ -923,6 +926,15 @@ mod tests {
         assert_eq!(one.formats, clip(&[(TEXT, "a,b")]));
         let other = joined(&[&[(TEXT, "a")], &[(TEXT, "b"), (HTML, "<b>b</b>")]], ",");
         assert_eq!(other.formats, clip(&[(TEXT, "a,b")]));
+        // Its clip would be missing for a program that prefers HTML.
+        for blank in ["", " \r\n", "<meta charset='utf-8'>"] {
+            let both = [
+                [(TEXT, "a"), (HTML, blank)],
+                [(TEXT, "b"), (HTML, "<b>b</b>")],
+            ];
+            let text_only = joined(&both.each_ref().map(|c| &c[..]), ",");
+            assert_eq!(text_only.formats, clip(&[(TEXT, "a,b")]), "{blank:?}");
+        }
     }
 
     #[test]
@@ -978,7 +990,6 @@ mod tests {
     #[test]
     fn html_that_is_complete_is_joined() {
         for piece in [
-            "",
             "one &amp; <br> two > one<BR/>",
             "<P CLASS=x>one</p>",
             "<div style=\"color: red\" data-x='a > b' hidden>one <b>two</b></div >",
@@ -996,21 +1007,33 @@ mod tests {
     #[test]
     fn a_joined_paste_has_a_limit() {
         let half = "a".repeat(MAX_FILLED / 2);
-        let with_html = [(TEXT, "b"), (HTML, half.as_str())];
-        let fits = [&[(TEXT, &half[2..])][..], &[(TEXT, "b")]];
-        assert_eq!(joined(&fits, "-").formats[0].data.len(), half.len());
-        let join = |clips: &[&[(&str, &str)]], separator: &str| {
-            join::<Infallible>(clips.iter().map(|formats| Ok(clip(formats))), separator)
-        };
-        let error = join(&[&with_html, &with_html], "-").unwrap_err();
+        let text = [(TEXT, half.as_str())];
+        let join =
+            |separator: &str| join::<Infallible>([Ok(clip(&text)), Ok(clip(&text))], separator);
+        assert_eq!(join("").unwrap().formats[0].data.len(), MAX_FILLED);
+        let error = join("-").err().unwrap();
         assert_eq!(error, JoinError::TooLarge);
         assert_eq!(
             error.to_string(),
             "together the clips are larger than 16 MB"
         );
-        let text = [(TEXT, half.as_str())];
-        assert_eq!(join(&[&text, &text], "").unwrap().left_out, 0);
-        assert!(join(&[&text, &text], "-").is_err());
+    }
+
+    // It mostly holds pictures, and the text is right without it.
+    #[test]
+    fn html_that_grows_too_large_is_left_out_of_a_joined_paste() {
+        let html = "a".repeat(MAX_FILLED);
+        for (html, is_kept) in [(&html[2..], true), (&html[1..], false)] {
+            let last = [(TEXT, "ab"), (HTML, html)];
+            let mut expected = clip(&last);
+            expected.truncate(if is_kept { 2 } else { 1 });
+            assert!(joined(&[&last], "").formats == expected);
+        }
+        let half = [(TEXT, "a"), (HTML, &html[MAX_FILLED / 2..])];
+        let small = [(TEXT, "b"), (HTML, "b")];
+        let all = joined(&[&half, &half, &small], "-");
+        assert!(all.formats == clip(&[(TEXT, "a-a-b")]));
+        assert_eq!(all.left_out, 0);
     }
 
     #[test]
@@ -1037,10 +1060,10 @@ mod tests {
     #[test]
     fn a_clip_that_cannot_be_read_stops_the_join() {
         let clips = || [Ok(clip(&[(TEXT, "a")])), Err("broken")];
-        let error = join(clips(), ",").unwrap_err();
+        let error = join(clips(), ",").err().unwrap();
         assert_eq!(error, JoinError::Read("broken"));
         assert_eq!(error.to_string(), "broken");
-        assert_eq!(file_paths(clips()).unwrap_err(), "broken");
+        assert_eq!(file_paths(clips()).err(), Some("broken"));
     }
 
     #[test]
