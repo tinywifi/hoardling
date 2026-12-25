@@ -1,6 +1,6 @@
 use crate::store::{Added, Error, MIGRATIONS, ROW_COLUMNS, STEP_TIME, Store};
 use crate::store::{
-    add_in, format_from, is_damage, is_plain, row_from, schema_version, total_size,
+    add_in, format_from, index_clip, is_damage, is_plain, row_from, schema_version, total_size,
 };
 use crate::{Capture, Format, Origin};
 use rusqlite::types::Value;
@@ -338,6 +338,11 @@ impl Rescue {
             set.join(", ")
         ))?
         .execute(params_from_iter(first.iter().chain(values)))?;
+        let mut set = self.columns.iter().zip(values);
+        if set.any(|(column, value)| column == "title" && *value != Value::Null) {
+            // It went into the search index before it had a title.
+            index_clip(tx, id)?;
+        }
         // One row that cannot be read would spoil every list of the new history.
         tx.prepare_cached(&format!(
             "SELECT {ROW_COLUMNS} FROM clips c WHERE c.id = ?1"

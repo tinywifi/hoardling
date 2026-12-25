@@ -406,7 +406,8 @@ fn the_original_of_a_changed_clip_comes_back() {
     assert_eq!(rescue_all(&old, &mut store), (1, 0));
     assert_eq!(previews(&store), ["as changed"]);
     let row = store.pinned().unwrap()[0].clone();
-    println!("{row:?} {:?}", store.groups().unwrap());
+    let by_title = Query::parse("mine", 0, 0).unwrap();
+    assert_eq!(store.search(&by_title, 10).unwrap(), [row.clone()]);
     let id = store.restore_original(row.id).unwrap();
     assert_eq!(store.formats(id).unwrap()[0].data, b"as copied");
     assert_eq!(previews(&store), ["as copied"]);
