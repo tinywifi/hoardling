@@ -712,6 +712,7 @@ history = "Die Clips dieses Verlaufs kommen zu Ihrem hinzu. Clips, die Sie schon
 export = "Die Clips aus dieser Datei kommen zu Ihrem Verlauf hinzu. Clips, die Sie schon haben, werden zusammengeführt. Wenn Sie abbrechen, ändert sich nichts."
 
 [say.transfer]
+offer-ditto = "Hoardling hat die Clips von Ditto auf diesem Computer gefunden. Möchten Sie sie importieren? Sie können das auch später mit „Aus Ditto importieren“ tun."
 other-computers = "Auch Dateilisten von anderen Computern übernehmen. Wenn Sie eine öffnen oder einfügen, verbindet sich Ihr Computer mit dem anderen, und dieser kann versuchen, Ihre Anmeldung zu missbrauchen. Schalten Sie dies nur ein, wenn Sie wissen, woher die Datei stammt."
 stopping = "Wird angehalten. Ihr Verlauf bleibt, wie er war."
 cancelled = "Der Import wurde abgebrochen. Ihr Verlauf ist wie vorher."

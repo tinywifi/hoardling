@@ -713,6 +713,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_ditto_offer_has_a_question() {
+        let entry = crate::help::entry("import-ditto").unwrap();
+        for lang in [en(), Lang::new("de", &[])] {
+            let question = lang.say("transfer.offer-ditto", &[]);
+            assert!(question.contains('?'), "{question}");
+            assert!(question.contains(lang.label(entry)), "{question}");
+        }
+    }
+
     fn clip(formats: Vec<Format>) -> Incoming {
         Incoming {
             capture: Capture {
