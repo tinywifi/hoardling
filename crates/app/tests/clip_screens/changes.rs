@@ -390,13 +390,11 @@ fn a_line_of_code_is_shown_as_it_is() {
         "- [ ] https://example.org/a_b_c?d=e&f=g <mail@example.org> &amp;",
         "```",
         "| a | b |",
-        "\t\tx\u{7}",
     ];
     for line in lines {
         let shown = format!("{:?}", styled(&[(line, false)], (false, false)));
         let words: Vec<_> = line.split_whitespace().collect();
         for word in words.iter().filter(|word| word.is_ascii()) {
-            let word = word.trim_end_matches('\u{7}');
             let quoted = format!("{word:?}");
             assert!(
                 shown.contains(quoted.trim_matches('"')),
@@ -404,6 +402,8 @@ fn a_line_of_code_is_shown_as_it_is() {
             );
         }
     }
+    let signs = StyledText::from_markdown(&("\u{a0}".repeat(8) + "x\u{fffd}")).unwrap();
+    assert_eq!(styled(&[("\t\tx\u{7}", false)], (false, false)), signs);
 }
 
 #[test]

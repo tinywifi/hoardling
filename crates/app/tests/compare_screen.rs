@@ -131,6 +131,19 @@ impl Fixture {
         wait(1);
     }
 
+    /// Only the lines, with no change marked.
+    fn show_alone(&self, old: &str, new: &str) {
+        let Comparison::Rows(rows) = comparison(Some(old), Some(new)) else {
+            panic!("they differ");
+        };
+        let rows = ChangeRows::new(rows, Lang::new("en", &[]));
+        let firsts = VecModel::from(rows.firsts().to_vec());
+        self.stage.set_changes(ModelRc::new(firsts));
+        self.stage.set_rows(ModelRc::new(rows));
+        self.stage.set_alone(true);
+        wait(1);
+    }
+
     fn described(&self) -> SharedString {
         self.stage.global::<Describe>().get_subject().help.label
     }
@@ -367,15 +380,7 @@ fn long_words_and_lines_stay_in_a_small_window() {
 fn another_screen_can_show_only_the_lines() {
     let (old, new) = long_texts();
     let fixture = Fixture::new("", "");
-    let stage = &fixture.stage;
-    let Comparison::Rows(rows) = comparison(Some(&old), Some(&new)) else {
-        panic!("they differ");
-    };
-    let rows = ChangeRows::new(rows, Lang::new("en", &[]));
-    stage.set_changes(ModelRc::new(VecModel::from(rows.firsts().to_vec())));
-    stage.set_rows(ModelRc::new(rows));
-    stage.set_alone(true);
-    wait(1);
+    fixture.show_alone(&old, &new);
     let rows = fixture.rows();
     let labels: Vec<_> = rows
         .iter()
@@ -444,6 +449,28 @@ fn the_marked_change_is_tinted_and_has_a_ring() {
     assert_eq!(ring(5), [true, true, false, true]);
     fixture.tab_to("Next");
     assert_eq!(ring(4), [false; 4]);
+}
+
+#[test]
+fn without_a_marked_change_the_ring_is_around_all_lines() {
+    let screen = screen();
+    let fixture = Fixture::on_this_platform("", "", "en");
+    set_size(&screen, 720, 440, 1.0);
+    fixture.show_alone("a\nb\nc\n", "x\nb\nc\nd\n");
+    let accent = fixture.stage.global::<Theme>().get_accent();
+    let has_ring = || {
+        let pixel = draw(&screen)[250 * 720 + 9];
+        (pixel.r, pixel.g, pixel.b) == (accent.red(), accent.green(), accent.blue())
+    };
+    assert!(!has_ring());
+    fixture.stage.click(300.0, 250.0);
+    assert!(has_ring());
+    // The change before none is the last one, and the ring goes there.
+    fixture.stage.press(Key::UpArrow);
+    assert!(!has_ring());
+    let selected = |row: &ElementHandle| row.accessible_item_selected() == Some(true);
+    let marked: Vec<_> = fixture.rows().iter().map(selected).collect();
+    assert_eq!(marked, [false, false, false, true]);
 }
 
 /// PICTURES=<folder> cargo test -p hoardling --test compare_screen -- --ignored pictures

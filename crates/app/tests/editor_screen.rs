@@ -1126,6 +1126,24 @@ fn a_text_in_another_program_is_only_shown() {
 }
 
 #[test]
+fn no_key_changes_or_searches_a_text_in_another_program() {
+    let fixture = Fixture::new("one two");
+    let stage = &fixture.stage;
+    stage.write("x");
+    fixture.edited.borrow_mut().clipboard = Some("three".into());
+    fixture.editor().set_wanted("two".into());
+    fixture.editor().set_outside("Elsewhere".into());
+    settle();
+    for key in ["z", "v"] {
+        stage.with(&[Key::Control], key);
+        assert_eq!(fixture.text(), "xone two", "{key}");
+    }
+    stage.press(Key::F3);
+    assert!(!fixture.editor().get_finding());
+    assert_eq!(fixture.cursor(), 1);
+}
+
+#[test]
 fn a_save_in_another_program_can_be_undone() {
     let fixture = Fixture::new("one\r\ntwo");
     let stage = &fixture.stage;
