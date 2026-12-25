@@ -328,6 +328,41 @@ fn a_blocked_paste_says_why() {
 }
 
 #[test]
+fn a_late_paste_does_not_go_into_the_next_window() {
+    let app = App::open_with(&["one"]);
+    let held = app.fake.hold_reads();
+    app.copy("slow");
+    app.press(Key::Return);
+    // The clip is there, but the thread for the clipboard still waits for the slow copy.
+    app.until("the slow copy", |app| app.fake.reads() == 2);
+
+    app.fake.put_in_front(Some(2));
+    app.view.on_event(HOTKEY);
+    app.until("the rows", |app| app.lines() == ["one"]);
+    drop(held);
+    app.until("a sentence", |app| !app.window().get_notice().is_empty());
+    let notice = app.window().get_notice();
+    assert!(notice.contains("only copied"), "{notice}");
+    assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+    assert!(!app.fake.calls().contains(&"paste"));
+}
+
+#[test]
+fn without_an_app_in_front_a_paste_only_copies() {
+    let app = App::open_with(&["one"]);
+    app.view.on_event(HOTKEY);
+    app.fake.put_in_front(None);
+    app.view.on_event(HOTKEY);
+    app.until("the rows", |app| app.lines() == ["one"]);
+    app.press(Key::Return);
+    app.until("the window is back", |app| app.view.is_open());
+    let notice = app.window().get_notice();
+    assert!(notice.contains("no window to paste into"), "{notice}");
+    assert_eq!(app.fake.written()[0], format("text/plain", "one"));
+    assert!(!app.fake.calls().contains(&"paste"));
+}
+
+#[test]
 fn permission_is_asked_for_once_and_after_our_own_sentence() {
     let app = App::open_with(&["one"]);
     app.fake.block(Blocked::NeedsPermission);

@@ -1,3 +1,4 @@
+use crate::clipboard::Aim;
 use crate::preview::Preview;
 use crate::settings::Settings;
 use crate::tidy::{Chore, Tidy};
@@ -28,6 +29,7 @@ pub enum Job {
     Paste {
         id: ClipId,
         plain: bool,
+        aim: Aim,
     },
     Delete(Vec<ClipId>),
     /// Applies the limits now instead of at the next idle moment.
@@ -45,7 +47,7 @@ pub enum Reply {
     },
     Preview(ClipId, Preview),
     /// The clip to paste.
-    Ready(Vec<Format>),
+    Ready(Vec<Format>, Aim),
     /// The history is not what the last rows showed.
     Changed,
     /// One plain sentence without anything out of a clip.
@@ -152,7 +154,7 @@ impl<F: Fn(Reply)> Worker<F> {
                 (self.reply)(Reply::Preview(id, preview));
                 Ok(())
             }
-            Job::Paste { id, plain } => self.paste(id, plain),
+            Job::Paste { id, plain, aim } => self.paste(id, plain, aim),
             Job::Delete(ids) => {
                 let deleted = self.store.delete(&ids);
                 // Also when it failed: the window has already taken the rows away.
@@ -176,7 +178,7 @@ impl<F: Fn(Reply)> Worker<F> {
         Ok(())
     }
 
-    fn paste(&mut self, id: ClipId, plain: bool) -> Result<(), Error> {
+    fn paste(&mut self, id: ClipId, plain: bool, aim: Aim) -> Result<(), Error> {
         let mut formats = self.store.formats(id)?;
         if formats.is_empty() {
             (self.reply)(Reply::Problem("That clip is no longer there.".into()));
@@ -186,7 +188,7 @@ impl<F: Fn(Reply)> Worker<F> {
         if plain && formats.iter().any(is_text) {
             formats.retain(is_text);
         }
-        (self.reply)(Reply::Ready(formats));
+        (self.reply)(Reply::Ready(formats, aim));
         if self.paste_moves_up {
             self.store.touch(id, now_ms())?;
             (self.reply)(Reply::Changed);

@@ -1,4 +1,6 @@
-use super::{autostart, clipboard, paste};
+use super::paste::{self, Target};
+use super::{autostart, clipboard};
+use crate::keystroke::Keystroke;
 use crate::shell::Shell;
 use crate::{Clipboard, Error, Event, Pasted, Platform};
 use hoardling_core::{Capture, Format};
@@ -31,6 +33,10 @@ impl Platform for Mac {
 
     fn remember_target(&self) {
         paste::remember_target();
+    }
+
+    fn target(&self) -> Option<Target> {
+        paste::target()
     }
 
     fn give_way(&self) {
@@ -83,7 +89,14 @@ impl Clipboard for System {
         clipboard::write(formats)
     }
 
-    fn paste(&self) -> Result<Pasted, Error> {
-        paste::paste()
+    fn target(&self) -> Option<Target> {
+        paste::target()
+    }
+
+    fn paste(&self, target: &Target) -> Result<Pasted, Error> {
+        match paste::bring_forward(target) {
+            Ok(()) => paste::paste_if_in_front(target, &[Keystroke::PASTE]),
+            Err(why) => Ok(Pasted::OnlyCopied(why)),
+        }
     }
 }

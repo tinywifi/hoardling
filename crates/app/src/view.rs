@@ -1,5 +1,5 @@
 use crate::cli::Command;
-use crate::clipboard::{self, Done, Requests};
+use crate::clipboard::{self, Aim, Done, Requests};
 use crate::direction::is_rtl;
 use crate::footer;
 use crate::instance::Answer;
@@ -18,13 +18,14 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The hotkeys that open and close the window.
 const WINDOW_KEY: u32 = 1;
 const WIN_V: u32 = 2;
 const MOST_ROWS: u32 = 1000;
 const CUT_SHORT: &str = "Not everything was searched, so a clip may be missing.";
+const TOO_LATE: &str = "The last clip was ready too late to be pasted, so it was only copied.";
 /// An import or a program that holds the clipboard does not keep Hoardling from ending.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
 
@@ -352,7 +353,7 @@ impl View {
                 cut_short,
             } => self.on_rows(ticket, rows, cut_short),
             Reply::Preview(id, preview) => self.on_preview(id, preview),
-            Reply::Ready(formats) => self.clipboard.paste(formats),
+            Reply::Ready(formats, aim) => self.clipboard.paste(formats, aim),
             Reply::Changed => self.refresh(),
             Reply::Problem(text) if self.pasting.take() => self.explain(&text),
             Reply::Problem(text) => {
@@ -374,6 +375,11 @@ impl View {
                     self.permission.set(Permission::AskNext);
                 }
                 self.explain(only_copied(why));
+            }
+            // The window stays closed, since the person may be typing somewhere by now.
+            Done::TooLate => {
+                self.pasting.set(false);
+                self.tell(TOO_LATE);
             }
             Done::NotPasted(e) => {
                 self.pasting.set(false);
@@ -532,9 +538,13 @@ impl View {
         let Some(id) = self.id_at(index as usize) else {
             return;
         };
+        let aim = Aim {
+            target: self.platform.target(),
+            at: Instant::now(),
+        };
         self.pasting.set(true);
         self.close();
-        self.send(Job::Paste { id, plain });
+        self.send(Job::Paste { id, plain, aim });
     }
 
     // The row goes at once, so that the next Delete is for the clip that took its place.

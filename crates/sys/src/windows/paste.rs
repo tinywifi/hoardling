@@ -255,6 +255,16 @@ impl Target {
         Target::capture(self.handle()).as_ref() != Some(self) || counts_as_administrator(level)
     }
 
+    /// One that no window has, for the fake platform.
+    pub(crate) fn made_up(number: u32) -> Target {
+        Target {
+            hwnd: 0,
+            thread: 0,
+            pid: number,
+            started: None,
+        }
+    }
+
     pub(super) fn capture(hwnd: HWND) -> Option<Target> {
         let mut pid = 0u32;
         // SAFETY: `pid` outlives the call.

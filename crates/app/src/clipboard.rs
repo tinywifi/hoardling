@@ -1,6 +1,6 @@
 use crate::worker::Job;
 use hoardling_core::Format;
-use hoardling_sys::{Clipboard, Error, Pasted};
+use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -16,14 +16,25 @@ const SETTLE: Duration = Duration::from_millis(50);
 // A call that took this long has waited for the other program itself.
 const LONG: Duration = Duration::from_secs(1);
 
+// After this long the person has gone on to something else.
+const LATEST: Duration = Duration::from_secs(2);
+
+/// The app that a clip was chosen for, and when.
+pub struct Aim {
+    pub target: Option<Target>,
+    pub at: Instant,
+}
+
 enum Request {
     Read,
-    Paste(Vec<Format>),
+    Paste(Vec<Format>, Aim),
     Stop,
 }
 
 pub enum Done {
     Pasted(Pasted),
+    /// The clip is on the clipboard, but it took too long or another app is meant by now.
+    TooLate,
     NotPasted(Error),
     NotRead(Error),
 }
@@ -44,8 +55,8 @@ impl Requests {
         }
     }
 
-    pub fn paste(&self, formats: Vec<Format>) {
-        let _ = self.queue.send(Request::Paste(formats));
+    pub fn paste(&self, formats: Vec<Format>, aim: Aim) {
+        let _ = self.queue.send(Request::Paste(formats, aim));
     }
 
     /// Ends this thread and then the worker, once both have done what they were given before.
@@ -92,14 +103,25 @@ fn run(
                     Err(e) => done(Done::NotRead(e)),
                 }
             }
-            Request::Paste(formats) => {
-                let pasted = write(clipboard, &formats).and_then(|()| clipboard.paste());
-                done(pasted.map_or_else(Done::NotPasted, Done::Pasted));
+            Request::Paste(formats, aim) => {
+                done(paste(clipboard, &formats, &aim).unwrap_or_else(Done::NotPasted));
             }
             Request::Stop => break,
         }
     }
     let _ = jobs.send(Job::Stop);
+}
+
+fn paste(clipboard: &dyn Clipboard, formats: &[Format], aim: &Aim) -> Result<Done, Error> {
+    write(clipboard, formats)?;
+    if aim.at.elapsed() > LATEST || clipboard.target() != aim.target {
+        return Ok(Done::TooLate);
+    }
+    let pasted = match &aim.target {
+        Some(target) => clipboard.paste(target)?,
+        None => Pasted::OnlyCopied(Blocked::NoTarget),
+    };
+    Ok(Done::Pasted(pasted))
 }
 
 fn write(clipboard: &dyn Clipboard, formats: &[Format]) -> Result<(), Error> {
@@ -111,4 +133,31 @@ fn write(clipboard: &dyn Clipboard, formats: &[Format]) -> Result<(), Error> {
         }
     }
     clipboard.write(formats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hoardling_sys::Platform;
+    use hoardling_sys::fake::Fake;
+
+    #[test]
+    fn a_late_paste_is_only_copied() {
+        let fake = Fake::default();
+        fake.remember_target();
+        let clip = [Format {
+            name: "text/plain".into(),
+            data: b"hi".to_vec(),
+        }];
+        let paste_after = |secs| {
+            let aim = Aim {
+                target: Platform::target(&fake),
+                at: Instant::now() - Duration::from_secs(secs),
+            };
+            paste(&fake, &clip, &aim).unwrap()
+        };
+        assert!(matches!(paste_after(1), Done::Pasted(Pasted::Sent)));
+        assert!(matches!(paste_after(3), Done::TooLate));
+        assert_eq!(fake.calls(), ["remember_target", "write", "paste", "write"]);
+    }
 }

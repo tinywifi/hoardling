@@ -35,11 +35,11 @@ pub mod windows;
 
 pub use clock::utc_offset_minutes;
 #[cfg(not(any(windows, target_os = "macos")))]
-pub use fake::start;
+pub use fake::{Target, start};
 #[cfg(target_os = "macos")]
-pub use macos::platform::start;
+pub use macos::{paste::Target, platform::start};
 #[cfg(windows)]
-pub use windows::platform::start;
+pub use windows::{paste::Target, platform::start};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -113,8 +113,11 @@ impl std::error::Error for Error {}
 /// Belongs to the UI thread.
 pub trait Platform {
     fn clipboard(&self) -> Box<dyn Clipboard>;
-    /// Keeps the app in front as the one to paste into. Comes before our window opens.
+    /// Keeps the app in front as the one to paste into, and forgets the one from before. Comes
+    /// before our window opens.
     fn remember_target(&self);
+    /// That app. `None` when there was none to paste into.
+    fn target(&self) -> Option<Target>;
     /// Hands the front back to that app. Comes after our window is hidden.
     fn give_way(&self);
     /// Makes our app the active one. Comes after our window is shown.
@@ -137,6 +140,8 @@ pub trait Clipboard: Send {
     /// `None` when the clipboard is empty, marked private, or was last written by us.
     fn read(&self) -> Result<Option<Capture>, Error>;
     fn write(&self, formats: &[Format]) -> Result<(), Error>;
-    /// Sends the paste keys to the remembered app.
-    fn paste(&self) -> Result<Pasted, Error>;
+    /// Same as `Platform::target`, so it can be another app than a moment ago.
+    fn target(&self) -> Option<Target>;
+    /// Brings this app to the front and sends it the paste keys.
+    fn paste(&self, target: &Target) -> Result<Pasted, Error>;
 }

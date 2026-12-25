@@ -1,3 +1,4 @@
+use hoardling::clipboard::Aim;
 use hoardling::preview::Content;
 use hoardling::settings::Settings;
 use hoardling::worker::{self, Job, Reply};
@@ -55,6 +56,14 @@ impl Worker {
     fn lines(&self, input: &str) -> Vec<String> {
         self.list(input).into_iter().map(|r| r.preview).collect()
     }
+}
+
+fn paste(id: ClipId, plain: bool) -> Job {
+    let aim = Aim {
+        target: None,
+        at: Instant::now(),
+    };
+    Job::Paste { id, plain, aim }
 }
 
 fn capture(formats: &[(&str, &[u8])]) -> Capture {
@@ -152,8 +161,8 @@ fn plain_paste_keeps_only_text() {
         (true, vec!["text/plain"]),
         (false, vec!["text/plain", "text/html"]),
     ] {
-        worker.send(Job::Paste { id, plain });
-        let Reply::Ready(formats) = worker.next() else {
+        worker.send(paste(id, plain));
+        let Reply::Ready(formats, _) = worker.next() else {
             panic!("nothing to paste");
         };
         let names: Vec<_> = formats.iter().map(|f| f.name.as_str()).collect();
@@ -167,8 +176,8 @@ fn plain_paste_of_an_image_keeps_it() {
     let worker = Worker::new(&Settings::default());
     worker.store(&[("image/png", b"png")]);
     let id = worker.list("")[0].id;
-    worker.send(Job::Paste { id, plain: true });
-    assert!(matches!(worker.next(), Reply::Ready(formats) if formats.len() == 1));
+    worker.send(paste(id, true));
+    assert!(matches!(worker.next(), Reply::Ready(formats, _) if formats.len() == 1));
 }
 
 #[test]
@@ -181,8 +190,8 @@ fn pasting_moves_a_clip_to_the_top_unless_switched_off() {
         worker.store(&[("text/plain", b"one")]);
         worker.store(&[("text/plain", b"two")]);
         let id = worker.list("")[1].id;
-        worker.send(Job::Paste { id, plain: false });
-        assert!(matches!(worker.next(), Reply::Ready(_)));
+        worker.send(paste(id, false));
+        assert!(matches!(worker.next(), Reply::Ready(..)));
         if paste_moves_up {
             assert!(matches!(worker.next(), Reply::Changed));
         }
@@ -193,10 +202,7 @@ fn pasting_moves_a_clip_to_the_top_unless_switched_off() {
 #[test]
 fn pasting_a_deleted_clip_is_a_problem() {
     let worker = Worker::new(&Settings::default());
-    worker.send(Job::Paste {
-        id: ClipId(9),
-        plain: false,
-    });
+    worker.send(paste(ClipId(9), false));
     assert!(matches!(worker.next(), Reply::Problem(_)));
 }
 

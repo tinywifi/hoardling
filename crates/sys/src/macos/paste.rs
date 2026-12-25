@@ -161,6 +161,16 @@ pub struct Target {
     started: Option<(u64, u64)>,
 }
 
+impl Target {
+    /// One that no app has, for the fake platform.
+    pub(crate) fn made_up(number: u32) -> Target {
+        Target {
+            pid: -1 - number as Pid,
+            started: None,
+        }
+    }
+}
+
 pub fn target() -> Option<Target> {
     lock_target().clone()
 }

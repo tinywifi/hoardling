@@ -1,18 +1,50 @@
 //! In-memory platform for tests and for working on the interface under Linux.
 
+#[cfg(any(windows, target_os = "macos"))]
+use crate::Target;
 use crate::{Blocked, Clipboard, Error, Event, Pasted, Platform};
 use hoardling_core::{Capture, Format};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// What was in front, as a number.
+#[cfg(not(any(windows, target_os = "macos")))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target(u32);
+
+#[cfg(not(any(windows, target_os = "macos")))]
+impl Target {
+    fn made_up(number: u32) -> Target {
+        Target(number)
+    }
+}
+
 /// Clones share one clipboard.
-#[derive(Clone, Default)]
-pub struct Fake(Arc<Mutex<State>>);
+#[derive(Clone)]
+pub struct Fake {
+    state: Arc<Mutex<State>>,
+    reading: Arc<Mutex<()>>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        let state = State {
+            front: Some(1),
+            ..State::default()
+        };
+        Fake {
+            state: Arc::new(Mutex::new(state)),
+            reading: Arc::default(),
+        }
+    }
+}
 
 #[derive(Default)]
 struct State {
     copied: Option<Capture>,
     written: Vec<Format>,
-    has_target: bool,
+    front: Option<u32>,
+    target: Option<Target>,
+    reads: u32,
     blocked: Option<Blocked>,
     busy: u32,
     calls: Vec<&'static str>,
@@ -33,6 +65,22 @@ impl Fake {
         self.state().written.clone()
     }
 
+    /// Puts this app in front, or none, as when only the desktop is there.
+    pub fn put_in_front(&self, app: Option<u32>) {
+        self.state().front = app;
+    }
+
+    /// Stands in for a program that is slow to hand over its copy. A read ends once this is
+    /// dropped.
+    pub fn hold_reads(&self) -> MutexGuard<'_, ()> {
+        self.reading.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many reads have begun.
+    pub fn reads(&self) -> u32 {
+        self.state().reads
+    }
+
     /// Makes every paste end like this.
     pub fn block(&self, why: Blocked) {
         self.state().blocked = Some(why);
@@ -49,7 +97,7 @@ impl Fake {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn note(&self, call: &'static str) {
@@ -63,8 +111,13 @@ impl Platform for Fake {
     }
 
     fn remember_target(&self) {
-        self.state().has_target = true;
-        self.note("remember_target");
+        let mut state = self.state();
+        state.target = state.front.map(Target::made_up);
+        state.calls.push("remember_target");
+    }
+
+    fn target(&self) -> Option<Target> {
+        self.state().target.clone()
     }
 
     fn give_way(&self) {
@@ -100,6 +153,8 @@ impl Platform for Fake {
 
 impl Clipboard for Fake {
     fn read(&self) -> Result<Option<Capture>, Error> {
+        self.state().reads += 1;
+        let _slow = self.hold_reads();
         Ok(self.state().copied.clone())
     }
 
@@ -115,14 +170,14 @@ impl Clipboard for Fake {
         Ok(())
     }
 
-    fn paste(&self) -> Result<Pasted, Error> {
+    fn target(&self) -> Option<Target> {
+        self.state().target.clone()
+    }
+
+    fn paste(&self, _target: &Target) -> Result<Pasted, Error> {
         self.note("paste");
-        let state = self.state();
-        Ok(match state.blocked {
-            Some(why) => Pasted::OnlyCopied(why),
-            None if state.has_target => Pasted::Sent,
-            None => Pasted::OnlyCopied(Blocked::NoTarget),
-        })
+        let blocked = self.state().blocked;
+        Ok(blocked.map_or(Pasted::Sent, Pasted::OnlyCopied))
     }
 }
 
