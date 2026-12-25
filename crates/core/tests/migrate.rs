@@ -299,9 +299,12 @@ fn a_copy_goes_when_the_history_is_cleared_for_good() {
 fn a_copy_that_cannot_be_deleted_is_reported_and_stops_no_clear() {
     let (dir, path) = old_history();
     let mut store = Store::open(&path).unwrap().store;
+    // It is the first one, and the others go all the same.
     let stuck = dir.path().join("clips.db.before-update-0000000000005");
     fs::create_dir(&stuck).unwrap();
+    assert_eq!(beside(&path).len(), 1);
     assert!(matches!(store.clear_for_good(), Err(Error::Io(_))));
+    assert!(beside(&path).is_empty());
     assert_eq!(store.clearable().unwrap(), 0);
     assert_eq!(store.undo_delete().unwrap(), None);
 

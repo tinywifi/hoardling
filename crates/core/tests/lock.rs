@@ -701,6 +701,23 @@ fn a_readable_copy_from_before_an_update_goes_too() {
     assert_eq!(plain_copy(&db), Some(copy("1")));
 }
 
+// The log cannot be deleted, because a folder has its name.
+#[test]
+fn a_readable_copy_that_is_stuck_does_not_keep_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = plain(dir.path());
+    let copy = |made: &str| {
+        dir.path()
+            .join(format!("h.db.before-update-000000000000{made}"))
+    };
+    for made in ["1", "2"] {
+        fs::copy(&db, copy(made)).unwrap();
+    }
+    fs::create_dir(copy("1-wal")).unwrap();
+    encrypt(&db, PASSWORD).unwrap();
+    assert!(!copy("2").exists());
+}
+
 #[test]
 fn a_readable_copy_stays_beside_a_history_that_was_set_aside_later() {
     let dir = tempfile::tempdir().unwrap();

@@ -488,13 +488,14 @@ fn delete_leftovers(db: &Path, old: &Path) -> io::Result<()> {
 /// key has opened the history: without that its beginning may be damaged, and such a copy can be
 /// all that is left.
 pub(crate) fn delete_readable_copies(conn: &Connection) -> Result<(), Error> {
-    for copy in before_update::deletable(conn)? {
-        if copy.made.is_none() || is_plain(&copy.path).unwrap_or(false) {
-            discard(&copy.path, true)?;
-            before_update::remove(&copy.path)?;
-        }
-    }
-    Ok(())
+    let mut copies = before_update::deletable(conn)?;
+    copies.retain(|copy| copy.made.is_none() || is_plain(&copy.path).unwrap_or(false));
+    let removed = copies.iter().map(|copy| {
+        discard(&copy.path, true)?;
+        before_update::remove(&copy.path)
+    });
+    // One that is stuck does not keep the others.
+    Ok(removed.fold(Ok(()), io::Result::and)?)
 }
 
 fn discard(path: &Path, readable_is_secret: bool) -> io::Result<()> {

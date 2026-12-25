@@ -60,10 +60,10 @@ impl Store {
     /// ended, but the copy is still there.
     pub fn forget_deleted(&mut self) -> Result<(), Error> {
         self.end_undo()?;
-        for copy in before_update::deletable(&self.conn)? {
-            before_update::remove(&copy.path)?;
-        }
-        Ok(())
+        let copies = before_update::deletable(&self.conn)?;
+        let removed = copies.iter().map(|copy| before_update::remove(&copy.path));
+        // One that is stuck does not keep the others.
+        Ok(removed.fold(Ok(()), std::io::Result::and)?)
     }
 
     /// How many clips `clear_history` would delete.
