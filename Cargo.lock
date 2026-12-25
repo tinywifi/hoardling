@@ -2049,6 +2049,7 @@ dependencies = [
  "slint-build",
  "tempfile",
  "toml_edit",
+ "unicode-normalization",
  "unicode-segmentation",
  "windows 0.101.0",
  "zeroize",
