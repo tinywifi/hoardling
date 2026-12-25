@@ -70,9 +70,9 @@ impl App {
 
     /// As the thread of the command line does it.
     fn obey(&self, command: Command) -> JoinHandle<Answer> {
-        let post = self.post.clone();
+        let (gate, post) = (self.view.gate(), self.post.clone());
         thread::spawn(move || {
-            view::obey(command, |call| {
+            view::obey(command, &gate, |call| {
                 let _ = post.send(call);
             })
         })
@@ -1013,6 +1013,21 @@ fn a_pause_holds_once_it_is_answered_and_so_does_its_end() {
 
     app.view.change_settings(broken_rule());
     assert!(app.answer(Command::Resume).is_err());
+}
+
+#[test]
+fn nothing_is_promised_after_quit_in_the_tray() {
+    let app = App::new();
+    app.view.on_event(Event::TrayQuit);
+    let commands = [
+        Command::Show,
+        Command::Start { hidden: false },
+        Command::Start { hidden: true },
+    ];
+    let answers = commands.map(|command| app.obey(command));
+    app.wait();
+    assert!(!app.view.is_open());
+    assert!(!answers.iter().any(JoinHandle::is_finished));
 }
 
 #[test]

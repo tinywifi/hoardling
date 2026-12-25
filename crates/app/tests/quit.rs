@@ -3,7 +3,7 @@
 use hoardling::cli;
 use hoardling::instance::{Claim, claim};
 use hoardling::startup::{first_or_sent, quit};
-use hoardling::view;
+use hoardling::view::{self, Gate};
 use std::path::Path;
 use std::process::{Child, Command, exit};
 use std::time::{Duration, Instant};
@@ -28,8 +28,9 @@ fn old_one() {
             exit(0);
         });
     };
+    let gate = Gate::default();
     server
-        .listen(|| false, move |command| view::obey(command, end))
+        .listen(|| false, move |command| view::obey(command, &gate, end))
         .unwrap();
     fs::write(dir.join("ready"), "").unwrap();
     thread::sleep(Duration::from_secs(60));

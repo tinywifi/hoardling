@@ -84,8 +84,12 @@ pub fn post(call: Call) {
 
 /// Hands a command from the command line to `post`. Runs on the thread of the channel, which must not
 /// panic and answers nobody else in the meantime, so long work belongs to the worker. Does not come
-/// back from `quit`.
-pub fn obey(command: Command, post: impl FnOnce(Call)) -> Answer {
+/// back from `quit`, nor from anything else once Hoardling is ending: a start that hears the end of
+/// it takes the place itself.
+pub fn obey(command: Command, gate: &Gate, post: impl FnOnce(Call)) -> Answer {
+    if gate.ending.load(Ordering::SeqCst) {
+        wait_for_the_end();
+    }
     let quits = command == Command::Quit;
     let call: Call = match command {
         Command::Start { hidden: true } => return Ok(Vec::new()),
@@ -161,9 +165,12 @@ pub fn give_up(why: &str, quit: impl Fn() + Clone + 'static) -> Option<MainWindo
 }
 
 /// What the thread of the command line has to know of the view.
+#[derive(Default)]
 pub struct Gate {
     /// Whether the command line may do more than open the window.
     pub control_on: AtomicBool,
+    /// Hoardling is about to end, whoever asked for it.
+    ending: AtomicBool,
 }
 
 /// Connects the window, the worker and the system. It belongs to the UI thread, and nothing in
@@ -262,6 +269,7 @@ impl View {
             dir: dir.to_path_buf(),
             gate: Arc::new(Gate {
                 control_on: AtomicBool::new(loaded.settings.command_line),
+                ending: AtomicBool::default(),
             }),
             loaded: RefCell::new(loaded),
             lang: RefCell::new(lang),
@@ -700,6 +708,7 @@ impl View {
 
     /// Copies that are already on their way are still saved.
     pub fn quit(&self) {
+        self.gate.ending.store(true, Ordering::SeqCst);
         self.close();
         self.clipboard.stop(false);
         Timer::single_shot(QUIT_WAIT, || {
@@ -710,6 +719,7 @@ impl View {
     /// `quit` for the end of the session, when the event loop does not go on and the system waits
     /// for this to return. It can come in the middle of anything else here, so it borrows nothing.
     pub fn finish(&self) {
+        self.gate.ending.store(true, Ordering::SeqCst);
         self.clipboard.stop(true);
         if self.ended.recv_timeout(FINISH_WAIT).is_err() {
             // The program that the last copy comes from may be slow. The ones before it are safe.
@@ -1222,8 +1232,9 @@ mod tests {
 
     #[test]
     fn a_command_that_nobody_carries_out_is_no_success() {
+        let gate = Gate::default();
         for command in [Command::Pause, Command::Resume] {
-            assert!(obey(command, drop).is_err());
+            assert!(obey(command, &gate, drop).is_err());
         }
     }
 

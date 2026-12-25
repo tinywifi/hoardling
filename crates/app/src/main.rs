@@ -111,10 +111,13 @@ fn run(folder: PathBuf, server: Server, hidden: bool, notice: Option<String>) ->
 /// Lets commands in, last of all, so that every one of them finds the view.
 fn follow(started: Result<Arc<Gate>, String>, server: Server) {
     let listening = match started {
-        Ok(gate) => server.listen(
-            move || gate.control_on.load(Ordering::SeqCst),
-            |command| view::obey(command, view::post),
-        ),
+        Ok(gate) => {
+            let same = gate.clone();
+            server.listen(
+                move || gate.control_on.load(Ordering::SeqCst),
+                move |command| view::obey(command, &same, view::post),
+            )
+        }
         Err(why) => {
             view::give_up(&why, end);
             server.listen(|| false, move |command| end_or_explain(&command, &why))
