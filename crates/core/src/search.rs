@@ -322,7 +322,12 @@ impl Sql {
     }
 
     fn trigram(&mut self, text: &str) {
-        let phrase = format!("\"{}\"", one_i(text).replace('"', "\"\""));
+        let quoted = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
+        let mut phrase = quoted(&one_i(text));
+        // Clips from before version 2 of the layout are indexed with their İ and ı.
+        if one_i(text) != text {
+            phrase = format!("{phrase} OR {}", quoted(text));
+        }
         let n = self.bind(phrase.into());
         self.conds.push(format!(
             "c.id IN (SELECT rowid FROM clip_text WHERE clip_text MATCH ?{n})"

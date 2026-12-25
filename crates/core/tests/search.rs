@@ -537,6 +537,15 @@ fn an_empty_filter_does_not_panic() {
 }
 
 #[test]
+fn kept_clips_are_found_through_their_own_index() {
+    let store = store_with(&["a"]);
+    let q = Query::parse("is:kept", NOW, 0).unwrap();
+    let plan = store.explain_scan(&q).unwrap().join("\n");
+    assert!(plan.contains("clips_kept"), "{plan}");
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+}
+
+#[test]
 fn debug_output_hides_where_a_clip_came_from() {
     let mut store = Store::in_memory().unwrap();
     let copied = clip_from("one", "Inbox", "https://a.example/");

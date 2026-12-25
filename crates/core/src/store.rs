@@ -16,16 +16,10 @@ pub(crate) const FREE_PAGES_PER_DELETE: u32 = 256;
 pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
 const AUTOMERGE_DEFAULT: i64 = 4;
 
-// One entry per schema version. Nothing has shipped yet, so version 1 is
-// still edited in place; once it ships, changes go in a new entry.
-const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        parent INTEGER REFERENCES clip_groups(id),
-        name TEXT NOT NULL,
-        hotkey TEXT,
-        deleted_at INTEGER
-    );
-    CREATE TABLE clips (
+// One entry per schema version. Databases made with version 1 are in use, so an
+// entry is never edited; changes go in a new one.
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE clips (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         seq INTEGER NOT NULL,
         hash BLOB NOT NULL,
@@ -35,46 +29,66 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE clip_groups (
         created_at INTEGER NOT NULL,
         used_at INTEGER NOT NULL,
         size INTEGER NOT NULL,
-        keep INTEGER NOT NULL DEFAULT 0,
-        deleted_at INTEGER,
-        group_id INTEGER REFERENCES clip_groups(id) ON DELETE SET NULL,
-        pin INTEGER,
-        pin_order INTEGER,
-        expires_at INTEGER,
-        wipe_after_paste INTEGER NOT NULL DEFAULT 0,
-        template INTEGER NOT NULL DEFAULT 0,
-        hotkey TEXT,
-        title TEXT,
-        window_title TEXT,
-        page_address TEXT
+        keep INTEGER NOT NULL DEFAULT 0
     );
     CREATE UNIQUE INDEX clips_hash ON clips(hash);
+    CREATE UNIQUE INDEX clips_seq ON clips(seq);
+    CREATE TABLE formats (
+        id INTEGER PRIMARY KEY,
+        clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        data BLOB NOT NULL
+    );
+    CREATE UNIQUE INDEX formats_clip ON formats(clip_id, name);
+    CREATE INDEX formats_long ON formats(clip_id)
+        WHERE length(data) > 262144 AND name IN ('text/plain', 'text/uri-list');
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
+    CREATE VIRTUAL TABLE clip_text USING fts5(
+        text, content='', contentless_delete=1, tokenize='trigram'
+    );",
+    "CREATE TABLE clip_groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        parent INTEGER REFERENCES clip_groups(id),
+        name TEXT NOT NULL,
+        hotkey TEXT,
+        deleted_at INTEGER
+    );
+    CREATE INDEX clip_groups_parent ON clip_groups(parent, name);
+    ALTER TABLE clips ADD COLUMN deleted_at INTEGER;
+    ALTER TABLE clips ADD COLUMN group_id INTEGER REFERENCES clip_groups(id) ON DELETE SET NULL;
+    ALTER TABLE clips ADD COLUMN pin INTEGER;
+    ALTER TABLE clips ADD COLUMN pin_order INTEGER;
+    ALTER TABLE clips ADD COLUMN expires_at INTEGER;
+    ALTER TABLE clips ADD COLUMN wipe_after_paste INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE clips ADD COLUMN template INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE clips ADD COLUMN hotkey TEXT;
+    ALTER TABLE clips ADD COLUMN title TEXT;
+    ALTER TABLE clips ADD COLUMN window_title TEXT;
+    ALTER TABLE clips ADD COLUMN page_address TEXT;
+    DROP INDEX clips_seq;
     CREATE UNIQUE INDEX clips_seq ON clips(seq) WHERE deleted_at IS NULL;
+    CREATE INDEX clips_kept ON clips(seq)
+        WHERE deleted_at IS NULL AND (keep = 1 OR pin IS NOT NULL);
     CREATE INDEX clips_deleted ON clips(deleted_at) WHERE deleted_at IS NOT NULL;
     CREATE INDEX clips_deleted_seq ON clips(seq) WHERE deleted_at IS NOT NULL;
     CREATE INDEX clips_group ON clips(group_id, deleted_at) WHERE group_id IS NOT NULL;
     CREATE INDEX clips_expires ON clips(expires_at) WHERE expires_at IS NOT NULL;
     CREATE UNIQUE INDEX clips_hotkey ON clips(hotkey) WHERE hotkey IS NOT NULL;
     CREATE INDEX clips_pin ON clips(pin, pin_order) WHERE pin IS NOT NULL;
-    CREATE TABLE formats (
-        id INTEGER PRIMARY KEY,
-        clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
-        name TEXT NOT NULL,
-        original INTEGER NOT NULL DEFAULT 0,
-        data BLOB NOT NULL
-    );
+    ALTER TABLE formats ADD COLUMN original INTEGER NOT NULL DEFAULT 0;
+    DROP INDEX formats_clip;
     CREATE UNIQUE INDEX formats_clip ON formats(clip_id, original, name);
+    DROP INDEX IF EXISTS formats_long;
+    CREATE INDEX formats_long ON formats(clip_id)
+        WHERE length(data) > 262144 AND original = 0 AND name IN ('text/plain', 'text/uri-list');
     CREATE TABLE buffers (
         id INTEGER PRIMARY KEY,
         slot INTEGER NOT NULL,
         name TEXT NOT NULL,
         data BLOB NOT NULL
     );
-    CREATE UNIQUE INDEX buffers_slot ON buffers(slot, name);
-    CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
-    CREATE VIRTUAL TABLE clip_text USING fts5(
-        text, content='', contentless_delete=1, tokenize='trigram'
-    );"];
+    CREATE UNIQUE INDEX buffers_slot ON buffers(slot, name);",
+];
 
 #[derive(Debug)]
 pub enum Error {
@@ -555,7 +569,7 @@ impl Store {
         // compiles a cached statement again each time a LIMIT is bound.
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         crate::search::add_functions(&conn)?;
-        migrate(&conn)?;
+        migrate(&conn, MIGRATIONS)?;
         Ok(Store {
             conn,
             max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
@@ -565,13 +579,13 @@ impl Store {
     }
 }
 
-fn migrate(conn: &Connection) -> Result<(), Error> {
-    let supported = MIGRATIONS.len() as i64;
+fn migrate(conn: &Connection, migrations: &[&str]) -> Result<(), Error> {
+    let supported = migrations.len() as i64;
     let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if found > supported {
         return Err(Error::NewerSchema { found, supported });
     }
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+    for (i, sql) in migrations.iter().enumerate().skip(found as usize) {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", i as i64 + 1)?;
@@ -723,4 +737,22 @@ fn set_aside(path: &Path) -> Result<PathBuf, Error> {
         }
     }
     Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_that_knows_only_the_first_layout_refuses_a_newer_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(Store::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        let err = migrate(&conn, &MIGRATIONS[..1]).unwrap_err();
+        assert!(
+            matches!(err, Error::NewerSchema { found, supported: 1 } if found > 1),
+            "{err}"
+        );
+    }
 }
