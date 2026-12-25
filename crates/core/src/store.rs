@@ -1,4 +1,4 @@
-use crate::search::{one_i, read_head};
+use crate::search::{StopAt, one_i, read_head};
 use crate::{Capture, ClipId, Format, GroupId, HotkeyTarget, Kind, Origin, Pin, QueryError};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
@@ -207,6 +207,7 @@ pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) max_clip_bytes: u64,
     pub(crate) search_budget: Duration,
+    pub(crate) stop_at: StopAt,
     // The last delete that `end_undo` gave up.
     pub(crate) undo_ended: i64,
 }
@@ -561,7 +562,7 @@ impl Store {
         Ok(())
     }
 
-    fn setup(conn: Connection) -> Result<Store, Error> {
+    fn setup(mut conn: Connection) -> Result<Store, Error> {
         conn.pragma_update(None, "secure_delete", true)?;
         conn.pragma_update(None, "cache_size", -256)?;
         conn.pragma_update(None, "mmap_size", 0)?;
@@ -570,11 +571,14 @@ impl Store {
         // compiles a cached statement again each time a LIMIT is bound.
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         crate::search::add_functions(&conn)?;
+        let stop_at = StopAt::default();
+        stop_at.watch(&mut conn)?;
         migrate(&conn, MIGRATIONS)?;
         Ok(Store {
             conn,
             max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
             search_budget: crate::search::DEFAULT_SEARCH_BUDGET,
+            stop_at,
             undo_ended: i64::MIN,
         })
     }

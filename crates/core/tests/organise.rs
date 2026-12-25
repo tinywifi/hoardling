@@ -460,6 +460,7 @@ fn a_title_stays_when_the_clip_is_copied_again() {
 #[test]
 fn a_title_takes_no_room_from_the_text() {
     let mut store = Store::in_memory().unwrap();
+    store.set_search_budget(Duration::from_secs(60));
     let end = 256 * 1024;
     let id = add(&mut store, &format!("{} last", "x".repeat(end - 5)));
     store.set_title(id, Some(&"title ".repeat(50))).unwrap();
@@ -1648,4 +1649,28 @@ fn a_deleted_clip_stays_protected_when_its_group_goes() {
     store.undo_delete().unwrap();
     assert_eq!(expire_all(&mut store), 1);
     assert_eq!(list(&store), ["a"]);
+}
+
+#[test]
+fn a_group_is_searched_by_its_id() {
+    let (mut store, [a, b, _]) = store_with(["word a", "word b", "word c"]);
+    let one = store.add_group(None, "same").unwrap();
+    let two = store.add_group(None, "same").unwrap();
+    let inner = store.add_group(Some(two), "inner").unwrap();
+    store.set_group(&[a], Some(one)).unwrap();
+    store.set_group(&[b], Some(inner)).unwrap();
+    assert_eq!(find(&store, "in:same"), ["word b", "word a"]);
+    for (group, input, expected) in [
+        (one, "", &["word a"][..]),
+        (two, "", &["word b"]),
+        (inner, "wo", &["word b"]),
+        (one, "word", &["word a"]),
+        (one, "in:inner", &[]),
+        (GroupId(999), "", &[]),
+    ] {
+        let mut q = query(input);
+        q.group_id = Some(group);
+        let found = previews(store.search(&q, 10).unwrap());
+        assert_eq!(found, expected, "{group:?} {input}");
+    }
 }
