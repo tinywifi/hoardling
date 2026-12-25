@@ -9,6 +9,7 @@ pub mod ocr;
 pub mod origin;
 pub mod paste;
 pub mod place;
+pub mod session_end;
 pub mod system_keys;
 pub mod type_text;
 pub(crate) mod volume;

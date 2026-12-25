@@ -20,6 +20,7 @@ pub mod notice;
 pub mod ocr;
 pub mod origin;
 pub mod place;
+pub mod session_end;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shell;
 #[cfg(any(windows, test))]

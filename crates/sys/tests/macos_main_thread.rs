@@ -12,15 +12,16 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod macos {
     use hoardling_sys::shell::Shell;
-    use hoardling_sys::{Error, HotkeyProblem, contrast, notice, wake};
+    use hoardling_sys::{Error, HotkeyProblem, contrast, notice, session_end, wake};
     use objc2::MainThreadMarker;
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSEventMask, NSStatusWindowLevel,
-        NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+        NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification,
+        NSEventMask, NSStatusWindowLevel, NSWorkspace,
+        NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
         NSWorkspaceDidWakeNotification,
     };
-    use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSNotificationCenter};
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
@@ -35,7 +36,7 @@ mod macos {
         app.finishLaunching();
         run(&app, Duration::from_millis(200));
 
-        let tests: [(&str, Test); 4] = [
+        let tests: [(&str, Test); 5] = [
             ("hotkeys_are_registered_again", hotkeys_are_registered_again),
             (
                 "notice_leaves_the_focus_alone",
@@ -44,6 +45,10 @@ mod macos {
             (
                 "waking_is_reported_until_the_watch_is_dropped",
                 waking_is_reported_until_the_watch_is_dropped,
+            ),
+            (
+                "the_end_is_reported_until_the_watch_is_dropped",
+                the_end_is_reported_until_the_watch_is_dropped,
             ),
             (
                 "contrast_that_stayed_the_same_is_not_reported",
@@ -154,5 +159,23 @@ mod macos {
         // SAFETY: nothing is passed along.
         unsafe { center.postNotificationName_object(name, None) };
         assert_eq!(count.get(), 0);
+    }
+
+    fn the_end_is_reported_until_the_watch_is_dropped(_app: &NSApplication) {
+        let count = Rc::new(Cell::new(0));
+        let counter = count.clone();
+        let wake = wake::watch(Box::new(|| {})).unwrap();
+        let watch = session_end::watch(&wake, Box::new(move || counter.set(counter.get() + 1)));
+        let watch = watch.unwrap();
+        // SAFETY: a notification of AppKit, posted without an object.
+        let post = || unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(NSApplicationWillTerminateNotification, None)
+        };
+        post();
+        assert_eq!(count.get(), 1);
+        drop(watch);
+        post();
+        assert_eq!(count.get(), 1);
     }
 }
