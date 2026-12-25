@@ -999,7 +999,8 @@ fn nothing_brings_a_wiped_password_back() {
         press(sheet, Key::Backspace);
     };
     let nothing = || ();
-    let ways: [(&dyn Fn(), &dyn Fn()); 4] = [
+    type Way<'a> = (&'a dyn Fn(), &'a dyn Fn());
+    let ways: [Way; 4] = [
         (&nothing, &undo),
         (&by_letters, &undo),
         (&at_once, &undo),
