@@ -7,7 +7,7 @@ export global Frame {
     in property <string> at;
     // Where that setting stands. Empty on every other screen.
     in property <string> section;
-    // Goes up when the open screen is asked for once more, with another `at`.
+    // Goes up when the screen that is there has to open once more: at another `at` or with other content.
     in property <int> asks;
     // Changes with every change of the screen: its name and a number that goes up.
     in property <string> turn;

@@ -706,6 +706,32 @@ fn a_setting_opens_in_its_section() {
 }
 
 #[test]
+fn a_screen_that_comes_in_its_own_place_has_the_focus() {
+    let ways: [fn(&App); 3] = [
+        // About something else.
+        |app| {
+            let page = Rc::new(Probe::default());
+            app.view.go_with(Screen::Settings, page);
+        },
+        // Asked for again on the way out.
+        |app| {
+            app.view.go(Screen::Rules, "");
+            app.view.go(Screen::Settings, "");
+        },
+        |app| app.view.go(Screen::Settings, "language"),
+    ];
+    for again in ways {
+        let app = App::open_with(&["one"]);
+        app.go(Screen::Settings);
+        assert!(!app.window().get_searching());
+        again(&app);
+        app.wait();
+        assert_eq!(app.view.shown(), Screen::Settings);
+        assert!(!app.window().get_searching());
+    }
+}
+
+#[test]
 fn a_detour_goes_back_to_where_it_came_from() {
     let app = App::open_with(&["one"]);
     app.go(Screen::Settings);
