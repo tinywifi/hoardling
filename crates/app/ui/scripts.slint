@@ -574,10 +574,10 @@ export component ScriptsScreen inherits Rectangle {
             }
 
             HorizontalLayout {
-                alignment: start;
+                alignment: space-between;
                 spacing: Theme.gap;
 
-                // The one that changes nothing comes first and has the focus.
+                // The one that changes nothing stands at the left and has the focus.
                 leave := Button {
                     help: ScriptList.discard-help;
                     chosen => { ScriptList.discard(); }
