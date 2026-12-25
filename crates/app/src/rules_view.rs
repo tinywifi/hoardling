@@ -305,6 +305,22 @@ fn app_of(source: &Source) -> App {
 }
 
 impl Compiled {
+    /// Whether `Rules::before_reading` refused this source because of a list of
+    /// apps. Only then is an unknown app the reason to show.
+    pub fn refused_by_app_list(&self, source: &Source) -> bool {
+        let nothing = Capture {
+            formats: Vec::new(),
+            source_app: None,
+            at: 0,
+        };
+        let outcome = Outcome::LeftOut {
+            rule: String::new(),
+        };
+        let steps = self.rule_steps(&nothing, source, &outcome);
+        let first = steps.first().map(|step| step.list);
+        matches!(first, Some("skip-apps" | "only-apps"))
+    }
+
     /// While this is so, nothing is read and nothing is recorded.
     pub fn paused(&self) -> bool {
         self.unread || self.problems.iter().any(|p| p.pauses)
@@ -538,7 +554,8 @@ impl Compiled {
         steps
     }
 
-    fn has_patterns(&self) -> bool {
+    /// Whether the reader has to fetch formats so that text patterns can see them.
+    pub fn has_patterns(&self) -> bool {
         let mut patterns = self.spec.skip_patterns.iter();
         patterns.any(|rule| !rule.pattern.trim().is_empty())
     }
@@ -561,7 +578,7 @@ impl Compiled {
         if app_only && self.rules.needs_front() {
             notes.push(
                 "The path of the app and the app in front are not known, so rules for them \
-                 were not tried. Copies from another device pass the apps to leave out.",
+                 were not tried. A copy from another device that names no app passes the apps to leave out.",
             );
         }
         notes
@@ -870,7 +887,12 @@ mod tests {
             "{}",
             step.sentence
         );
-        assert!(found.notes.iter().any(|n| n.contains("another device")));
+        assert!(
+            found
+                .notes
+                .iter()
+                .any(|n| n.contains("another device that names no app"))
+        );
     }
 
     #[test]
@@ -1005,7 +1027,12 @@ mod tests {
             ..Default::default()
         }));
         let found = compiled.test(typed("x"), &Source::default());
-        assert!(found.notes.iter().any(|n| n.contains("another device")));
+        assert!(
+            found
+                .notes
+                .iter()
+                .any(|n| n.contains("another device that names no app"))
+        );
         let remote = Source {
             remote: true,
             ..Default::default()
@@ -1070,5 +1097,24 @@ mod tests {
         assert!(!compile(&loaded).paused());
         loaded.pause_recording = true;
         assert!(compile(&loaded).paused());
+    }
+
+    #[test]
+    fn an_app_list_is_told_from_other_refusals() {
+        let titled = Source {
+            window_title: Seen::Text("bank".into()),
+            ..Default::default()
+        };
+        let windows = compile(&loaded(Settings {
+            skip_windows: vec!["bank".into()],
+            ..Default::default()
+        }));
+        assert!(!windows.refused_by_app_list(&titled));
+        let apps = compile(&loaded(Settings {
+            skip_apps: vec!["keepass".into()],
+            skip_windows: vec!["bank".into()],
+            ..Default::default()
+        }));
+        assert!(apps.refused_by_app_list(&titled));
     }
 }
