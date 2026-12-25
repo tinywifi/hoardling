@@ -126,7 +126,8 @@ pub(crate) fn unguard(
             let _: () = msg_send![&*context, setLocalizedReason: &*NSString::from_str(reason)];
             let _: () = msg_send![&*context, setLocalizedFallbackTitle: ns_string!("")];
         }
-        let key = load(wrapped, &context).map_err(|e| sort(&e, true))?;
+        // An error here can also be a fault that passes, so by itself it does not mean `Gone`.
+        let key = load(wrapped, &context).map_err(|e| sort(&e, changed))?;
         open(&key, sealed).map_err(|e| sort(&e, changed))
     })
 }

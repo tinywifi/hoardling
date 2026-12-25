@@ -27,8 +27,9 @@ pub enum PresenceError {
     /// It can work again later: the lid is closed, no finger is set up, there were too many wrong
     /// tries, or another question is still open.
     NotNow(String),
-    /// This blob does not give the key back any more: the fingers changed, Windows Hello was set
-    /// up anew, or it comes from another computer. A damaged one mostly ends here too.
+    /// This blob does not give the key back: the fingers changed, Windows Hello was set up anew,
+    /// or it comes from another computer. A damaged one can end here or in `Other`. After an
+    /// update a Mac can say this by mistake, so do not delete the blob because of it.
     Gone(String),
     Other(String),
 }
