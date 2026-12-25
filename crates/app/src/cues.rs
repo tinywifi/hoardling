@@ -367,9 +367,9 @@ mod tests {
             spans.iter().map(|s| (s.start, s.last, s.end)).collect()
         };
         assert_eq!(of("one two", &[0..1, 4..7]), [(0, 0, 1), (4, 6, 7)]);
-        assert_eq!(of("\u{5e9}\u{5dc}", &[0..4]), [(0, 2, 4)]);
-        // Nothing to mark, behind the end, and in the middle of a letter.
-        assert_eq!(of("\u{e9}a", &[0..0, 2..9, 1..3, 2..3]), [(2, 2, 3)]);
+        assert_eq!(of("\u{5e9}\u{5dc}", &[0..4, 4..4]), [(0, 2, 4)]);
+        // Behind the end, and in the middle of a letter.
+        assert_eq!(of("\u{e9}a", &[2..9, 1..3, 2..3]), [(2, 2, 3)]);
         let many: Vec<_> = (0..1500).map(|at| at..at + 1).collect();
         assert_eq!(of(&"a".repeat(1500), &many).len(), 1000);
     }

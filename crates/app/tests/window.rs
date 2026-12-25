@@ -1,3 +1,6 @@
+// Many texts here have one match.
+#![allow(clippy::single_range_in_vec_init)]
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
