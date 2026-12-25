@@ -1005,6 +1005,24 @@ mod tests {
         assert_eq!(list(&open_encrypted(&kept, &key)), ["later", "MARKERWORD"]);
     }
 
+    #[cfg(feature = "ditto")]
+    #[test]
+    fn an_encrypted_history_in_use_is_read_with_its_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        drop(open(&path));
+        let key = lock::encrypt(&path, "secret").unwrap();
+        let mut store = open_encrypted(&path, &key);
+        import(&mut store, &[incoming("copied".into(), 1)]).unwrap();
+        store
+            .add(&incoming("in the log".into(), 2).capture)
+            .unwrap();
+        assert!(fs::metadata(with_ending(&path, "-wal")).unwrap().len() > 0);
+        let other = Store::in_memory().unwrap();
+        let db = crate::merge::open(&path, Some("secret"), &other).unwrap();
+        assert_eq!(db.len(), 2);
+    }
+
     #[test]
     fn a_restore_does_not_end_the_rescue_of_an_encrypted_history() {
         let dir = tempfile::tempdir().unwrap();

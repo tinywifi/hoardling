@@ -1,4 +1,4 @@
-use hoardling_core::archive::{ArchiveError, Entry, Reader};
+use hoardling_core::archive::{ArchiveError, Entry, Reader, Writer};
 use hoardling_core::{
     Added, Capture, CleanUp, ClipId, Error, Expiry, Format, HotkeyTarget, ImportError, Incoming,
     Origin, Outcome, Pin, Query, Rescue, Skipped, Store, Unlock, check_backup,
@@ -1036,6 +1036,10 @@ impl Random {
         self.0 ^= self.0 << 17;
         self.0 % n
     }
+
+    fn one_in(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
 }
 
 fn rows(path: &Path, sql: &str) -> Vec<Vec<Value>> {
@@ -1047,6 +1051,202 @@ fn rows(path: &Path, sql: &str) -> Vec<Vec<Value>> {
         .unwrap()
         .map(Result::unwrap)
         .collect()
+}
+
+fn assert_sound(path: &Path) {
+    assert_eq!(
+        rows(path, "PRAGMA integrity_check"),
+        [[Value::Text("ok".into())]]
+    );
+}
+
+#[test]
+fn an_import_changes_only_what_it_says() {
+    let mut random = Random(11);
+    for round in 0..40 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = open(&path);
+        let ids: Vec<ClipId> = (0..1 + random.below(15))
+            .map(|i| add(&mut store, &format!("clip {i}"), random.below(100) as i64))
+            .collect();
+        let groups = ["a", "b"].map(|name| store.add_group(None, name).unwrap());
+        for (n, id) in ids.iter().enumerate() {
+            let one = [*id];
+            if random.one_in(4) {
+                store.set_pin(&one, Some(Pin::Top)).unwrap();
+            }
+            if random.one_in(3) {
+                let group = groups[random.below(2) as usize];
+                store.set_group(&one, Some(group)).unwrap();
+            }
+            if random.one_in(4) {
+                store.set_title(*id, Some(&format!("title {n}"))).unwrap();
+            }
+            if random.one_in(4) {
+                store.set_expires_at(&one, Some(5000 + n as i64)).unwrap();
+            }
+            if random.one_in(4) {
+                store.set_wipe_after_paste(&one, true).unwrap();
+            }
+            if random.one_in(4) {
+                store.set_template(*id, true).unwrap();
+            }
+            if random.one_in(4) {
+                let clip = HotkeyTarget::Clip(*id);
+                store.set_hotkey(clip, Some(&format!("key {n}"))).unwrap();
+            }
+            if random.one_in(4) {
+                store.set_keep(&one, true).unwrap();
+            }
+        }
+        store.set_buffer(1, &text("buffered", 0).formats).unwrap();
+        for id in &ids {
+            if random.one_in(4) {
+                store.delete(&[*id]).unwrap();
+            }
+        }
+        if random.one_in(4) {
+            store.remove_group(groups[1], true).unwrap();
+        }
+        let clips: Vec<Incoming> = (0..random.below(25))
+            .map(|_| Incoming {
+                group: match random.below(3) {
+                    0 => vec![],
+                    1 => vec!["a".into()],
+                    _ => vec!["b".into(), "c".into()],
+                },
+                keep: random.one_in(3),
+                title: random.one_in(3).then(|| "their title".into()),
+                ..incoming(
+                    &format!("clip {}", random.below(25)),
+                    random.below(150) as i64,
+                )
+            })
+            .collect();
+
+        let fixed = [
+            "SELECT id, hash, kind, preview, source_app, size, pin, pin_order, expires_at,
+                wipe_after_paste, template, hotkey, window_title, page_address, received_from
+             FROM clips ORDER BY id",
+            "SELECT * FROM formats ORDER BY id",
+            "SELECT * FROM buffers ORDER BY id",
+            "SELECT * FROM clip_groups ORDER BY id",
+        ];
+        let moving = "SELECT id, hash, used_at, created_at, keep, group_id, title, deleted_at
+             FROM clips ORDER BY id";
+        let before = fixed.map(|sql| rows(&path, sql));
+        let moving_before = rows(&path, moving);
+        import(&mut store, &clips);
+        for (sql, before) in fixed.iter().zip(before) {
+            assert_eq!(rows(&path, sql)[..before.len()], before, "{round}: {sql}");
+        }
+        for (before, after) in moving_before.iter().zip(rows(&path, moving)) {
+            let came: Vec<&Incoming> = clips
+                .iter()
+                .filter(|clip| Value::Blob(clip.capture.hash().to_vec()) == before[1])
+                .collect();
+            if came.is_empty() {
+                assert_eq!(before[2..], after[2..], "{round}");
+                continue;
+            }
+            assert_eq!(after[7], Value::Null, "{round}: still deleted");
+            let number = |value: &Value| match value {
+                Value::Integer(n) => *n,
+                other => panic!("{other:?}"),
+            };
+            let latest = came.iter().map(|clip| clip.capture.at).max().unwrap();
+            assert_eq!(number(&after[2]), latest.max(number(&before[2])));
+            let kept = came.iter().any(|clip| clip.keep) || number(&before[4]) == 1;
+            assert_eq!(number(&after[4]) == 1, kept);
+            assert!(before[6] == Value::Null || before[6] == after[6]);
+        }
+        let in_order = |store: &Store| {
+            let list = store.recent(1000, None).unwrap();
+            assert!(list.windows(2).all(|two| two[0].seq > two[1].seq));
+        };
+        in_order(&store);
+        while store.undo_delete().unwrap().is_some() {}
+        in_order(&store);
+        settle(&mut store);
+        drop(store);
+        assert_sound(&path);
+    }
+}
+
+#[test]
+fn an_export_file_with_any_values_does_no_harm() {
+    let mut random = Random(5);
+    let names = [
+        "",
+        " ",
+        "\0",
+        "a\0b",
+        "text/plain",
+        "text/uri-list",
+        "image/png",
+        "text/html",
+        "\u{202e}x",
+        "/",
+        "..",
+        "é",
+    ];
+    let dates = [i64::MIN, i64::MIN + 1, -1, 0, 1, 1 << 62, i64::MAX];
+    let contents: [&[u8]; 7] = [
+        b"",
+        b"\0",
+        b"\xff\xfe",
+        b"abc",
+        b"file:///x\r\n",
+        &[0x89, b'P', b'N', b'G'],
+        b"   ",
+    ];
+    for round in 0..40 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = open(&path);
+        add(&mut store, "abc", 5);
+        let name = |random: &mut Random| names[random.below(12) as usize].to_string();
+        let mut file = Writer::new(Vec::new()).unwrap();
+        for _ in 0..random.below(20) {
+            let formats = (0..random.below(5)).map(|_| Format {
+                name: name(&mut random),
+                data: contents[random.below(7) as usize].to_vec(),
+            });
+            let formats = formats.collect();
+            let entry = Entry {
+                formats,
+                source_app: random.one_in(2).then(|| name(&mut random)),
+                used_at: dates[random.below(7) as usize],
+                title: random.one_in(2).then(|| name(&mut random)),
+                group: (0..random.below(65)).map(|_| name(&mut random)).collect(),
+                keep: random.one_in(2),
+            };
+            file.add(&entry).unwrap();
+        }
+        let file = file.finish().unwrap();
+        let done = store.import(read_file(&file), |_| true).unwrap();
+        let list = store.recent(1000, None).unwrap();
+        assert_eq!(list.len() as u64, 1 + done.added, "{round}");
+        store.groups().unwrap();
+        for row in &list {
+            store.formats(row.id).unwrap();
+            store.details(row.id).unwrap();
+        }
+        find(&store, "abc");
+        add(&mut store, "copied after", 1_700_000_000_000);
+        assert_eq!(previews(&store)[0], "copied after");
+        let ids: Vec<ClipId> = list.iter().map(|row| row.id).collect();
+        store.export(&ids, io::sink()).unwrap();
+        let limits = Expiry {
+            max_clips: Some(3),
+            max_age_days: Some(30),
+        };
+        while store.expire(&limits, 1_700_000_000_000).unwrap() {}
+        settle(&mut store);
+        drop(store);
+        assert_sound(&path);
+    }
 }
 
 #[test]
