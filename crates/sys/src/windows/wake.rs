@@ -1,5 +1,6 @@
 use crate::Error;
 use crate::shell::contained;
+use crate::windows::session_end;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -12,13 +13,13 @@ use windows::Win32::System::Power::{
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DEVICE_NOTIFY_CALLBACK, DefWindowProcW,
     DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, MSGFLT_ALLOW, PBT_APMRESUMEAUTOMATIC,
-    PostMessageW, RegisterClassW, RegisterWindowMessageW, SetWindowLongPtrW, WM_APP, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    PostMessageW, RegisterClassW, RegisterWindowMessageW, SetWindowLongPtrW, WM_APP, WM_ENDSESSION,
+    WM_QUERYENDSESSION, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 const CLASS: PCWSTR = w!("HoardlingWake");
-const WOKE: u32 = WM_APP;
+pub(crate) const WOKE: u32 = WM_APP;
 
 pub(crate) type Callback = Box<dyn Fn()>;
 
@@ -27,7 +28,8 @@ pub struct Watch {
     power: HPOWERNOTIFY,
     _subscription: Box<DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS>,
     // Before the callback, which its messages lead to.
-    _window: Window,
+    // Shared with the watch for the end of the session.
+    window: Rc<Window>,
     _on_wake: Rc<Callback>,
 }
 
@@ -57,9 +59,15 @@ pub fn watch(on_wake: Box<dyn Fn()>) -> Result<Watch, Error> {
     Ok(Watch {
         power,
         _subscription: subscription,
-        _window: window,
+        window: Rc::new(window),
         _on_wake: on_wake,
     })
+}
+
+impl Watch {
+    pub(crate) fn window(&self) -> Rc<Window> {
+        self.window.clone()
+    }
 }
 
 impl Drop for Watch {
@@ -67,6 +75,8 @@ impl Drop for Watch {
         // SAFETY: the handle came from registering and is used only here.
         unsafe {
             let _ = UnregisterSuspendResumeNotification(self.power);
+            // The window may live on, but the callback does not.
+            SetWindowLongPtrW(self.window.0, GWLP_USERDATA, 0);
         }
     }
 }
@@ -161,6 +171,16 @@ unsafe extern "system" fn window_proc(
         post_woke(window);
         return LRESULT(0);
     }
+    match message {
+        // The default answer, further down, is yes.
+        WM_QUERYENDSESSION => session_end::asked(window),
+        // False means the shutdown was cancelled.
+        WM_ENDSESSION if wparam.0 != 0 => {
+            session_end::ended(window);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
     // SAFETY: passes on what the system sent.
     unsafe { run_posted(window, message, wparam, lparam) }
 }
@@ -212,7 +232,7 @@ mod tests {
 
     // What the system does on a wake, as far as our side of it goes.
     fn power_event(watch: &Watch, event: u32) {
-        let context = watch._window.0.0 as usize;
+        let context = watch.window.0.0 as usize;
         std::thread::spawn(move || unsafe {
             on_power(context as *const c_void, event, std::ptr::null());
         })
@@ -266,7 +286,7 @@ mod tests {
         assert!(shell.set_paused(true).is_err());
 
         // The bad order: the watch hears of it before the tray icon does.
-        unsafe { SendMessageW(watch._window.0, taskbar_created(), None, None) };
+        unsafe { SendMessageW(watch.window.0, taskbar_created(), None, None) };
         assert!(changed.borrow().is_empty());
         new_taskbar(&shell);
         pump_until(LONG, || !changed.borrow().is_empty());
@@ -277,7 +297,7 @@ mod tests {
     fn a_dropped_watch_is_silent() {
         let _lock = exclusive();
         let (watch, count) = counting();
-        let window = watch._window.0;
+        let window = watch.window.0;
         power_event(&watch, PBT_APMRESUMEAUTOMATIC);
         drop(watch);
         pump_until(SHORT, || false);

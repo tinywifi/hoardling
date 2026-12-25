@@ -12,6 +12,7 @@ mod owner;
 pub mod paste;
 pub mod place;
 pub(crate) mod platform;
+pub mod session_end;
 pub mod type_text;
 pub(crate) mod volume;
 pub mod wake;

@@ -295,7 +295,7 @@ label = "Eingefügten Clip nach oben holen"
 text = "Ist dies ausgeschaltet, ändert das Einfügen die Reihenfolge der Liste nicht."
 [help.paste-delay]
 label = "Vor dem Einfügen warten"
-text = "Zusätzliche Zeit für eine App, die nur langsam wieder in den Vordergrund kommt. Erhöhen Sie den Wert, wenn beim Einfügen etwas verloren geht."
+text = "Zusätzliche Zeit vor dem Einfügen oder Tippen für eine App, die nur langsam wieder in den Vordergrund kommt, und noch einmal vor der Eingabetaste oder dem Einfügen danach. Erhöhen Sie den Wert, wenn beim Einfügen etwas verloren geht."
 [help.app-keystrokes]
 label = "Tasten zum Kopieren und Einfügen je App"
 text = "Verwendet in den aufgeführten Apps andere Tasten, zum Beispiel Umschalt+Einfg in einem Terminal. Einige Terminals bekommen die richtigen Tasten, auch ohne aufgeführt zu sein."

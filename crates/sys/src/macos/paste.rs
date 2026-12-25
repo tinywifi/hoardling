@@ -1,7 +1,9 @@
 use super::clipboard;
+use super::front::names_of;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
 use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
+use hoardling_core::App;
 use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::NSObjectProtocol;
@@ -196,13 +198,12 @@ pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
     autoreleasepool(|_| copy_from(&System, target.as_ref(), keystrokes))
 }
 
-/// The bundle identifier of the remembered app, such as `com.apple.Terminal`.
-/// `None` once that app has quit.
-pub fn target_app() -> Option<String> {
+/// The remembered app, for an `AppList`. `None` once it has quit.
+pub fn target_app() -> Option<App> {
     let pid = lock_target().as_ref()?.pid;
     autoreleasepool(|_| {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
-        Some(app.bundleIdentifier()?.to_string())
+        Some(names_of(&app))
     })
 }
 
@@ -261,7 +262,7 @@ fn copy_from(
 }
 
 // Makes sure keys sent now go to the remembered app and nowhere else.
-pub(super) fn reach(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
+fn reach(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
     let pid = may_be_typed_into(desktop, target)?;
     if !wait_for_front(desktop, pid) {
         // Hiding our app usually did it already; ask directly only if it did not.
@@ -273,7 +274,7 @@ pub(super) fn reach(desktop: &dyn Desktop, target: Option<&Target>) -> Result<()
     Ok(())
 }
 
-fn in_front(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
+pub(super) fn in_front(desktop: &dyn Desktop, target: Option<&Target>) -> Result<(), Blocked> {
     let pid = may_be_typed_into(desktop, target)?;
     if desktop.frontmost() != Some(pid) {
         return Err(Blocked::NotInFront);
@@ -319,7 +320,7 @@ fn chord_steps(keystrokes: &[Keystroke], layout: Option<&Layout>) -> Result<Vec<
         steps.push(Step { code, up, flags });
     }
     if steps.is_empty() {
-        return Err(Error::Os("there is no keystroke to send".into()));
+        return Err(Error::Keys("there is no keystroke to send".into()));
     }
     Ok(steps)
 }
@@ -343,7 +344,7 @@ fn key_code(key: Key, layout: Option<&Layout>) -> Result<u16, Error> {
         Key::Char(c) => key_typing(c, layout).ok_or_else(|| no_key_types(c))?,
         Key::Function(number) => *FUNCTION_KEYS
             .get(usize::from(number) - 1)
-            .ok_or_else(|| Error::Os(format!("Macs have no F{number} key; use F1 to F20")))?,
+            .ok_or_else(|| Error::Keys(format!("Macs have no F{number} key; use F1 to F20")))?,
         Key::Enter => 0x24,
         Key::Escape => 0x35,
         Key::Tab => 0x30,
@@ -614,6 +615,7 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::macos::type_text::window_to_type_into;
     use objc2_app_kit::NSPasteboard;
     use std::cell::{Cell, RefCell};
 
@@ -779,6 +781,19 @@ mod tests {
     }
 
     #[test]
+    fn typing_moves_no_app_either() {
+        let refusal = |fake: &Fake| {
+            let window = window_to_type_into(fake, &remembered());
+            window.err().unwrap().to_string()
+        };
+        let mut fake = Fake::new();
+        assert!(refusal(&fake).contains("not in front"));
+        fake.trusted = false;
+        assert!(refusal(&fake).contains("Accessibility"));
+        assert!(fake.log().is_empty());
+    }
+
+    #[test]
     fn activates_only_when_waiting_did_not_work() {
         let fake = Fake::new();
         assert_eq!(paste(&fake).unwrap(), Pasted::Sent);
@@ -892,7 +907,8 @@ mod tests {
     fn an_unusable_keystroke_is_an_error_before_anything_happens() {
         let fake = Fake::new();
         for texts in [&["Cmd+V", "F21"][..], &["Cmd+?"], &[]] {
-            assert!(paste_into(&fake, Some(&remembered()), &keys(texts)).is_err());
+            let result = paste_into(&fake, Some(&remembered()), &keys(texts));
+            assert!(matches!(result, Err(Error::Keys(_))));
         }
         assert!(fake.log().is_empty());
     }
@@ -1001,9 +1017,9 @@ mod tests {
     }
 
     #[test]
-    fn the_target_is_named_by_its_bundle() {
+    fn the_target_is_named_by_its_name_and_bundle() {
         *lock_target() = None;
-        assert_eq!(target_app(), None);
+        assert!(target_app().is_none());
         let apps = NSWorkspace::sharedWorkspace().runningApplications();
         let app = apps
             .iter()
@@ -1013,8 +1029,12 @@ mod tests {
             pid: app.processIdentifier(),
             started: None,
         });
-        let name = target_app();
+        let named = target_app().unwrap();
         *lock_target() = None;
-        assert_eq!(name, app.bundleIdentifier().map(|id| id.to_string()));
+        assert_eq!(named.path, app.bundleIdentifier().map(|id| id.to_string()));
+        assert_eq!(
+            named.program,
+            app.localizedName().map(|name| name.to_string())
+        );
     }
 }

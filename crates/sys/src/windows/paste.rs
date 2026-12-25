@@ -2,6 +2,7 @@ use super::owner;
 use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
 use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
+use hoardling_core::App;
 use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
@@ -201,18 +202,22 @@ pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
     copy_from(&target, unsafe { GetCurrentProcessId() }, keystrokes)
 }
 
-/// The program that owns the remembered window, such as `putty.exe`.
-/// `None` once that window has closed, or when it is the frame of a Store app
-/// that is not showing.
-pub fn target_app() -> Option<String> {
+/// The program that owns the remembered window, for an `AppList`. `None` once
+/// that window has closed, or when it is the frame of a Store app that is not
+/// showing.
+pub fn target_app() -> Option<App> {
     let target = lock_target().clone()?;
     if Target::capture(target.handle()).as_ref() != Some(&target) {
         return None;
     }
-    let name = owner::file_name(&owner::executable(owner::process_of(target.handle())?)?)?;
+    let path = owner::executable(owner::process_of(target.handle())?)?;
+    let program = owner::file_name(&path)?;
     // This one holds the frames of all Store apps, and says nothing about the
     // app itself while that is still loading.
-    (!name.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then_some(name)
+    (!program.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then_some(App {
+        program: Some(program),
+        path: Some(path),
+    })
 }
 
 // Elevated processes run at high integrity, services above it.
@@ -320,7 +325,7 @@ pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     Ok(())
 }
 
-fn in_front(target: &Target, own_pid: u32) -> Result<(), Blocked> {
+pub(super) fn in_front(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     may_be_typed_into(target, own_pid)?;
     // SAFETY: plain query.
     if unsafe { GetForegroundWindow() } != target.handle() {
@@ -521,7 +526,7 @@ fn chord_steps(keystrokes: &[Keystroke], layout: HKL) -> Result<Vec<Step>, Error
         steps.push((virtual_key(key, layout)?, up));
     }
     if steps.is_empty() {
-        return Err(Error::Os("there is no keystroke to send".into()));
+        return Err(Error::Keys("there is no keystroke to send".into()));
     }
     Ok(steps)
 }
@@ -1019,7 +1024,7 @@ mod tests {
             copy_with(&keys(&["Ctrl+C"])).unwrap(),
             Copied::NotSent(Blocked::NoTarget)
         );
-        assert_eq!(target_app(), None);
+        assert!(target_app().is_none());
     }
 
     #[test]
@@ -1031,8 +1036,13 @@ mod tests {
         let closed = target_app();
         *lock_target() = None;
         let exe = std::env::current_exe().unwrap();
-        assert_eq!(open.as_deref(), exe.file_name().and_then(|n| n.to_str()));
-        assert_eq!(closed, None);
+        let open = open.unwrap();
+        assert_eq!(
+            open.program.as_deref(),
+            exe.file_name().and_then(|n| n.to_str())
+        );
+        assert!(open.path.unwrap().ends_with(&open.program.unwrap()));
+        assert!(closed.is_none());
     }
 
     #[test]
@@ -1042,6 +1052,7 @@ mod tests {
         for text in ["Ctrl+?", "Ctrl+\u{416}", "Ctrl+\u{1F600}"] {
             let error = chord_steps(&keys(&[text]), layout).unwrap_err();
             assert!(error.to_string().contains("no key"), "{error}");
+            assert!(matches!(error, Error::Keys(_)));
         }
     }
 
@@ -1065,7 +1076,8 @@ mod tests {
 
     #[test]
     fn an_empty_list_is_an_error() {
-        assert!(chord_steps(&[], us_layout()).is_err());
+        let error = chord_steps(&[], us_layout()).unwrap_err();
+        assert!(matches!(error, Error::Keys(_)));
     }
 
     #[test]
@@ -1088,7 +1100,8 @@ mod tests {
                     sent.len()
                 }
             });
-            assert!(result.is_err());
+            // Not `Error::Keys`, after which nothing can have been sent.
+            assert!(matches!(result, Err(Error::Os(_))));
             calls.into_inner().split_off(1)
         };
         assert!(ups_after(0).is_empty());

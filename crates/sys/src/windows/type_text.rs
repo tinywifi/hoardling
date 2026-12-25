@@ -1,5 +1,5 @@
 use super::paste::{
-    Step, Target, held_keys, is_down, key_input, layout_of, reach, send_all, with_releases,
+    Step, Target, held_keys, in_front, is_down, key_input, layout_of, send_all, with_releases,
 };
 use crate::type_text::{Keys, Piece, Typed, drive, input_method_composes, only_one, refused};
 use crate::{Blocked, Error};
@@ -33,7 +33,7 @@ const IMC_GETCONVERSIONMODE: usize = 1;
 const IMC_GETOPENSTATUS: usize = 5;
 const COMPOSING_MODES: usize = 1 | 8;
 // A busy program can take a while, and giving up leaves half of the text there.
-const ANSWER_MS: u32 = 1000;
+const ANSWER_MS: u32 = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stroke {
@@ -58,8 +58,9 @@ impl From<Stroke> for Option<VIRTUAL_KEY> {
     }
 }
 
-/// Types into `target`, bringing it forward first. It blocks until the end, so call it from a worker thread. An error
-/// before the first key means nothing was typed.
+/// Types into `target` if it is in front, and never brings it there. It blocks
+/// until the end, so call it from a worker thread. An error before the first key
+/// means nothing was typed.
 ///
 /// Typing is refused while an input method composes. Some cannot be asked, and
 /// may rewrite the text: tools that work through a keyboard hook, such as UniKey,
@@ -83,7 +84,7 @@ fn type_into(
     delay: Duration,
     stop: &AtomicBool,
 ) -> Result<Typed, Error> {
-    reach(target, own_pid).map_err(refused)?;
+    in_front(target, own_pid).map_err(refused)?;
     // Forgets an Escape pressed before now.
     escape_pressed();
     // Without a focused control there is nothing to hold the rest of the text to.
@@ -325,7 +326,7 @@ fn send(steps: &[(Stroke, bool)], layout: HKL) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows::paste::send_input;
+    use crate::windows::paste::{reach, send_input};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::Instant;
@@ -337,8 +338,8 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE,
         ES_WANTRETURN, GetWindowTextW, IsDialogMessageW, MSG, PM_REMOVE, PeekMessageW,
-        SetForegroundWindow, TranslateMessage, WINDOW_STYLE, WS_BORDER, WS_CHILD, WS_EX_TOPMOST,
-        WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+        TranslateMessage, WINDOW_STYLE, WS_BORDER, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+        WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -389,13 +390,14 @@ mod tests {
             let style = WS_OVERLAPPEDWINDOW
                 | WS_VISIBLE
                 | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
-            let hwnd = Edit::window(w!("EDIT"), style, None, 100);
-            // SAFETY: the window belongs to this thread.
-            unsafe {
-                let _ = SetForegroundWindow(hwnd);
-            }
+            let edit = Edit(Edit::window(w!("EDIT"), style, None, 100));
+            edit.bring_forward();
             pump();
-            Edit(hwnd)
+            edit
+        }
+
+        fn bring_forward(&self) {
+            reach(&Target::capture(self.0).expect("window"), 0).expect("in front");
         }
 
         fn window(class: PCWSTR, style: WINDOW_STYLE, parent: Option<HWND>, top: i32) -> HWND {
@@ -627,13 +629,14 @@ mod tests {
             Edit::window(w!("EDIT"), style, Some(form), top)
         };
         let (first, second) = (field(10), field(100));
-        // SAFETY: the windows belong to this thread.
+        let form = Edit(form);
+        form.bring_forward();
+        // SAFETY: the window belongs to this thread.
         unsafe {
-            let _ = SetForegroundWindow(form);
             let _ = SetFocus(Some(first));
         }
         pump();
-        (Edit(form), first, second)
+        (form, first, second)
     }
 
     fn type_into_form(text: &str, meanwhile: impl FnOnce(HWND)) -> (Typed, String, String) {
@@ -713,6 +716,23 @@ mod tests {
         drop(edit);
         let stop = AtomicBool::new(false);
         assert!(type_into(&target, 0, "a", Duration::ZERO, &stop).is_err());
+    }
+
+    #[test]
+    fn a_window_behind_another_stays_there_and_gets_nothing() {
+        let _layout = Layout::load(US);
+        let edit = Edit::open();
+        let target = Target::capture(edit.0).expect("edit target");
+        let other = Edit::open();
+        let stop = AtomicBool::new(false);
+        let result = type_into(&target, 0, "a", Duration::ZERO, &stop);
+        // SAFETY: plain query.
+        let front = unsafe { GetForegroundWindow() };
+        pump();
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("not in front"), "{error}");
+        assert_eq!(front, other.0);
+        assert_eq!((edit.text(), other.text()), Default::default());
     }
 
     #[test]

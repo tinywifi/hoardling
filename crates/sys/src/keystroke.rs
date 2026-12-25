@@ -175,7 +175,7 @@ fn character(lower: &str) -> Option<Key> {
 /// Keys that a program's own documentation gives for its terminal window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Suggestion {
-    /// As `target_app` names it, though the case can differ.
+    /// The name of its file, for an `AppList`.
     pub app: &'static str,
     pub paste: &'static str,
     /// `None` when the program documents no key, because selecting text copies it.
@@ -226,7 +226,7 @@ pub(crate) fn wait_for_copy(arrived: impl Fn() -> bool, pause: impl Fn(Duration)
 }
 
 pub(crate) fn no_key_types(c: char) -> Error {
-    Error::Os(format!(
+    Error::Keys(format!(
         "no key on this keyboard layout types \"{c}\" without Shift or AltGr; \
          use Shift and the key it is printed on, or another key"
     ))

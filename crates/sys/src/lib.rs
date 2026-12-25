@@ -20,6 +20,7 @@ pub mod notice;
 pub mod ocr;
 pub mod origin;
 pub mod place;
+pub mod session_end;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shell;
 #[cfg(any(windows, test))]
@@ -72,6 +73,8 @@ pub enum Error {
     /// The keys as the user wrote them, and why they cannot be used. Only the
     /// problem may go into a log, not the keys.
     Hotkey(String, HotkeyProblem),
+    /// These keys cannot be sent to another program, and none of them was.
+    Keys(String),
     Os(String),
 }
 
@@ -100,7 +103,7 @@ impl fmt::Display for Error {
             Error::Hotkey(keys, HotkeyProblem::NotAKey) => {
                 write!(f, "{keys} cannot be used as a hotkey")
             }
-            Error::Os(message) => write!(f, "{message}"),
+            Error::Keys(message) | Error::Os(message) => write!(f, "{message}"),
         }
     }
 }
