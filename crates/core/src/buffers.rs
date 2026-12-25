@@ -2,7 +2,7 @@ use crate::Format;
 use crate::store::{Error, Store, count_deleted, format_from, total_size};
 use rusqlite::params;
 
-const SLOTS: std::ops::RangeInclusive<u8> = 1..=3;
+pub(crate) const SLOTS: std::ops::RangeInclusive<u8> = 1..=3;
 
 impl Store {
     /// Copy buffers are numbered 1 to 3. No formats at all empties one.

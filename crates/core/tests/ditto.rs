@@ -3,10 +3,14 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(feature = "store")]
+use std::time::Instant;
+use std::time::{Duration, SystemTime};
 
+#[cfg(feature = "store")]
+use hoardling_core::Store;
 use hoardling_core::ditto::{self, DittoError};
-use hoardling_core::{Format, Incoming, Skipped, Store};
+use hoardling_core::{Format, Incoming, Skipped};
 use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
@@ -959,7 +963,7 @@ fn the_private_copy_is_closed_to_others_and_always_removed() {
         let _db = ditto::open(&path).unwrap();
         let profile = fs::read_dir(temp.parent().unwrap()).unwrap();
         let mut names = profile.map(|f| f.unwrap().file_name().into_string().unwrap());
-        assert!(names.any(|name| name.starts_with("hoardling-ditto-")));
+        assert!(names.any(|name| name.starts_with("hoardling-copy-")));
     }
 }
 
@@ -982,6 +986,7 @@ fn errors_say_what_is_wrong() {
     }
 }
 
+#[cfg(feature = "store")]
 #[test]
 fn a_store_imports_a_database_and_the_second_time_nothing_of_it() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ditto-3.25.113.sqlite");
@@ -995,6 +1000,7 @@ fn a_store_imports_a_database_and_the_second_time_nothing_of_it() {
     assert_eq!(import(), (0, 9, 0));
 }
 
+#[cfg(feature = "store")]
 #[test]
 #[ignore]
 fn import_speed() {

@@ -167,9 +167,7 @@ fn open_within(limit: Duration, path: &Path) -> Result<DittoDb, DittoError> {
     let (head, meta) = retry(|| read_head(path).map(Some))?;
     check_head(&head, meta.len())?;
     let changed = meta.modified()?;
-    let folder = private_folder()?;
-    let copy = folder.path().join("ditto.db");
-    settle(|| stamp(path), || copy_parts(path, &copy))?;
+    let (folder, copy) = private_copy(path)?;
 
     // Writable, because SQLite has to work a leftover log or journal into the copy.
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -264,9 +262,18 @@ fn check_head(head: &[u8], file_len: u64) -> Result<(), DittoError> {
     }
 }
 
+/// Copies a database that another program may have open, with a log or journal
+/// beside it, to where nobody else can read it.
+pub(crate) fn private_copy(path: &Path) -> io::Result<(TempDir, PathBuf)> {
+    let folder = private_folder()?;
+    let copy = folder.path().join("copy.db");
+    settle(|| stamp(path), || copy_parts(path, &copy))?;
+    Ok((folder, copy))
+}
+
 fn private_folder() -> io::Result<TempDir> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix("hoardling-ditto-");
+    builder.prefix("hoardling-copy-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -350,12 +357,12 @@ fn settle<T: PartialEq>(
     })
 }
 
-// For a file that Ditto may be writing: nothing means it moved, and on Windows
+// For a file that somebody may be writing: nothing means it moved, and on Windows
 // an error can be a lock held for a moment.
 fn retry<T>(mut attempt: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     let mut last = io::Error::new(
         io::ErrorKind::ResourceBusy,
-        "Ditto is saving clips right now, close it and try again",
+        "another program is saving clips there right now, close it and try again",
     );
     for tries in 0..TRIES {
         if tries > 0 {

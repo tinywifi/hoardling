@@ -22,6 +22,8 @@ pub mod lock;
 #[cfg(feature = "store")]
 mod marks;
 mod markup;
+#[cfg(all(feature = "ditto", feature = "store"))]
+pub mod merge;
 #[cfg(feature = "store")]
 mod organise;
 pub mod qr;
