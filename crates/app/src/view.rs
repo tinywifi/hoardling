@@ -1438,8 +1438,9 @@ impl View {
         let Some(command) = commands::find(id) else {
             return false;
         };
-        match (command.applies)(self, here) {
-            Applies::Yes => (command.run)(self, here),
+        let here = here.of(id);
+        match (command.applies)(self, &here) {
+            Applies::Yes => (command.run)(self, &here),
             Applies::No => return false,
             Applies::Because(why) => self.tell(&self.lang().say(why, &[])),
         }
@@ -1455,6 +1456,7 @@ impl View {
         });
         Here {
             clips: row.into_iter().collect(),
+            ..Here::default()
         }
     }
 
@@ -1712,6 +1714,7 @@ impl View {
         let row = index.and_then(|at| rows.get(at).cloned());
         Here {
             clips: row.into_iter().collect(),
+            ..Here::default()
         }
     }
 
