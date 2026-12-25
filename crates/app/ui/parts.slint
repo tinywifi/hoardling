@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
+import { Fade, ListView, ScrollMark } from "list.slint";
 
 // The parts show what they are given and never change it themselves. A screen sets the new value in
 // the callback. If it does not, the part goes on showing the old one.
@@ -855,6 +856,7 @@ component Entry inherits Touch {
     // Empty for an entry that cannot be removed.
     in property <string> remove;
     callback removed();
+    property <bool> offers: !root.remove.is-empty && !root.locked && (root.has-hover || root.focused);
 
     height: Theme.row;
 
@@ -865,6 +867,8 @@ component Entry inherits Touch {
 
     HorizontalLayout {
         padding-left: Theme.gap;
+        // The text ends where the line below it does.
+        padding-right: root.offers ? 0 : Theme.gap;
         spacing: Theme.gap;
 
         Label {
@@ -874,7 +878,7 @@ component Entry inherits Touch {
             color: root.locked ? Theme.quiet : root.ink;
         }
 
-        if !root.remove.is-empty && !root.locked && (root.has-hover || root.focused): Remove {
+        if root.offers: Remove {
             text: root.remove;
             entry: root.text;
             used => { root.removed(); }
@@ -889,27 +893,44 @@ component Entry inherits Touch {
     }
 }
 
-// What just happened to a list. The next click or key may still be meant for how it was before.
-enum Lately { nothing, removed, opened, closed }
+// Why a line was not taken, below that line.
+component Refusal inherits HorizontalLayout {
+    in property <string> note;
 
-// shortcut: builds every entry, seen or not. Give it the ListView of main.slint once a list has
-// more than about a hundred.
+    padding: Theme.gap;
+    padding-top: 0;
+    padding-left: 3 * Theme.gap;
+
+    Sentence {
+        text: root.note;
+        color: Theme.text;
+        accessible-role: text;
+        accessible-live-region: polite;
+    }
+}
+
+// What just happened to a list. The next click or key may still be meant for how it was before.
+enum Lately { nothing, removed, opened, moved, closed }
+
+// The line that adds is always in sight. More than six entries scroll below it, and only the visible
+// ones are built.
 export component EntryList inherits Part {
     in property <[string]> entries;
-    // What the last line says, for example "Add an app".
+    // What the line above the entries says, for example "Add an app".
     in property <string> add;
     in property <string> remove;
     // Why the last text was not taken.
     in property <string> refusal;
     in property <bool> locked;
-    // True if the text is taken. An empty one never gets here.
+    // True if the text is taken. An empty one never gets here. The list shows its end after that, so
+    // a new entry belongs there.
     callback added(text: string) -> bool;
     // The list may have changed since the entry was opened. Refuse if `was` does not stand there.
     callback edited(index: int, was: string, text: string) -> bool;
     callback removed(index: int, was: string);
 
-    // The line that the keys work on. The one after the entries adds to them.
-    property <int> current;
+    // The entry that the keys work on. The one before the first is the line that adds.
+    property <int> current: -1;
     property <bool> writing;
     property <bool> adds;
     // The key that opened the line is still held, as far as anyone knows.
@@ -919,11 +940,25 @@ export component EntryList inherits Part {
     // Gone for a moment after it was used. The next entry moves up under the pointer, which may be in
     // the middle of a double click.
     property <string> removal: root.lately == Lately.removed ? "" : root.remove;
+    // Other entries stand under the pointer than a moment ago.
+    property <bool> shifted: root.lately == Lately.removed || root.lately == Lately.moved;
     // A line that is open stays when the list is locked.
     property <bool> can-add: !root.locked || (root.writing && root.adds);
+    property <int> first: root.can-add ? -1 : 0;
     // How many lines there are to go through.
-    property <int> count: root.entries.length + (root.can-add ? 1 : 0);
-    property <int> open: !root.writing ? -1 : root.adds ? root.entries.length : root.current;
+    property <int> count: root.entries.length - root.first;
+    property <int> open: root.writing && !root.adds ? root.current : -1;
+
+    property <length> all: root.entries.length * Theme.row;
+    property <bool> scrolls: root.entries.length > 6;
+    // The half row says that the list goes on.
+    property <length> view: root.scrolls ? round(5.5 * Theme.row / 1phx) * 1phx : root.all;
+    property <length> hidden: root.all - root.view;
+    // The scroll mark has it to itself.
+    property <length> rail: root.scrolls ? Theme.rail : 0;
+    property <length> wide: root.width - 2 * Theme.gap - root.rail;
+    // The wheel goes on to the page.
+    property <bool> passing;
 
     names-itself: true;
     head: heading.height;
@@ -936,18 +971,62 @@ export component EntryList inherits Part {
     accessible-description: root.spoken;
     accessible-enabled: !root.locked;
     accessible-item-count: root.count;
-    accessible-delegate-focus: root.current;
+    accessible-delegate-focus: root.current - root.first;
 
     changed count => {
-        let last = max(root.count - 1, 0);
-        root.current = root.writing && root.adds ? last : min(root.current, last);
+        root.current = root.writing && root.adds ? -1 : max(min(root.current, root.entries.length - 1), root.first);
+    }
+    changed passing => {
+        if root.passing {
+            root.passing = false;
+            rows.content-height = root.all;
+        }
     }
 
     function offer(text: string) -> bool {
-        if root.adds {
-            return text.is-empty || root.added(text);
+        if !root.adds {
+            return !text.is-empty && root.edited(root.current, root.was, text);
         }
-        return !text.is-empty && root.edited(root.current, root.was, text);
+        if text.is-empty {
+            return true;
+        }
+        if !root.added(text) {
+            return false;
+        }
+        root.show(root.entries.length - 1);
+        return true;
+    }
+
+    // True if the list had to move for it.
+    function show(index: int) -> bool {
+        let top = index * Theme.row;
+        // With the half row that comes after it, clear of the fade.
+        let bottom = min(top + 1.5 * Theme.row, root.all);
+        let shift = top < -rows.content-y ? -top : bottom > root.view - rows.content-y ? root.view - bottom : rows.content-y;
+        if index < 0 || shift == rows.content-y {
+            return false;
+        }
+        rows.content-y = shift;
+        return true;
+    }
+
+    // Slint would keep the wheel at the end of the list. Only a Flickable with nothing to scroll leaves
+    // it to the one around it, so for this one turn there is nothing.
+    function turn(by: length) -> EventResult {
+        let shift = (rows.content-y + by).clamp(-root.hidden, 0);
+        if shift == rows.content-y {
+            rows.content-height = 0;
+            root.passing = true;
+            return reject;
+        }
+        rows.content-y = shift;
+        return accept;
+    }
+
+    function go(by: int) {
+        root.current += by;
+        root.lately = Lately.nothing;
+        root.show(root.current);
     }
 
     function write(index: int, was: string) {
@@ -956,7 +1035,7 @@ export component EntryList inherits Part {
             return;
         }
         field.finish();
-        root.current = min(index, root.entries.length);
+        root.current = min(index, root.entries.length - 1);
         // Handing over the last one may have moved the others.
         if root.locked || index >= root.entries.length || root.entries[index] != was {
             scope.focus();
@@ -964,6 +1043,9 @@ export component EntryList inherits Part {
         }
         root.adds = false;
         root.start(was);
+        if root.show(index) {
+            root.happened(Lately.moved);
+        }
     }
 
     function write-new() {
@@ -971,7 +1053,7 @@ export component EntryList inherits Part {
             return;
         }
         field.finish();
-        root.current = root.entries.length;
+        root.current = root.first;
         if root.locked {
             scope.focus();
             return;
@@ -1000,7 +1082,7 @@ export component EntryList inherits Part {
     }
 
     function drop(index: int, was: string) {
-        if index < root.entries.length && !root.locked {
+        if index >= 0 && index < root.entries.length && !root.locked {
             root.stop();
             root.current = index;
             root.removed(index, was);
@@ -1027,23 +1109,23 @@ export component EntryList inherits Part {
             }
             if Keys.press(event) {
                 if !event.repeat {
-                    if root.current < root.entries.length {
+                    if root.current >= 0 {
                         root.write(root.current, root.entries[root.current]);
                     } else {
                         root.write-new();
                     }
                     root.opening = root.writing;
                 }
-            } else if event.text == Key.UpArrow && root.current > 0 {
-                root.current -= 1;
-                root.lately = Lately.nothing;
-            } else if event.text == Key.DownArrow && root.current < root.count - 1 {
-                root.current += 1;
-                root.lately = Lately.nothing;
+            } else if event.text == Key.UpArrow && root.current > root.first {
+                root.go(-1);
+            } else if event.text == Key.DownArrow && root.current < root.entries.length - 1 {
+                root.go(1);
             } else if Keys.remove(event) {
-                // Right after Enter it was meant for the text, which is no longer open.
-                if !event.repeat && !(event.text == Key.Backspace && root.lately == Lately.closed) {
+                // Right after Enter it was meant for the text, which is no longer open. An entry that was
+                // out of sight only comes back into it.
+                if !event.repeat && !(event.text == Key.Backspace && root.lately == Lately.closed) && !root.show(root.current) {
                     root.drop(root.current, root.entries[root.current]);
+                    root.show(min(root.current, root.entries.length - 1));
                 }
             } else {
                 return reject;
@@ -1058,128 +1140,162 @@ export component EntryList inherits Part {
 
             heading := Line { help: root.help; }
 
-            lines := VerticalLayout {
+            add := VerticalLayout {
                 padding-left: 2 * Theme.gap;
-
-                for entry[index] in root.entries: Entry {
-                    text: index == root.open ? "" : entry;
-                    remove: index == root.open ? "" : root.removal;
-                    locked: root.locked;
-                    focused: scope.has-focus && index == root.current;
-                    clicked => {
-                        if root.lately != Lately.removed {
-                            root.write(index, entry);
-                        }
-                    }
-                    removed => {
-                        root.drop(index, entry);
-                        root.happened(Lately.removed);
-                    }
-
-                    accessible-role: list-item;
-                    accessible-label: entry;
-                    accessible-enabled: !root.locked;
-                    accessible-item-index: index;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: index == root.current;
-                    accessible-action-default => { root.write(index, entry); }
-                }
+                padding-right: root.rail;
 
                 if root.can-add: Entry {
-                    text: root.open == root.entries.length ? "" : root.add;
+                    text: root.writing && root.adds ? "" : root.add;
                     ink: Theme.quiet;
-                    focused: scope.has-focus && root.current >= root.entries.length;
+                    focused: scope.has-focus && root.current < 0;
                     clicked => {
-                        if root.lately != Lately.removed {
+                        if !root.shifted {
                             root.write-new();
                         }
                     }
 
                     accessible-role: button;
                     accessible-label: root.add;
-                    accessible-item-index: root.entries.length;
+                    accessible-item-index: 0;
                     accessible-action-default => { root.write-new(); }
                 }
             }
 
-            if field.complains && !root.refusal.is-empty: HorizontalLayout {
-                padding: Theme.gap;
-                padding-top: 0;
-                padding-left: 3 * Theme.gap;
+            if field.complains && root.adds && !root.refusal.is-empty: Refusal { note: root.refusal; }
 
-                Sentence {
-                    text: root.refusal;
-                    color: Theme.text;
-                    accessible-role: text;
-                    accessible-live-region: polite;
+            place := Rectangle {
+                height: root.view;
+
+                rows := ListView {
+                    x: 2 * Theme.gap;
+                    width: root.wide;
+
+                    for entry[index] in root.entries: Entry {
+                        width: root.wide;
+                        text: index == root.open ? "" : entry;
+                        remove: index == root.open ? "" : root.removal;
+                        locked: root.locked;
+                        focused: scope.has-focus && index == root.current;
+                        scroll-event(event) => { return root.turn(event.delta-y); }
+                        clicked => {
+                            if !root.shifted {
+                                root.write(index, entry);
+                            }
+                        }
+                        removed => {
+                            root.drop(index, entry);
+                            root.happened(Lately.removed);
+                        }
+
+                        accessible-role: list-item;
+                        accessible-label: entry;
+                        accessible-enabled: !root.locked;
+                        accessible-item-index: index - root.first;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: index == root.current;
+                        accessible-action-default => { root.write(index, entry); }
+                    }
                 }
             }
+
+            if field.complains && !root.adds && !root.refusal.is-empty: Refusal { note: root.refusal; }
 
             if !root.held.is-empty: Held { text: root.held; }
         }
 
-        // Lies on the line that is being written.
-        Rectangle {
+        // Lies on the line that is being written. An entry goes out of sight with the others, and not
+        // away, or what was typed would be lost. Slint sends keys to a field that is cut off only if
+        // a Flickable does it.
+        Flickable {
             x: 2 * Theme.gap;
-            y: lines.y + root.open * Theme.row;
-            width: parent.width - self.x;
-            height: Theme.row;
+            y: root.adds ? add.y : place.y;
+            width: root.wide;
+            height: root.adds ? Theme.row : place.height;
+            content-height: self.height;
+            interactive: false;
             visible: root.writing;
 
-            Highlight {
-                focused: true;
-                background: Theme.surface;
+            Rectangle {
+                y: root.adds ? 0 : rows.content-y + root.current * Theme.row;
+                height: Theme.row;
+
+                Highlight {
+                    focused: true;
+                    background: Theme.surface;
+                }
+
+                field := Field {
+                    x: Theme.gap;
+                    width: (remove.visible ? remove.x : parent.width - Theme.gap) - self.x;
+                    stored: root.was;
+                    locked: root.locked;
+                    ringed: true;
+                    offered(text) => { return root.offer(text); }
+                    entered(text) => {
+                        // Goes on with the next new one until nothing is typed.
+                        if !root.adds || text.is-empty {
+                            root.stop();
+                            root.happened(Lately.closed);
+                        }
+                    }
+                    given-up => { root.stop(); }
+                    key-pressed(event) => {
+                        if event.repeat && root.opening {
+                            return accept;
+                        }
+                        root.opening = false;
+                        root.show(root.open);
+                        return reject;
+                    }
+                    left => { root.writing = false; }
+
+                    accessible-role: text-input;
+                    accessible-label: root.adds ? root.add : root.help.label;
+                    accessible-read-only: root.locked;
+                    accessible-value: self.draft;
+                    accessible-action-set-value(text) => {
+                        if self.submit(text) {
+                            root.stop();
+                        }
+                    }
+                    accessible-action-set-selection-offsets(anchor, focus) => { self.set-selection-offsets(anchor, focus); }
+                }
+
+                // A finger that taps an entry opens it, so the word has to be here too.
+                remove := Remove {
+                    x: parent.width - self.width;
+                    width: self.preferred-width;
+                    visible: !root.adds && !root.locked && !root.removal.is-empty;
+                    text: root.removal;
+                    entry: root.was;
+                    too-soon: root.lately == Lately.opened || root.lately == Lately.moved;
+                    used => {
+                        field.put-back();
+                        root.drop(root.current, root.was);
+                        root.happened(Lately.removed);
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 2 * Theme.gap;
+            y: place.y;
+            width: parent.width - self.x;
+            height: place.height;
+
+            Fade {
+                width: root.wide;
+                x: 0;
+                content: root.all;
+                offset: rows.content-y;
             }
 
-            field := Field {
-                x: Theme.gap;
-                width: (remove.visible ? remove.x : parent.width - Theme.gap) - self.x;
-                stored: root.was;
-                locked: root.locked;
-                ringed: true;
-                offered(text) => { return root.offer(text); }
-                entered(text) => {
-                    // Goes on with the next new one until nothing is typed.
-                    if !root.adds || text.is-empty {
-                        root.stop();
-                        root.happened(Lately.closed);
-                    }
-                }
-                given-up => { root.stop(); }
-                key-pressed(event) => {
-                    if event.repeat && root.opening {
-                        return accept;
-                    }
-                    root.opening = false;
-                    return reject;
-                }
-                left => { root.writing = false; }
-
-                accessible-role: text-input;
-                accessible-label: root.adds ? root.add : root.help.label;
-                accessible-read-only: root.locked;
-                accessible-value: self.draft;
-                accessible-action-set-value(text) => {
-                    if self.submit(text) {
-                        root.stop();
-                    }
-                }
-                accessible-action-set-selection-offsets(anchor, focus) => { self.set-selection-offsets(anchor, focus); }
-            }
-
-            // A finger that taps an entry opens it, so the word has to be here too.
-            remove := Remove {
-                x: parent.width - self.width;
-                width: self.preferred-width;
-                visible: !root.adds && !root.locked && !root.removal.is-empty;
-                text: root.removal;
-                entry: root.was;
-                too-soon: root.lately == Lately.opened;
-                used => {
-                    field.put-back();
-                    root.drop(root.current, root.was);
-                    root.happened(Lately.removed);
-                }
+            ScrollMark {
+                inset: 4px;
+                view: root.view;
+                content: root.all;
+                offset <=> rows.content-y;
             }
         }
     }
@@ -1187,7 +1303,13 @@ export component EntryList inherits Part {
 
 export component Button inherits Part {
     in property <bool> locked;
+    // For the one button that does what the page is for. Not for one that deletes or forgets.
+    in property <bool> primary;
     callback chosen();
+
+    property <bool> filled: root.primary && !root.locked;
+    // Away from the text on it, so that this stays legible.
+    property <color> pressed-into: Theme.on-accent.to-hsv().value < 0.5 ? white : black;
 
     // The box has the whole label where the button cuts it.
     names-itself: label.preferred-width <= label.width;
@@ -1221,9 +1343,19 @@ export component Button inherits Part {
 
                 Rectangle {
                     border-radius: Theme.radius;
-                    border-width: root.focused ? 2px : 1px;
+                    border-width: root.focused ? 2px : root.filled ? 0 : 1px;
                     border-color: root.focused ? Theme.accent : Theme.mark;
-                    background: face.has-hover && !root.locked ? Theme.hover : Theme.surface;
+                    background: face.has-hover && !root.locked && !root.filled ? Theme.hover : Theme.surface;
+
+                    if root.filled: Rectangle {
+                        // Free of the ring, which has the same colour.
+                        property <length> inset: root.focused ? 4px : 0;
+
+                        width: parent.width - 2 * self.inset;
+                        height: parent.height - 2 * self.inset;
+                        border-radius: Theme.radius - self.inset;
+                        background: Theme.accent.mix(root.pressed-into, face.pressed ? 0.76 : face.has-hover ? 0.88 : 1);
+                    }
                 }
 
                 HorizontalLayout {
@@ -1236,7 +1368,8 @@ export component Button inherits Part {
                         text: root.help.label;
                         // Without a box there is no other place for the whole of it.
                         wrap: Describe.in-place ? word-wrap : no-wrap;
-                        color: root.locked ? Theme.quiet : Theme.text;
+                        color: root.locked ? Theme.quiet : root.filled ? Theme.on-accent : Theme.text;
+                        font-weight: root.filled ? Theme.on-accent-weight : 400;
                     }
                 }
 
@@ -1266,6 +1399,76 @@ export component Button inherits Part {
             padding-left: 0;
             padding-top: 4px;
             text: root.held;
+        }
+    }
+}
+
+// Says something about the whole page, at its top. If it names a setting, a click or Enter opens that.
+export component Notice inherits Part {
+    in property <string> text;
+    // What stands at the end if there is something to open, for example "Change".
+    in property <string> word;
+    // The whole bar opens it, with or without a word.
+    in property <bool> opens: !root.word.is-empty;
+    // It appeared just now, so a screen reader says it at once.
+    in property <bool> fresh;
+    callback opened();
+
+    property <bool> has-keys;
+
+    help: { label: root.text };
+    names-itself: true;
+    focused: root.opens && root.has-keys;
+
+    Highlight {
+        focused: root.focused;
+        background: Theme.hover;
+    }
+
+    HorizontalLayout {
+        padding: Theme.gap;
+        spacing: 2 * Theme.gap;
+
+        Sentence {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.text;
+        }
+
+        if root.opens: QuietLabel {
+            accessible-role: none;
+            text: root.word.is-empty ? "\u{203a}" : root.word;
+            color: root.pointed ? Theme.text : Theme.quiet;
+        }
+    }
+
+    if !root.opens: Rectangle {
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.text;
+        accessible-live-region: root.fresh ? polite : off;
+    }
+
+    if root.opens: Press {
+        went-down => { scope.focus(); }
+        acts => { root.opened(); }
+
+        scope := FocusScope {
+            focus-on-click: false;
+            key-pressed(event) => {
+                if !Keys.press(event) {
+                    return reject;
+                }
+                if !event.repeat {
+                    root.opened();
+                }
+                return accept;
+            }
+            changed has-focus => { root.has-keys = self.has-focus; }
+
+            accessible-role: button;
+            accessible-label: root.word.is-empty ? root.text : root.text + " " + root.word;
+            accessible-live-region: root.fresh ? polite : off;
+            accessible-action-default => { root.opened(); }
         }
     }
 }
