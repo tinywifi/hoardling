@@ -432,7 +432,9 @@ mod tests {
     #[test]
     fn endless_loop_is_stopped() {
         let e = failure("loop { }", clip("a"));
-        assert_eq!(e.message, "limit of 1000000 operations exceeded");
+        // On a busy computer the time is up first.
+        let limits = ["limit of 1000000 operations", "time limit"];
+        assert!(limits.iter().any(|l| e.message.starts_with(l)), "{e}");
     }
 
     #[test]

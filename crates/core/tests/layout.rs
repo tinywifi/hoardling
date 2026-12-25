@@ -1,5 +1,5 @@
 use hoardling_core::{
-    Added, Capture, ClipId, Expiry, Format, Origin, Pin, Query, Store, holds_only_ours,
+    Added, Capture, ClipId, Expiry, Format, Origin, Pin, Query, Store, count_clips, holds_only_ours,
 };
 use rusqlite::Connection;
 use std::path::Path;
@@ -113,6 +113,26 @@ fn layout(path: &Path) -> Vec<String> {
             words.join(" ")
         })
         .collect()
+}
+
+// As in a backup from before and after an update.
+#[test]
+fn a_file_of_either_layout_is_ours_and_deleted_clips_do_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.db");
+    old_file(&path);
+    let look = || {
+        let mut conn = Connection::open(&path).unwrap();
+        (
+            holds_only_ours(&mut conn).unwrap(),
+            count_clips(&conn).unwrap(),
+        )
+    };
+    assert_eq!(look(), (true, 3));
+    let mut store = Store::open(&path).unwrap().store;
+    store.delete(&[ClipId(1)]).unwrap();
+    drop(store);
+    assert_eq!(look(), (true, 2));
 }
 
 #[test]

@@ -458,13 +458,13 @@ label = "Regeln testen"
 text = "Zeigt, was die Regeln mit dem ausgewählten Clip tun würden und welcher Teil davon gepasst hat."
 [help.app-formats]
 label = "Gespeicherte Formate je App"
-text = "Speichert für die aufgeführten Apps nur die Formate Ihrer Wahl, etwa Text ohne RTF. Die anderen werden nicht einmal gelesen."
+text = "Speichert für die aufgeführten Apps nur die Formate Ihrer Wahl, etwa Text ohne RTF, und liest die anderen nicht einmal. Für eine App gilt die erste Regel, die passt, und eine neue steht an letzter Stelle."
 [help.record-origin]
 label = "Fenstertitel und Webadressen"
 text = "Speichert Fenstertitel und Webadresse mit jedem Clip, damit Sie danach suchen können. Diese Angaben können Privates enthalten und bleiben, bis der Clip gelöscht ist."
 [help.file-rules]
 label = "Clips in Gruppen einsortieren"
-text = "Legt neue Clips, die zu einer App oder einem Muster passen, in eine Gruppe. Gruppierte Clips bleiben erhalten, auch wenn der Verlauf seine Grenzen erreicht oder geleert wird."
+text = "Legt neue Clips, die zu einer App oder einem Muster passen, in eine Gruppe, in der sie erhalten bleiben, auch wenn der Verlauf seine Grenzen erreicht oder geleert wird. Für einen Clip gilt die erste Regel, die passt, und eine neue steht an letzter Stelle."
 [help.clean-links]
 label = "Tracker beim Kopieren entfernen"
 text = "Entfernt bekannte Tracking-Parameter aus Links in dem reinen Text, den Hoardling speichert, und bewahrt das Original beim Clip auf. Ein normales Einfügen in anderen Apps ändert sich nur, wenn „Bereinigten Text überall verwenden“ eingeschaltet ist."
