@@ -1113,6 +1113,9 @@ export component EntryList inherits Part {
     in property <string> remove;
     // Why the last text was not taken.
     in property <string> refusal;
+    // Stands in its place when an entry was emptied, for example "Press Delete to remove it." No callback
+    // gets an empty text, so the screen cannot say it then.
+    in property <string> emptied;
     in property <bool> locked;
     // True if the text is taken. An empty one never gets here. The list shows its end after that, so
     // a new entry belongs there.
@@ -1128,6 +1131,8 @@ export component EntryList inherits Part {
     // The key that opened the line is still held, as far as anyone knows.
     property <bool> opening;
     property <string> was;
+    // Why the text that stands there was refused. Others may share the property.
+    property <string> said;
     property <Lately> lately;
     // Gone for a moment after it was used. The next entry moves up under the pointer, which may be in
     // the middle of a double click.
@@ -1176,17 +1181,16 @@ export component EntryList inherits Part {
     }
 
     function offer(text: string) -> bool {
-        if !root.adds {
-            return !text.is-empty && root.edited(root.current, root.was, text);
-        }
-        if text.is-empty {
+        if root.adds && text.is-empty {
             return true;
         }
-        if !root.added(text) {
-            return false;
+        let taken = !text.is-empty && (root.adds ? root.added(text) : root.edited(root.current, root.was, text));
+        if !taken {
+            root.said = text.is-empty && !root.emptied.is-empty ? root.emptied : root.refusal;
+        } else if root.adds {
+            root.show(root.entries.length - 1);
         }
-        root.show(root.entries.length - 1);
-        return true;
+        return taken;
     }
 
     // True if the list had to move for it.
@@ -1352,7 +1356,7 @@ export component EntryList inherits Part {
                 }
             }
 
-            if field.complains && root.adds && !root.refusal.is-empty: Refusal { note: root.refusal; }
+            if field.complains && root.adds && !root.said.is-empty: Refusal { note: root.said; }
 
             place := Rectangle {
                 height: root.view;
@@ -1390,7 +1394,7 @@ export component EntryList inherits Part {
                 }
             }
 
-            if field.complains && !root.adds && !root.refusal.is-empty: Refusal { note: root.refusal; }
+            if field.complains && !root.adds && !root.said.is-empty: Refusal { note: root.said; }
 
             if !root.held.is-empty: Held { text: root.held; }
         }

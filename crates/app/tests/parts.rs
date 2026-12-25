@@ -53,6 +53,7 @@ slint::slint! {
         in-out property <int> separator;
         in-out property <string> own;
         in property <string> refusal: "That is not a name.";
+        in property <string> emptied;
         in property <bool> takes-nothing: true;
         in property <bool> preselected;
         in property <bool> code;
@@ -168,6 +169,7 @@ slint::slint! {
                             add: root.add;
                             remove: root.remove;
                             refusal: root.refusal;
+                            emptied: root.emptied;
                             added(text) => { return root.add-entry(text); }
                             edited(index, was, text) => { return root.change-entry(index, was, text); }
                             removed(index, was) => { root.remove-entry(index, was); }
@@ -2139,6 +2141,40 @@ fn a_press_that_was_held_back_answers_no_new_question() {
             assert_eq!(pages.calls(), [call], "{before} and {after} ms");
         }
     }
+}
+
+#[test]
+fn an_emptied_entry_says_how_to_remove_it() {
+    let fixture = Fixture::new();
+    // Something else on the page was refused before, and the screen has one sentence for all.
+    fixture.sheet.set_refusal("That is no number.".into());
+    fixture
+        .sheet
+        .set_emptied("Press Delete to remove it.".into());
+    let empty = || {
+        fixture.press(Key::Return);
+        fixture.select_all();
+        fixture.press(Key::Backspace);
+        fixture.press(Key::Return);
+    };
+    fixture.go_to_entry(Some(0));
+    empty();
+    assert_eq!(fixture.notes(), ["Press Delete to remove it."]);
+    // The screen never gets it. It might take an empty entry for one to be dropped.
+    assert_eq!(fixture.calls(), [""; 0]);
+
+    // Another text is refused for a reason of its own.
+    fixture.type_text("bad");
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["change 0 KeePassXC.exe to bad"]);
+    assert_eq!(fixture.notes(), ["That is no number."]);
+    fixture.press(Key::Escape);
+
+    // A screen without the sentence shows what it showed before.
+    fixture.sheet.set_emptied("".into());
+    empty();
+    assert_eq!(fixture.notes(), ["That is no number."]);
+    assert_eq!(fixture.entries(), ["KeePassXC.exe", "mstsc.exe"]);
 }
 
 #[test]
