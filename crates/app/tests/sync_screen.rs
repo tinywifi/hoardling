@@ -1203,6 +1203,7 @@ fn pictures() {
             ("list-notice", SyncPage::List),
             ("list-empty", SyncPage::List),
             ("computer", SyncPage::Computer),
+            ("computer-end", SyncPage::Computer),
             ("forget", SyncPage::Forget),
             ("role", SyncPage::Role),
             ("offering", SyncPage::Offering),
@@ -1291,6 +1292,22 @@ fn pictures() {
             }
             fixture.show(page);
             settle(&screen);
+            if state == "computer-end" {
+                let pass = || {
+                    for _ in 0..12 {
+                        std::thread::sleep(Duration::from_millis(60));
+                        draw(&screen);
+                    }
+                };
+                // The page holds its top for a moment after it appeared.
+                pass();
+                screen.dispatch_event(WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(width / 2.0, height / 2.0),
+                    delta_x: 0.0,
+                    delta_y: -5000.0,
+                });
+                pass();
+            }
             save(&screen, folder.join(format!("{state}-{name}.png")));
             fixture.sheet.hide().unwrap();
         }

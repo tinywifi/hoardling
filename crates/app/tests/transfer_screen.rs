@@ -1020,6 +1020,9 @@ fn pictures() {
             let data = fixture.sheet.global::<Transfer>();
             let lang = &fixture.lang;
             match state {
+                "home" => {
+                    data.set_open_warning(lang.say("transfer.screen.readable", &[]).into());
+                }
                 "offer" => {
                     data.set_lines(strings([lang.say("transfer.offer-ditto", &[])]));
                     data.set_yes_help(words(lang, "import", ""));
@@ -1041,6 +1044,8 @@ fn pictures() {
                     let now = SystemTime::now();
                     let mut all = files(now);
                     all[1].clips = None;
+                    // Two of one minute.
+                    all[3].made = all[0].made;
                     let locked = |path: &Path| path.ends_with("hoardling-27.db");
                     let (lines, proposed, why) = backups(lang, all, now, locked, true);
                     fixture.lines.set_vec(lines);
@@ -1057,11 +1062,12 @@ fn pictures() {
                     }
                 }
                 "confirm" | "confirm-password" => {
-                    let restore = transfer_view::restore_list(
-                        lang,
-                        files(SystemTime::now()),
-                        SystemTime::now(),
-                    );
+                    let mut all = files(SystemTime::now());
+                    // A backup with an earlier password has no number of clips.
+                    if state == "confirm-password" {
+                        all[1].clips = None;
+                    }
+                    let restore = transfer_view::restore_list(lang, all, SystemTime::now());
                     data.set_lines(strings(transfer_view::restore_question(
                         lang,
                         &restore.rows[1],
