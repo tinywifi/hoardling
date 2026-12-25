@@ -258,6 +258,14 @@ const READY: [Ready; 10] = [
     clean("spaces", "\u{a0}", " ", "10\u{a0}000\u{a0}\u{20ac}"),
 ];
 
+/// Nobody would see the spaces at its ends.
+fn quoted(text: &str) -> String {
+    match text.trim() == text {
+        true => text.into(),
+        false => format!("\u{201c}{text}\u{201d}"),
+    }
+}
+
 fn say(lang: &Lang, key: &str) -> SharedString {
     say_with(lang, key, &[])
 }
@@ -727,11 +735,7 @@ impl Desk {
         let mut ready = READY.iter().filter(|ready| ready.list == list);
         match ready.find(|ready| ready.pattern == pattern) {
             Some(ready) => (say(&self.lang, &format!("ready-made.{}", ready.key)), false),
-            // Nobody would see the spaces at its ends.
-            None if pattern.trim() != pattern => {
-                (format!("\u{201c}{pattern}\u{201d}").into(), true)
-            }
-            None => (pattern.into(), true),
+            None => (quoted(pattern).into(), true),
         }
     }
 
@@ -746,11 +750,12 @@ impl Desk {
                 if rule.pattern.is_empty() {
                 } else if text.is_empty() {
                     parts.push(say(lang, "removed").to_string());
-                } else if text.trim().is_empty() {
+                } else if text.chars().all(|letter| letter == ' ') {
                     let spaces = text.chars().count() as u64;
                     parts.push(lang.count("rules-screen.spaces", spaces, &[]));
                 } else {
-                    parts.push(say_with(lang, "becomes", &[("text", text)]).to_string());
+                    let text = quoted(text);
+                    parts.push(say_with(lang, "becomes", &[("text", &text)]).to_string());
                 }
                 rule.app.as_ref()
             }
@@ -3197,6 +3202,15 @@ fn spaces_belong_to_a_pattern_and_not_to_a_name() {
         }))
     };
     assert_eq!(spaces(4), "becomes 4 spaces");
+    // Pasted with the end of its line, and with a space that somebody forgot.
+    for (replace, shown) in [("the\r ", "the\r "), (" the", " the"), ("\r", "\r")] {
+        let detail = desk.detail(&Rule::Clean(CleanReplace {
+            pattern: "teh".into(),
+            replace: replace.into(),
+            app: None,
+        }));
+        assert_eq!(detail, format!("becomes \u{201c}{shown}\u{201d}"));
+    }
     drop(desk);
 
     // The space at the end of a ready-made one survives a change.
