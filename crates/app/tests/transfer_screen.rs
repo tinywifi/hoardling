@@ -313,6 +313,8 @@ impl Fixture {
         self.sheet.invoke_open();
         wait(5);
         wait(5);
+        // Until the page can be answered.
+        wait(600);
     }
 
     fn press(&self, key: impl Into<SharedString>) {
@@ -634,6 +636,11 @@ fn restore_is_locked_for_a_backup_that_cannot_be_and_the_mark_stays() {
     fixture.press(Key::DownArrow);
     assert_eq!(button("Restore\u{2026}").accessible_enabled(), Some(false));
     fixture.press(Key::UpArrow);
+    // A held Enter asks nothing.
+    let text: SharedString = Key::Return.into();
+    send(&fixture.sheet, WindowEvent::KeyPressRepeated { text });
+    wait(5);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), [format!("ask {}", fixture.id(1))]);
     // After "Cancel" the mark is where it was, and not on the proposed one.
@@ -696,6 +703,9 @@ fn from_the_offer_to_the_question_the_focus_starts_again() {
     wait(5);
     wait(5);
     assert_eq!(fixture.focused(), "Cancel");
+    // A second Enter answers nothing that was not read.
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
 }
 
 fn regular(fixture: &Fixture, missing: bool) {

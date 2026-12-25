@@ -351,6 +351,8 @@ impl Fixture {
         self.sheet.invoke_open();
         wait(5);
         wait(5);
+        // Until the page can be answered.
+        wait(600);
     }
 
     fn id(&self, at: usize) -> String {
@@ -805,21 +807,84 @@ fn the_page_follows_the_mark() {
 fn a_low_window_shows_the_offer_and_a_notice_from_the_top() {
     let fixture = Fixture::new();
     offer(&fixture);
+    // Slint scrolls smoothly, so the time has to pass as it does for a person.
+    let show_slowly = |page| {
+        fixture.sheet.global::<Syncing>().set_page(page);
+        wait(1);
+        fixture.sheet.invoke_open();
+        for _ in 0..80 {
+            wait(10);
+        }
+    };
     fixture
         .sheet
         .window()
         .set_size(slint::LogicalSize::new(480.0, 178.0));
-    fixture.show(SyncPage::Offering);
-    wait(50);
+    show_slowly(SyncPage::Offering);
     let code = fixture.part(AccessibleRole::Text, "Code 4827 1930");
-    assert!(code.absolute_position().y >= 0.0, "{:?}", code.absolute_position());
+    assert!(
+        code.absolute_position().y >= 0.0,
+        "{:?}",
+        code.absolute_position()
+    );
 
     let notice = "STUDY-PC did not answer.";
     fixture.sheet.global::<Syncing>().set_notice(notice.into());
-    fixture.show(SyncPage::List);
-    wait(50);
+    show_slowly(SyncPage::List);
     let top = fixture.part(AccessibleRole::Switch, "Sync with your other computers");
-    assert!(top.absolute_position().y >= 0.0, "{:?}", top.absolute_position());
+    assert!(
+        top.absolute_position().y >= 0.0,
+        "{:?}",
+        top.absolute_position()
+    );
+}
+
+#[test]
+fn a_second_enter_answers_nothing_that_was_not_read() {
+    let fixture = Fixture::new();
+    let data = fixture.sheet.global::<Syncing>();
+    data.set_targets(model(targets(
+        &fixture.home.lang,
+        &fixture.home.peers,
+        &selection(),
+    )));
+    // As the app does: a pick that needs a question opens it at once.
+    let (sheet, calls) = (fixture.sheet.as_weak(), fixture.calls.clone());
+    data.on_pick(move |id| {
+        calls.borrow_mut().push(format!("pick {id}"));
+        let sheet = sheet.unwrap();
+        let data = sheet.global::<Syncing>();
+        data.set_asked(id);
+        data.set_warning("Check this clip before you send it.".into());
+        data.set_page(SyncPage::Warning);
+    });
+    fixture.show(SyncPage::SendTo);
+    fixture.press(Key::Return);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("pick {}", fixture.id(0))]);
+    wait(600);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["back"]);
+}
+
+#[test]
+fn the_page_follows_the_focus_down_and_up() {
+    let fixture = Fixture::new();
+    fixture.show(SyncPage::Computer);
+    let top = |role, name: &str| fixture.part(role, name).absolute_position().y;
+    for _ in 0..9 {
+        fixture.press(Key::Tab);
+        wait(600);
+    }
+    assert_eq!(fixture.focused(), "Forget a computer");
+    let forget = top(AccessibleRole::Button, "Forget a computer");
+    assert!(forget < 360.0, "{forget}");
+    for _ in 0..9 {
+        fixture.press(Key::Backtab);
+        wait(600);
+    }
+    let name = top(AccessibleRole::TextInput, "Name");
+    assert!(name >= 0.0, "{name}");
 }
 
 #[test]

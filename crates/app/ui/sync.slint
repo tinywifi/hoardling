@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Keys, Label, Notice, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Button, Calm, Keys, Label, Notice, QuietLabel, Switch, Table, TextLine } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 // Where the text of a page begins: where that of a clip does, or earlier in a narrow window, so
@@ -52,6 +52,10 @@ export component Page inherits Rectangle {
     public function reveal(y: length, height: length) {
         let top = y - self.absolute-position.y;
         let under = top + height - self.height;
+        if top < 0 || under > 0 {
+            // It was asked for, so it is not taken back.
+            settling.running = false;
+        }
         if top < 0 {
             view.content-y -= top;
         } else if under > 0 {
@@ -988,6 +992,7 @@ export component SyncScreen inherits Rectangle {
     // A page full of settings shows its descriptions in place.
     init => { Describe.in-place = Syncing.page == SyncPage.computer; }
     changed page => {
+        calm.restart();
         Describe.forget();
         Describe.in-place = Syncing.page == SyncPage.computer;
         if root.page != SyncPage.typing {
@@ -995,15 +1000,20 @@ export component SyncScreen inherits Rectangle {
         }
     }
 
-    if Syncing.page == SyncPage.off: Off { }
-    if Syncing.page == SyncPage.list: List { }
-    if Syncing.page == SyncPage.computer: Computer { }
-    if Syncing.page == SyncPage.forget: Forget { }
-    if Syncing.page == SyncPage.role: Role { }
-    if Syncing.page == SyncPage.offering: Offering { }
-    if Syncing.page == SyncPage.typing: Typing { }
-    if Syncing.page == SyncPage.message: Message { }
-    if Syncing.page == SyncPage.send-to: SendTo { }
-    if Syncing.page == SyncPage.warning: Warning { }
-    if Syncing.page == SyncPage.sending: Sending { }
+    // Nothing is confirmed for a moment after the page or its question has changed.
+    calm := Calm {
+        page: Syncing.message + Syncing.warning-to + Syncing.warning + Syncing.forget-question;
+
+        if Syncing.page == SyncPage.off: Off { }
+        if Syncing.page == SyncPage.list: List { }
+        if Syncing.page == SyncPage.computer: Computer { }
+        if Syncing.page == SyncPage.forget: Forget { }
+        if Syncing.page == SyncPage.role: Role { }
+        if Syncing.page == SyncPage.offering: Offering { }
+        if Syncing.page == SyncPage.typing: Typing { }
+        if Syncing.page == SyncPage.message: Message { }
+        if Syncing.page == SyncPage.send-to: SendTo { }
+        if Syncing.page == SyncPage.warning: Warning { }
+        if Syncing.page == SyncPage.sending: Sending { }
+    }
 }

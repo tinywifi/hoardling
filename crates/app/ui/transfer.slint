@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Choice, Keys, Label, Link, Number, QuietLabel, Switch } from "parts.slint";
+import { Button, Calm, Choice, Keys, Label, Link, Number, QuietLabel, Switch } from "parts.slint";
 import { Begin, Buttons, Column, Page, Words } from "sync.slint";
 import { Fade, ListView, ScrollMark } from "list.slint";
 
@@ -801,18 +801,24 @@ export component TransferScreen inherits Rectangle {
     // A page full of settings shows its descriptions in place.
     init => { Describe.in-place = Transfer.page == TransferPage.regular; }
     changed page => {
+        calm.restart();
         Describe.forget();
         Describe.in-place = Transfer.page == TransferPage.regular;
     }
 
-    if Transfer.page == TransferPage.home: Home { }
-    // One for each, so that the focus starts anew on the question.
-    if Transfer.page == TransferPage.offer: Ask { }
-    if Transfer.page == TransferPage.ask: Ask { }
-    if Transfer.page == TransferPage.running: Running { }
-    if Transfer.page == TransferPage.message: Message { }
-    if Transfer.page == TransferPage.export: Export { }
-    if Transfer.page == TransferPage.restore: Restore { }
-    if Transfer.page == TransferPage.confirm: Confirm { }
-    if Transfer.page == TransferPage.regular: Regular { }
+    // Nothing is confirmed for a moment after the page or its question has changed.
+    calm := Calm {
+        page: Transfer.said;
+
+        if Transfer.page == TransferPage.home: Home { }
+        // One for each, so that the focus starts anew on the question.
+        if Transfer.page == TransferPage.offer: Ask { }
+        if Transfer.page == TransferPage.ask: Ask { }
+        if Transfer.page == TransferPage.running: Running { }
+        if Transfer.page == TransferPage.message: Message { }
+        if Transfer.page == TransferPage.export: Export { }
+        if Transfer.page == TransferPage.restore: Restore { }
+        if Transfer.page == TransferPage.confirm: Confirm { }
+        if Transfer.page == TransferPage.regular: Regular { }
+    }
 }
