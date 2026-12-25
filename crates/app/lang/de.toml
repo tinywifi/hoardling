@@ -35,7 +35,7 @@ last = "Dort, wo es zuletzt war"
 
 [say.choice.open-on]
 newest = "Der neueste Clip"
-last = "Der zuletzt benutzte Clip oder die zuletzt benutzte Gruppe"
+last = "Zuletzt benutzt: Clip oder Gruppe"
 
 [say.choice.enter-does]
 paste = "Einfügen"
@@ -72,7 +72,7 @@ files = "Dateien"
 other = "Andere Clips"
 every = "Wie oft"
 folder = "Ordner"
-keep = "Aufbewahrte Sicherungen"
+keep = "Anzahl Sicherungen"
 
 [say.note]
 not-measured = "noch nicht gemessen"
@@ -87,8 +87,11 @@ scripts-off = "Wirkt nicht, solange „Skripte“ ausgeschaltet ist."
 programs-off = "Wirkt nicht, solange „Skripte dürfen Programme starten“ ausgeschaltet ist."
 sync-off = "Wirkt nicht, solange „Mit Ihren anderen Computern synchronisieren“ ausgeschaltet ist."
 nothing-cleans = "Wirkt nicht, solange „Tracker beim Kopieren entfernen“, „Leerzeilen beim Kopieren entfernen“ und „Leerzeichen am Zeilenende beim Kopieren entfernen“ ausgeschaltet sind und „Text beim Kopieren ersetzen“ leer ist."
-own-screen = "{setting} wird auf einem eigenen Bildschirm geändert."
+own-screen = "{setting}: Das wird in einer eigenen Ansicht geändert."
 no-parts = "{setting} hat keine Teile."
+out-of-range = "{setting}: Bitte eine ganze Zahl von {min} bis {max} eingeben."
+out-of-range-or-none = "{setting}: Bitte eine ganze Zahl von {min} bis {max} eingeben, oder 0 für keine Grenze."
+backups-range = "{setting}: Die Anzahl der Sicherungen muss zwischen {min} und {max} liegen."
 
 [help.paste]
 label = "Einfügen"

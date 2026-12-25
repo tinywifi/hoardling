@@ -227,17 +227,12 @@ fn parts(table: &InlineTable, lang: &Lang) -> Vec<Field> {
             },
             (Some(text), None) => Part::Text(text.to_string()),
             (None, _) => {
-                // The number of backups has its own range; every other number is an age.
-                let keep = name == "keep";
+                let (min, max, zero_means_none) = part_range(name);
                 Part::Number {
                     value: settings::number(value).unwrap_or(0).min(help::NO_LIMIT),
-                    min: 1,
-                    max: if keep {
-                        settings::MOST_BACKUPS
-                    } else {
-                        help::NO_LIMIT
-                    },
-                    zero_means_none: !keep,
+                    min,
+                    max,
+                    zero_means_none,
                 }
             }
         };
@@ -248,6 +243,48 @@ fn parts(table: &InlineTable, lang: &Lang) -> Vec<Field> {
         }
     };
     table.iter().map(part).collect()
+}
+
+/// The bounds of a number in a table, and whether 0 means no limit.
+fn part_range(name: &str) -> (u32, u32, bool) {
+    // The number of backups has its own range; every other number is an age.
+    if name == "keep" {
+        (1, settings::MOST_BACKUPS, false)
+    } else {
+        (1, help::NO_LIMIT, true)
+    }
+}
+
+// Checked here, because `settings.rs` can only say it in English.
+fn check_range(control: Control, new: &New, label: &str, lang: &Lang) -> Result<(), String> {
+    let (n, (min, max, zero_means_none), backups) = match (control, new) {
+        (
+            Control::Number {
+                min,
+                max,
+                zero_means_none,
+            },
+            New::Number(n),
+        ) => (*n, (min, max, zero_means_none), false),
+        (_, New::Part(name, new)) => match **new {
+            New::Number(n) => (n, part_range(name), name == "keep"),
+            _ => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    if (i64::from(min)..=i64::from(max)).contains(&n) || (zero_means_none && n == 0) {
+        return Ok(());
+    }
+    let key = if backups {
+        "note.backups-range"
+    } else if zero_means_none {
+        "note.out-of-range-or-none"
+    } else {
+        "note.out-of-range"
+    };
+    let (min, max) = (min.to_string(), max.to_string());
+    let values = [("setting", label), ("min", &min), ("max", &max)];
+    Err(lang.say(key, &values))
 }
 
 fn position(names: &[&str], name: &str) -> usize {
@@ -328,6 +365,7 @@ pub fn change(settings: &Settings, id: &str, new: New, lang: &Lang) -> Result<Se
     if screen(id).is_some() {
         return Err(about_setting("note.own-screen"));
     }
+    check_range(entry.control, &new, label, lang)?;
     let value = match new {
         New::Part(name, new) => {
             let Some(Value::InlineTable(mut table)) = settings.get(id) else {
@@ -364,11 +402,7 @@ fn plain_value(new: New) -> Option<Value> {
 fn sentence(why: &str, key: &str, label: &str) -> String {
     let said = match why.strip_prefix(key) {
         Some(rest) => match rest.strip_prefix('.') {
-            // The only part whose key says nothing to a person.
-            Some(part) => match part.strip_prefix("keep ") {
-                Some(rest) => format!("{label}: the number of backups to keep {rest}"),
-                None => format!("{label}: {part}"),
-            },
+            Some(part) => format!("{label}: {part}"),
             None => format!("{label}{rest}"),
         },
         None => why.to_string(),
@@ -892,7 +926,7 @@ mod tests {
         assert_eq!(choices[0].label, "Neben der Einfügemarke");
         let backup = fields(&list, "scheduled-backup");
         let labels: Vec<_> = backup.iter().map(|f| f.label.as_str()).collect();
-        assert_eq!(labels, ["Wie oft", "Ordner", "Aufbewahrte Sicherungen"]);
+        assert_eq!(labels, ["Wie oft", "Ordner", "Anzahl Sicherungen"]);
         let Part::Choice { choices, .. } = &backup[0].part else {
             panic!("no choice");
         };
@@ -923,6 +957,8 @@ mod tests {
                 }
             }
         }
+        // German words that are the same as the English ones.
+        let same = ["part.text"];
         // Every note is written out in full above the tests, so none can be left out here.
         let code = include_str!("settings_view.rs");
         let code = code.split("#[cfg(test)]").next().unwrap();
@@ -931,7 +967,11 @@ mod tests {
         assert!(keys.iter().filter(|k| k.starts_with("note.")).count() > 10);
         for key in &keys {
             assert!(english().say(key, &[]) != *key, "no English for say.{key}");
-            assert!(german().say(key, &[]) != *key, "nothing for say.{key}");
+            let translated = german().say(key, &[]) != english().say(key, &[]);
+            assert!(
+                translated || same.contains(&key.as_str()),
+                "no German for say.{key}"
+            );
         }
     }
 
@@ -1018,13 +1058,35 @@ mod tests {
     fn a_wrong_value_is_explained_with_the_translated_label() {
         let settings = Settings::default();
         let refused = |id, new| change(&settings, id, new, &german()).unwrap_err();
-        assert_eq!(
-            refused("row-height", New::Number(11)),
-            "Zeilenhöhe must be a whole number from 1 to 10."
-        );
+        let part = |name: &str, n| New::Part(name.to_string(), Box::new(New::Number(n)));
+        for (id, new, want) in [
+            (
+                "row-height",
+                New::Number(11),
+                "Zeilenhöhe: Bitte eine ganze Zahl von 1 bis 10 eingeben.",
+            ),
+            (
+                "max-clips",
+                New::Number(-1),
+                "Anzahl der Clips: Bitte eine ganze Zahl von 1 bis 2147483647 eingeben, oder 0 für keine Grenze.",
+            ),
+            (
+                "kind-limits",
+                part("image", -1),
+                "Grenzen nach Art: Bitte eine ganze Zahl von 1 bis 2147483647 eingeben, oder 0 für keine Grenze.",
+            ),
+            (
+                "scheduled-backup",
+                part("keep", 101),
+                "Regelmäßig sichern: Die Anzahl der Sicherungen muss zwischen 1 und 100 liegen.",
+            ),
+        ] {
+            assert_eq!(refused(id, new), want, "{id}");
+        }
+        assert!(change(&settings, "max-clips", New::Number(0), &german()).is_ok());
         assert_eq!(
             refused("keys", New::Switch(true)),
-            "Tasten im Fenster wird auf einem eigenen Bildschirm geändert."
+            "Tasten im Fenster: Das wird in einer eigenen Ansicht geändert."
         );
         let part = New::Part("x".to_string(), Box::new(New::Number(1)));
         assert_eq!(
