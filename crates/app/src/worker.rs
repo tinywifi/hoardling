@@ -376,7 +376,13 @@ impl<F: Fn(Reply)> Worker<F> {
                 deleted.ok_or_else(not_done)?.map(drop).map_err(text)
             }
             Job::With(work) => {
-                let call = work(self.store.as_mut().ok_or_else(not_done)?);
+                // It may be about the last copy.
+                self.save();
+                let store = self.store.as_mut().ok_or_else(not_done)?;
+                let call = work(store);
+                if store.take_cleared() {
+                    self.unsaved.clear();
+                }
                 // It does not say what it did.
                 self.look_for_deleted();
                 self.tidy.apply_limits(Instant::now() + self.pace.idle);
@@ -1081,6 +1087,33 @@ mod tests {
         }
         let back = with(&jobs, |store| store.undo_delete().unwrap());
         assert_eq!(back, None);
+    }
+
+    #[test]
+    fn a_copy_that_waits_for_another_program_is_saved_before_other_work() {
+        let (_dir, path, store) = store_with(&[]);
+        let jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        jobs.send(copy("one")).unwrap();
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 0);
+        other.execute_batch("COMMIT").unwrap();
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 1);
+    }
+
+    #[test]
+    fn a_copy_from_before_the_history_was_cleared_does_not_come_back() {
+        let (_dir, path, store) = store_with(&[]);
+        let jobs = spawn(store, &Settings::default(), |_| {}).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        jobs.send(copy("secret")).unwrap();
+        with(&jobs, move |store| {
+            other.execute_batch("COMMIT").unwrap();
+            store.clear_history().unwrap();
+        });
+        thread::sleep(2 * TRY_AGAIN);
+        assert_eq!(with(&jobs, |store| store.clips().unwrap()), 0);
     }
 
     #[test]

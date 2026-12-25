@@ -35,7 +35,14 @@ impl Store {
             ))?
             .execute([step])?;
         tx.commit()?;
+        self.cleared = true;
         Ok(deleted)
+    }
+
+    /// Whether `clear_history` has run since the last call. A copy from before it that is not in the
+    /// history yet must not get there any more.
+    pub fn take_cleared(&mut self) -> bool {
+        std::mem::take(&mut self.cleared)
     }
 
     /// How many clips there are, without the deleted ones.
