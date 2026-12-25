@@ -2,20 +2,20 @@
 #![allow(deprecated)]
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use hoardling::help::{self, Cost};
 use hoardling::lang::Lang;
 use hoardling::transfer_view::{self, BackupFile, Failure, Form, Import, Source};
-use hoardling_core::transform::timestamp;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
 use slint::{
-    ComponentHandle, Model, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel, SharedString, VecModel,
+    ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
+    SharedString, VecModel,
 };
 
 slint::slint! {
@@ -97,53 +97,83 @@ fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     model(items.into_iter().map(SharedString::from).collect())
 }
 
-/// Nothing gives the offset of the computer or the way a language writes a date yet. This is the
-/// stand-in of the pictures: one hour east of Greenwich.
-fn when(made: SystemTime) -> SharedString {
+/// Nothing gives the offset of the computer yet. This is the stand-in: one hour east of Greenwich.
+fn when(lang: &Lang, made: SystemTime) -> SharedString {
     let since = made.duration_since(SystemTime::UNIX_EPOCH).unwrap();
-    timestamp(since.as_millis() as i64, 60).into()
+    lang.moment(since.as_millis() as i64, 60).into()
 }
 
-/// The short form of the reason that `restore_list` gives.
-fn hint(lang: &Lang, why: &str) -> String {
-    let key = ["newest", "newest-with-clips", "before-loss"]
-        .into_iter()
-        .find(|key| lang.say(&format!("transfer.restore.{key}"), &[]) == why)
-        .unwrap();
+/// The short form of the reason that `restore_list` gives, if it proposes one.
+fn hint(lang: &Lang, reason: &str) -> String {
+    let key = reason.rsplit('.').next().unwrap();
     lang.say(&format!("transfer.screen.hint-{key}"), &[])
 }
 
-/// The rows of `restore_list`. Whether one is encrypted the logic does not say yet.
+/// The rows of `restore_list`, the place of the proposed one and what stands above the list.
+/// `encrypted` says whether a key file lies beside a backup, which `BackupFile` will say itself.
 fn backups(
     lang: &Lang,
     files: Vec<BackupFile>,
     now: SystemTime,
-    encrypted: bool,
+    encrypted: impl Fn(&Path) -> bool,
+    history_encrypted: bool,
 ) -> (Vec<BackupLine>, i32, String) {
     let restore = transfer_view::restore_list(lang, files, now);
+    let proposed = restore.proposed;
     let lines = restore
         .rows
         .iter()
         .enumerate()
-        .map(|(at, row)| BackupLine {
-            id: row.file.path.to_string_lossy().as_ref().into(),
-            age: row.age.as_str().into(),
-            when: when(row.file.made),
-            hint: if restore.proposed == Some(at) {
-                hint(lang, &restore.why).into()
-            } else {
-                SharedString::new()
-            },
-            note: match row.file.clips {
-                Some(_) => format!("{} \u{b7} {}", row.clips, row.size).into(),
-                None => row.clips.as_str().into(),
-            },
-            opens: row.file.clips.is_some(),
-            encrypted,
+        .map(|(at, row)| {
+            let locked = encrypted(&row.file.path);
+            let size = || format!("{} \u{b7} {}", row.clips, row.size);
+            let (note, opens) = match row.file.clips {
+                // Made with an earlier password, or it would have opened.
+                None if locked => (lang.say("transfer.screen.needs-password", &[]), true),
+                None => (row.clips.clone(), false),
+                Some(_) if history_encrypted && !locked => {
+                    (lang.say("transfer.screen.not-encrypted", &[]), false)
+                }
+                Some(_) => (size(), true),
+            };
+            let why = proposed == Some(at) && opens;
+            BackupLine {
+                id: row.file.path.to_string_lossy().as_ref().into(),
+                age: row.age.as_str().into(),
+                when: when(lang, row.file.made),
+                hint: if why {
+                    hint(lang, restore.reason).into()
+                } else {
+                    SharedString::new()
+                },
+                reason: if why {
+                    restore.why.as_str().into()
+                } else {
+                    SharedString::new()
+                },
+                note: note.into(),
+                opens,
+                encrypted: locked,
+            }
         })
         .collect();
-    let proposed = restore.proposed.map_or(-1, |at| at as i32);
-    (lines, proposed, restore.why)
+    // The reason of the proposed row stands on that row, and nothing above the list.
+    let on_its_row = proposed.is_some() && restore.why == lang.say(restore.reason, &[]);
+    let why = if on_its_row {
+        String::new()
+    } else {
+        restore.why
+    };
+    (lines, proposed.map_or(-1, |at| at as i32), why)
+}
+
+/// What the app answers to `backup-place`.
+fn place(lines: &Rc<VecModel<BackupLine>>) -> impl Fn(SharedString) -> i32 + 'static {
+    let lines = lines.clone();
+    move |id| {
+        let at = lines.iter().position(|line| line.id == id);
+        at.map_or(-1, |at| at as i32)
+    }
 }
 
 fn texts(sheet: &Sheet, lang: &Lang) {
@@ -225,10 +255,11 @@ impl Fixture {
         let sheet = Sheet::new().unwrap();
         texts(&sheet, &lang);
         let data = sheet.global::<Transfer>();
-        let (lines, proposed, why) =
-            backups(&lang, files(SystemTime::now()), SystemTime::now(), false);
+        let now = SystemTime::now();
+        let (lines, proposed, why) = backups(&lang, files(now), now, |_| false, false);
         let lines = Rc::new(VecModel::from(lines));
         data.set_backups(lines.clone().into());
+        data.on_backup_place(place(&lines));
         data.set_proposed(proposed);
         data.set_why(why.into());
 
@@ -416,6 +447,10 @@ fn running_work_shows_how_far_it_is_and_can_be_cancelled() {
     fixture.press(Key::Return);
     fixture.press(Key::Escape);
     assert_eq!(fixture.calls(), ["cancel", "cancel"]);
+    fixture.sheet.global::<Transfer>().set_stopping(true);
+    wait(5);
+    let cancel = &fixture.all(AccessibleRole::Button)[0];
+    assert_eq!(cancel.accessible_enabled(), Some(false));
 }
 
 fn done() -> Import {
@@ -481,9 +516,10 @@ fn a_backup_is_chosen_by_its_path_and_a_broken_one_cannot_be() {
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[2].accessible_enabled(), Some(false));
     let description = rows[0].accessible_description().unwrap();
-    assert!(description.ends_with("newest that opens"), "{description}");
+    assert!(description.contains("newest"), "{description}");
+    assert!(description.ends_with(&fixture.id(0)), "{description}");
     let description = rows[2].accessible_description().unwrap();
-    assert!(description.ends_with("cannot be opened"), "{description}");
+    assert!(description.contains("cannot be opened"), "{description}");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), [format!("ask {}", fixture.id(0))]);
     fixture.press(Key::DownArrow);
@@ -529,21 +565,23 @@ fn only_the_backups_in_view_are_built_and_the_marked_one_stays_in_view() {
 fn restoring_is_asked_and_never_the_default() {
     let fixture = Fixture::new();
     let data = fixture.sheet.global::<Transfer>();
+    // A file that was chosen is not the marked backup.
     data.set_marked("D:/Backups/a.db".into());
+    data.set_asked("E:/chosen.db".into());
     fixture.show(TransferPage::Confirm);
     assert_eq!(fixture.focused(), "Cancel");
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["back"]);
     fixture.press(Key::Tab);
     fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), ["restore D:/Backups/a.db []"]);
+    assert_eq!(fixture.calls(), ["restore E:/chosen.db []"]);
 }
 
 #[test]
 fn an_encrypted_backup_asks_for_the_password_and_never_reads_it_out() {
     let fixture = Fixture::new();
     let data = fixture.sheet.global::<Transfer>();
-    data.set_marked("D:/Backups/a.db".into());
+    data.set_asked("D:/Backups/a.db".into());
     data.set_password_needed(true);
     fixture.show(TransferPage::Confirm);
     assert_eq!(fixture.focused(), "Password from that time");
@@ -558,6 +596,103 @@ fn an_encrypted_backup_asks_for_the_password_and_never_reads_it_out() {
     fixture.press(Key::Tab);
     fixture.press(Key::Return);
     assert_eq!(fixture.calls(), ["restore D:/Backups/a.db [horse]"]);
+    // The field is empty now, so nothing is sent and the field gets the focus.
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    assert_eq!(fixture.focused(), "Password from that time");
+
+    // While it runs, nothing on the page does anything, Esc neither.
+    data.set_restoring(true);
+    for _ in 0..2 {
+        fixture.press(Key::Tab);
+        fixture.press(Key::Return);
+    }
+    fixture.press(Key::Escape);
+    fixture.press(Key::Escape);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    data.set_password_wrong("That is not the password.".into());
+    data.set_restoring(false);
+    wait(5);
+    assert_eq!(fixture.focused(), "Password from that time");
+}
+
+#[test]
+fn restore_is_locked_for_a_backup_that_cannot_be_and_the_mark_stays() {
+    let fixture = Fixture::new();
+    fixture.show(TransferPage::Restore);
+    let button = |name: &str| {
+        fixture
+            .all(AccessibleRole::Button)
+            .into_iter()
+            .find(|button| button.accessible_label().is_some_and(|label| label == name))
+            .unwrap()
+    };
+    fixture.press(Key::DownArrow);
+    fixture.press(Key::DownArrow);
+    assert_eq!(button("Restore\u{2026}").accessible_enabled(), Some(false));
+    fixture.press(Key::UpArrow);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("ask {}", fixture.id(1))]);
+    // After "Cancel" the mark is where it was, and not on the proposed one.
+    fixture.show(TransferPage::Confirm);
+    fixture.show(TransferPage::Restore);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("ask {}", fixture.id(1))]);
+}
+
+#[test]
+fn a_late_list_marks_the_proposed_backup_wherever_it_was_scrolled_to() {
+    let fixture = Fixture::new();
+    let first = fixture.lines.row_data(0).unwrap();
+    while fixture.lines.row_count() > 0 {
+        fixture.lines.remove(0);
+    }
+    let data = fixture.sheet.global::<Transfer>();
+    data.set_proposed(150);
+    fixture.show(TransferPage::Restore);
+    for n in 0..200 {
+        let mut line = first.clone();
+        line.id = format!("D:/Backups/{n}.db").into();
+        fixture.lines.push(line);
+    }
+    wait(5);
+    wait(5);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["ask D:/Backups/150.db"]);
+    // Scrolled out of view, and a newer one arrives: Enter still asks about the marked one.
+    let position = LogicalPosition::new(300.0, 100.0);
+    send(
+        &fixture.sheet,
+        WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y: 100_000.0,
+        },
+    );
+    wait(1000);
+    let mut newer = first.clone();
+    newer.id = "D:/Backups/newer.db".into();
+    fixture.lines.insert(0, newer);
+    wait(5);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["ask D:/Backups/150.db"]);
+}
+
+#[test]
+fn from_the_offer_to_the_question_the_focus_starts_again() {
+    let fixture = Fixture::new();
+    ask(&fixture, Source::Ditto, Some(3_412));
+    fixture.show(TransferPage::Offer);
+    fixture.press(Key::Tab);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), ["yes"]);
+    fixture
+        .sheet
+        .global::<Transfer>()
+        .set_page(TransferPage::Ask);
+    wait(5);
+    wait(5);
+    assert_eq!(fixture.focused(), "Cancel");
 }
 
 fn regular(fixture: &Fixture, missing: bool) {
@@ -566,7 +701,13 @@ fn regular(fixture: &Fixture, missing: bool) {
     data.set_every(2);
     data.set_folder("E:\\Backups\\Hoardling".into());
     data.set_keep(5);
-    let (lines, ..) = backups(lang, files(SystemTime::now()), SystemTime::now(), false);
+    let (lines, ..) = backups(
+        lang,
+        files(SystemTime::now()),
+        SystemTime::now(),
+        |_| false,
+        false,
+    );
     let values = [
         ("age", lines[0].age.as_str()),
         ("clips", &lang.count("clips", 2_140, &[])),

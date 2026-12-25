@@ -18,6 +18,8 @@ export struct BackupLine {
     note: string,
     // Why this one is proposed. Empty for the others.
     hint: string,
+    // The whole sentence behind the hint, for a screen reader, which also reads the path.
+    reason: string,
     opens: bool,
     // It needs the password from that time.
     encrypted: bool,
@@ -44,6 +46,8 @@ export global Transfer {
 
     // What the page says, one sentence or two in each line.
     in property <[string]> lines;
+    // A question has at most four lines. This is all of them, for a screen reader.
+    out property <string> said: root.lines[0] + " " + root.lines[1] + " " + root.lines[2] + " " + root.lines[3];
     in property <Help> yes-help;
     in property <Help> no-help;
     // No label: the import needs no such choice.
@@ -69,12 +73,18 @@ export global Transfer {
     // Restore. `why` says why none can be restored. The proposed one says why on its row.
     in property <Help> backups-help;
     in property <[BackupLine]> backups;
+    // The place of an id in them, or less than 0.
+    pure callback backup-place(id: string) -> int;
     // The place of the backup that is marked at first.
     in property <int> proposed;
     in property <string> why;
     in property <Help> other-file-help;
     in property <Help> choose-help;
-    // The question is in `lines`.
+    // The question is in `lines`, and this is the one backup or file it is about.
+    in property <string> asked;
+    // The restore runs, and nothing on the page does anything.
+    in property <bool> restoring;
+    in property <string> restoring-words;
     in property <Help> password-help;
     in property <string> password-wrong;
     in property <bool> password-needed;
@@ -86,6 +96,8 @@ export global Transfer {
     in property <int> every;
     in property <Help> folder-help;
     in property <string> folder;
+    // Who can read the backups. Empty while the history is encrypted.
+    in property <string> open-warning;
     in property <Help> keep-help;
     in property <int> keep;
     in property <string> keep-limits;
@@ -118,7 +130,12 @@ export global Transfer {
 }
 
 component Lines inherits VerticalLayout {
-    for line in Transfer.lines: Words { text: line; }
+    in property <bool> live;
+
+    for line in Transfer.lines: Words {
+        text: line;
+        live: root.live;
+    }
 }
 
 component Section inherits VerticalLayout {
@@ -184,6 +201,8 @@ component Home inherits Page {
 
 // The offer at the first start, and what an import will take over.
 component Ask inherits Page {
+    from-top: true;
+
     Begin {
         ask: Transfer.opens;
         go => { no.focus(); }
@@ -205,11 +224,13 @@ component Ask inherits Page {
     Buttons {
         no := Button {
             help: Transfer.no-help;
+            accessible-description: Transfer.said + (Transfer.other-help.label.is-empty ? "" : " " + Transfer.other-warning);
             chosen => { Transfer.no(); }
         }
 
         Button {
             help: Transfer.yes-help;
+            primary: true;
             chosen => { Transfer.yes(); }
         }
     }
@@ -247,6 +268,7 @@ component Running inherits Page {
     Buttons {
         cancel := Button {
             help: Transfer.cancel-help;
+            accessible-description: Transfer.said;
             locked: Transfer.stopping;
             chosen => { Transfer.cancel(); }
         }
@@ -259,7 +281,7 @@ component Message inherits Page {
         go => { done.focus(); }
     }
 
-    Lines { }
+    Lines { live: true; }
 
     Buttons {
         done := Button {
@@ -299,6 +321,7 @@ component Export inherits Page {
 
         Button {
             help: Transfer.write-help;
+            primary: true;
             chosen => { Transfer.write(); }
         }
     }
@@ -308,20 +331,21 @@ component Export inherits Page {
 component Backups inherits Described {
     property <int> current;
     property <length> column: Column.start(self.width);
-
+    // Enter does nothing for a moment after the marked backup went away.
+    property <bool> paused;
     property <int> count: Transfer.backups.length;
+    property <bool> astray: root.count > 0 && (root.current >= root.count || Transfer.backups[root.current].id != Transfer.marked);
+    // The marked one cannot be restored.
+    out property <bool> locked: root.current < root.count && !Transfer.backups[root.current].opens;
 
-    // Marks the proposed one and brings it into view.
+    // Keeps the mark where it was, or puts it on the proposed one, and brings it into view.
     public function start() {
-        root.mark(Transfer.proposed);
+        let found = Transfer.marked == "" ? -1 : Transfer.backup-place(Transfer.marked);
+        root.mark(found >= 0 ? found : Transfer.proposed);
     }
 
     public function pick-marked() {
         root.pick();
-    }
-
-    changed count => {
-        root.current = max(0, min(root.current, root.count - 1));
     }
 
     help: Transfer.backups-help;
@@ -333,30 +357,65 @@ component Backups inherits Described {
     accessible-role: list;
     accessible-label: root.help.label;
     accessible-description: root.spoken;
-    accessible-item-count: Transfer.backups.length;
+    accessible-item-count: root.count;
     accessible-delegate-focus: root.current;
 
-    function mark(index: int) {
-        root.current = max(0, min(index, Transfer.backups.length - 1));
-        if root.current < Transfer.backups.length {
-            Transfer.marked = Transfer.backups[root.current].id;
-        }
+    function bring() {
         let top = root.current * Theme.row;
         // As little as it takes to bring the whole row into view.
         let low = max(-top, rows.visible-height - top - Theme.row);
         rows.content-y = min(0, clamp(rows.content-y, -top, low));
     }
 
+    function mark(index: int) {
+        if root.count > 0 {
+            root.current = max(0, min(index, root.count - 1));
+            Transfer.marked = Transfer.backups[root.current].id;
+            root.bring();
+        }
+    }
+
+    function settle() {
+        if !root.astray {
+            return;
+        }
+        if Transfer.marked == "" {
+            root.mark(Transfer.proposed);
+            return;
+        }
+        let found = Transfer.marked == "" ? -1 : Transfer.backup-place(Transfer.marked);
+        if found >= 0 && found < root.count && Transfer.backups[found].id == Transfer.marked {
+            root.current = found;
+            return;
+        }
+        // It is gone, and the mark goes to its neighbour.
+        root.paused = Transfer.marked != "";
+        root.current = max(0, min(root.current, root.count - 1));
+        Transfer.marked = Transfer.backups[root.current].id;
+    }
+
     function pick() {
-        if root.current < Transfer.backups.length && Transfer.backups[root.current].opens {
+        root.settle();
+        if !root.paused && root.current < root.count && Transfer.backups[root.current].opens {
             Transfer.marked = Transfer.backups[root.current].id;
             Transfer.ask-restore(Transfer.marked);
         }
     }
 
+    changed astray => { root.settle(); }
+
+    Timer {
+        interval: 500ms;
+        running: root.paused;
+        triggered => { root.paused = false; }
+    }
+
     scope := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
+            root.settle();
+            // As many as are in view, less one to go on from.
+            let jump = max(1, floor(rows.visible-height / Theme.row) - 1);
             if Keys.press(event) {
                 if !event.repeat {
                     root.pick();
@@ -365,6 +424,14 @@ component Backups inherits Described {
                 root.mark(root.current - 1);
             } else if event.text == Key.DownArrow && Keys.alone(event) {
                 root.mark(root.current + 1);
+            } else if event.text == Key.PageUp && Keys.alone(event) {
+                root.mark(root.current - jump);
+            } else if event.text == Key.PageDown && Keys.alone(event) {
+                root.mark(root.current + jump);
+            } else if event.text == Key.Home && Keys.alone(event) {
+                root.mark(0);
+            } else if event.text == Key.End && Keys.alone(event) {
+                root.mark(root.count - 1);
             } else {
                 return reject;
             }
@@ -376,32 +443,13 @@ component Backups inherits Described {
             for backup[index] in Transfer.backups: line := Rectangle {
                 property <bool> chosen: index == root.current;
                 property <bool> lit: self.chosen && scope.has-focus;
-                property <bool> mine: backup.id == Transfer.marked;
-
-                property <int> at: index;
-
-                init => {
-                    if self.mine {
-                        root.current = index;
-                    }
-                }
-                changed at => {
-                    if self.mine {
-                        root.current = index;
-                    }
-                }
-                changed mine => {
-                    if self.mine {
-                        root.current = index;
-                    }
-                }
 
                 width: rows.visible-width;
                 height: Theme.row;
 
                 accessible-role: list-item;
                 accessible-label: backup.age;
-                accessible-description: backup.when + ", " + backup.note + (backup.hint.is-empty ? "" : ", " + backup.hint);
+                accessible-description: backup.when + ", " + backup.note + (backup.reason.is-empty ? "" : ", " + backup.reason) + ", " + backup.id;
                 accessible-enabled: backup.opens;
                 accessible-item-index: index;
                 accessible-item-selectable: true;
@@ -479,6 +527,7 @@ component Restore inherits Rectangle {
 
     Begin {
         ask: Transfer.opens;
+        empty: Transfer.backups.length == 0;
         go => {
             if Transfer.backups.length > 0 {
                 list.start();
@@ -493,12 +542,15 @@ component Restore inherits Rectangle {
         padding-top: Theme.gap;
         padding-bottom: Theme.gap;
 
-        if Transfer.proposed < 0: VerticalLayout {
+        if !Transfer.why.is-empty: VerticalLayout {
             vertical-stretch: 0;
             padding-left: root.inset;
             padding-right: Theme.rail;
 
-            Words { text: Transfer.why; }
+            Words {
+                text: Transfer.why;
+                live: true;
+            }
         }
 
         list := Backups {
@@ -530,6 +582,8 @@ component Restore inherits Rectangle {
 
                 if Transfer.backups.length > 0: Button {
                     help: Transfer.choose-help;
+                    primary: true;
+                    locked: list.locked;
                     chosen => { list.pick-marked(); }
                 }
             }
@@ -597,6 +651,16 @@ component Password inherits Described {
 }
 
 component Confirm inherits Page {
+    from-top: true;
+    property <bool> restoring: Transfer.restoring;
+
+    // After a wrong password the field is where to go on, not the button.
+    changed restoring => {
+        if !root.restoring && !Transfer.password-wrong.is-empty {
+            password.focus();
+        }
+    }
+
     Begin {
         ask: Transfer.opens;
         go => {
@@ -614,21 +678,39 @@ component Confirm inherits Page {
         visible: Transfer.password-needed;
         height: Transfer.password-needed ? Theme.row : 0;
         help: Transfer.password-help;
+        accessible-description: Transfer.said;
     }
 
-    if !Transfer.password-wrong.is-empty: Words { text: Transfer.password-wrong; }
+    if !Transfer.password-wrong.is-empty: Words {
+        text: Transfer.password-wrong;
+        ink: Theme.wrong;
+        live: true;
+    }
+
+    if Transfer.restoring: Words {
+        text: Transfer.restoring-words;
+        live: true;
+    }
 
     Buttons {
         cancel := Button {
             help: Transfer.cancel-help;
+            accessible-description: Transfer.said;
+            locked: Transfer.restoring;
             chosen => { Transfer.back(); }
         }
 
         Button {
             help: Transfer.restore-now-help;
+            primary: true;
+            locked: Transfer.restoring;
             chosen => {
-                Transfer.restore(Transfer.marked, Transfer.password-needed ? password.text : "");
-                password.text = "";
+                if Transfer.password-needed && password.text.is-empty {
+                    password.focus();
+                } else {
+                    Transfer.restore(Transfer.asked, Transfer.password-needed ? password.text : "");
+                    password.text = "";
+                }
             }
         }
     }
@@ -640,7 +722,11 @@ component Regular inherits Page {
         go => { every.focus(); }
     }
 
-    if !Transfer.problem.is-empty: Words { text: Transfer.problem; }
+    if !Transfer.problem.is-empty: Words {
+        text: Transfer.problem;
+        ink: Theme.wrong;
+        live: true;
+    }
 
     every := Choice {
         help: Transfer.every-help;
@@ -651,9 +737,16 @@ component Regular inherits Page {
 
     Link {
         help: Transfer.folder-help;
-        state: Transfer.folder;
         opened => { Transfer.choose-folder(); }
     }
+
+    // On a line of its own, so that the whole path can be read.
+    Words {
+        text: Transfer.folder;
+        ink: Theme.quiet;
+    }
+
+    if !Transfer.open-warning.is-empty: Words { text: Transfer.open-warning; }
 
     Number {
         help: Transfer.keep-help;
@@ -686,6 +779,8 @@ export component TransferScreen inherits Rectangle {
     public function escape() -> bool {
         if Transfer.page == TransferPage.home {
             return false;
+        } else if Transfer.page == TransferPage.confirm && Transfer.restoring {
+            return true;
         } else if Transfer.page == TransferPage.running {
             Transfer.cancel();
         } else if Transfer.page == TransferPage.ask || Transfer.page == TransferPage.offer {
@@ -707,7 +802,9 @@ export component TransferScreen inherits Rectangle {
     }
 
     if Transfer.page == TransferPage.home: Home { }
-    if Transfer.page == TransferPage.offer || Transfer.page == TransferPage.ask: Ask { }
+    // One for each, so that the focus starts anew on the question.
+    if Transfer.page == TransferPage.offer: Ask { }
+    if Transfer.page == TransferPage.ask: Ask { }
     if Transfer.page == TransferPage.running: Running { }
     if Transfer.page == TransferPage.message: Message { }
     if Transfer.page == TransferPage.export: Export { }

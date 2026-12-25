@@ -100,6 +100,7 @@ fn rows(lang: &Lang, peers: &Peers, reach: &Reach, now: SystemTime) -> Vec<SyncR
             id: row.id.to_string().into(),
             title: row.name.into(),
             note: row.reached.into(),
+            off: false,
             below: format!("{} {}", row.sends, row.accepts).into(),
         })
         .collect()
@@ -139,6 +140,7 @@ fn targets(lang: &Lang, peers: &Peers, clips: &[Selected]) -> Vec<SyncRow> {
             id: target.id.to_string().into(),
             title: target.name.into(),
             note: SharedString::new(),
+            off: target.blocked.is_some(),
             below: target
                 .blocked
                 .or(target.left_out)
@@ -146,6 +148,15 @@ fn targets(lang: &Lang, peers: &Peers, clips: &[Selected]) -> Vec<SyncRow> {
                 .into(),
         })
         .collect()
+}
+
+/// What the app answers to `computer-place` and `target-place`.
+fn place(rows: &Rc<VecModel<SyncRow>>) -> impl Fn(SharedString) -> i32 + 'static {
+    let rows = rows.clone();
+    move |id| {
+        let at = rows.iter().position(|row| row.id == id);
+        at.map_or(-1, |at| at as i32)
+    }
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -277,6 +288,8 @@ impl Fixture {
             home.now,
         )));
         data.set_computers(rows.clone().into());
+        data.on_computer_place(place(&rows));
+        data.set_asked(home.ids[0].to_string().into());
         data.set_computer(computer(
             &home.lang,
             &home.peers,
@@ -498,25 +511,22 @@ fn a_computer_has_a_switch_for_each_kind_and_forgetting_is_not_easy() {
     fixture.show(SyncPage::Computer);
     let id = fixture.id(0);
     assert_eq!(fixture.focused(), "Name");
+    for (label, call) in [
+        ("Text", "SendText false"),
+        ("Images", "SendImages false"),
+        ("Files", "SendFiles true"),
+        ("Send every copy", "EveryCopy false"),
+        ("Text", "ReceiveText false"),
+        ("Images", "ReceiveImages false"),
+        ("Files", "ReceiveFiles false"),
+    ] {
+        fixture.press(Key::Tab);
+        assert_eq!(fixture.focused(), label);
+        fixture.press(" ");
+        assert_eq!(fixture.calls(), [format!("switch {id} {call}")]);
+    }
     fixture.press(Key::Tab);
-    fixture.press(" ");
-    assert_eq!(fixture.calls(), [format!("switch {id} SendText false")]);
-    let passed: Vec<String> = (0..7)
-        .map(|_| {
-            fixture.press(Key::Tab);
-            fixture.focused()
-        })
-        .collect();
-    let all = [
-        "Images",
-        "Files",
-        "Send every copy",
-        "Text",
-        "Images",
-        "Files",
-        "Back",
-    ];
-    assert_eq!(passed, all);
+    assert_eq!(fixture.focused(), "Back");
     fixture.press(Key::Tab);
     assert_eq!(fixture.focused(), "Forget a computer");
     fixture.press(Key::Return);
@@ -672,6 +682,9 @@ fn send_to_names_what_stays_and_esc_cancels_a_send() {
     assert_eq!(fixture.calls(), [format!("pick {}", fixture.id(0))]);
     assert_eq!(data.get_marked_target(), fixture.id(0).as_str());
 
+    // The question is about one computer, wherever the mark is by now.
+    data.set_asked(fixture.id(1).into());
+    data.set_warning_to("Send to STUDY-PC".into());
     data.set_warning("Check this clip before you send it.".into());
     fixture.show(SyncPage::Warning);
     assert_eq!(fixture.focused(), "Cancel");
@@ -679,7 +692,7 @@ fn send_to_names_what_stays_and_esc_cancels_a_send() {
     assert_eq!(fixture.calls(), ["back"]);
     fixture.press(Key::Tab);
     fixture.press(Key::Return);
-    assert_eq!(fixture.calls(), [format!("anyway {}", fixture.id(0))]);
+    assert_eq!(fixture.calls(), [format!("anyway {}", fixture.id(1))]);
 
     let sending = sync_view::sending(
         &fixture.home.lang,
@@ -691,6 +704,107 @@ fn send_to_names_what_stays_and_esc_cancels_a_send() {
     fixture.show(SyncPage::Sending);
     fixture.press(Key::Escape);
     assert_eq!(fixture.calls(), ["cancel-send"]);
+}
+
+/// Enter held down, as the system repeats it.
+fn hold(fixture: &Fixture) {
+    let text: SharedString = Key::Return.into();
+    send(
+        &fixture.sheet,
+        WindowEvent::KeyPressRepeated { text: text.clone() },
+    );
+    wait(5);
+}
+
+#[test]
+fn the_mark_belongs_to_its_computer_and_a_gone_one_holds_enter() {
+    let fixture = Fixture::new();
+    fixture.show(SyncPage::List);
+    fixture.press(Key::DownArrow);
+    hold(&fixture);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    // Back from the page of a computer.
+    fixture.show(SyncPage::Computer);
+    fixture.show(SyncPage::List);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("open {}", fixture.id(1))]);
+
+    // Another model with one more in front.
+    let mut all: Vec<SyncRow> = fixture.rows.iter().collect();
+    let mut new = all[0].clone();
+    new.id = "new".into();
+    all.insert(0, new);
+    let rows = Rc::new(VecModel::from(all));
+    let data = fixture.sheet.global::<Syncing>();
+    data.on_computer_place(place(&rows));
+    data.set_computers(rows.clone().into());
+    wait(5);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("open {}", fixture.id(1))]);
+
+    // The marked one goes: the mark takes its neighbour, and Enter waits.
+    rows.remove(2);
+    wait(5);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    wait(600);
+    fixture.press(Key::Return);
+    assert_eq!(fixture.calls(), [format!("open {}", fixture.id(2))]);
+}
+
+#[test]
+fn a_list_that_comes_late_gets_the_focus() {
+    let fixture = Fixture::new();
+    let rows: Vec<SyncRow> = fixture.rows.iter().collect();
+    while fixture.rows.row_count() > 0 {
+        fixture.rows.remove(0);
+    }
+    fixture.show(SyncPage::List);
+    for row in rows {
+        fixture.rows.push(row);
+    }
+    wait(5);
+    wait(5);
+    assert_eq!(fixture.focused(), "Paired computers");
+    while fixture.rows.row_count() > 0 {
+        fixture.rows.remove(0);
+    }
+    wait(5);
+    wait(5);
+    assert_eq!(fixture.focused(), "Pair a computer");
+}
+
+#[test]
+fn the_page_follows_the_mark() {
+    let fixture = Fixture::new();
+    let row = fixture.rows.row_data(0).unwrap();
+    for n in 0..20 {
+        let mut row = row.clone();
+        row.id = format!("{n}").into();
+        row.title = format!("Computer {n}").into();
+        fixture.rows.push(row);
+    }
+    fixture.show(SyncPage::List);
+    let in_view = |name: &str| {
+        let row = fixture.part(AccessibleRole::ListItem, name);
+        let top = row.absolute_position().y;
+        let height = fixture.sheet.window().size().height as f32;
+        top >= 0.0 && top + row.size().height <= height
+    };
+    fixture.press(Key::End);
+    assert!(in_view("Computer 19"));
+    fixture.press(Key::Home);
+    assert!(in_view("Mira's MacBook Air"));
+}
+
+#[test]
+fn a_typed_code_is_not_kept() {
+    let fixture = Fixture::new();
+    fixture.show(SyncPage::Typing);
+    let data = fixture.sheet.global::<Syncing>();
+    data.set_code("48271930".into());
+    fixture.show(SyncPage::List);
+    assert_eq!(data.get_code(), "");
 }
 
 struct Screen(Rc<MinimalSoftwareWindow>);

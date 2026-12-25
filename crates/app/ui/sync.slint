@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Keys, Label, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Button, Keys, Label, Notice, QuietLabel, Switch, Table, TextLine } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 // Where the text of a page begins: where that of a clip does, or earlier in a narrow window, so
@@ -15,6 +15,8 @@ export global Column {
 export component Words inherits VerticalLayout {
     in property <string> text;
     in property <color> ink: Theme.text;
+    // For what happened, not for a question and not for what always stands there.
+    in property <bool> live;
 
     vertical-stretch: 0;
     padding: Theme.gap;
@@ -25,6 +27,7 @@ export component Words inherits VerticalLayout {
         text: root.text;
         color: root.ink;
         wrap: word-wrap;
+        accessible-live-region: root.live ? polite : off;
     }
 }
 
@@ -41,18 +44,30 @@ export component Buttons inherits HorizontalLayout {
 // goes on below.
 export component Page inherits Rectangle {
     property <int> at: Describe.subject.id;
+    // It starts at its top, wherever the focus starts.
+    in property <bool> from-top;
+    property <bool> arrived;
 
-    changed at => {
-        if Describe.for-pointer || self.at == 0 {
-            return;
-        }
-        let top = Describe.subject.y - self.absolute-position.y;
-        let under = top + Describe.subject.height - self.height;
+    // Brings a part of the page into view, given where it is in the window.
+    public function reveal(y: length, height: length) {
+        let top = y - self.absolute-position.y;
+        let under = top + height - self.height;
         if top < 0 {
             view.content-y -= top;
         } else if under > 0 {
             view.content-y -= min(under, top);
         }
+    }
+
+    changed at => {
+        if Describe.for-pointer || self.at == 0 {
+            return;
+        }
+        if root.from-top && !root.arrived {
+            root.arrived = true;
+            return;
+        }
+        root.reveal(Describe.subject.y, Describe.subject.height);
     }
 
     view := Flickable {
@@ -92,11 +107,14 @@ export component Page inherits Rectangle {
 // Puts the focus where a page starts, when it appears and when the frame asks again.
 export component Begin inherits Rectangle {
     in property <int> ask;
+    // Of the list the page is about.
+    in property <bool> empty;
     callback go();
 
     width: 0;
     height: 0;
     changed ask => { later.running = true; }
+    changed empty => { later.running = true; }
 
     later := Timer {
         interval: 1ms;
@@ -113,6 +131,8 @@ export struct SyncRow {
     title: string,
     note: string,
     below: string,
+    // It cannot be chosen, and `below` says why.
+    off: bool,
 }
 
 // Computers, one under the other. The list has the focus, and the arrows move in it.
@@ -122,11 +142,19 @@ component Computers inherits Described {
     in property <bool> opens-page;
     // How far a row reaches to the left of the controls, as a row of the list of clips does.
     in property <length> hang;
-    // The id of the marked row, so that the mark stays on its computer when the list changes.
+    // The id of the marked row. The mark belongs to it, wherever the row goes.
     in-out property <string> marked;
+    // The place of an id in the rows, or less than 0.
+    callback place(id: string) -> int;
     callback picked(id: string);
+    // Where the marked row is in the window, so that the page can bring it into view.
+    callback shown(y: length, height: length);
 
     property <int> current;
+    // Enter does nothing for a moment after the marked computer went away.
+    property <bool> paused;
+    property <int> count: root.rows.length;
+    property <bool> astray: root.count > 0 && (root.current >= root.count || root.rows[root.current].id != root.marked);
 
     names-itself: true;
     focused: scope.has-focus;
@@ -139,30 +167,49 @@ component Computers inherits Described {
     accessible-item-count: root.rows.length;
     accessible-delegate-focus: root.current;
 
+    function settle() {
+        if !root.astray {
+            return;
+        }
+        let found = root.marked == "" ? -1 : root.place(root.marked);
+        if found >= 0 && found < root.count && root.rows[found].id == root.marked {
+            root.current = found;
+            return;
+        }
+        // It is gone, and the mark goes to its neighbour.
+        root.paused = root.marked != "";
+        root.current = max(0, min(root.current, root.count - 1));
+        root.marked = root.rows[root.current].id;
+    }
+
     function mark(index: int) {
-        root.current = max(0, min(index, root.rows.length - 1));
-        if root.current < root.rows.length {
+        if root.count > 0 {
+            root.current = max(0, min(index, root.count - 1));
             root.marked = root.rows[root.current].id;
         }
     }
 
     function pick() {
-        if root.current < root.rows.length {
-            root.picked(root.rows[root.current].id);
+        root.settle();
+        if !root.paused && root.current < root.count && !root.rows[root.current].off {
+            root.marked = root.rows[root.current].id;
+            root.picked(root.marked);
         }
     }
 
-    property <int> count: root.rows.length;
+    changed astray => { root.settle(); }
+    init => { root.settle(); }
 
-    changed rows => { root.mark(root.current); }
-    changed count => {
-        root.current = max(0, min(root.current, root.count - 1));
+    Timer {
+        interval: 500ms;
+        running: root.paused;
+        triggered => { root.paused = false; }
     }
-    init => { root.mark(0); }
 
     scope := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
+            root.settle();
             if Keys.press(event) {
                 if !event.repeat {
                     root.pick();
@@ -171,6 +218,14 @@ component Computers inherits Described {
                 root.mark(root.current - 1);
             } else if event.text == Key.DownArrow && Keys.alone(event) {
                 root.mark(root.current + 1);
+            } else if event.text == Key.PageUp && Keys.alone(event) {
+                root.mark(root.current - 5);
+            } else if event.text == Key.PageDown && Keys.alone(event) {
+                root.mark(root.current + 5);
+            } else if event.text == Key.Home && Keys.alone(event) {
+                root.mark(0);
+            } else if event.text == Key.End && Keys.alone(event) {
+                root.mark(root.count - 1);
             } else {
                 return reject;
             }
@@ -181,32 +236,19 @@ component Computers inherits Described {
         VerticalLayout {
             for row[index] in root.rows: line := Rectangle {
                 property <bool> chosen: index == root.current && scope.has-focus;
-                property <bool> mine: row.id == root.marked;
-                property <color> ink: self.chosen ? Theme.on-accent : Theme.text;
+                property <color> ink: self.chosen ? Theme.on-accent : row.off ? Theme.quiet : Theme.text;
                 property <color> faint: self.chosen ? Theme.on-accent : Theme.quiet;
 
-                // The place of the row, which changes when one before it comes or goes.
-                property <int> at: index;
-
-                init => {
-                    if self.mine {
-                        root.current = index;
-                    }
-                }
-                changed at => {
-                    if self.mine {
-                        root.current = index;
-                    }
-                }
-                changed mine => {
-                    if self.mine {
-                        root.current = index;
+                changed chosen => {
+                    if self.chosen {
+                        root.shown(self.absolute-position.y, self.height);
                     }
                 }
 
                 accessible-role: list-item;
                 accessible-label: row.title;
                 accessible-description: row.below + " " + row.note;
+                accessible-enabled: !row.off;
                 accessible-item-index: index;
                 accessible-item-selectable: true;
                 accessible-item-selected: index == root.current;
@@ -340,6 +382,7 @@ export global Syncing {
     in property <Help> sync-help;
 
     // The list.
+    pure callback computer-place(id: string) -> int;
     in property <string> notice;
     // No label: no button.
     in property <Help> folder-help;
@@ -359,6 +402,8 @@ export global Syncing {
     in property <[Help]> receive-kinds;
     in property <Help> forget-help;
     in property <string> forget-question;
+    // The one computer a question is about, set together with its text.
+    in property <string> asked;
     in property <Help> forget-yes-help;
     in property <Help> cancel-help;
     in property <Help> back-help;
@@ -397,6 +442,9 @@ export global Syncing {
     in property <Help> target-help;
     // `below` says what of the selection stays here.
     in property <[SyncRow]> targets;
+    pure callback target-place(id: string) -> int;
+    // "Send to {name}", above the warning.
+    in property <string> warning-to;
     in property <string> warning;
     in property <Help> anyway-help;
     in property <string> sending;
@@ -429,6 +477,8 @@ export global Syncing {
 }
 
 component Off inherits Page {
+    from-top: true;
+
     Begin {
         ask: Syncing.opens;
         go => { turn.focus(); }
@@ -446,6 +496,7 @@ component Off inherits Page {
 component List inherits Page {
     Begin {
         ask: Syncing.opens;
+        empty: Syncing.computers.length == 0;
         go => {
             if Syncing.computers.length > 0 {
                 computers.focus();
@@ -461,7 +512,10 @@ component List inherits Page {
         edited(on) => { Syncing.turn(on); }
     }
 
-    if !Syncing.notice.is-empty: Words { text: Syncing.notice; }
+    if !Syncing.notice.is-empty: Notice {
+        text: Syncing.notice;
+        fresh: true;
+    }
 
     if !Syncing.folder-help.label.is-empty: Buttons {
         padding-top: 0;
@@ -481,12 +535,15 @@ component List inherits Page {
         opens-page: true;
         hang: Column.start(root.width) - 2 * Theme.gap;
         marked <=> Syncing.marked;
+        place(id) => { return Syncing.computer-place(id); }
         picked(id) => { Syncing.open-computer(id); }
+        shown(y, height) => { root.reveal(y, height); }
     }
 
     Buttons {
         pair := Button {
             help: Syncing.pair-help;
+            primary: true;
             chosen => { Syncing.pair(); }
         }
     }
@@ -574,13 +631,16 @@ component Computer inherits Page {
         }
 
         Button {
-            help: Syncing.forget-help;
+            help: { label: Syncing.forget-help.label, cost: Syncing.forget-help.cost };
+            accessible-description: Syncing.forget-help.description;
             chosen => { Syncing.ask-forget(Syncing.computer.id); }
         }
     }
 }
 
 component Forget inherits Page {
+    from-top: true;
+
     Begin {
         ask: Syncing.opens;
         go => { cancel.focus(); }
@@ -591,12 +651,13 @@ component Forget inherits Page {
     Buttons {
         cancel := Button {
             help: Syncing.cancel-help;
+            accessible-description: Syncing.forget-question;
             chosen => { Syncing.back(); }
         }
 
         Button {
             help: Syncing.forget-yes-help;
-            chosen => { Syncing.forget(Syncing.computer.id); }
+            chosen => { Syncing.forget(Syncing.asked); }
         }
     }
 }
@@ -628,6 +689,8 @@ component Role inherits Page {
 }
 
 component Offering inherits Page {
+    from-top: true;
+
     Begin {
         ask: Syncing.opens;
         go => { cancel.focus(); }
@@ -705,6 +768,7 @@ component Offering inherits Page {
     Buttons {
         cancel := Button {
             help: Syncing.cancel-help;
+            accessible-description: Syncing.offer-hint + " " + Syncing.offer-waiting;
             chosen => { Syncing.back(); }
         }
     }
@@ -719,6 +783,7 @@ component Wrong inherits VerticalLayout {
 
     Label {
         text: root.text;
+        color: Theme.wrong;
         wrap: word-wrap;
         horizontal-alignment: right;
         accessible-live-region: polite;
@@ -775,6 +840,7 @@ component Typing inherits Page {
 
         Button {
             help: Syncing.join-help;
+            primary: true;
             locked: Syncing.join-locked;
             chosen => { Syncing.join(); }
         }
@@ -787,7 +853,10 @@ component Message inherits Page {
         go => { done.focus(); }
     }
 
-    Words { text: Syncing.message; }
+    Words {
+        text: Syncing.message;
+        live: true;
+    }
 
     Buttons {
         done := Button {
@@ -805,6 +874,7 @@ component Message inherits Page {
 component SendTo inherits Page {
     Begin {
         ask: Syncing.opens;
+        empty: Syncing.targets.length == 0;
         go => {
             if Syncing.targets.length > 0 {
                 targets.focus();
@@ -816,15 +886,15 @@ component SendTo inherits Page {
 
     if Syncing.targets.length == 0: Words { text: Syncing.empty; }
 
-    if Syncing.targets.length == 0: VerticalLayout { }
-
     targets := Computers {
         visible: Syncing.targets.length > 0;
         help: Syncing.target-help;
         rows: Syncing.targets;
         hang: Column.start(root.width) - 2 * Theme.gap;
         marked <=> Syncing.marked-target;
+        place(id) => { return Syncing.target-place(id); }
         picked(id) => { Syncing.pick(id); }
+        shown(y, height) => { root.reveal(y, height); }
     }
 
     Buttons {
@@ -838,22 +908,27 @@ component SendTo inherits Page {
 }
 
 component Warning inherits Page {
+    from-top: true;
+
     Begin {
         ask: Syncing.opens;
         go => { cancel.focus(); }
     }
+
+    Words { text: Syncing.warning-to; }
 
     Words { text: Syncing.warning; }
 
     Buttons {
         cancel := Button {
             help: Syncing.cancel-help;
+            accessible-description: Syncing.warning-to + ". " + Syncing.warning;
             chosen => { Syncing.back(); }
         }
 
         Button {
             help: Syncing.anyway-help;
-            chosen => { Syncing.send-anyway(Syncing.marked-target); }
+            chosen => { Syncing.send-anyway(Syncing.asked); }
         }
     }
 }
@@ -869,6 +944,7 @@ component Sending inherits Page {
     Buttons {
         cancel := Button {
             help: Syncing.cancel-help;
+            accessible-description: Syncing.sending;
             chosen => { Syncing.cancel-send(); }
         }
     }
@@ -899,6 +975,9 @@ export component SyncScreen inherits Rectangle {
     changed page => {
         Describe.forget();
         Describe.in-place = Syncing.page == SyncPage.computer;
+        if root.page != SyncPage.typing {
+            Syncing.code = "";
+        }
     }
 
     if Syncing.page == SyncPage.off: Off { }
