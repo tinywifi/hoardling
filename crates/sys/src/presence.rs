@@ -1,8 +1,8 @@
 //! Keeps the key of an encrypted history so that the system gives it back only after it saw the
 //! person: with Touch ID on a Mac, with Windows Hello on Windows, which takes the PIN as well.
 //!
-//! A question can stay open for minutes and there is no way to take it back, so none of this
-//! belongs on the thread of the window or of the store, and quitting does not wait for it.
+//! A question can stay open for minutes and nothing here closes it, so none of this belongs on the
+//! thread of the window or of the store, and quitting does not wait for it.
 use std::fmt;
 use std::num::NonZeroIsize;
 use std::sync::{Mutex, TryLockError};
