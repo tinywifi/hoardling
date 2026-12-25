@@ -23,7 +23,8 @@ use crate::{
 use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
-    Blocked, Error, Event, Pasted, Platform, session_end, utc_offset_minutes, wake,
+    Blocked, Error, Event, Pasted, Platform, double_click_time, session_end, utc_offset_minutes,
+    wake,
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
 use slint::platform::Key;
@@ -77,7 +78,7 @@ const OBEY_WAIT: Duration = Duration::from_secs(5);
 /// would break off after every key.
 const SAY_MATCHES: Duration = Duration::from_millis(500);
 
-/// How long a second Enter or click can still be meant for what stood there before.
+/// At least so long a second Enter or click can still be meant for what stood there before.
 const SETTLING: Duration = Duration::from_millis(500);
 
 /// Until then a window that was closed opens again at once. After it the memory counts for more.
@@ -906,7 +907,8 @@ impl View {
         frame.set_shown(going.to);
         frame.set_turn(format!("{:?} {}", going.to, self.turns.get()).into());
         if self.is_open() {
-            self.settling.start(TimerMode::SingleShot, SETTLING, || {});
+            self.settling
+                .start(TimerMode::SingleShot, settling_time(), || {});
             self.show_keys(&window);
         }
     }
@@ -1593,6 +1595,10 @@ fn language(settings: &Settings) -> Arc<Lang> {
     Arc::new(Lang::new(&settings.language, &ui_languages()))
 }
 
+fn settling_time() -> Duration {
+    SETTLING.max(double_click_time())
+}
+
 /// What the window shows of the settings whatever is in it.
 fn dress(window: &MainWindow, settings: &Settings) {
     window.global::<Theme>().set_wanted(match settings.theme {
@@ -1600,6 +1606,9 @@ fn dress(window: &MainWindow, settings: &Settings) {
         settings::Theme::Light => ColorScheme::Light,
         settings::Theme::Dark => ColorScheme::Dark,
     });
+    let pause = settling_time().as_millis();
+    let describe = window.global::<Describe>();
+    describe.set_pause(pause.try_into().unwrap_or(i64::MAX));
     window.set_settings(cues::key_hint("settings", "", &settings.keys));
     window.set_row_keys(cues::row_keys(&settings.keys));
 }
