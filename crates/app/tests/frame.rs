@@ -18,7 +18,7 @@ use hoardling::{
 };
 use hoardling::{SettingsSection, help::Control};
 use hoardling_core::Store;
-use hoardling_sys::Event;
+use hoardling_sys::{Event, Platform};
 use i_slint_backend_testing::mock_elapsed_time;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, VecModel};
@@ -671,6 +671,30 @@ fn the_hotkey_brings_a_screen_to_the_front_that_is_behind() {
     assert_eq!(app.calls("remember_target"), ["come_forward"]);
     app.view.on_event(HOTKEY);
     assert!(!app.view.is_open());
+}
+
+#[test]
+fn a_clip_goes_into_the_app_that_was_used_last() {
+    let app = App::open_with(&["one"]);
+    let page = probe(&app);
+    // The person works in another app while the screen stays open behind it, and comes back.
+    app.activate(false);
+    app.fake.put_in_front(Some(2));
+    app.view.on_front();
+    assert_eq!(*page.news.borrow(), [News::Front]);
+    app.activate(true);
+    app.go(Screen::Clips);
+    pause();
+    app.press(Key::Return);
+    app.until("the paste", |app| app.pastes() == 1);
+    let used_last = app.fake.target();
+    app.fake.remember_target();
+    assert_eq!(used_last, app.fake.target());
+
+    // Nobody can come back to a window that is closed.
+    app.fake.put_in_front(Some(3));
+    app.view.on_front();
+    assert_eq!(app.fake.target(), used_last);
 }
 
 #[test]

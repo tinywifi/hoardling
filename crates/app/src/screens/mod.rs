@@ -36,7 +36,7 @@ pub enum News {
     Settings,
     Clips,
     Hotkeys,
-    /// Another app came to the front, or ours came back.
+    /// Another app came to the front, or ours came back. Also comes right after the window has opened.
     Front,
 }
 

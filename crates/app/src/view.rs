@@ -27,7 +27,7 @@ use crate::{
 use hoardling_core::{ClipId, Kind, Row, Store};
 use hoardling_sys::language::ui_languages;
 use hoardling_sys::{
-    Blocked, Error, Event, Pasted, Platform, double_click_time, notice, session_end,
+    Blocked, Error, Event, Pasted, Platform, double_click_time, front, notice, session_end,
     utc_offset_minutes, wake,
 };
 use slint::language::{ColorScheme, KeyboardModifiers};
@@ -210,6 +210,7 @@ pub struct View {
     /// Gets something once the history is closed.
     ended: Receiver<()>,
     watches: RefCell<Option<(session_end::Watch, wake::Watch)>>,
+    front: RefCell<Option<front::Watch>>,
     /// It stays for a while after it was closed.
     window: RefCell<Option<MainWindow>>,
     put_away: Timer,
@@ -336,6 +337,7 @@ impl View {
             clipboard,
             ended,
             watches: RefCell::default(),
+            front: RefCell::default(),
             window: RefCell::default(),
             put_away: Timer::default(),
             size: Cell::default(),
@@ -579,6 +581,31 @@ impl View {
             Err(e) => self.tell(&sentence(&format!(
                 "Hoardling cannot tell when the computer sleeps or shuts down, so hotkeys may stop working after sleep, and a copy made right before the end can be lost: {e}"
             ))),
+        }
+    }
+
+    /// Asks the system to tell which app is in front.
+    pub fn watch_the_front(self: &Rc<Self>) {
+        let view = Rc::downgrade(self);
+        let changed = move |_| {
+            if let Some(view) = view.upgrade() {
+                (view.post)(Box::new(|view| view.on_front()));
+            }
+        };
+        match front::watch(Box::new(changed)) {
+            Ok(watch) => drop(self.front.replace(Some(watch))),
+            Err(e) => self.tell(&sentence(&format!(
+                "Hoardling cannot tell which app is in front. After its settings were open, a clip can go into the app that was used before them: {e}"
+            ))),
+        }
+    }
+
+    /// Another app came to the front, or ours came back. A screen stays open meanwhile, and the next clip is
+    /// for the app that was used last.
+    pub fn on_front(self: &Rc<Self>) {
+        if self.is_open() {
+            self.platform.remember_target();
+            self.follow(News::Front);
         }
     }
 
