@@ -1,6 +1,7 @@
 use hoardling_core::lock::{
     DbKey, Found, LockError, change_password, clean_up, decrypt, encrypt, hold_lock, is_encrypted,
-    login_blob, plain_copy, set_login_blob, unlock, unlock_with_login,
+    login_blob, plain_copy, presence_blob, set_login_blob, set_presence_blob, unlock,
+    unlock_with_login,
 };
 use rusqlite::{Connection, ErrorCode};
 use std::fs::{self, File};
@@ -452,6 +453,69 @@ fn both_ways_unlock() {
 }
 
 #[test]
+fn the_line_for_the_person_stands_beside_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, key) = encrypted(dir.path());
+    // A key file from before there was this line.
+    assert_eq!(presence_blob(&db).unwrap(), None);
+    set_presence_blob(&db, None).unwrap();
+
+    set_login_blob(&db, Some(b"from the login")).unwrap();
+    set_presence_blob(&db, Some(&[0, 255, 16])).unwrap();
+    assert_eq!(presence_blob(&db).unwrap().unwrap(), [0, 255, 16]);
+    set_presence_blob(&db, Some(b"from the person")).unwrap();
+    assert_eq!(presence_blob(&db).unwrap().unwrap(), b"from the person");
+    assert_eq!(login_blob(&db).unwrap().unwrap(), b"from the login");
+    assert_whole(&db, Some(&unlock_with_login(&db, key.bytes()).unwrap()));
+
+    change_password(&db, &key, "another").unwrap();
+    assert_eq!(presence_blob(&db).unwrap().unwrap(), b"from the person");
+
+    set_presence_blob(&db, None).unwrap();
+    assert_eq!(presence_blob(&db).unwrap(), None);
+    assert_eq!(login_blob(&db).unwrap().unwrap(), b"from the login");
+    assert!(unlock(&db, "another").is_ok());
+
+    set_presence_blob(&db, Some(b"from the person")).unwrap();
+    decrypt(&db, &key).unwrap();
+    assert!(matches!(presence_blob(&db), Err(LockError::KeyFileMissing)));
+    encrypt(&db, PASSWORD).unwrap();
+    assert_eq!(presence_blob(&db).unwrap(), None);
+}
+
+#[test]
+fn a_damaged_line_for_the_person_leaves_the_password_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    let file = dir.path().join("h.db.key");
+    let whole = fs::read_to_string(&file).unwrap();
+    for damaged in ["presence 0g", "presence 012", "presence \u{e4}"] {
+        fs::write(&file, format!("{whole}{damaged}\n")).unwrap();
+        assert!(
+            matches!(presence_blob(&db), Err(LockError::KeyFileDamaged)),
+            "{damaged}"
+        );
+        assert!(unlock(&db, PASSWORD).is_ok());
+    }
+    set_presence_blob(&db, None).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), whole);
+}
+
+// Otherwise the file would be too long to be read again, with the password in it.
+#[test]
+fn the_longest_lines_fit_into_the_key_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _) = encrypted(dir.path());
+    set_login_blob(&db, Some(&[1; 16 * 1024])).unwrap();
+    set_presence_blob(&db, Some(&[2; 8 * 1024])).unwrap();
+    assert!(unlock(&db, PASSWORD).is_ok());
+    for refused in [&[2; 8 * 1024 + 1][..], &[]] {
+        assert!(set_presence_blob(&db, Some(refused)).is_err());
+    }
+    assert_eq!(presence_blob(&db).unwrap().unwrap(), [2; 8 * 1024]);
+}
+
+#[test]
 fn backup_stays_encrypted() {
     let dir = tempfile::tempdir().unwrap();
     let (db, key) = encrypted(dir.path());
@@ -521,6 +585,7 @@ fn only_one_works_on_a_history() {
         decrypt(&db, &key),
         change_password(&db, &key, "another"),
         set_login_blob(&db, Some(b"from the login")),
+        set_presence_blob(&db, Some(b"from the person")),
     ];
     for result in refused {
         assert!(matches!(result, Err(LockError::InUse)), "{result:?}");
