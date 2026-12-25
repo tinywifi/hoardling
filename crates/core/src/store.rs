@@ -32,10 +32,10 @@ const INDEX_GIVEN_UP: i64 = i64::MAX - 2;
 const INDEX_FILLED: i64 = 0;
 // The value of SCRUB_KEY for which the whole index was last rewritten.
 const REWRITTEN_KEY: &str = "rewritten";
-// There once a free page could not be given back, because SQLite would have to
-// move a damaged page for it. From then on free pages stay in the file, and
-// this is the value of SCRUB_KEY for which they were last overwritten.
-const STUCK_KEY: &str = "stuck";
+// Set when the index was filled again without clips that could not be read.
+const GAPS_KEY: &str = "gaps";
+// Set for good when damage keeps `compact` from doing all of its work.
+const DAMAGED_KEY: &str = "damaged";
 const FREE_PAGES_PER_DELETE: u32 = 256;
 // How long a step that goes clip by clip holds the write lock before it stops.
 pub(crate) const STEP_TIME: Duration = Duration::from_millis(5);
@@ -66,7 +66,7 @@ const FIRST_TOMBSTONE_ROWID: i64 = 1 << 53;
 
 // One entry per schema version. Databases made with version 1 are in use, so an
 // entry is never edited; changes go in a new one.
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     "CREATE TABLE clips (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         seq INTEGER NOT NULL,
@@ -269,6 +269,9 @@ pub enum CleanUp {
     More,
     /// Another connection held a lock, so nothing was done. Try again later.
     Locked,
+    /// All is done that can be done, but this file will never be in order again.
+    /// See [`Store::is_damaged`].
+    Damaged,
 }
 
 pub struct Opened {
@@ -332,6 +335,10 @@ impl Store {
     /// beside it: that is [`Error::NotPlain`], and [`Store::set_aside`] is there
     /// for a person who wants to start with an empty history.
     ///
+    /// `recovered_from` is where the damaged history is now. It can also be from
+    /// the last start, if that ended before it had made a new history. Use
+    /// [`Rescue`](crate::Rescue) to copy what can still be read of it.
+    ///
     /// While a store is open, this process must never read or copy the file by
     /// any other way than the store, not even to back it up. On macOS and Linux
     /// that drops the locks on it when it closes the file. Another program can
@@ -340,11 +347,12 @@ impl Store {
         if !is_plain(path)? {
             return Err(Error::NotPlain);
         }
+        let unsaid = damaged_before(path);
         keep_leftovers(path)?;
         match Self::open_file(path) {
             Ok(store) => Ok(Opened {
                 store,
-                recovered_from: None,
+                recovered_from: unsaid,
             }),
             Err(Error::Db(e)) if is_damage(&e) => {
                 // It may have been replaced since the first look.
@@ -364,6 +372,7 @@ impl Store {
     /// Renames the history at `path`, together with its log and its key file, so
     /// that the next [`Store::open`] starts an empty one. Returns the new name.
     /// No store may be open on it. Only for when the person asked for it.
+    /// [`Rescue`](crate::Rescue) then copies its clips into the new one.
     pub fn set_aside(path: &Path) -> Result<PathBuf, Error> {
         set_aside(path, "kept")
     }
@@ -445,8 +454,37 @@ impl Store {
             Ok(done)
         };
         match run(false) {
-            Err(Error::Db(e)) if may_be_the_index(&e) && index_works(&self.conn)? => run(true),
+            Err(Error::Db(e))
+                if self.go_on_after(&e, may_be_the_index) && index_works(&self.conn)? =>
+            {
+                run(true)
+            }
             done => done,
+        }
+    }
+
+    // Whether an error is of a kind that the caller can go on after. Everything
+    // that goes on comes through here first, and has no statement and no
+    // transaction open then. An encrypted history has to be opened again at this
+    // point: once SQLCipher has met a damaged page, it refuses everything else
+    // on that connection.
+    pub(crate) fn go_on_after(
+        &self,
+        e: &rusqlite::Error,
+        known: fn(&rusqlite::Error) -> bool,
+    ) -> bool {
+        known(e)
+    }
+
+    // None stands for an error that the caller can go on after.
+    pub(crate) fn past<T>(
+        &self,
+        known: fn(&rusqlite::Error) -> bool,
+        done: rusqlite::Result<T>,
+    ) -> rusqlite::Result<Option<T>> {
+        match done {
+            Err(e) if self.go_on_after(&e, known) => Ok(None),
+            done => done.map(Some),
         }
     }
 
@@ -476,7 +514,7 @@ impl Store {
     // index out of use until `compact` has rebuilt it. Any error that damage
     // does not explain is given back.
     pub(crate) fn note_index_damage(&self, e: rusqlite::Error) -> Result<(), Error> {
-        if !may_be_the_index(&e) || !index_works(&self.conn)? {
+        if !self.go_on_after(&e, may_be_the_index) || !index_works(&self.conn)? {
             return Err(e.into());
         }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
@@ -591,16 +629,19 @@ impl Store {
 
     /// Does one short step of the clean-up that `delete_now`, `purge_deleted`,
     /// `expire` and a change of a stored clip leave for idle time. Call it again
-    /// until it is [`CleanUp::Done`].
+    /// until it is [`CleanUp::Done`] or [`CleanUp::Damaged`].
     ///
     /// Right after `delete_now` the clip is gone from every query. Three copies
     /// can remain on disk until this is done: on free pages of the file, in the
     /// write-ahead log, and as trigrams in the search index. What is pending is
     /// noted in the file, so the clean-up carries on when this is next called,
-    /// also after a restart. A search index that was found damaged is made again
-    /// here as well, but not a second time in the same clean-up: then every
-    /// search reads the clips themselves from there on, and `cut_short` tells
-    /// when it could not read them all.
+    /// also after a restart.
+    ///
+    /// A search index that was found damaged is made again here as well. If that
+    /// fails, or has to be done twice in one clean-up, every search reads the
+    /// clips themselves from there on, and `cut_short` tells when it could not
+    /// read them all. The old index then stays in the file, with the whole text
+    /// of clips that were deleted before or are deleted later.
     ///
     /// When to call it, each time until it is done:
     /// - After every start, once the window can be used, even if nothing is
@@ -624,9 +665,8 @@ impl Store {
     /// pages it gets no further than the index.
     pub fn compact(&mut self, pages: u32) -> Result<CleanUp, Error> {
         let pending = meta(&self.conn, SCRUB_KEY)?;
-        if pending.is_none() && (self.free_pages()? == 0 || meta(&self.conn, STUCK_KEY)?.is_some())
-        {
-            return Ok(CleanUp::Done);
+        if pending.is_none() && (self.free_pages()? == 0 || self.is_damaged()?) {
+            return self.all_done();
         }
         let pages = pages.min(FREE_PAGES_PER_DELETE);
         let step = self.background_step(|store| store.compact_step(pending, pages))?;
@@ -657,6 +697,14 @@ impl Store {
         Ok(self.conn.pragma_update(None, "wal_autocheckpoint", pages)?)
     }
 
+    fn all_done(&self) -> Result<CleanUp, Error> {
+        Ok(if self.is_damaged()? {
+            CleanUp::Damaged
+        } else {
+            CleanUp::Done
+        })
+    }
+
     fn compact_step(&mut self, pending: Option<i64>, pages: u32) -> Result<CleanUp, Error> {
         if let Some(pending) = pending {
             match self.index_step(pending) {
@@ -668,21 +716,16 @@ impl Store {
                 }
             }
         }
-        let stuck = meta(&self.conn, STUCK_KEY)?;
-        if stuck.is_none() && self.free_pages()? > 0 {
-            self.release_pages(pages)?;
-            return Ok(if pending.is_none() && self.free_pages()? == 0 {
-                CleanUp::Done
+        if self.free_pages()? > 0 && self.release_pages(pages)? {
+            return if pending.is_none() && self.free_pages()? == 0 {
+                self.all_done()
             } else {
-                CleanUp::More
-            });
+                Ok(CleanUp::More)
+            };
         }
         let Some(deletes) = pending else {
-            return Ok(CleanUp::Done);
+            return self.all_done();
         };
-        if stuck.is_some() && self.blank_free_pages(pages, stuck == pending)? {
-            return Ok(CleanUp::More);
-        }
         if !self.empty_log()? {
             return Ok(CleanUp::Locked);
         }
@@ -695,10 +738,23 @@ impl Store {
             "DELETE FROM meta WHERE key IN (?1, ?2) OR (key = ?3 AND value = ?4)",
             params![SCRUB_KEY, REWRITTEN_KEY, REINDEX_KEY, INDEX_FILLED],
         )?;
-        // SCRUB_KEY starts from one again.
-        tx.execute("UPDATE meta SET value = 0 WHERE key = ?1", [STUCK_KEY])?;
         tx.commit()?;
-        Ok(CleanUp::Done)
+        self.all_done()
+    }
+
+    /// Whether damage in the file keeps deleted text in it, or leaves it without
+    /// an index for its searches. That stays so, and [`Store::compact`] cannot
+    /// mend it. Offer the person [`Store::set_aside`] and a new history then,
+    /// with the clips that [`Rescue`](crate::Rescue) can still read.
+    ///
+    /// This only reads a note that the clean-up has made, so ask at every start.
+    /// Damage that nothing has come upon yet is not known.
+    pub fn is_damaged(&self) -> Result<bool, Error> {
+        Ok(meta(&self.conn, DAMAGED_KEY)?.is_some())
+    }
+
+    pub(crate) fn index_has_gaps(&self) -> rusqlite::Result<bool> {
+        Ok(meta(&self.conn, GAPS_KEY)?.is_some())
     }
 
     pub(crate) fn index_is_whole(&self) -> Result<bool, Error> {
@@ -735,12 +791,9 @@ impl Store {
                 .query_row([rows], |r| r.get::<_, i64>(0))?;
             Ok(count >= rows)
         };
-        let few = match at_least("clips", deleted / DELETED_PER_CLIP) {
-            Err(e) if is_damage(&e) => false,
-            enough => !enough?,
-        };
+        let enough = self.past(is_damage, at_least("clips", deleted / DELETED_PER_CLIP))?;
         // Taking a small index apart is no faster than merging it.
-        Ok(few && at_least("clip_text_idx", EMPTIED_PER_STEP.into())?)
+        Ok(enough == Some(false) && at_least("clip_text_idx", EMPTIED_PER_STEP.into())?)
     }
 
     // Empties a damaged index a little in each step, and then resets it. The
@@ -761,55 +814,33 @@ impl Store {
                     "DELETE FROM {table} WHERE ({key}) IN
                      (SELECT {key} FROM {rows} ORDER BY {by} {order} LIMIT {EMPTIED_PER_STEP})"
                 );
-                match self.conn.execute(&sql, []) {
-                    Ok(0) => break,
-                    Ok(_) => return Ok(()),
-                    Err(e) if is_damage(&e) => {}
-                    Err(e) => return Err(e),
+                match self.past(is_damage, self.conn.execute(&sql, []))? {
+                    Some(0) => break,
+                    Some(_) => return Ok(()),
+                    None => {}
                 }
             }
         }
-        self.blank_index_rows()?;
-
-        type Way = fn(&Connection) -> rusqlite::Result<()>;
-        let ways: [Way; 2] = [reset_index, replace_index];
-        for way in ways.iter().take(if state == INDEX_DAMAGED { 2 } else { 0 }) {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-            // The highest id ever used, read without the table of the clips.
-            let last = "SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = 'clips'";
-            let done = way(&tx)
-                .and_then(|()| tx.query_row(last, [], |r| r.get(0)))
-                .and_then(|from| set_meta(&tx, REINDEX_KEY, from))
-                .and_then(|()| tx.commit());
-            match done {
-                Err(e) if may_be_the_index(&e) => {}
-                done => return done,
-            }
+        if state == INDEX_DAMAGED && self.past(may_be_the_index, self.reset_index())?.is_some() {
+            return Ok(());
         }
-        set_meta(&self.conn, REINDEX_KEY, INDEX_GIVEN_UP)
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        set_meta(&tx, REINDEX_KEY, INDEX_GIVEN_UP)?;
+        set_meta(&tx, DAMAGED_KEY, 1)?;
+        tx.commit()
     }
 
-    // Overwrites the rows that could not be removed where they are. They lie
-    // beside a damaged page, less than one step's worth on either side of it.
-    // shortcut: rows between two damaged pages stay as they are, and so does
-    // what is on a damaged page. Those are trigrams, never a whole text.
-    fn blank_index_rows(&self) -> rusqlite::Result<()> {
-        for order in ["ASC", "DESC"] {
-            for nth in 0..=EMPTIED_PER_STEP {
-                let sql = format!(
-                    "UPDATE clip_text_data SET block = zeroblob(length(block)) WHERE id =
-                     (SELECT id FROM clip_text_data WHERE id > 10
-                      ORDER BY id {order} LIMIT 1 OFFSET ?1)"
-                );
-                match self.conn.execute(&sql, [nth]) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(e) if is_damage(&e) => break,
-                    Err(e) => return Err(e),
-                }
-            }
-        }
-        Ok(())
+    fn reset_index(&self) -> rusqlite::Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO clip_text (clip_text) VALUES ('delete-all')",
+            [],
+        )?;
+        // The highest id ever used, read without the table of the clips.
+        let last = "SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = 'clips'";
+        set_meta(&tx, REINDEX_KEY, tx.query_row(last, [], |r| r.get(0))?)?;
+        tx.execute("DELETE FROM meta WHERE key = ?1", [GAPS_KEY])?;
+        tx.commit()
     }
 
     // Fills an emptied index from the stored text, newest clips first, a little
@@ -826,23 +857,30 @@ impl Store {
         let mut texts = Vec::new();
         let mut bytes = 0;
         let mut from = from;
+        let mut left_out = false;
         while from > INDEX_FILLED && bytes < REFILL_BYTES && started.elapsed() < STEP_TIME {
             let next = self
                 .conn
-                .prepare_cached("SELECT MAX(id) FROM clips WHERE id < ?1")?
-                .query_row([from], |r| r.get::<_, Option<i64>>(0));
-            from = match next {
+                // With `id < from` the search starts on the page of `from`, and
+                // fails for the last clip before a damaged page.
+                .prepare_cached("SELECT MAX(id) FROM clips WHERE id <= ?1")?
+                .query_row([from - 1], |r| r.get::<_, Option<i64>>(0));
+            let Some(next) = self.past(is_damage, next)? else {
                 // Every id on a damaged page fails. No list shows those clips.
-                Err(e) if is_damage(&e) => {
-                    from -= 1;
-                    continue;
-                }
-                next => next?.unwrap_or(INDEX_FILLED),
+                from -= 1;
+                left_out = true;
+                continue;
             };
-            // A clip whose text cannot be read is left out.
-            if let (1.., Ok(text)) = (from, searched_text(&self.conn, from)) {
+            from = next.unwrap_or(INDEX_FILLED);
+            if from == INDEX_FILLED {
+                break;
+            }
+            // Damage can also look like a name that is no text.
+            if let Some(text) = self.past(|_| true, searched_text(&self.conn, from))? {
                 bytes += text.len();
                 texts.push((from, text));
+            } else {
+                left_out = true;
             }
         }
 
@@ -858,6 +896,9 @@ impl Store {
                 break;
             }
             index_text(&tx, *id, text)?;
+        }
+        if left_out {
+            set_meta(&tx, GAPS_KEY, 1)?;
         }
         set_meta(&tx, REINDEX_KEY, from)?;
         tx.commit()
@@ -884,6 +925,9 @@ impl Store {
             return Ok(());
         }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if meta(&tx, SCRUB_KEY)? != Some(pending) {
+            return Ok(());
+        }
         if meta(&tx, REWRITTEN_KEY)? == Some(pending) {
             // Nothing was deleted since the last rewrite, and still there are
             // marks of deleted rows. No rewrite will ever drop those.
@@ -895,9 +939,10 @@ impl Store {
         // and says that there is nothing to merge otherwise.
         set_fewest_to_merge(&tx, 2)?;
         add_passing_segment(&tx)?;
-        tx.commit()?;
+        // Not after the commit: ending between the two would look like a
+        // rewrite that is over and has dropped nothing.
         self.merge(-MERGE_PAGES)?;
-        Ok(())
+        tx.commit()
     }
 
     // Returns whether there was a rewrite to end.
@@ -936,19 +981,21 @@ impl Store {
         Ok(busy == 0)
     }
 
-    fn release_pages(&self, pages: u32) -> Result<(), Error> {
-        if pages == 0 || meta(&self.conn, STUCK_KEY)?.is_some() {
-            return Ok(());
+    // Returns false if SQLite would have to move a damaged page for it.
+    fn release_pages(&self, pages: u32) -> Result<bool, Error> {
+        if pages == 0 {
+            return Ok(true);
         }
         // Damage undoes the whole statement, so go up to it in smaller ones.
         let mut pages = pages;
         while pages > 0 {
-            match self.vacuum(pages) {
-                Err(e) if is_damage(&e) => pages /= 2,
-                done => return Ok(done?),
+            if self.past(is_damage, self.vacuum(pages))?.is_some() {
+                return Ok(true);
             }
+            pages /= 2;
         }
-        Ok(set_meta(&self.conn, STUCK_KEY, 0)?)
+        set_meta(&self.conn, DAMAGED_KEY, 1)?;
+        Ok(false)
     }
 
     // Must not be called with zero, which would free everything at once.
@@ -960,42 +1007,6 @@ impl Store {
         let mut rows = stmt.query([])?;
         while rows.next()?.is_some() {}
         Ok(())
-    }
-
-    // Overwrites the free pages where they are, by using them all for rows of
-    // zeros and removing those again. Returns whether there was anything to do.
-    fn blank_free_pages(&self, pages: u32, all_used: bool) -> Result<bool, Error> {
-        if pages == 0 {
-            return Ok(true);
-        }
-        if all_used {
-            // Pages are zeroed as they become free only when this is on, and
-            // the last page of a row still has old text behind the zeros.
-            self.conn.pragma_update(None, "secure_delete", true)?;
-            let removed = self.conn.execute(
-                "DELETE FROM meta WHERE key =
-                 (SELECT key FROM meta WHERE key BETWEEN 'blank' AND 'blank~' LIMIT 1)",
-                [],
-            );
-            self.conn.pragma_update(None, "secure_delete", "FAST")?;
-            return Ok(removed? > 0);
-        }
-        let pages = self.free_pages()?.min(pages);
-        if pages > 0 {
-            // A page of a long value holds 4092 bytes of it.
-            self.conn.execute(
-                "INSERT INTO meta (key, value)
-                 VALUES ('blank' || hex(randomblob(8)), zeroblob(?1 * 4092))",
-                [pages],
-            )?;
-        } else {
-            self.conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value)
-                 SELECT ?1, value FROM meta WHERE key = ?2",
-                [STUCK_KEY, SCRUB_KEY],
-            )?;
-        }
-        Ok(true)
     }
 
     fn free_pages(&self) -> Result<u32, Error> {
@@ -1055,7 +1066,7 @@ fn wait_for_lock(tries: i32) -> bool {
     tries < LOCK_POLLS
 }
 
-fn schema_version(conn: &Connection, migrations: &[&str]) -> Result<usize, Error> {
+pub(crate) fn schema_version(conn: &Connection, migrations: &[&str]) -> Result<usize, Error> {
     let supported = migrations.len() as i64;
     let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if found > supported {
@@ -1106,7 +1117,7 @@ pub(crate) fn format_set(
 const MOVE_UP: &str = "UPDATE clips SET seq = ?2, used_at = ?3, deleted_at = NULL,
     group_id = (SELECT g.id FROM clip_groups g WHERE g.id = group_id AND g.deleted_at IS NULL)";
 
-fn add_in(
+pub(crate) fn add_in(
     conn: &Connection,
     c: &Capture,
     original: &[Format],
@@ -1261,46 +1272,6 @@ fn set_fewest_to_merge(conn: &Connection, segments: i32) -> rusqlite::Result<()>
     Ok(())
 }
 
-// Enough when the pages of the index can all be read.
-fn reset_index(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO clip_text (clip_text) VALUES ('delete-all')",
-        [],
-    )?;
-    Ok(())
-}
-
-// A table with a damaged page can be neither emptied nor dropped, only renamed.
-// So the tables of the index get other names and stay in the file, and new ones
-// take their place. FTS5 sets up a new index in its first two rows and in its
-// settings, which are copied from a fresh one.
-fn replace_index(conn: &Connection) -> rusqlite::Result<()> {
-    let earlier: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'bad%_clip_text_data'",
-        [],
-        |r| r.get(0),
-    )?;
-    for part in ["data", "idx", "docsize", "config"] {
-        let layout: String = conn.query_row(
-            "SELECT sql FROM sqlite_schema WHERE name = 'clip_text_' || ?1",
-            [part],
-            |r| r.get(0),
-        )?;
-        conn.execute_batch(&format!(
-            "ALTER TABLE clip_text_{part} RENAME TO bad{earlier}_clip_text_{part}; {layout};"
-        ))?;
-    }
-    conn.execute_batch(
-        "CREATE VIRTUAL TABLE temp.fresh USING fts5(
-             text, content='', contentless_delete=1, tokenize='trigram'
-         );
-         INSERT INTO temp.fresh (fresh, rank) VALUES ('automerge', 0);
-         INSERT INTO clip_text_data SELECT * FROM temp.fresh_data;
-         INSERT INTO clip_text_config SELECT * FROM temp.fresh_config;
-         DROP TABLE temp.fresh;",
-    )
-}
-
 fn index_works(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(meta(conn, REINDEX_KEY)?.is_none_or(|state| state < INDEX_GIVEN_UP))
 }
@@ -1449,7 +1420,7 @@ pub(crate) fn is_damage(e: &rusqlite::Error) -> bool {
 
 // Looks at the file without SQLite, which would copy a log it finds beside the
 // file into it.
-fn is_plain(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn is_plain(path: &Path) -> std::io::Result<bool> {
     let file = match File::open(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
         file => file?,
@@ -1470,6 +1441,27 @@ fn set_aside(path: &Path, why: &str) -> Result<PathBuf, Error> {
     let kept = free_name(path, why);
     move_history(path, &kept, &ENDINGS)?;
     Ok(kept)
+}
+
+// The history that was set aside as damaged when the last start ended before it
+// had made a new one, so that nobody was told.
+fn damaged_before(path: &Path) -> Option<PathBuf> {
+    if std::fs::metadata(path).is_ok_and(|file| file.len() > 0) {
+        return None;
+    }
+    let history = path.file_name()?.to_str()?;
+    let aside = std::fs::read_dir(path.parent()?).ok()?.filter_map(|file| {
+        let name = file.ok()?.file_name().into_string().ok()?;
+        let (why, ms) = name
+            .strip_prefix(history)?
+            .strip_prefix('.')?
+            .split_once('-')?;
+        let known = matches!(why, "damaged" | "kept");
+        let ms: u128 = ms.parse().ok().filter(|_| known)?;
+        Some((ms, why == "damaged", path.with_file_name(&name)))
+    });
+    let (_, damaged, newest) = aside.max()?;
+    damaged.then_some(newest)
 }
 
 // What belongs to a history has to stay when the history itself is missing or
@@ -1585,6 +1577,115 @@ mod tests {
         first.execute_batch("COMMIT").unwrap();
         let second = second.join().unwrap();
         assert!(second.is_ok(), "{second:?}");
+    }
+
+    fn numbered(i: i64) -> Capture {
+        let word = i.wrapping_mul(0x9e37_79b9_7f4a_7c15_u64 as i64);
+        let text = format!("filler {i} {}", format!("{word:x} ").repeat(20));
+        Capture {
+            formats: vec![Format {
+                name: "text/plain".into(),
+                data: text.into(),
+            }],
+            source_app: None,
+            at: i,
+            origin: Origin::default(),
+        }
+    }
+
+    // Clip 1 was deleted and cleaned up, so the index is one large segment.
+    fn store_with_one_segment(path: &Path) -> Store {
+        let mut store = Store::open(path).unwrap().store;
+        for i in 1..=600 {
+            store.add(&numbered(i)).unwrap();
+        }
+        store.delete_now(&[ClipId(1)]).unwrap();
+        clean_up_without_a_rebuild(&mut store);
+        store
+    }
+
+    fn clean_up_without_a_rebuild(store: &mut Store) {
+        for _ in 0..5000 {
+            let done = store.compact(200).unwrap() == CleanUp::Done;
+            let state = meta(&store.conn, REINDEX_KEY).unwrap();
+            assert!(state.is_none_or(|s| s == INDEX_FILLED), "taken for damaged");
+            if done {
+                return;
+            }
+        }
+        panic!("the clean-up never ends");
+    }
+
+    // Copies the history at every commit of a clean-up, as a crash would leave
+    // it, and goes on from each copy.
+    fn crash_at_every_commit(path: &Path, mut store: Store) {
+        let copies = tempfile::tempdir().unwrap();
+        let (from, to) = (path.to_owned(), copies.path().to_owned());
+        let mut commits = 0;
+        let hook = move || {
+            let copy = to.join(format!("{commits}.db"));
+            commits += 1;
+            for ending in ["", "-wal"] {
+                std::fs::copy(with_ending(&from, ending), with_ending(&copy, ending)).unwrap();
+            }
+            false
+        };
+        store.conn.commit_hook(Some(hook)).unwrap();
+        clean_up_without_a_rebuild(&mut store);
+        store.conn.commit_hook(None::<fn() -> bool>).unwrap();
+
+        let mut tried = 0;
+        while let copy = copies.path().join(format!("{tried}.db"))
+            && copy.exists()
+        {
+            clean_up_without_a_rebuild(&mut Store::open(&copy).unwrap().store);
+            tried += 1;
+        }
+        assert!(tried > 10, "{tried} commits");
+    }
+
+    #[test]
+    fn a_crash_in_a_clean_up_does_not_cost_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = store_with_one_segment(&path);
+        store.delete_now(&[ClipId(2)]).unwrap();
+        crash_at_every_commit(&path, store);
+    }
+
+    #[test]
+    fn a_crash_after_a_rebuild_does_not_cost_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = store_with_one_segment(&path);
+        set_meta(&store.conn, REINDEX_KEY, INDEX_DAMAGED).unwrap();
+        store.delete_now(&[ClipId(2)]).unwrap();
+        while meta(&store.conn, REINDEX_KEY).unwrap() != Some(INDEX_FILLED) {
+            store.compact(200).unwrap();
+        }
+        // Until the index is one segment. Then one more clip goes.
+        store.delete_now(&[ClipId(500)]).unwrap();
+        while store.index_has_deleted_text().unwrap() {
+            store.compact(200).unwrap();
+        }
+        store.delete_now(&[ClipId(400)]).unwrap();
+        crash_at_every_commit(&path, store);
+    }
+
+    #[test]
+    fn a_delete_after_the_count_was_read_does_not_cost_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_with_one_segment(&dir.path().join("clips.db"));
+        store.delete_now(&[ClipId(2)]).unwrap();
+        let pending = meta(&store.conn, SCRUB_KEY).unwrap();
+        while store.index_has_deleted_text().unwrap() {
+            store.compact(200).unwrap();
+        }
+        assert_eq!(meta(&store.conn, REWRITTEN_KEY).unwrap(), pending);
+        // Another connection can do this once a step has read the count.
+        store.delete_now(&[ClipId(300)]).unwrap();
+        store.compact_step(pending, 200).unwrap();
+        clean_up_without_a_rebuild(&mut store);
     }
 
     #[test]

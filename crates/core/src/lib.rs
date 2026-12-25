@@ -19,6 +19,8 @@ mod markup;
 #[cfg(feature = "store")]
 mod organise;
 pub mod qr;
+#[cfg(feature = "store")]
+mod rescue;
 mod rules;
 #[cfg(feature = "scripts")]
 pub mod script;
@@ -40,6 +42,8 @@ pub use expire::Expiry;
 pub use incoming::{Incoming, Skipped};
 #[cfg(feature = "store")]
 pub use organise::{Group, GroupId, HotkeyTarget, Pin};
+#[cfg(feature = "store")]
+pub use rescue::Rescue;
 pub use rules::{
     App, AppFormats, AppList, FileRule, Matched, PatternSpec, Problem, Reason, RuleEffect,
     RuleList, RulePart, RuleSpec, Rules, Seen, Source, Verdict, Wanted, is_blank_text,

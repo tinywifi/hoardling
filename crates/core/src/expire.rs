@@ -1,6 +1,6 @@
 use crate::ClipId;
-use crate::store::{Error, STEP_TIME, Store, delete_in, is_damage};
-use rusqlite::{Connection, params};
+use crate::store::{Error, STEP_TIME, Store, delete_in, is_damage, may_be_the_index};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use std::time::Instant;
 
 const DAY_MS: i64 = 86_400_000;
@@ -89,20 +89,23 @@ impl Store {
         if doomed.is_empty() {
             return Ok(false);
         }
-        let in_time = self.write(|tx| {
+        // Not with `write`: its second run could be out of time before it comes to
+        // the clip that stopped the first, and then the index gets the blame.
+        let all_at_once = || {
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
             let started = Instant::now();
-            for clip in doomed {
-                if started.elapsed() >= STEP_TIME {
-                    return Ok(false);
-                }
-                remove_unchanged(tx, *clip, still)?;
+            let mut left = doomed.iter();
+            while started.elapsed() < STEP_TIME
+                && let Some(clip) = left.next()
+            {
+                remove_unchanged(&tx, *clip, still)?;
             }
-            Ok(true)
-        });
+            tx.commit()?;
+            Ok(left.len() == 0)
+        };
         let full = doomed.len() == CLIPS_PER_STEP as usize;
-        match in_time {
-            Err(Error::Db(e)) if is_damage(&e) => {}
-            in_time => return Ok(!in_time? || full),
+        if let Some(in_time) = self.past(may_be_the_index, all_at_once())? {
+            return Ok(!in_time || full);
         }
         // One of them lies on a damaged page and cannot be removed. The others
         // can, each on its own. The first step that removes none is the last.
@@ -111,7 +114,7 @@ impl Store {
         let mut stuck = 0;
         for clip in doomed {
             match self.write(|tx| Ok(remove_unchanged(tx, *clip, still)?)) {
-                Err(Error::Db(e)) if is_damage(&e) => stuck += 1,
+                Err(Error::Db(e)) if self.go_on_after(&e, is_damage) => stuck += 1,
                 done => done?,
             }
         }
@@ -148,11 +151,13 @@ fn remove_unchanged(conn: &Connection, (id, value): Doomed, still: &str) -> rusq
 mod tests {
     use super::*;
     use crate::{Capture, Format, Origin, Pin};
+    use rusqlite::hooks::Action;
+    use std::collections::HashSet;
+    use std::thread::sleep;
 
-    #[test]
-    fn a_clip_kept_or_used_after_it_was_picked_stays() {
+    fn store_with(clips: i64) -> Store {
         let mut store = Store::in_memory().unwrap();
-        for i in 1..=5 {
+        for i in 1..=clips {
             let formats = vec![Format {
                 name: "text/plain".into(),
                 data: format!("clip {i}").into(),
@@ -165,11 +170,41 @@ mod tests {
             };
             store.add(&clip).unwrap();
         }
-        let rule = Expiry {
-            max_clips: Some(1),
-            max_age_days: None,
+        store
+    }
+
+    const KEEP_ONE: Expiry = Expiry {
+        max_clips: Some(1),
+        max_age_days: None,
+    };
+
+    #[test]
+    fn a_slow_moment_does_not_cost_the_index() {
+        let mut store = store_with(20);
+        // As if clip 10 was on a damaged page.
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER damaged BEFORE DELETE ON clips WHEN OLD.id = 10
+                 BEGIN SELECT RAISE(ABORT, 'no'); END",
+            )
+            .unwrap();
+        let mut seen = HashSet::new();
+        let slow_the_second_time = move |_: Action, _: &str, table: &str, id: i64| {
+            if table == "clips" && !seen.insert(id) {
+                sleep(STEP_TIME);
+            }
         };
-        let doomed = store.doomed(&rule, 0).unwrap();
+        store.conn.update_hook(Some(slow_the_second_time)).unwrap();
+        let doomed = store.doomed(&KEEP_ONE, 0).unwrap();
+        let _ = store.remove_over_limits(&doomed);
+        assert!(store.index_is_whole().unwrap());
+    }
+
+    #[test]
+    fn a_clip_kept_or_used_after_it_was_picked_stays() {
+        let mut store = store_with(5);
+        let doomed = store.doomed(&KEEP_ONE, 0).unwrap();
         assert_eq!(doomed.len(), 4);
         // Another connection can do this before the lock is taken.
         store.set_keep(&[ClipId(2)], true).unwrap();

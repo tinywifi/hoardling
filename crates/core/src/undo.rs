@@ -118,7 +118,7 @@ impl Store {
         }
         match self.write(|tx| Ok(purge_groups(tx, &span)?)) {
             // A clip of theirs lies on a damaged page. The groups stay, too.
-            Err(Error::Db(e)) if is_damage(&e) => {}
+            Err(Error::Db(e)) if self.go_on_after(&e, is_damage) => {}
             purged => purged?,
         }
         Ok(false)

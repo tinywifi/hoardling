@@ -164,11 +164,14 @@ impl Store {
             }
             Match::All => Ok(indexed(self.run_indexed(Sql::new(q), limit)?)),
             Match::Plain(text) => {
-                if text.chars().count() >= 3 && self.index_is_whole()? {
-                    match self.search_index(q, text, limit) {
-                        Err(e) if may_be_the_index(&e) => self.check_index(text),
-                        found => return Ok(found?),
+                // FTS5 reads a phrase only up to a NUL, and then reports an error.
+                let fits = text.chars().count() >= 3 && !text.contains('\0');
+                if fits && self.index_is_whole()? {
+                    let found = self.search_index(q, text, limit);
+                    if let Some(found) = self.past(may_be_the_index, found)? {
+                        return Ok(found);
                     }
+                    self.check_index(text);
                 }
                 let re = scan_regex(&any_i(&regex::escape(text)), false)?;
                 self.scan(q, limit, Some(&re))
@@ -221,7 +224,8 @@ impl Store {
         let mut sql = Sql::new(q);
         sql.trigram(text);
         let rows = self.run_indexed(sql, limit)?;
-        let cut_short = self.long_text_missed(Sql::new(q), limit, &rows)?;
+        let cut_short =
+            self.index_has_gaps()? || self.long_text_missed(Sql::new(q), limit, &rows)?;
         Ok(Found { rows, cut_short })
     }
 
@@ -270,43 +274,35 @@ impl Store {
             .set(scan.started.checked_add(self.search_budget));
         let scanned = self.scan_all(q, &mut scan);
         self.stop_at.set(None);
-        match scanned {
-            Err(e) if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => {
-                scan.found.cut_short = true;
-            }
-            scanned => scanned?,
+        if self.past(is_interrupted, scanned)?.is_none() {
+            scan.found.cut_short = true;
         }
         Ok(scan.found)
     }
 
     fn scan_all(&self, q: &Query, scan: &mut Scan<'_>) -> rusqlite::Result<()> {
-        let mut done = self.scan_between(q, i64::MIN, i64::MAX, scan);
+        let all = self.scan_between(q, i64::MIN, i64::MAX, scan);
+        if self.past(is_damage, all)?.is_some() {
+            return Ok(());
+        }
         // A statement ends at a row that cannot be read, so from there on each
         // clip gets one of its own. The next `seq` comes from an index.
         // shortcut: that is slower, so fewer clips fit into the budget. Worth
         // more work if people keep using damaged histories.
-        while matches!(&done, Err(e) if is_damage(e)) {
-            scan.found.cut_short = true;
+        scan.found.cut_short = true;
+        while scan.found.rows.len() < scan.limit && scan.started.elapsed() <= self.search_budget {
             let next = self
                 .conn
                 .prepare_cached("SELECT MAX(seq) FROM clips WHERE seq < ?1 AND deleted_at IS NULL")?
                 .query_row([scan.below], |r| r.get::<_, Option<i64>>(0));
-            match next {
-                Ok(Some(seq))
-                    if scan.found.rows.len() < scan.limit
-                        && scan.started.elapsed() <= self.search_budget =>
-                {
-                    scan.below = seq;
-                    let one = self.scan_between(q, seq, seq, scan);
-                    if one.as_ref().is_err_and(|e| !is_damage(e)) {
-                        done = one;
-                    }
-                }
-                Err(e) if !is_damage(&e) => done = Err(e),
-                _ => done = Ok(()),
-            }
+            let Some(Some(seq)) = self.past(is_damage, next)? else {
+                break;
+            };
+            scan.below = seq;
+            let one = self.scan_between(q, seq, seq, scan);
+            self.past(is_damage, one)?;
         }
-        done
+        Ok(())
     }
 
     // Looks at the clips from `newest` down to `oldest`.
@@ -366,6 +362,11 @@ impl Store {
         }
         Ok(())
     }
+}
+
+// The time was up while SQLite passed over clips, see `StopAt`.
+fn is_interrupted(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)
 }
 
 struct Scan<'a> {
