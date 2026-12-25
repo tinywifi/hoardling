@@ -95,7 +95,7 @@ impl Fixture {
         screen.set_left_name("Yesterday, 16:42".into());
         screen.set_right_name("Today, 09:15".into());
         screen.on_place(move |present, count| {
-            let (number, count) = ((present + 1).to_string(), count.to_string());
+            let [number, count] = [present + 1, count].map(|n| words.number(n.max(0) as u64));
             let values = [("number", &*number), ("count", &*count)];
             words.say("compare.place", &values).into()
         });
@@ -115,12 +115,13 @@ impl Fixture {
     /// What the feature does with two clips.
     fn load(&self, old: &str, new: &str) {
         let screen = self.stage.global::<Compare>();
+        let lang = Lang::new(self.lang, &[]);
         let rows = match comparison(Some(old), Some(new)) {
-            Comparison::Sentence(sentence) => {
-                screen.set_sentence(sentence.into());
+            Comparison::NoRows(why) => {
+                screen.set_sentence(why.sentence(&lang).into());
                 return;
             }
-            Comparison::Rows(rows) => ChangeRows::new(rows, Lang::new(self.lang, &[])),
+            Comparison::Rows(rows) => ChangeRows::new(rows, lang),
         };
         screen.set_sentence("".into());
         screen.set_note(rows.note().unwrap_or_default().into());
@@ -320,9 +321,7 @@ fn long_words_and_lines_stay_in_a_small_window() {
         label: format!("{0} {0}", help.label).into(),
         ..help
     };
-    screen.set_note(
-        "The comparison took too long, so some equal lines may show as removed and added.".into(),
-    );
+    screen.set_note(Lang::new("de", &[]).say("edit.rough", &[]).into());
     screen.set_left_name("Montag, 24. November 2026, 16:42, aus Visual Studio Code".into());
     for (width, height) in [(480.0, 260.0), (720.0, 440.0)] {
         for _ in 0..2 {
@@ -392,7 +391,7 @@ fn pictures() {
     let wide_new = wide
         .replace("LIMIT 500", "LIMIT 5000")
         .replace("title, ", "");
-    type Prepare<'a> = &'a dyn Fn(&Stage);
+    type Prepare<'a> = &'a dyn Fn(&Stage, &Lang);
     type State<'a> = (
         &'a str,
         &'a str,
@@ -410,7 +409,7 @@ fn pictures() {
             false,
             (720, 440),
             "en",
-            &|_| {},
+            &|_, _| {},
         ),
         (
             "code",
@@ -419,7 +418,7 @@ fn pictures() {
             true,
             (720, 440),
             "en",
-            &|stage| {
+            &|stage, _| {
                 stage.press(Key::DownArrow);
             },
         ),
@@ -430,7 +429,7 @@ fn pictures() {
             true,
             (720, 440),
             "en",
-            &|stage| {
+            &|stage, _| {
                 for _ in 0..4 {
                     stage.press(Key::DownArrow);
                 }
@@ -443,7 +442,7 @@ fn pictures() {
             true,
             (720, 440),
             "en",
-            &|_| {},
+            &|_, _| {},
         ),
         (
             "description",
@@ -452,7 +451,7 @@ fn pictures() {
             true,
             (720, 440),
             "en",
-            &|stage| {
+            &|stage, _| {
                 for _ in 0..3 {
                     stage.press(Key::Tab);
                 }
@@ -465,8 +464,8 @@ fn pictures() {
             false,
             (720, 440),
             "en",
-            &|stage| {
-                let note = "The comparison took too long, so some equal lines may show as removed and added.";
+            &|stage, lang| {
+                let note = lang.say("edit.rough", &[]);
                 stage.global::<Compare>().set_note(note.into());
             },
         ),
@@ -477,7 +476,7 @@ fn pictures() {
             false,
             (720, 440),
             "en",
-            &|_| {},
+            &|_, _| {},
         ),
         (
             "same",
@@ -486,7 +485,7 @@ fn pictures() {
             false,
             (720, 440),
             "en",
-            &|_| {},
+            &|_, _| {},
         ),
         (
             "small",
@@ -495,7 +494,7 @@ fn pictures() {
             false,
             (480, 260),
             "de",
-            &|_| {},
+            &|_, _| {},
         ),
         (
             "narrow",
@@ -504,7 +503,7 @@ fn pictures() {
             false,
             (560, 440),
             "en",
-            &|_| {},
+            &|_, _| {},
         ),
         (
             "only-lines",
@@ -513,7 +512,7 @@ fn pictures() {
             false,
             (720, 440),
             "en",
-            &|stage| {
+            &|stage, _| {
                 let compare = stage.global::<Compare>();
                 stage.set_changes(compare.get_changes());
                 stage.set_rows(compare.get_rows());
@@ -521,7 +520,13 @@ fn pictures() {
             },
         ),
     ];
-    for (name, old, new, code, (width, height), lang, prepare) in states {
+    // The sentences that are not written on a control, once more in German.
+    let twice = ["long-text", "rough", "same"];
+    let pictures = states.into_iter().flat_map(|state| {
+        let also = (twice.contains(&state.0)).then_some((state, "de", "-de"));
+        [(state, state.5, "")].into_iter().chain(also)
+    });
+    for ((name, old, new, code, (width, height), _, prepare), lang, ending) in pictures {
         for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
             for scale in [1.0, 2.0] {
                 let fixture = Fixture::on_this_platform(old, new, lang);
@@ -541,10 +546,10 @@ fn pictures() {
                 });
                 around.set_footer(ModelRc::new(VecModel::from(footer.to_vec())));
                 set_size(&screen, width, height, scale);
-                prepare(stage);
+                prepare(stage, &Lang::new(lang, &[]));
                 wait(1);
                 draw(&screen);
-                let file = format!("{name}-{theme}-{}.png", (scale * 100.0) as u32);
+                let file = format!("{name}{ending}-{theme}-{}.png", (scale * 100.0) as u32);
                 save(&screen, &folder.join(file));
             }
         }

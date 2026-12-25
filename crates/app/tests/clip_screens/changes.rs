@@ -71,8 +71,8 @@ impl ChangeRows {
         &self.firsts
     }
 
-    pub fn note(&self) -> Option<&'static str> {
-        self.rows.note()
+    pub fn note(&self) -> Option<String> {
+        self.rows.note(&self.lang)
     }
 
     fn line(&self, index: usize) -> Option<Line<'_>> {
@@ -142,8 +142,8 @@ impl Model for ChangeRows {
                 return Some(match self.rows.row(index)? {
                     Row::Folded(count) => ChangeRow {
                         kind: ChangeKind::Folded,
-                        folded: folded_sentence(count).into(),
-                        spoken: folded_sentence(count).into(),
+                        folded: folded_sentence(count, &self.lang).into(),
+                        spoken: folded_sentence(count, &self.lang).into(),
                         ..empty
                     },
                     Row::Line { .. } => {

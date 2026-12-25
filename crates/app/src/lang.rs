@@ -338,6 +338,35 @@ mod tests {
         }
     }
 
+    /// Every key stands in these files as one literal.
+    #[test]
+    fn every_sentence_of_the_editor_has_a_text_in_both_languages() {
+        let (en, de) = (Lang::new("en", &[]), Lang::new("de", &[]));
+        for (prefix, source, least) in [
+            ("edit.", include_str!("edit_view.rs"), 23),
+        ] {
+            let keys: BTreeSet<&str> = source
+                .split('"')
+                .filter(|part| {
+                    part.strip_prefix(prefix).is_some_and(|name| {
+                        !name.is_empty()
+                            && name
+                                .chars()
+                                .all(|c| c.is_ascii_lowercase() || "-8".contains(c))
+                    })
+                })
+                .collect();
+            assert!(keys.len() >= least, "{keys:?}");
+            for key in keys {
+                let counted = format!("{key}.other");
+                let has = |key: &str| en.english.contains_key(&format!("say.{key}"));
+                let key = if has(key) { key } else { &counted };
+                assert!(has(key), "{key}: no English");
+                assert_ne!(de.say(key, &[]), en.say(key, &[]), "{key}: no German");
+            }
+        }
+    }
+
     #[test]
     fn check_finds_missing_unknown_and_lost_placeholder() {
         let english = parse("[say]\nhello = \"Hello {name}\"\nbye = \"Bye\"")

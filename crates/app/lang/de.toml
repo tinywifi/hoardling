@@ -1082,3 +1082,55 @@ changed = "Geändert: {old}. Jetzt: {new}"
 code = "QR-Code"
 hint = "Richten Sie die Kamera Ihres Telefons darauf."
 too-small = "Hier ist kein Platz für den Code. Vergrößern Sie das Fenster."
+
+[say.edit]
+too-many-places = "Zu viele Stellen zum Durchsuchen. Geben Sie mehr von dem ein, was Sie suchen."
+not-found = "Nicht gefunden"
+place = "{number} von {count}"
+place-more = "{number} von {count} gefundenen, nicht der ganze Text wurde durchsucht"
+search-too-long = "Der gesuchte Text ist zu lang. Suchen Sie nach einem kürzeren Teil davon."
+result-too-long = "Das Ergebnis wäre länger als 64 MB. Es wurde nichts ersetzt."
+nothing-replaced = "Es gibt nichts zu ersetzen."
+no-text = "Nur Text lässt sich vergleichen, und mindestens einer der beiden Clips hat keinen."
+same-text = "Beide Texte sind gleich."
+same-lines = "Die Zeilen sind gleich. Nur die Zeilenenden unterscheiden sich."
+too-many-lines = "Die beiden Texte haben zusammen mehr als {most} Zeilen. Das sind zu viele für einen Vergleich."
+rough = "Der Vergleich hat zu lange gedauert. Deshalb können gleiche Zeilen als entfernt und hinzugefügt erscheinen."
+no-code = "Es gibt keinen Text, der sich als QR-Code zeigen lässt."
+loses-formatting = "Beim Speichern bleibt nur der reine Text, deshalb verliert dieser Clip seine Formatierung."
+
+[say.edit.found]
+one = "{count} gefunden"
+other = "{count} gefunden"
+
+[say.edit.found-more]
+one = "{count} gefunden, nicht der ganze Text wurde durchsucht"
+other = "{count} gefunden, nicht der ganze Text wurde durchsucht"
+
+[say.edit.replaced]
+one = "{count} Stelle ersetzt."
+other = "{count} Stellen ersetzt."
+
+[say.edit.folded]
+one = "{count} Zeile ist gleich"
+other = "{count} Zeilen sind gleich"
+
+[say.edit.code-too-long]
+one = "Dieser Text ist zu lang für einen QR-Code. Er hat {count} Byte, und bis zu {most} passen immer hinein."
+other = "Dieser Text ist zu lang für einen QR-Code. Er hat {count} Bytes, und bis zu {most} passen immer hinein."
+
+[say.edit.characters]
+one = "{count} Zeichen"
+other = "{count} Zeichen"
+
+[say.edit.words]
+one = "{count} Wort"
+other = "{count} Wörter"
+
+[say.edit.lines]
+one = "{count} Zeile"
+other = "{count} Zeilen"
+
+[say.edit.bytes]
+one = "{count} Byte"
+other = "{count} Bytes"
