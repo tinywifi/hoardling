@@ -1,29 +1,39 @@
 #![cfg(windows)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::env;
+use std::io::Write;
+use std::process::Command;
 use std::rc::Rc;
-use std::sync::mpsc;
-use std::sync::{Mutex, MutexGuard};
-use std::thread;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hoardling_core::{Capture, Format};
+use hoardling_core::{Capture, Format, Seen, Wanted};
 use hoardling_sys::windows::clipboard::{self, Listener};
-use hoardling_sys::{Error, Event};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use hoardling_sys::{Copied, Error, Event, Fields, TooLarge};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE,
+    PeekMessageW, RegisterClassW, WM_RENDERFORMAT, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
+#[path = "windows_clipboard/keep.rs"]
+mod keep;
+
+const CF_TEXT: u32 = 1;
+const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
 const CF_DIBV5: u32 = 17;
 
 // The clipboard belongs to the whole desktop session, so tests take turns.
@@ -62,10 +72,14 @@ fn open_clipboard(owner: Option<HWND>) {
 }
 
 fn owner_window() -> HWND {
+    window_of(w!("STATIC"))
+}
+
+fn window_of(class: PCWSTR) -> HWND {
     unsafe {
         CreateWindowExW(
             Default::default(),
-            w!("STATIC"),
+            class,
             PCWSTR::null(),
             Default::default(),
             0,
@@ -88,18 +102,149 @@ fn raw_set(items: &[(u32, Vec<u8>)]) {
         open_clipboard(Some(owner));
         EmptyClipboard().unwrap();
         for (id, data) in items {
-            let global = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1)).unwrap();
-            let ptr = GlobalLock(global);
-            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
-            let _ = GlobalUnlock(global);
-            if SetClipboardData(*id, Some(HANDLE(global.0))).is_err() {
-                let _ = GlobalFree(Some(global));
-                panic!("SetClipboardData failed for format {id}");
-            }
+            set_data(*id, data);
         }
         CloseClipboard().unwrap();
         DestroyWindow(owner).unwrap();
     }
+}
+
+fn set_data(id: u32, data: &[u8]) {
+    unsafe {
+        let global = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1)).unwrap();
+        let ptr = GlobalLock(global);
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+        let _ = GlobalUnlock(global);
+        if SetClipboardData(id, Some(HANDLE(global.0))).is_err() {
+            let _ = GlobalFree(Some(global));
+            panic!("SetClipboardData failed for format {id}");
+        }
+    }
+}
+
+type Items = Vec<(u32, Vec<u8>)>;
+
+/// Another program that only promises its data and delivers it when it is asked.
+struct Owner {
+    asked: Arc<Mutex<Vec<u32>>>,
+    stop: Option<Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct Promise {
+    items: Items,
+    takes: Box<dyn Fn(u32) -> Duration + Send>,
+    asked: Arc<Mutex<Vec<u32>>>,
+}
+
+thread_local! {
+    static PROMISE: RefCell<Option<Promise>> = const { RefCell::new(None) };
+}
+
+impl Owner {
+    /// Promised data that is empty is never delivered.
+    fn promise(items: Items) -> Owner {
+        Owner::slow(items, Duration::ZERO, |_| Duration::ZERO)
+    }
+
+    /// Answers nobody for the time `busy`, and then `takes` that long to deliver a
+    /// format.
+    fn slow(
+        items: Items,
+        busy: Duration,
+        takes: impl Fn(u32) -> Duration + Send + 'static,
+    ) -> Owner {
+        const CLASS: PCWSTR = w!("HoardlingTestOwner");
+        static REGISTERED: Once = Once::new();
+        REGISTERED.call_once(|| {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(owner_proc),
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            assert_ne!(unsafe { RegisterClassW(&class) }, 0);
+        });
+
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let promise = Promise {
+            items,
+            takes: Box::new(takes),
+            asked: Arc::clone(&asked),
+        };
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            let window = window_of(CLASS);
+            open_clipboard(Some(window));
+            unsafe {
+                EmptyClipboard().unwrap();
+                for (id, _) in &promise.items {
+                    let _ = SetClipboardData(*id, None);
+                }
+                CloseClipboard().unwrap();
+            }
+            PROMISE.set(Some(promise));
+            ready_tx.send(()).unwrap();
+            thread::sleep(busy);
+            let mut msg = MSG::default();
+            while stopped.recv_timeout(Duration::from_millis(5)) == Err(RecvTimeoutError::Timeout) {
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&msg) };
+                }
+            }
+            unsafe { DestroyWindow(window) }.unwrap();
+        });
+        ready_rx.recv().unwrap();
+        Owner {
+            asked,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+
+    /// The formats that somebody has asked for.
+    fn asked(&self) -> Vec<u32> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+unsafe extern "system" fn owner_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message != WM_RENDERFORMAT {
+        return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+    }
+    let wanted = wparam.0 as u32;
+    PROMISE.with_borrow(|promise| {
+        let promise = promise.as_ref().unwrap();
+        promise.asked.lock().unwrap().push(wanted);
+        thread::sleep((promise.takes)(wanted));
+        for (id, data) in &promise.items {
+            if *id == wanted && !data.is_empty() {
+                set_data(*id, data);
+            }
+        }
+    });
+    LRESULT(0)
+}
+
+/// The HTML format of a page.
+fn page(fragment: &str) -> Vec<u8> {
+    format!(
+        "Version:0.9\r\nSourceURL:https://user:secret@example.com/page\r\n<html><body>\
+         <!--StartFragment-->{fragment}<!--EndFragment--></body></html>\0"
+    )
+    .into_bytes()
 }
 
 // Reads back the memory formats that tests care about.
@@ -143,10 +288,28 @@ fn strip_own_marker(keep: impl Fn(u32) -> bool) {
     raw_set(&kept);
 }
 
+fn read() -> Result<Option<Copied>, Error> {
+    clipboard::read(&|_| Wanted::All, Fields::default())
+}
+
 fn read_capture() -> Capture {
-    clipboard::read()
-        .expect("read failed")
-        .expect("the clipboard should have a capture")
+    let copied = read().expect("read failed");
+    copied.expect("the clipboard should have a capture").capture
+}
+
+/// Wants what a formats rule with these two lists chooses.
+fn chosen(only: &[&str], without: &[&str]) -> Wanted {
+    let list = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    Wanted::Chosen {
+        only: list(only),
+        without: list(without),
+        judge: false,
+    }
+}
+
+fn names(capture: &Capture) -> Vec<&str> {
+    let formats = capture.formats.iter();
+    formats.map(|format| format.name.as_str()).collect()
 }
 
 fn data<'a>(capture: &'a Capture, name: &str) -> Option<&'a [u8]> {
@@ -186,14 +349,23 @@ const PIXELS: [u8; 16] = [
 #[test]
 fn text_round_trip() {
     let _turn = serial();
-    let text = "caf\u{e9} \u{1F600} line\r\nsecond";
-    clipboard::write(&[text_format(text)]).unwrap();
-    let raw = raw_formats();
-    let stored = raw.iter().find(|(id, _)| *id == CF_UNICODETEXT).unwrap();
-    assert!(stored.1.starts_with(&utf16z(text)));
+    for text in [
+        "caf\u{e9} \u{1F600} line\r\nsecond",
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+        "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{457}\u{436}\u{430}\u{43a}",
+        "5 \u{3bc}m and 5 \u{b5}m",
+        "\u{feff}a\u{200b}b\u{200d}c\u{200e}d\u{2060}e\u{ad}f",
+    ] {
+        clipboard::write(&[text_format(text)]).unwrap();
+        let raw = raw_formats();
+        let stored = raw.iter().find(|(id, _)| *id == CF_UNICODETEXT).unwrap();
+        assert!(stored.1.starts_with(&utf16z(text)));
 
-    strip_own_marker(|_| true);
-    assert_eq!(data(&read_capture(), "text/plain"), Some(text.as_bytes()));
+        strip_own_marker(|_| true);
+        let capture = read_capture();
+        assert_eq!(capture.text(), Some(text));
+        assert_eq!(data(&capture, "text/plain"), Some(text.as_bytes()));
+    }
 
     let units: [u16; 4] = [0x61, 0xD800, 0x62, 0];
     let lone: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
@@ -287,27 +459,92 @@ fn other_formats_round_trip() {
     }
 }
 
+/// A clip can come from an imported file or from another computer.
+#[test]
+fn formats_that_are_never_read_are_not_written_either() {
+    let _turn = serial();
+    let format = |name: &str, data: &[u8]| Format {
+        name: name.into(),
+        data: data.to_vec(),
+    };
+    let unwanted = [
+        "win:Preferred DropEffect",
+        "win:preferred dropeffect",
+        "win:FileGroupDescriptorW",
+        "win:FileContents",
+        "win:Embed Source",
+        "win:DataObject",
+        "win:Shell IDList Array",
+        "win:FileName",
+        "win:FileNameW",
+        // Only its 0 is, which keeps something out of the cloud.
+        "win:CanUploadToCloudClipboard",
+        "win:Hoardling Own",
+        "win:ExcludeClipboardContentFromMonitorProcessing",
+        "win:CLIPBOARD VIEWER IGNORE",
+        "win:CanIncludeInClipboardHistory",
+        "win:Chromium internal source URL",
+        // The number of a file list, which nobody has checked here.
+        "win:#15",
+        "win:#Hoardling Test",
+    ];
+    let mut clip = vec![text_format("hi")];
+    clip.extend(unwanted.map(|name| format(name, &[2, 0, 0, 0])));
+    clip.push(format("win:Hoardling Test", b"other"));
+    clipboard::write(&clip).unwrap();
+
+    let raw = raw_formats();
+    let mut ids: Vec<u32> = raw.iter().map(|(id, _)| *id).collect();
+    ids.sort();
+    let [other, own] = ["Hoardling Test", "Hoardling Own"].map(format_id);
+    let mut expected = [CF_UNICODETEXT, other, own];
+    expected.sort();
+    assert_eq!(ids, expected);
+    // The mark is ours and not the one of the clip.
+    let mark = raw.iter().find(|(id, _)| *id == own);
+    assert_eq!(mark.and_then(|(_, data)| data.first()), Some(&1));
+
+    let keeps_out = format("win:CanUploadToCloudClipboard", &[0; 4]);
+    clipboard::write(&[text_format("hi"), keeps_out]).unwrap();
+    let cloud = format_id("CanUploadToCloudClipboard");
+    assert!(raw_formats().iter().any(|(id, _)| *id == cloud));
+
+    raw_set(&[(CF_UNICODETEXT, utf16z("theirs"))]);
+    for name in unwanted {
+        assert!(clipboard::write(&[format(name, &[1])]).is_err(), "{name}");
+    }
+    assert_eq!(read_capture().text(), Some("theirs"));
+}
+
 #[test]
 fn private_marker_is_skipped() {
     let _turn = serial();
     let secret = (CF_UNICODETEXT, utf16z("secret"));
     raw_set(std::slice::from_ref(&secret));
     assert!(
-        clipboard::read().unwrap().is_some(),
+        read().unwrap().is_some(),
         "control read should see the text"
     );
+    let read = || {
+        let with = Fields {
+            title: true,
+            address: true,
+            ..Fields::default()
+        };
+        clipboard::read(&|_| panic!("a private copy is nobody's business"), with)
+    };
 
     for marker in [
         "ExcludeClipboardContentFromMonitorProcessing",
         "Clipboard Viewer Ignore",
     ] {
         raw_set(&[secret.clone(), (format_id(marker), vec![1, 0, 0, 0])]);
-        assert!(clipboard::read().unwrap().is_none(), "{marker}");
+        assert!(read().unwrap().is_none(), "{marker}");
     }
 
     let history = format_id("CanIncludeInClipboardHistory");
     raw_set(&[secret.clone(), (history, 0u32.to_le_bytes().to_vec())]);
-    assert!(clipboard::read().unwrap().is_none());
+    assert!(read().unwrap().is_none());
     raw_set(&[secret.clone(), (history, 1u32.to_le_bytes().to_vec())]);
     let capture = read_capture();
     assert_eq!(data(&capture, "text/plain"), Some(b"secret".as_slice()));
@@ -320,62 +557,691 @@ fn private_marker_is_skipped() {
 }
 
 #[test]
+fn unread_formats_are_never_requested() {
+    let _turn = serial();
+    let [html, rtf, png, other] =
+        ["HTML Format", "Rich Text Format", "PNG", "Hoardling Test"].map(format_id);
+    // Whole documents and the like, which are of no use later.
+    let objects = [
+        "Embed Source",
+        "Embedded Object",
+        "Object Descriptor",
+        "Link Source Descriptor",
+        "Custom Link Source",
+        "Native",
+    ];
+    let promise = || {
+        let mut items = vec![
+            (CF_DIBV5, vec![0; 124]),
+            (other, b"other".to_vec()),
+            (rtf, b"{\\rtf1 hi}".to_vec()),
+            (png, rgba_png(2, 2, &PIXELS)),
+            (html, page("<b>hi</b>")),
+            (CF_UNICODETEXT, utf16z("hi")),
+        ];
+        items.extend(objects.map(|name| (format_id(name), vec![1; 16])));
+        Owner::promise(items)
+    };
+    let read = |wanted: Wanted, address| {
+        let owner = promise();
+        let with = Fields {
+            address,
+            ..Fields::default()
+        };
+        let copied = clipboard::read(&|_| wanted.clone(), with).unwrap();
+        (owner.asked(), copied)
+    };
+
+    let rule = String::new();
+    let (asked, copied) = read(Wanted::Nothing { rule }, true);
+    assert_eq!(asked, []);
+    assert!(copied.is_none());
+
+    let (asked, copied) = read(chosen(&["text/plain"], &[]), false);
+    assert_eq!(asked, [CF_UNICODETEXT]);
+    let copied = copied.unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    assert_eq!(copied.source.page_address, Seen::Missing);
+
+    let (asked, copied) = read(chosen(&[], &["image/*", "text/rtf"]), false);
+    assert_eq!(asked, [CF_UNICODETEXT, html, other]);
+    let kept = ["text/plain", "text/html", "win:Hoardling Test"];
+    assert_eq!(names(&copied.unwrap().capture), kept);
+
+    // The address stands in the HTML, which is not kept for that.
+    let (asked, copied) = read(chosen(&["text/plain"], &[]), true);
+    assert_eq!(asked, [CF_UNICODETEXT, html]);
+    let copied = copied.unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    let address = "https://example.com/page".to_string();
+    assert!(copied.source.page_address == Seen::Text(address));
+
+    // Of the two pictures only the better one.
+    let (asked, _) = read(Wanted::All, false);
+    assert_eq!(asked, [CF_UNICODETEXT, html, rtf, png, other]);
+}
+
+#[test]
+fn a_pattern_sees_the_other_texts_only_if_the_plain_one_shows_nothing() {
+    let _turn = serial();
+    let html = format_id("HTML Format");
+    let read = |text: &str| {
+        let items = vec![(CF_UNICODETEXT, utf16z(text)), (html, page("<b>hi</b>"))];
+        let owner = Owner::promise(items);
+        let want = |_: &_| Wanted::Chosen {
+            only: vec!["text/plain".into()],
+            without: Vec::new(),
+            judge: true,
+        };
+        let with = Fields {
+            judged: true,
+            ..Fields::default()
+        };
+        let copied = clipboard::read(&want, with).unwrap().unwrap();
+        assert_eq!(copied.missing, [""; 0]);
+        (owner.asked(), copied.capture)
+    };
+    let (asked, capture) = read("hi");
+    assert_eq!(asked, [CF_UNICODETEXT]);
+    assert_eq!(names(&capture), ["text/plain"]);
+    let (asked, capture) = read("\u{fffc}");
+    assert_eq!(asked, [CF_UNICODETEXT, html]);
+    assert_eq!(names(&capture), ["text/plain", "text/html"]);
+}
+
+#[test]
+fn the_address_that_chromium_leaves_is_no_format() {
+    let _turn = serial();
+    let [html, address] = ["HTML Format", "Chromium internal source URL"].map(format_id);
+    let read = |wanted: Wanted, with| {
+        let owner = Owner::promise(vec![
+            (html, page("<b>hi</b>")),
+            (address, b"https://ann:secret@example.com/chrome\0".to_vec()),
+            (CF_UNICODETEXT, utf16z("hi")),
+        ]);
+        let copied = clipboard::read(&|_| wanted.clone(), with);
+        (owner.asked(), copied.unwrap().unwrap())
+    };
+    let (asked, copied) = read(Wanted::All, Fields::default());
+    assert_eq!(asked, [CF_UNICODETEXT, html]);
+    assert_eq!(names(&copied.capture), ["text/plain", "text/html"]);
+    assert_eq!(copied.source.page_address, Seen::Missing);
+
+    let with = Fields {
+        address: true,
+        ..Fields::default()
+    };
+    // Nobody needs the HTML for it then.
+    let (asked, copied) = read(chosen(&["text/plain"], &[]), with);
+    assert_eq!(asked, [address, CF_UNICODETEXT]);
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    let page = "https://example.com/chrome".to_string();
+    assert!(copied.source.page_address == Seen::Text(page));
+}
+
+#[test]
+fn a_text_that_is_not_delivered_is_not_left_out_silently() {
+    let _turn = serial();
+    let html = format_id("HTML Format");
+    let owner = Owner::promise(vec![
+        (CF_UNICODETEXT, Vec::new()),
+        (format_id("PNG"), rgba_png(2, 2, &PIXELS)),
+    ]);
+    assert!(matches!(read(), Err(Error::Os(_))));
+    drop(owner);
+
+    // The plain text is enough to judge a copy by, but the address is not known.
+    let owner = Owner::promise(vec![(CF_UNICODETEXT, utf16z("hi")), (html, Vec::new())]);
+    let with = Fields {
+        address: true,
+        judged: true,
+        ..Fields::default()
+    };
+    let copied = clipboard::read(&|_| Wanted::All, with).unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    assert_eq!(copied.source.page_address, Seen::Unreadable);
+    drop(owner);
+}
+
+#[test]
+fn slow_owner_does_not_block_the_next_copy() {
+    let _turn = serial();
+    let items = vec![(CF_UNICODETEXT, utf16z("slow"))];
+    let busy = Duration::from_millis(1500);
+    let owner = Owner::slow(items, busy, |_| Duration::ZERO);
+    let reader = thread::spawn(read_capture);
+    let started = Instant::now();
+    let mut longest = Duration::ZERO;
+    while started.elapsed() < Duration::from_secs(1) {
+        // As the next program that wants to copy does.
+        let opening = Instant::now();
+        open_clipboard(None);
+        unsafe { CloseClipboard() }.unwrap();
+        longest = longest.max(opening.elapsed());
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(owner.asked(), []);
+    assert!(longest < Duration::from_millis(300), "took {longest:?}");
+    // It is asked once it answers again.
+    assert_eq!(reader.join().unwrap().text(), Some("slow"));
+}
+
+#[test]
+fn owner_that_delivers_too_late_is_asked_again() {
+    let _turn = serial();
+    let items = vec![(CF_UNICODETEXT, utf16z("late"))];
+    let takes = |_| Duration::from_millis(3300);
+    let _owner = Owner::slow(items, Duration::ZERO, takes);
+    assert_eq!(read_capture().text(), Some("late"));
+}
+
+#[test]
+fn a_text_that_came_too_late_is_saved_although_the_clipboard_is_busy() {
+    let _turn = serial();
+    let items = vec![(CF_UNICODETEXT, utf16z("late"))];
+    let takes = |_| Duration::from_millis(3500);
+    let _owner = Owner::slow(items, Duration::ZERO, takes);
+    let reader = thread::spawn(read_capture);
+    // It gives up after 3 seconds and looks again one second later. Until the text
+    // is there nobody else can open the clipboard.
+    thread::sleep(Duration::from_millis(3200));
+    let (release, holder) = hold_clipboard(Duration::from_secs(20));
+    let text = reader.join();
+    drop(release);
+    holder.join().unwrap();
+    assert_eq!(text.unwrap().text(), Some("late"));
+}
+
+#[test]
+fn a_large_text_that_comes_after_both_tries_is_saved() {
+    let _turn = serial();
+    let items = vec![(CF_UNICODETEXT, utf16z(&"x".repeat(20 << 20)))];
+    let _owner = Owner::slow(items, Duration::ZERO, |_| Duration::from_millis(4500));
+    let started = Instant::now();
+    let is_saved = matches!(read(), Ok(Some(_)));
+    let took = started.elapsed();
+    report(&format!(
+        "text after 4.5 s: saved {is_saved}, took {took:?}"
+    ));
+    assert!(is_saved);
+}
+
+#[test]
+fn files_are_saved_without_a_picture_that_never_ends() {
+    let _turn = serial();
+    let mut files = [20, 0, 0, 0, 1].map(u32::to_le_bytes).concat();
+    files.extend(utf16z("C:\\a.txt\0"));
+    let png = format_id("PNG");
+    let items = vec![(png, rgba_png(2, 2, &PIXELS)), (CF_HDROP, files)];
+    let takes = move |id| Duration::from_secs(if id == png { 4 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    let with = Fields {
+        judged: true,
+        ..Fields::default()
+    };
+    let copied = clipboard::read(&|_| Wanted::All, with).unwrap().unwrap();
+    let list = data(&copied.capture, "text/uri-list");
+    assert_eq!(list, Some(b"file:///C:/a.txt".as_slice()));
+    assert_eq!(copied.missing, ["image/png"]);
+    assert_eq!(owner.asked(), [CF_HDROP, png]);
+}
+
+#[test]
+fn a_text_that_shows_nothing_does_not_cost_the_picture() {
+    let _turn = serial();
+    let png = format_id("PNG");
+    let items = vec![
+        (CF_UNICODETEXT, utf16z("\u{fffc}")),
+        (png, rgba_png(2, 2, &PIXELS)),
+    ];
+    let takes = |id| Duration::from_millis(if id == CF_UNICODETEXT { 1200 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    assert_eq!(names(&read_capture()), ["text/plain", "image/png"]);
+    assert_eq!(owner.asked(), [CF_UNICODETEXT, png]);
+}
+
+#[test]
+fn a_text_that_has_arrived_is_saved_without_a_format_that_never_ends() {
+    let _turn = serial();
+    let rtf = format_id("Rich Text Format");
+    let items = vec![
+        (CF_UNICODETEXT, utf16z("cells")),
+        (rtf, b"{\\rtf1 cells}".to_vec()),
+    ];
+    let takes = move |id| Duration::from_secs(if id == rtf { 4 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    let started = Instant::now();
+    let copied = read().unwrap().unwrap();
+    assert!(started.elapsed() < Duration::from_millis(3800));
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    assert_eq!(copied.missing, ["text/rtf"]);
+    assert_eq!(owner.asked(), [CF_UNICODETEXT, rtf]);
+}
+
+#[test]
+fn after_a_second_nothing_more_is_asked_of_a_copy_with_a_text() {
+    let _turn = serial();
+    let [html, rtf] = ["HTML Format", "Rich Text Format"].map(format_id);
+    let items = vec![
+        (CF_UNICODETEXT, utf16z("cells")),
+        (html, page("cells")),
+        (rtf, b"{\\rtf1 cells}".to_vec()),
+    ];
+    let takes = move |id| Duration::from_millis(if id == html { 1200 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    let copied = read().unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain", "text/html"]);
+    assert_eq!(copied.missing, ["text/rtf"]);
+    assert_eq!(owner.asked(), [CF_UNICODETEXT, html]);
+}
+
+#[test]
+fn a_slow_text_does_not_hide_that_there_is_no_address() {
+    let _turn = serial();
+    let [html, rtf] = ["HTML Format", "Rich Text Format"].map(format_id);
+    let cells = b"Version:0.9\r\n<!--StartFragment-->cells<!--EndFragment-->\0";
+    let items = vec![
+        (CF_UNICODETEXT, utf16z("cells")),
+        (html, cells.to_vec()),
+        (rtf, b"{\\rtf1 cells}".to_vec()),
+    ];
+    let takes = |id| Duration::from_millis(if id == CF_UNICODETEXT { 1200 } else { 0 });
+    let owner = Owner::slow(items, Duration::ZERO, takes);
+    let with = Fields {
+        address: true,
+        ..Fields::default()
+    };
+    let copied = clipboard::read(&|_| Wanted::All, with).unwrap().unwrap();
+    assert_eq!(copied.source.page_address, Seen::Missing);
+    assert_eq!(names(&copied.capture), ["text/plain", "text/html"]);
+    assert_eq!(copied.missing, ["text/rtf"]);
+    assert_eq!(owner.asked(), [CF_UNICODETEXT, html]);
+}
+
+#[test]
+fn a_program_that_does_not_answer_is_named_as_the_reason() {
+    let _turn = serial();
+    let items = vec![(CF_UNICODETEXT, utf16z("never"))];
+    let _owner = Owner::slow(items, Duration::from_secs(9), |_| Duration::ZERO);
+    match read() {
+        Err(Error::Os(message)) => assert!(message.contains("did not answer"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn placeholder_copy_is_not_saved() {
+    let _turn = serial();
+    let placeholder = "Retrieving data. Wait a few seconds and try to cut or copy again.";
+    raw_set(&[(CF_UNICODETEXT, utf16z(placeholder))]);
+    assert_eq!(read().unwrap(), None);
+    raw_set(&[(CF_UNICODETEXT, utf16z("A1"))]);
+    assert_eq!(read_capture().text(), Some("A1"));
+}
+
+#[test]
+fn a_private_copy_that_comes_while_the_rules_are_asked_is_not_read() {
+    let _turn = serial();
+    let private = format_id("ExcludeClipboardContentFromMonitorProcessing");
+    raw_set(&[(CF_UNICODETEXT, utf16z("first"))]);
+    let asked = Cell::new(0);
+    let want = |_: &_| {
+        asked.set(asked.get() + 1);
+        raw_set(&[(CF_UNICODETEXT, utf16z("secret")), (private, vec![1])]);
+        Wanted::All
+    };
+    assert_eq!(clipboard::read(&want, Fields::default()).unwrap(), None);
+    assert_eq!(asked.get(), 1);
+}
+
+#[test]
+fn source_is_the_one_at_the_moment_of_the_copy() {
+    let _turn = serial();
+    let count = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&count);
+    let listener = Listener::new(Box::new(move || seen.set(seen.get() + 1))).unwrap();
+    let owner = Owner::promise(vec![(CF_UNICODETEXT, utf16z("hi"))]);
+    pump_until(|| count.get() > 0);
+    assert_eq!(read_capture().text(), Some("hi"));
+    // Its window is gone when the copy is read.
+    drop(owner);
+
+    let own = env::current_exe().unwrap();
+    let own = own.file_name().unwrap().to_string_lossy().into_owned();
+    let copied = read().unwrap().unwrap();
+    assert_eq!(copied.source.program.as_deref(), Some(&*own));
+    assert_eq!(copied.capture.source_app, copied.source.program);
+    assert!(!copied.source.guessed);
+
+    drop(listener);
+    assert_ne!(read().unwrap().unwrap().source.program, Some(own));
+}
+
+#[test]
+fn broken_bitmap_and_html_header_are_skipped() {
+    let _turn = serial();
+    let mut lying = vec![0; 124];
+    for (at, value) in [(0, 124u32), (4, 1000), (8, 1000), (12, 1 | 32 << 16)] {
+        lying[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let header = b"Version:0.9\r\nStartFragment:0000009999\r\nEndFragment:0000000001\r\n";
+    raw_set(&[
+        (CF_DIBV5, lying.clone()),
+        (CF_DIB, vec![0; 40]),
+        (format_id("PNG"), b"not a picture".to_vec()),
+        (format_id("HTML Format"), header.to_vec()),
+        (CF_UNICODETEXT, utf16z("hi")),
+    ]);
+    let copied = read().unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    assert_eq!(copied.missing, ["text/html", "image/png"]);
+
+    // Nothing is left, and the person has to hear about it.
+    raw_set(&[(CF_DIBV5, lying.clone()), (CF_DIB, vec![0; 40])]);
+    assert!(matches!(read(), Err(Error::Os(_))));
+
+    // A broken one makes room for its older form: one blue pixel.
+    let mut older = vec![0; 40];
+    for (at, value) in [(0, 40u32), (4, 1), (8, 1), (12, 1 | 32 << 16)] {
+        older[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    older.extend([255, 0, 0, 0]);
+    raw_set(&[(CF_DIBV5, lying), (CF_DIB, older)]);
+    let capture = read_capture();
+    assert_eq!(names(&capture), ["image/png"]);
+    let png_bytes = data(&capture, "image/png").unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes))
+        .read_info()
+        .unwrap();
+    let mut pixel = [0; 3];
+    reader.next_frame(&mut pixel).unwrap();
+    assert_eq!(pixel, [0, 0, 255]);
+}
+
+#[test]
+fn a_picture_over_the_limit_is_asked_for_once() {
+    let _turn = serial();
+    let read = |mut items: Items| {
+        items.extend([(CF_DIBV5, vec![0; 200]), (CF_DIB, vec![0; 200])]);
+        let owner = Owner::promise(items);
+        let with = Fields {
+            max_bytes: 100,
+            ..Fields::default()
+        };
+        let read = clipboard::read(&|_| Wanted::All, with);
+        (owner.asked(), read)
+    };
+    let (asked, copied) = read(Vec::new());
+    assert_eq!(asked, [CF_DIBV5]);
+    match copied {
+        Err(Error::Os(message)) => assert!(message.contains("larger than"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+
+    let (asked, copied) = read(vec![(CF_UNICODETEXT, utf16z("hi"))]);
+    assert_eq!(asked, [CF_UNICODETEXT, CF_DIBV5]);
+    let copied = copied.unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    let [TooLarge { format, bytes }] = &copied.too_large[..] else {
+        panic!("{:?}", copied.too_large);
+    };
+    assert_eq!(format, "image/png");
+    // The system can round it up.
+    assert!(bytes.is_some_and(|bytes| bytes >= 200), "{bytes:?}");
+}
+
+#[test]
+fn a_picture_with_too_many_pixels_is_too_large() {
+    let _turn = serial();
+    // Black and white, so the data itself is far below the limit.
+    let mut picture = vec![0; 124 + 8 + 8192 / 8 * 4097];
+    for (at, value) in [(0, 124u32), (4, 8192), (8, 4097), (12, 1 | 1 << 16)] {
+        picture[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let read = |mut items: Items| {
+        items.extend([(CF_DIBV5, picture.clone()), (CF_DIB, picture.clone())]);
+        let owner = Owner::promise(items);
+        let copied = read();
+        (owner.asked(), copied)
+    };
+    let (asked, copied) = read(vec![(CF_UNICODETEXT, utf16z("hi"))]);
+    // The older form is the same picture.
+    assert_eq!(asked, [CF_UNICODETEXT, CF_DIBV5]);
+    let copied = copied.unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    let too_large = TooLarge {
+        format: "image/png".into(),
+        bytes: Some(8192 * 4097 * 4),
+    };
+    assert_eq!(copied.too_large, [too_large]);
+    assert_eq!(copied.missing, [""; 0]);
+
+    match read(Vec::new()).1 {
+        Err(Error::Os(message)) => assert!(message.contains("larger than"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn one_image_format_is_stored() {
+    let _turn = serial();
+    let png_bytes = rgba_png(2, 2, &PIXELS);
+    let image = Format {
+        name: "image/png".into(),
+        data: png_bytes.clone(),
+    };
+    clipboard::write(&[image]).unwrap();
+    let own = format_id("Hoardling Own");
+    let mut items = raw_formats();
+    items.retain(|(id, _)| *id != own);
+    let [jfif, gif, jpeg] = ["JFIF", "GIF", "image/jpeg"].map(format_id);
+    for id in [jfif, gif, jpeg] {
+        items.push((id, vec![1; 16]));
+    }
+    raw_set(&items);
+    let capture = read_capture();
+    assert_eq!(names(&capture), ["image/png"]);
+    assert_eq!(data(&capture, "image/png"), Some(&*png_bytes));
+
+    // A broken one makes room for the next best, which has its alpha too.
+    items
+        .iter_mut()
+        .find(|(id, _)| *id == format_id("PNG"))
+        .unwrap()
+        .1 = vec![0; 16];
+    raw_set(&items);
+    let capture = read_capture();
+    assert_eq!(names(&capture), ["image/png"]);
+    let (_, _, pixels) = decode_rgba(data(&capture, "image/png").unwrap());
+    assert_eq!(pixels, PIXELS);
+
+    raw_set(&[(jfif, vec![1; 16]), (gif, vec![1; 16])]);
+    assert_eq!(names(&read_capture()), ["win:JFIF"]);
+}
+
+#[test]
 fn own_write_is_ignored() {
     let _turn = serial();
     clipboard::write(&[text_format("from hoardling")]).unwrap();
-    assert!(clipboard::read().unwrap().is_none());
+    assert!(read().unwrap().is_none());
+}
+
+#[test]
+fn own_copy_is_known_from_a_private_one() {
+    let _turn = serial();
+    let own = format_id("Hoardling Own");
+    clipboard::write(&[text_format("ours")]).unwrap();
+    let number = clipboard::change_number();
+    assert!(clipboard::holds_own_copy());
+
+    // Another program pastes it, also as formats that the system derives.
+    raw_formats();
+    open_clipboard(None);
+    unsafe {
+        GetClipboardData(CF_TEXT).unwrap();
+        CloseClipboard().unwrap();
+    }
+    let formats = powershell(
+        "Add-Type -AssemblyName System.Windows.Forms
+         $data = [System.Windows.Forms.Clipboard]::GetDataObject()
+         $data.GetFormats() | ForEach-Object { $null = $data.GetData($_); $_ }",
+    );
+    assert!(formats.contains("UnicodeText"), "{formats}");
+    report(&format!(
+        "number {number} after our write, {} after others read it",
+        clipboard::change_number()
+    ));
+    assert!(clipboard::holds_own_copy());
+    assert!(read().unwrap().is_none());
+    assert!(clipboard::holds_own_copy());
+
+    let private = format_id("ExcludeClipboardContentFromMonitorProcessing");
+    raw_set(&[(CF_UNICODETEXT, utf16z("secret")), (private, vec![1])]);
+    assert!(read().unwrap().is_none());
+    assert!(!clipboard::holds_own_copy());
+
+    // Our mark alone, on what another program has put back.
+    raw_set(&[(CF_UNICODETEXT, utf16z("ours")), (own, vec![1])]);
+    assert!(!clipboard::holds_own_copy());
+    raw_set(&[]);
+    assert!(!clipboard::holds_own_copy());
+}
+
+fn powershell(script: &str) -> String {
+    let args = ["-NoProfile", "-STA", "-Command", script];
+    let output = Command::new("powershell").args(args).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Past the test harness's capture, for what only a real system can tell.
+fn report(line: &str) {
+    let _ = writeln!(std::io::stderr(), "clipboard {line}");
+}
+
+#[test]
+fn empty_write_empties_the_clipboard() {
+    let _turn = serial();
+    let unknown = Format {
+        name: "mac:com.example".into(),
+        data: b"x".to_vec(),
+    };
+    raw_set(&[(CF_UNICODETEXT, utf16z("theirs"))]);
+    assert!(clipboard::write(&[unknown]).is_err());
+    assert_eq!(read_capture().text(), Some("theirs"));
+
+    clipboard::write(&[]).unwrap();
+    assert_eq!(unsafe { CountClipboardFormats() }, 0);
+    assert!(read().unwrap().is_none());
+    assert!(!clipboard::holds_own_copy());
+}
+
+#[test]
+fn only_the_copy_with_that_number_is_cleared() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("one"))]);
+    let one = clipboard::change_number();
+    raw_set(&[(CF_UNICODETEXT, utf16z("two"))]);
+    for number in [one, 0, -1, i64::MAX] {
+        assert!(!clipboard::clear_if_unchanged(number).unwrap(), "{number}");
+    }
+    assert_eq!(read_capture().text(), Some("two"));
+    let two = clipboard::change_number();
+    assert!(clipboard::clear_if_unchanged(two).unwrap());
+    assert_eq!(unsafe { CountClipboardFormats() }, 0);
+    assert_ne!(clipboard::change_number(), two);
+
+    // The number that comes with a copy stays its own.
+    raw_set(&[(CF_UNICODETEXT, utf16z("three"))]);
+    let three = read().unwrap().unwrap().number;
+    raw_set(&[(CF_UNICODETEXT, utf16z("four"))]);
+    assert!(!clipboard::clear_if_unchanged(three).unwrap());
+    let four = read().unwrap().unwrap().number;
+    assert!(clipboard::clear_if_unchanged(four).unwrap());
+
+    // What is delivered to us does not make it another copy.
+    let _owner = Owner::promise(vec![(CF_UNICODETEXT, utf16z("promised"))]);
+    let before = clipboard::change_number();
+    assert_eq!(read_capture().text(), Some("promised"));
+    assert!(clipboard::clear_if_unchanged(before).unwrap());
+    assert_eq!(unsafe { CountClipboardFormats() }, 0);
 }
 
 #[test]
 fn empty_clipboard_reads_as_none() {
     let _turn = serial();
     raw_set(&[]);
-    assert!(clipboard::read().unwrap().is_none());
+    assert!(read().unwrap().is_none());
 }
 
 #[test]
-fn huge_format_is_skipped_but_the_rest_is_kept() {
+fn huge_format_is_kept_only_if_the_limit_allows_it() {
     let _turn = serial();
     let big = format_id("Hoardling Test Huge");
     raw_set(&[
         (CF_UNICODETEXT, utf16z("small")),
         (big, vec![7; (64 << 20) + 1]),
     ]);
-    let capture = read_capture();
-    assert_eq!(data(&capture, "text/plain"), Some(b"small".as_slice()));
-    assert!(data(&capture, "win:Hoardling Test Huge").is_none());
+    let copied = read().unwrap().unwrap();
+    assert_eq!(names(&copied.capture), ["text/plain"]);
+    assert_eq!(copied.too_large.len(), 1);
+    assert_eq!(copied.too_large[0].format, "win:Hoardling Test Huge");
+    assert!(copied.too_large[0].bytes > Some(64 << 20));
+
+    let with = Fields {
+        max_bytes: 65 << 20,
+        ..Fields::default()
+    };
+    let copied = clipboard::read(&|_| Wanted::All, with).unwrap().unwrap();
+    assert_eq!(copied.too_large, []);
+    let huge = data(&copied.capture, "win:Hoardling Test Huge");
+    assert!(huge.is_some_and(|huge| huge.len() > 64 << 20));
 }
 
-#[test]
-fn busy_clipboard_gives_up() {
-    let _turn = serial();
-    raw_set(&[(CF_UNICODETEXT, utf16z("held"))]);
-
+/// Another program that keeps the clipboard open for that long, or until the sender
+/// is dropped.
+fn hold_clipboard(time: Duration) -> (Sender<()>, JoinHandle<()>) {
     let (held_tx, held_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (release, released) = mpsc::channel::<()>();
     let holder = thread::spawn(move || {
         let owner = owner_window();
         open_clipboard(Some(owner));
         held_tx.send(()).unwrap();
-        let _ = release_rx.recv();
+        let _ = released.recv_timeout(time);
         unsafe {
             CloseClipboard().unwrap();
             DestroyWindow(owner).unwrap();
         }
     });
     held_rx.recv().unwrap();
+    (release, holder)
+}
+
+#[test]
+fn a_clipboard_that_is_busy_for_a_moment_does_not_cost_the_copy() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("held"))]);
+    let (_release, holder) = hold_clipboard(Duration::from_millis(600));
+    assert_eq!(read_capture().text(), Some("held"));
+    holder.join().unwrap();
+}
+
+#[test]
+fn busy_clipboard_gives_up() {
+    let _turn = serial();
+    raw_set(&[(CF_UNICODETEXT, utf16z("held"))]);
+    let (release, holder) = hold_clipboard(Duration::from_secs(20));
 
     let started = Instant::now();
-    let result = clipboard::read();
+    let result = read();
     let elapsed = started.elapsed();
-    release_tx.send(()).unwrap();
+    drop(release);
     holder.join().unwrap();
 
     assert!(matches!(result, Err(Error::Busy)), "got {result:?}");
-    assert!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
 
     // Giving up must not leave the reader stuck.
-    assert!(clipboard::read().unwrap().is_some());
+    assert!(read().unwrap().is_some());
 }
 
 #[test]
@@ -417,6 +1283,39 @@ fn a_change_during_a_pause_is_not_reported_after_it() {
     raw_set(&[(CF_UNICODETEXT, utf16z("later"))]);
     pump_until(|| count.get() > 0);
     assert!(count.get() > 0, "no change was reported");
+}
+
+#[test]
+fn a_callback_may_drop_the_listener() {
+    struct Captured(Rc<Cell<bool>>);
+    impl Drop for Captured {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    let _turn = serial();
+    let dropped = Rc::new(Cell::new(false));
+    let while_running = Rc::new(Cell::new(None));
+    let slot = Rc::new(RefCell::new(None));
+    let captured = (
+        Captured(Rc::clone(&dropped)),
+        Rc::clone(&while_running),
+        Rc::clone(&slot),
+    );
+    let listener = Listener::new(Box::new(move || {
+        let (captured, while_running, slot) = &captured;
+        // Copies, so that a mistake does not make this test read freed memory.
+        let (dropped, while_running) = (Rc::clone(&captured.0), Rc::clone(while_running));
+        drop::<Option<Listener>>(slot.take());
+        while_running.set(Some(dropped.get()));
+    }));
+    *slot.borrow_mut() = Some(listener.unwrap());
+
+    raw_set(&[(CF_UNICODETEXT, utf16z("one"))]);
+    pump_until(|| while_running.get().is_some());
+    assert_eq!(while_running.get(), Some(false), "it was still running");
+    assert!(dropped.get(), "nobody let go of it");
 }
 
 #[test]
@@ -463,13 +1362,17 @@ fn write_gives_up_on_an_owner_that_does_not_answer() {
     let started = Instant::now();
     let result = clipboard::write(&[text_format("late")]);
     let elapsed = started.elapsed();
+    let is_untouched = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok();
     release_tx.send(()).unwrap();
     owner.join().unwrap();
 
-    assert!(
-        matches!(result, Ok(()) | Err(Error::Busy)),
-        "got {result:?}"
-    );
+    match &result {
+        Ok(()) => {}
+        Err(Error::Busy) => assert!(is_untouched, "that is what this error says"),
+        Err(Error::Os(message)) => assert!(message.contains("emptied"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    report(&format!("a write that the owner holds up gives {result:?}"));
     assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
     if result.is_err() {
         // The abandoned write must not put anything on the clipboard later.

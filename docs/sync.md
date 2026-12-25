@@ -90,7 +90,9 @@ announced. A clip has at most 1,000 formats.
 **Refused early.** The app can look at the size of the clip, and then at the name and the
 length of each format, before the receiver reads any further. If it does not want the
 clip, the connection ends there. By then the sender has shown that it holds the key of
-a paired machine, which a recorded message cannot do.
+a paired machine, which a recorded message cannot do. If the clip is of a kind that is
+turned off there, Hoardling on the receiving machine tells its user, since the sender does not
+learn why. It stays silent about strangers and about a machine from which nothing is accepted.
 
 **Cut short.** The size is encrypted and authenticated like everything else, so an
 early end is an error. The receiver returns nothing until it has the whole clip.
@@ -99,6 +101,18 @@ The sender reports success only after message 6.
 **No requests.** The receiver can say "go ahead" and "done", and any other message
 ends the connection. There is no way for it to ask for a clip, a file or a path. A
 machine gets only the clips that someone chose to send to it.
+
+## What stays here
+
+Clips from the apps on a list are never sent, whoever asks. A new copy is compared by both
+names that the system gives for its app: the file name and the path on Windows, the name
+and the identifier on macOS. The history keeps only the file name on Windows and the
+identifier on macOS. If an entry of the list needs the name that is missing, or cannot be
+used, nobody can tell if the clip comes from such an app. It is then not sent by itself, and
+the user hears of the doubt before sending it by hand. The same holds for every clip if the
+list could not be read whole from the settings.
+
+A clip that came from another machine does not go on to the next one by itself.
 
 ## Time limits
 

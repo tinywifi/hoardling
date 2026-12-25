@@ -1,7 +1,8 @@
-use hoardling_core::{Capture, Format};
+use hoardling_core::{Format, Source, Wanted};
 use std::fmt;
 
 pub mod autostart;
+mod clipboard;
 mod clock;
 pub mod contrast;
 pub mod fake;
@@ -9,6 +10,7 @@ pub mod front;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod http;
+pub mod keep;
 // Only the Windows and macOS code sends the steps.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub mod keystroke;
@@ -18,7 +20,7 @@ pub mod machine;
 pub mod macos;
 pub mod notice;
 pub mod ocr;
-pub mod origin;
+mod origin;
 pub mod place;
 pub mod session_end;
 #[cfg(any(windows, target_os = "macos"))]
@@ -33,6 +35,7 @@ pub mod window;
 #[cfg(windows)]
 pub mod windows;
 
+pub use clipboard::{Copied, Fields, TooLarge};
 pub use clock::utc_offset_minutes;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use fake::{Target, start};
@@ -135,12 +138,38 @@ pub trait Platform {
     fn set_autostart(&self, on: bool) -> Result<(), Error>;
 }
 
-/// Each call can block for seconds while another program is slow, so this never goes on the UI
-/// thread.
+/// Reading, writing, clearing and pasting can block for seconds while another program is slow, so
+/// they never go on the UI thread.
 pub trait Clipboard: Send {
-    /// `None` when the clipboard is empty, marked private, or was last written by us.
-    fn read(&self) -> Result<Option<Capture>, Error>;
+    /// `None` when there is nothing to save and nothing to say about it: the
+    /// clipboard is empty or was last written by us, the copy is marked private or
+    /// not wanted, it only says that its data is still being fetched, or a newer
+    /// copy has taken its place, for which the next event comes. On macOS also when
+    /// the listener does not see the copy within 0.4 seconds, since its event is then
+    /// still to come. A copy of which we keep nothing is left out silently too, such as
+    /// an attachment out of Outlook, a file out of a zip folder or a drawing that is
+    /// only there as a metafile. A copy that is wanted and cannot be read is an error,
+    /// with a sentence for the person.
+    ///
+    /// `want` stands for `Rules::before_reading`. It is asked before any data is, for
+    /// every app that can have made the copy, and it can be asked again. The address
+    /// of the page is only known afterwards, so `Copied` still has to be judged.
+    fn read(&self, want: &dyn Fn(&Source) -> Wanted, with: Fields)
+    -> Result<Option<Copied>, Error>;
+    /// Without any formats it empties the clipboard.
     fn write(&self, formats: &[Format]) -> Result<(), Error>;
+    /// The system's count of clipboard changes, or 0 if it cannot be asked. It
+    /// belongs to whatever is there at this moment, so for a copy that was read use
+    /// `Copied::number`. After a write, take it first, and use it only if
+    /// `holds_own_copy` still says yes afterwards.
+    fn number(&self) -> i64;
+    /// Empties the clipboard, but only if it still holds the copy it held at that
+    /// number. Says whether it did.
+    fn clear(&self, number: i64) -> Result<bool, Error>;
+    /// Whether the clipboard still holds what `write` put there last. It
+    /// goes by the number after that write, so our own clip copied back by another
+    /// program does not count. In doubt it says no.
+    fn holds_own_copy(&self) -> bool;
     /// Same as `Platform::target`, so it can be another app than a moment ago.
     fn target(&self) -> Option<Target>;
     /// Brings this app to the front and sends it the paste keys.

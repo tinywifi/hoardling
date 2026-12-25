@@ -2,8 +2,8 @@ use super::paste::{self, Target};
 use super::{autostart, clipboard, win_v};
 use crate::keystroke::Keystroke;
 use crate::shell::Shell;
-use crate::{Clipboard, Error, Event, Pasted, Platform};
-use hoardling_core::{Capture, Format};
+use crate::{Clipboard, Copied, Error, Event, Fields, Pasted, Platform};
+use hoardling_core::{Format, Source, Wanted};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -84,12 +84,28 @@ impl Platform for Windows {
 struct System;
 
 impl Clipboard for System {
-    fn read(&self) -> Result<Option<Capture>, Error> {
-        clipboard::read()
+    fn read(
+        &self,
+        want: &dyn Fn(&Source) -> Wanted,
+        with: Fields,
+    ) -> Result<Option<Copied>, Error> {
+        clipboard::read(want, with)
     }
 
     fn write(&self, formats: &[Format]) -> Result<(), Error> {
         clipboard::write(formats)
+    }
+
+    fn number(&self) -> i64 {
+        clipboard::change_number()
+    }
+
+    fn clear(&self, number: i64) -> Result<bool, Error> {
+        clipboard::clear_if_unchanged(number)
+    }
+
+    fn holds_own_copy(&self) -> bool {
+        clipboard::holds_own_copy()
     }
 
     fn target(&self) -> Option<Target> {

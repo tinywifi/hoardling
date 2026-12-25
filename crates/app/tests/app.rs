@@ -5,7 +5,7 @@ use hoardling::cli::Command;
 use hoardling::settings::{Loaded, Settings};
 use hoardling::startup::LoginEntry;
 use hoardling::view::{self, Call, View};
-use hoardling_core::{Capture, Format, Store};
+use hoardling_core::{Capture, Format, Source, Store};
 use hoardling_sys::fake::Fake;
 use hoardling_sys::{Blocked, Event};
 use slint::language::KeyboardModifiers;
@@ -74,11 +74,12 @@ impl App {
     }
 
     fn copy(&self, text: &str) {
-        self.fake.copy(Capture {
+        let capture = Capture {
             formats: vec![format("text/plain", text), format("text/html", text)],
-            source_app: Some("notepad.exe".into()),
+            source_app: None,
             at: UNIX_EPOCH.elapsed().unwrap().as_millis() as i64,
-        });
+        };
+        self.fake.copy(capture, vec![source("notepad.exe")]);
         self.view.on_event(Event::ClipboardChanged);
     }
 
@@ -161,6 +162,13 @@ impl App {
 
 fn settle() {
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+}
+
+fn source(program: &str) -> Source {
+    Source {
+        program: Some(program.into()),
+        ..Source::default()
+    }
 }
 
 fn format(name: &str, text: &str) -> Format {
@@ -601,14 +609,15 @@ fn images_are_made_for_the_room_they_have() {
     let app = App::new();
     app.view.open();
     app.until("no rows", |app| !app.window().get_loading());
-    app.fake.copy(Capture {
+    let capture = Capture {
         formats: vec![Format {
             name: "image/png".into(),
             data: png,
         }],
         source_app: None,
         at: 0,
-    });
+    };
+    app.fake.copy(capture, vec![Source::default()]);
     app.view.on_event(Event::ClipboardChanged);
     app.until("the row", |app| app.lines().len() == 1);
     // The first image is on its way, and made for the room there was until now.
@@ -1016,11 +1025,12 @@ fn a_problem_that_comes_again_is_told_once() {
 #[test]
 fn the_preview_shows_when_the_clip_was_copied_again() {
     let app = App::new();
-    app.fake.copy(Capture {
+    let capture = Capture {
         formats: vec![format("text/plain", "one")],
         source_app: None,
         at: 0,
-    });
+    };
+    app.fake.copy(capture, vec![Source::default()]);
     app.view.on_event(Event::ClipboardChanged);
     app.view.open();
     let is_old = |app: &App| {

@@ -64,7 +64,7 @@ pub fn keeps_private(folder: &Path) -> io::Result<bool> {
 /// What to tell when `keeps_private` says no.
 pub fn not_private() -> io::Error {
     let why = if cfg!(target_os = "macos") {
-        "the drive with the data folder cannot keep files private. Turn off \"Ignore ownership on this volume\" in the Finder's info window for that drive, or move the data folder to the internal drive"
+        "the drive with the data folder cannot keep files private. Move the data folder to the internal drive. If this drive has the format APFS, it is enough to turn off \"Ignore ownership on this volume\" in the Finder's info window for it"
     } else if cfg!(windows) {
         "the drive with the data folder cannot keep files private. Move the data folder to a drive with NTFS"
     } else {

@@ -3,6 +3,7 @@ use crate::keystroke::{Copied, Key, Keystroke, no_key_types, wait_for_copy};
 use crate::type_text::wait_until_up;
 use crate::{Blocked, Error, Pasted};
 use hoardling_core::App;
+use std::cell::Cell;
 use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
@@ -206,8 +207,12 @@ pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
 /// that window has closed, or when it is the frame of a Store app that is not
 /// showing.
 pub fn target_app() -> Option<App> {
-    let target = lock_target().clone()?;
-    if Target::capture(target.handle()).as_ref() != Some(&target) {
+    app_of(&target()?)
+}
+
+/// `target_app` for any window.
+pub fn app_of(target: &Target) -> Option<App> {
+    if Target::capture(target.handle()).as_ref() != Some(target) {
         return None;
     }
     let path = owner::executable(owner::process_of(target.handle())?)?;
@@ -316,10 +321,45 @@ fn copy_from(target: &Target, own_pid: u32, keystrokes: &[Keystroke]) -> Result<
     if let Err(blocked) = reach(target, own_pid) {
         return Ok(Copied::NotSent(blocked));
     }
+    copy_after(|| type_steps(&steps, layout))
+}
+
+/// `copy_with` for a window that is in front already. An error means that some of
+/// the keys may have been sent.
+pub(super) fn copy_if_in_front(
+    target: &Target,
+    own_pid: u32,
+    keystrokes: &[Keystroke],
+) -> Result<Copied, Error> {
+    let layout = layout_of(target.thread);
+    // Nothing says better that no key was sent.
+    let not_sent = Ok(Copied::NotSent(Blocked::NotInFront));
+    let Ok(steps) = chord_steps(keystrokes, layout) else {
+        return not_sent;
+    };
+    if let Err(blocked) = in_front(target, own_pid) {
+        return Ok(Copied::NotSent(blocked));
+    }
+    let steps = with_releases(&held_keys(&steps), &steps);
+    let accepted = Cell::new(0);
+    let send = |steps: &[Step]| {
+        let sent = send_input(steps, layout);
+        accepted.set(accepted.get() + sent);
+        sent
+    };
+    let copied = copy_after(|| send_all(&steps, send));
+    if accepted.get() == 0 {
+        not_sent
+    } else {
+        copied
+    }
+}
+
+fn copy_after(send: impl FnOnce() -> Result<(), Error>) -> Result<Copied, Error> {
     // SAFETY: plain query.
     let sequence = || unsafe { GetClipboardSequenceNumber() };
     let before = sequence();
-    type_steps(&steps, layout)?;
+    send()?;
     // Emptying the clipboard counts as a change too, and comes before the data.
     // SAFETY: plain query.
     let arrived = || sequence() != before && unsafe { CountClipboardFormats() } > 0;
@@ -717,7 +757,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Fields;
     use crate::windows::clipboard::{self, CF_UNICODETEXT, set_data};
+    use hoardling_core::Wanted;
     use std::cell::RefCell;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
@@ -851,13 +893,14 @@ mod tests {
         let keystrokes = keys(&[keystroke]);
         let copying = std::thread::spawn(move || {
             let copied = copy_from(&target, 0, &keystrokes).unwrap();
-            let clip = (copied == Copied::Changed).then(|| clipboard::read().unwrap());
+            let read = || clipboard::read(&|_| Wanted::All, Fields::default());
+            let clip = (copied == Copied::Changed).then(|| read().unwrap());
             (copied, clip.flatten())
         });
         pump_until(|| copying.is_finished(), Duration::from_secs(5));
         close(hwnd);
         let (copied, clip) = copying.join().expect("copy thread");
-        let text = clip.and_then(|clip| clip.formats.into_iter().next());
+        let text = clip.and_then(|clip| clip.capture.formats.into_iter().next());
         (copied, text.map(|format| format.data), seen())
     }
 
@@ -1000,6 +1043,44 @@ mod tests {
     }
 
     #[test]
+    fn copies_only_from_the_window_in_front() {
+        let hwnd = open_probe_window();
+        let target = Target::capture(hwnd).expect("probe target");
+        reach(&target, 0).unwrap();
+        let copy = |target: &Target, text: &str| {
+            let (target, keystrokes) = (target.clone(), keys(&[text]));
+            let copying =
+                std::thread::spawn(move || copy_if_in_front(&target, 0, &keystrokes).unwrap());
+            pump_until(|| copying.is_finished(), Duration::from_secs(5));
+            copying.join().expect("copy thread")
+        };
+        let in_front = copy(&target, "Ctrl+C");
+        let keys_in_front = seen();
+        let unusable = copy(&target, "Ctrl+\u{1F600}");
+        let keys_unusable = seen();
+
+        let other = open_probe_window();
+        reach(&Target::capture(other).expect("second probe"), 0).unwrap();
+        let behind = copy(&target, "Ctrl+C");
+        // SAFETY: plain query.
+        let front = unsafe { GetForegroundWindow() };
+        let keys_behind = seen();
+        close(other);
+        close(hwnd);
+        let closed = copy(&target, "Ctrl+C");
+
+        assert_eq!(in_front, Copied::Changed);
+        assert_eq!(keys_in_front, [press(VK_C, true, false, false)]);
+        assert_eq!(unusable, Copied::NotSent(Blocked::NotInFront));
+        assert_eq!(keys_unusable, keys_in_front);
+        assert_eq!(behind, Copied::NotSent(Blocked::NotInFront));
+        assert_eq!(front, other);
+        // Both probes share this list, and opening the second one empties it.
+        assert_eq!(keys_behind, []);
+        assert_eq!(closed, Copied::NotSent(Blocked::NoTarget));
+    }
+
+    #[test]
     fn closed_target_gives_no_target() {
         let hwnd = open_probe_window();
         let target = Target::capture(hwnd).expect("probe target");
@@ -1042,8 +1123,11 @@ mod tests {
         let hwnd = open_probe_window();
         *lock_target() = Target::capture(hwnd);
         let open = target_app();
+        let target = target().expect("it was just set");
+        assert_eq!(app_of(&target), open);
         close(hwnd);
         let closed = target_app();
+        assert_eq!(app_of(&target), None);
         *lock_target() = None;
         let exe = std::env::current_exe().unwrap();
         let open = open.unwrap();

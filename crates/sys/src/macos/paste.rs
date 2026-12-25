@@ -210,11 +210,36 @@ pub fn copy_with(keystrokes: &[Keystroke]) -> Result<Copied, Error> {
 
 /// The remembered app, for an `AppList`. `None` once it has quit.
 pub fn target_app() -> Option<App> {
-    let pid = lock_target().as_ref()?.pid;
+    app_of(&target()?)
+}
+
+/// `target_app` for any app.
+pub fn app_of(target: &Target) -> Option<App> {
+    if process_start(target.pid) != target.started {
+        return None;
+    }
     autoreleasepool(|_| {
-        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(target.pid)?;
         Some(names_of(&app))
     })
+}
+
+/// `copy_with` for an app that is in front already. All events are made before the
+/// first of them is posted, so whatever goes wrong, no key was sent.
+pub(super) fn copy_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Copied {
+    autoreleasepool(|_| copy_in_front(&System, target, keystrokes))
+}
+
+fn copy_in_front(desktop: &dyn Desktop, target: &Target, keystrokes: &[Keystroke]) -> Copied {
+    // Nothing says better that no key was sent.
+    const NOT_SENT: Copied = Copied::NotSent(Blocked::NotInFront);
+    let Ok(steps) = chord_steps(keystrokes, lock_layout().as_ref()) else {
+        return NOT_SENT;
+    };
+    if let Err(blocked) = in_front(desktop, Some(target)) {
+        return Copied::NotSent(blocked);
+    }
+    copy_by(desktop, &steps).unwrap_or(NOT_SENT)
 }
 
 /// Shows the system's Accessibility prompt. Returns whether access is already granted.
@@ -258,8 +283,12 @@ fn copy_from(
     if let Err(blocked) = reach(desktop, target) {
         return Ok(Copied::NotSent(blocked));
     }
+    copy_by(desktop, &steps)
+}
+
+fn copy_by(desktop: &dyn Desktop, steps: &[Step]) -> Result<Copied, Error> {
     let before = desktop.change_count();
-    desktop.type_steps(&steps)?;
+    desktop.type_steps(steps)?;
     // Clearing the clipboard is what moves the count, and the data comes after.
     let arrived = || desktop.change_count() != before && !desktop.clipboard_is_empty();
     let copied = wait_for_copy(arrived, |time| desktop.pause(time));
@@ -645,6 +674,8 @@ mod tests {
         // Target shows up in front on this call of frontmost(), if ever.
         comes_by_itself_on_call: Option<u32>,
         activation_works: bool,
+        /// Whether the system makes key events.
+        types: bool,
         front: Cell<Option<Pid>>,
         calls: Cell<u32>,
         log: RefCell<Vec<&'static str>>,
@@ -664,6 +695,7 @@ mod tests {
                 running: true,
                 comes_by_itself_on_call: None,
                 activation_works: true,
+                types: true,
                 front: Cell::new(Some(1)),
                 calls: Cell::new(0),
                 log: RefCell::new(Vec::new()),
@@ -722,6 +754,9 @@ mod tests {
         }
 
         fn type_steps(&self, chords: &[Step]) -> Result<(), Error> {
+            if !self.types {
+                return Err(Error::Os("could not create a key event".into()));
+            }
             self.log.borrow_mut().push("type");
             self.typed.borrow_mut().extend(chords);
             if self.clears {
@@ -894,6 +929,25 @@ mod tests {
     }
 
     #[test]
+    fn copies_only_from_the_app_in_front() {
+        let copy = |fake: &Fake, text: &str| copy_in_front(fake, &remembered(), &keys(&[text]));
+        let mut fake = Fake::new();
+        let not_sent = Copied::NotSent(Blocked::NotInFront);
+        assert_eq!(copy(&fake, "Cmd+C"), not_sent);
+        fake.front.set(Some(TARGET_PID));
+        // Macs have no such key.
+        assert_eq!(copy(&fake, "F21"), not_sent);
+        fake.types = false;
+        assert_eq!(copy(&fake, "Cmd+C"), not_sent);
+        assert!(fake.log().is_empty());
+        fake.types = true;
+        assert_eq!(copy(&fake, "Cmd+C"), Copied::Changed);
+        assert_eq!(fake.log(), ["type"]);
+        fake.running = false;
+        assert_eq!(copy(&fake, "Cmd+C"), Copied::NotSent(Blocked::NoTarget));
+    }
+
+    #[test]
     fn chords_carry_the_modifiers_down_at_each_step() {
         let command = CGEventFlags::MaskCommand;
         let shift = CGEventFlags::MaskShift;
@@ -1035,10 +1089,12 @@ mod tests {
             .iter()
             .find(|app| app.bundleIdentifier().is_some())
             .expect("the desktop session runs some app");
-        *lock_target() = Some(Target {
-            pid: app.processIdentifier(),
-            started: None,
-        });
+        let pid = app.processIdentifier();
+        let target = Target {
+            pid,
+            started: process_start(pid),
+        };
+        *lock_target() = Some(target.clone());
         let named = target_app().unwrap();
         *lock_target() = None;
         assert_eq!(named.path, app.bundleIdentifier().map(|id| id.to_string()));
@@ -1046,5 +1102,9 @@ mod tests {
             named.program,
             app.localizedName().map(|name| name.to_string())
         );
+        assert!(app_of(&target) == Some(named));
+        // The id has gone to another process.
+        let started = Some((6, 0));
+        assert!(app_of(&Target { started, ..target }).is_none());
     }
 }

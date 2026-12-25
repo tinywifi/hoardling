@@ -1,6 +1,6 @@
 use crate::worker::Job;
-use hoardling_core::Format;
-use hoardling_sys::{Blocked, Clipboard, Error, Pasted, Target};
+use hoardling_core::{Format, Wanted};
+use hoardling_sys::{Blocked, Clipboard, Error, Fields, Pasted, Target};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -66,7 +66,7 @@ impl Requests {
     /// it does nothing.
     pub fn read(&self) {
         let pauses = self.shared.pauses.load(Ordering::SeqCst);
-        if pauses % 2 == 0 && !self.shared.read_waits.swap(true, Ordering::SeqCst) {
+        if pauses.is_multiple_of(2) && !self.shared.read_waits.swap(true, Ordering::SeqCst) {
             let _ = self.queue.send(Request::Read(pauses));
         }
     }
@@ -147,13 +147,13 @@ fn run(
                 if paused_since() {
                     continue;
                 }
-                let read = clipboard.read();
+                let read = clipboard.read(&|_| Wanted::All, Fields::default());
                 if paused_since() {
                     continue;
                 }
                 match read {
-                    Ok(Some(clip)) => {
-                        let _ = jobs.send(Job::Capture(clip));
+                    Ok(Some(copied)) => {
+                        let _ = jobs.send(Job::Capture(copied.capture));
                     }
                     Ok(None) => {}
                     Err(e) => done(Done::NotRead(e)),
@@ -213,9 +213,9 @@ fn write(clipboard: &dyn Clipboard, formats: &[Format]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hoardling_core::Capture;
-    use hoardling_sys::Platform;
+    use hoardling_core::{Capture, Source};
     use hoardling_sys::fake::Fake;
+    use hoardling_sys::{Copied, Platform};
 
     fn clip() -> [Format; 1] {
         [Format {
@@ -227,11 +227,12 @@ mod tests {
     #[test]
     fn nothing_is_read_during_a_pause() {
         let fake = Fake::default();
-        fake.copy(Capture {
+        let capture = Capture {
             formats: clip().to_vec(),
             source_app: None,
             at: 0,
-        });
+        };
+        fake.copy(capture, vec![Source::default()]);
         let (send, jobs) = mpsc::channel();
         let requests = spawn(fake.clipboard(), send, |_| {}).unwrap();
         let read = || {
@@ -269,14 +270,30 @@ mod tests {
     struct Restless(Fake);
 
     impl Clipboard for Restless {
-        fn read(&self) -> Result<Option<Capture>, Error> {
-            self.0.read()
+        fn read(
+            &self,
+            want: &dyn Fn(&Source) -> Wanted,
+            with: Fields,
+        ) -> Result<Option<Copied>, Error> {
+            self.0.read(want, with)
         }
 
         fn write(&self, formats: &[Format]) -> Result<(), Error> {
             self.0.put_in_front(Some(2));
             self.0.remember_target();
             self.0.write(formats)
+        }
+
+        fn number(&self) -> i64 {
+            self.0.number()
+        }
+
+        fn clear(&self, number: i64) -> Result<bool, Error> {
+            self.0.clear(number)
+        }
+
+        fn holds_own_copy(&self) -> bool {
+            self.0.holds_own_copy()
         }
 
         fn target(&self) -> Option<Target> {
