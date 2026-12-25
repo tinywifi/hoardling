@@ -768,8 +768,10 @@ pub(crate) mod tests {
     fn how_long_a_start_takes() {
         use std::time::Instant;
         let (_dir, data) = open_folder();
+        // Not in `scripts`, which every start on Windows looks through.
+        fs::create_dir(data.join("received")).unwrap();
         for n in 0..50_000 {
-            fs::write(data.join(format!("scripts/{n}")), "x").unwrap();
+            fs::write(data.join(format!("received/{n}")), "x").unwrap();
         }
         let start = Instant::now();
         prepare(&data).unwrap();
