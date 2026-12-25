@@ -22,6 +22,8 @@ pub enum Applies {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub entry: &'static help::Entry,
+    /// An entry of the settings screen: Enter opens the screen there instead of running it.
+    pub setting: bool,
     pub label: String,
     pub text: String,
     pub area: String,
@@ -93,21 +95,23 @@ impl Palette {
         printed: impl Fn(&str) -> Option<char>,
         applies: impl Fn(&str) -> Applies,
     ) -> Palette {
-        let commands = help::ALL.iter().filter(|e| {
-            // The command line entries are what one types in a terminal.
-            e.control == Control::None && e.area != Area::CommandLine
-        });
-        let listed = commands
-            .filter(|e| applies(e.id) == Applies::Yes)
+        // The command line entries are what one types in a terminal. A setting is listed also
+        // while its feature is off, so that it can be found and switched on.
+        let listed = help::ALL
+            .iter()
+            .filter(|e| e.area != Area::CommandLine)
+            .filter(|e| e.control != Control::None || applies(e.id) == Applies::Yes)
             .map(|entry| {
+                let setting = entry.control != Control::None;
                 let chord = keymap.chord(entry.id);
-                let key = if chord.is_empty() {
+                let key = if setting || chord.is_empty() {
                     String::new()
                 } else {
                     hotkeys::name(chord, &printed)
                 };
                 let row = Row {
                     entry,
+                    setting,
                     label: lang.label(entry).to_string(),
                     text: lang.text(entry).to_string(),
                     area: lang.area(entry.area).to_string(),
@@ -127,6 +131,7 @@ impl Palette {
     }
 
     /// `typed` is what follows the `>`, `recent` the ids of the commands used last, newest first.
+    /// Settings are listed only when something is typed, after every command that matches.
     pub fn list(&self, typed: &str, recent: &[&str]) -> Vec<Hit<'_>> {
         let words: Vec<String> = typed
             .split_whitespace()
@@ -142,8 +147,12 @@ impl Palette {
             .filter_map(|listed| listed.matched(&words))
             .collect();
         // Stable, so that equal ranks keep the order of help.rs.
-        found.sort_by_key(|(rank, _)| *rank);
+        found.sort_by_key(|(rank, hit)| (hit.row.setting, *rank));
         found.into_iter().map(|(_, hit)| hit).collect()
+    }
+
+    fn commands(&self) -> impl Iterator<Item = &Listed> {
+        self.listed.iter().filter(|l| !l.row.setting)
     }
 
     fn all(&self, recent: &[&str]) -> Vec<Hit<'_>> {
@@ -152,13 +161,13 @@ impl Palette {
         for id in recent {
             if top.len() < MOST_RECENT
                 && !top.contains(id)
-                && let Some(listed) = self.listed.iter().find(|l| l.row.entry.id == *id)
+                && let Some(listed) = self.commands().find(|l| l.row.entry.id == *id)
             {
                 top.push(id);
                 hits.push(listed.hit(Vec::new()));
             }
         }
-        let rest = self.listed.iter();
+        let rest = self.commands();
         let rest = rest.filter(|l| !top.contains(&l.row.entry.id));
         hits.extend(rest.map(|l| l.hit(Vec::new())));
         hits
@@ -269,6 +278,11 @@ mod tests {
         hits.iter().map(|h| h.row.entry.id).collect()
     }
 
+    fn commands(hits: Vec<Hit>) -> Vec<&'static str> {
+        let hits: Vec<Hit> = hits.into_iter().filter(|h| !h.row.setting).collect();
+        ids(&hits)
+    }
+
     #[test]
     fn nothing_typed_lists_the_commands_by_area_without_settings_or_the_command_line() {
         let palette = open();
@@ -286,6 +300,68 @@ mod tests {
                 .iter()
                 .all(|h| h.row.entry.area != Area::CommandLine)
         );
+    }
+
+    #[test]
+    fn typing_also_finds_the_settings_the_settings_screen_shows() {
+        let settings = crate::settings::Settings::default();
+        let sections = crate::settings_view::sections(&settings, Default::default());
+        let shown: Vec<&str> = sections
+            .iter()
+            .flat_map(|s| &s.items)
+            .map(|i| i.entry.id)
+            .collect();
+        let palette = open();
+        let listed: Vec<&str> = palette
+            .listed
+            .iter()
+            .filter(|l| l.row.setting)
+            .map(|l| l.row.entry.id)
+            .collect();
+        assert_eq!(listed, shown);
+        let mut every: Vec<&str> = palette.listed.iter().map(|l| l.row.entry.id).collect();
+        let count = every.len();
+        every.sort_unstable();
+        every.dedup();
+        assert_eq!(every.len(), count);
+        assert!(palette.list("", &["sync"]).iter().all(|h| !h.row.setting));
+    }
+
+    #[test]
+    fn a_feature_that_is_off_is_still_found_by_its_setting() {
+        let palette = open_in("en", |_| Applies::Because("Sync is off."));
+        let hits = palette.list("sync", &[]);
+        assert_eq!(hits[0].row.entry.id, "sync");
+        assert!(hits.iter().all(|h| h.row.setting));
+        assert!(!hits[0].marks.is_empty());
+    }
+
+    #[test]
+    fn matching_settings_stand_after_the_matching_commands_and_have_no_key() {
+        // "pair" only names "sync" in its description, the setting starts a label word.
+        let palette = only(["pair", "paste"]);
+        let hits = palette.list("sync", &[]);
+        let place = |id| ids(&hits).iter().position(|found| *found == id);
+        assert!(place("pair") < place("sync"), "{:?}", ids(&hits));
+        let split = hits.iter().position(|h| h.row.setting).unwrap();
+        assert!(
+            hits[split..]
+                .iter()
+                .all(|h| h.row.setting && !h.row.asks_more)
+        );
+        // Within the settings: a label word before the inside of one and the description.
+        let palette = only([]);
+        let paste = ids(&palette.list("paste", &[]));
+        let place = |id| paste.iter().position(|found| *found == id).unwrap();
+        assert!(
+            place("plain-by-default") < place("paste-delay"),
+            "{paste:?}"
+        );
+        let mut keymap = Keymap::default();
+        keymap.bind("sync", Some("Ctrl+J")).unwrap();
+        let lang = Lang::new("en", &[]);
+        let palette = Palette::new(&lang, &keymap, |_| None, |_| Applies::Yes);
+        assert_eq!(palette.list("sync with", &[])[0].row.key, "");
     }
 
     #[test]
@@ -329,7 +405,7 @@ mod tests {
         // Of "up": a word in "One page up", inside "duplicate", and only in the description of "up".
         let palette = only(["text-unique-lines", "page-up", "up"]);
         assert_eq!(
-            ids(&palette.list("up", &[])),
+            commands(palette.list("up", &[])),
             ["page-up", "text-unique-lines", "up"]
         );
         let palette = only(["text-camel", "text-upper", "text-title"]);
@@ -339,7 +415,10 @@ mod tests {
             ["text-upper", "text-title", "text-camel"]
         );
         let palette = only(["paste", "text-upper"]);
-        assert_eq!(ids(&palette.list("text tools", &["paste"])), ["text-upper"]);
+        assert_eq!(
+            commands(palette.list("text tools", &["paste"])),
+            ["text-upper"]
+        );
     }
 
     #[test]
@@ -354,7 +433,7 @@ mod tests {
     fn commands_that_fit_equally_well_keep_their_order_whatever_was_used_last() {
         let palette = only(["pin-top", "pin-bottom", "unpin"]);
         assert_eq!(
-            ids(&palette.list("pin", &["pin-bottom"])),
+            commands(palette.list("pin", &["pin-bottom"])),
             ["pin-top", "pin-bottom", "unpin"]
         );
     }
