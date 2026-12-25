@@ -21,17 +21,18 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
-    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
-    MapVirtualKeyExW, SendInput, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
-    VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT,
-    VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB,
-    VK_UP, VkKeyScanExW,
+    IsWindowEnabled, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_VSC, MapVirtualKeyExW, SendInput, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE,
+    VK_TAB, VK_UP, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetDesktopWindow,
-    GetForegroundWindow, GetShellWindow, GetTopWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
-    ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    GetForegroundWindow, GetLastActivePopup, GetShellWindow, GetTopWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE,
+    SetForegroundWindow, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
 
@@ -155,7 +156,7 @@ pub fn paste() -> Result<Pasted, Error> {
 
 /// `paste_with` for a window that is in front already. It never brings one
 /// forward, and answers `NotInFront` when the person has gone to another. A dialog
-/// of the window takes the keys for it, but no Enter.
+/// that the window waits for takes the keys for it, but no Enter.
 pub fn paste_if_in_front(target: &Target, keystrokes: &[Keystroke]) -> Result<Pasted, Error> {
     // SAFETY: plain query.
     let own_pid = unsafe { GetCurrentProcessId() };
@@ -367,7 +368,8 @@ fn copy_after(send: impl FnOnce() -> Result<(), Error>) -> Result<Copied, Error>
     Ok(wait_for_copy(arrived, std::thread::sleep))
 }
 
-// Makes sure keys sent now go to the remembered window and nowhere else.
+// Makes sure keys sent now go to the remembered window, or to a dialog that it waits
+// for, and nowhere else.
 pub(super) fn reach(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     may_be_typed_into(target, own_pid)?;
     if !bring_to_front(target) {
@@ -384,14 +386,16 @@ pub(super) fn in_front(target: &Target, own_pid: u32) -> Result<(), Blocked> {
     Ok(())
 }
 
-/// Whether the window is in front, or a window of the same program that belongs to it.
-/// Some programs put a dialog that is still open in front of the window it belongs to.
+/// Whether the window is in front, or a dialog of the same program that it waits for.
+/// Such a dialog has disabled the window. A search box that belongs to it has not.
 fn gets_the_keys(target: &Target) -> bool {
     // SAFETY: plain queries, and a stale window is allowed.
     let front = unsafe { GetForegroundWindow() };
+    let is_waiting = || !unsafe { IsWindowEnabled(target.handle()) }.as_bool();
     let owner = |&window: &HWND| unsafe { GetWindow(window, GW_OWNER) }.ok();
     front == target.handle()
-        || Target::capture(front).is_some_and(|front| front.pid == target.pid)
+        || is_waiting()
+            && Target::capture(front).is_some_and(|front| front.pid == target.pid)
             && std::iter::successors(Some(front), owner)
                 .take(100)
                 .any(|window| window == target.handle())
@@ -551,6 +555,12 @@ fn bring_to_front(target: &Target) -> bool {
         if IsIconic(window).as_bool() {
             let _ = ShowWindow(window, SW_RESTORE);
         }
+        // A window that waits for its dialog could come to the front, but takes no keys.
+        let window = if IsWindowEnabled(window).as_bool() {
+            window
+        } else {
+            GetLastActivePopup(window)
+        };
         if !SetForegroundWindow(window).as_bool() {
             force_foreground(window);
         }
@@ -788,8 +798,8 @@ mod tests {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL, VK_E, VK_OEM_1,
-        VK_SHIFT, VK_V,
+        EnableWindow, GetKeyState, KLF_NOTELLSHELL, LoadKeyboardLayoutW, VK_B, VK_C, VK_CONTROL,
+        VK_E, VK_OEM_1, VK_SHIFT, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
@@ -1020,7 +1030,13 @@ mod tests {
         let dialog = open_probe_of(Some(hwnd), WS_EX_TOPMOST);
         let of_dialog = Target::capture(dialog).expect("dialog");
         reach(&of_dialog, 0).unwrap();
-        let sent = send_after(&target, &[Keystroke::PASTE], || in_front(&target, 0));
+        // The person may as well have gone to a search box.
+        let of_search_box = in_front(&target, 0);
+        // SAFETY: we own the window.
+        let _ = unsafe { EnableWindow(hwnd, false) };
+        let other = open_probe_window();
+        reach(&Target::capture(other).expect("another window"), 0).unwrap();
+        let sent = paste_to(&target, 0, &[Keystroke::PASTE]);
         // SAFETY: plain query.
         let front = unsafe { GetForegroundWindow() };
         let entered = send_after(&target, &keys(&["Enter"]), || in_front(&target, 0));
@@ -1028,10 +1044,15 @@ mod tests {
         assert!(wait_for_modifiers_up(Duration::from_secs(1)));
         // The other way round it is another window.
         // SAFETY: we own the window.
-        let is_back = unsafe { SetForegroundWindow(hwnd) }.as_bool();
+        let is_back = unsafe {
+            let _ = EnableWindow(hwnd, true);
+            SetForegroundWindow(hwnd).as_bool()
+        };
         let behind = in_front(&of_dialog, 0);
+        close(other);
         // The dialog goes with it.
         close(hwnd);
+        assert_eq!(of_search_box, Err(Blocked::NotInFront));
         assert_eq!(sent.unwrap(), Pasted::Sent);
         assert_eq!(front, dialog);
         assert_eq!(entered.unwrap(), Pasted::OnlyCopied(Blocked::NotInFront));

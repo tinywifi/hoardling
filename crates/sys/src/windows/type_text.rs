@@ -337,8 +337,8 @@ mod tests {
     use std::time::Instant;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        ActivateKeyboardLayout, GetKeyboardLayout, KLF_NOTELLSHELL, LoadKeyboardLayoutW, SetFocus,
-        VK_2, VK_LWIN, VK_OEM_5, VK_Q, VK_RSHIFT,
+        ActivateKeyboardLayout, EnableWindow, GetKeyboardLayout, KLF_NOTELLSHELL,
+        LoadKeyboardLayoutW, SetFocus, VK_2, VK_LWIN, VK_OEM_5, VK_Q, VK_RSHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE,
@@ -531,6 +531,8 @@ mod tests {
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
         let dialog = Edit(Edit::window(w!("EDIT"), style, Some(edit.0), 200));
         dialog.bring_forward();
+        // SAFETY: we own the window.
+        let _ = unsafe { EnableWindow(edit.0, false) };
         let stop = AtomicBool::new(false);
         assert!(type_into(&target, 0, "abc", Duration::ZERO, &stop).is_err());
         pump();
