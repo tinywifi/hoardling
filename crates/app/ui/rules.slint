@@ -141,8 +141,11 @@ export global Rules {
     // True if the text is taken. The same text may come twice.
     callback edited(rule: int, field: int, text: string) -> bool;
     callback part-switched(rule: int, part: string, on: bool);
-    // Nobody writes in it any more. A new one that is still empty goes.
+    // Closed on purpose, with Enter, Esc or a click on its row. A new one that is still empty goes.
     callback closed(rule: int);
+    // The window hides, or the person went on to something else. A rule without all that it needs stays
+    // out of force.
+    callback put-aside(rule: int);
     callback removed(rule: int);
     // Puts the rule back that was removed last.
     callback undone();
@@ -447,8 +450,10 @@ component RuleRows inherits Described {
             root.just-closed = true;
             closing.restart();
             State.rule = 0;
-            if root.then != Then.remove || open != root.rule {
+            if root.then == Then.close {
                 Rules.closed(open);
+            } else if root.then != Then.remove || open != root.rule {
+                Rules.put-aside(open);
             }
         }
         if root.then == Then.remove {
@@ -536,7 +541,7 @@ component RuleRows inherits Described {
         // the keys would work on it.
         changed has-focus => {
             if self.has-focus && !later.running && State.rule != 0 && State.list == root.list.id {
-                root.plan(Then.close, 0);
+                root.plan(Then.nothing, 0);
             }
         }
         key-pressed(event) => {
@@ -678,6 +683,17 @@ component RuleRows inherits Described {
                             State.draft = self.draft;
                         }
                     }
+                    function take(text: string) -> bool {
+                        // The rule was closed in this turn, and what stands here was dealt with.
+                        if State.rule != rule.id {
+                            return true;
+                        }
+                        let taken = Rules.edited(rule.id, place, text);
+                        if !taken {
+                            State.refused = rule.id;
+                        }
+                        return taken;
+                    }
                     changed draft => { self.keep-draft(); }
                     changed at => {
                         self.keep-draft();
@@ -686,7 +702,7 @@ component RuleRows inherits Described {
                     // A field notices only a focus that moves on inside the window. When the window
                     // loses it, the person may be gone for good.
                     changed focused => {
-                        if !self.focused && self.draft != field.value {
+                        if !self.focused && self.draft != field.value && State.rule == rule.id {
                             Rules.edited(rule.id, place, self.draft);
                         }
                     }
@@ -702,13 +718,7 @@ component RuleRows inherits Described {
                             root.turn = -1;
                         }
                     }
-                    edited(text) => {
-                        let taken = Rules.edited(rule.id, place, text);
-                        if !taken {
-                            State.refused = rule.id;
-                        }
-                        return taken;
-                    }
+                    edited(text) => { return self.take(text); }
                     accepted => { root.go-to(place + 1); }
                 }
 
@@ -932,7 +942,7 @@ export component RulesScreen inherits Rectangle {
                 Rules.edited(open, State.field, State.draft);
             }
             State.rule = 0;
-            Rules.closed(open);
+            Rules.put-aside(open);
         }
     }
 

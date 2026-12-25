@@ -474,6 +474,18 @@ fn every_list() -> impl Iterator<Item = &'static str> {
 struct Kept {
     id: i32,
     rule: Rule,
+    /// Somebody added it and has not closed it on purpose since.
+    unfinished: bool,
+}
+
+impl Kept {
+    /// It is on the screen but not in the settings. A new rule without a text is none yet. One for
+    /// clean-up would remove what it finds until its replacement is written, so it waits for that or
+    /// until somebody closes it and means it like this.
+    fn waits(&self) -> bool {
+        let removes = matches!(&self.rule, Rule::Clean(rule) if rule.replace.is_empty());
+        self.unfinished && (removes || self.rule.is_blank())
+    }
 }
 
 /// The rule that was removed last.
@@ -495,10 +507,8 @@ struct Desk {
     /// not one that `waits`.
     rules: HashMap<&'static str, Vec<Kept>>,
     last_id: i32,
-    /// Somebody added it and is still in it.
-    new: Option<i32>,
-    /// What is wrong with it while it waits.
-    new_problem: SharedString,
+    /// What is wrong with those for clean-up that wait.
+    wrong: HashMap<i32, SharedString>,
     gone: Option<Gone>,
     clip: Option<Tested>,
     /// The test takes longer than until the next key.
@@ -551,8 +561,7 @@ impl Desk {
             loaded,
             rules: HashMap::new(),
             last_id: 0,
-            new: None,
-            new_problem: "".into(),
+            wrong: HashMap::new(),
             gone: None,
             clip: None,
             slow: false,
@@ -580,8 +589,7 @@ impl Desk {
         self.loaded.settings = settings;
         for list in every_list() {
             let old = self.rules.remove(list).unwrap_or_default();
-            let (waiting, mut old): (Vec<_>, Vec<_>) =
-                old.into_iter().partition(|kept| self.waits(kept));
+            let (waiting, mut old): (Vec<_>, Vec<_>) = old.into_iter().partition(Kept::waits);
             let mut rules = Vec::new();
             for rule in rules_of(&self.loaded.settings, list) {
                 let same = old.iter().position(|kept| kept.rule == rule);
@@ -590,6 +598,7 @@ impl Desk {
                     None => Kept {
                         id: self.next_id(),
                         rule,
+                        unfinished: false,
                     },
                 });
             }
@@ -604,17 +613,10 @@ impl Desk {
         self.rules.get(list).map_or(&[], |rules| rules)
     }
 
-    /// A new rule without a text is none yet. One for clean-up would remove what it finds until its
-    /// replacement is written, so it waits for that or until it is closed.
-    fn waits(&self, kept: &Kept) -> bool {
-        let removes = matches!(&kept.rule, Rule::Clean(rule) if rule.replace.is_empty());
-        self.new == Some(kept.id) && (removes || kept.rule.is_blank())
-    }
-
     /// Those of the settings, at the places that `compiled` gives them.
     fn in_force(&self, list: &str) -> impl Iterator<Item = &Kept> {
         let all = self.all(list).iter();
-        all.filter(move |kept| !self.waits(kept))
+        all.filter(|kept| !kept.waits())
     }
 
     /// The list and the row of a rule. It may be gone.
@@ -625,9 +627,8 @@ impl Desk {
         })
     }
 
-    fn rule(&self, id: i32) -> Option<&Rule> {
-        let (list, at) = self.find(id)?;
-        Some(&self.all(list).get(at)?.rule)
+    fn kept_mut(&mut self, id: i32) -> Option<&mut Kept> {
+        self.rules.values_mut().flatten().find(|kept| kept.id == id)
     }
 
     /// Nothing that was removed before can be put back after it.
@@ -642,13 +643,23 @@ impl Desk {
             let rules = rules.collect();
             set_rules(&mut self.loaded.settings, list, rules);
         }
-        self.new_problem = "".into();
-        if let Some(Rule::Clean(rule)) = self.new.and_then(|id| self.rule(id)).cloned() {
-            let at = self.loaded.settings.clean_replace.len();
-            self.loaded.settings.clean_replace.push(rule);
+        let waiting = self.all("clean-replace").iter().filter(|kept| kept.waits());
+        let waiting: Vec<_> = waiting
+            .filter_map(|kept| match &kept.rule {
+                Rule::Clean(rule) => Some((kept.id, rule.clone())),
+                _ => None,
+            })
+            .collect();
+        self.wrong.clear();
+        if !waiting.is_empty() {
+            let first = self.loaded.settings.clean_replace.len();
+            let rules = waiting.iter().map(|(_, rule)| rule.clone());
+            self.loaded.settings.clean_replace.extend(rules);
             let compiled = compile(&self.loaded, &self.lang);
-            self.new_problem = problem(&compiled, "clean-replace", Some(at));
-            self.loaded.settings.clean_replace.pop();
+            let wrong = |at| problem(&compiled, "clean-replace", Some(at));
+            let places = waiting.iter().zip(first..);
+            self.wrong = places.map(|((id, _), at)| (*id, wrong(at))).collect();
+            self.loaded.settings.clean_replace.truncate(first);
         }
         self.compiled = compile(&self.loaded, &self.lang);
     }
@@ -802,14 +813,23 @@ impl Desk {
         let mut places = 0..;
         let row = |kept: &Kept| {
             let (name, code) = self.name(&kept.rule);
+            let waits = kept.waits();
+            let wrong = match waits {
+                true => self.wrong.get(&kept.id).cloned().unwrap_or_default(),
+                false => problem(&self.compiled, list, places.next()),
+            };
             RuleRow {
                 id: kept.id,
                 name,
                 code,
-                detail: self.detail(&kept.rule).into(),
-                problem: match self.waits(kept) {
-                    true => self.new_problem.clone(),
-                    false => problem(&self.compiled, list, places.next()),
+                // One that waits removes nothing.
+                detail: match waits {
+                    true => "".into(),
+                    false => self.detail(&kept.rule).into(),
+                },
+                problem: match waits && wrong.is_empty() && self.open != kept.id {
+                    true => self.lang.say("rules.unfinished", &[]).into(),
+                    false => wrong,
                 },
             }
         };
@@ -950,12 +970,7 @@ impl Desk {
 
     /// The key of the sentence that says why the text is not taken.
     fn edit(&mut self, id: i32, field: usize, text: &str) -> Result<(), &'static str> {
-        let Some((list, at)) = self.find(id) else {
-            return Err("rules-screen.gone");
-        };
-        let Some(kept) = self.rules.get_mut(list).and_then(|rules| rules.get_mut(at)) else {
-            return Err("rules-screen.gone");
-        };
+        let kept = self.kept_mut(id).ok_or("rules-screen.gone")?;
         let mut rule = kept.rule.clone();
         rule.write(field, text);
         // Only a new one may be without its text. What protected something would be gone otherwise.
@@ -971,12 +986,20 @@ impl Desk {
         Ok(())
     }
 
-    fn switch_part(&mut self, id: i32, part: &str, on: bool) {
-        let Some((list, at)) = self.find(id) else {
+    /// Without Enter or Esc.
+    fn put_aside(&mut self, id: i32) {
+        self.open = 0;
+        let Some(kept) = self.kept_mut(id) else {
             return;
         };
-        let kept = self.rules.get_mut(list).and_then(|rules| rules.get_mut(at));
-        let Some(Rule::Formats(rule)) = kept.map(|kept| &mut kept.rule) else {
+        kept.unfinished = kept.waits();
+        if kept.unfinished && kept.rule.is_blank() {
+            self.remove(id);
+        }
+    }
+
+    fn switch_part(&mut self, id: i32, part: &str, on: bool) {
+        let Some(Rule::Formats(rule)) = self.kept_mut(id).map(|kept| &mut kept.rule) else {
             return;
         };
         let (named, mut rest) = formats(rule);
@@ -1004,19 +1027,23 @@ impl Desk {
         self.change();
     }
 
-    fn push(&mut self, list: &str, rule: Rule) -> i32 {
+    fn push(&mut self, list: &str, rule: Rule, unfinished: bool) -> i32 {
         let id = self.next_id();
         match self.rules.get_mut(list) {
-            Some(rules) => rules.push(Kept { id, rule }),
+            Some(rules) => rules.push(Kept {
+                id,
+                rule,
+                unfinished,
+            }),
             None => return 0,
         }
         id
     }
 
+    /// The screen opens it at once.
     fn add(&mut self, list: &str) -> i32 {
-        let id = self.push(list, Rule::new(list));
-        self.new = Some(id);
-        id
+        self.open = self.push(list, Rule::new(list), true);
+        self.open
     }
 
     fn take(&mut self, list: &str, key: &str) -> i32 {
@@ -1037,7 +1064,7 @@ impl Desk {
             }),
             _ => Rule::Pattern(PatternRule { pattern, app: None }),
         };
-        let id = self.push(list, rule);
+        let id = self.push(list, rule, false);
         self.change();
         id
     }
@@ -1046,10 +1073,6 @@ impl Desk {
         let Some((list, at)) = self.find(id) else {
             return;
         };
-        let was_new = self.new == Some(id);
-        if was_new {
-            self.new = None;
-        }
         if self.open == id {
             self.open = 0;
         }
@@ -1058,7 +1081,7 @@ impl Desk {
         };
         let kept = rules.remove(at);
         // Of a new one without a text there is nothing to put back.
-        if !(was_new && kept.rule.is_blank()) {
+        if !(kept.unfinished && kept.rule.is_blank()) {
             self.gone = Some(Gone { list, at, kept });
             self.commit();
         }
@@ -1073,17 +1096,19 @@ impl Desk {
         }
     }
 
+    /// On purpose.
     fn close(&mut self, id: i32) {
         self.open = 0;
-        if self.new != Some(id) {
+        let Some(kept) = self.kept_mut(id) else {
             return;
-        }
-        if self.rule(id).is_some_and(Rule::is_blank) {
+        };
+        if kept.unfinished && kept.rule.is_blank() {
             self.remove(id);
             return;
         }
-        self.new = None;
-        if matches!(self.rule(id), Some(Rule::Clean(_))) {
+        let waited = kept.waits();
+        kept.unfinished = false;
+        if waited {
             self.commit();
         }
     }
@@ -1246,10 +1271,11 @@ impl Desk {
         if self.switches.row_count() > 0 {
             bring(&self.switches, self.switch_rows(), |a, b| a.id == b.id);
         }
-        if let (Some((list, _)), Some(rule)) = (self.find(self.open), self.rule(self.open)) {
+        if let Some((list, at)) = self.find(self.open) {
+            let kept = &self.all(list)[at];
             let same = |a: &RuleField, b: &RuleField| a.help.label == b.help.label;
-            bring(&self.fields, self.field_rows(list, rule), same);
-            bring(&self.parts, self.part_rows(rule), |a, b| a.id == b.id);
+            bring(&self.fields, self.field_rows(list, &kept.rule), same);
+            bring(&self.parts, self.part_rows(&kept.rule), |a, b| a.id == b.id);
         }
         // Without the settings it is not known what to leave out, and no rule is to blame for that.
         let (paused, go_on) = match (self.loaded.pause_recording, self.compiled.paused()) {
@@ -1290,9 +1316,10 @@ impl Desk {
         // New ones, because the fields of another rule may have the same names.
         self.fields = Rc::default();
         self.parts = Rc::default();
-        if let (Some((list, _)), Some(rule)) = (self.find(id), self.rule(id)) {
-            self.fields.extend(self.field_rows(list, rule));
-            self.parts.extend(self.part_rows(rule));
+        if let Some((list, at)) = self.find(id) {
+            let kept = &self.all(list)[at];
+            self.fields.extend(self.field_rows(list, &kept.rule));
+            self.parts.extend(self.part_rows(&kept.rule));
         }
         rules.set_fields(self.fields.clone().into());
         rules.set_parts(self.parts.clone().into());
@@ -1402,7 +1429,10 @@ fn connect(frame: &Frame, desk: &Rc<RefCell<Desk>>) {
         desk.draw(&rules);
         id
     });
-    on!(on_opened, |desk, rules, id| desk.show_rule(&rules, id));
+    on!(on_opened, |desk, rules, id| {
+        desk.show_rule(&rules, id);
+        desk.draw(&rules);
+    });
     on!(on_edited, |desk, rules, id, field, text| {
         match desk.edit(id, field as usize, &text) {
             Ok(()) => {
@@ -1421,6 +1451,10 @@ fn connect(frame: &Frame, desk: &Rc<RefCell<Desk>>) {
     });
     on!(on_closed, |desk, rules, id| {
         desk.close(id);
+        desk.draw(&rules);
+    });
+    on!(on_put_aside, |desk, rules, id| {
+        desk.put_aside(id);
         desk.draw(&rules);
     });
     on!(on_removed, |desk, rules, id| {
@@ -1521,6 +1555,30 @@ impl Fixture {
     fn times(&self, count: usize, key: Key) {
         for _ in 0..count {
             self.press(key);
+        }
+    }
+
+    /// The window goes away, and somebody comes back to the screen.
+    fn hide(&self) {
+        self.frame.invoke_leave();
+        self.frame.invoke_open();
+        turns();
+    }
+
+    /// To the first rule of a kind.
+    fn enter_list(&self, kind: &str) {
+        self.enter(kind);
+        if kind == "clean" {
+            self.times(CLEAN_SWITCHES.len(), Key::Tab);
+        }
+    }
+
+    /// What is saved of a text.
+    fn cleaned(&self, text: &str) -> String {
+        let desk = self.desk.borrow();
+        match desk.compiled.judge(typed(text), &from("Slack.exe")) {
+            Outcome::Save { cleaned, .. } => cleaned.unwrap_or(text.into()),
+            _ => panic!("no rule leaves it out"),
         }
     }
 
@@ -2786,17 +2844,30 @@ fn undo_works_while_another_rule_holds_a_change() {
     let expected = ["KeePassXC.exe", "x", "mstsc.exe"];
     assert_eq!(fixture.settings().skip_apps, expected);
 
-    // A new one for clean-up counts at the latest when it closes, which is the same moment.
-    fixture.enter("clean");
-    fixture.times(CLEAN_SWITCHES.len(), Key::Tab);
+    // Neither does a new one for clean-up that somebody closes, which brings it into force.
+    let patterns = || -> Vec<String> {
+        let rules = fixture.settings().clean_replace.into_iter();
+        rules.map(|rule| rule.pattern).collect()
+    };
+    let add = |text: &str| {
+        fixture.press(Key::Home);
+        fixture.press(Key::Return);
+        fixture.write(text);
+    };
+    fixture.enter_list("clean");
     fixture.press(Key::Delete);
-    fixture.press(Key::UpArrow);
+    add("teh");
     fixture.press(Key::Return);
-    fixture.write("teh");
+    fixture.press(Key::Escape);
+    assert_eq!(patterns(), ["teh"]);
     fixture.click(&fixture.pointer_word("Undo"));
-    let rules = fixture.settings().clean_replace;
-    let patterns: Vec<_> = rules.iter().map(|rule| rule.pattern.as_str()).collect();
-    assert_eq!(patterns, [ready("quotes").pattern, "teh"]);
+    assert_eq!(patterns(), [ready("quotes").pattern, "teh"]);
+    // The click itself only puts it aside.
+    fixture.press(Key::Delete);
+    add("tha");
+    fixture.click(&fixture.pointer_word("Undo"));
+    assert_eq!(patterns(), [ready("quotes").pattern, "teh"]);
+    fixture.part(AccessibleRole::ListItem, "tha");
 }
 
 #[test]
@@ -3289,6 +3360,78 @@ fn a_new_clean_up_rule_waits_for_its_replacement() {
 }
 
 #[test]
+fn a_clean_up_rule_without_its_replacement_is_only_put_aside() {
+    let fixture = Fixture::new(Settings::default());
+    let missing = fixture.desk.borrow().lang.say("rules.unfinished", &[]);
+    let begin = |text: &str| {
+        fixture.enter_list("clean");
+        fixture.press(Key::Home);
+        fixture.press(Key::Return);
+        fixture.write(text);
+    };
+    let is_unfinished = |name: &str, way: &str| {
+        let row = fixture.part(AccessibleRole::ListItem, name);
+        let about = row.accessible_description().unwrap();
+        assert_eq!(about, missing.as_str(), "{way}");
+        assert!(fixture.says(&missing), "{way}");
+        assert!(fixture.settings().clean_replace.is_empty(), "{way}");
+        row
+    };
+    let click = |role, label: &str| fixture.click(&fixture.part(role, label));
+    let ways: [(&str, &dyn Fn()); 6] = [
+        ("hidden", &|| fixture.hide()),
+        ("opened anew", &|| {
+            fixture.frame.invoke_open();
+            turns();
+        }),
+        ("behind and then hidden", &|| {
+            fixture.send(WindowEvent::WindowActiveChanged(false));
+            fixture.frame.invoke_leave();
+            fixture.send(WindowEvent::WindowActiveChanged(true));
+            fixture.frame.invoke_open();
+        }),
+        ("another kind", &|| {
+            click(AccessibleRole::ListItem, "Text, 0 rules");
+        }),
+        ("another rule", &|| {
+            click(AccessibleRole::Button, "Add a pattern");
+        }),
+        ("back with Shift and Tab", &|| fixture.press(Key::Backtab)),
+    ];
+    for (way, go) in ways {
+        begin(r"\d");
+        go();
+        assert_eq!(fixture.cleaned("Room 41"), "Room 41", "{way}");
+        fixture.enter_list("clean");
+        fixture.click(&is_unfinished(r"\d", way));
+        // It is being filled in now.
+        assert!(!fixture.says(&missing), "{way}");
+        fixture.press(Key::Return);
+        fixture.write("#");
+        fixture.press(Key::Return);
+        assert_eq!(fixture.cleaned("Room 41"), "Room ##", "{way}");
+        fixture.press(Key::Escape);
+        fixture.press(Key::Delete);
+        assert_eq!(fixture.listed(), [""; 0], "{way}");
+    }
+
+    // "Undo" brings back what was there, and that did not count.
+    begin("teh");
+    fixture.press(Key::Return);
+    fixture.times(2, Key::Tab);
+    assert_eq!(fixture.spot(), RuleSpot::Remove);
+    fixture.press(Key::Return);
+    fixture.click(&fixture.pointer_word("Undo"));
+    assert_eq!(fixture.cleaned("teh cat"), "teh cat");
+    is_unfinished("teh", "undone");
+    // A click on its row closes it as Enter and Esc do.
+    fixture.press(Key::Return);
+    click(AccessibleRole::ListItem, "teh");
+    assert_eq!(fixture.cleaned("teh cat"), " cat");
+    assert!(!fixture.says(&missing));
+}
+
+#[test]
 fn a_list_without_a_usable_rule_says_so() {
     let settings = Settings {
         only_apps: strings(&["backup.exe --quiet"]),
@@ -3584,6 +3727,15 @@ fn pictures() {
             app: None,
         });
         settings
+    };
+    let unfinished = |f: &Fixture| {
+        f.enter_list("clean");
+        f.press(Key::UpArrow);
+        f.press(Key::Return);
+        f.write(r"\d");
+        f.hide();
+        f.enter_list("clean");
+        f.press(Key::DownArrow);
     };
     let mail = "Hi Mira, please book the train with 4111 1111 1111 1111, valid until 04/28. The seats are in coach 7. Thanks!";
     let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5de}\u{5d9}\u{5e8}\u{5d4}, \u{5d4}\u{5db}\u{5e8}\u{5d8}\u{5d9}\u{5e1} \u{5d4}\u{5d5}\u{5d0} 5500 0000 0000 0004 \u{5d5}\u{5d4}\u{5e8}\u{5db}\u{5d1}\u{5ea} \u{5de}\u{5d2}\u{5d9}\u{5e2}\u{5d4} \u{5d1}-14:20";
@@ -3920,6 +4072,20 @@ fn pictures() {
                 f.times(CLEAN_SWITCHES.len(), Key::Tab);
                 f.press(Key::DownArrow);
             }),
+        ),
+        (
+            "clean-unfinished",
+            normal,
+            "en",
+            lived_in(),
+            Box::new(unfinished),
+        ),
+        (
+            "small-unfinished",
+            (480, 260),
+            "de",
+            lived_in(),
+            Box::new(unfinished),
         ),
         (
             "small-test",
