@@ -2,7 +2,7 @@
 //! every other page on that connection, although a new one can read them. The end of a long value
 //! can even come back as zeros without an error. So nobody holds the connection itself: whoever
 //! needs it hands its work to `run`, which looks at the connection afterwards.
-use crate::lock::{self, DbKey};
+use crate::lock::{self, DbKey, LockError};
 use crate::search::StopAt;
 use crate::store::{Error, tune};
 use rusqlite::config::DbConfig;
@@ -55,20 +55,29 @@ impl Conn {
             Some(path) => Connection::open_with_flags(path, self.flags)?,
             None => Connection::open_in_memory()?,
         };
+        match self.make_ready(&mut conn) {
+            Err(Error::Db(_) | Error::Lock(LockError::Db(_))) if lock::is_out_of_room(&conn) => {
+                Err(LockError::DriveFull.into())
+            }
+            ready => ready.map(|()| conn),
+        }
+    }
+
+    fn make_ready(&self, conn: &mut Connection) -> Result<(), Error> {
         // Closing the last connection copies the log into the history. If that cannot be opened, no
         // file may change.
         let no_copy = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
         if let Some(key) = &self.key {
             conn.set_db_config(no_copy, true)?;
-            key.apply(&conn)?;
+            key.apply(conn)?;
         }
         lock::step(11);
-        (self.set_up)(&mut conn, &self.stop_at, self.in_step)?;
+        (self.set_up)(conn, &self.stop_at, self.in_step)?;
         if self.key.is_some() {
             conn.set_db_config(no_copy, false)?;
         }
         self.opened.set(self.opened.get() + 1);
-        Ok(conn)
+        Ok(())
     }
 
     /// Does the work on a connection that can be used. All statements and transactions have to end

@@ -98,7 +98,10 @@ impl From<rusqlite::Error> for LockError {
     fn from(e: rusqlite::Error) -> Self {
         // While SQLCipher copies, an error keeps its message and loses its code.
         let says = |words: &str| e.to_string().contains(words);
+        // SQLite could not make the small file beside the log.
+        let no_shm = |e: &ffi::Error| e.extended_code.get() == ffi::SQLITE_IOERR_SHMSIZE;
         match e.sqlite_error_code() {
+            _ if e.sqlite_error().is_some_and(no_shm) => LockError::DriveFull,
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => LockError::Busy,
             Some(ErrorCode::DiskFull) => LockError::DriveFull,
             Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => LockError::Damaged,
@@ -114,9 +117,21 @@ impl From<io::Error> for LockError {
         use io::ErrorKind::{FileTooLarge, QuotaExceeded, StorageFull};
         match e.kind() {
             StorageFull | QuotaExceeded | FileTooLarge => LockError::DriveFull,
+            // Another program holds the file or a part of it. Rust has no kind for these two.
+            _ if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) => LockError::Busy,
             _ => LockError::Io(e),
         }
     }
+}
+
+/// Whether the last error on the drive came from a quota or a limit on the size of a file. SQLite
+/// says "disk I/O error" for both, and only the system knows more.
+pub(crate) fn is_out_of_room(conn: &Connection) -> bool {
+    let code = unsafe { ffi::sqlite3_system_errno(conn.handle()) };
+    matches!(
+        io::Error::from_raw_os_error(code).into(),
+        LockError::DriveFull
+    )
 }
 
 /// The key of a database. It cannot be printed. It stays in one place in memory, which is wiped
@@ -519,15 +534,22 @@ fn is_ordinary(path: &Path) -> bool {
 
 // Writes a complete copy as `.new` and checks it. Returns the old history, which is still locked.
 fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connection, LockError> {
+    // Stays open and locked until the new file takes over, or a clip that another program adds in
+    // between would be lost. Nothing else here may open the history in that time: on Linux and
+    // macOS the lock ends as soon as this program closes the file anywhere.
+    let conn = open(db, from)?;
+    match write_copy(&conn, db, to) {
+        Err(LockError::Db(_)) if is_out_of_room(&conn) => Err(LockError::DriveFull),
+        written => written.map(|()| conn),
+    }
+}
+
+fn write_copy(conn: &Connection, db: &Path, to: Option<&DbKey>) -> Result<(), LockError> {
     let new = beside(db, ".new");
     let new_name = new
         .to_str()
         .ok_or(io::ErrorKind::InvalidInput)
         .map_err(io::Error::from)?;
-    // Stays open and locked until the new file takes over, or a clip that another program adds in
-    // between would be lost. Nothing else here may open the history in that time: on Linux and
-    // macOS the lock ends as soon as this program closes the file anywhere.
-    let conn = open(db, from)?;
     conn.execute_batch("PRAGMA main.locking_mode = EXCLUSIVE")?;
     // A log beside the new file would be replayed into it, so it has to be gone, not only empty.
     let mode: String = conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
@@ -542,7 +564,7 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connectio
     create(&new)?;
     conn.execute("ATTACH ?1 AS new KEY ''", [new_name])?;
     if let Some(key) = to {
-        key.apply_to(&conn, c"new")?;
+        key.apply_to(conn, c"new")?;
     }
     // The copy is worthless until it is complete, so it needs no journal.
     conn.execute_batch(
@@ -559,9 +581,9 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connectio
     step(2);
 
     let copied = open(&new, to)?;
-    if !is_sound(&copied)? || contents(&copied)? != contents(&conn)? {
+    if !is_sound(&copied)? || contents(&copied)? != contents(conn)? {
         // Trying again does not help if the copy only took over what is broken in the history.
-        return Err(if is_sound(&conn)? {
+        return Err(if is_sound(conn)? {
             LockError::CopyFailed
         } else {
             LockError::Damaged
@@ -574,7 +596,7 @@ fn copy(db: &Path, from: Option<&DbKey>, to: Option<&DbKey>) -> Result<Connectio
     }
     settle(&new)?;
     step(3);
-    Ok(conn)
+    Ok(())
 }
 
 // The second rename is the only step that counts. Before it the old history is in use, after it
@@ -1295,21 +1317,72 @@ mod tests {
 
     #[test]
     fn a_full_drive_is_the_same_wherever_it_shows_up() {
-        use io::ErrorKind::{PermissionDenied, QuotaExceeded, StorageFull};
-        for kind in [StorageFull, QuotaExceeded] {
+        use io::ErrorKind::{FileTooLarge, PermissionDenied, QuotaExceeded, StorageFull};
+        for kind in [StorageFull, QuotaExceeded, FileTooLarge] {
             let e = io::Error::from(kind).into();
             assert!(matches!(e, LockError::DriveFull), "{e:?}");
         }
-        assert!(matches!(
-            sqlite_error(ffi::SQLITE_FULL),
-            LockError::DriveFull
-        ));
+        for code in [ffi::SQLITE_FULL, ffi::SQLITE_IOERR_SHMSIZE] {
+            assert!(matches!(sqlite_error(code), LockError::DriveFull), "{code}");
+        }
         let e = io::Error::from(PermissionDenied).into();
         assert!(matches!(e, LockError::Io(_)), "{e:?}");
         assert!(matches!(
             sqlite_error(ffi::SQLITE_READONLY),
             LockError::Db(_)
         ));
+    }
+
+    // These numbers mean something else on the other systems.
+    #[test]
+    fn a_file_that_another_program_holds_is_busy_on_windows() {
+        for code in [32, 33] {
+            let e = io::Error::from_raw_os_error(code).into();
+            assert_eq!(matches!(e, LockError::Busy), cfg!(windows), "{e:?}");
+        }
+    }
+
+    // Two things went wrong: the old file could not be deleted, and then the key file was lost.
+    #[test]
+    fn the_last_readable_copy_stays_while_nobody_can_open_the_history() {
+        type Change = fn(&Path);
+        let gone: Change = |key| fs::remove_file(key).unwrap();
+        let rubbish: Change = |key| fs::write(key, "rubbish").unwrap();
+        let one_digit: Change = |key| {
+            let file = fs::read_to_string(key).unwrap();
+            fs::write(key, file.replace(" 00", " 10")).unwrap();
+        };
+        let cut: Change = |key| fs::write(key, format!("{KEY_FILE_HEADER}\n")).unwrap();
+        for (what, lose) in [
+            ("gone", gone),
+            ("rubbish", rubbish),
+            ("digit", one_digit),
+            ("cut", cut),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = history(dir.path());
+            let before = fs::read(&db).unwrap();
+            let (key, old) = (DbKey::random().unwrap(), beside(&db, ".old"));
+            write_check(&db, &key);
+            switch(&db, None, Some(&key)).unwrap();
+            fs::write(&old, &before).unwrap();
+            lose(&beside(&db, ".key"));
+            assert_eq!(clean_up(&db).unwrap(), Found::Encrypted, "{what}");
+            assert_eq!(plain_copy(&db), Some(old.clone()), "{what}");
+            assert!(fs::read(&old).unwrap() == before, "{what}");
+
+            // Once the lost one is out of the way, the readable one takes its place.
+            fs::rename(&db, dir.path().join("away")).unwrap();
+            assert_eq!(clean_up(&db).unwrap(), Found::Plain, "{what}");
+            assert_whole(&db, None);
+
+            // With the key file it goes, as always.
+            fs::rename(dir.path().join("away"), &db).unwrap();
+            fs::write(&old, &before).unwrap();
+            write_check(&db, &key);
+            assert_eq!(clean_up(&db).unwrap(), Found::Encrypted, "{what}");
+            assert!(!old.exists() && plain_copy(&db).is_none(), "{what}");
+        }
     }
 
     #[test]
