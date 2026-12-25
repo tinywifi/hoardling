@@ -1,4 +1,6 @@
-use crate::settings::{ClickDoes, DoubleClickDoes, EnterDoes, HotkeyAgain, Look, OpenAt, OpenOn, Theme};
+use crate::settings::{
+    ClickDoes, DoubleClickDoes, EnterDoes, HotkeyAgain, Look, OpenAt, OpenOn, Theme,
+};
 
 /// Where the settings screen and the command list show an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

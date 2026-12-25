@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Describe, Described, Help } from "describe.slint";
-import { Button, Calm, Dot, Keys, Label, Link, Notice, Press, QuietLabel, Switch, Table, TextLine } from "parts.slint";
+import { Button, Calm, Dot, Keys, Label, Link, Notice, Press, QuietLabel, Selection, Switch, Table, TextLine } from "parts.slint";
 import { Fade, ScrollMark } from "list.slint";
 
 // A line on the left: one of the kinds of rules, or the test of all of them.
@@ -259,20 +259,20 @@ component Kind inherits Rectangle {
     callback picked();
 
     property <bool> strong: root.chosen && root.focused;
-    property <color> ink: root.strong ? Theme.on-accent : Theme.text;
-    property <color> small-ink: root.strong ? Theme.on-accent : root.chosen ? Theme.text : Theme.quiet;
+    property <color> ink: root.strong ? Theme.on-selected : Theme.text;
+    property <color> small-ink: root.strong ? Theme.on-selected : root.chosen ? Theme.text : Theme.quiet;
     property <int> small-weight: root.strong ? Theme.on-accent-weight : 400;
     // In a narrow window the name needs all of its line.
     property <bool> below: root.width < 240px;
 
     height: root.below && !root.data.note.is-empty ? Theme.row + 16px : Theme.row;
 
-    Rectangle {
+    Selection {
         x: Theme.gap;
         width: parent.width - Theme.gap - Theme.rail;
         height: parent.height - 2px;
-        border-radius: Theme.radius;
-        background: root.strong ? Theme.accent : root.chosen ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
+        chosen: root.strong;
+        ground: root.chosen ? Theme.marked : touch.has-hover ? Theme.hover : transparent;
     }
 
     // Where the clips have their age.
@@ -304,7 +304,7 @@ component Kind inherits Rectangle {
 
         if !root.below && !root.data.note.is-empty: Unused {
             text: root.data.note;
-            marked: root.strong;
+            marked: root.strong && !Theme.bookmark;
         }
     }
 
@@ -313,7 +313,7 @@ component Kind inherits Rectangle {
         y: Theme.row - 4px;
         height: 16px;
         text: root.data.note;
-        marked: root.strong;
+        marked: root.strong && !Theme.bookmark;
     }
 
     touch := TouchArea {

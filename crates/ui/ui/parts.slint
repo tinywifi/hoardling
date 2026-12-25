@@ -403,6 +403,22 @@ export component Switch inherits Part {
     }
 }
 
+export component Selection inherits Rectangle {
+    in property <bool> chosen;
+    in property <color> ground: transparent;
+    border-radius: Theme.row-radius;
+    background: chosen ? Theme.selected : ground;
+    border-width: chosen && Theme.outline ? Theme.stroke : 0;
+    border-color: Theme.on-selected;
+
+    if chosen && Theme.bookmark: Rectangle {
+        x: 0;
+        width: 3px;
+        height: parent.height * 0.65;
+        background: Theme.focus;
+    }
+}
+
 component Option inherits Press {
     // Leaves room for the mark of the chosen one.
     out property <length> inset: Theme.gap - 2px;
@@ -419,20 +435,11 @@ component Option inherits Press {
     accessible-checked: root.chosen;
     accessible-action-default => { root.acts(); }
 
-    Rectangle {
+    Selection {
         x: 0;
         width: min(parent.width, label.preferred-width + 2 * root.inset);
-        border-radius: Theme.row-radius;
-        background: !root.chosen ? transparent : root.locked ? Theme.marked : Theme.selected;
-        border-width: root.chosen && Theme.outline && !root.locked ? Theme.stroke : 0;
-        border-color: Theme.on-selected;
-
-        if root.chosen && Theme.bookmark && !root.locked: Rectangle {
-            x: 0;
-            width: 3px;
-            height: parent.height * 0.65;
-            background: Theme.focus;
-        }
+        chosen: root.chosen && !root.locked;
+        ground: root.chosen ? Theme.marked : transparent;
     }
 
     HorizontalLayout {
@@ -1619,6 +1626,13 @@ export component Button inherits Part {
                         color: root.locked ? Theme.quiet : root.filled ? Theme.on-accent : Theme.text;
                         font-weight: root.filled ? Theme.on-accent-weight : 400;
                     }
+                }
+
+                if face.has-hover && !root.locked: Rectangle {
+                    width: min(label.width, label.preferred-width);
+                    y: min(parent.height - 3px, (parent.height + label.preferred-height) / 2);
+                    height: Theme.stroke;
+                    background: label.color;
                 }
 
                 scope := FocusScope {
