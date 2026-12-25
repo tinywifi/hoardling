@@ -176,16 +176,31 @@ pub(crate) fn deletable(conn: &Connection) -> Result<Vec<Aside>, Error> {
     Ok(copies)
 }
 
-/// Deletes the copies that have had their time, and all earlier ones once there
-/// is a new one.
-pub(crate) fn delete_old(conn: &Connection, new: Option<&Path>, now: i64) {
+/// Deletes what a crash has left of copies.
+pub(crate) fn delete_leftovers(conn: &Connection) {
     // What cannot be deleted now is tried again at the next start.
     for copy in deletable(conn).unwrap_or_default() {
-        // One from the future has the time of a clock that was wrong.
-        let old = |made| (now as u128).abs_diff(made) > KEPT_MS;
-        if new.map_or(copy.made.is_none_or(old), |new| new != copy.path) {
+        if copy.made.is_none() {
             let _ = remove(&copy.path);
         }
+    }
+}
+
+/// Deletes the copies that have had their time, and all but the last one. Only for a
+/// history in which `check` has found nothing: with any damage a copy can be all that
+/// is left.
+pub(crate) fn delete_old(conn: &Connection, now: i64) {
+    let mut copies = deletable(conn).unwrap_or_default();
+    // One from the future has the time of a clock that was wrong.
+    let is_old = |copy: &Aside| {
+        copy.made
+            .is_none_or(|made| (now as u128).abs_diff(made) > KEPT_MS)
+    };
+    let last = copies.iter().filter(|copy| !is_old(copy));
+    let last = last.filter_map(|copy| copy.made).max();
+    copies.retain(|copy| is_old(copy) || copy.made < last);
+    for copy in copies {
+        let _ = remove(&copy.path);
     }
 }
 
@@ -221,17 +236,30 @@ mod tests {
         let conn = Store::open(&history).unwrap().store.conn;
         // The last two are from a clock that was ahead.
         for age in [0, WEEK, WEEK + 1, 30 * WEEK, -WEEK, -WEEK - 1] {
-            let made = NOW - age;
-            std::fs::write(with_ending(&history, &format!(".{WHY}-{made}")), "").unwrap();
+            let copy = with_ending(&history, &format!(".{WHY}-{}", NOW - age));
+            std::fs::write(&copy, "").unwrap();
+            delete_old(&conn, NOW);
+            assert_eq!(copy.exists(), age.abs() <= WEEK, "{age}");
+            let _ = remove(&copy);
         }
-        delete_old(&conn, None, NOW);
-        let mut ages: Vec<i64> = deletable(&conn)
-            .unwrap()
-            .into_iter()
-            .map(|copy| NOW - copy.made.unwrap() as i64)
-            .collect();
-        ages.sort();
-        assert_eq!(ages, [-WEEK, 0, WEEK]);
+    }
+
+    #[test]
+    fn only_the_last_copy_stays() {
+        const NOW: i64 = 1_800_000_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("clips.db");
+        let conn = Store::open(&history).unwrap().store.conn;
+        let [first, second, too_late] = [NOW - 2, NOW - 1, 2 * NOW].map(|made| {
+            let copy = with_ending(&history, &format!(".{WHY}-{made}"));
+            std::fs::write(&copy, "").unwrap();
+            copy
+        });
+        delete_old(&conn, NOW);
+        assert_eq!(
+            [first, second, too_late].map(|copy| copy.exists()),
+            [false, true, false]
+        );
     }
 
     #[test]

@@ -141,6 +141,29 @@ fn damage_in_the_index_is_left_to_the_clean_up() {
     }
 }
 
+// The damage can be old, and then the copy has what the history has lost.
+#[test]
+fn a_copy_whose_time_is_over_goes_only_when_no_damage_is_found() {
+    for damaged in [None, Some("formats"), Some("clip_text_data")] {
+        let (_dir, path) = filled();
+        // Older than 7 days on every clock.
+        let copy = path.with_file_name("clips.db.before-update-1000000000000");
+        std::fs::copy(&path, &copy).unwrap();
+        if let Some(table) = damaged {
+            damage(&path, table);
+        }
+        let store = open(&path);
+        let interrupted = store.check(&Arc::new(AtomicBool::new(true))).unwrap();
+        assert_eq!(interrupted, Checked::Interrupted);
+        assert!(copy.exists(), "{damaged:?}: before the check");
+        check(&store);
+        assert_eq!(copy.exists(), damaged.is_some(), "{damaged:?}: after it");
+        drop(store);
+        check(&open(&path));
+        assert_eq!(copy.exists(), damaged.is_some(), "{damaged:?}: later");
+    }
+}
+
 #[test]
 fn damage_that_lies_in_no_table_is_found() {
     let (_dir, path) = filled();

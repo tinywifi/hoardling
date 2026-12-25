@@ -306,9 +306,10 @@ pub struct Opened {
     pub created: bool,
     /// The copy from before an update that has just changed the layout of the
     /// history. [`Rescue`](crate::Rescue) and [`Store::delete_set_aside`] take it.
-    /// It goes by itself with the next such update, at the first start after 7
-    /// days, and with [`Store::forget_deleted`], but not while a history that was
-    /// set aside later lies beside it or a `Rescue` from it is not done.
+    /// It goes after 7 days or after the next such update, once [`Store::check`] has
+    /// found no damage, and at once with [`Store::forget_deleted`], but not while a
+    /// history that was set aside later lies beside it or a `Rescue` from it is not
+    /// done.
     pub saved_before_update: Option<PathBuf>,
 }
 
@@ -1204,7 +1205,10 @@ impl Store {
         let stop_at = StopAt::default();
         stop_at.watch(&mut conn)?;
         let (created, saved_before_update) = migrate(&conn, MIGRATIONS, aside)?;
-        before_update::delete_old(&conn, saved_before_update.as_deref(), now_ms());
+        // The copies whose time is over go in `check`, because nobody knows here
+        // whether the history has damage. They stay longer if no check comes to its
+        // end, for somebody who copies all the time.
+        before_update::delete_leftovers(&conn);
         let has_key: String = conn.query_row("PRAGMA cipher_status", [], |r| r.get(0))?;
         if has_key == "1" {
             // What cannot be deleted is for `plain_copy` to tell.

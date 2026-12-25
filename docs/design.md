@@ -130,11 +130,14 @@ was moved away.
 
 The database is checked once after each start, when idle, and copied before its
 layout changes. If the copy fails, for example on a full disk, the layout stays as
-it is. The copy, `<history>.before-update-<time>`, is deleted with the next such
-change, at the first start after 7 days, or at once when the history is cleared
-without an undo or the deleted clips are forgotten. It stays as long as a history
-that was set aside later lies beside it, because what that one has lost may only be
-in the copy. It also stays while clips are being copied back from it. Settings show
+it is. The copy, `<history>.before-update-<time>`, is deleted by a check that finds no
+damage at all, once it is 7 days old or a later change has made another one. So it
+stays longer for somebody who copies so often that no check comes to its end. It is
+deleted at once when the history is cleared without an undo or the deleted clips are
+forgotten. It stays in any case while a history that was set aside later lies beside
+it, because what that one has lost may only be in the copy, and while clips are being
+copied back from it. Until the layout is changed it is called
+`<history>.before-unfinished-update-<time>`. Settings show
 where the database is, how large it is, and a button that compacts it.
 
 ## Features

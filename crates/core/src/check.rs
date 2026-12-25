@@ -1,5 +1,6 @@
+use crate::before_update;
 use crate::search::Stop;
-use crate::store::{Error, Store, is_damage};
+use crate::store::{Error, Store, is_damage, now_ms};
 use rusqlite::ffi;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +22,12 @@ impl Store {
     /// That takes seconds in a long history, so do it once after each start, when
     /// there is nothing else to do. If `is_damaged` is true already, it does nothing.
     ///
+    /// Where it finds nothing at all, it deletes the copies from before an update
+    /// that are older than 7 days, and all but the last one. Damage can be old, and
+    /// a copy then has what the history has lost. So call it again after
+    /// `Interrupted`: until one check comes to its end, the copies stay, for
+    /// somebody who copies all the time also longer than 7 days.
+    ///
     /// It ends early once another thread sets `stop`. Whoever sends a job to the
     /// thread of the store sends it first and then sets `stop`. That thread sets
     /// it back to false, looks for a job, and only then begins or begins again.
@@ -40,7 +47,10 @@ impl Store {
             return Ok(Checked::Interrupted);
         }
         match found? {
-            Damage::None => Ok(Checked::Fine),
+            Damage::None => {
+                before_update::delete_old(&self.conn, now_ms());
+                Ok(Checked::Fine)
+            }
             Damage::OfTheIndex(e) => {
                 // One that is on its way back already must not count as damaged a
                 // second time, or it would be given up.

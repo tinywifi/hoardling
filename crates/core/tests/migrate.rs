@@ -1,4 +1,4 @@
-use hoardling_core::{Error, Query, Rescue, Store};
+use hoardling_core::{Checked, Error, Query, Rescue, Store};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::fs;
@@ -63,6 +63,13 @@ fn beside(path: &Path) -> BTreeMap<String, Vec<u8>> {
 
 fn names(path: &Path) -> Vec<String> {
     beside(path).into_keys().collect()
+}
+
+// A start, and the check that comes after it when there is nothing else to do.
+fn start_and_check(path: &Path) -> Option<PathBuf> {
+    let opened = Store::open(path).unwrap();
+    assert_eq!(opened.store.check(&Arc::default()).unwrap(), Checked::Fine);
+    opened.saved_before_update
 }
 
 fn damage(path: &Path) {
@@ -235,13 +242,13 @@ fn a_copy_goes_after_7_days_or_with_the_next_one() {
         assert_eq!(beside(&path).into_keys().collect::<Vec<_>>(), names);
     };
     let first = recent(6);
-    let copy = Store::open(&path).unwrap().saved_before_update.unwrap();
+    let copy = start_and_check(&path).unwrap();
     assert!(!dir.path().join(first).exists());
     Store::delete_set_aside(&copy).unwrap();
     left(&[]);
 
     let (young, _old, _from_a_wrong_clock) = (recent(6), recent(8), place("clips.db", now() * 2));
-    drop(Store::open(&path).unwrap());
+    start_and_check(&path);
     left(&[&young]);
 }
 
@@ -330,15 +337,17 @@ fn a_copy_stays_while_a_history_that_was_set_aside_later_lies_beside_it() {
     assert_eq!(rows(&old).len(), 3);
 
     drop(store);
+    start_and_check(&path);
+    assert!(old.exists());
     Store::delete_set_aside(&damaged).unwrap();
-    drop(Store::open(&path).unwrap());
+    start_and_check(&path);
     assert!(beside(&path).is_empty());
 
     // It was set aside before the copy was made, so the copy has nothing of it.
     let earlier = dir.path().join("clips.db.damaged-1000");
     fs::write(&earlier, "damaged").unwrap();
     fs::write(dir.path().join("clips.db.before-update-0000000002000"), "").unwrap();
-    drop(Store::open(&path).unwrap());
+    start_and_check(&path);
     assert_eq!(names(&path), ["clips.db.damaged-1000"]);
 }
 
@@ -352,7 +361,7 @@ fn a_whole_copy_stays_when_the_history_was_damaged_in_the_update() {
     fs::copy(&path, &copy).unwrap();
     damage(&path);
     let damaged = Store::open(&path).unwrap().recovered_from.unwrap();
-    drop(Store::open(&path).unwrap());
+    start_and_check(&path);
     assert_eq!(rows(&copy).len(), 3);
     // It can be used and deleted like the others.
     Store::delete_set_aside(&copy).unwrap();
@@ -400,6 +409,7 @@ fn a_copy_stays_until_its_clips_are_all_copied_back() {
     assert_eq!(rescue.unreadable, 3);
     drop((rescue, store));
     assert_eq!(Store::open(&path).unwrap().recovered_from, None);
+    start_and_check(&path);
     assert!(!old.exists());
 }
 
