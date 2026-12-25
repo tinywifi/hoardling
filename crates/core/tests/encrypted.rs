@@ -78,7 +78,7 @@ fn sample() -> &'static Sample {
         fill(&mut store);
         drop(store);
         let plain = fs::read(&path).unwrap();
-        let store = changed(Store::open(&path).unwrap().store.encrypt(PASSWORD));
+        let store = changed(Store::open(&path).unwrap().store, |s| s.encrypt(PASSWORD));
         let key = *store.key().unwrap().bytes();
         drop(store);
         Sample {
@@ -90,10 +90,18 @@ fn sample() -> &'static Sample {
     })
 }
 
-fn changed(done: Changed) -> Store {
+fn changed(mut store: Store, change: impl FnOnce(&mut Store) -> Changed) -> Store {
+    let done = change(&mut store);
     assert!(done.refused.is_none(), "{:?}", done.refused);
+    assert!(done.closed.is_none(), "{:?}", done.closed);
     assert_eq!(done.plain_copy, None);
-    done.store.unwrap()
+    store
+}
+
+fn refused(store: &mut Store, change: impl FnOnce(&mut Store) -> Changed) -> LockError {
+    let done = change(store);
+    assert!(done.closed.is_none(), "{:?}", done.closed);
+    done.refused.unwrap()
 }
 
 fn encrypted(dir: &Path) -> PathBuf {
@@ -320,7 +328,7 @@ fn other_key() -> &'static (Vec<u8>, [u8; 32]) {
     OTHER.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clips.db");
-        let store = changed(Store::open(&path).unwrap().store.encrypt("another"));
+        let store = changed(Store::open(&path).unwrap().store, |s| s.encrypt("another"));
         let key = *store.key().unwrap().bytes();
         (fs::read(dir.path().join("clips.db.key")).unwrap(), key)
     })
@@ -430,7 +438,7 @@ fn a_history_that_is_not_encrypted_any_more_opens_as_it_is() {
     let dir = tempfile::tempdir().unwrap();
     let path = encrypted(dir.path());
     let key = key(&path);
-    drop(changed(open(&path).decrypt()));
+    drop(changed(open(&path), Store::decrypt));
     let opened = Store::open_with(&path, &key).unwrap();
     assert!(opened.store.key().is_none());
     assert_eq!(opened.store.recent(1000, None).unwrap().len() as i64, CLIPS);
@@ -460,7 +468,7 @@ fn only_damage_met_while_opening_sets_an_encrypted_history_aside() {
 
     // The name of the old one stays in the new one when the encryption changes.
     let store = Store::open_with(&path, &key(&path)).unwrap().store;
-    drop(changed(store.decrypt()));
+    drop(changed(store, Store::decrypt));
     let again = Store::open(&path).unwrap();
     assert_eq!(again.recovered_from, Some(kept));
     assert_eq!(previews(&again.store, 10), ["fresh"]);
@@ -927,7 +935,7 @@ fn the_encryption_can_be_ended_without_the_key_file() {
     for damaged in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let path = encrypted(dir.path());
-        let store = open(&path);
+        let mut store = open(&path);
         let before = everything(&store);
         let key_file = dir.path().join("clips.db.key");
         if damaged {
@@ -938,17 +946,36 @@ fn the_encryption_can_be_ended_without_the_key_file() {
         assert!(lock::unlock(&path, PASSWORD).is_err());
         // The history has to stay open if it does not work at first.
         fs::create_dir(dir.path().join("clips.db.new")).unwrap();
-        let refused = store.decrypt();
-        assert!(refused.refused.is_some());
+        refused(&mut store, Store::decrypt);
         fs::remove_dir(dir.path().join("clips.db.new")).unwrap();
 
-        let store = changed(refused.store.unwrap().decrypt());
+        let store = changed(store, Store::decrypt);
         assert!(everything(&store) == before);
         drop(store);
         drop(Store::open(&path).unwrap());
         assert_sound(&path);
         assert_eq!(names(dir.path()), ["clips.db"]);
     }
+}
+
+// What the other program says that can write no file larger than this.
+#[cfg(unix)]
+fn with_a_limit(task: &str, path: &Path, kilobytes: u32) -> String {
+    let limited = format!(
+        "trap '' XFSZ; ulimit -f {}; exec \"$0\" \"$@\"",
+        kilobytes * 2
+    );
+    let run = Command::new("sh")
+        .args(["-c", &limited])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "what_the_other_program_does", "--nocapture"])
+        .env("HOARDLING_TASK", task)
+        .env("HOARDLING_PATH", path)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert!(run.status.success(), "{task}: {said}");
+    said
 }
 
 // The limit does what a quota does: SQLite only says "disk I/O error" for it.
@@ -977,23 +1004,8 @@ fn a_limit_on_the_size_of_a_file_is_told_as_a_full_drive() {
             fs::remove_file(&path).unwrap();
         }
         let before = files_in(dir.path());
-        let limited = format!(
-            "trap '' XFSZ; ulimit -f {}; exec \"$0\" \"$@\"",
-            kilobytes * 2
-        );
-        let run = Command::new("sh")
-            .args(["-c", &limited])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "what_the_other_program_does", "--nocapture"])
-            .env("HOARDLING_TASK", task)
-            .env("HOARDLING_PATH", &path)
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&run.stdout);
-        assert!(
-            run.status.success() && said.contains("DriveFull"),
-            "{task} {readable}: {said}"
-        );
+        let said = with_a_limit(task, &path, kilobytes);
+        assert!(said.contains("DriveFull"), "{task} {readable}: {said}");
         let left = names(dir.path());
         if !anew {
             assert!(left.iter().eq(before.keys()), "{task} {readable}: {left:?}");
@@ -1027,10 +1039,10 @@ fn turning_it_on_and_off_keeps_the_history_and_the_settings() {
     store.delete(&[ClipId(8), ClipId(9)]).unwrap();
     let before = everything(&store);
 
-    let store = changed(store.encrypt(PASSWORD));
+    let store = changed(store, |s| s.encrypt(PASSWORD));
     assert!(store.key().is_some() && lock::is_encrypted(&path).unwrap());
     assert!(everything(&store) == before);
-    let mut store = changed(store.decrypt());
+    let mut store = changed(store, Store::decrypt);
     assert!(store.key().is_none() && !lock::is_encrypted(&path).unwrap());
     assert!(everything(&store) == before);
 
@@ -1050,10 +1062,9 @@ fn failed_change_reopens_the_old_file() {
     // Another program has the history open.
     fs::write(&path, &sample().plain).unwrap();
     let other = Store::open(&path).unwrap().store;
-    let refused = Store::open(&path).unwrap().store.encrypt(PASSWORD);
-    assert!(matches!(refused.refused, Some(LockError::Busy)));
-    assert_eq!(refused.plain_copy, None);
-    let mut store = refused.store.unwrap();
+    let mut store = Store::open(&path).unwrap().store;
+    let e = refused(&mut store, |s| s.encrypt(PASSWORD));
+    assert!(matches!(e, LockError::Busy), "{e:?}");
     assert!(store.key().is_none());
     store.add(&text("newest", 1000)).unwrap();
     assert_eq!(previews(&store, 1), ["newest"]);
@@ -1062,9 +1073,9 @@ fn failed_change_reopens_the_old_file() {
 
     let path = encrypted(dir.path());
     let other = open(&path);
-    let refused = open(&path).decrypt();
-    assert!(matches!(refused.refused, Some(LockError::Busy)));
-    let mut store = refused.store.unwrap();
+    let mut store = open(&path);
+    let e = refused(&mut store, Store::decrypt);
+    assert!(matches!(e, LockError::Busy), "{e:?}");
     assert!(store.key().unwrap().bytes() == &sample().key);
     store.add(&text("newest", 1000)).unwrap();
     assert_eq!(previews(&store, 1), ["newest"]);
@@ -1079,9 +1090,9 @@ fn a_damaged_history_stays_as_it_is_when_the_encryption_changes() {
     let path = dir.path().join("clips.db");
     fs::write(&path, &sample().plain).unwrap();
     damage(&path, pages(&path, "leaf")["formats"][3]);
-    let refused = Store::open(&path).unwrap().store.encrypt(PASSWORD);
-    assert!(matches!(refused.refused, Some(LockError::Damaged)));
-    let store = refused.store.unwrap();
+    let mut store = Store::open(&path).unwrap().store;
+    let e = refused(&mut store, |s| s.encrypt(PASSWORD));
+    assert!(matches!(e, LockError::Damaged), "{e:?}");
     assert!(store.key().is_none());
     assert_eq!(hits(&store, &filler(CLIPS)), 1);
     drop(store);
@@ -1089,9 +1100,9 @@ fn a_damaged_history_stays_as_it_is_when_the_encryption_changes() {
 
     let path = encrypted(dir.path());
     damage(&path, pages(&path, "leaf")["formats"][3]);
-    let refused = open(&path).decrypt();
-    assert!(matches!(refused.refused, Some(LockError::Damaged)));
-    let store = refused.store.unwrap();
+    let mut store = open(&path);
+    let e = refused(&mut store, Store::decrypt);
+    assert!(matches!(e, LockError::Damaged), "{e:?}");
     assert!(store.key().unwrap().bytes() == &sample().key);
     assert_eq!(hits(&store, &filler(CLIPS)), 1);
     drop(store);
@@ -1100,19 +1111,25 @@ fn a_damaged_history_stays_as_it_is_when_the_encryption_changes() {
 
 #[test]
 fn only_a_history_in_a_file_can_be_encrypted() {
-    let refused = Store::in_memory().unwrap().encrypt(PASSWORD);
-    assert!(matches!(refused.refused, Some(LockError::Io(_))));
-    assert!(refused.store.unwrap().key().is_none());
+    let mut store = Store::in_memory().unwrap();
+    store.add(&text("in memory", 1)).unwrap();
+    let e = refused(&mut store, |s| s.encrypt(PASSWORD));
+    assert!(matches!(e, LockError::Io(_)), "{e:?}");
+    assert!(store.key().is_none());
+    assert_eq!(previews(&store, 10), ["in memory"]);
     // One that is readable cannot be decrypted, and the other way round.
     let dir = tempfile::tempdir().unwrap();
     let path = encrypted(dir.path());
-    let refused = open(&path).encrypt("another");
-    assert!(matches!(refused.refused, Some(LockError::Io(_))));
-    assert!(refused.store.unwrap().key().unwrap().bytes() == &sample().key);
+    let mut store = open(&path);
+    let e = refused(&mut store, |s| s.encrypt("another"));
+    assert!(matches!(e, LockError::Io(_)), "{e:?}");
+    assert!(store.key().unwrap().bytes() == &sample().key);
+    drop(store);
     assert_eq!(names(dir.path()), ["clips.db", "clips.db.key"]);
-    let refused = changed(open(&path).decrypt()).decrypt();
-    assert!(matches!(refused.refused, Some(LockError::Io(_))));
-    assert_eq!(hits(&refused.store.unwrap(), &filler(CLIPS)), 1);
+    let mut store = changed(open(&path), Store::decrypt);
+    let e = refused(&mut store, Store::decrypt);
+    assert!(matches!(e, LockError::Io(_)), "{e:?}");
+    assert_eq!(hits(&store, &filler(CLIPS)), 1);
 }
 
 // A folder of that name cannot be deleted like a file, just as a copy that another program has
@@ -1128,12 +1145,12 @@ fn a_readable_copy_that_stays_is_told_each_time() {
         Err(Error::NeedsPassword { plain_copy, .. }) => assert_eq!(plain_copy, told),
         other => panic!("{other:?}"),
     }
-    let opened = Store::open_with(&path, &key(&path)).unwrap();
+    let mut opened = Store::open_with(&path, &key(&path)).unwrap();
     assert_eq!(opened.plain_copy, told);
-    let refused = opened.store.decrypt();
-    assert!(refused.refused.is_some());
-    assert_eq!(refused.plain_copy, told);
-    drop(refused);
+    let done = opened.store.decrypt();
+    assert!(done.refused.is_some());
+    assert_eq!(done.plain_copy, told);
+    drop(opened);
 
     fs::remove_file(&path).unwrap();
     let anew = Store::open_with(&path, &key(&path)).unwrap();
@@ -1184,7 +1201,7 @@ fn clips_come_back_from_a_history_with_another_key() {
     for encrypt in [false, true] {
         let mut store = Store::open(&path).unwrap().store;
         if encrypt {
-            store = changed(store.encrypt("another"));
+            store = changed(store, |s| s.encrypt("another"));
         }
         let needs = Rescue::open(&kept, &store).err();
         assert!(
@@ -1229,9 +1246,8 @@ fn no_error_tells_a_clip_a_password_or_a_key() {
     hear(store.add(&text(SECRET, 1)).err());
     hear(store.set_text(ClipId(3), SECRET).err());
     hear(store.set_title(ClipId(3), Some(SECRET)).err());
-    let refused = store.decrypt();
-    hear(refused.refused.map(Error::Lock));
-    drop(refused.store);
+    hear(Some(Error::Lock(refused(&mut store, Store::decrypt))));
+    drop(store);
     damage(&path, 1);
     hear(Store::open_with(&path, &key).err());
     fs::write(dir.path().join("clips.db.key"), &other_key().0).unwrap();
@@ -1301,6 +1317,14 @@ fn what_the_other_program_does() {
         "open" => return println!("{:?}", open().err()),
         "encrypt" => return println!("{:?}", open().unwrap().store.encrypt(PASSWORD).refused),
         "decrypt" => return println!("{:?}", open().unwrap().store.decrypt().refused),
+        "lose the key and decrypt" => {
+            let mut store = open().unwrap().store;
+            fs::remove_file(path.with_file_name("clips.db.key")).unwrap();
+            let done = store.decrypt();
+            assert!(done.closed.is_none(), "{:?}", done.closed);
+            let clips = store.recent(1000, None).unwrap().len();
+            return println!("{:?}, open: {clips}", done.refused.unwrap());
+        }
         "add" | "mark" => {
             let mut store = open().unwrap().store;
             if task == "mark" {
@@ -1374,7 +1398,7 @@ fn a_clip_that_arrives_during_a_change_is_in_the_history_afterwards() {
         } else {
             store.encrypt(PASSWORD)
         };
-        store = done.store.unwrap();
+        assert!(done.closed.is_none(), "{:?}", done.closed);
         match done.refused {
             None => changes += 1,
             Some(LockError::Busy | LockError::InUse) => {}

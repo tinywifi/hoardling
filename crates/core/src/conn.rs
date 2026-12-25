@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 pub(crate) type SetUp = fn(&mut Connection, &Conn) -> Result<(), Error>;
 
 pub(crate) struct Conn {
-    // Empty if the history could not be opened again. The next `run` tries it once more.
+    // Empty after `close`, or if the history could not be opened again. The next `run` tries it
+    // once more.
     open: RefCell<Option<Connection>>,
     opened: Cell<u64>,
     // None for a history in memory.
@@ -94,10 +95,7 @@ impl Conn {
         &self,
         work: impl FnOnce(&Connection) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        if self.open.borrow().is_none() {
-            let again = self.connect()?;
-            self.open.replace(Some(again));
-        }
+        self.open_again()?;
         let open = self.open.borrow();
         let Some(conn) = &*open else {
             return Err(damage().into());
@@ -147,9 +145,25 @@ impl Conn {
         self.key.as_ref()
     }
 
-    /// Closes the history and gives its key back.
-    pub(crate) fn close(self) -> Option<DbKey> {
-        self.key
+    pub(crate) fn set_key(&mut self, key: Option<DbKey>) {
+        self.key = key;
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.borrow().is_some()
+    }
+
+    /// So that the files can be changed. Not for a history in memory, which would be gone.
+    pub(crate) fn close(&mut self) {
+        self.open.replace(None);
+    }
+
+    pub(crate) fn open_again(&self) -> Result<(), Error> {
+        if !self.is_open() {
+            let again = self.connect()?;
+            self.open.replace(Some(again));
+        }
+        Ok(())
     }
 
     // For the hooks that a test sets.

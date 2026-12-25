@@ -329,13 +329,14 @@ pub struct Opened {
 }
 
 /// What became of [`Store::encrypt`] or [`Store::decrypt`].
+#[must_use]
 pub struct Changed {
-    /// The history, open again whether the change was made or not. An error means
-    /// that it is closed: go on as after the start of the program then, with
-    /// [`Store::open`].
-    pub store: Result<Store, Error>,
     /// Why the change was not made. The history is as it was then.
     pub refused: Option<LockError>,
+    /// Why the history is not open again, whether the change was made or not. Keep
+    /// the store then: its key can be the only one left. [`Store::open_again`] tries
+    /// it once more. Nothing can be saved until that works.
+    pub closed: Option<Error>,
     /// See [`Opened::plain_copy`].
     pub plain_copy: Option<PathBuf>,
 }
@@ -526,15 +527,14 @@ impl Store {
 
     /// Turns the encryption on: closes the history, encrypts it and opens it again.
     /// Takes about 15 seconds for 200 MB and needs free space for a second file.
-    /// Clips that are copied meanwhile have to wait, there is no store to save them
-    /// in. If this fails, the history is open again as it was.
-    pub fn encrypt(self, password: &str) -> Changed {
+    /// If this fails, the history is open again as it was.
+    pub fn encrypt(&mut self, password: &str) -> Changed {
         self.change_encryption(|path, _| lock::encrypt(path, password).map(Some))
     }
 
-    /// Turns the encryption off, in the same way. Read `login_blob` before, and
-    /// give it to `forget` only if this was not refused.
-    pub fn decrypt(self) -> Changed {
+    /// Turns the encryption off, in the same way. The key file can be missing. Read
+    /// `login_blob` before, and give it to `forget` only if this was not refused.
+    pub fn decrypt(&mut self) -> Changed {
         self.change_encryption(|path, key| match key {
             Some(key) => lock::decrypt(path, key).map(|()| None),
             None => Err(std::io::Error::from(ErrorKind::InvalidInput).into()),
@@ -542,38 +542,39 @@ impl Store {
     }
 
     fn change_encryption(
-        self,
+        &mut self,
         change: impl FnOnce(&Path, Option<&DbKey>) -> Result<Option<DbKey>, LockError>,
     ) -> Changed {
         let Some(path) = self.conn.path().map(Path::to_owned) else {
             return Changed {
-                store: Ok(self),
                 refused: Some(std::io::Error::from(ErrorKind::InvalidInput).into()),
+                closed: None,
                 plain_copy: None,
             };
         };
-        let (max_clip_bytes, search_budget) = (self.max_clip_bytes, self.search_budget);
-        let undo_ended = self.undo_ended;
-        let old = self.conn.close();
-        let (key, refused) = match change(&path, old.as_ref()) {
-            Ok(new) => (new, None),
-            Err(e) => (old, Some(e)),
+        self.conn.close();
+        let refused = match change(&path, self.conn.key()) {
+            Ok(key) => {
+                self.conn.set_key(key);
+                None
+            }
+            Err(e) => Some(e),
         };
-        let encrypted = key.is_some();
-        // Not with `open`: a history that was open a moment ago is not set aside.
-        let store = clean_up(&path)
-            .map_err(Error::from)
-            .and_then(|_alone| Self::open_file(&path, key, false, None));
         Changed {
-            store: store.map_err(by_kind).map(|store| Store {
-                max_clip_bytes,
-                search_budget,
-                undo_ended,
-                ..store
-            }),
             refused,
-            plain_copy: lock::plain_copy(&path).filter(|_| encrypted),
+            closed: self.open_again().err(),
+            plain_copy: self.conn.key().and_then(|_| lock::plain_copy(&path)),
         }
+    }
+
+    /// For after [`Changed::closed`]. Does nothing if the history is open.
+    pub fn open_again(&mut self) -> Result<(), Error> {
+        let Some(path) = self.conn.path().filter(|_| !self.conn.is_open()) else {
+            return Ok(());
+        };
+        // Not with `open`: a history that was open a moment ago is not set aside.
+        let _alone = clean_up(path)?;
+        self.conn.open_again().map_err(by_kind)
     }
 
     /// The key, if the history is encrypted: for `change_password`, and for
@@ -2052,9 +2053,11 @@ fn with_ending(path: &Path, ending: &str) -> PathBuf {
 mod tests {
     use super::*;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
     use std::process::{Command, Stdio};
+    use std::rc::Rc;
     use std::{env, fs, thread};
 
     #[test]
@@ -2121,7 +2124,7 @@ mod tests {
             store.add(&clip(&format!("clip {i}"))).unwrap();
         }
         if encrypted {
-            store = store.encrypt(PASSWORD).store.unwrap();
+            assert!(store.encrypt(PASSWORD).refused.is_none());
         }
         store.add(&clip("only in the log")).unwrap();
         let mut files = files_in(dir.path());
@@ -2133,12 +2136,14 @@ mod tests {
     fn work(what: &str, path: &Path) {
         match what {
             "encrypt" => {
-                let done = Store::open(path).unwrap().store.encrypt(PASSWORD);
+                let mut store = Store::open(path).unwrap().store;
+                let done = store.encrypt(PASSWORD);
                 assert!(done.refused.is_none(), "{:?}", done.refused);
             }
             "decrypt" => {
                 let key = lock::unlock(path, PASSWORD).unwrap();
-                let done = Store::open_with(path, &key).unwrap().store.decrypt();
+                let mut store = Store::open_with(path, &key).unwrap().store;
+                let done = store.decrypt();
                 assert!(done.refused.is_none(), "{:?}", done.refused);
             }
             _ => {
@@ -2325,22 +2330,75 @@ mod tests {
                 fs::create_dir(&stays).unwrap();
             }
         }));
-        let done = Store::open(&path).unwrap().store.encrypt(PASSWORD);
+        let mut store = Store::open(&path).unwrap().store;
+        let done = store.encrypt(PASSWORD);
         assert!(done.refused.is_none(), "{:?}", done.refused);
         assert_eq!(done.plain_copy, Some(old.clone()));
         fs::remove_dir(&old).unwrap();
         // Nothing that is left after this one can be read by others.
-        let done = done.store.unwrap().decrypt();
+        let done = store.decrypt();
         lock::MEANWHILE.set(Box::new(|_| {}));
         assert!(done.refused.is_none(), "{:?}", done.refused);
         assert_eq!(done.plain_copy, None);
     }
 
+    // The key can be the only one left, because the key file is lost by then.
+    #[test]
+    fn a_history_that_stays_closed_after_a_change_can_be_opened_with_the_same_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clips.db");
+        let mut store = Store::open(&path).unwrap().store;
+        store.set_max_clip_bytes(5000);
+        store.add(&clip("kept")).unwrap();
+        for encrypts in [true, false, true] {
+            let other = Rc::new(RefCell::new(None));
+            let (file, holder) = (path.clone(), other.clone());
+            lock::MEANWHILE.set(Box::new(move |at| {
+                // The change is made, and another program is faster.
+                if at == 11 && holder.borrow().is_none() {
+                    let conn = Connection::open(&file).unwrap();
+                    if encrypts {
+                        let key = lock::unlock(&file, PASSWORD).unwrap();
+                        key.apply(&conn).unwrap();
+                        fs::remove_file(with_ending(&file, ".key")).unwrap();
+                    }
+                    conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+                    holder.replace(Some(conn));
+                }
+            }));
+            let done = if encrypts {
+                store.encrypt(PASSWORD)
+            } else {
+                store.decrypt()
+            };
+            lock::MEANWHILE.set(Box::new(|_| {}));
+            assert!(done.refused.is_none(), "{:?}", done.refused);
+            let busy = |e: Option<Error>| matches!(e, Some(Error::Lock(LockError::Busy)));
+            assert!(busy(done.closed), "{encrypts}");
+            assert!(busy(store.open_again().err()), "{encrypts}");
+            assert!(store.add(&clip("nowhere")).is_err());
+
+            drop(other.take());
+            // A drive without hard links can lose the name of the history in a change.
+            fs::rename(&path, with_ending(&path, ".old")).unwrap();
+            assert!(store.add(&clip("nowhere")).is_err());
+            store.open_again().unwrap();
+            store.open_again().unwrap();
+            assert_eq!(store.key().is_some(), encrypts);
+            assert_eq!(lock::is_encrypted(&path).unwrap(), encrypts);
+            assert_eq!(previews(&store), ["kept"]);
+            let long = store.add(&clip(&"x".repeat(5001))).unwrap();
+            assert_eq!(long, Added::TooLarge);
+        }
+    }
+
     // An encrypted history that was started a moment ago, and in which clip 1 cannot be read.
     fn with_a_damaged_page(dir: &Path) -> Store {
         let path = dir.join("clips.db");
-        let started = Store::open(&path).unwrap().store.encrypt(PASSWORD);
-        let key = started.store.unwrap().conn.close().unwrap();
+        let mut store = Store::open(&path).unwrap().store;
+        assert!(store.encrypt(PASSWORD).refused.is_none());
+        let key = store.key().unwrap().copy();
+        drop(store);
         fs::remove_file(&path).unwrap();
         let mut store = Store::open_with(&path, &key).unwrap().store;
         for i in 1..CLIPS {
