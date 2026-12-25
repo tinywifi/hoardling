@@ -449,6 +449,15 @@ component Paper inherits Described {
         return root.cursor-y;
     }
 
+    // The lines are laid out anew, and Slint does not tell where the cursor is now.
+    function find-cursor() {
+        let top = scroll.content-y;
+        root.busy = true;
+        input.set-selection-offsets(input.anchor-position-byte-offset, input.cursor-position-byte-offset);
+        root.busy = false;
+        scroll.content-y = top;
+    }
+
     // About where the view begins. Lines are not equally long, so it is a guess.
     pure function top-byte() -> int {
         return root.part.start + -scroll.content-y / scroll.content-height * (root.part.end - root.part.start);
@@ -628,6 +637,8 @@ component Paper inherits Described {
                     self.set-selection-offsets(root.last-anchor, self.cursor-position-byte-offset);
                 }
             }
+            changed width => { root.find-cursor(); }
+            changed horizontal-alignment => { root.find-cursor(); }
             edited => { root.take(); }
             key-pressed(event) => { return root.handle(event); }
             cursor-position-changed(at) => {
@@ -640,6 +651,15 @@ component Paper inherits Described {
                     }
                 }
             }
+        }
+
+        // The cursor of a text from the right begins there, where Slint cuts off what a field draws.
+        if Editor.rtl && input.has-focus && root.cursor-x > input.width - 2px: Rectangle {
+            x: input.width;
+            y: root.cursor-y;
+            width: 2px;
+            height: root.line;
+            background: Theme.text;
         }
     }
 

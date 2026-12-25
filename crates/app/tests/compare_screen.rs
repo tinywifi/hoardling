@@ -467,7 +467,7 @@ fn pictures() {
         &'static str,
         Prepare<'a>,
     );
-    let states: [State; 11] = [
+    let states: [State; 12] = [
         (
             "prose",
             OLD_LETTER,
@@ -583,6 +583,24 @@ fn pictures() {
                 stage.set_changes(compare.get_changes());
                 stage.set_rows(compare.get_rows());
                 stage.set_alone(true);
+            },
+        ),
+        (
+            "only-lines-with-focus",
+            OLD_LETTER,
+            NEW_LETTER,
+            false,
+            (720, 440),
+            "en",
+            &|stage, _| {
+                let compare = stage.global::<Compare>();
+                stage.set_changes(compare.get_changes());
+                stage.set_rows(compare.get_rows());
+                stage.set_alone(true);
+                wait(1);
+                stage.press(Key::Tab);
+                stage.press(Key::Tab);
+                stage.press(Key::Tab);
             },
         ),
     ];

@@ -21,6 +21,8 @@ use slint::{
 pub const FRAME: f32 = 48.0 + 1.0 + 1.0 + 32.0;
 
 pub fn wait(millis: u64) {
+    // A window that is really drawn starts its timers by the real clock, which may be ahead.
+    slint::platform::update_timers_and_animations();
     mock_elapsed_time(Duration::from_millis(millis));
 }
 

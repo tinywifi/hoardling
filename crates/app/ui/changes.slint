@@ -268,16 +268,18 @@ export component Changes inherits Described {
         offset: view.content-y;
     }
 
-    if root.focused && !root.has-present: Rectangle {
-        border-radius: Theme.radius;
-        border-width: 2px;
-        border-color: Theme.accent;
-    }
-
     ScrollMark {
         inset: 4px;
         view: view.height;
         content: view.content-height;
         offset <=> view.content-y;
+    }
+
+    if root.focused && !root.has-present: Rectangle {
+        x: 2px;
+        width: parent.width - 4px;
+        border-radius: Theme.radius;
+        border-width: 2px;
+        border-color: Theme.accent;
     }
 }

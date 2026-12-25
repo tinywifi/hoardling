@@ -12,6 +12,7 @@ use std::rc::Rc;
 use clip_screens::*;
 use draft::Draft;
 use hoardling::edit_view::{self, Find};
+use hoardling::external;
 use hoardling::lang::Lang;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::language::ColorScheme;
@@ -1209,6 +1210,32 @@ fn server_log() -> String {
     (0..20_000).map(line).collect()
 }
 
+/// Slint cuts off the cursor at the right edge, so a text from the right would open without one.
+#[test]
+fn a_text_from_the_right_opens_with_its_cursor() {
+    let screen = screen();
+    let fixture = Fixture::on_this_platform(ARABIC, &Lang::new("en", &[]));
+    set_size(&screen, 720, 440, 1.0);
+    fixture.editor().set_rtl(true);
+    wait(1);
+    let ink = fixture.stage.global::<Theme>().get_text();
+    let has_cursor = || {
+        let field = fixture.field();
+        let (at, size) = (field.absolute_position(), field.size());
+        let width = screen.size().width as usize;
+        let pixel = draw(&screen)[(at.y as usize + 8) * width + (at.x + size.width) as usize];
+        (pixel.r, pixel.g, pixel.b) == (ink.red(), ink.green(), ink.blue())
+    };
+    assert!(has_cursor());
+    // It stays at the edge when the edge moves.
+    set_size(&screen, 900, 440, 1.0);
+    assert!(has_cursor());
+    fixture.stage.press(Key::RightArrow);
+    fixture.stage.press(Key::RightArrow);
+    assert!(fixture.cursor() > 0);
+    assert!(!has_cursor());
+}
+
 /// PICTURES=<folder> cargo test -p hoardling --test editor_screen -- --ignored pictures
 #[test]
 #[ignore = "draws pictures for a person to look at"]
@@ -1229,7 +1256,7 @@ fn pictures() {
         fixture.stage.press(Key::Return);
     };
     let log = server_log();
-    let states: [State; 15] = [
+    let states: [State; 16] = [
         (
             "prose",
             LETTER,
@@ -1320,6 +1347,21 @@ fn pictures() {
             },
         ),
         (
+            "outside-refused",
+            LETTER,
+            false,
+            (720, 440),
+            &english,
+            &|fixture, lang| {
+                fixture
+                    .editor()
+                    .set_outside(lang.say("editor.outside", &program).into());
+                let file = r"C:\Users\Ada\AppData\Local\Hoardling\editing\7f3a\clip.txt";
+                let error = external::Error::NotStored(file.into());
+                fixture.editor().set_note(error.sentence(lang).into());
+            },
+        ),
+        (
             "question",
             LETTER,
             false,
@@ -1356,7 +1398,13 @@ fn pictures() {
         ),
     ];
     // The sentences that are not written on a control, once more in German.
-    let twice = ["find", "replaced", "too-long", "formatting"];
+    let twice = [
+        "find",
+        "replaced",
+        "too-long",
+        "formatting",
+        "outside-refused",
+    ];
     let pictures = states.into_iter().flat_map(|state| {
         let also = (twice.contains(&state.0)).then_some((state, &german, "-de"));
         [(state, state.4, "")].into_iter().chain(also)
