@@ -1,3 +1,6 @@
+// Many texts here have one match.
+#![allow(clippy::single_range_in_vec_init)]
+
 use hoardling_core::{Added, Capture, ClipId, Format, Marker, Marks, Match, Query, Store};
 use std::collections::BTreeSet;
 use std::ops::Range;
