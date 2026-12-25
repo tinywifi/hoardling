@@ -18,6 +18,10 @@ const TEXTS: [&str; 4] = ["text/plain", "text/html", "text/rtf", "text/uri-list"
 /// worker where nobody waits for them, and one that is not judged in time is lost.
 const TIME_LIMIT: Duration = Duration::from_millis(250);
 
+/// For all patterns together. A settings file from somebody else can hold a thousand,
+/// and each may take 1 MiB. A hundred ordinary ones take less than half of this.
+const MEMORY_LIMIT: usize = 16 << 20;
+
 /// An app, by what the system tells about it.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct App {
@@ -171,6 +175,8 @@ pub enum Reason {
     BadPattern(String),
     /// There is no text that the pattern fits.
     FitsNothing,
+    /// The patterns up to this one take all of the memory that patterns may have.
+    TooMuchMemory,
     /// It fits an empty piece of any text, such as `secret|`, so that no text at
     /// all would be saved.
     FitsEverything,
@@ -232,6 +238,10 @@ impl fmt::Display for Reason {
             Reason::NamesNoApp => "it names no app",
             Reason::BadPattern(reason) => reason,
             Reason::FitsNothing => "no text fits the pattern",
+            Reason::TooMuchMemory => {
+                "all patterns together need too much memory. Remove some, or lower counts such \
+                 as {1000}"
+            }
             Reason::FitsEverything => "every text fits the pattern",
             Reason::NotAFullPath => "the path has to be a full one",
             Reason::ShortPath => {
@@ -479,11 +489,12 @@ struct Pattern {
 }
 
 impl Pattern {
-    fn new(pattern: &str, app: Option<AppName>) -> Result<Pattern, Reason> {
+    fn new(pattern: &str, app: Option<AppName>, room: &mut usize) -> Result<Pattern, Reason> {
         // `R` lets `^` and `$` see the line ends of Windows.
-        let compile = |pattern: String| {
+        let mut compile = |pattern: String| {
             let used = format!("(?R){pattern}");
-            bounded::Pattern::new(&used).map(|regex| (used, regex))
+            let regex = bounded::Pattern::within(room, &used);
+            regex.map(|regex| (used, regex))
         };
         let as_seen = markup::as_seen(pattern);
         let by_code = [r"\x", r"\u", r"\U", r"\p", r"\P", "[^", "[:^", "&&", "--"];
@@ -492,7 +503,8 @@ impl Pattern {
         let as_seen = as_seen.and_then(|seen| compile(seen).ok());
         let (used, regex) = match as_seen.filter(|(_, regex)| !fits_everything(regex)) {
             Some(usable) => usable,
-            None => compile(pattern.to_string()).map_err(Reason::bad_pattern)?,
+            None => compile(pattern.to_string())
+                .map_err(|e| e.map_or(Reason::TooMuchMemory, Reason::bad_pattern))?,
         };
         if fits_nothing(pattern) {
             return Err(Reason::FitsNothing);
@@ -971,10 +983,10 @@ fn page_phrase(text: &str) -> Result<Option<Phrase>, Reason> {
     Ok(phrase)
 }
 
-fn skip_pattern(spec: &PatternSpec) -> Result<Option<Pattern>, Reason> {
+fn skip_pattern(spec: &PatternSpec, room: &mut usize) -> Result<Option<Pattern>, Reason> {
     let app = spec.app.as_deref().map_or(Ok(None), AppName::new)?;
     if !spec.pattern.trim().is_empty() {
-        let pattern = Pattern::new(&spec.pattern, app)?;
+        let pattern = Pattern::new(&spec.pattern, app, room)?;
         if fits_everything(&pattern.regex) {
             return Err(Reason::FitsEverything);
         }
@@ -1000,11 +1012,11 @@ fn formats_rule(spec: &AppFormats) -> Result<Option<(AppName, Wanted)>, Reason> 
     both(AppName::new(&spec.app)?, wanted)
 }
 
-fn file_rule(spec: &FileRule) -> Result<Option<(Test, Vec<String>)>, Reason> {
+fn file_rule(spec: &FileRule, room: &mut usize) -> Result<Option<(Test, Vec<String>)>, Reason> {
     let app = spec.app.as_deref().map_or(Ok(None), AppName::new)?;
     let pattern = spec.pattern.as_deref().filter(|p| !p.trim().is_empty());
     let test = match (pattern, app) {
-        (Some(pattern), app) => Some(Test::Pattern(Pattern::new(pattern, app)?)),
+        (Some(pattern), app) => Some(Test::Pattern(Pattern::new(pattern, app, room)?)),
         (None, app) => app.map(Test::App),
     };
     let group = filled(&spec.group);
@@ -1044,7 +1056,7 @@ fn usable<S, T>(
     list: RuleList,
     specs: &[S],
     problems: &mut Vec<Problem>,
-    new: impl Fn(&S) -> Result<Option<T>, Reason>,
+    mut new: impl FnMut(&S) -> Result<Option<T>, Reason>,
 ) -> Vec<T> {
     let mut rules = Vec::new();
     for (at, spec) in specs.iter().enumerate() {
@@ -1130,6 +1142,10 @@ fn texts_of<'a>(c: &'a Capture, clock: &mut Clock) -> Result<Vec<Judged<'a>>, No
 impl Rules {
     /// Leaves out the rules that cannot be used, and tells which they are.
     pub fn compile(spec: &RuleSpec) -> (Rules, Vec<Problem>) {
+        Rules::compile_within(MEMORY_LIMIT, spec)
+    }
+
+    fn compile_within(mut room: usize, spec: &RuleSpec) -> (Rules, Vec<Problem>) {
         let mut problems = Vec::new();
         let p = &mut problems;
         let app = |text: &String| AppName::new(text);
@@ -1140,9 +1156,13 @@ impl Rules {
             only_apps: OnlyApps::new(&spec.only_apps, p),
             skip_windows: usable(RuleList::SkipWindows, &spec.skip_windows, p, phrase),
             skip_pages: usable(RuleList::SkipPages, &spec.skip_pages, p, page),
-            patterns: usable(RuleList::SkipPatterns, &spec.skip_patterns, p, skip_pattern),
+            patterns: usable(RuleList::SkipPatterns, &spec.skip_patterns, p, |spec| {
+                skip_pattern(spec, &mut room)
+            }),
             app_formats: usable(RuleList::AppFormats, &spec.app_formats, p, formats_rule),
-            file_rules: usable(RuleList::FileRules, &spec.file_rules, p, file_rule),
+            file_rules: usable(RuleList::FileRules, &spec.file_rules, p, |spec| {
+                file_rule(spec, &mut room)
+            }),
             time: TIME_LIMIT,
         };
         (rules, problems)
@@ -2871,6 +2891,62 @@ mod tests {
     }
 
     const HOSTILE: &str = "(a|aa|aaa|aaaa){1,1000}b";
+    const ORDINARY: [&str; 10] = [
+        r"\b(?:\d[ -]?){13,16}\b",
+        r"sk-[a-zA-Z0-9]{20,}",
+        r"(?i)password\s*[:=]",
+        r"^[A-Z]{2}\d{2}[A-Z0-9 ]{11,30}$",
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+        r"[\w.+-]+@example\.com",
+        r"eyJ[\w-]+\.[\w-]+\.[\w-]+",
+        r"\b\d{3}-\d{2}-\d{4}\b",
+        r"(?m)^secret",
+        r"ghp_\w{36}",
+    ];
+
+    #[test]
+    fn patterns_share_their_memory() {
+        let many = |patterns: &[&str], count: usize| -> Vec<PatternSpec> {
+            let patterns = patterns.iter().cycle().take(count);
+            patterns.map(|p| pat(p, None)).collect()
+        };
+        let ordinary = RuleSpec {
+            skip_patterns: many(&ORDINARY, 100),
+            ..Default::default()
+        };
+        assert_eq!(Rules::compile_within(MEMORY_LIMIT / 2, &ordinary).1, []);
+
+        let secret = "x".repeat(16_000);
+        let (r, problems) = Rules::compile(&RuleSpec {
+            skip_patterns: many(&["first", &secret], 200),
+            file_rules: vec![file(None, Some("last"), &["Work"])],
+            ..Default::default()
+        });
+        let beyond = |p: &&Problem| p.list == RuleList::SkipPatterns;
+        let left_out: Vec<_> = problems.iter().filter(beyond).collect();
+        assert_eq!(left_out.len() + r.patterns.len(), 200);
+        assert!(r.patterns.len() > 20 && left_out.len() > 20);
+        assert_eq!(left_out[0].at, Some(r.patterns.len()));
+        assert!(left_out[0].is_privacy());
+        // The rules after them get nothing, either.
+        let last = problem(RuleList::FileRules, 0, Reason::TooMuchMemory);
+        assert_eq!(problems.last(), Some(&last));
+        assert!(problems.iter().all(|p| p.reason == Reason::TooMuchMemory));
+
+        // Finding out that one is too large takes memory and time as well. One that
+        // is only written wrong takes nothing.
+        let reasons = |pattern: &str| -> Vec<bool> {
+            let spec = RuleSpec {
+                skip_patterns: many(&[pattern], 5),
+                ..Default::default()
+            };
+            let (_, problems) = Rules::compile_within(3 << 20, &spec);
+            let reasons = problems.into_iter().map(|p| p.reason);
+            reasons.map(|r| r == Reason::TooMuchMemory).collect()
+        };
+        assert_eq!(reasons(r"\w{1000}"), [false, false, false, true, true]);
+        assert_eq!(reasons("("), [false; 5]);
+    }
 
     #[test]
     fn copy_that_cannot_be_judged_in_time_is_refused() {
@@ -2965,21 +3041,9 @@ mod tests {
     fn rule_time() {
         let prose = "Mail a.b@c.de or see https://a.com/p?id=1 on 25/12/2026, costs 12.50.\n";
         let prose = prose.repeat(SCAN_LIMIT / prose.len() + 1);
-        let every = [
-            r"\b(?:\d[ -]?){13,16}\b",
-            r"sk-[a-zA-Z0-9]{20,}",
-            r"(?i)password\s*[:=]",
-            r"^[A-Z]{2}\d{2}[A-Z0-9 ]{11,30}$",
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-            r"[\w.+-]+@example\.com",
-            r"eyJ[\w-]+\.[\w-]+\.[\w-]+",
-            r"\b\d{3}-\d{2}-\d{4}\b",
-            r"(?m)^secret",
-            r"ghp_\w{36}",
-        ];
-        let mut cases: Vec<(&str, &[&str], &str)> = vec![("all ten", &every, &prose)];
+        let mut cases: Vec<(&str, &[&str], &str)> = vec![("all ten", &ORDINARY, &prose)];
         cases.extend(
-            every
+            ORDINARY
                 .iter()
                 .map(|p| (*p, std::slice::from_ref(p), &prose[..])),
         );
@@ -2998,7 +3062,7 @@ mod tests {
             ("all ten, accents", clip(&accents, None)),
             ("all ten, hard spaces", clip(&hard_spaces, None)),
         ];
-        let others = others.map(|(name, c)| (name, &every[..], c));
+        let others = others.map(|(name, c)| (name, &ORDINARY[..], c));
         for (name, patterns, c) in copies.chain(others) {
             let (r, _) = Rules::compile(&RuleSpec {
                 skip_patterns: patterns.iter().map(|p| pat(p, None)).collect(),
