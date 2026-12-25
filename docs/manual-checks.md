@@ -170,6 +170,9 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
 - [ ] Turn on start at login and restart. **Expected:** Hoardling is in the tray
   and no window opens. Then switch it off in Task Manager under startup apps:
   Hoardling's settings say that Windows has switched it off.
+- [ ] On macOS 13 or later, turn on start at login. In the System Settings under General and
+  Login Items, switch Hoardling off in the list of what may run in the background, and start
+  Hoardling again. **Expected:** its settings say that the system has switched it off.
 - [ ] Turn Win+V on again, then uninstall with the box for deleting clips not
   ticked. **Expected:** the clips are still there and Win+V works for Windows.
 - [ ] Install again and uninstall with the box ticked. **Expected:** the clips
