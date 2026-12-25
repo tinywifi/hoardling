@@ -333,3 +333,16 @@ fn what_a_crash_has_left_of_a_copy_goes_at_the_next_start() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_history_whose_path_is_no_text_is_not_updated_without_a_copy() {
+    use std::os::unix::ffi::OsStrExt;
+    let (dir, path) = old_history();
+    let folder = dir.path().join(std::ffi::OsStr::from_bytes(b"M\xfcller"));
+    fs::create_dir(&folder).unwrap();
+    let moved = folder.join("clips.db");
+    fs::rename(&path, &moved).unwrap();
+    assert!(matches!(Store::open(&moved), Err(Error::NotCopied(_))));
+    assert_eq!(version(&moved), 1);
+}

@@ -1181,8 +1181,10 @@ fn migrate(conn: &Connection, migrations: &[&str]) -> Result<(bool, Option<PathB
         return Ok((false, None));
     }
     let history = path_of(conn).filter(|_| found > 0);
-    if let Some(history) = history {
-        before_update::copy(history).map_err(Error::NotCopied)?;
+    if found > 0 {
+        let no_text = std::io::Error::from(ErrorKind::InvalidFilename);
+        let copied = history.ok_or(no_text).and_then(before_update::copy);
+        copied.map_err(Error::NotCopied)?;
     }
     let mut copy = None;
     let change = || {
@@ -1205,7 +1207,7 @@ fn migrate(conn: &Connection, migrations: &[&str]) -> Result<(bool, Option<PathB
     Ok((found == 0, copy))
 }
 
-// None for a history in memory.
+// None for a history in memory, and for one whose path is no valid Unicode.
 pub(crate) fn path_of(conn: &Connection) -> Option<&Path> {
     conn.path().filter(|path| !path.is_empty()).map(Path::new)
 }
