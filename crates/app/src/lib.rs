@@ -11,6 +11,7 @@ pub mod keymap;
 pub mod lang;
 pub mod log;
 pub mod notices;
+pub mod palette;
 pub mod peers;
 pub mod programs;
 pub mod reader;
