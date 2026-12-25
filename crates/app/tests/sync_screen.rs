@@ -790,7 +790,7 @@ fn right_to_left(fixture: &Fixture) {
     data.set_computer(computer);
 }
 
-type Variant = (ColorScheme, &str, f32, (f32, f32), bool);
+type Variant = (ColorScheme, &'static str, f32, (f32, f32), bool);
 
 /// Theme, the end of the file name, the scale, the logical size and whether names are right to left.
 const VARIANTS: [Variant; 7] = [
