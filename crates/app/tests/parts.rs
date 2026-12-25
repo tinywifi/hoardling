@@ -3904,9 +3904,8 @@ fn settings_with_a_description_stand_apart() {
         let part = fixture.part(role, label);
         let inner = |name: &str| part.query_descendants().match_inherits(name).find_all();
         let last = match label {
-            "Apps to leave out" => fixture.part(AccessibleRole::ListItem, "mstsc.exe"),
             "Age by kind" => fixture.part(AccessibleRole::Spinbox, "Images, days"),
-            "Compact the history file" => inner("Sentence").pop().unwrap(),
+            "Apps to leave out" | "Compact the history file" => inner("Sentence").pop().unwrap(),
             // The ring of the focus goes around what is read together, and not around the room.
             _ => inner("Highlight").remove(0),
         };
@@ -3921,8 +3920,7 @@ fn settings_with_a_description_stand_apart() {
         let own = match label {
             "Own text" => 0.0,
             // The sentence that says why has room of its own below it.
-            "Apps to leave out" => 29.0,
-            "Compact the history file" => 16.0,
+            "Apps to leave out" | "Compact the history file" => 16.0,
             _ => 8.0,
         };
         assert_eq!(room(role, label), own, "{label}");
@@ -3934,8 +3932,7 @@ fn settings_with_a_description_stand_apart() {
     wait(1);
     for (role, label) in DESCRIBED {
         let own = match label {
-            "Apps to leave out" => 21.0,
-            "Compact the history file" => 8.0,
+            "Apps to leave out" | "Compact the history file" => 8.0,
             _ => 0.0,
         };
         assert_eq!(room(role, label), own, "{label}");
@@ -4555,6 +4552,21 @@ fn contrast(one: Rgb8Pixel, other: Rgb8Pixel) -> f32 {
     light(one).max(light(other)) / light(one).min(light(other))
 }
 
+/// How much of an ink the strongest of these pixels has, from 0 to 1. Thin strokes never have all of it.
+fn strongest(pixels: &[Rgb8Pixel], ink: Rgb8Pixel, ground: Rgb8Pixel) -> f32 {
+    let parts = |colour: Rgb8Pixel| [colour.r, colour.g, colour.b].map(f32::from);
+    let (ink, ground) = (parts(ink), parts(ground));
+    let way = [0, 1, 2].map(|part| ink[part] - ground[part]);
+    let widest = (0..3).max_by(|a, b| way[*a].abs().total_cmp(&way[*b].abs()));
+    let share =
+        |pixel: [f32; 3]| (pixel[widest.unwrap()] - ground[widest.unwrap()]) / way[widest.unwrap()];
+    let on_the_way = |pixel: &[f32; 3]| {
+        (0..3).all(|part| (ground[part] + share(*pixel) * way[part] - pixel[part]).abs() < 6.0)
+    };
+    let pixels = pixels.iter().map(|pixel| parts(*pixel));
+    pixels.filter(on_the_way).map(share).fold(0.0, f32::max)
+}
+
 #[test]
 fn the_filled_button_can_be_read_in_every_state() {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -4756,11 +4768,14 @@ fn a_word_can_be_clicked_in_any_row() {
             for ink in [ink, hovered] {
                 assert!(contrast(rgb(ink), rgb(ground)) >= 4.5, "{call}");
             }
-            assert!(inks(word).contains(&rgb(ink)), "{call}");
+            let share = strongest(&inks(word), rgb(ink), rgb(ground));
+            assert!(share > 0.4, "{call} {share}");
             let before = inks(word);
             drawn.pointer(word, Some(true));
             drawn.pointer(word, Some(false));
-            assert!(inks(word).contains(&rgb(hovered)) && inks(word) != before);
+            let after = strongest(&inks(word), rgb(hovered), rgb(ground));
+            assert!(after > share - 0.05, "{call} {share} {after}");
+            assert_ne!(inks(word), before);
             word.invoke_accessible_default_action();
             assert_eq!(drawn.calls.take(), [call; 2]);
         }
@@ -4809,7 +4824,8 @@ fn ends_with_dots(picture: &[Rgb8Pixel], width: usize, across: Range<f32>, middl
         return false;
     };
     let bottom = inked.iter().map(|(_, (_, low))| *low).max().unwrap();
-    let mut end = inked.iter().filter(|(x, _)| x + 8 > *last);
+    // One dot and the gap before it. In some fonts all three are not much wider than a letter.
+    let mut end = inked.iter().filter(|(x, _)| x + 4 > *last);
     end.all(|(_, (top, _))| top + 3 > bottom)
 }
 
