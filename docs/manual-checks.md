@@ -100,6 +100,10 @@ Use made-up passwords and texts throughout. The window opens with Alt+Shift+V
   in two different windows. **Expected:** no clip is skipped or lost.
 - [ ] Paste and press Enter into a terminal with a text of several lines.
   **Expected:** nothing runs that you did not mean to run.
+- [ ] On macOS, paste and press Enter into a program that asks before it pastes several lines,
+  such as iTerm2. **Expected:** the question stays open, and Hoardling says that Enter was not
+  pressed. Then do the same with one line in the browser, the terminal, the editor and a chat
+  program. **Expected:** Enter is pressed in each of them.
 - [ ] Use "Type the clip" into a password field and into the remote console.
   **Expected:** the exact text. Escape stops it, and switching windows stops it.
 - [ ] Switch on a Japanese or Chinese input method and type a clip. **Expected:**
