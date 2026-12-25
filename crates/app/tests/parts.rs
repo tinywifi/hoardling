@@ -22,7 +22,7 @@ slint::slint! {
     import { Theme } from "../ui/theme.slint";
     import { Describe, Described, Descriptions, Help } from "../ui/describe.slint";
     import { Fade, ScrollMark } from "../ui/list.slint";
-    import { Button, Choice, Chord, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine } from "../ui/parts.slint";
+    import { Button, Choice, Chord, Dot, EntryList, Keys, Link, Notice, Number, QuietLabel, Switch, Table, TextLine, Word } from "../ui/parts.slint";
 
     export { Describe, Help, Keys, Theme }
 
@@ -373,6 +373,12 @@ slint::slint! {
                         Chord {
                             text: "Ctrl+Shift+F1";
                             marked: marked;
+                        }
+
+                        Word {
+                            text: "Edit";
+                            marked: marked;
+                            clicked => { root.did(marked ? "marked" : "plain"); }
                         }
                         HorizontalLayout {
                             spacing: 4px;
@@ -3707,6 +3713,57 @@ fn a_chord_stands_in_one_light_pill() {
     }
 }
 
+#[test]
+fn a_word_can_be_clicked_in_any_row() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let drawn = Drawn::on(&screen, scheme);
+        let theme = drawn.samples.global::<Theme>();
+        let words = ElementHandle::find_by_element_type_name(&drawn.samples, "Word");
+        let words: Vec<_> = words.collect();
+        assert_eq!(words.len(), 2);
+        let inks = |word: &ElementHandle| {
+            let area = area_of(word);
+            let picture = draw(&drawn.screen);
+            let rows = area.y as usize + 4..(area.y + area.height) as usize - 4;
+            let columns = area.x as usize..(area.x + area.width) as usize;
+            rows.flat_map(|y| columns.clone().map(move |x| (x, y)))
+                .map(|(x, y)| picture[y * 480 + x])
+                .collect::<Vec<_>>()
+        };
+        for (word, call, ground, ink, hovered) in [
+            (
+                &words[0],
+                "plain",
+                theme.get_surface(),
+                theme.get_quiet(),
+                theme.get_text(),
+            ),
+            (
+                &words[1],
+                "marked",
+                theme.get_accent(),
+                theme.get_on_accent(),
+                theme.get_on_accent(),
+            ),
+        ] {
+            assert_eq!(word.accessible_role(), Some(AccessibleRole::Button));
+            assert_eq!(word.accessible_label().unwrap(), "Edit");
+            for ink in [ink, hovered] {
+                assert!(contrast(rgb(ink), rgb(ground)) >= 4.5, "{call}");
+            }
+            assert!(inks(word).contains(&rgb(ink)), "{call}");
+            let before = inks(word);
+            drawn.pointer(word, Some(true));
+            drawn.pointer(word, Some(false));
+            assert!(inks(word).contains(&rgb(hovered)) && inks(word) != before);
+            word.invoke_accessible_default_action();
+            assert_eq!(drawn.calls.take(), [call; 2]);
+        }
+    }
+}
+
 struct Screen(Rc<MinimalSoftwareWindow>);
 
 impl Platform for Screen {
@@ -3892,6 +3949,30 @@ fn pictures() {
             cost: long(&text.cost),
         }));
     };
+
+    for (theme, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
+        for scale in [1, 2] {
+            for name in ["small", "small-hover", "small-focus", "small-locked"] {
+                let drawn = Drawn::on(&screen, scheme);
+                let scale_factor = scale as f32;
+                let event = WindowEvent::ScaleFactorChanged { scale_factor };
+                send(&drawn.samples, event);
+                screen.set_size(PhysicalSize::new(480 * scale, 300 * scale));
+                match name {
+                    "small-hover" => drawn.pointer(&drawn.part("Restore\u{2026}"), None),
+                    "small-focus" => {
+                        drawn.press(Key::Tab);
+                        drawn.press(Key::Tab);
+                    }
+                    _ => drawn.samples.set_locked(name == "small-locked"),
+                }
+                save(
+                    &screen,
+                    folder.join(format!("{name}-{theme}-{scale}00.png")),
+                );
+            }
+        }
+    }
 
     type Set<'a> = &'a dyn Fn(&Fixture);
     let states: [(&str, u32, Set); 23] = [

@@ -105,6 +105,38 @@ component Touch inherits TouchArea {
     }
 }
 
+// A small word to click on in a row. It takes no focus, so the row needs a key that does the same.
+export component Word inherits Touch {
+    in property <string> text;
+    in property <bool> marked;
+    // Before and after the word.
+    in property <length> room: 4px;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: root.room;
+        padding-right: root.room;
+
+        QuietLabel {
+            accessible-role: none;
+            text: root.text;
+            color: root.marked ? Theme.on-accent : root.has-hover ? Theme.text : Theme.quiet;
+        }
+    }
+
+    // No other ink can be read on a marked row.
+    if root.marked && root.has-hover: Rectangle {
+        x: root.room;
+        y: parent.height / 2 + 7px;
+        width: parent.width - 2 * root.room;
+        height: 1px;
+        background: Theme.on-accent;
+    }
+}
+
 // Something to click that acts only after a field has handed over what was typed.
 component Press inherits TouchArea {
     // The place to take the focus. A quick tap on a page that scrolls goes down and up in one turn,
@@ -869,34 +901,21 @@ export component TextLine inherits Part {
     }
 }
 
-component Remove inherits Touch {
-    in property <string> text;
+component Remove inherits Word {
     in property <string> entry;
     // A click that may still be the second half of the one before.
     in property <bool> too-soon;
     callback used();
 
+    room: Theme.gap;
     clicked => {
         if !self.too-soon {
             self.used();
         }
     }
 
-    accessible-role: button;
-    accessible-label: root.text;
     accessible-description: root.entry;
     accessible-action-default => { root.used(); }
-
-    HorizontalLayout {
-        padding-left: Theme.gap;
-        padding-right: Theme.gap;
-
-        QuietLabel {
-            accessible-role: none;
-            text: root.text;
-            color: root.has-hover ? Theme.text : Theme.quiet;
-        }
-    }
 }
 
 component Entry inherits Touch {
