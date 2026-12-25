@@ -211,7 +211,7 @@ const READY: [Ready; 10] = [
             // Pins of a circuit have numbers too, but short ones.
             r#"|\bpin["']?\s*[:=]\s*["']?\d{4}"#,
         ),
-        "Password: tulip-49",
+        "Password: tulip",
     ),
     leave_out(
         "keys",
@@ -1922,7 +1922,7 @@ fn a_ready_made_rule_needs_one_key() {
     // One says before and after that it takes more than its name tells.
     let offer = fixture.part(AccessibleRole::Button, "Passwords with a label");
     let sample = offer.accessible_description().unwrap();
-    assert_eq!(sample, "Password: tulip-49, also in code");
+    assert_eq!(sample, "Password: tulip, also in code");
     fixture.click(&offer);
     let taken = "Passwords with a label, also in code";
     fixture.click(&fixture.part(AccessibleRole::ListItem, taken));
