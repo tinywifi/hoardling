@@ -2,6 +2,8 @@
 //! Overwrites the clipboard.
 #![cfg(windows)]
 
+// Brings the encryption that SQLite is linked with.
+use hoardling_core as _;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::io::Write;
