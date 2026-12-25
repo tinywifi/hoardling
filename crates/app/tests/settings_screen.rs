@@ -1461,7 +1461,7 @@ fn pictures() {
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
 
     type Set<'a> = &'a dyn Fn(&Fixture);
-    let states: [(&str, &str, (u32, u32), Set); 17] = [
+    let states: [(&str, &str, (u32, u32), Set); 19] = [
         ("history", "en", (720, 440), &|_| ()),
         ("history-end", "en", (720, 440), &|f| f.scroll(-9000.0)),
         ("history-whole", "en", (720, 1100), &|_| ()),
@@ -1481,6 +1481,7 @@ fn pictures() {
         ("sync", "en", (720, 440), &|f| f.go_to("sync")),
         ("system-whole", "en", (720, 1100), &|f| f.go_to("system")),
         ("search", "en", (720, 440), &|f| f.search("images")),
+        ("search-limits", "en", (720, 440), &|f| f.search("size")),
         ("no-hits", "en", (720, 440), &|f| f.search("teapot")),
         ("number", "en", (720, 440), &|f| {
             f.tab_to("max-age-days", "");
@@ -1492,6 +1493,7 @@ fn pictures() {
             f.type_text("99");
             f.press(Key::Return);
         }),
+        ("history-german", "de", (720, 440), &|_| ()),
         ("german", "de", (720, 440), &|f| f.go_to("pasting")),
         ("small", "de", (480, 260), &|_| ()),
     ];
